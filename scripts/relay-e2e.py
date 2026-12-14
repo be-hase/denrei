@@ -37,7 +37,7 @@ RELAY = ARGS.relay
 
 @contextlib.contextmanager
 def deadline(seconds, what, proc):
-    """Fails (and kills `proc`) if the block takes longer than `seconds`."""
+    """Fails (and kills `proc`) if the block takes longer than `seconds`. Not nestable."""
     def expire(*_):
         proc.kill()
         raise SystemExit(f"timed out waiting for {what}")
@@ -114,14 +114,13 @@ class SwiftDevice:
         assert mode == 0o600, oct(mode)
         client.stdin.write("hello from the e2e check\n")
         client.stdin.flush()
-        with deadline(30, "the result", client):
-            while True:
-                line = client.stdout.readline()
-                assert line, "the client ended before the result"
-                msg = json.loads(line)
-                if msg.get("t") == "result":
-                    assert msg["ok"] is False and msg.get("code") == "no_session", msg
-                    break
+        while True:
+            line = client.stdout.readline()
+            assert line, "the client ended before the result"
+            msg = json.loads(line)
+            if msg.get("t") == "result":
+                assert msg["ok"] is False and msg.get("code") == "no_session", msg
+                break
         print("a command got its result")
         client.stdin.write("/quit\n")
         client.stdin.flush()
@@ -137,13 +136,14 @@ def main(work: str) -> None:
 
     def read_until(proc, pred, what):
         seen = []
-        while True:
-            line = proc.stdout.readline()
-            if not line:
-                raise SystemExit(f"ended before {what}:\n" + "".join(seen))
-            seen.append(line)
-            if pred(line):
-                return line
+        with deadline(30, what, proc):
+            while True:
+                line = proc.stdout.readline()
+                if not line:
+                    raise SystemExit(f"ended before {what}:\n" + "".join(seen))
+                seen.append(line)
+                if pred(line):
+                    return line
 
     r = rca(["init", "--relay", RELAY], host_env)
     assert r.returncode == 0, r.stderr
@@ -174,14 +174,16 @@ def main(work: str) -> None:
 
         # The relay already holds the new list: connect right away.
         client = spawn(device.connect_args(), device.env)
-        first = client.stdout.readline()
-        assert device.connected(first), first + client.stdout.read()
-        device.check_connection(client)
-        assert client.wait(timeout=10) == 0, client.stdout.read()
+        with deadline(60, "the connection through the relay", client):
+            first = client.stdout.readline()
+            assert device.connected(first), first + client.stdout.read()
+            device.check_connection(client)
+            assert client.wait(timeout=10) == 0, client.stdout.read()
         print("connected through the relay")
 
         live = spawn(device.connect_args(), device.env)
-        first = live.stdout.readline()
+        with deadline(30, "the live connection", live):
+            first = live.stdout.readline()
         assert device.connected(first), first
         r = rca(["devices", "revoke", "e2e-device"], host_env)
         assert r.returncode == 0, r.stderr

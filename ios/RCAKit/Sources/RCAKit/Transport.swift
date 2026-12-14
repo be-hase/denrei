@@ -57,20 +57,15 @@ public final class WebSocketTransport: RelayTransport {
     /// The socket and its loops. Separate from `WebSocketTransport`, which the loops don't
     /// hold, so that dropping the transport closes the connection.
     private final class Connection: Sendable {
-        private struct Outbox {
-            var count = 0
-            var bytes = 0
-            var drained: [CheckedContinuation<Result<Void, ConnectionError>, Never>] = []
-        }
-
         let inbox = Inbox<Frame>(
             maxCount: WebSocketTransport.receiveQueue.count, maxBytes: WebSocketTransport.receiveQueue.bytes,
             size: { $0.payload.count })
         private let session: URLSession
         private let task: URLSessionWebSocketTask
         private let writes: AsyncStream<URLSessionWebSocketTask.Message>.Continuation
-        private let outbox = Mutex(Outbox())
-        private let lastHeard = Mutex(ContinuousClock.now)
+        private let outbox = WriteQueue(
+            maxCount: WebSocketTransport.sendQueue.count, maxBytes: WebSocketTransport.sendQueue.bytes)
+        private let hearing = Mutex(Hearing(last: .now))
         private let loops = Mutex<[Task<Void, Never>]>([])
 
         init(url: URL) {
@@ -89,7 +84,7 @@ public final class WebSocketTransport: RelayTransport {
                         close(.network(error.localizedDescription))
                         return
                     }
-                    written(message)
+                    outbox.written(bytes: Self.size(message))
                 }
             }
             let reader = Task { [self] in
@@ -101,25 +96,31 @@ public final class WebSocketTransport: RelayTransport {
                         close(closeReason(error))
                         return
                     }
-                    lastHeard.withLock { $0 = .now }
+                    hearing.withLock { $0.last = .now }
                     guard case .data(let bytes) = message else { continue }  // "pong"
-                    do throws(RCAError) {
-                        guard await inbox.push(try Frame.decode(bytes)) else { return }
-                    } catch {
+                    let frame: Frame
+                    do throws(RCAError) { frame = try Frame.decode(bytes) } catch {
                         close(.channel(error))
+                        return
                     }
+                    // While the inbox is full nothing is read, pongs included: that time
+                    // doesn't count as silence.
+                    hearing.withLock { $0.blocked = true }
+                    let open = await inbox.push(frame)
+                    hearing.withLock { $0 = Hearing(last: .now) }
+                    guard open else { return }
                 }
             }
             let keepalive = Task { [self] in
                 var nextPing = ContinuousClock.now + WebSocketTransport.pingInterval
                 while true {
-                    let silentAt = lastHeard.withLock { $0 } + WebSocketTransport.silenceLimit
+                    let silentAt = hearing.withLock { $0.silentAt(limit: WebSocketTransport.silenceLimit) }
                     do {
-                        try await Task.sleep(until: min(nextPing, silentAt))
+                        try await Task.sleep(until: min(nextPing, silentAt ?? nextPing))
                     } catch {
                         return
                     }
-                    if ContinuousClock.now >= lastHeard.withLock({ $0 }) + WebSocketTransport.silenceLimit {
+                    if hearing.withLock({ $0.isSilent(now: .now, limit: WebSocketTransport.silenceLimit) }) {
                         close(.timeout("the relay (no answer for 75 s)"))
                         return
                     }
@@ -135,53 +136,22 @@ public final class WebSocketTransport: RelayTransport {
         }
 
         func send(_ message: URLSessionWebSocketTask.Message) {
-            let size = Self.size(message)
-            let overflow = outbox.withLock { o in
-                o.count += 1
-                o.bytes += size
-                return o.count > WebSocketTransport.sendQueue.count || o.bytes > WebSocketTransport.sendQueue.bytes
-            }
-            if overflow {
-                close(.network("the connection does not take frames fast enough"))
-            } else {
+            if outbox.enqueue(bytes: Self.size(message)) {
                 writes.yield(message)
+            } else {
+                close(.network("the connection does not take frames fast enough"))
             }
-        }
-
-        private func written(_ message: URLSessionWebSocketTask.Message) {
-            let size = Self.size(message)
-            let drained = outbox.withLock { o -> [CheckedContinuation<Result<Void, ConnectionError>, Never>] in
-                o.count -= 1
-                o.bytes -= size
-                guard o.count == 0 else { return [] }
-                defer { o.drained = [] }
-                return o.drained
-            }
-            for c in drained { c.resume(returning: .success(())) }
         }
 
         func flush() async throws(ConnectionError) {
-            let result = await withCheckedContinuation { (c: CheckedContinuation<Result<Void, ConnectionError>, Never>) in
-                let now = outbox.withLock { o -> Result<Void, ConnectionError>? in
-                    if let end = inbox.ended { return .failure(end) }
-                    if o.count == 0 { return .success(()) }
-                    o.drained.append(c)
-                    return nil
-                }
-                if let now { c.resume(returning: now) }
-            }
-            try result.get()
+            try await outbox.flush()
         }
 
         func close(_ reason: ConnectionError) {
             guard inbox.finish(reason) else { return }
             writes.finish()
             for loop in loops.withLock({ $0 }) { loop.cancel() }
-            let drained = outbox.withLock { o in
-                defer { o.drained = [] }
-                return o.drained
-            }
-            for c in drained { c.resume(returning: .failure(reason)) }
+            outbox.finish(reason)
             task.cancel(with: .normalClosure, reason: nil)
             session.invalidateAndCancel()
         }
@@ -202,6 +172,106 @@ public final class WebSocketTransport: RelayTransport {
             @unknown default: 0
             }
         }
+    }
+}
+
+/// When the relay was last heard from, for the keepalive.
+struct Hearing {
+    var last: ContinuousClock.Instant
+    /// The reader is waiting for room to store a frame, so it hears nothing meanwhile.
+    var blocked = false
+
+    /// When silence ends the connection, unless something is heard first.
+    func silentAt(limit: Duration) -> ContinuousClock.Instant? { blocked ? nil : last + limit }
+
+    func isSilent(now: ContinuousClock.Instant, limit: Duration) -> Bool {
+        silentAt(limit: limit).map { now >= $0 } ?? false
+    }
+}
+
+/// Frames queued for the writer: a bound on what may wait, and `flush`.
+final class WriteQueue: Sendable {
+    private typealias Waiter = CheckedContinuation<Result<Void, ConnectionError>, Never>
+
+    private struct State {
+        /// Frames queued and written since the start.
+        var queued: UInt64 = 0
+        var written: UInt64 = 0
+        /// Bytes queued and not yet written.
+        var bytes = 0
+        var end: ConnectionError?
+        var nextID: UInt64 = 0
+        /// Flushes waiting until `written` reaches `upTo`.
+        var waiters: [(id: UInt64, upTo: UInt64, waiter: Waiter)] = []
+    }
+
+    private let state = Mutex(State())
+    private let maxCount: Int
+    private let maxBytes: Int
+
+    init(maxCount: Int, maxBytes: Int) {
+        self.maxCount = maxCount
+        self.maxBytes = maxBytes
+    }
+
+    /// Counts a frame about to be written. False if that puts the queue over its bound.
+    func enqueue(bytes: Int) -> Bool {
+        state.withLock { s in
+            s.queued += 1
+            s.bytes += bytes
+            return s.queued - s.written <= UInt64(maxCount) && s.bytes <= maxBytes
+        }
+    }
+
+    /// A frame was written.
+    func written(bytes: Int) {
+        let done = state.withLock { s -> [Waiter] in
+            s.written += 1
+            s.bytes -= bytes
+            let written = s.written
+            let done = s.waiters.filter { $0.upTo <= written }.map(\.waiter)
+            s.waiters.removeAll { $0.upTo <= written }
+            return done
+        }
+        for w in done { w.resume(returning: .success(())) }
+    }
+
+    /// Waits until the frames queued before the call have been written. Throws the reason
+    /// the connection ended, or `.closed` if the waiting task is cancelled.
+    func flush() async throws(ConnectionError) {
+        let id = state.withLock { s in
+            s.nextID += 1
+            return s.nextID
+        }
+        let result = await withTaskCancellationHandler {
+            await withCheckedContinuation { (c: Waiter) in
+                let now = state.withLock { s -> Result<Void, ConnectionError>? in
+                    if let end = s.end { return .failure(end) }
+                    if s.written >= s.queued { return .success(()) }
+                    if Task.isCancelled { return .failure(.closed) }
+                    s.waiters.append((id, s.queued, c))
+                    return nil
+                }
+                if let now { c.resume(returning: now) }
+            }
+        } onCancel: {
+            let waiter = state.withLock { s -> Waiter? in
+                guard let i = s.waiters.firstIndex(where: { $0.id == id }) else { return nil }
+                return s.waiters.remove(at: i).waiter
+            }
+            waiter?.resume(returning: .failure(.closed))
+        }
+        try result.get()
+    }
+
+    /// The connection ended: waiting flushes fail with `reason`.
+    func finish(_ reason: ConnectionError) {
+        let waiters = state.withLock { s -> [Waiter] in
+            if s.end == nil { s.end = reason }
+            defer { s.waiters = [] }
+            return s.waiters.map(\.waiter)
+        }
+        for w in waiters { w.resume(returning: .failure(reason)) }
     }
 }
 
@@ -291,6 +361,8 @@ final class Inbox<Element: Sendable>: Sendable {
         let result = await withTaskCancellationHandler {
             await withCheckedContinuation { (c: Reader) in
                 let (now, writer) = state.withLock { s -> (Result<Element, ConnectionError>?, CheckedContinuation<Void, Never>?) in
+                    // A cancelled reader takes nothing, even if items are waiting.
+                    if Task.isCancelled { return (.failure(.closed), nil) }
                     if !s.items.isEmpty {
                         let item = s.items.removeFirst()
                         s.bytes -= size(item)
@@ -298,7 +370,6 @@ final class Inbox<Element: Sendable>: Sendable {
                         return (.success(item), s.writer)
                     }
                     if let end = s.end { return (.failure(end), nil) }
-                    if Task.isCancelled { return (.failure(.closed), nil) }
                     precondition(s.reader == nil, "one reader at a time")
                     s.reader = c
                     return (nil, s.writer.take())

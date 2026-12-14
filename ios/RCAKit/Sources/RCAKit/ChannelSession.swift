@@ -90,23 +90,41 @@ public actor ChannelSession {
 
         public func makeAsyncIterator() -> AsyncIterator { AsyncIterator(session: session) }
 
+        /// Ends after `close()` or when the connection ends (by throwing its reason); after
+        /// that it returns `nil`. Cancelling the task that waits for a message closes the
+        /// session, and the iterator then returns `nil`.
         public struct AsyncIterator: AsyncIteratorProtocol {
             /// Held so that iterating keeps the session alive.
             let session: ChannelSession
+            private var finished = false
 
-            /// The next message; `nil` after `close()`, or when the waiting task is cancelled.
+            init(session: ChannelSession) {
+                self.session = session
+            }
+
             public mutating func next() async throws(ConnectionError) -> Data? {
-                try await Self.read(session.inbox)
+                try await next(isolation: nil)
             }
 
             public mutating func next(isolation actor: isolated (any Actor)?) async throws(ConnectionError) -> Data? {
-                try await Self.read(session.inbox)
+                guard !finished else { return nil }
+                do {
+                    if let message = try await Self.read(session) { return message }
+                    finished = true
+                    return nil
+                } catch {
+                    finished = true
+                    throw error
+                }
             }
 
-            private static func read(_ inbox: Inbox<Data>) async throws(ConnectionError) -> Data? {
+            private static func read(_ session: ChannelSession) async throws(ConnectionError) -> Data? {
                 do {
-                    return try await inbox.next()
+                    return try await session.inbox.next()
                 } catch .closed {
+                    // Closed here, or the reading task was cancelled: either way the
+                    // session is done.
+                    await session.close()
                     return nil
                 }
             }

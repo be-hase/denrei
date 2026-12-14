@@ -65,6 +65,17 @@ import Testing
         await #expect(throws: ConnectionError.closed) { try await big.next() }
     }
 
+    @Test func aCancelledReaderTakesNothing() async throws {
+        let inbox = Inbox<Int>()
+        inbox.append(1)
+        let reader = Task { () async throws(ConnectionError) -> Int in
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await inbox.next()
+        }
+        await #expect(throws: ConnectionError.closed) { try await reader.value }
+        #expect(try await inbox.next() == 1, "the waiting item stays")
+    }
+
     @Test func aCancelledReadEnds() async throws {
         let inbox = Inbox<Int>()
         let reader = Task { () async throws(ConnectionError) -> Int in try await inbox.next() }
@@ -73,6 +84,52 @@ import Testing
         await #expect(throws: ConnectionError.closed) { try await reader.value }
         inbox.append(1)
         #expect(try await inbox.next() == 1, "the inbox itself goes on")
+    }
+}
+
+@Suite(.timeLimit(.minutes(1))) struct WriteQueueTests {
+    @Test func flushWaitsOnlyForEarlierFrames() async throws {
+        let q = WriteQueue(maxCount: 10, maxBytes: 100)
+        try await q.flush()  // nothing queued
+        #expect(q.enqueue(bytes: 1) && q.enqueue(bytes: 1))
+        let flush = Task { try await q.flush() }
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(q.enqueue(bytes: 1), "queued after the flush began")
+        q.written(bytes: 1)
+        q.written(bytes: 1)
+        try await flush.value
+    }
+
+    @Test func flushHonorsCancellationAndTheEnd() async throws {
+        let q = WriteQueue(maxCount: 10, maxBytes: 100)
+        #expect(q.enqueue(bytes: 1))
+        let cancelled = Task { try await q.flush() }
+        try await Task.sleep(for: .milliseconds(20))
+        cancelled.cancel()
+        await #expect(throws: ConnectionError.closed) { try await cancelled.value }
+        let ended = Task { try await q.flush() }
+        try await Task.sleep(for: .milliseconds(20))
+        q.finish(.hostOffline)
+        await #expect(throws: ConnectionError.hostOffline) { try await ended.value }
+        await #expect(throws: ConnectionError.hostOffline) { try await q.flush() }
+    }
+
+    @Test func isBounded() {
+        let q = WriteQueue(maxCount: 2, maxBytes: 100)
+        #expect(q.enqueue(bytes: 10) && q.enqueue(bytes: 10))
+        #expect(!q.enqueue(bytes: 10))
+        let b = WriteQueue(maxCount: 10, maxBytes: 100)
+        #expect(b.enqueue(bytes: 60) && !b.enqueue(bytes: 60))
+    }
+
+    @Test func blockedTimeIsNotSilence() {
+        let start = ContinuousClock.now
+        var h = Hearing(last: start)
+        #expect(!h.isSilent(now: start + .seconds(74), limit: .seconds(75)))
+        #expect(h.isSilent(now: start + .seconds(75), limit: .seconds(75)))
+        h.blocked = true
+        #expect(!h.isSilent(now: start + .seconds(600), limit: .seconds(75)))
+        #expect(h.silentAt(limit: .seconds(75)) == nil)
     }
 }
 
@@ -187,7 +244,7 @@ import Testing
             """#).body
         else { Issue.record("approval.requested"); return }
         #expect(a.n == 4 && a.options == [.allow, .deny, "maybe"] && a.command == "ls" && a.displayable)
-        #expect(a.input == .object(["command": .string("ls"), "n": .array([.number(1), .null])]))
+        #expect(a.input == .object(["command": .string("ls"), "n": .array([.integer(1), .null])]))
         guard case .promptState("c1", .queued, nil, 2) = try event(#""kind":"prompt.state","command_id":"c1","state":"queued","position":2"#).body
         else { Issue.record("prompt.state"); return }
         guard case .turnUpdated(.running, 5, .device) = try event(#""kind":"turn.updated","state":"running","gen":5,"origin":"device""#).body
@@ -203,6 +260,20 @@ import Testing
         // Optional fields of an unexpected type read as absent.
         guard case .toolFinished(nil, true, nil, nil) = try event(#""kind":"tool.finished","ok":true,"excerpt":5"#).body
         else { Issue.record("tool.finished"); return }
+    }
+
+    @Test func jsonValuesKeepIntegersExact() throws {
+        let text = #"{"big":9007199254740993,"neg":-9223372036854775808,"frac":1.5,"huge":1e300,"t":true}"#
+        let v = try JSONDecoder().decode(JSONValue.self, from: Data(text.utf8))
+        #expect(v == .object([
+            "big": .integer(9_007_199_254_740_993), "neg": .integer(.min), "frac": .number(1.5),
+            "huge": .number(1e300), "t": .bool(true),
+        ]))
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let back = String(decoding: try encoder.encode(v), as: UTF8.self)
+        #expect(back.contains(#""big":9007199254740993"#) && back.contains(#""neg":-9223372036854775808"#))
+        #expect(back.contains(#""frac":1.5"#))
     }
 
     @Test func resultsAndUnknownTypes() throws {
@@ -347,12 +418,31 @@ final class MemoryTransport: RelayTransport {
 
         let (session3, _, t3) = try await open()
         t3.close(.relayClosed(code: 4003, reason: "revoked"))
+        var messages3 = session3.messages.makeAsyncIterator()
         do throws(ConnectionError) {
-            for try await _ in session3.messages {}
+            _ = try await messages3.next()
             Issue.record("expected an error")
         } catch {
             #expect(error.isUnauthorized)
         }
+        #expect(try await messages3.next() == nil, "an ended iterator returns nil")
+    }
+
+    @Test func cancellingTheReaderClosesTheSession() async throws {
+        let (session, host, t) = try await open()
+        let reader = Task { () async throws -> [Data?] in
+            var messages = session.messages.makeAsyncIterator()
+            let first = try await messages.next()
+            return [first, try await messages.next()]
+        }
+        try await Task.sleep(for: .milliseconds(20))
+        reader.cancel()
+        #expect(try await reader.value == [nil, nil])
+        #expect(await session.closeReason == .closed)
+        #expect(t.toDevice.ended == .closed)
+        t.push(data: try host.seal(Data("{}".utf8)))
+        var again = session.messages.makeAsyncIterator()
+        #expect(try await again.next() == nil)
     }
 
     @Test func aStaleAckTimerDoesNothing() async throws {

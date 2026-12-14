@@ -96,6 +96,10 @@ public struct NoticeLevel: OpenEnum {
 public enum JSONValue: Codable, Hashable, Sendable {
     case null
     case bool(Bool)
+    /// A number with an integral value that fits in 64 bits, kept exact (a `Double` would
+    /// round integers above 2^53).
+    case integer(Int64)
+    /// Any other number.
     case number(Double)
     case string(String)
     case array([JSONValue])
@@ -107,6 +111,8 @@ public enum JSONValue: Codable, Hashable, Sendable {
             self = .null
         } else if let v = try? c.decode(Bool.self) {
             self = .bool(v)
+        } else if let v = try? c.decode(Int64.self) {
+            self = .integer(v)
         } else if let v = try? c.decode(Double.self) {
             self = .number(v)
         } else if let v = try? c.decode(String.self) {
@@ -123,6 +129,7 @@ public enum JSONValue: Codable, Hashable, Sendable {
         switch self {
         case .null: try c.encodeNil()
         case .bool(let v): try c.encode(v)
+        case .integer(let v): try c.encode(v)
         case .number(let v): try c.encode(v)
         case .string(let v): try c.encode(v)
         case .array(let v): try c.encode(v)
