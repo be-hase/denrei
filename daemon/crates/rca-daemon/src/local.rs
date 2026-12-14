@@ -299,6 +299,12 @@ async fn read_frames(mut rd: OwnedReadHalf, tx: mpsc::Sender<Vec<u8>>) -> anyhow
         let n = timeout_at(deadline, rd.read(&mut chunk))
             .await
             .with_context(|| format!("silent for {}s", SILENCE.as_secs()))??;
+        // Bytes that arrive only after the deadline are late all the same.
+        anyhow::ensure!(
+            Instant::now() <= deadline,
+            "silent for {}s",
+            SILENCE.as_secs()
+        );
         if n == 0 {
             return Ok(());
         }
@@ -401,23 +407,13 @@ async fn announce(ctx: Arc<LinkCtx>, inner: Arc<Inner>) {
             if registered.contains_key(&tag) || retry_at.contains_key(&tag) {
                 continue;
             }
-            match Registration::new(&tag, SERVICE_TYPE, inner.port) {
-                Ok(r) => {
+            // The registration's thread holds `live` until it has withdrawn the tag.
+            match Registration::new(&tag, SERVICE_TYPE, inner.port, inner.live.clone()) {
+                Ok(mut r) => {
                     let failed = failed_tx.clone();
                     let name = tag.clone();
-                    let live = inner.live.clone();
                     let task = tokio::spawn(async move {
-                        // Fields drop in order: the registration is withdrawn before
-                        // shutdown stops waiting for it.
-                        struct Held {
-                            reg: Registration,
-                            _live: Arc<()>,
-                        }
-                        let mut held = Held {
-                            reg: r,
-                            _live: live,
-                        };
-                        let e = held.reg.run().await;
+                        let e = r.run().await;
                         tracing::warn!(error = %format!("{e:#}"), tag = name, "a Bonjour tag is not announced");
                         let _ = failed.send(name);
                     });

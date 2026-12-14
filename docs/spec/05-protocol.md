@@ -96,7 +96,7 @@ The daemon checks that the id of `sign_key` is the `device_id` of the handshake 
           "discovery_key": "<32 bytes, base64url>", "push": {"body": "...", "sig": "..."}}}
 ```
 
-or `{"t": "paired", "ok": false, "message": "…"}`. `discovery_key` lets the device recognize the host on the local network ([04-transport](04-transport.md#discovery)). `push` is the Mac app's push address with the device's signing key as `sender`; it is absent when the Mac app isn't running or has no APNs token, and then arrives later over a channel or as a sealed push. The daemon answers `ok` only after the new device is stored, so the device can connect in device mode at once. Either way the daemon then closes the ticket, which ends the pairing connection. If the daemon cannot send the `ok` answer, it takes the enrollment back (the device's earlier record returns, or the new one is revoked). An answer that was sent but never read leaves the device paired at the Mac; pairing it again replaces the record, and `rca devices revoke` removes it. Enrollments run one at a time. Names are 1 to 64 characters without control characters.
+or `{"t": "paired", "ok": false, "message": "…"}`. `discovery_key` lets the device recognize the host on the local network ([04-transport](04-transport.md#discovery)). `push` is the Mac app's push address with the device's signing key as `sender`; it is absent when the Mac app isn't running or has no APNs token, and then arrives later over a channel or as a sealed push. The daemon answers `ok` only after the new device is stored, so the device can connect in device mode at once. Either way the daemon then closes the ticket, which ends the pairing connection. If the daemon cannot send the whole `ok` answer in time, it takes the enrollment back (the device's earlier record returns, or the new one is revoked); until the answer is written the new device can't connect and can't be revoked, and an enrollment left unanswered by a crash is taken back when the daemon starts. An answer that was sent but never read leaves the device paired at the Mac; pairing it again replaces the record, and `rca devices revoke` removes it. Enrollments run one at a time. Names are 1 to 64 characters without control characters.
 
 ### Events (daemon → device)
 
@@ -121,7 +121,7 @@ Text fields are already masked by the daemon ([06-security](06-security.md#maski
 
 ### Commands (device → daemon)
 
-Every command has `t: "cmd"`, `id`, `command_id` (UUIDv7, the same on every retry), `sent_at` and `op` (the command name from the table below), for example `{"t":"cmd","id":"7","command_id":"0193…","sent_at":1765700000123,"op":"turn.stop","s":"claude:6f1e…"}`. The daemon replies with `{"t":"result","id":..., "ok":true|false, "code"?:..., "data"?:...}`. A repeated `command_id` returns the stored result without running the command again.
+Every command has `t: "cmd"`, `id`, `command_id` (UUIDv7, the same on every retry; at most 64 characters, as is `id`), `sent_at` and `op` (the command name from the table below), for example `{"t":"cmd","id":"7","command_id":"0193…","sent_at":1765700000123,"op":"turn.stop","s":"claude:6f1e…"}`. The daemon replies with `{"t":"result","id":..., "ok":true|false, "code"?:..., "data"?:...}`. A repeated `command_id` returns the stored result without running the command again.
 
 | Command | Fields | Notes |
 | --- | --- | --- |

@@ -3,21 +3,61 @@
 //! Each tag is one registration with the system's mDNS responder, held for as long as the
 //! tag is announced. A tag that is already taken on the network is not renamed (a renamed
 //! tag is no tag): the registration fails instead, and [`Registration::run`] reports it.
+//!
+//! The responder's API blocks while it reads a reply, so each registration is followed on
+//! its own thread, never on the async runtime.
 
-/// One registered service instance; unregistered when dropped.
-pub struct Registration(imp::Handle);
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use tokio::sync::oneshot;
+
+/// One registered service instance; withdrawn when dropped.
+pub struct Registration {
+    stop: Arc<AtomicBool>,
+    failed: oneshot::Receiver<anyhow::Error>,
+}
 
 impl Registration {
     /// Registers `name` as an instance of `service_type` on `port`, with the TXT record
-    /// `v=1`.
-    pub fn new(name: &str, service_type: &str, port: u16) -> anyhow::Result<Self> {
-        imp::register(name, service_type, port).map(Self)
+    /// `v=1`, in the local domain. `held` is dropped once the registration is withdrawn.
+    pub fn new(
+        name: &str,
+        service_type: &str,
+        port: u16,
+        held: impl Send + 'static,
+    ) -> anyhow::Result<Self> {
+        let handle = imp::register(name, service_type, port)?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let (failed_tx, failed) = oneshot::channel();
+        let stopping = stop.clone();
+        std::thread::Builder::new()
+            .name("rca-bonjour".into())
+            .spawn(move || {
+                let held = held;
+                if let Err(e) = handle.follow(&stopping) {
+                    let _ = failed_tx.send(e);
+                }
+                // Withdrawn before `held` goes.
+                drop(handle);
+                drop(held);
+            })?;
+        Ok(Self { stop, failed })
     }
 
-    /// Follows the registration. Returns only when it failed or was withdrawn, for example
-    /// when another service took the name.
+    /// Resolves only when the registration failed or was withdrawn, for example when another
+    /// service took the name.
     pub async fn run(&mut self) -> anyhow::Error {
-        self.0.run().await
+        match (&mut self.failed).await {
+            Ok(e) => e,
+            Err(_) => anyhow::anyhow!("the registration ended"),
+        }
+    }
+}
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
     }
 }
 
@@ -25,11 +65,8 @@ impl Registration {
 mod imp {
     use std::cell::Cell;
     use std::ffi::{CString, c_char, c_int, c_void};
-    use std::os::fd::{AsRawFd, RawFd};
     use std::ptr;
-
-    use tokio::io::Interest;
-    use tokio::io::unix::AsyncFd;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     #[repr(C)]
     struct DnsServiceOpaque {
@@ -72,6 +109,8 @@ mod imp {
     const TXT: &[u8] = b"\x03v=1";
     /// Not an mDNS error code: the registration was withdrawn without one.
     const WITHDRAWN: i32 = 1;
+    /// How often the thread looks at its stop flag while nothing arrives.
+    const POLL_MS: c_int = 200;
 
     /// The first failure reported, if any. Several replies can arrive in one
     /// `DNSServiceProcessResult`: a later success must not hide an earlier failure.
@@ -93,41 +132,28 @@ mod imp {
         } else {
             return;
         };
-        // SAFETY: `context` is the handle's `Reply`, allocated with `Box::into_raw` and
-        // freed only after the reference is deallocated; replies are delivered only from
-        // `DNSServiceProcessResult`, on the task that owns the handle.
+        // SAFETY: `context` is the handle's `Reply`, from `Box::into_raw`, freed only after
+        // the reference is deallocated; replies are delivered only from
+        // `DNSServiceProcessResult`, on the thread that owns the handle.
         let reply = unsafe { &*context.cast::<Reply>() };
         if reply.get().is_none() {
             reply.set(Some(code));
         }
     }
 
-    struct Fd(RawFd);
-
-    impl AsRawFd for Fd {
-        fn as_raw_fd(&self) -> RawFd {
-            self.0
-        }
-    }
-
     pub struct Handle {
         sd: DnsServiceRef,
-        /// Watches the responder's socket, which `sd` owns. Dropped before `sd`.
-        fd: Option<AsyncFd<Fd>>,
         /// From `Box::into_raw`; the responder holds it as the callback context.
         reply: *mut Reply,
     }
 
-    // `sd` and `reply` are only used through `&mut self` or on drop, so by one thread at a
-    // time.
+    // Moved once to the thread that follows it, and used there only.
     unsafe impl Send for Handle {}
 
     impl Drop for Handle {
         fn drop(&mut self) {
-            self.fd = None;
-            // SAFETY: a reference DNSServiceRegister returned, deallocated once; it closes
-            // the socket, which is no longer watched. No reply arrives after this, so the
-            // context can be freed, once.
+            // SAFETY: a reference DNSServiceRegister returned, deallocated once. No reply
+            // arrives after this, so the context can be freed, once.
             unsafe {
                 DNSServiceRefDeallocate(self.sd);
                 drop(Box::from_raw(self.reply));
@@ -141,7 +167,7 @@ mod imp {
         let reply: *mut Reply = Box::into_raw(Box::new(Cell::new(None)));
         let mut sd: DnsServiceRef = ptr::null_mut();
         // SAFETY: valid C strings and TXT buffer for the call; the context stays valid until
-        // the reference is deallocated (see Drop). Registered in the local domain only.
+        // the reference is deallocated (see Drop).
         let err = unsafe {
             DNSServiceRegister(
                 &mut sd,
@@ -163,83 +189,52 @@ mod imp {
             drop(unsafe { Box::from_raw(reply) });
             anyhow::bail!("Bonjour registration failed ({err})");
         }
-        let mut handle = Handle {
-            sd,
-            fd: None,
-            reply,
-        };
-        // SAFETY: a live reference.
-        let fd = unsafe { DNSServiceRefSockFD(sd) };
-        anyhow::ensure!(fd >= 0, "no socket for the Bonjour registration");
-        // SAFETY: the socket stays open, and the same, until `sd` is deallocated, and the
-        // watch is dropped before that.
-        let watch = unsafe { AsyncFd::register_with_interest(Fd(fd), Interest::READABLE) };
-        handle.fd =
-            Some(watch.map_err(|_| anyhow::anyhow!("cannot watch the Bonjour registration"))?);
-        Ok(handle)
-    }
-
-    /// Whether `fd` has data now, without waiting.
-    fn has_data(fd: RawFd) -> std::io::Result<bool> {
-        let mut p = libc::pollfd {
-            fd,
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        loop {
-            // SAFETY: one valid pollfd, no wait.
-            let n = unsafe { libc::poll(&mut p, 1, 0) };
-            if n >= 0 {
-                return Ok(n > 0 && p.revents & (libc::POLLIN | libc::POLLHUP) != 0);
-            }
-            let e = std::io::Error::last_os_error();
-            if e.kind() != std::io::ErrorKind::Interrupted {
-                return Err(e);
-            }
-        }
+        Ok(Handle { sd, reply })
     }
 
     impl Handle {
-        pub async fn run(&mut self) -> anyhow::Error {
-            loop {
-                let fd = self.fd.as_ref().expect("watched while alive");
-                let mut ready = match fd.readable().await {
-                    Ok(r) => r,
-                    Err(e) => return e.into(),
+        /// Processes replies until a failure, or until `stop` is set. Blocks the thread.
+        pub fn follow(&self, stop: &AtomicBool) -> anyhow::Result<()> {
+            // SAFETY: a live reference.
+            let fd = unsafe { DNSServiceRefSockFD(self.sd) };
+            anyhow::ensure!(fd >= 0, "no socket for the Bonjour registration");
+            while !stop.load(Ordering::Relaxed) {
+                let mut p = libc::pollfd {
+                    fd,
+                    events: libc::POLLIN,
+                    revents: 0,
                 };
-                // Every reply waiting now, then wait for more. Checked before each call:
-                // `DNSServiceProcessResult` blocks when there is nothing to read, and
-                // readiness can be stale. The responder writes each reply whole.
-                loop {
-                    match has_data(fd.get_ref().0) {
-                        Ok(true) => {}
-                        Ok(false) => break,
-                        Err(e) => return e.into(),
+                // SAFETY: one valid pollfd.
+                let n = unsafe { libc::poll(&mut p, 1, POLL_MS) };
+                if n < 0 {
+                    let e = std::io::Error::last_os_error();
+                    if e.kind() == std::io::ErrorKind::Interrupted {
+                        continue;
                     }
-                    // SAFETY: a live reference whose socket has data.
-                    let err = unsafe { DNSServiceProcessResult(self.sd) };
-                    if err != 0 {
-                        return anyhow::anyhow!("the mDNS responder failed ({err})");
-                    }
-                    // SAFETY: the live context; no reply is being delivered now.
-                    match unsafe { (*self.reply).get() } {
-                        None => {}
-                        Some(WITHDRAWN) => {
-                            return anyhow::anyhow!("the registration was withdrawn");
-                        }
-                        Some(code) => {
-                            return anyhow::anyhow!("Bonjour registration failed ({code})");
-                        }
-                    }
+                    return Err(e.into());
                 }
-                ready.clear_ready();
+                if n == 0 {
+                    continue;
+                }
+                // SAFETY: a live reference, on its own thread, where blocking is fine.
+                let err = unsafe { DNSServiceProcessResult(self.sd) };
+                anyhow::ensure!(err == 0, "the mDNS responder failed ({err})");
+                // SAFETY: the live context; no reply is being delivered now.
+                match unsafe { (*self.reply).get() } {
+                    None => {}
+                    Some(WITHDRAWN) => anyhow::bail!("the registration was withdrawn"),
+                    Some(code) => anyhow::bail!("Bonjour registration failed ({code})"),
+                }
             }
+            Ok(())
         }
     }
 }
 
 #[cfg(not(target_os = "macos"))]
 mod imp {
+    use std::sync::atomic::AtomicBool;
+
     pub struct Handle;
 
     pub fn register(_: &str, _: &str, _: u16) -> anyhow::Result<Handle> {
@@ -247,8 +242,8 @@ mod imp {
     }
 
     impl Handle {
-        pub async fn run(&mut self) -> anyhow::Error {
-            std::future::pending().await
+        pub fn follow(&self, _: &AtomicBool) -> anyhow::Result<()> {
+            Ok(())
         }
     }
 }
@@ -262,12 +257,12 @@ mod tests {
     #[tokio::test]
     async fn a_taken_tag_fails() {
         let name = format!("rca-test-{}", std::process::id());
-        let mut first = Registration::new(&name, "_rca-test._tcp", 9).unwrap();
+        let mut first = Registration::new(&name, "_rca-test._tcp", 9, ()).unwrap();
         // Registered (probing done) before the second one asks for the name.
         let first_alive = tokio::time::timeout(Duration::from_secs(3), first.run())
             .await
             .is_err();
-        let mut second = Registration::new(&name, "_rca-test._tcp", 10).unwrap();
+        let mut second = Registration::new(&name, "_rca-test._tcp", 10, ()).unwrap();
         let second_failed = tokio::time::timeout(Duration::from_secs(10), second.run())
             .await
             .is_ok();

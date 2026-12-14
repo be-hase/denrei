@@ -385,6 +385,7 @@ impl Engine {
             stopped: false,
         };
         engine.recover()?;
+        engine.recover_enrollment()?;
         Ok(engine)
     }
 

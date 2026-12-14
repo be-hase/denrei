@@ -11,6 +11,8 @@ use crate::util::now_ms;
 
 const DISCOVERY_KEY: &str = "discovery_key";
 const LOCAL_PORT: &str = "local_port";
+/// A pairing whose answer isn't written yet: the device record and the one it replaced.
+const PENDING_ENROLLMENT: &str = "pending_enrollment";
 
 /// A device name as given, trimmed: 1 to 64 characters, none of them control characters
 /// (names are shown in terminals).
@@ -59,6 +61,53 @@ impl Engine {
         Ok(previous)
     }
 
+    /// Adds a device for a pairing whose answer isn't written yet. If the daemon stops
+    /// before `finish_enrollment`, the next start takes it back.
+    pub fn enroll_device(&mut self, rec: DeviceRec) -> anyhow::Result<Option<DeviceRec>> {
+        let previous = self.devices()?.into_iter().find(|d| d.id == rec.id);
+        self.store.set_meta(
+            PENDING_ENROLLMENT,
+            &serde_json::to_string(&(&rec, &previous))?,
+        )?;
+        match self.add_device(rec) {
+            Ok(p) => Ok(p),
+            Err(e) => {
+                self.finish_enrollment();
+                Err(e)
+            }
+        }
+    }
+
+    /// The pairing was answered, or taken back.
+    pub fn finish_enrollment(&mut self) {
+        if let Err(e) = self.store.set_meta(PENDING_ENROLLMENT, "") {
+            tracing::error!(error = %e, "cannot clear the pending enrollment");
+        }
+    }
+
+    /// At start: takes back a pairing the last daemon didn't finish answering.
+    pub(super) fn recover_enrollment(&mut self) -> anyhow::Result<()> {
+        let Some(text) = self
+            .store
+            .meta(PENDING_ENROLLMENT)?
+            .filter(|t| !t.is_empty())
+        else {
+            return Ok(());
+        };
+        match serde_json::from_str::<(DeviceRec, Option<DeviceRec>)>(&text) {
+            Ok((rec, previous)) => {
+                tracing::warn!(
+                    device = rec.name,
+                    "taking back a pairing that was never answered"
+                );
+                self.undo_add_device(&rec, previous)?;
+            }
+            Err(e) => tracing::error!(error = %e, "unreadable pending enrollment"),
+        }
+        self.finish_enrollment();
+        Ok(())
+    }
+
     /// Takes back an `add_device` whose pairing didn't complete: the earlier record of the
     /// same device comes back as it was, or a new device is revoked.
     /// The attempt is known by its `added_at`. Does nothing if the device was revoked or
@@ -104,7 +153,7 @@ impl Engine {
     }
 
     /// Finds an active device by name or id.
-    fn find_device(&self, which: &str) -> anyhow::Result<DeviceRec> {
+    pub(crate) fn find_device(&self, which: &str) -> anyhow::Result<DeviceRec> {
         let all: Vec<DeviceRec> = self
             .devices()?
             .into_iter()
@@ -230,6 +279,32 @@ mod tests {
         assert!(e.revoke_device("pad").is_err());
         assert!(e.device_revoked(&a.id));
         assert_ne!(e.discovery_key().unwrap(), key, "replaced on revocation");
+    }
+
+    #[test]
+    fn a_pairing_left_unanswered_is_taken_back_at_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("rca.db");
+        let a = rec("phone");
+        {
+            let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+            e.enroll_device(a.clone()).unwrap();
+            assert!(e.active_device(&a.id).is_some());
+            // The daemon stops before the answer is written.
+        }
+        let e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+        assert!(e.active_device(&a.id).is_none());
+
+        let b = rec("pad");
+        let mut e = e;
+        e.enroll_device(b.clone()).unwrap();
+        e.finish_enrollment();
+        drop(e);
+        let e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+        assert!(
+            e.active_device(&b.id).is_some(),
+            "an answered pairing stays"
+        );
     }
 
     #[test]

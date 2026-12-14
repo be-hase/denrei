@@ -136,18 +136,19 @@ impl PeerTask {
                                 register(&device_text);
                             }
                             e.device_seen(&device_text);
-                            Some(d.name)
+                            Some((d.name, d.added_at))
                         }
                         _ => None,
                     }
                 };
-                let Some(name) = name else {
+                let Some((name, enrolled_at)) = name else {
                     return self.refuse("this device is not paired").await;
                 };
                 tracing::info!(device = name, "device connected");
                 let client = Client {
                     name,
                     paired_id: Some(device_text),
+                    enrolled_at: Some(enrolled_at),
                 };
                 serve_client(
                     self.ctx.engine.clone(),
@@ -350,7 +351,7 @@ impl PeerTask {
         let previous = self
             .ctx
             .pairing
-            .enroll(ticket, || lock(&self.ctx.engine).add_device(rec.clone()))?;
+            .enroll(ticket, || lock(&self.ctx.engine).enroll_device(rec.clone()))?;
         Ok(Enrolled {
             engine: self.ctx.engine.clone(),
             rec,
@@ -375,12 +376,13 @@ struct Enrolled {
 
 impl Drop for Enrolled {
     fn drop(&mut self) {
-        if self.confirmed {
-            return;
+        let mut e = lock(&self.engine);
+        if !self.confirmed
+            && let Err(err) = e.undo_add_device(&self.rec, self.previous.take())
+        {
+            tracing::error!(error = %err, "cannot take back an unfinished pairing");
         }
-        if let Err(e) = lock(&self.engine).undo_add_device(&self.rec, self.previous.take()) {
-            tracing::error!(error = %e, "cannot take back an unfinished pairing");
-        }
+        e.finish_enrollment();
     }
 }
 
