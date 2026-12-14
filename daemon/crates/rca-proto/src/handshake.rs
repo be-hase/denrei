@@ -301,6 +301,7 @@ pub struct Channel {
     send_seq: u64,
     sent_bytes: u64,
     recv_next: u64,
+    recv_bytes: u64,
     peer_ack: u64,
 }
 
@@ -347,6 +348,7 @@ impl Channel {
             send_seq: 0,
             sent_bytes: 0,
             recv_next: 0,
+            recv_bytes: 0,
             peer_ack: 0,
         }
     }
@@ -436,6 +438,10 @@ impl Channel {
         if ack > self.send_seq {
             return Err(ProtoError::Malformed("ack"));
         }
+        if self.recv_bytes + pt.len() as u64 > MAX_KEY_BYTES {
+            return Err(ProtoError::Exhausted);
+        }
+        self.recv_bytes += pt.len() as u64;
         self.recv_next += 1;
         self.peer_ack = self.peer_ack.max(ack);
         Ok(Some(pt))

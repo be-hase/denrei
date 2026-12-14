@@ -620,14 +620,26 @@ async fn pair_wait(
             ev = events.recv() => match ev {
                 Some(PairEvent::Candidate { name, model, words, reply }) => {
                     write_json(wr, &LocalReply::PairCandidate { name, model, words: words.to_vec() }).await?;
-                    // The user's answer, or nothing if `rca pair` went away.
+                    // The user's answer, or no if `rca pair` went away. The pairing may end
+                    // meanwhile (the device left), and the wait has its deadline.
                     let ok = loop {
-                        match lines.next().await {
-                            Ok(Some(line)) => match serde_json::from_str::<LocalRequest>(&line) {
-                                Ok(LocalRequest::PairConfirm { ok }) => break ok,
-                                _ => continue,
+                        tokio::select! {
+                            line = lines.next() => match line {
+                                Ok(Some(line)) => match serde_json::from_str::<LocalRequest>(&line) {
+                                    Ok(LocalRequest::PairConfirm { ok }) => break ok,
+                                    _ => continue,
+                                },
+                                _ => break false,
                             },
-                            _ => break false,
+                            ev = events.recv() => match ev {
+                                Some(PairEvent::Done { ok, message }) => {
+                                    write_json(wr, &LocalReply::PairDone { ok, message }).await?;
+                                    return Ok(());
+                                }
+                                Some(PairEvent::Candidate { .. }) => continue,
+                                None => return Ok(()),
+                            },
+                            () = tokio::time::sleep_until(deadline) => break false,
                         }
                     };
                     let _ = reply.send(ok);

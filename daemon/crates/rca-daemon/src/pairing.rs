@@ -68,10 +68,16 @@ impl Pairing {
     }
 
     /// The ticket for a pairing handshake, once: a second device gets nothing.
-    pub fn claim(&self) -> Option<([u8; 32], mpsc::Sender<PairEvent>)> {
+    /// `hash` is the ticket hash the relay saw on the connection: a connection admitted with
+    /// an earlier ticket can't take a newer one.
+    pub fn claim(&self, hash: Option<&str>) -> Option<([u8; 32], mpsc::Sender<PairEvent>)> {
         let mut slot = self.lock();
         let s = slot.as_mut()?;
-        if s.claimed || Instant::now() > s.expires || s.events.is_closed() {
+        if s.claimed
+            || Instant::now() > s.expires
+            || s.events.is_closed()
+            || hash != Some(ticket_hash(&s.ticket).as_str())
+        {
             return None;
         }
         s.claimed = true;
@@ -270,10 +276,13 @@ mod tests {
         let p = Pairing::default();
         let (t, _rx) = p.open();
         assert!(p.open_ticket().is_some());
-        assert_eq!(p.claim().unwrap().0, t);
-        assert!(p.claim().is_none());
+        let h = ticket_hash(&t);
+        assert!(p.claim(None).is_none());
+        assert!(p.claim(Some("an earlier ticket")).is_none());
+        assert_eq!(p.claim(Some(&h)).unwrap().0, t);
+        assert!(p.claim(Some(&h)).is_none());
         assert!(p.open_ticket().is_none());
         p.close(&t);
-        assert!(p.claim().is_none());
+        assert!(p.claim(Some(&h)).is_none());
     }
 }

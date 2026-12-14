@@ -50,7 +50,8 @@ impl Engine {
         self.revoked_devices.contains(id)
     }
 
-    pub fn add_device(&mut self, mut rec: DeviceRec) -> anyhow::Result<()> {
+    /// Adds (or re-adds) a device. Returns the record it replaced, for `undo_add_device`.
+    pub fn add_device(&mut self, mut rec: DeviceRec) -> anyhow::Result<Option<DeviceRec>> {
         rec.name = check_device_name(&rec.name)?;
         rec.model.retain(|c| !c.is_control());
         if self
@@ -60,9 +61,26 @@ impl Engine {
         {
             bail!("a device named {:?} is already paired", rec.name);
         }
+        let previous = self.devices()?.into_iter().find(|d| d.id == rec.id);
         self.store.put_device(&rec)?;
         self.revoked_devices.remove(&rec.id);
-        self.bump_list_version()
+        self.bump_list_version()?;
+        Ok(previous)
+    }
+
+    /// Takes back an `add_device` whose pairing didn't complete: the earlier record of the
+    /// same device comes back as it was, or a new device is revoked.
+    pub fn undo_add_device(&mut self, id: &str, previous: Option<DeviceRec>) -> anyhow::Result<()> {
+        match previous {
+            Some(prev) => {
+                if prev.revoked_at.is_some() {
+                    self.revoked_devices.insert(prev.id.clone());
+                }
+                self.store.put_device(&prev)?;
+                self.bump_list_version()
+            }
+            None => self.revoke_device(id).map(|_| ()),
+        }
     }
 
     /// Finds an active device by name or id.
@@ -219,5 +237,27 @@ mod tests {
         assert!(body2.devices[0].revoked);
         assert!(body2.version > body.version);
         assert!(e.revoke_device("pad").is_err());
+        assert!(e.device_revoked(&a.id));
+    }
+
+    #[test]
+    fn an_unfinished_pairing_is_taken_back() {
+        let mut e = Engine::new(Config::default(), Store::open_in_memory().unwrap()).unwrap();
+        // A new device: revoked again.
+        let a = rec("phone");
+        let prev = e.add_device(a.clone()).unwrap();
+        assert!(prev.is_none());
+        e.undo_add_device(&a.id, prev).unwrap();
+        assert!(e.active_device(&a.id).is_none());
+        // A device paired before: its earlier record comes back.
+        let b = rec("pad");
+        e.add_device(b.clone()).unwrap();
+        let mut again = b.clone();
+        again.name = "pad two".into();
+        let prev = e.add_device(again).unwrap();
+        assert_eq!(prev.as_ref().map(|d| d.name.as_str()), Some("pad"));
+        e.undo_add_device(&b.id, prev).unwrap();
+        assert_eq!(e.active_device(&b.id).unwrap().name, "pad");
+        assert!(!e.device_revoked(&b.id));
     }
 }

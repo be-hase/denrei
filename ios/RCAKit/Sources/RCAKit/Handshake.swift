@@ -49,18 +49,18 @@ public enum HandshakeMode: UInt8, Sendable {
     case pairing = 1
 }
 
-/// Ephemeral key and nonce for one handshake. Random in use; fixed in test vectors.
-public struct Ephemeral: Sendable {
-    public let key: P256.KeyAgreement.PrivateKey
-    public let nonce: Data
+/// Ephemeral key and nonce for one handshake. Random in use; fixed only in tests, so it isn't public.
+struct Ephemeral: Sendable {
+    let key: P256.KeyAgreement.PrivateKey
+    let nonce: Data
 
-    public init(key: P256.KeyAgreement.PrivateKey, nonce: Data) {
+    init(key: P256.KeyAgreement.PrivateKey, nonce: Data) {
         precondition(nonce.count == 32, "handshake nonces are 32 bytes")
         self.key = key
         self.nonce = nonce
     }
 
-    public static func random() -> Ephemeral {
+    static func random() -> Ephemeral {
         var rng = SystemRandomNumberGenerator()
         return Ephemeral(key: .init(), nonce: Data((0..<32).map { _ in UInt8.random(in: .min ... .max, using: &rng) }))
     }
@@ -82,24 +82,32 @@ public enum HostCheck: Sendable {
 }
 
 /// Device side of the handshake, after sending M1.
-public struct DeviceHandshake: Sendable {
+///
+/// Noncopyable, and `finish` consumes it: finishing twice would make two channels with the
+/// same keys, both counting records from zero, and so reuse AES-GCM nonces.
+public struct DeviceHandshake: ~Copyable, Sendable {
     public let mode: HandshakeMode
     let hostKey: P256.Signing.PublicKey
     let deviceID: KeyID
     let ephemeral: Ephemeral
+    /// The message to send.
+    public let m1: Data
 
-    /// Starts a handshake with a host whose key is pinned. Returns the state and M1.
-    public static func start(
-        mode: HandshakeMode, hostKey: P256.Signing.PublicKey, deviceID: KeyID,
-        ephemeral: Ephemeral = .random()
-    ) -> (DeviceHandshake, m1: Data) {
-        let m1 = Data([Handshake.typeM1, Handshake.version, mode.rawValue])
-            + deviceID.bytes + ephemeral.publicKey + ephemeral.nonce
-        return (DeviceHandshake(mode: mode, hostKey: hostKey, deviceID: deviceID, ephemeral: ephemeral), m1)
+    /// Starts a handshake with a host whose key is pinned. Send `m1`.
+    public static func start(mode: HandshakeMode, hostKey: P256.Signing.PublicKey, deviceID: KeyID) -> Self {
+        start(mode: mode, hostKey: hostKey, deviceID: deviceID, ephemeral: .random())
     }
 
-    /// Checks M2 and returns M3 and the channel.
-    public func finish(m2: Data, auth: DeviceAuth) throws(RCAError) -> (m3: Data, channel: Channel) {
+    static func start(
+        mode: HandshakeMode, hostKey: P256.Signing.PublicKey, deviceID: KeyID, ephemeral: Ephemeral
+    ) -> Self {
+        let m1 = Data([Handshake.typeM1, Handshake.version, mode.rawValue])
+            + deviceID.bytes + ephemeral.publicKey + ephemeral.nonce
+        return Self(mode: mode, hostKey: hostKey, deviceID: deviceID, ephemeral: ephemeral, m1: m1)
+    }
+
+    /// Checks M2 and returns M3 and the channel. Consumes the handshake, even on failure.
+    public consuming func finish(m2: Data, auth: DeviceAuth) throws(RCAError) -> (m3: Data, channel: Channel) {
         let m2 = [UInt8](m2)
         if m2.first == Handshake.typeAbort {
             throw .aborted(String(decoding: m2.dropFirst(), as: UTF8.self))
@@ -124,12 +132,15 @@ public struct DeviceHandshake: Sendable {
     }
 }
 
-/// Host side of the handshake, after sending M2.
-public struct HostHandshake: Sendable {
+/// Host side of the handshake, after sending M2. Noncopyable for the same reason as
+/// `DeviceHandshake`.
+public struct HostHandshake: ~Copyable, Sendable {
     public let mode: HandshakeMode
     public let deviceID: KeyID
     let th3: Data
     let shared: Data
+    /// The message to send.
+    public let m2: Data
 
     /// Peeks at M1 without answering it: the mode and the claimed device id.
     public static func peek(m1: Data) throws(RCAError) -> (mode: HandshakeMode, deviceID: KeyID) {
@@ -140,10 +151,12 @@ public struct HostHandshake: Sendable {
         return (mode, try KeyID(bytes: m1[3..<19]))
     }
 
-    /// Answers M1 with M2.
-    public static func respond(
-        hostKey: some MessageSigner, m1: Data, ephemeral: Ephemeral = .random()
-    ) throws(RCAError) -> (HostHandshake, m2: Data) {
+    /// Answers M1. Send `m2`.
+    public static func respond(hostKey: some MessageSigner, m1: Data) throws(RCAError) -> Self {
+        try respond(hostKey: hostKey, m1: m1, ephemeral: .random())
+    }
+
+    static func respond(hostKey: some MessageSigner, m1: Data, ephemeral: Ephemeral) throws(RCAError) -> Self {
         let (mode, deviceID) = try peek(m1: m1)
         let m1 = [UInt8](m1)
         let (eD, nD) = (Data(m1[19..<84]), Data(m1[84..<116]))
@@ -154,11 +167,11 @@ public struct HostHandshake: Sendable {
         let th3 = sha256(th2, sigH)
         let shared = try Handshake.ecdh(ephemeral.key, eD)
         let m2 = Data([Handshake.typeM2]) + eH + ephemeral.nonce + sigH
-        return (HostHandshake(mode: mode, deviceID: deviceID, th3: th3, shared: shared), m2)
+        return Self(mode: mode, deviceID: deviceID, th3: th3, shared: shared, m2: m2)
     }
 
-    /// Checks M3 and returns the channel.
-    public func finish(m3: Data, check: HostCheck) throws(RCAError) -> Channel {
+    /// Checks M3 and returns the channel. Consumes the handshake, even on failure.
+    public consuming func finish(m3: Data, check: HostCheck) throws(RCAError) -> Channel {
         guard m3.first == Handshake.typeM3 else { throw .malformed("m3") }
         let proof = Data(m3.dropFirst())
         switch (mode, check) {

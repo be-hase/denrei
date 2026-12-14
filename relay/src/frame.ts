@@ -45,7 +45,7 @@ export type Control =
   | { t: "auth"; key?: string; sig: string }
   | { t: "pair_auth"; hash: string }
   | { t: "ready"; peer?: string }
-  | { t: "peer"; peer: string; device?: string; online: boolean; pairing: boolean }
+  | { t: "peer"; peer: string; device?: string; online: boolean; pairing: boolean; ticket?: string }
   | { t: "host"; online: boolean }
   | { t: "devices"; list: string; sig: string }
   | { t: "pair_open"; hash: string; ttl: number }

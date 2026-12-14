@@ -515,8 +515,14 @@ impl Engine {
             at: now_ms(),
             body,
         };
+        // `by` is an enum in session events but a device name in approval events.
+        let keep: Vec<&str> = ROUTING_KEYS
+            .iter()
+            .copied()
+            .filter(|k| !(*k == "by" && matches!(ev.body, EventBody::ApprovalResolved { .. })))
+            .collect();
         let masked = serde_json::to_value(&ev.body).ok().and_then(|mut v| {
-            self.redactor.value_keeping(&mut v, ROUTING_KEYS);
+            self.redactor.value_keeping(&mut v, &keep);
             serde_json::from_value::<EventBody>(v).ok()
         });
         match masked {

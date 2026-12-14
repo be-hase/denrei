@@ -392,6 +392,7 @@ export class HostRoom extends DurableObject<Env> {
   private peerMessage(att: Attachment, online: boolean): Uint8Array {
     const msg: Control = { t: "peer", peer: att.peer!, online, pairing: att.role === "pair" };
     if (att.device) msg.device = att.device;
+    if (att.ticket) msg.ticket = att.ticket;
     return control(msg, decodeId(att.peer!)!);
   }
 
@@ -427,7 +428,10 @@ export class HostRoom extends DurableObject<Env> {
       }
       case "pair_close": {
         // With a hash, only that ticket (and its connection) ends: a newer one stays.
-        const hash = typeof msg.hash === "string" ? msg.hash : undefined;
+        if (msg.hash !== undefined && (typeof msg.hash !== "string" || unb64(msg.hash)?.length !== 32)) {
+          return fail("bad_request", "pair_close");
+        }
+        const hash = msg.hash as string | undefined;
         const ticket = await this.ctx.storage.get<StoredTicket>("ticket");
         if (ticket && (hash === undefined || ticket.hash === hash)) await this.ctx.storage.delete("ticket");
         this.closePairing(hash);

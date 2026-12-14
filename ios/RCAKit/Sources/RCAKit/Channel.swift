@@ -28,7 +28,8 @@ public struct ChannelKeys: Sendable {
 
 /// An established channel: keys and record sequence numbers.
 ///
-/// A reference type on purpose: copying the sequence state would reuse nonces.
+/// A reference type on purpose: copying the sequence state would reuse nonces. Only a
+/// handshake's consuming `finish` creates one, so each set of keys has exactly one channel.
 public final class Channel {
     public enum Role: Sendable { case device, host }
 
@@ -55,6 +56,7 @@ public final class Channel {
     var sendSeq: UInt64 = 0
     var sentBytes: UInt64 = 0
     var recvNext: UInt64 = 0
+    var recvBytes: UInt64 = 0
     /// Records the peer has acknowledged: the next seq it expects from us.
     public private(set) var peerAck: UInt64 = 0
 
@@ -115,6 +117,9 @@ public final class Channel {
         else { throw .crypto }
         // `ack` is the next seq the peer expects from us: it can't exceed what we sent.
         guard ack <= sendSeq else { throw .malformed("ack") }
+        // The peer's key carries at most `maxKeyBytes` too: a sender past it is misbehaving.
+        guard recvBytes + UInt64(plaintext.count) <= Self.maxKeyBytes else { throw .exhausted }
+        recvBytes += UInt64(plaintext.count)
         recvNext += 1
         peerAck = max(peerAck, ack)
         return plaintext

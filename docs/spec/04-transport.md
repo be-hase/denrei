@@ -73,7 +73,7 @@ Control messages (`t` is the type; binary values are base64url without padding, 
 | `auth` | endpoint → relay | `sig`, `key` (daemon only) | Answer to the challenge |
 | `pair_auth` | pairing device → relay | `hash` | `SHA-256(T)` of the open ticket |
 | `ready` | relay → endpoint | `peer` (devices) | Authenticated |
-| `peer` | relay → daemon | `peer`, `device`, `online`, `pairing` | A device connection came or went. Sent for every connection already open when the daemon connects |
+| `peer` | relay → daemon | `peer`, `device`, `online`, `pairing`, `ticket` | A device connection came or went. Sent for every connection already open when the daemon connects. `ticket` is the hash of the ticket a pairing connection presented: the daemon pairs it only with that ticket, never a newer one |
 | `host` | relay → device | `online` | Whether the daemon is connected |
 | `devices` | daemon → relay | `list`, `sig` | Upload the signed device list ([06-security](06-security.md#relay-authorization)). Connections of devices no longer in it are closed. A list that isn't newer than the one held is ignored |
 | `pair_open` | daemon → relay | `hash`, `ttl` | Open the pairing ticket (at most 300 s) |

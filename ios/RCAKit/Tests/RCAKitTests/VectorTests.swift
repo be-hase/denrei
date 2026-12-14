@@ -33,7 +33,8 @@ import Testing
         #expect(hs.nD.count == 32 && hs.nH.count == 32)
 
         // Device side: M1 is deterministic; M2 comes from the vector.
-        let (d, m1) = DeviceHandshake.start(mode: mode, hostKey: host.publicKey, deviceID: deviceID, ephemeral: eD)
+        let d = DeviceHandshake.start(mode: mode, hostKey: host.publicKey, deviceID: deviceID, ephemeral: eD)
+        let m1 = d.m1
         #expect(m1 == hs.m1)
         let peeked = try HostHandshake.peek(m1: m1)
         #expect(peeked.mode == mode && peeked.deviceID == deviceID)
@@ -73,15 +74,18 @@ import Testing
 
         // Host side, signing with the vector's sigH so its M2 matches byte for byte.
         let fixed = FixedSigner(publicKey: host.publicKey, signature: sigH)
-        let (h, hostM2) = try HostHandshake.respond(hostKey: fixed, m1: hs.m1, ephemeral: eH)
-        #expect(hostM2 == hs.m2)
+        let h = try HostHandshake.respond(hostKey: fixed, m1: hs.m1, ephemeral: eH)
+        #expect(h.m2 == hs.m2)
         let check: HostCheck = mode == .device ? .key(device.publicKey) : .ticket(hs.ticket!)
         let hc = try h.finish(m3: hs.m3, check: check)
-        #expect(try h.finish(m3: m3, check: check).channelID == hs.channel_id)
         #expect(hc.channelID == hs.channel_id && hc.th3 == hs.th3 && hc.resume == hs.resume)
+        // Our own M3 is accepted too (a fresh host state: `finish` consumed the first).
+        let again = try HostHandshake.respond(hostKey: fixed, m1: hs.m1, ephemeral: eH)
+        let ourM3Channel = try again.finish(m3: m3, check: check)
+        #expect(ourM3Channel.channelID == hs.channel_id)
 
         // A real host signature differs, but still matches the vector's other bytes.
-        let (_, randomM2) = try HostHandshake.respond(hostKey: host, m1: hs.m1, ephemeral: eH)
+        let randomM2 = try HostHandshake.respond(hostKey: host, m1: hs.m1, ephemeral: eH).m2
         #expect(randomM2.prefix(98) == hs.m2.prefix(98))
 
         // Records in both directions: AES-GCM is deterministic for a given key and nonce.
@@ -188,7 +192,7 @@ import Testing
         let control = try Frame.decode(v.relay.frames[2].frame).controlMessage()
         let peer = try KeyID(bytes: v.relay.frames[2].peer).text
         let device = KeyID(publicKey: v.signingKey("device").publicKey).text
-        #expect(control == .peer(peer: peer, device: device, online: true, pairing: false))
+        #expect(control == .peer(peer: peer, device: device, online: true, pairing: false, ticket: nil))
         #expect(throws: RCAError.malformed("not a control frame")) { try Frame.decode(v.relay.frames[0].frame).controlMessage() }
 
         for bad in v.relay.invalid_frames {

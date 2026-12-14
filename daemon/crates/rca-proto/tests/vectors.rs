@@ -305,6 +305,7 @@ fn relay_vectors() -> Value {
             device: Some(encode_id(&device_id)),
             online: true,
             pairing: false,
+            ticket: None,
         },
     );
     json!({

@@ -219,6 +219,7 @@ async function main() {
   const pReady = await p.ctl("ready");
   const pPeer = await h2.next((m) => m.json?.t === "peer" && m.json.pairing === true);
   assert.equal(pPeer.json!.peer, pReady.json!.peer);
+  assert.equal(pPeer.json!.ticket, b64(hash));
   p.send(data("\x01pair"));
   const pUp = await h2.next((m) => m.kind === KIND_DATA);
   assert.equal(pUp.flags & FLAG_PAIRING, FLAG_PAIRING);

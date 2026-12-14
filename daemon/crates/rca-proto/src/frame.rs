@@ -111,6 +111,9 @@ pub enum Control {
         online: bool,
         #[serde(default)]
         pairing: bool,
+        /// For pairing connections: the hash of the ticket they presented (base64url).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ticket: Option<String>,
     },
     /// Relay → device: whether the daemon is connected.
     Host { online: bool },
@@ -184,6 +187,7 @@ mod tests {
                 device: None,
                 online: true,
                 pairing: false,
+                ticket: None,
             },
         );
         assert_eq!(

@@ -9,11 +9,12 @@
 //! A separate writer task paces and writes, so a slow write never stops the reading.
 
 use std::collections::{HashMap, VecDeque};
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, bail};
-use futures_util::stream::SplitSink;
+use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
 use rand_core::OsRng;
 use rca_proto::frame::{Control, FLAG_PAIRING, Frame, KIND_CONTROL, KIND_DATA, PeerId};
@@ -24,6 +25,7 @@ use rca_proto::ids::{
     b64, decode_id, encode_id, id_of, parse_pub, relay_auth_message, sha256, sign, unb64,
 };
 use rca_proto::{ProtoError, ServerMessage, fingerprint};
+use tokio::sync::mpsc::OwnedPermit;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, timeout};
@@ -142,6 +144,8 @@ enum Out {
 struct Peer {
     device: Option<String>,
     pairing: bool,
+    /// For pairing connections: the hash of the ticket the relay admitted them with.
+    ticket: Option<String>,
     tx: Option<mpsc::Sender<Vec<u8>>>,
     task: Option<JoinHandle<()>>,
 }
@@ -164,6 +168,13 @@ fn control_frame(msg: &Control) -> Message {
 
 type Ws =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+/// A message for the writer. Data for a device is dropped there if the device was revoked
+/// after it was queued.
+struct WriteItem {
+    msg: Message,
+    device: Option<String>,
+}
 
 /// Keeps the host's writes within the relay's rate budget.
 struct Pacer {
@@ -202,20 +213,36 @@ impl Pacer {
 
 /// Writes queued messages in order, paced, each within `WRITE_TIMEOUT`.
 async fn writer(
+    engine: SharedEngine,
     mut sink: SplitSink<Ws, Message>,
-    mut rx: mpsc::Receiver<Message>,
+    mut rx: mpsc::Receiver<WriteItem>,
 ) -> anyhow::Result<()> {
     let mut pacer = Pacer::new();
-    while let Some(msg) = rx.recv().await {
-        if let Message::Binary(b) = &msg {
+    while let Some(item) = rx.recv().await {
+        if let Message::Binary(b) = &item.msg {
             pacer.wait(b.len()).await;
         }
-        timeout(WRITE_TIMEOUT, sink.send(msg))
+        if let Some(d) = &item.device
+            && lock(&engine).device_revoked(d)
+        {
+            continue;
+        }
+        timeout(WRITE_TIMEOUT, sink.send(item.msg))
             .await
             .context("writing to the relay timed out")??;
     }
     let _ = timeout(Duration::from_secs(2), sink.close()).await;
     Ok(())
+}
+
+/// Waits for room at the writer, then for `next`: work is taken only when it can be written
+/// without waiting, so reading from the relay never stops behind a write.
+async fn with_room<F: Future>(
+    wr: &mpsc::Sender<WriteItem>,
+    next: F,
+) -> (Option<OwnedPermit<WriteItem>>, F::Output) {
+    let permit = wr.clone().reserve_owned().await.ok();
+    (permit, next.await)
 }
 
 fn list_digest(text: &str) -> String {
@@ -224,7 +251,9 @@ fn list_digest(text: &str) -> String {
 
 struct Link {
     ctx: Arc<RelayCtx>,
-    wr: mpsc::Sender<Message>,
+    wr: mpsc::Sender<WriteItem>,
+    /// Room already reserved at the writer.
+    spare: Option<OwnedPermit<WriteItem>>,
     peers: HashMap<PeerId, Peer>,
     /// Device lists sent and not yet acknowledged: version and digest.
     lists_sent: Vec<(u64, String)>,
@@ -233,15 +262,26 @@ struct Link {
 }
 
 impl Link {
-    async fn write(&mut self, msg: Message) -> anyhow::Result<()> {
-        self.wr
-            .send(msg)
-            .await
-            .map_err(|_| anyhow::anyhow!("the relay writer stopped"))
+    async fn write_item(&mut self, item: WriteItem) -> anyhow::Result<()> {
+        match self.spare.take() {
+            Some(permit) => {
+                permit.send(item);
+                Ok(())
+            }
+            None => self
+                .wr
+                .send(item)
+                .await
+                .map_err(|_| anyhow::anyhow!("the relay writer stopped")),
+        }
     }
 
     async fn control(&mut self, msg: &Control) -> anyhow::Result<()> {
-        self.write(control_frame(msg)).await
+        self.write_item(WriteItem {
+            msg: control_frame(msg),
+            device: None,
+        })
+        .await
     }
 
     async fn kick(&mut self, peer: PeerId) -> anyhow::Result<()> {
@@ -295,7 +335,7 @@ impl Link {
         let ours = self
             .lists_sent
             .iter()
-            .any(|(v, d)| *v == held && digest.as_ref().is_none_or(|g| g == d));
+            .any(|(v, d)| *v == held && digest.as_ref() == Some(d));
         if ours {
             self.lists_sent.retain(|(v, _)| *v > held);
             for (_, w) in self.list_waiters.extract_if(.., |(v, _)| *v <= held) {
@@ -330,15 +370,18 @@ impl Link {
                     // Nothing more for a peer that is gone.
                     return Ok(());
                 };
-                let revoked = p
-                    .device
+                let device = p.device.clone();
+                if device
                     .as_deref()
-                    .is_some_and(|d| lock(&self.ctx.engine).device_revoked(d));
-                if revoked {
+                    .is_some_and(|d| lock(&self.ctx.engine).device_revoked(d))
+                {
                     return self.kick(peer).await;
                 }
-                self.write(Message::Binary(Frame::data(peer, payload).encode().into()))
-                    .await
+                self.write_item(WriteItem {
+                    msg: Message::Binary(Frame::data(peer, payload).encode().into()),
+                    device,
+                })
+                .await
             }
             Out::Control(c) => self.control(&c).await,
             Out::Devices(w) => self.upload_devices(Some(w)).await,
@@ -423,10 +466,11 @@ async fn run(
     tracing::info!(relay = %ctx.url, "connected to the relay");
     let (sink, mut stream) = ws.split();
     let (wr, wr_rx) = mpsc::channel(WRITE_QUEUE);
-    let mut writer = tokio::spawn(writer(sink, wr_rx));
+    let mut writer = tokio::spawn(writer(ctx.engine.clone(), sink, wr_rx));
     let mut link = Link {
         ctx: ctx.clone(),
         wr,
+        spare: None,
         peers: HashMap::new(),
         lists_sent: Vec::new(),
         list_waiters: Vec::new(),
@@ -440,7 +484,7 @@ async fn serve_link(
     ctx: &Arc<RelayCtx>,
     cmds: &mut mpsc::UnboundedReceiver<LinkCmd>,
     link: &mut Link,
-    stream: &mut futures_util::stream::SplitStream<Ws>,
+    stream: &mut SplitStream<Ws>,
     writer: &mut JoinHandle<anyhow::Result<()>>,
 ) -> anyhow::Result<()> {
     link.upload_devices(None).await?;
@@ -452,6 +496,7 @@ async fn serve_link(
         .await?;
     }
 
+    let wr = link.wr.clone();
     let (out_tx, mut out_rx) = mpsc::channel::<Out>(PEER_QUEUE);
     let mut last_heard = Instant::now();
     let mut ping = tokio::time::interval(PING_EVERY);
@@ -482,10 +527,10 @@ async fn serve_link(
                 };
                 match frame.kind {
                     KIND_CONTROL => match frame.control_msg() {
-                        Ok(Control::Peer { peer, device, online, pairing }) => {
+                        Ok(Control::Peer { peer, device, online, pairing, ticket }) => {
                             let Ok(id) = decode_id(&peer) else { continue };
                             if online {
-                                link.peers.insert(id, Peer { device, pairing, tx: None, task: None });
+                                link.peers.insert(id, Peer { device, pairing, ticket, tx: None, task: None });
                             } else {
                                 link.peers.remove(&id);
                             }
@@ -518,6 +563,7 @@ async fn serve_link(
                         let peer = link.peers.entry(frame.peer).or_insert(Peer {
                             device: None,
                             pairing: pairing_flag,
+                            ticket: None,
                             tx: None,
                             task: None,
                         });
@@ -529,6 +575,7 @@ async fn serve_link(
                                 peer: frame.peer,
                                 device: peer.device.clone(),
                                 pairing: peer.pairing,
+                                ticket: peer.ticket.clone(),
                                 out: out_tx.clone(),
                             };
                             let out = out_tx.clone();
@@ -549,25 +596,34 @@ async fn serve_link(
                     _ => {}
                 }
             }
-            // Taken only while the writer has room, so reading never waits for a write.
-            Some(out) = out_rx.recv(), if link.wr.capacity() >= 4 => link.out(out).await?,
-            Some(cmd) = cmds.recv(), if link.wr.capacity() >= 4 => match cmd {
-                LinkCmd::Control(c) => {
-                    if let Control::Kick { peer } = &c
-                        && let Ok(id) = decode_id(peer)
-                    {
-                        link.peers.remove(&id);
-                    }
-                    link.control(&c).await?;
+            (permit, out) = with_room(&wr, out_rx.recv()) => {
+                link.spare = permit;
+                if let Some(out) = out {
+                    link.out(out).await?;
                 }
-                LinkCmd::UploadDevices => link.upload_devices(None).await?,
-            },
+            }
+            (permit, cmd) = with_room(&wr, cmds.recv()) => {
+                link.spare = permit;
+                match cmd {
+                    Some(LinkCmd::Control(c)) => {
+                        if let Control::Kick { peer } = &c
+                            && let Ok(id) = decode_id(peer)
+                        {
+                            link.peers.remove(&id);
+                        }
+                        link.control(&c).await?;
+                    }
+                    Some(LinkCmd::UploadDevices) => link.upload_devices(None).await?,
+                    // The daemon is going away.
+                    None => return Ok(()),
+                }
+            }
             _ = ping.tick() => {
                 if last_heard.elapsed() > SILENCE_LIMIT {
                     bail!("the relay stopped answering");
                 }
                 // A busy writer is traffic enough.
-                let _ = link.wr.try_send(Message::Text("ping".into()));
+                let _ = link.wr.try_send(WriteItem { msg: Message::Text("ping".into()), device: None });
             }
         }
     }
@@ -579,6 +635,8 @@ struct PeerTask {
     /// Device id the relay authenticated, for device connections.
     device: Option<String>,
     pairing: bool,
+    /// Ticket hash the relay admitted a pairing connection with.
+    ticket: Option<String>,
     out: mpsc::Sender<Out>,
 }
 
@@ -593,17 +651,6 @@ impl PeerTask {
     async fn refuse(&self, why: &str) -> anyhow::Result<()> {
         let _ = self.send_out(Out::Data(self.peer, abort(why))).await;
         bail!("handshake refused: {why}")
-    }
-
-    /// Ends this pairing: the slot if it is still ours, and the relay's ticket and pairing
-    /// connection for this ticket (a newer ticket is left alone).
-    async fn close_pairing(&self, ticket: &[u8; 32]) {
-        self.ctx.pairing.close(ticket);
-        let _ = self
-            .send_out(Out::Control(Control::PairClose {
-                hash: Some(ticket_hash(ticket)),
-            }))
-            .await;
     }
 
     async fn run(self, mut rx: mpsc::Receiver<Vec<u8>>) -> anyhow::Result<()> {
@@ -623,7 +670,7 @@ impl PeerTask {
         let device_text = encode_id(&device_id);
         // The relay authenticated device connections and marked pairing ones; the handshake
         // must agree with it.
-        let (check_key, ticket, events) = match mode {
+        match mode {
             Mode::Device => {
                 if self.pairing || self.device.as_deref() != Some(device_text.as_str()) {
                     return self
@@ -633,57 +680,8 @@ impl PeerTask {
                 let Some(rec) = lock(&self.ctx.engine).active_device(&device_text) else {
                     return self.refuse("this device is not paired").await;
                 };
-                (Some(parse_pub(&rec.sign_key)?), None, None)
-            }
-            Mode::Pairing => {
-                if !self.pairing {
-                    return self.refuse("pairing must use the pairing endpoint").await;
-                }
-                let Some((ticket, events)) = self.ctx.pairing.claim() else {
-                    return self.refuse("no pairing is waiting; run rca pair").await;
-                };
-                (None, Some(ticket), Some(events))
-            }
-        };
-        let (hs, m2) =
-            HostHandshake::respond(&self.ctx.keys.sign, &m1, Ephemeral::random(&mut OsRng))?;
-        self.send_out(Out::Data(self.peer, m2)).await?;
-        let m3 = timeout(HANDSHAKE_TIMEOUT, rx.recv())
-            .await
-            .context("no handshake reply")?
-            .context("peer left")?;
-        let check = match (&check_key, &ticket) {
-            (Some(k), _) => HostCheck::Key(k),
-            (None, Some(t)) => HostCheck::Ticket(t),
-            _ => unreachable!("one of them is set"),
-        };
-        let channel = match hs.finish(&m3, check) {
-            Ok(c) => c,
-            Err(_) => {
-                let refused = self.refuse("handshake failed").await;
-                if let (Some(t), Some(ev)) = (&ticket, &events) {
-                    let _ = ev.try_send(PairEvent::Done {
-                        ok: false,
-                        message: "the pairing handshake failed (wrong ticket?)".into(),
-                    });
-                    self.close_pairing(t).await;
-                }
-                return refused;
-            }
-        };
-        let mut io = ChannelIo {
-            channel,
-            rx,
-            out: self.out.clone(),
-            peer: self.peer,
-            inbox: VecDeque::new(),
-            unacked: 0,
-            unacked_bytes: 0,
-            ack_due: None,
-        };
-        match (ticket, events) {
-            (Some(ticket), Some(events)) => self.pair(&mut io, device_id, ticket, events).await,
-            _ => {
+                let key = parse_pub(&rec.sign_key)?;
+                let channel = self.handshake(&m1, &mut rx, HostCheck::Key(&key)).await?;
                 let name = {
                     let mut e = lock(&self.ctx.engine);
                     e.device_seen(&device_text);
@@ -696,40 +694,90 @@ impl PeerTask {
                     name,
                     paired_id: Some(device_text),
                 };
-                serve_client(self.ctx.engine.clone(), client, io).await
+                serve_client(
+                    self.ctx.engine.clone(),
+                    client,
+                    ChannelIo::new(&self, channel, rx),
+                )
+                .await
+            }
+            Mode::Pairing => {
+                if !self.pairing {
+                    return self.refuse("pairing must use the pairing endpoint").await;
+                }
+                let Some((ticket, events)) = self.ctx.pairing.claim(self.ticket.as_deref()) else {
+                    return self.refuse("no pairing is waiting; run rca pair").await;
+                };
+                // From the claim on, however it ends: `rca pair` learns the outcome, and the
+                // ticket and its pairing connection are closed (after the device's answer).
+                let result = self.pairing(&m1, rx, device_id, &ticket, &events).await;
+                let (ok, message) = match &result {
+                    Ok(name) => (true, format!("paired {name}")),
+                    Err(e) => (false, format!("{e:#}")),
+                };
+                let _ = events.send(PairEvent::Done { ok, message }).await;
+                self.ctx.pairing.close(&ticket);
+                let _ = self
+                    .send_out(Out::Control(Control::PairClose {
+                        hash: Some(ticket_hash(&ticket)),
+                    }))
+                    .await;
+                result.map(|_| ())
             }
         }
     }
 
-    async fn pair(
+    /// Answers M1 and checks M3.
+    async fn handshake(
         &self,
-        io: &mut ChannelIo,
+        m1: &[u8],
+        rx: &mut mpsc::Receiver<Vec<u8>>,
+        check: HostCheck<'_>,
+    ) -> anyhow::Result<Channel> {
+        let (hs, m2) =
+            HostHandshake::respond(&self.ctx.keys.sign, m1, Ephemeral::random(&mut OsRng))?;
+        self.send_out(Out::Data(self.peer, m2)).await?;
+        let m3 = timeout(HANDSHAKE_TIMEOUT, rx.recv())
+            .await
+            .context("no handshake reply")?
+            .context("peer left")?;
+        match hs.finish(&m3, check) {
+            Ok(c) => Ok(c),
+            Err(_) => self
+                .refuse("handshake failed")
+                .await
+                .map(|()| unreachable!()),
+        }
+    }
+
+    /// The pairing exchange after the claim. Returns the new device's name; the device has
+    /// been answered either way once the channel exists.
+    async fn pairing(
+        &self,
+        m1: &[u8],
+        mut rx: mpsc::Receiver<Vec<u8>>,
         device_id: rca_proto::ids::Id,
-        ticket: [u8; 32],
-        events: mpsc::Sender<PairEvent>,
-    ) -> anyhow::Result<()> {
-        let result = self.pair_inner(io, device_id, &ticket, &events).await;
-        let (ok, message) = match &result {
-            Ok(name) => (true, format!("paired {name}")),
-            Err(e) => (false, format!("{e:#}")),
-        };
+        ticket: &[u8; 32],
+        events: &mpsc::Sender<PairEvent>,
+    ) -> anyhow::Result<String> {
+        let channel = self
+            .handshake(m1, &mut rx, HostCheck::Ticket(ticket))
+            .await
+            .context("the pairing handshake failed (wrong ticket?)")?;
+        let mut io = ChannelIo::new(self, channel, rx);
+        let result = self.pair_inner(&mut io, device_id, ticket, events).await;
         let response = PairResponse {
             t: "paired".into(),
-            ok,
-            host: ok.then(|| PairedHost {
+            ok: result.is_ok(),
+            host: result.is_ok().then(|| PairedHost {
                 id: self.ctx.keys.id_text(),
                 name: lock(&self.ctx.engine).host_name().to_owned(),
                 box_key: b64(&self.ctx.keys.box_public()),
             }),
-            message: (!ok).then(|| message.clone()),
+            message: result.as_ref().err().map(|e| format!("{e:#}")),
         };
-        // In this order on the relay link: the answer, then the end of the ticket (which
-        // closes the pairing connection), then the peer's end.
-        let sent = io.send_json(&response).await;
-        let _ = events.send(PairEvent::Done { ok, message }).await;
-        self.close_pairing(&ticket).await;
-        sent?;
-        result.map(|_| ())
+        io.send_json(&response).await?;
+        result
     }
 
     /// Checks the device's request, asks the user, and adds the device once the relay holds
@@ -794,24 +842,31 @@ impl PeerTask {
             last_seen_at: None,
         };
         // Atomic with the ticket check: a newer `rca pair` can't slip in between.
-        self.ctx
+        let previous = self
+            .ctx
             .pairing
             .enroll(ticket, || lock(&self.ctx.engine).add_device(rec))?;
         let held = async {
             let (held_tx, held) = oneshot::channel();
             self.send_out(Out::Devices(held_tx)).await?;
-            anyhow::Ok(matches!(
-                timeout(LIST_ACK_TIMEOUT, held).await,
-                Ok(Ok(true))
-            ))
+            tokio::select! {
+                h = timeout(LIST_ACK_TIMEOUT, held) => {
+                    anyhow::ensure!(matches!(h, Ok(Ok(true))), "the relay did not confirm the new device list");
+                    Ok(())
+                }
+                _ = io.closed() => bail!("the device left"),
+            }
         }
         .await;
-        if !matches!(held, Ok(true)) {
-            // The device couldn't connect: don't keep it, and tell the relay so.
-            let _ = lock(&self.ctx.engine).revoke_device(&id);
+        if let Err(e) = held {
+            // Not completed: the device's earlier record comes back (or it is revoked), and
+            // the relay gets the corrected list.
+            if let Err(u) = lock(&self.ctx.engine).undo_add_device(&id, previous) {
+                tracing::error!(error = %u, "cannot take back an unfinished pairing");
+            }
             let (tx, _) = oneshot::channel();
             let _ = self.send_out(Out::Devices(tx)).await;
-            bail!("the relay did not confirm the new device list");
+            return Err(e);
         }
         Ok(name)
     }
@@ -833,19 +888,37 @@ pub struct ChannelIo {
 }
 
 impl ChannelIo {
-    async fn send_json<T: serde::Serialize>(&mut self, msg: &T) -> anyhow::Result<()> {
-        // Take in what arrived meanwhile (acknowledgements, mostly), so a long run of sends
-        // doesn't fill the input queue.
-        while let Ok(record) = self.rx.try_recv() {
-            self.accept(&record)?;
+    fn new(task: &PeerTask, channel: Channel, rx: mpsc::Receiver<Vec<u8>>) -> Self {
+        Self {
+            channel,
+            rx,
+            out: task.out.clone(),
+            peer: task.peer,
+            inbox: VecDeque::new(),
+            unacked: 0,
+            unacked_bytes: 0,
+            ack_due: None,
         }
+    }
+
+    async fn send_json<T: serde::Serialize>(&mut self, msg: &T) -> anyhow::Result<()> {
         let bytes = serde_json::to_vec(msg)?;
         // Room first: a sealed record that never leaves would leave a gap in the sequence.
-        let permit = self
-            .out
-            .reserve()
-            .await
-            .map_err(|_| anyhow::anyhow!("relay link closed"))?;
+        // Input keeps being taken in meanwhile (acknowledgements, mostly), so a long run of
+        // sends doesn't fill the input queue.
+        let out = self.out.clone();
+        let permit = loop {
+            while let Ok(record) = self.rx.try_recv() {
+                self.accept(&record)?;
+            }
+            tokio::select! {
+                p = out.reserve() => break p.map_err(|_| anyhow::anyhow!("relay link closed"))?,
+                r = self.rx.recv() => match r {
+                    Some(record) => self.accept(&record)?,
+                    None => bail!("the device left"),
+                },
+            }
+        };
         let record = self.channel.seal(&bytes)?;
         permit.send(Out::Data(self.peer, record));
         // Every record carries the current ack.
