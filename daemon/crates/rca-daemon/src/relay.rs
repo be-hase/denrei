@@ -266,7 +266,7 @@ struct Link {
     /// Device lists sent and not yet acknowledged: version and digest.
     lists_sent: Vec<(u64, String)>,
     /// Who waits for the relay to hold a list version.
-    list_waiters: Vec<(u64, oneshot::Sender<bool>)>,
+    list_waiters: Vec<(u64, String, oneshot::Sender<bool>)>,
 }
 
 impl Link {
@@ -317,11 +317,11 @@ impl Link {
         waiter: Option<oneshot::Sender<bool>>,
     ) -> anyhow::Result<()> {
         let list = lock(&self.ctx.engine).device_list(&self.ctx.keys.sign, &self.ctx.keys.id)?;
-        self.lists_sent
-            .push((list.version, list_digest(&list.text)));
+        let digest = list_digest(&list.text);
         if let Some(w) = waiter {
-            self.list_waiters.push((list.version, w));
+            self.list_waiters.push((list.version, digest.clone(), w));
         }
+        self.lists_sent.push((list.version, digest));
         // Peers of devices no longer paired go first: nothing more reaches them.
         let revoked: Vec<PeerId> = {
             let e = lock(&self.ctx.engine);
@@ -359,9 +359,12 @@ impl Link {
             .lists_sent
             .iter()
             .any(|(v, d)| *v == held && *d == digest);
+        // Settled by this ack: older lists, and this one. Another list of the same version
+        // (sent when the version couldn't be raised) is still to be answered.
+        let settled = |v: u64, d: &str| v < held || (v == held && d == digest);
         if ours {
-            self.lists_sent.retain(|(v, _)| *v > held);
-            for (_, w) in self.list_waiters.extract_if(.., |(v, _)| *v <= held) {
+            self.lists_sent.retain(|(v, d)| !settled(*v, d));
+            for (_, _, w) in self.list_waiters.extract_if(.., |(v, d, _)| settled(*v, d)) {
                 let _ = w.send(true);
             }
         } else if self.lists_sent.iter().all(|(v, _)| *v <= held) {
@@ -380,7 +383,7 @@ impl Link {
 
     fn lists_failed(&mut self) {
         self.lists_sent.clear();
-        for (_, w) in self.list_waiters.drain(..) {
+        for (_, _, w) in self.list_waiters.drain(..) {
             let _ = w.send(false);
         }
     }

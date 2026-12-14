@@ -244,7 +244,11 @@ async function main() {
     await p3.open();
     p3.send(control({ t: "pair_auth", hash: b64(hash) }));
     await p3.ctl("ready");
+    // The same ticket again (a daemon reconnect) keeps the connection.
     h2.send(control({ t: "pair_open", hash: b64(hash), ttl: 60 }));
+    await h2.next((m) => m.json?.t === "ack" && m.json.what === "pair_open");
+    assert.equal(p3.closed, undefined);
+    h2.send(control({ t: "pair_open", hash: b64(new Uint8Array(32).fill(9)), ttl: 60 }));
     await h2.next((m) => m.json?.t === "ack" && m.json.what === "pair_open");
     assert.equal(await p3.waitClose(), 4009);
     h2.send(control({ t: "pair_close" }));

@@ -421,10 +421,16 @@ export class HostRoom extends DurableObject<Env> {
         const hash = typeof msg.hash === "string" ? unb64(msg.hash) : null;
         const ttl = typeof msg.ttl === "number" ? Math.min(Math.max(msg.ttl, 1), MAX_TICKET_TTL_S) : MAX_TICKET_TTL_S;
         if (!hash || hash.length !== 32) return fail("bad_request", "pair_open");
-        const old = await this.ctx.storage.get<StoredTicket>("ticket");
-        await this.ctx.storage.put<StoredTicket>("ticket", { hash: b64(hash), expires: Date.now() + ttl * 1000 });
-        // The same ticket announced again (after a reconnect) keeps its connection.
-        if (old?.hash !== b64(hash)) this.closePairing();
+        // The same ticket announced again (after a daemon reconnect) changes nothing: its
+        // connection, if one was admitted (which consumed the ticket), stays.
+        const admitted = this.ctx
+          .getWebSockets("pair")
+          .some((p) => (p.deserializeAttachment() as Attachment | null)?.ticket === b64(hash));
+        if (!admitted) {
+          const old = await this.ctx.storage.get<StoredTicket>("ticket");
+          await this.ctx.storage.put<StoredTicket>("ticket", { hash: b64(hash), expires: Date.now() + ttl * 1000 });
+          if (old?.hash !== b64(hash)) this.closePairing();
+        }
         send(ws, control({ t: "ack", what: "pair_open" }));
         return;
       }
