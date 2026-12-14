@@ -1,16 +1,16 @@
 # 08. Notifications and Live Activities
 
-Related ADRs: [0005](../adr/0005-p256-identities-and-e2e.md), [0008](../adr/0008-minimal-live-activity-content.md)
+Related ADRs: [0005](../adr/0005-p256-identities-and-e2e.md), [0008](../adr/0008-minimal-live-activity-content.md), [0011](../adr/0011-official-builds-and-push-gateway.md)
 
 ## Path
 
 ```
-daemon PushSender ──(host WebSocket)──▶ relay HostRoom ──(HTTP/2, token auth)──▶ APNs ──▶ device
-      sealed payload                      adds the APNs token and headers           NSE decrypts
+daemon PushSender ──(HTTPS, signed request)──▶ push gateway ──(HTTP/2, token auth)──▶ APNs ──▶ device
+      sealed payload, device's push address      checks signatures, builds the request        NSE decrypts
 ```
 
-- The relay signs its APNs requests with the owner's APNs key (ES256 JWT, cached for 50 minutes). It picks the sandbox or production endpoint from what the device registered.
-- The daemon never sees APNs tokens. The relay never sees content (except in Live Activity updates, see below).
+- The daemon sends each push with the device's push address and a request signed by the host key ([04-transport](04-transport.md#push-gateway)).
+- The gateway signs its APNs requests with the APNs key (ES256 JWT, cached for 50 minutes), and picks the sandbox or production endpoint from the address. It never sees content, except in Live Activity updates (below).
 
 ## Push kinds
 
@@ -32,11 +32,11 @@ Pushes are not sent to a device that has an active channel with the app in the f
 {
   "aps": {"alert": {"title": "rca", "body": "New activity"}, "mutable-content": 1,
           "category": "RCA_APPROVAL", "thread-id": "<host>:<session>", "interruption-level": "time-sensitive"},
-  "rca": {"h": "<host_id>", "v": 1, "sealed": "<base64 HPKE>"}
+  "rca": {"v": 1, "f": "<host_id>", "s": "<base64url sealed message>"}
 }
 ```
 
-- The Notification Service Extension opens `sealed` with the device box key ([06-security](06-security.md#sealed-messages)) and replaces the title and body. For example: "Claude · my-repo needs approval" / "Bash: rm -rf dist && npm run build". It also stores the event in the app's cache, so the app opens with it already shown.
+- The gateway builds this payload with a fixed generic text ([04-transport](04-transport.md#requests)). The Notification Service Extension opens `s` with the device box key ([06-security](06-security.md#sealed-messages)) and replaces the title and body. For example: "Claude · my-repo needs approval" / "Bash: rm -rf dist && npm run build". It also stores the event in the app's cache, so the app opens with it already shown.
 - If decryption fails, the generic text stays, and the debug log records why.
 - The whole APNs payload must fit 4 KB. The sealed content is shortened to fit (commands are cut, and the full input is fetched when the app opens).
 
@@ -48,7 +48,7 @@ Pushes are not sent to a device that has an active channel with the app in the f
 | `RCA_TURN` / `RCA_QUESTION` | **Reply** (text input action) and **Stop** (if still running) |
 | `RCA_PROBLEM` | **Open** |
 
-- An action sends a sealed one-shot command through `POST …/deliver` ([05-protocol](05-protocol.md#sealed-one-shot-messages)) from the background, within the time iOS allows. If the host is offline or the request fails, the command goes into the device outbox and the user gets a local notification: "Not sent — open rca to retry".
+- An action sends a sealed one-shot command as a `sealed` push to the Mac app ([05-protocol](05-protocol.md#sealed-one-shot-messages)) from the background, within the time iOS allows. The push expires after 10 minutes, so a Mac that is asleep longer drops it. The daemon confirms a decision by replacing the approval notification (same collapse id) with the result, for example "Allowed from iPhone". If the request to the gateway fails, the command goes into the device outbox and the user gets a local notification: "Not sent — open rca to retry".
 - The Content Extension, the long-press view of an approval, shows the full command or the diff (fetched from the app's cache or over a short channel), with the same buttons.
 
 ## Live Activities
@@ -65,7 +65,7 @@ The purpose is a glanceable status of the sessions you care about, on the lock s
 
   Command text, file paths and replies are never put in a Live Activity.
 - **Buttons** (App Intents run by the widget extension): **Stop** while running, and **Open** to go to the session.
-- **Updates** come from the daemon through the relay with the Live Activity's push token. Updates are coalesced: at most one per 15 s while running, and state changes right away. "Needs you" uses priority 10, and everything else priority 5, to stay within iOS's update budget.
+- **Updates** come from the daemon through the gateway, with the push address of the Live Activity's push token, which the app sends to each host when it starts an activity. Updates are coalesced: at most one per 15 s while running, and state changes right away. "Needs you" uses priority 10, and everything else priority 5, to stay within iOS's update budget.
 - **End**: when the session goes idle with nothing pending for 30 minutes, closes, or goes rc off, or by hand. iOS ends activities after 8 hours anyway.
 
 ## Quiet hours and preferences
@@ -76,4 +76,4 @@ The purpose is a glanceable status of the sessions you care about, on the lock s
 ## Rate limits
 
 - At most 1 alert per session per 10 s (coalesced into the latest), and 60 per hour per device.
-- The relay also limits push requests per host (default 120/min) and returns `429` beyond that. The daemon then backs off and keeps only the latest push per collapse id.
+- The gateway also limits pushes per recipient token (30 per minute) and returns `429` beyond that. The daemon then backs off and keeps only the latest push per collapse id.

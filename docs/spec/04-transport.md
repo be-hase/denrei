@@ -1,122 +1,163 @@
 # 04. Transport
 
-Related ADRs: [0004](../adr/0004-relay-first-transport.md), [0005](../adr/0005-p256-identities-and-e2e.md)
+Related ADRs: [0005](../adr/0005-p256-identities-and-e2e.md), [0009](../adr/0009-direct-connections-only.md), [0010](../adr/0010-mac-app-runs-the-daemon.md), [0011](../adr/0011-official-builds-and-push-gateway.md)
 
-Devices and the daemon exchange **frames**. A frame carries either the channel handshake or encrypted records ([05-protocol](05-protocol.md), [06-security](06-security.md)). Two transports can carry frames:
+Devices and the daemon exchange **frames**. A frame carries either a channel handshake message or an encrypted record ([05-protocol](05-protocol.md), [06-security](06-security.md)). Frames travel only over direct paths between the device and the Mac:
 
-1. **Relay**: WebSockets from both sides to the host's Durable Object. It is always available and always tried first.
-2. **Direct**: a WebRTC data channel between the device and the daemon. It is attempted in the background after the relay path is up, and used when ICE succeeds (a later milestone).
+1. **Local**: a TCP connection on the same network. The device finds the daemon with Bonjour. This covers Personal Hotspot and a shared Wi-Fi.
+2. **Internet**: a WebRTC data channel, set up with ICE and STUN. The two sides exchange their offer and answer as push notifications through the push gateway.
 
-The channel's encryption doesn't depend on the transport, so a channel can move between transports without a new handshake.
+No server carries frames. There is no relay and no TURN. When neither path works, the device can't reach the Mac, and the app says so ([Choosing a path](#choosing-a-path)).
 
-## Relay
+The channel's encryption doesn't depend on the path. Every path carries the same handshake and records.
 
-### Deployment
+## Local path
 
-The owner deploys `relay/` to their own Cloudflare account with `wrangler`. It contains:
+### Discovery
 
-- A Worker, the HTTP entry point. It routes requests to `HostRoom` and handles requests that need no host state (`/v1/healthz`).
-- A `HostRoom` Durable Object, one per host, addressed by `host_id`. It uses the WebSocket Hibernation API, so an idle host connection costs almost nothing.
-- Secrets for APNs: `APNS_KEY_P8`, `APNS_KEY_ID`, `APNS_TEAM_ID`, and `APNS_TOPIC` (the app's bundle ID).
+- The daemon listens on TCP, on all interfaces, on a port the system chooses (configurable). It registers the Bonjour service `_rca._tcp` with the system's mDNS responder.
+- The service name is a **tag** that only paired devices can recognize, so the network doesn't learn which host is there:
+  - Paired devices: `tag = base32(HMAC-SHA-256(discovery_key, "rca-local/1" || day)[0..10])`, where `day` is the number of days since 1970-01-01 in UTC, as a decimal string. `discovery_key` is a random 32-byte secret of the host, which devices receive at pairing ([05-protocol](05-protocol.md#pairing-messages)). The daemon announces today's tag, and also yesterday's for the first hour of the day, so devices with a slightly wrong clock still find it. A device looks for today's and yesterday's tags.
+  - While a pairing ticket is open: `tag = base32(HMAC-SHA-256(T, "rca-local-pair/1")[0..10])`. It is announced until the ticket closes.
+- The TXT record is `v=1`, nothing else.
+- On iOS, the app declares `_rca._tcp` in `NSBonjourServices` and asks for local network access the first time it looks for a host.
+- When Personal Hotspot is used, the Mac joins the iPhone's network, and Bonjour works on it as on any Wi-Fi. Some Wi-Fi networks (public ones, many offices) isolate their clients; there the local path fails and the internet path is used.
 
-One relay can serve several hosts of the same owner.
+### Framing
 
-### What the relay stores
+Each frame is `u32 length (big-endian) || payload`, with a payload of at most 512 KiB. A connection carries one channel. The first frame from the device is the handshake's `m1` ([06-security](06-security.md#channel-handshake)).
 
-| Key (in `HostRoom` storage) | Contents |
-| --- | --- |
-| `host` | The host's public signing key. `host_id` is derived from it, so it can't be replaced |
-| `devices` | The device list signed by the host: for each device, its id, signing key and revocation state, plus a version number |
-| `apns:<device id>` | The device's APNs token, environment (sandbox or production) and Live Activity push tokens. The device registers these itself with signed requests |
-| `pairing` | At most one open pairing ticket: a hash of the ticket secret and an expiry time (5 min) |
+### Limits
 
-The relay stores no messages. A frame for a peer that isn't connected is dropped, and the sender gets `peer_offline`.
+- At most 16 connections that haven't finished the handshake, each with 5 s to do so. Further connections are closed at once.
+- A pairing handshake is accepted only while a ticket is open, and only one at a time.
+- Keepalive: when a side has sent nothing for 20 s, it sends an empty record (an acknowledgement). A side that hears nothing for 45 s closes the connection.
 
-### Endpoints
+## Internet path
 
-| Endpoint | Caller | Auth |
-| --- | --- | --- |
-| `GET /v1/hosts/{host_id}/connect` (WebSocket) | daemon | Challenge signed with the host key |
-| `GET /v1/hosts/{host_id}/devices/{device_id}/connect` (WebSocket) | device | Challenge signed with the device key, which must be in the signed device list |
-| `GET /v1/hosts/{host_id}/pair` (WebSocket) | device during pairing | Knowledge of the pairing ticket |
-| `devices` control message | daemon (over its WebSocket) | Host signature on the list |
-| `PUT /v1/hosts/{host_id}/devices/{device_id}/push` (M8) | device | Device signature. Registers APNs and Live Activity tokens |
-| `POST /v1/hosts/{host_id}/devices/{device_id}/deliver` (M8) | device (from extensions and background actions) | Device signature. Delivers one sealed message to the host ([06-security](06-security.md#sealed-messages)). Answers `202`, or `409 host_offline` |
-| `push` control message (M8) | daemon (over its WebSocket) | Host signature. Asks the relay to push a sealed payload to a device |
-| `GET /v1/healthz` | anyone | none |
+### ICE
 
-Authentication of a WebSocket: the relay sends a random challenge right after the upgrade. The client answers within 5 s with a signature over `"rca-relay-auth-v1" || host_id || client id || challenge`, where the client id is the host id for the daemon and the device id for a device. The daemon also sends its public key, which must hash to `host_id`. A pairing connection gets no challenge: it sends `pair_auth` with `SHA-256(T)` instead. Connections that fail the check or stay silent are closed. Only one daemon connection per host is kept; a newer one replaces the older one, which is closed with `replaced`. A device may have several connections (the app and an extension).
+- Each attempt is one `RTCPeerConnection` on each side, with one reliable, ordered data channel named `rca/1`. Each data channel message is one frame.
+- ICE servers: `stun:stun.cloudflare.com:3478` by default, configurable on both sides (an empty list leaves only host candidates). There is no TURN.
+- Candidates are not trickled: each side gathers for at most 2 s, then sends its complete description in one push. This keeps an attempt at two pushes.
+- The DTLS fingerprints are inside the signed, sealed offer and answer, so the data channel is bound to the identities of both sides. The channel handshake runs on top as usual.
+- Port mapping on the Mac's router (NAT-PMP, PCP, UPnP) is a later improvement ([Q15](../open-questions.md)).
 
-### Framing over the relay
-
-WebSocket binary messages:
+### Signaling
 
 ```
-u8  kind          1 = data, 2 = control (relay ↔ endpoint only)
-u8  flags         bit 0: the peer is a pairing connection (set by the relay)
-16B peer          on the daemon's connection: the device connection this frame is for or from
-... payload       data: opaque handshake message or record; control: one JSON object
+device                         gateway              Mac app ─ daemon
+  │ gather candidates (≤ 2 s)
+  │ rtc.offer, sealed to the host ──▶ push "sealed" ──▶ hands it to the daemon
+  │                                                     the daemon checks it, gathers (≤ 2 s)
+  │ ◀── push "sealed" ◀── rtc.answer, sealed to the device
+  │ ICE checks, DTLS, data channel "rca/1" opens
+  │ channel handshake (m1, m2, m3) on the data channel ──────────────▶
 ```
 
-- The relay gives each device connection a random 16-byte peer id, because one device may have several connections (the app and an extension) and a pairing device has no id yet. The daemon addresses frames by peer id; on device connections the field is zero.
-- The maximum payload is 512 KiB, safely below the platform's message size limit. Larger application messages are split into chunks by the protocol layer.
-- The relay enforces rate limits per device (shared by its connections) and per pairing connection (50 frames/s, 4 MiB/s), and for the daemon, which carries every device's traffic (500 frames/s, 16 MiB/s). It closes connections that exceed them. The daemon paces its writes below its limit.
-- Keepalive: an endpoint sends the text message `ping` every 30 s and the relay answers `pong` (without waking the room). The daemon reconnects when it hears nothing from the relay for 75 s, or when a write doesn't complete within 20 s.
-- Per host, at most 64 connections are open and at most 16 are still authenticating; further upgrades get `429`. A device keeps at most 4 connections; a fifth replaces the oldest.
-- A relay serves only the host ids listed in `RCA_HOSTS` and refuses everything until it is set (`*` allows any host, for local development).
+- The offer and the answer are sealed messages ([06-security](06-security.md#sealed-messages)), with the contents described in [05-protocol](05-protocol.md#signaling-messages). Each attempt has a random 16-byte `attempt` id and an expiry 60 s ahead. The daemon ignores offers that are expired, already seen, or from a device that isn't paired.
+- The offer carries the device's current push address for answers, so the answer always reaches the device's current APNs token.
+- The daemon answers at most 4 offers per device per minute, and keeps at most 8 attempts open at once. An attempt whose data channel hasn't opened within 15 s is closed.
+- While the device has no answer, it shows "Connecting…". After 10 s without an answer, it reports that the Mac isn't reachable (the Mac app isn't running, the Mac is asleep or offline, or the push was delayed) and retries with backoff. After an answer, if ICE fails within 10 s, it reports that this network can't connect directly, and suggests Personal Hotspot or the same Wi-Fi.
 
-Control messages (`t` is the type; binary values are base64url without padding, ids lowercase base32):
+## Choosing a path
 
-| `t` | Direction | Fields | Meaning |
-| --- | --- | --- | --- |
-| `challenge` | relay → endpoint | `c` | Sent right after the upgrade |
-| `auth` | endpoint → relay | `sig`, `key` (daemon only) | Answer to the challenge |
-| `pair_auth` | pairing device → relay | `hash` | `SHA-256(T)` of the open ticket |
-| `ready` | relay → endpoint | `peer` (devices) | Authenticated |
-| `peer` | relay → daemon | `peer`, `device`, `online`, `pairing`, `ticket` | A device connection came or went. Sent for every connection already open when the daemon connects. `ticket` is the hash of the ticket a pairing connection presented: the daemon pairs it only with that ticket, never a newer one |
-| `host` | relay → device | `online` | Whether the daemon is connected |
-| `devices` | daemon → relay | `list`, `sig` | Upload the signed device list ([06-security](06-security.md#relay-authorization)). Connections of devices no longer in it are closed. A list that isn't newer than the one held is ignored |
-| `pair_open` | daemon → relay | `hash`, `ttl` | Open the pairing ticket (at most 300 s). A different ticket ends the current pairing connection; the same one only renews its expiry (after a daemon reconnect). The relay admits one connection per announcement; the daemon, which pairs at most one connection per ticket, is what makes a ticket single-use |
-| `pair_close` | daemon → relay | `hash` (optional) | Drop the open ticket and close its pairing connection. With `hash`, only if it is that ticket's: a newer ticket and its connection stay |
-| `kick` | daemon → relay | `peer` | Close one device connection |
-| `ack` | relay → daemon | `what`, `version` and `digest` (for `devices`) | Request done. For `devices`, `version` and `digest` (SHA-256 of the list text) describe the list the relay holds now: the one sent, or one it kept that isn't older. A list the daemon didn't send means the relay holds one from an earlier database; the daemon moves its version past it and uploads again |
-| `error` | relay → endpoint | `code`, `peer`, `message` | `unauthorized`, `peer_offline`, `host_offline`, `busy`, `bad_request`, `timeout` |
+When the app comes to the foreground or needs to reconnect:
 
-WebSocket close codes from the relay: 4001 replaced, 4003 unauthorized or revoked, 4008 rate limit, 4009 kicked, 4010 timeout.
+1. It browses for the host's tags. If the host is found within 1 s, it connects locally.
+2. Otherwise it starts an internet attempt, and keeps browsing. If the host appears locally before the internet attempt finishes its handshake, the local connection is used and the attempt is closed.
+3. The first channel to finish its handshake is used. Once connected, the app doesn't switch paths. A network change or a broken connection starts over at step 1.
 
-Revocation takes effect twice: the relay closes the device's connections when it gets the new list, and the daemon stops sending to them at once, disconnects them, and checks before every command that the device is still paired.
+The daemon accepts channels from both paths at any time. A device may have several channels at once (the app and an extension).
 
 ## Connection lifecycle (device)
 
 ```
-app foreground ─▶ connect to relay ─▶ handshake ─▶ hello/resume ─▶ live
-      │                                                │
-      │                                       background attempt: WebRTC
-      │                                                │ data channel open
-      │                                                ▼
-      │                                      move the channel to direct (make before break)
-      ▼
+app foreground ─▶ choose a path ─▶ handshake ─▶ hello/resume ─▶ live
+                                                                   │
 app background ─▶ keep alive while iOS allows (beginBackgroundTask) ─▶ close cleanly
 ```
 
-- **Fast resume.** The app keeps its last sequence numbers per session. After the handshake it sends `hello` with them, and the daemon replies with the missing events, then streams live ([05-protocol](05-protocol.md#hello)). Opening the app from the background usually shows current state within one round trip of the relay.
+- **Fast resume.** The app keeps its last sequence numbers per session. After the handshake it sends `hello` with them, and the daemon replies with the missing events, then streams live ([05-protocol](05-protocol.md#hello)).
 - **Device outbox.** Commands created while offline (typed instructions, decisions from notifications) are stored in the App Group container and sent in order after reconnecting. Each has a `command_id` and a creation time. The app shows commands that are older than `staleThreshold` as "not sent" and lets the user send them again or discard them.
-- **Host offline.** The app shows the host as offline with the time it was last seen. Sending is disabled; queueing locally is allowed.
-- **Backoff.** Reconnects use exponential backoff with jitter (0.5 s to 30 s). In the foreground, a network change (`NWPathMonitor`) triggers an immediate retry.
+- **Host unreachable.** The app shows the host as unreachable, with the time it was last connected and the reason of the last attempt. Sending is disabled; queueing locally is allowed.
+- **Backoff.** Retries use exponential backoff with jitter: 0.5 s to 30 s for the local path, 2 s to 60 s for internet attempts, because each costs two pushes. In the foreground, a network change (`NWPathMonitor`) triggers an immediate retry.
 
-## Direct path (WebRTC)
+## Push gateway
 
-Later milestone ([10-roadmap](10-roadmap.md)).
+A Cloudflare Worker, stateless except for rate-limit counters ([ADR-0011](../adr/0011-official-builds-and-push-gateway.md)). The official builds use the project's gateway, whose URL is built into the apps. Self-built apps use their own deployment of `gateway/`.
 
-- The device creates the offer. SDP and ICE candidates are sent as application messages over the established channel (`rtc.offer`, `rtc.answer`, `rtc.candidate`), so signaling is end-to-end encrypted and authenticated. The DTLS fingerprints in the SDP are therefore bound to the channel's identities.
-- ICE servers: STUN only by default (`stun:stun.cloudflare.com:3478`). The owner may add TURN, but the relay path already covers networks where direct connections fail, so TURN isn't required.
-- One reliable, ordered data channel `rca-v1`. Over it, the existing channel continues: the same keys, the same record sequence numbers. The switch happens only after a probe record has made a round trip on the data channel. The relay WebSocket stays open as a fallback while the app is in the foreground.
-- If the data channel fails, records continue over the relay from the last acknowledged sequence number ([05-protocol](05-protocol.md#records)).
-- Personal Hotspot: when the Mac uses the iPhone's hotspot, ICE host candidates on the hotspot subnet usually connect directly. The relay path also works, because the Mac reaches the internet through the phone.
-- Libraries: on the host, a Rust WebRTC stack for data channels only (`webrtc-rs` or `str0m`). On iOS, the WebRTC framework (`WebRTC.xcframework` through Swift Package Manager). The final choice is open ([Q7](../open-questions.md)).
+Configuration: the secrets `APNS_KEY_P8`, `APNS_KEY_ID` and `APNS_TEAM_ID`; the variables `TOPIC_IOS` (the iOS app's bundle ID), `TOPIC_MAC` (the Mac app's bundle ID) and `APNS_ENVIRONMENT` (`sandbox` or `production`); and a rate-limit binding.
+
+### Push addresses
+
+A recipient lets one peer push to it by giving that peer a **push address**:
+
+```json
+{
+  "v": 1,
+  "app": "ios | ios-liveactivity | mac",
+  "env": "sandbox | production",
+  "token": "<APNs token, hex>",
+  "owner": "<recipient's signing public key, base64url>",
+  "sender": "<the peer's signing public key, base64url>",
+  "expires": 1765700300
+}
+```
+
+The address travels as `{"body": "<base64url of the JSON text>", "sig": "<base64url>"}`, with `sig = Sign(owner, "rca-push-address/1" || body)`.
+
+- The owner is the host signing key for the Mac app's token (the daemon signs, with the token the app handed it), and the device signing key for the device's tokens. `expires` is present only on pairing addresses.
+- Addresses are exchanged at pairing and whenever a token changes: the device sends its current address for answers in every offer, and pushes new addresses to its hosts when its token changes. The daemon pushes a new address to every paired device when the Mac app's token changes, and sends it over open channels.
+- A pairing address lets the device push before it is paired. Its `sender` is a key derived from the ticket secret: the P-256 private key `HKDF-SHA-256(ikm = T, info = "rca-pair-push/1" || counter, 32)`, with the first counter value from 0 that gives a valid scalar. It expires with the ticket.
+
+### Requests
+
+`POST /v1/push` with a JSON body of at most 6 KiB:
+
+```json
+{
+  "address": {"body": "...", "sig": "..."},
+  "request": {"body": "<base64url of the JSON text>", "sig": "<Sign(sender, \"rca-push-request/1\" || body)>"}
+}
+```
+
+The request body:
+
+| Field | Meaning |
+| --- | --- |
+| `address_sig` | The `sig` of the address it is used with, so a request can't be moved to another address |
+| `kind` | `sealed`, `alert`, `background` or `liveactivity` (below) |
+| `from` | For `sealed` and `alert`: the sender's id (`host_id` or `device_id`), which the recipient needs to open the sealed message |
+| `expires` | Unix time, at most 600 s ahead. Also the APNs expiration |
+| `collapse` | Optional APNs collapse id, at most 64 bytes |
+| `alert` | For `alert`: `category`, `thread`, `level` (`active` or `time-sensitive`), `priority` (5 or 10) |
+| `payload` | For `sealed` and `alert`: a sealed message, base64url. For `liveactivity`: the content state and the event (`update` or `end`), or the attributes for push-to-start |
+
+The gateway checks the address signature against `owner`, the request signature against the address's `sender`, `address_sig`, the expiry of the request and of the address, and that `app`, `env` and `kind` fit together. Then it builds the APNs request itself:
+
+| `kind` | To | APNs request |
+| --- | --- | --- |
+| `sealed` | Mac app | `alert` push, priority 10, a fixed text ("A device is connecting") and `content-available`. The app hides it when it handles it; it is seen only if the app isn't running |
+| `sealed` | iOS app | `background` push, priority 5 |
+| `alert` | iOS app | `alert` push with a fixed generic text, `mutable-content`, and the given category, thread, level and priority. The Notification Service Extension replaces the text ([08-notifications](08-notifications.md)) |
+| `background` | iOS app | `background` push, priority 5, no payload (refresh) |
+| `liveactivity` | iOS app's Live Activity token | `liveactivity` push, priority 5 or 10 |
+
+The APNs payload carries `"rca": {"v": 1, "f": from, "s": payload}` for `sealed` and `alert`. The whole APNs payload must fit 4 KB; a larger one is refused with `413`.
+
+Responses: `200 {"ok": true}`; `400` malformed; `403` a signature or a combination doesn't check out; `410 {"error": "Unregistered"}` when APNs reports the token as no longer valid (the sender drops the address and waits for a new one); `413`; `429` with `Retry-After` when the recipient's limit is reached (30 pushes per minute per token); `502` when APNs fails.
+
+`GET /v1/healthz` answers `ok`.
+
+### What an address proves, and what the gateway can do
+
+- An address proves which key may push with it. It doesn't prove that the owner key belongs to the token's app: the gateway can't check that. Someone who knows an APNs token can sign an address for it with a key of their own and push to it. Tokens are known only to Apple, the app, its paired peers and the gateway. Such pushes can't carry anything the recipient accepts, because every payload must be sealed and signed by a paired key; they are ignored, except that an `alert` push shows its generic text ([06-security](06-security.md#threats-and-mitigations), T14).
+- A leaked address is useless without the sender's key.
+- The gateway holds the APNs key, so it could push anything to any token it has seen. Like anyone else, it can't read sealed payloads or forge them: they are signed inside by the sender's identity key. It can drop, delay or replay pushes. Receivers reject replays by `attempt` id and `command_id`, and by time windows ([06-security](06-security.md#sealed-messages)).
 
 ## Limits and costs
 
-- Each `HostRoom` holds one daemon connection and a few device connections. With hibernation, Durable Object duration is charged only while messages flow.
-- Expected traffic is small: chat text, diffs, and images that are downscaled before upload.
-- If the relay is down, nothing works except what is already on the device (history in the app's cache). The direct path also needs the relay for signaling.
+- Content takes only direct paths, so its volume costs nothing beyond the owner's own network.
+- The gateway handles two pushes per internet connection, and one per notification or Live Activity update. With the daemon's coalescing and limits ([08-notifications](08-notifications.md#rate-limits)), one active user causes at most a few hundred requests a day.
+- If the gateway or APNs is down, internet connections and notifications don't work. Local connections do.

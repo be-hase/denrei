@@ -1,6 +1,6 @@
 # 05. Protocol
 
-Related ADRs: [0004](../adr/0004-relay-first-transport.md), [0005](../adr/0005-p256-identities-and-e2e.md)
+Related ADRs: [0005](../adr/0005-p256-identities-and-e2e.md), [0009](../adr/0009-direct-connections-only.md)
 
 ## Layers
 
@@ -8,7 +8,7 @@ Related ADRs: [0004](../adr/0004-relay-first-transport.md), [0005](../adr/0005-p
 application messages (JSON)       hello, events, commands, results, chunks
 records                           encrypted with the channel keys, sequence-numbered, acknowledged
 handshake                         see 06-security
-frames                            relay WebSocket messages or WebRTC data channel messages
+frames                            length-prefixed on a local TCP connection, or WebRTC data channel messages
 ```
 
 The protocol is defined once, in `protocol/`: JSON Schemas for the messages, and test vectors for the handshake, records and sealed messages. The Rust crate `rca-proto` and the Swift package `RCAKit` both test against these vectors.
@@ -28,8 +28,8 @@ u64  ack         the next seq expected from the peer: every seq below it was rec
 
 Integers are big-endian. `ack` is exclusive: `ack = 3` acknowledges seq 0, 1 and 2. A record whose `ack` is above the number of records the receiver has sent is invalid. A record with an empty plaintext carries only its `ack`. A side with nothing to send sends one 1 s after receiving records, or at once when 32 records or 1 MiB are unacknowledged. A channel carries at most 2^32 records and 64 GiB of plaintext per direction; after that a new handshake is required.
 
-- Each side keeps sent records until the peer acknowledges them, up to 8 MiB. Above that it stops reading application input from the peer until acknowledgements come back. Like retransmission, this window arrives with channel resumption (M9); until then a record that can't be sent ends the channel.
-- On a transport switch or reconnect with the same channel (channel resumption, see 06), the sender retransmits from the peer's `ack`, reusing the original record bytes. Duplicates (`seq` below the next expected) are dropped; a gap (`seq` above it) is an error that ends the channel. Retransmission arrives with channel resumption (M9); until then a reconnect makes a new channel.
+- Each side keeps sent records until the peer acknowledges them, up to 8 MiB. Above that it stops reading application input from the peer until acknowledgements come back. Like retransmission, this window arrives with channel resumption (M12); until then a record that can't be sent ends the channel.
+- On a transport switch or reconnect with the same channel (channel resumption, see 06), the sender retransmits from the peer's `ack`, reusing the original record bytes. Duplicates (`seq` below the next expected) are dropped; a gap (`seq` above it) is an error that ends the channel. Retransmission arrives with channel resumption (M12); until then a reconnect makes a new channel.
 - If the channel can't be resumed (the daemon restarted, or the device was away longer than the resumption window of 10 min), a new handshake creates a new channel. Application-level resume (`hello`) then fills the gap from the event log.
 - Each plaintext is one application message (UTF-8 JSON), at most 256 KiB. Larger content uses chunks.
 
@@ -56,7 +56,8 @@ Daemon → device:
 ```json
 {
   "t": "welcome",
-  "host": {"name": "my-mac", "version": "0.1.0", "agents": {"claude": "2.1.346", "codex": "0.177.4"}},
+  "host": {"name": "my-mac", "version": "0.1.0", "agents": {"claude": "2.1.346", "codex": "0.177.4"},
+           "push": {"body": "...", "sig": "..."}},
   "clock": 1765700000456,
   "sessions": [ { "...": "session summary, see session.updated" } ],
   "gaps": {"claude:6f1e...": "truncated"}
@@ -64,9 +65,10 @@ Daemon → device:
 ```
 
 - The daemon computes the clock offset between the device and itself from `clock`, the receive time and the round trip. It uses the offset to correct `sent_at` of later commands for the staleness check ([03-session-lifecycle](03-session-lifecycle.md)).
+- `host.push` is the Mac app's current push address for this device (absent while the Mac app has no APNs token). The device keeps the latest one.
 - After `welcome`, the daemon sends the events after each `resume` cursor, then live events. For a session the device has no cursor for (a new one, or a fresh install), `want.history` asks for up to that many of its latest events (at most 1000; 0, the default, sends none). If a cursor is older than the retained log, `gaps` says so, and the app shows "earlier history is no longer available".
 
-### pair (pairing channels only)
+### Pairing messages
 
 A channel made with the pairing handshake ([06-security](06-security.md#pairing)) carries one exchange instead of `hello`. Device → daemon:
 
@@ -77,17 +79,22 @@ A channel made with the pairing handshake ([06-security](06-security.md#pairing)
   "model": "iPhone18,1",
   "sign_key": "<P-256 public key, uncompressed SEC1, base64url>",
   "box_key": "<P-256 public key, uncompressed SEC1, base64url>",
-  "proof": "<Sign(sign_key, \"rca-pair/1\" || TH3), base64url>"
+  "proof": "<Sign(sign_key, \"rca-pair/1\" || TH3), base64url>",
+  "push": {"ios": {"body": "...", "sig": "..."}, "ios-liveactivity": {"body": "...", "sig": "..."}}
 }
 ```
+
+`push` holds the device's push addresses ([04-transport](04-transport.md#push-addresses)), with the host signing key as `sender`: one for the app, and one for Live Activity push-to-start when the device has that token. It is empty while the app has no APNs token; the addresses then arrive later over a channel (`push.addresses`).
 
 The daemon checks that the id of `sign_key` is the `device_id` of the handshake and verifies `proof`, then waits for the user to compare the fingerprint words at the Mac (up to 5 min). Daemon → device:
 
 ```json
-{"t": "paired", "ok": true, "host": {"id": "<host_id>", "name": "my-mac", "box_key": "<base64url>"}}
+{"t": "paired", "ok": true,
+ "host": {"id": "<host_id>", "name": "my-mac", "box_key": "<base64url>",
+          "discovery_key": "<32 bytes, base64url>", "push": {"body": "...", "sig": "..."}}}
 ```
 
-or `{"t": "paired", "ok": false, "message": "…"}`. The daemon answers `ok` only after the relay holds the device list with the new device, so the device can connect in device mode at once. Either way the daemon then closes the ticket, which ends the pairing connection. If the daemon cannot send the `ok` answer, it takes the enrollment back (the device's earlier record returns, or the new one is revoked). An answer that was sent but never read leaves the device paired at the Mac; pairing it again replaces the record, and `rca devices revoke` removes it. Enrollments run one at a time. Names are 1 to 64 characters without control characters.
+or `{"t": "paired", "ok": false, "message": "…"}`. `discovery_key` lets the device recognize the host on the local network ([04-transport](04-transport.md#discovery)). `push` is the Mac app's push address with the device's signing key as `sender`; it is absent when the Mac app isn't running or has no APNs token, and then arrives later over a channel or as a sealed push. The daemon answers `ok` only after the new device is stored, so the device can connect in device mode at once. Either way the daemon then closes the ticket, which ends the pairing connection. If the daemon cannot send the `ok` answer, it takes the enrollment back (the device's earlier record returns, or the new one is revoked). An answer that was sent but never read leaves the device paired at the Mac; pairing it again replaces the record, and `rca devices revoke` removes it. Enrollments run one at a time. Names are 1 to 64 characters without control characters.
 
 ### Events (daemon → device)
 
@@ -128,13 +135,28 @@ Every command has `t: "cmd"`, `id`, `command_id` (UUIDv7, the same on every retr
 | `attach.end` | `attachment_id` | The daemon verifies `sha256` |
 | `vocab.get` | `s` or `path` | Words for speech recognition ([07-ios-app](07-ios-app.md#voice-input)) |
 | `push.prefs` | per-kind on/off, quiet hours, Live Activity detail level | Stored per device |
-| `rtc.offer` / `rtc.answer` / `rtc.candidate` | SDP, candidate | Direct path (04) |
+| `push.addresses` | `addresses` (as in `pair`) | The device's current push addresses, sent after `welcome` when they changed since the last time this host got them |
 
 ### Sealed one-shot messages
 
-Notification actions, Live Activity buttons and the share extension often can't wait for a channel. They send one **sealed message** through `POST …/deliver` ([06-security](06-security.md#sealed-messages)). Its plaintext is one command, as above, with `command_id` and `sent_at`. The daemon handles it like a channel command and sends the result to the device's next channel.
+Notification actions and Live Activity buttons often can't wait for a channel. They send one **sealed message** to the Mac app as a `sealed` push ([04-transport](04-transport.md#requests), [06-security](06-security.md#sealed-messages)). Its plaintext is `{"t": "cmd", ...}`: one command, as above, with `command_id` and `sent_at`. The daemon handles it like a channel command and reports the result in the event log, and to the device's next channel. Pushes are not acknowledged; the result shows in the app, and for approvals the daemon also replaces the notification ([08-notifications](08-notifications.md#actions)).
 
-Allowed commands in sealed messages: `prompt.send` (without attachments; the share extension uploads them over a channel), `approval.decide`, `turn.stop`.
+Allowed commands in sealed messages: `prompt.send` (without attachments, and at most 2,000 characters so the push fits), `approval.decide`, `turn.stop`.
+
+### Signaling messages
+
+Sealed messages that set up the internet path or carry push addresses, sent as `sealed` pushes ([04-transport](04-transport.md#signaling)):
+
+| `t` | Direction | Fields |
+| --- | --- | --- |
+| `rtc.offer` | device → host | `attempt` (16 bytes, base64url), `expires` (Unix time), `sdp` (the complete offer, with candidates), `reply` (the device's push address for the answer) |
+| `rtc.answer` | host → device | `attempt`, `expires`, `sdp` |
+| `rtc.reject` | host → device | `attempt`, `code`: `busy` (too many attempts), `revoked`, `pairing_closed` |
+| `pair.offer` | device → host, during pairing | As `rtc.offer`, plus `ticket` (`SHA-256(T)`) and `sign_key`. Sent with the pairing address from the QR code |
+| `push.addresses` | device → host | The device's new push addresses, when its token changed |
+| `host.address` | host → device | The Mac app's new push address for this device, when its token changed |
+
+The daemon answers an `rtc.offer` only from a paired, non-revoked device, and a `pair.offer` only for the open ticket, at most one per ticket. Both sides drop messages whose `expires` has passed or whose `attempt` they have already seen. The SDP is kept short: one data channel, and at most 8 candidates, preferring host and server-reflexive candidates of the interfaces in use, so the push stays below 4 KB.
 
 ## Test vectors
 
@@ -143,6 +165,6 @@ Allowed commands in sealed messages: `prompt.send` (without attachments; the sha
 - handshake transcripts (device and pairing mode), the derived keys and the fingerprint words
 - record encryption in both directions, with acknowledgements
 - sealed messages (HPKE base mode, P-256), as ciphertexts to open
-- the canonical byte strings that are signed (relay auth, device list) and relay frames
+- the canonical byte strings that are signed (push addresses, push requests, the local discovery tags) and local frames
 
 ECDSA signatures in the file happen to be deterministic, but implementations may sign with a random nonce: check signatures by verifying them, not by comparing bytes. HPKE encapsulation is randomized, so sealed vectors are opened, not recreated. `RCA_UPDATE_VECTORS=1 cargo test -p rca-proto --test vectors` rewrites the file after a deliberate change.

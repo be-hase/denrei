@@ -9,7 +9,7 @@ Related ADRs: [0002](../adr/0002-native-ios-app.md), [0006](../adr/0006-attachme
 | `RCA` | App (SwiftUI, iOS/iPadOS 26) | Everything the user sees |
 | `RCANotificationService` | Notification Service Extension | Decrypts push payloads and builds the notification |
 | `RCANotificationContent` | Notification Content Extension | Expanded approval view: the full command, the diff, buttons |
-| `RCAShare` | Share Extension | Send text, URLs and images to a session |
+| `RCAShare` | Share Extension | Send text, URLs and images to a session. It puts them in the device outbox, and the app sends them on its next channel |
 | `RCAWidgets` | Widget Extension | Live Activities, and a small "needs attention" widget |
 | `RCAKit` | Swift package (local) | Protocol, crypto, transport, the store and models. Shared by all targets |
 
@@ -21,7 +21,7 @@ The Xcode project is generated from `ios/project.yml` with XcodeGen, so its conf
 
 ### Hosts
 
-- The list of paired Macs, with their state (online, offline since …) and a badge for sessions that need attention.
+- The list of paired Macs, with their state (connected and over which path, or unreachable since … and why) and a badge for sessions that need attention. When a Mac is unreachable from this network, the host shows how to use Personal Hotspot instead.
 - "Pair a Mac" opens the QR scanner. A link can also be pasted ([06-security](06-security.md#pairing)).
 
 ### Sessions (per host)
@@ -99,7 +99,8 @@ When it is on, final replies are read with `AVSpeechSynthesizer` while the sessi
 
 ## Lifecycle
 
-- In the foreground: connect to the relay, handshake, `hello` with resume cursors, then live. The direct path is attempted in the background when it is available ([04-transport](04-transport.md)).
+- In the foreground: choose a path (local first, then internet), handshake, `hello` with resume cursors, then live ([04-transport](04-transport.md#choosing-a-path)).
+- The app registers for remote notifications at launch. When its APNs token changes, it signs new push addresses and sends them to each host ([05-protocol](05-protocol.md#signaling-messages)).
 - Going to the background: `beginBackgroundTask` to finish uploads and send the outbox, then close the channel. Notifications and Live Activities take over.
 - Coming back: reconnect, resume, show "Updated" when the gap was large.
 - Notification actions and Live Activity buttons don't open the app. They send sealed messages ([05-protocol](05-protocol.md#sealed-one-shot-messages)).

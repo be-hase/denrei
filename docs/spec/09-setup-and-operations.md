@@ -1,52 +1,24 @@
 # 09. Setup and operations
 
-Related ADRs: [0003](../adr/0003-rust-host.md), [0004](../adr/0004-relay-first-transport.md)
+Related ADRs: [0003](../adr/0003-rust-host.md), [0009](../adr/0009-direct-connections-only.md), [0010](../adr/0010-mac-app-runs-the-daemon.md), [0011](../adr/0011-official-builds-and-push-gateway.md)
 
 ## What you need
 
 | Item | Notes |
 | --- | --- |
 | A Mac | macOS 14 or later, with Claude Code and/or Codex installed and signed in |
-| A Cloudflare account | Workers and Durable Objects (the free plan is enough for one person) |
-| An Apple Developer Program membership | For push notifications, App Groups, extensions and Live Activities. Free accounts can't receive pushes, and their builds expire after 7 days |
-| Xcode 26 | To build the app |
 | An iPhone or iPad | iOS / iPadOS 26 or later |
 
-## 1. Apple Developer setup (once)
+With the official builds, nothing else is needed: no developer account and no cloud account. Building the apps yourself is described [below](#building-it-yourself).
 
-1. Create an App ID (for example `com.example.rca`) with Push Notifications, App Groups (`group.com.example.rca`) and Keychain Sharing. Create App IDs for the extensions: `.NotificationService`, `.NotificationContent`, `.Share` and `.Widgets`.
-2. Create an APNs authentication key (`.p8`). Note its Key ID and your Team ID.
-3. Put your bundle ID prefix, team and App Group in `ios/Config/Local.xcconfig`. The file is in `.gitignore`; copy it from `Local.xcconfig.example`.
+## 1. Install the Mac app
 
-## 2. Deploy the relay (once)
+1. Download RCA for Mac from the GitHub releases (a notarized disk image), and move it to Applications.
+2. Open it. It asks to open at login, starts the daemon, and shows its state in the menu bar. On first start it creates the host keys and `~/.config/rca/config.toml`.
+3. Choose **Install Command Line Tool** in its menu. This links `rca` into `~/.local/bin` (or another directory on `PATH` you choose), for the plugins and the terminal.
+4. If macOS asks whether RCA may accept incoming network connections, allow it: the local path needs it.
 
-```sh
-cd relay
-npm ci
-npx wrangler login
-npx wrangler deploy
-rca init --relay https://<your-relay>      # see 3; prints the host id
-echo <host id> | npx wrangler secret put RCA_HOSTS   # host ids allowed on this relay, comma-separated
-npx wrangler secret put APNS_KEY_P8 < ~/secure/AuthKey_XXXXXXXXXX.p8
-npx wrangler secret put APNS_KEY_ID
-npx wrangler secret put APNS_TEAM_ID
-npx wrangler secret put APNS_TOPIC          # the app's bundle ID
-curl https://<your-relay>/v1/healthz        # ok
-```
-
-A custom domain is optional. `workers.dev` works as well.
-
-## 3. Install the host side
-
-```sh
-# from a release (signed binary) or from source
-cargo install --path daemon/crates/rca      # or: brew install … (later)
-rca init --relay https://<your-relay>      # creates keys and ~/.config/rca/config.toml
-rca service install                         # writes and loads the launchd agent
-rca doctor
-```
-
-Plugins:
+## 2. Install the plugins
 
 ```sh
 claude plugin marketplace add be-hase/rca
@@ -56,56 +28,22 @@ codex plugin marketplace add be-hase/rca
 codex plugin add rca@rca                    # then trust the hooks: at the next TUI start, or with /hooks
 ```
 
-## 4. Build and install the app
+The plugins look for `rca` on `PATH`, in the usual install directories, and inside the Mac app.
 
-```sh
-cp ios/Config/Local.xcconfig.example ios/Config/Local.xcconfig   # your bundle ID and team
-cd ios
-xcodegen                                    # mise install provides it
-open RCA.xcodeproj                          # run on your device
-```
+## 3. Install the iOS app and pair
 
-Without a device, the app runs in the simulator (no Secure Enclave there: it uses a software key in the Keychain). A debug build takes a pairing link from the launch environment, because the simulator can't scan a QR code:
+1. Install rca from the App Store (or TestFlight) on the iPhone or iPad. Allow notifications and local network access when it asks.
+2. On the Mac, choose **Pair a Device…** in the menu (or run `rca pair` in a terminal). It shows a QR code.
+3. In the app, choose **Pair a Mac** and scan the QR code. Pairing works on the same network, and also over the internet when the networks allow it ([06-security](06-security.md#pairing)).
+4. Compare the six words shown on the Mac and on the phone, then confirm on the Mac.
 
-```sh
-xcodebuild -project RCA.xcodeproj -scheme RCA -destination 'generic/platform=iOS Simulator' \
-  -derivedDataPath build/dd build CODE_SIGN_IDENTITY=-
-xcrun simctl install booted build/dd/Build/Products/Debug-iphonesimulator/RCA.app
-SIMCTL_CHILD_RCA_PAIR_LINK='<link from rca pair>' xcrun simctl launch booted com.example.rca
-```
+The Mac app's **Devices** window (or `rca devices`) lists the paired devices, and renames or revokes them. A revoked device is disconnected at once and can't connect again.
 
-Or archive it and upload to TestFlight for your own devices.
+## Connecting
 
-## 5. Pair
-
-```sh
-rca pair
-```
-
-Scan the QR code with the app. Compare the six words shown on the Mac and on the phone, then press `y`.
-
-`rca devices` lists the paired devices; `rca devices rename <device> <name>` and `rca devices revoke <device>` change them. A revoked device is refused by the relay from its next connection and is disconnected at once.
-
-### Trying it without the app
-
-The development client pairs and connects like a device, which checks the relay and the host before the app exists:
-
-```sh
-cd relay && npm ci && npx wrangler dev --var RCA_HOSTS:'*'   # a local relay on 127.0.0.1:8787
-rca init --relay http://127.0.0.1:8787
-rca pair                                    # prints a link below the QR code
-rca dev-client --pair '<link>' --name test  # in another terminal; compare the words, press y at rca pair
-rca dev-client --relay                      # the session list and commands, through the relay
-```
-
-`scripts/relay-e2e.py` runs the same steps against a local relay in a temporary directory, and also checks that revoking the device ends its live connection.
-
-With `--swift <path>`, the script plays the device with `rca-swift-dev` instead: a terminal client built on the app's Swift package, so the client code of the iOS app is checked against the daemon and the relay as well. It also sends a command and checks its result.
-
-```sh
-swift build --package-path ios/RCAKit
-python3 scripts/relay-e2e.py daemon/target/debug/rca --swift ios/RCAKit/.build/debug/rca-swift-dev
-```
+- **Same network.** When the Mac is on the iPhone's Personal Hotspot, or both are on the same Wi-Fi, the app connects directly within a second. This works on any network that doesn't isolate its clients, and needs no internet access.
+- **Over the internet.** Otherwise the app asks the Mac to connect through a push, and the two sides connect with WebRTC. This takes one to three seconds. It doesn't work when both networks block direct connections (some office and public networks, some mobile carriers). The app then says so; join the Mac to the iPhone's Personal Hotspot instead.
+- The Mac must be awake, with the Mac app running.
 
 ## Daily use
 
@@ -118,26 +56,33 @@ At the PC:
 
 The session appears on the phone. When you are back, type in the terminal as usual. To disconnect, press Esc to leave the wait first, then `/rca:off` or `$rca:off`.
 
+The menu bar shows whether the daemon runs, how many devices are connected and over which path, and the sessions that are rc on.
+
 CLI:
 
 | Command | Purpose |
 | --- | --- |
 | `rca status [--all]` | Connected sessions (and disconnected ones with `--all`) |
 | `rca off` | Disconnect all sessions |
-| `rca pair` | Pair a new device |
+| `rca pair` | Pair a new device, in the terminal |
 | `rca devices [list\|revoke <name>\|rename]` | Manage paired devices |
 | `rca doctor` | Check the installation (below) |
 | `rca config check` | Validate the config |
-| `rca service install\|uninstall\|restart` | Manage the launchd agent |
 | `rca logs [-f]` | Show daemon logs |
 
 ## Configuration
 
-`~/.config/rca/config.toml` (override with `RCA_CONFIG`). Every item except `relay.url` has a default.
+`~/.config/rca/config.toml` (override with `RCA_CONFIG`). Every item has a default.
 
 ```toml
-[relay]
-url = "https://rca-relay.example.workers.dev"
+[transport]
+local = true                    # the local path (Bonjour and TCP)
+listen_port = 0                 # 0: a port the system chooses
+stun = ["stun:stun.cloudflare.com:3478"]   # an empty list leaves only host candidates
+
+[push]
+alerts_per_hour = 60
+# gateway = "https://..."       # set by the Mac app; only self-built apps change it
 
 [attach]
 approval_wait = "10m"           # PC-started turns: how long devices can answer an approval (max 7d)
@@ -155,9 +100,6 @@ max_launched = 5
 retain_per_session = 5000
 retain_days = 30
 
-[push]
-alerts_per_hour = 60
-
 [redact]
 extra_patterns = []
 
@@ -167,7 +109,7 @@ level = "info"
 
 ## `rca doctor`
 
-Checks the following and prints OK, WARN or FAIL with a fix for each. It never changes anything.
+Checks the following and prints OK, WARN or FAIL with a fix for each. It never changes anything. The Mac app shows the same checks.
 
 | Check | FAIL / WARN when |
 | --- | --- |
@@ -175,7 +117,9 @@ Checks the following and prints OK, WARN or FAIL with a fix for each. It never c
 | Keys | missing, or permissions aren't `0600` / `0700` |
 | Config | missing or invalid |
 | Daemon | the control socket doesn't answer within 5 s |
-| Relay | `/v1/healthz` fails, or the host's WebSocket isn't connected |
+| Mac app | not running, or without an APNs token: only the local path works (WARN) |
+| Local path | the listener or the Bonjour registration failed |
+| Gateway | `/v1/healthz` fails (WARN: only the local path works) |
 | Devices | none paired (WARN) |
 | Claude plugin | not installed, or older than this binary (WARN) |
 | Codex plugin | not installed, or hooks not trusted (WARN) |
@@ -194,15 +138,87 @@ Checks the following and prints OK, WARN or FAIL with a fix for each. It never c
 
 | Event | Behavior | Recovery |
 | --- | --- | --- |
-| Mac asleep or offline | Devices show the host as offline. Commands wait in the device outbox | Automatic on wake. Stale commands are refused and reported |
-| Daemon crash | The agents keep running. Hooks return immediately | launchd restarts the daemon. Sessions re-sync on their next hook. Waiting `Stop` hooks are gone, so a session needs one input at the PC before the phone can talk to it again |
-| Relay down | No remote access | Automatic when it is back |
-| APNs errors | `BadDeviceToken` or `Unregistered` removes the token. The device registers again on its next launch | Automatic |
-| Lost phone | — | `rca devices revoke <name>` |
-| Moving to a new Mac | — | `rca init` on the new Mac and pair again. The old host can be removed from the app |
+| Mac asleep or offline | Devices show the host as unreachable. Commands wait in the device outbox | Automatic on wake. Stale commands are refused and reported |
+| Mac app not running | Only the local path works, and no notifications are sent | Open the Mac app |
+| Daemon crash | The agents keep running. Hooks return immediately | The Mac app restarts the daemon. Sessions re-sync on their next hook. Waiting `Stop` hooks are gone, so a session needs one input at the PC before the phone can talk to it again |
+| No direct connection from this network | The app says so | Personal Hotspot, or the same Wi-Fi |
+| Gateway or APNs down | No internet connections and no notifications. Local connections work | Automatic when it is back |
+| APNs reports a token as invalid | The daemon drops that push address. The device sends a new one on its next connection | Automatic |
+| Lost phone | — | Revoke it in the Mac app, or `rca devices revoke <name>` |
+| Moving to a new Mac | — | Install the Mac app on the new Mac and pair again. The old host can be removed from the app |
 
 ## Upgrades
 
-- The daemon and the plugins come from the same version. After an upgrade, `rca service restart`. Running sessions keep the old hooks until they are restarted.
+- The Mac app contains the daemon and the CLI, so they always match. Updating the app restarts the daemon. Update the plugins together with it; running sessions keep the old hooks until they are restarted.
 - The protocol is versioned ([05-protocol](05-protocol.md)). The app works with daemons of the same major version.
 - Event log schema migrations run on daemon start.
+
+## Building it yourself
+
+Everything can be built from this repository. A self-built iOS app is a different app from the official one, with its own bundle ID and APNs key, so it also needs its own push gateway.
+
+| Item | Notes |
+| --- | --- |
+| An Apple Developer Program membership | For push notifications, App Groups, extensions and Live Activities, and for signing the Mac app. Free accounts can't receive pushes, and their builds expire after 7 days |
+| Xcode 26, Rust, Node.js | Versions are in `mise.toml`; `mise install` provides them and XcodeGen |
+| A Cloudflare account | For your gateway. The free plan is enough for one person |
+
+### Apple Developer setup (once)
+
+1. Create App IDs for the iOS app (for example `com.example.rca`) with Push Notifications, App Groups (`group.com.example.rca`) and Keychain Sharing, and for its extensions: `.NotificationService`, `.NotificationContent`, `.Share` and `.Widgets`. Create an App ID for the Mac app (for example `com.example.rca.mac`) with Push Notifications.
+2. Create an APNs authentication key (`.p8`). Note its Key ID and your Team ID.
+3. Put your bundle ID prefix, team, App Group and gateway URL in `ios/Config/Local.xcconfig` and `mac/Config/Local.xcconfig`. The files are in `.gitignore`; copy them from the `.example` files.
+
+### Deploy your gateway
+
+```sh
+cd gateway
+npm ci
+npx wrangler login
+npx wrangler deploy
+npx wrangler secret put APNS_KEY_P8 < ~/secure/AuthKey_XXXXXXXXXX.p8
+npx wrangler secret put APNS_KEY_ID
+npx wrangler secret put APNS_TEAM_ID
+# TOPIC_IOS, TOPIC_MAC and APNS_ENVIRONMENT are variables in wrangler.jsonc
+curl https://<your-gateway>/v1/healthz        # ok
+```
+
+### Build the host side
+
+```sh
+cd daemon && cargo build --release && cd ..
+cd mac && xcodegen && xcodebuild -scheme RCA -configuration Release   # bundles daemon/target/release/rca
+```
+
+`rca daemon` also runs on its own, without the Mac app, for development. It then offers the local path only.
+
+### Build the iOS app
+
+```sh
+cp ios/Config/Local.xcconfig.example ios/Config/Local.xcconfig   # your bundle ID, team and gateway
+cd ios
+xcodegen
+open RCA.xcodeproj                          # run on your device
+```
+
+Without a device, the app runs in the simulator (no Secure Enclave there: it uses a software key in the Keychain). The simulator shares the Mac's network, so it finds a daemon on the same Mac over the local path. A debug build takes a pairing link from the launch environment, because the simulator can't scan a QR code:
+
+```sh
+xcodebuild -project RCA.xcodeproj -scheme RCA -destination 'generic/platform=iOS Simulator' \
+  -derivedDataPath build/dd build CODE_SIGN_IDENTITY=-
+xcrun simctl install booted build/dd/Build/Products/Debug-iphonesimulator/RCA.app
+SIMCTL_CHILD_RCA_PAIR_LINK='<link from rca pair>' xcrun simctl launch booted com.example.rca
+```
+
+### Trying it without the app
+
+The development client pairs and connects like a device over the local path:
+
+```sh
+rca daemon                                  # terminal 1
+rca pair                                    # terminal 2: prints a link below the QR code
+rca dev-client --pair '<link>' --name test  # terminal 3: compare the words, press y at rca pair
+rca dev-client --local                      # the session list and commands, over the local path
+```
+
+`scripts/local-e2e.py` runs the same steps in a temporary directory, and also checks that revoking the device ends its live connection. With `--swift <path>`, the script plays the device with `rca-swift-dev`, a terminal client built on the app's Swift package, so the client code of the iOS app is checked against the daemon as well.

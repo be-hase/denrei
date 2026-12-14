@@ -1,10 +1,10 @@
 # 00. Overview
 
-Related ADRs: [0001](../adr/0001-attach-via-hooks.md), [0002](../adr/0002-native-ios-app.md), [0003](../adr/0003-rust-host.md), [0004](../adr/0004-relay-first-transport.md), [0005](../adr/0005-p256-identities-and-e2e.md)
+Related ADRs: [0001](../adr/0001-attach-via-hooks.md), [0002](../adr/0002-native-ios-app.md), [0003](../adr/0003-rust-host.md), [0005](../adr/0005-p256-identities-and-e2e.md), [0009](../adr/0009-direct-connections-only.md), [0010](../adr/0010-mac-app-runs-the-daemon.md), [0011](../adr/0011-official-builds-and-push-gateway.md)
 
 ## Purpose
 
-Let one person control the Claude Code and Codex sessions on **their own Mac** from **their own iPhone or iPad**, without any third-party service that can read the content.
+Let one person control the Claude Code and Codex sessions on **their own Mac** from **their own iPhone or iPad**. The content goes only directly between the two, never through a server.
 
 - Turn on remote control for a session running in the terminal or desktop app (rc on). Keep it running as usual, and follow and steer it from the phone while away
 - Answer the agent's permission requests from the phone
@@ -20,8 +20,9 @@ Let one person control the Claude Code and Codex sessions on **their own Mac** f
 - Claude Code (terminal and Claude Desktop) and Codex (terminal TUI and desktop app), attached through plugin hooks
 - iOS and iPadOS 26 or later
 - One owner per host. The owner may pair several devices (iPhone and iPad), and one device may pair with several hosts
-- A relay deployed by the owner on their own Cloudflare account (Workers and Durable Objects), which also sends push notifications through APNs with the owner's APNs key. The project runs no shared service
-- A direct WebRTC data channel when the network allows it (a later milestone, see [10-roadmap](10-roadmap.md))
+- Direct connections only: on the same network (Personal Hotspot or Wi-Fi), or over the internet with a WebRTC data channel when the networks allow it. No relay, no TURN ([ADR-0009](../adr/0009-direct-connections-only.md))
+- RCA for Mac, a menu bar app that runs the daemon and receives pushes ([ADR-0010](../adr/0010-mac-app-runs-the-daemon.md))
+- Official builds of the iOS app and the Mac app, and a push gateway run by the project that carries pushes but no content. Building the apps and running the gateway yourself stays possible ([ADR-0011](../adr/0011-official-builds-and-push-gateway.md))
 
 ### Out of scope (v1)
 
@@ -30,7 +31,7 @@ Let one person control the Claude Code and Codex sessions on **their own Mac** f
 - Linux and Windows hosts. The core avoids macOS-only APIs where it can, so Linux can be added later
 - Android
 - Sharing one host with other people
-- App Store distribution, and any shared relay or push service. Each owner deploys their own relay and builds the app with their own Apple Developer account (TestFlight is fine for their own devices)
+- Any server that carries conversation content, including TURN. Networks that block direct connections are not supported; Personal Hotspot works around them
 - Turning on remote control for an existing PC session from the phone. rc on is done on the PC. Sessions the phone launches are connected from the start
 - Showing sessions that are not rc on, even read-only. Nothing about them leaves the Mac
 
@@ -39,11 +40,13 @@ Let one person control the Claude Code and Codex sessions on **their own Mac** f
 | Term | Meaning |
 | --- | --- |
 | host | The Mac where the agents run |
-| daemon | `rca daemon`, the long-running process on the host. It relays between agent hooks and devices |
+| daemon | `rca daemon`, the long-running process on the host, run by the Mac app. It connects agent hooks and devices |
+| Mac app | RCA for Mac, the menu bar app. It runs the daemon, receives pushes for it and shows pairing and status |
 | hook client | `rca hook <event>`, started by the agent's plugin for each hook. It talks to the daemon over the local control socket |
 | device | A paired iPhone or iPad running the rca app |
-| relay | The owner's Cloudflare Worker and its Durable Objects. It forwards encrypted frames, helps with pairing and sends pushes |
-| channel | An end-to-end encrypted, authenticated byte stream between one device and the daemon. It runs over the relay or over WebRTC |
+| gateway | The push gateway, a Cloudflare Worker that holds the APNs key and forwards signed pushes to APNs. It carries signaling and notifications, never channel content |
+| path | How a channel reaches the Mac: local (TCP on the same network) or internet (WebRTC data channel) |
+| channel | An end-to-end encrypted, authenticated byte stream between one device and the daemon. It runs over either path |
 | session | One agent conversation: a Claude `session_id` or a Codex thread ID |
 | rc on / rc off | Whether a session is connected to the devices. While it's on, the daemon mirrors the session and accepts instructions, approvals and stops from devices |
 | turn | One run of the agent in response to one input |
@@ -57,13 +60,14 @@ Let one person control the Claude Code and Codex sessions on **their own Mac** f
  iPhone / iPad (rca app + extensions)
    │  ▲  end-to-end encrypted channel (P-256 identities, AES-256-GCM)
    │  │
-   │  ├── via relay: WebSocket ─▶ Cloudflare Worker ─▶ Durable Object "HostRoom" ◀─ WebSocket ── daemon
-   │  └── direct: WebRTC data channel (when ICE succeeds) ─────────────────────────────────────▶ daemon
+   │  ├── local: TCP on the same network, found with Bonjour ────────────────────▶ daemon
+   │  └── internet: WebRTC data channel (ICE with STUN, no TURN) ──────────────────▶ daemon
    │
-   │  APNs ◀── relay push gateway ◀── daemon (sealed payloads, decrypted on the device)
+   │  pushes only (sealed signaling and notifications):
+   │  device ⇄ push gateway ⇄ APNs ⇄ Mac app / iPhone app
    ▼
  Mac (host)
-   rca daemon (launchd) ── SQLite (sessions, event log, approvals, devices)
+   RCA for Mac (menu bar) ── runs ──▶ rca daemon ── SQLite (sessions, event log, approvals, devices)
      ▲  local control socket (peer uid checked)
      │  rca hook <event>
    Claude Code / Codex plugins (hooks) in the terminal, Claude Desktop, the Codex desktop app,
@@ -85,7 +89,7 @@ Data flow, briefly:
 | [01-architecture](01-architecture.md) | Components, data flows, persistence, repository layout |
 | [02-agent-adapters](02-agent-adapters.md) | How the Claude Code and Codex hooks are used; launching; attachments |
 | [03-session-lifecycle](03-session-lifecycle.md) | State machines for sessions, turns, instructions and approvals |
-| [04-transport](04-transport.md) | Relay, connection lifecycle, WebRTC upgrade, resume |
+| [04-transport](04-transport.md) | Local and internet paths, signaling, the push gateway, connection lifecycle |
 | [05-protocol](05-protocol.md) | Wire format and application messages |
 | [06-security](06-security.md) | Keys, pairing, encryption, threat model |
 | [07-ios-app](07-ios-app.md) | App targets, screens, input (images, voice), rendering |

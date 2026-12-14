@@ -5,7 +5,7 @@
 
 ## Context
 
-Alert notifications can be end-to-end encrypted, because a Notification Service Extension decrypts them on the device. Live Activity updates go straight to ActivityKit, and no extension can decrypt them. Their content passes through the relay and APNs in plaintext, and appears on the lock screen.
+Alert notifications can be end-to-end encrypted, because a Notification Service Extension decrypts them on the device. Live Activity updates go straight to ActivityKit, and no extension can decrypt them. Their content passes through the push gateway and APNs in plaintext, and appears on the lock screen.
 
 ## Decision
 

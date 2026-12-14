@@ -1,6 +1,6 @@
 # ADR-0004: Relay first, WebRTC as an upgrade
 
-- Status: Accepted
+- Status: Superseded by [ADR-0009](0009-direct-connections-only.md) and [ADR-0011](0011-official-builds-and-push-gateway.md)
 - Date: 2026-12-14
 
 ## Context

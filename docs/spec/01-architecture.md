@@ -1,15 +1,16 @@
 # 01. Architecture
 
-Related ADRs: [0001](../adr/0001-attach-via-hooks.md), [0003](../adr/0003-rust-host.md), [0004](../adr/0004-relay-first-transport.md), [0005](../adr/0005-p256-identities-and-e2e.md)
+Related ADRs: [0001](../adr/0001-attach-via-hooks.md), [0003](../adr/0003-rust-host.md), [0005](../adr/0005-p256-identities-and-e2e.md), [0009](../adr/0009-direct-connections-only.md), [0010](../adr/0010-mac-app-runs-the-daemon.md), [0011](../adr/0011-official-builds-and-push-gateway.md)
 
 ## Components
 
 | Component | Where | Responsibility |
 | --- | --- | --- |
-| `rca` binary | Host | A single Rust binary. `rca daemon` is the long-running daemon, `rca hook` is the hook client, and the other subcommands are the CLI (`pair`, `devices`, `status`, `off`, `doctor`, `config check`) |
+| RCA for Mac | Host | A Swift menu bar app, signed and notarized. It bundles the `rca` binary, runs `rca daemon` as its child, opens at login, registers for pushes and hands its APNs token and every received push to the daemon. It shows status, pairing (QR code and fingerprint words) and devices, and can install the `rca` command-line tool ([ADR-0010](../adr/0010-mac-app-runs-the-daemon.md)) |
+| `rca` binary | Host (inside the Mac app) | A single Rust binary. `rca daemon` is the long-running daemon, `rca hook` is the hook client, and the other subcommands are the CLI (`pair`, `devices`, `status`, `off`, `doctor`, `config check`) |
 | Claude Code plugin | Host | Hooks (`UserPromptExpansion`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PermissionRequest`, `Stop`, `Notification`, `SessionEnd`) and the commands `/rca:on`, `/rca:off` and `/rca:status`. Every hook runs `rca hook <event>` |
 | Codex plugin | Host | Hooks (`UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PermissionRequest`, `Stop`, `Interrupt`, `SessionEnd`) and the skills `$rca:on`, `$rca:off` and `$rca:status`. Every hook runs `rca hook --agent codex <event>` |
-| Relay | Owner's Cloudflare account | A Worker and one Durable Object per host (`HostRoom`). It forwards opaque frames between the daemon and devices, holds pairing rendezvous, keeps each device's APNs tokens and sends pushes. It stores no message content |
+| Push gateway | Cloudflare (the project's account for official builds) | A stateless Worker that holds the APNs key. It checks signed push addresses and requests and forwards pushes to APNs: signaling for the internet path, notifications and Live Activity updates. It never carries channel content ([04-transport](04-transport.md#push-gateway)) |
 | rca app | iPhone / iPad | Pairing, host and session lists, the session chat, the composer (text, images, voice), approvals, launching sessions, settings |
 | Notification Service Extension | iPhone / iPad | Decrypts push payloads and builds the visible notification |
 | Notification Content Extension | iPhone / iPad | A rich expanded view of an approval request (command, diff) |
@@ -28,19 +29,20 @@ Related ADRs: [0001](../adr/0001-attach-via-hooks.md), [0003](../adr/0003-rust-h
 | EventLog | Appends events per session with a sequence number, serves resume requests and prunes old events |
 | Attachments | Receives chunked uploads from devices, verifies and stores them, and turns them into file references for the agent |
 | Channels | One end-to-end encrypted channel per connected device ([06-security](06-security.md#channel-handshake)). It decrypts device commands and encrypts outgoing events |
-| RelayLink | Keeps one WebSocket to the host's `HostRoom`. It reconnects with backoff and multiplexes the device channels |
-| PeerLinks | WebRTC data channels to devices when ICE succeeds (a later milestone). It moves channels between transports without losing their place in the stream |
-| PushSender | Builds sealed push payloads and sends them through the relay, with coalescing and rate limits ([08-notifications](08-notifications.md)) |
+| LocalLink | The TCP listener and its Bonjour registration with the discovery tags ([04-transport](04-transport.md#local-path)). Each accepted connection carries one channel |
+| RtcLinks | WebRTC data channels for the internet path. It answers sealed offers that the Mac app hands over, within the limits in [04-transport](04-transport.md#signaling) |
+| PushAddresses | The Mac app's APNs token, the push addresses the daemon signs for it, and the devices' addresses |
+| PushSender | Builds sealed push payloads and sends them to the gateway over HTTPS, with coalescing and rate limits ([08-notifications](08-notifications.md)) |
 | Devices | Paired device records, their keys and preferences. Pairing sessions |
 
-The daemon doesn't run any agent. The agents run in the terminal, in a desktop app, or as processes the daemon started for a launch. The daemon only answers their hooks ([ADR-0001](../adr/0001-attach-via-hooks.md)).
+The daemon runs as a child of the Mac app; it also runs on its own (`rca daemon`) for development, with the local path only. The daemon doesn't run any agent. The agents run in the terminal, in a desktop app, or as processes the daemon started for a launch. The daemon only answers their hooks ([ADR-0001](../adr/0001-attach-via-hooks.md)).
 
 ### Local control socket
 
 - Path: `~/Library/Application Support/rca/control.sock`. The directory is `0700` and the socket is `0600`. The path can be changed with `RCA_CONTROL_SOCK`, but agent processes started by Codex's app-server and by `claude --bg` don't inherit the terminal's environment. Launches therefore require the default path ([02-agent-adapters](02-agent-adapters.md)).
 - Peer check: the daemon reads the peer's uid with `getpeereid(2)` and drops connections that come from another uid. No token file is needed.
 - One request per connection, as newline-delimited JSON.
-  - Request: `{"type":"hook","agent":"claude|codex","event":"...","input":{...}}`, `{"type":"cli","cmd":"status|off|ping|...","args":{...}}`, or `{"type":"client","device":"..."}`. A `client` connection (used by `rca dev-client`) then carries application messages ([05-protocol](05-protocol.md)) as JSON lines in both directions, without the encryption layers.
+  - Request: `{"type":"hook","agent":"claude|codex","event":"...","input":{...}}`, `{"type":"cli","cmd":"status|off|ping|...","args":{...}}`, `{"type":"app","cmd":"push_token|push|...","args":{...}}` (from the Mac app: its APNs token and environment, each received push, and the status its menu shows), or `{"type":"client","device":"..."}`. A `client` connection (used by `rca dev-client`) then carries application messages ([05-protocol](05-protocol.md)) as JSON lines in both directions, without the encryption layers.
   - Response: zero or more interim messages, then `{"type":"result","output":{...}?,"message":"..."?}`. The hook client prints `output` as the hook's JSON result. With no `output` it prints nothing.
   - Delivery to a waiting `Stop` hook is two-phase. The daemon sends `{"type":"deliver","promptId":"...","text":"..."}`. The hook client answers `{"type":"ack","promptId":"..."}`. Only after the ack does the daemon remove the instruction from the queue and send the final `result` (`decision: "block"`). If the connection drops before the ack (the user pressed Esc and the hook was killed), the instruction stays queued. If it drops after the ack, delivery is *unknown*, and the user is told it may not have arrived ([02-agent-adapters](02-agent-adapters.md#claude-code)).
 - Size limits: the hook client drops `tool_response` except for the output excerpt it needs, and omits any field over 64 KiB, so it never truncates in the middle of a secret the masker must recognize. It reports what it omitted as JSON pointers in `input.rca_omitted`, and approvals whose input was omitted are marked not displayable. The daemon reads at most 1 MiB per request and closes connections that send nothing for 5 s.
@@ -101,6 +103,7 @@ CREATE TABLE devices (
   name           TEXT NOT NULL,         -- shown in rca devices and in the app
   sign_pub       BLOB NOT NULL,         -- P-256 public key (SEC1)
   box_pub        BLOB NOT NULL,         -- P-256 public key for sealed messages and pushes
+  push_json      TEXT,                  -- the device's push addresses (app, Live Activity push-to-start)
   prefs_json     TEXT NOT NULL,         -- notification preferences, Live Activity detail level
   paired_at      INTEGER NOT NULL,
   last_seen_at   INTEGER,
@@ -235,7 +238,8 @@ daemon/                  Rust workspace
 plugins/
   claude/                Claude Code plugin (.claude-plugin/plugin.json, hooks/hooks.json, commands/)
   codex/                 Codex plugin (hooks/hooks.json, skills/)
-relay/                   Cloudflare Worker + Durable Object (TypeScript, wrangler)
+gateway/                 push gateway: Cloudflare Worker (TypeScript, wrangler)
+mac/                     RCA for Mac: Xcode project (XcodeGen), bundles the rca binary
 ios/                     Xcode project (generated from project.yml with XcodeGen)
   RCA/                   app
   RCANotificationService/, RCANotificationContent/, RCAShare/, RCAWidgets/

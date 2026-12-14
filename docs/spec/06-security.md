@@ -1,6 +1,6 @@
 # 06. Security
 
-Related ADRs: [0005](../adr/0005-p256-identities-and-e2e.md), [0008](../adr/0008-minimal-live-activity-content.md)
+Related ADRs: [0005](../adr/0005-p256-identities-and-e2e.md), [0008](../adr/0008-minimal-live-activity-content.md), [0009](../adr/0009-direct-connections-only.md), [0011](../adr/0011-official-builds-and-push-gateway.md)
 
 rca turns taps on a phone into code running on a Mac. Its security rests on three things: only paired devices can send commands, nobody between the devices and the Mac can read or change the traffic, and the agents' own permission systems stay in force.
 
@@ -11,26 +11,28 @@ rca turns taps on a phone into code running on a Mac. Its security rests on thre
 | Code execution on the host | Commands run by the agents as the user, file changes |
 | Secrets on the host | SSH keys, tokens, agent login data, source code |
 | Conversation content | Prompts, replies, diffs, command output, images |
-| Keys | Host keys, device keys, APNs key (in the relay) |
+| Keys | Host keys, device keys, the APNs key (in the push gateway) |
 
 ## Trust boundaries
 
 ```
-[iPhone: rca app, Secure Enclave] ⇄ [Cloudflare: relay] ⇄ [Mac: daemon] ⇄ [agents running as the user]
-        trusted                     untrusted for content     trusted         constrained by their own settings
-                                    trusted for availability
-[Apple APNs]: untrusted for content (payloads are sealed, except Live Activities)
+[iPhone: rca app, Secure Enclave] ⇄ direct path (local TCP or WebRTC) ⇄ [Mac: RCA app, daemon] ⇄ [agents running as the user]
+        trusted                     untrusted network                      trusted                constrained by their own settings
+
+[push gateway] → [Apple APNs] → app       untrusted for content, trusted for availability
+[STUN server]                             untrusted; sees public IP addresses only
 ```
 
-The relay's operator (the owner's Cloudflare account) can see metadata: host and device ids, connection times, frame sizes, APNs tokens and Live Activity content. It can't read or change channel content or sealed payloads.
+Content never passes through a server. The push gateway's operator, Apple and the STUN server see metadata ([T13](#threats-and-mitigations)). None of them can read or change channel content or sealed payloads.
 
 ## Keys
 
 | Key | Algorithm | Where | Use |
 | --- | --- | --- | --- |
-| Host signing key | P-256 ECDSA | `~/Library/Application Support/rca/keys/host_sign.pem` (`0600`; macOS Keychain as an option) | Handshakes, device list, relay auth |
+| Host signing key | P-256 ECDSA | `~/Library/Application Support/rca/keys/host_sign.pem` (`0600`; macOS Keychain as an option) | Handshakes, push addresses and push requests, sealed messages |
 | Host box key | P-256 ECDH | Same directory | Receiving sealed messages from devices |
-| Device signing key | P-256 ECDSA | **Secure Enclave**, `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, shared with the app's extensions through a keychain access group | Handshakes, relay auth, signed requests, sealed messages |
+| Discovery key | 32 random bytes | Daemon database; on devices, in the Keychain | Local discovery tags ([04-transport](04-transport.md#discovery)). Not a secret that protects anything but privacy on the local network |
+| Device signing key | P-256 ECDSA | **Secure Enclave**, `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, shared with the app's extensions through a keychain access group | Handshakes, push addresses and push requests, sealed messages |
 | Device box key | P-256 ECDH | Keychain (same access class and group) | Decrypting pushes in the Notification Service Extension |
 | Channel keys | AES-256-GCM | Memory only | Records |
 
@@ -40,19 +42,19 @@ The relay's operator (the owner's Cloudflare account) can see metadata: host and
 
 ## Pairing
 
-1. On the Mac, `rca pair` asks the daemon for a ticket. The daemon creates a 32-byte secret `T` and registers `SHA-256(T)` with the relay for 5 minutes (one open ticket per host). It prints a QR code containing:
+1. On the Mac, the Mac app's "Pair a device" window (or `rca pair`) asks the daemon for a ticket. The daemon creates a 32-byte secret `T`, valid for 5 minutes (one open ticket per host). It announces the pairing tag on the local network ([04-transport](04-transport.md#discovery)) and, when the Mac app has an APNs token, signs a pairing push address that expires with the ticket. It shows a QR code containing:
 
    ```
-   rca://pair?v=1&relay=<relay URL>&host=<host_id>&hk=<host signing public key>&t=<T>
+   rca://pair?v=2&host=<host_id>&hk=<host signing public key>&bk=<host box public key>&t=<T>&pa=<pairing push address>
    ```
 
-   A copyable link with the same content is printed below the QR code, for pairing an iPad that can't scan a screen.
-2. The app scans the QR code and checks that `host` matches `hk`. It connects to `/pair` with `SHA-256(T)` and runs the pairing handshake (below). The host key from the QR code is pinned, so the relay can't intercept.
-3. Inside the new channel, the device sends its name, model, signing and box public keys, and a proof of possession: `Sign(device_sign, "rca-pair/1" || TH3)`. The host checks that the signing key's id is the `device_id` the handshake used.
-4. The Mac's terminal shows the device name and a 6-word fingerprint of the handshake transcript. The app shows the same words. The user compares them and presses `y`. Only then is the device added and the signed device list uploaded to the relay. The ticket is consumed either way. A newer `rca pair` replaces the open ticket, and a pairing still running on the replaced one can't add its device.
-5. The app stores the host (id, pinned key, relay URL, name) and registers its APNs token with the relay.
+   `pa` is absent when the Mac app has no APNs token; pairing then works only on the local network. A copyable link with the same content is shown below the QR code, for pairing an iPad that can't scan a screen.
+2. The app scans the QR code and checks that `host` matches `hk`. It looks for the pairing tag on the local network for 2 s, and connects there if it finds it. Otherwise, with `pa`, it sends a `pair.offer` through the gateway and connects over the internet path ([05-protocol](05-protocol.md#signaling-messages)). On the new connection it runs the pairing handshake (below). The host key from the QR code is pinned, so nobody on the path can intercept.
+3. Inside the new channel, the device sends its name, model, signing and box public keys, its push addresses, and a proof of possession: `Sign(device_sign, "rca-pair/1" || TH3)`. The host checks that the signing key's id is the `device_id` the handshake used.
+4. The Mac shows the device name and a 6-word fingerprint of the handshake transcript, in the Mac app (or in the terminal for `rca pair`). The app shows the same words. The user compares them and confirms. Only then is the device added. The ticket is consumed either way. A newer ticket replaces the open one, and a pairing still running on the replaced one can't add its device.
+5. The app stores the host: id, pinned signing key, box key, name, discovery key and the Mac app's push address.
 
-Someone who sees the QR code and pairs first doesn't succeed without the `y`, because the Mac shows *their* device name and fingerprint.
+Someone who sees the QR code and pairs first doesn't succeed without the confirmation, because the Mac shows *their* device name and fingerprint.
 
 ## Channel handshake
 
@@ -84,7 +86,7 @@ abort  0f | reason (UTF-8), during the handshake only
 - The device verifies `sigH` with the pinned host key. The host verifies `sigD` with the device's key from its own database, checks that the key's id is the `device_id` of m1, and rejects revoked devices.
 - `mode` is in the transcript, so a pairing handshake can't be passed off as a device handshake or the reverse.
 - The host sends no application data before `m3` is verified. The first record each side decrypts confirms that the peer derived the same keys.
-- A cleartext `abort` is accepted only while the handshake runs. On an established channel, close reasons travel inside records, so a relay can't forge them.
+- A cleartext `abort` is accepted only while the handshake runs. On an established channel, close reasons travel inside records, so nobody on the path can forge them.
 - Ephemeral keys give forward secrecy. Channel keys are never stored.
 - **Channel resumption** (moving to another transport, or reconnecting within 10 min while the daemon process is still running): the device sends `channel` and the host answers with a fresh challenge. The device returns `HMAC(resume, "rca/1 resume" || challenge)`. The record state continues ([05-protocol](05-protocol.md#records)). Resumption secrets are kept in memory only.
 
@@ -92,23 +94,23 @@ The handshake, record layer and sealed messages are specified with test vectors 
 
 ## Sealed messages
 
-These are one-shot messages, for when no channel exists:
+These are one-shot messages, for when no channel exists. They travel as pushes ([04-transport](04-transport.md#push-gateway)).
 
 | Direction | Use | Construction |
 | --- | --- | --- |
-| Device → host | Notification actions, Live Activity buttons, share extension | HPKE base mode (RFC 9180), suite DHKEM(P-256, HKDF-SHA256), HKDF-SHA256, AES-256-GCM, to the host box key. `info = "rca-sealed/1" || host_id || device_id`. The plaintext contains the command and a device signature over `info || command` |
-| Host → device | Push payloads | Same suite, to the device box key. `info = "rca-push/1" || host_id || device_id`. The plaintext is signed by the host |
+| Device → host | Notification actions, Live Activity buttons, signaling (`rtc.offer`, `pair.offer`, `push.addresses`) | HPKE base mode (RFC 9180), suite DHKEM(P-256, HKDF-SHA256), HKDF-SHA256, AES-256-GCM, to the host box key. `info = "rca-sealed/1" || host_id || device_id`. The plaintext is signed by the device |
+| Host → device | Notification content, signaling (`rtc.answer`, `rtc.reject`, `host.address`) | Same suite, to the device box key. `info = "rca-push/1" || host_id || device_id`. The plaintext is signed by the host |
 
-The plaintext is `len (u32) || payload || Sign(sender, info || payload)`, and the sealed message is `enc (65) || ciphertext`. The receiver checks the signature with the key of the party named in `info`: the device for commands, the host for pushes. Replays are rejected by `command_id` de-duplication and by a 10-minute window on `sent_at`.
+The plaintext is `len (u32) || payload || Sign(sender, info || payload)`, and the sealed message is `enc (65) || ciphertext`. The receiver checks the signature with the key of the party named in `info`: the device for messages to the host, the host for messages to a device. A `pair.offer` comes from a device the host doesn't know yet: its signature is checked with the `sign_key` it carries, whose id must be the `device_id` in `info`, and it is accepted only for the open ticket. The pairing handshake then proves knowledge of `T`.
 
-## Relay authorization
+Replays are rejected by `command_id` de-duplication and a 10-minute window on `sent_at` for commands, and by the `attempt` id and `expires` for signaling.
 
-- The daemon's WebSocket: a challenge signed with the host signing key, checked against the key stored in `HostRoom`. The first connection stores the key; since `host_id` is derived from it, it can't be replaced.
-- Device WebSockets and requests: signed with the device key, which must be in the current device list. The list is signed by the host over `"rca-devices/1" || host_id || list`, where `list` is the exact JSON text uploaded, and versioned: a version not above the stored one is rejected. Versions are integers below 2^53, so JavaScript compares them exactly, and a list naming a device twice is rejected.
-- Pairing WebSocket: `SHA-256(T)` must match the open ticket. The relay never sees `T` itself, which keys the pairing MAC. The relay consumes the ticket when it admits a connection. If that connection drops before the daemon takes it up, the daemon announces the ticket again when it reconnects to the relay, so one more connection can try; the daemon pairs at most one connection per ticket, and once it has taken one up, a dropped pairing needs a new `rca pair`. The connection can only reach the daemon, at most one is open at a time, a new or closed ticket ends it, and it is closed after 10 minutes.
-- A relay serves only the host ids in its `RCA_HOSTS` setting, so nobody else can use it or store data in it.
-- Connections the relay closes (revoked, kicked, replaced, timed out) stop forwarding at once, before the close completes.
-- Revoking a device (`rca devices revoke <name>`) uploads a new list, closes the device's connections and deletes its push tokens on the relay.
+## Local listener, pairing and the gateway
+
+- **Local listener.** Anyone on the same network can connect to the daemon's port. Before the handshake completes, the daemon accepts nothing but handshake messages, within the limits in [04-transport](04-transport.md#limits). A device handshake needs a paired, non-revoked device key. A pairing handshake is accepted only while a ticket is open.
+- **Pairing.** `T` is never sent to any server: the QR code carries it from the Mac's screen to the phone. The pairing handshake proves knowledge of it, and the confirmation at the Mac decides. The daemon takes up at most one pairing connection per ticket, from either path; if that pairing fails or drops, a new ticket is needed. The pairing address in the QR code lets only holders of `T` push to the Mac app, and expires with the ticket.
+- **Gateway.** The gateway authorizes pushes, not devices: a push needs an address signed by the recipient and a request signed by the sender that the address names ([04-transport](04-transport.md#push-addresses)). What a paired device may do is decided only by the daemon.
+- **Revocation.** Revoking a device (in the Mac app, or `rca devices revoke <name>`) marks it revoked, closes its channels at once, drops its push addresses, and makes the daemon ignore its sealed messages and offers. The device still holds the Mac app's address for it, so it can still make the Mac app receive pushes until the Mac app's token changes; they are ignored, and rate limited by the gateway.
 
 ## Unsafe modes
 
@@ -133,8 +135,8 @@ Masking reduces exposure on the phone. It is not a guarantee; the channel is enc
 
 | # | Threat | Mitigation | Residual risk |
 | --- | --- | --- | --- |
-| T1 | The relay or Cloudflare reads or changes traffic | End-to-end channel. The host key is pinned at pairing, and the device list is signed by the host | Metadata (T13) |
-| T2 | A stranger sends commands | Only paired, non-revoked device keys can open channels or send sealed messages | — |
+| T1 | Someone on the network path reads or changes traffic | End-to-end channel on every path. The host key is pinned at pairing, and device keys are checked against the daemon's own list | Metadata (T13) |
+| T2 | A stranger sends commands | Only paired, non-revoked device keys can open channels or send sealed messages. The local listener accepts only handshakes before authentication | — |
 | T3 | The QR code leaks during pairing | 5-min single-use ticket. Confirmation on the Mac with the device name and fingerprint | The user presses `y` without checking |
 | T4 | A lost or stolen phone | Optional app lock (Face ID). Notification actions require the phone to be unlocked. `rca devices revoke` from the Mac | Until revoked, an unlocked phone can control the Mac |
 | T5 | A replayed command | `command_id` de-duplication. Record sequence numbers. Time window for sealed messages | — |
@@ -144,8 +146,10 @@ Masking reduces exposure on the phone. It is not a guarantee; the channel is enc
 | T9 | Secrets in output reach the phone or the lock screen | Masking. Notifications use the iOS preview settings. Minimal Live Activity content ([ADR-0008](../adr/0008-minimal-live-activity-content.md)) | Masking can miss things |
 | T10 | Launches from a compromised phone | Only directories from the agent history; a concurrency limit; unsafe modes refused | Same power as T4 |
 | T11 | Host keys stolen from disk | `0600` files in a `0700` directory (Keychain optional). `rca doctor` checks the permissions | A thief with the keys can impersonate the host to devices until they are rotated |
-| T12 | Flooding the relay | Auth within 5 s, rate limits per device, Cloudflare protections | Availability only |
-| T13 | Metadata exposure | Minimal metadata. No content in the relay. Live Activity detail is set per device | Timing and sizes are visible to the relay and to Apple |
+| T12 | Flooding the local listener or the gateway | Local: limits on unauthenticated connections and a 5 s handshake deadline. Gateway: signed addresses and requests, a rate limit per recipient, Cloudflare protections | Availability only |
+| T13 | Metadata exposure | No content passes through any server. Discovery tags change daily and only paired devices can recognize them. Live Activity detail is set per device | The gateway sees APNs tokens and public keys in addresses (linking a host to its devices), and the time and size of each push. Apple sees the same for APNs. The STUN server sees public IP addresses and times. The local network sees that some `_rca._tcp` service is there |
+| T14 | Unwanted pushes to a known APNs token | Payloads must be sealed and signed by a paired key; others are ignored. The gateway rate-limits per recipient | An `alert` push shows its generic text before the extension finds it invalid |
+| T15 | A network that blocks direct connections is used to deny service | Personal Hotspot puts the phone and the Mac on one network, with no server involved | No remote access from such networks |
 
 ## Audit log
 
