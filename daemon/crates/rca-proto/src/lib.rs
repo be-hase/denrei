@@ -284,6 +284,22 @@ pub enum EventBody {
         code: String,
         text: String,
     },
+    /// Stands in for an event too large to send, keeping its place in the sequence.
+    #[serde(rename = "event.omitted")]
+    Omitted {
+        /// The kind of the event left out.
+        original: String,
+    },
+}
+
+impl EventBody {
+    /// The `kind` the event is sent with.
+    pub fn kind(&self) -> String {
+        serde_json::to_value(self)
+            .ok()
+            .and_then(|v| v.get("kind").and_then(Value::as_str).map(str::to_owned))
+            .unwrap_or_default()
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

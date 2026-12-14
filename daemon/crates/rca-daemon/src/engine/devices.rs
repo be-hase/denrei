@@ -1,7 +1,7 @@
 //! Paired devices and the host's discovery key
 //! (docs/spec/06-security.md#local-listener-pairing-and-the-gateway).
 
-use anyhow::bail;
+use anyhow::{Context, bail};
 use rand_core::{OsRng, RngCore};
 use rca_proto::ids::{b64, unb64};
 
@@ -122,13 +122,13 @@ impl Engine {
 
     pub fn revoke_device(&mut self, which: &str) -> anyhow::Result<DeviceRec> {
         let mut d = self.find_device(which)?;
+        // The revoked device knows the discovery key: the others get a new one. Replaced
+        // first, so a revocation never succeeds with the old key still announced.
+        self.rotate_discovery_key()
+            .context("cannot replace the discovery key")?;
         d.revoked_at = Some(now_ms());
         self.store.put_device(&d)?;
         self.revoked_devices.insert(d.id.clone());
-        // The revoked device knows the discovery key: the others get a new one.
-        if let Err(e) = self.rotate_discovery_key() {
-            tracing::error!(error = %e, "cannot replace the discovery key");
-        }
         Ok(d)
     }
 

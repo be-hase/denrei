@@ -113,6 +113,7 @@ All events have `t: "event"`, `s` (session id, or `""` for host-wide), `seq`, `a
 | `turn.updated` | `state`, `gen`, `origin` (pc or device) |
 | `prompt.state` | `command_id`, `state` (queued, delivered, discarded, rejected, unknown), `reason?`, `position?` |
 | `notice` | `level` (info, warn, error), `code`, `text` |
+| `event.omitted` | `original` (the kind of the event). Stands in for an event too large for one record until chunking covers it, so the sequence has no gap |
 
 Text fields are already masked by the daemon ([06-security](06-security.md#masking)).
 

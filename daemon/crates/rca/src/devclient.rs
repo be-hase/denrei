@@ -275,6 +275,7 @@ impl State {
                 p(text);
             }
             EventBody::Notice { level, text, .. } => p(format!("! {level:?}: {text}")),
+            EventBody::Omitted { original } => p(format!("({original} too large to show)")),
         }
     }
 }

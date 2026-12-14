@@ -39,11 +39,25 @@ pub struct PairSlot {
 
 /// At most one pairing at a time.
 #[derive(Clone, Default)]
-pub struct Pairing(Arc<Mutex<Option<PairSlot>>>, Arc<tokio::sync::Mutex<()>>);
+pub struct Pairing(
+    Arc<Mutex<Option<PairSlot>>>,
+    Arc<tokio::sync::Mutex<()>>,
+    Arc<tokio::sync::Notify>,
+);
 
 impl Pairing {
     fn lock(&self) -> std::sync::MutexGuard<'_, Option<PairSlot>> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Wakes the one task that announces the open ticket when the slot changed.
+    fn changed(&self) {
+        self.2.notify_one();
+    }
+
+    /// Resolves after the slot changed (opened, claimed or ended) since the last call.
+    pub async fn wait_changed(&self) {
+        self.2.notified().await;
     }
 
     /// Opens a new ticket, replacing any earlier one. Returns the ticket and the event stream.
@@ -60,6 +74,7 @@ impl Pairing {
             events: tx,
         });
         drop(slot);
+        self.changed();
         if let Some(old) = old {
             let _ = old.events.try_send(PairEvent::Done {
                 ok: false,
@@ -78,7 +93,10 @@ impl Pairing {
             return None;
         }
         s.claimed = true;
-        Some(s.events.clone())
+        let events = s.events.clone();
+        drop(slot);
+        self.changed();
+        Some(events)
     }
 
     /// The open, unclaimed ticket and its remaining lifetime.
@@ -97,9 +115,18 @@ impl Pairing {
         let mut slot = self.lock();
         if slot.as_ref().is_some_and(|s| &s.ticket == ticket) {
             *slot = None;
+            drop(slot);
+            self.changed();
             return true;
         }
         false
+    }
+
+    /// Whether a device has claimed `ticket` and is still pairing with it.
+    pub fn is_claimed(&self, ticket: &[u8; 32]) -> bool {
+        self.lock()
+            .as_ref()
+            .is_some_and(|s| &s.ticket == ticket && s.claimed)
     }
 
     /// `rca pair` stopped waiting. An unclaimed ticket ends here: returns true. A claimed one
@@ -113,6 +140,8 @@ impl Pairing {
             }
             Some(s) if &s.ticket == ticket => {
                 *slot = None;
+                drop(slot);
+                self.changed();
                 true
             }
             _ => false,

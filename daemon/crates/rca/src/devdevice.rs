@@ -20,12 +20,14 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::sync::mpsc;
 use tokio::time::{Instant, timeout};
 
 /// Send an empty record after this long without sending; give up after this long without
 /// hearing anything (docs/spec/04-transport.md#limits).
 const KEEPALIVE: Duration = Duration::from_secs(20);
 const SILENCE: Duration = Duration::from_secs(45);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(20);
 
 const IDENTITY_FILE: &str = "dev-device.json";
 
@@ -78,7 +80,7 @@ impl Identity {
 /// An open channel to the daemon over the local path.
 pub struct DeviceConn {
     rd: FrameReader,
-    wr: OwnedWriteHalf,
+    wr: Writer,
     channel: Channel,
     /// Records received since the last record sent (which carries the ack).
     unacked: u64,
@@ -126,12 +128,37 @@ impl FrameReader {
     }
 }
 
-async fn send_frame(wr: &mut OwnedWriteHalf, payload: &[u8]) -> anyhow::Result<()> {
-    wr.write_all(&encode_frame(payload)?).await?;
-    Ok(())
+/// Writes frames in order on its own task, so a frame handed over is never cut short by a
+/// cancelled caller. A write that fails or stalls closes the connection.
+struct Writer(mpsc::UnboundedSender<Vec<u8>>);
+
+impl Writer {
+    fn spawn(mut wr: OwnedWriteHalf) -> Self {
+        let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
+        tokio::spawn(async move {
+            while let Some(frame) = rx.recv().await {
+                match timeout(WRITE_TIMEOUT, wr.write_all(&frame)).await {
+                    Ok(Ok(())) => {}
+                    _ => break,
+                }
+            }
+            let _ = wr.shutdown().await;
+        });
+        Self(tx)
+    }
+
+    fn send(&self, payload: &[u8]) -> anyhow::Result<()> {
+        self.0
+            .send(encode_frame(payload)?)
+            .map_err(|_| anyhow::anyhow!("the connection closed"))
+    }
 }
 
-async fn open(addr: SocketAddr) -> anyhow::Result<(FrameReader, OwnedWriteHalf)> {
+fn send_frame(wr: &Writer, payload: &[u8]) -> anyhow::Result<()> {
+    wr.send(payload)
+}
+
+async fn open(addr: SocketAddr) -> anyhow::Result<(FrameReader, Writer)> {
     let stream = timeout(Duration::from_secs(10), TcpStream::connect(addr))
         .await
         .context("connecting timed out")?
@@ -144,13 +171,13 @@ async fn open(addr: SocketAddr) -> anyhow::Result<(FrameReader, OwnedWriteHalf)>
             buf: Vec::new(),
             last_heard: Instant::now(),
         },
-        wr,
+        Writer::spawn(wr),
     ))
 }
 
 async fn handshake(
     rd: &mut FrameReader,
-    wr: &mut OwnedWriteHalf,
+    wr: &Writer,
     mode: Mode,
     host_key: &[u8],
     device_id: [u8; 16],
@@ -158,10 +185,10 @@ async fn handshake(
 ) -> anyhow::Result<Channel> {
     let host_key = parse_pub(host_key)?;
     let (hs, m1) = DeviceHandshake::start(mode, host_key, device_id, Ephemeral::random(&mut OsRng));
-    send_frame(wr, &m1).await?;
+    send_frame(wr, &m1)?;
     let m2 = rd.expect().await?;
     let (m3, channel) = hs.finish(&m2, auth)?;
-    send_frame(wr, &m3).await?;
+    send_frame(wr, &m3)?;
     Ok(channel)
 }
 
@@ -172,7 +199,7 @@ impl DeviceConn {
         self.unacked_bytes = 0;
         self.ack_due = None;
         self.last_sent = Instant::now();
-        send_frame(&mut self.wr, &record).await
+        send_frame(&self.wr, &record)
     }
 
     pub async fn send(&mut self, msg: &ClientMessage) -> anyhow::Result<()> {
@@ -215,10 +242,10 @@ pub async fn connect(dir: &Path, addr: SocketAddr) -> anyhow::Result<(DeviceConn
     let id = Identity::load(dir)?;
     let key = id.sign_key()?;
     let device_id = id_of(key.verifying_key());
-    let (mut rd, mut wr) = open(addr).await?;
+    let (mut rd, wr) = open(addr).await?;
     let channel = handshake(
         &mut rd,
-        &mut wr,
+        &wr,
         Mode::Device,
         &unb64(&id.host_key)?,
         device_id,
@@ -245,10 +272,10 @@ pub async fn pair(dir: &Path, addr: SocketAddr, link: &str, name: &str) -> anyho
     let sign_key = SigningKey::random(&mut OsRng);
     let box_key = SecretKey::random(&mut OsRng);
     let device_id = id_of(sign_key.verifying_key());
-    let (mut rd, mut wr) = open(addr).await?;
+    let (mut rd, wr) = open(addr).await?;
     let mut channel = handshake(
         &mut rd,
-        &mut wr,
+        &wr,
         Mode::Pairing,
         &l.host_key,
         device_id,
@@ -268,14 +295,14 @@ pub async fn pair(dir: &Path, addr: SocketAddr, link: &str, name: &str) -> anyho
         box_key: b64(&box_public(&box_key)),
         proof: b64(&pairing_proof(&sign_key, &channel.th3)),
     };
-    send_frame(&mut wr, &channel.seal(&serde_json::to_vec(&req)?)?).await?;
+    send_frame(&wr, &channel.seal(&serde_json::to_vec(&req)?)?)?;
     println!("Waiting for confirmation at the Mac…");
     let mut last_sent = Instant::now();
     let resp: PairResponse = loop {
         let frame = tokio::select! {
             f = rd.next() => f?.context("the daemon closed the connection")?,
             () = tokio::time::sleep_until(last_sent + KEEPALIVE) => {
-                send_frame(&mut wr, &channel.seal(b"")?).await?;
+                send_frame(&wr, &channel.seal(b"")?)?;
                 last_sent = Instant::now();
                 continue;
             }

@@ -566,6 +566,8 @@ fn devices_cli(engine: &SharedEngine, services: &Services, cmd: &str, args: &Val
     };
     match result {
         Ok(reply) => {
+            // Still with the engine locked: a connection that passed its device check
+            // before the revocation is registered by now (see link::Register).
             if let (Some(id), Some(local)) = (revoked, &services.local) {
                 local.disconnect(&id);
                 // The discovery key was replaced.
@@ -583,7 +585,7 @@ async fn pair(
     lines: &mut Lines,
     wr: &mut OwnedWriteHalf,
 ) -> anyhow::Result<()> {
-    let (Some(local), Some(keys)) = (&services.local, &services.keys) else {
+    let (Some(_), Some(keys)) = (&services.local, &services.keys) else {
         let message = if services.keys.is_none() {
             "this Mac has no host keys; run rca init and restart the daemon"
         } else {
@@ -597,23 +599,18 @@ async fn pair(
         return Ok(());
     };
     let (ticket, mut events) = services.pairing.open();
-    local.retag();
     let link = crate::pairing::link(&keys.id_text(), &keys.public(), &keys.box_public(), &ticket);
-    let deadline = tokio::time::Instant::now()
-        + crate::pairing::TICKET_TTL
-        + Duration::from_secs(PAIR_DECISION_SECS);
     let shown = LocalReply::PairTicket {
         link,
         expires_in: crate::pairing::TICKET_TTL.as_secs(),
     };
     let result = match write_json(wr, &shown).await {
-        Ok(()) => pair_wait(wr, lines, &mut events, deadline).await,
+        Ok(()) => pair_wait(wr, lines, &mut events, &services.pairing, &ticket).await,
         Err(e) => Err(e.into()),
     };
     // However the terminal's wait ended: an unclaimed ticket is dropped, and a pairing in
     // progress is told to stop (it closes the ticket itself, after answering the device).
     services.pairing.cancel(&ticket);
-    local.retag();
     result
 }
 
@@ -621,13 +618,17 @@ async fn pair_wait(
     wr: &mut OwnedWriteHalf,
     lines: &mut Lines,
     events: &mut tokio::sync::mpsc::Receiver<PairEvent>,
-    deadline: tokio::time::Instant,
+    pairing: &Pairing,
+    ticket: &[u8; 32],
 ) -> anyhow::Result<()> {
+    // Until the ticket expires; then only while a device that claimed it is still pairing.
+    let mut deadline = tokio::time::Instant::now() + crate::pairing::TICKET_TTL;
     loop {
         tokio::select! {
             ev = events.recv() => match ev {
                 Some(PairEvent::Candidate { name, model, words, reply }) => {
                     write_json(wr, &LocalReply::PairCandidate { name, model, words: words.to_vec() }).await?;
+                    let decide_by = tokio::time::Instant::now() + PAIR_DECISION;
                     // The user's answer, or no if `rca pair` went away. The pairing may end
                     // meanwhile (the device left), and the wait has its deadline.
                     let ok = loop {
@@ -647,7 +648,7 @@ async fn pair_wait(
                                 Some(PairEvent::Candidate { .. }) => continue,
                                 None => return Ok(()),
                             },
-                            () = tokio::time::sleep_until(deadline) => break false,
+                            () = tokio::time::sleep_until(decide_by) => break false,
                         }
                     };
                     let _ = reply.send(ok);
@@ -665,6 +666,11 @@ async fn pair_wait(
                 }
             }
             () = tokio::time::sleep_until(deadline) => {
+                if pairing.is_claimed(ticket) {
+                    // The device's pairing task bounds its own steps and reports the end.
+                    deadline = tokio::time::Instant::now() + PAIR_DECISION;
+                    continue;
+                }
                 write_json(wr, &LocalReply::PairDone { ok: false, message: "the pairing ticket expired".into() }).await?;
                 return Ok(());
             }
@@ -672,8 +678,8 @@ async fn pair_wait(
     }
 }
 
-/// How long the terminal waits for a decision after the ticket expired, in seconds.
-const PAIR_DECISION_SECS: u64 = 300;
+/// How long the terminal waits for the user's decision.
+const PAIR_DECISION: Duration = Duration::from_secs(300);
 
 fn cli(engine: &SharedEngine, cmd: &str, args: &Value) -> LocalReply {
     let mut e = lock(engine);

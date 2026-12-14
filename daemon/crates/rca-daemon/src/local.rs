@@ -7,18 +7,16 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::Context;
-use rca_proto::local::{
-    MAX_FRAME, SERVICE_TYPE, day_of, discovery_tag, encode_frame, frame_len, pairing_tag,
-};
+use rca_proto::local::{SERVICE_TYPE, day_of, discovery_tag, encode_frame, frame_len, pairing_tag};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
-use tokio::sync::{Notify, Semaphore, mpsc, oneshot};
-use tokio::task::AbortHandle;
-use tokio::time::timeout;
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc};
+use tokio::task::{AbortHandle, JoinHandle};
+use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::bonjour::Registration;
-use crate::link::{LinkCtx, PEER_QUEUE, PeerTask};
+use crate::link::{HANDSHAKE_TIMEOUT, LinkCtx, Out, PEER_QUEUE, PeerTask};
 
 /// Connections that haven't finished the handshake (docs/spec/04-transport.md#limits).
 const MAX_UNAUTHENTICATED: usize = 16;
@@ -28,6 +26,8 @@ const SILENCE: Duration = Duration::from_secs(45);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(20);
 /// How often the announced tags are checked when nothing else changed.
 const RETAG_EVERY: Duration = Duration::from_secs(30);
+/// How long a tag whose registration failed waits before it is tried again.
+const RETRY_AFTER: Duration = Duration::from_secs(60);
 /// Yesterday's tag is announced this long into the day.
 const YESTERDAY_GRACE: u64 = 3600;
 
@@ -42,6 +42,7 @@ struct Inner {
     next_id: AtomicU64,
     conns: Mutex<HashMap<u64, Conn>>,
     retag: Notify,
+    tasks: Mutex<Vec<JoinHandle<()>>>,
 }
 
 struct Conn {
@@ -61,7 +62,8 @@ impl LocalHandle {
         self.inner.port
     }
 
-    /// Ends every connection of `device`.
+    /// Ends every connection of `device`. Call it with the engine locked, right after the
+    /// revocation (see [`crate::link::Register`]).
     pub fn disconnect(&self, device: &str) {
         for c in self.inner.conns().values() {
             if c.device.as_deref() == Some(device) {
@@ -70,9 +72,24 @@ impl LocalHandle {
         }
     }
 
-    /// The tags to announce may have changed (a pairing ticket, a new discovery key).
+    /// The discovery key changed: announce the new tags.
     pub fn retag(&self) {
         self.inner.retag.notify_one();
+    }
+
+    /// Stops listening and announcing, and ends every connection.
+    pub async fn shutdown(&self) {
+        let tasks =
+            std::mem::take(&mut *self.inner.tasks.lock().unwrap_or_else(|e| e.into_inner()));
+        for t in &tasks {
+            t.abort();
+        }
+        for t in tasks {
+            let _ = t.await;
+        }
+        for c in self.inner.conns().values() {
+            c.abort.abort();
+        }
     }
 }
 
@@ -85,9 +102,13 @@ pub fn start(ctx: Arc<LinkCtx>, port: u16) -> anyhow::Result<LocalHandle> {
         next_id: AtomicU64::new(0),
         conns: Mutex::new(HashMap::new()),
         retag: Notify::new(),
+        tasks: Mutex::new(Vec::new()),
     });
-    tokio::spawn(accept_loop(listener, ctx.clone(), inner.clone()));
-    tokio::spawn(announce(ctx, inner.clone()));
+    let tasks = vec![
+        tokio::spawn(accept_loop(listener, ctx.clone(), inner.clone())),
+        tokio::spawn(announce(ctx, inner.clone())),
+    ];
+    *inner.tasks.lock().unwrap_or_else(|e| e.into_inner()) = tasks;
     tracing::info!(port, "local path listening");
     Ok(LocalHandle { inner })
 }
@@ -133,6 +154,8 @@ async fn accept_loop(listener: TcpListener, ctx: Arc<LinkCtx>, inner: Arc<Inner>
                 continue;
             }
         };
+        // The handshake deadline counts from here.
+        let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
         let Ok(permit) = unauthenticated.clone().try_acquire_owned() else {
             tracing::debug!(%addr, "too many connections in the handshake; refused");
             continue;
@@ -141,7 +164,14 @@ async fn accept_loop(listener: TcpListener, ctx: Arc<LinkCtx>, inner: Arc<Inner>
         let id = inner.next_id.fetch_add(1, Ordering::Relaxed);
         // Registered before the task can end and remove itself.
         let mut conns = inner.conns();
-        let task = tokio::spawn(serve_conn(ctx.clone(), inner.clone(), id, stream, permit));
+        let task = tokio::spawn(serve_conn(
+            ctx.clone(),
+            inner.clone(),
+            id,
+            stream,
+            permit,
+            deadline,
+        ));
         conns.insert(
             id,
             Conn {
@@ -157,7 +187,8 @@ async fn serve_conn(
     inner: Arc<Inner>,
     id: u64,
     stream: TcpStream,
-    permit: tokio::sync::OwnedSemaphorePermit,
+    permit: OwnedSemaphorePermit,
+    deadline: Instant,
 ) {
     /// Removes the connection from the registry however the task ends.
     struct Registered(Arc<Inner>, u64);
@@ -171,25 +202,22 @@ async fn serve_conn(
     let (rd, wr) = stream.into_split();
     let (in_tx, in_rx) = mpsc::channel(PEER_QUEUE);
     let (out_tx, out_rx) = mpsc::channel(PEER_QUEUE);
-    let (dev_tx, dev_rx) = oneshot::channel::<String>();
+    let registry = inner.clone();
     let peer = PeerTask {
         ctx,
         out: out_tx,
+        deadline,
         unauthenticated: Some(permit),
-        device: Some(dev_tx),
-    };
-    let register = async {
-        if let Ok(device) = dev_rx.await
-            && let Some(c) = inner.conns().get_mut(&id)
-        {
-            c.device = Some(device);
-        }
-        std::future::pending::<()>().await
+        register: Some(Box::new(move |device: &str| {
+            if let Some(c) = registry.conns().get_mut(&id) {
+                c.device = Some(device.to_owned());
+            }
+        })),
     };
     // The reader ends by dropping its sender: the peer then sees the end of input.
     let reader = async {
         if let Err(e) = read_frames(rd, in_tx).await {
-            tracing::debug!(error = %e, "local connection read ended");
+            tracing::debug!(error = %format!("{e:#}"), "local connection read ended");
         }
         std::future::pending::<()>().await
     };
@@ -201,6 +229,7 @@ async fn serve_conn(
                 let _ = timeout(WRITE_TIMEOUT, &mut writer).await;
                 r
             }
+            // Writing failed: the peer task is dropped, and its guards clean up.
             r = &mut writer => r.and(Err(anyhow::anyhow!("the connection closed"))),
         }
     };
@@ -209,39 +238,50 @@ async fn serve_conn(
             tracing::debug!(error = %format!("{e:#}"), "local connection ended");
         },
         () = reader => {}
-        () = register => {}
     }
 }
 
+/// Reads frames until the end of the stream, or until nothing was heard for [`SILENCE`].
 async fn read_frames(mut rd: OwnedReadHalf, tx: mpsc::Sender<Vec<u8>>) -> anyhow::Result<()> {
+    let mut buf: Vec<u8> = Vec::new();
+    let mut chunk = vec![0u8; 64 * 1024];
+    let mut last_heard = Instant::now();
     loop {
-        let mut header = [0u8; 4];
-        match timeout(SILENCE, rd.read_exact(&mut header)).await {
-            Err(_) => anyhow::bail!("silent for {}s", SILENCE.as_secs()),
-            Ok(Err(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(()),
-            Ok(r) => r?,
-        };
-        let len = frame_len(header)?;
-        debug_assert!(len <= MAX_FRAME);
-        let mut payload = vec![0u8; len];
-        timeout(SILENCE, rd.read_exact(&mut payload))
+        while buf.len() >= 4 {
+            let len = frame_len(buf[..4].try_into().expect("4 bytes"))?;
+            if buf.len() < 4 + len {
+                break;
+            }
+            let frame = buf[4..4 + len].to_vec();
+            buf.drain(..4 + len);
+            if tx.send(frame).await.is_err() {
+                return Ok(());
+            }
+        }
+        let n = timeout_at(last_heard + SILENCE, rd.read(&mut chunk))
             .await
-            .context("a frame stalled")??;
-        if tx.send(payload).await.is_err() {
+            .with_context(|| format!("silent for {}s", SILENCE.as_secs()))??;
+        if n == 0 {
             return Ok(());
         }
+        last_heard = Instant::now();
+        buf.extend_from_slice(&chunk[..n]);
     }
 }
 
-async fn write_frames(
-    mut wr: OwnedWriteHalf,
-    mut rx: mpsc::Receiver<Vec<u8>>,
-) -> anyhow::Result<()> {
-    while let Some(payload) = rx.recv().await {
-        let frame = encode_frame(&payload)?;
-        timeout(WRITE_TIMEOUT, wr.write_all(&frame))
-            .await
-            .context("a write stalled")??;
+async fn write_frames(mut wr: OwnedWriteHalf, mut rx: mpsc::Receiver<Out>) -> anyhow::Result<()> {
+    while let Some(out) = rx.recv().await {
+        match out {
+            Out::Frame(payload) => {
+                let frame = encode_frame(&payload)?;
+                timeout(WRITE_TIMEOUT, wr.write_all(&frame))
+                    .await
+                    .context("a write stalled")??;
+            }
+            Out::Flush(done) => {
+                let _ = done.send(());
+            }
+        }
     }
     let _ = wr.shutdown().await;
     Ok(())
@@ -268,9 +308,19 @@ fn wanted_tags(
     tags
 }
 
+/// A registration followed by its own task; unregistered when dropped.
+struct Announced(JoinHandle<()>);
+
+impl Drop for Announced {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 async fn announce(ctx: Arc<LinkCtx>, inner: Arc<Inner>) {
-    let mut registered: BTreeMap<String, Registration> = BTreeMap::new();
-    let mut warned = false;
+    let mut registered: BTreeMap<String, Announced> = BTreeMap::new();
+    let mut retry_at: HashMap<String, Instant> = HashMap::new();
+    let (failed_tx, mut failed_rx) = mpsc::unbounded_channel::<String>();
     loop {
         let key = ctx
             .engine
@@ -284,32 +334,47 @@ async fn announce(ctx: Arc<LinkCtx>, inner: Arc<Inner>) {
                 None
             }
         };
-        let ticket = ctx.pairing.open_ticket().map(|(t, _)| t);
+        let ticket = ctx.pairing.open_ticket();
         let wanted = wanted_tags(
             key.as_ref(),
-            ticket.as_ref(),
+            ticket.as_ref().map(|(t, _)| t),
             (crate::util::now_ms() / 1000).max(0) as u64,
         );
         registered.retain(|tag, _| wanted.contains(tag));
+        let now = Instant::now();
+        retry_at.retain(|_, at| *at > now);
         for tag in wanted {
-            if registered.contains_key(&tag) {
+            if registered.contains_key(&tag) || retry_at.contains_key(&tag) {
                 continue;
             }
             match Registration::new(&tag, SERVICE_TYPE, inner.port) {
-                Ok(r) => {
-                    registered.insert(tag, r);
-                    warned = false;
+                Ok(mut r) => {
+                    let failed = failed_tx.clone();
+                    let name = tag.clone();
+                    let task = tokio::spawn(async move {
+                        let e = r.run().await;
+                        tracing::warn!(error = %format!("{e:#}"), tag = name, "a Bonjour tag is not announced");
+                        let _ = failed.send(name);
+                    });
+                    registered.insert(tag, Announced(task));
                 }
-                Err(e) if !warned => {
+                Err(e) => {
                     tracing::warn!(error = %format!("{e:#}"), "cannot announce the local path");
-                    warned = true;
+                    retry_at.insert(tag, now + RETRY_AFTER);
                 }
-                Err(_) => {}
             }
         }
+        // Until something changes: the discovery key, the pairing slot, the ticket's
+        // expiry, a failed registration, or the time of day.
+        let next = ticket.map_or(RETAG_EVERY, |(_, left)| left.min(RETAG_EVERY));
         tokio::select! {
             () = inner.retag.notified() => {}
-            () = tokio::time::sleep(RETAG_EVERY) => {}
+            () = ctx.pairing.wait_changed() => {}
+            Some(tag) = failed_rx.recv() => {
+                registered.remove(&tag);
+                retry_at.insert(tag, Instant::now() + RETRY_AFTER);
+            }
+            () = tokio::time::sleep(next) => {}
         }
     }
 }

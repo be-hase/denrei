@@ -64,6 +64,7 @@ pub async fn run(
         }
         _ => None,
     };
+    let local_path = local.clone();
     let services = control::Services {
         local,
         keys,
@@ -87,6 +88,9 @@ pub async fn run(
         () = shutdown => Ok(()),
     };
     maintenance.abort();
+    if let Some(l) = &local_path {
+        l.shutdown().await;
+    }
     // Connection tasks may still run: stop all writes before another daemon can start.
     engine.lock().unwrap_or_else(|e| e.into_inner()).shutdown();
     drop(bound);
