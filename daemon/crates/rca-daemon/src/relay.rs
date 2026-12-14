@@ -68,6 +68,9 @@ const ACK_DELAY: Duration = Duration::from_secs(1);
 pub enum LinkCmd {
     Control(Control),
     UploadDevices,
+    /// A device was revoked: end its connections now, whatever the list says by the time
+    /// it is uploaded (the device may be paired again meanwhile).
+    Disconnect(String),
 }
 
 #[derive(Clone)]
@@ -639,6 +642,18 @@ async fn serve_link(
                         link.control(&c).await?;
                     }
                     Some(LinkCmd::UploadDevices) => link.upload_devices(None).await?,
+                    Some(LinkCmd::Disconnect(device)) => {
+                        let peers: Vec<PeerId> = link
+                            .peers
+                            .iter()
+                            .filter(|(_, p)| p.device.as_deref() == Some(device.as_str()))
+                            .map(|(id, _)| *id)
+                            .collect();
+                        for peer in peers {
+                            tracing::info!(peer = encode_id(&peer), "disconnecting a revoked device");
+                            link.kick(peer).await?;
+                        }
+                    }
                     // The daemon is going away.
                     None => return Ok(()),
                 }

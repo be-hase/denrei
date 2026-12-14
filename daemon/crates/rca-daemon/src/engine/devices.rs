@@ -63,8 +63,19 @@ impl Engine {
         }
         let previous = self.devices()?.into_iter().find(|d| d.id == rec.id);
         self.store.put_device(&rec)?;
+        if let Err(e) = self.bump_list_version() {
+            // Not added after all: put the row back as it was.
+            let back = previous.clone().unwrap_or_else(|| DeviceRec {
+                revoked_at: Some(now_ms()),
+                ..rec.clone()
+            });
+            if let Err(u) = self.store.put_device(&back) {
+                tracing::error!(error = %u, "cannot undo a device that failed to be added");
+                self.revoked_devices.insert(rec.id.clone());
+            }
+            return Err(e);
+        }
         self.revoked_devices.remove(&rec.id);
-        self.bump_list_version()?;
         Ok(previous)
     }
 
@@ -90,11 +101,17 @@ impl Engine {
                 if prev.revoked_at.is_some() {
                     self.revoked_devices.insert(prev.id.clone());
                 }
-                // A rename made meanwhile is kept.
-                let renamed = (current.name != added.name).then_some(current.name);
+                // A rename made meanwhile is kept, and so is the current name when the
+                // earlier one went to another device meanwhile.
+                let kept = current.name;
+                let taken = self
+                    .devices()?
+                    .iter()
+                    .any(|o| o.name == prev.name && o.id != prev.id && o.revoked_at.is_none());
+                let keep = kept != added.name || (prev.revoked_at.is_none() && taken);
                 current = prev;
-                if let Some(name) = renamed {
-                    current.name = name;
+                if keep {
+                    current.name = kept;
                 }
             }
             None => {
@@ -288,6 +305,18 @@ mod tests {
         e.rename_device(&c.id, "camera").unwrap();
         e.undo_add_device(&c, none).unwrap();
         assert!(e.active_device(&c.id).is_none());
+        // The earlier name went to another device meanwhile: the current one is kept.
+        let d = rec("tab");
+        e.add_device(d.clone()).unwrap();
+        let mut d2 = d.clone();
+        d2.name = "tab two".into();
+        d2.added_at += 1;
+        let prev_d = e.add_device(d2.clone()).unwrap();
+        let other = rec("other");
+        e.add_device(other.clone()).unwrap();
+        e.rename_device(&other.id, "tab").unwrap();
+        e.undo_add_device(&d2, prev_d).unwrap();
+        assert_eq!(e.active_device(&d.id).unwrap().name, "tab two");
         // Revoked meanwhile: the revocation stands.
         e.add_device(again.clone()).unwrap();
         e.revoke_device(&b.id).unwrap();

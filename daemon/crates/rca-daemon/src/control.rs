@@ -502,6 +502,7 @@ fn failed(message: impl Into<String>) -> LocalReply {
 fn devices_cli(engine: &SharedEngine, services: &Services, cmd: &str, args: &Value) -> LocalReply {
     let arg = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or_default();
     let mut e = lock(engine);
+    let mut revoked = None;
     let result = match cmd {
         "devices.list" => e.devices().map(|list| {
             let mut text = String::new();
@@ -536,9 +537,12 @@ fn devices_cli(engine: &SharedEngine, services: &Services, cmd: &str, args: &Val
                 message: Some(text),
             }
         }),
-        "devices.revoke" => e.revoke_device(arg("device")).map(|d| LocalReply::Result {
-            output: Some(json!({"revoked": d.id})),
-            message: Some(format!("revoked {}", crate::util::printable(&d.name))),
+        "devices.revoke" => e.revoke_device(arg("device")).map(|d| {
+            revoked = Some(d.id.clone());
+            LocalReply::Result {
+                output: Some(json!({"revoked": d.id})),
+                message: Some(format!("revoked {}", crate::util::printable(&d.name))),
+            }
         }),
         "devices.rename" => {
             e.rename_device(arg("device"), arg("name"))
@@ -557,6 +561,9 @@ fn devices_cli(engine: &SharedEngine, services: &Services, cmd: &str, args: &Val
             if cmd != "devices.list"
                 && let Some(relay) = &services.relay
             {
+                if let Some(id) = revoked {
+                    relay.send(LinkCmd::Disconnect(id));
+                }
                 relay.send(LinkCmd::UploadDevices);
             }
             reply
@@ -582,11 +589,14 @@ async fn pair(
         write_json(wr, &reply).await?;
         return Ok(());
     };
-    let (ticket, mut events) = services.pairing.open();
-    relay.send(LinkCmd::Control(rca_proto::frame::Control::PairOpen {
-        hash: crate::pairing::ticket_hash(&ticket),
-        ttl: crate::pairing::TICKET_TTL.as_secs(),
-    }));
+    // Announced while the ticket is installed, so concurrent `rca pair` runs reach the relay
+    // in the order the daemon holds their tickets.
+    let (ticket, mut events) = services.pairing.open(|ticket| {
+        relay.send(LinkCmd::Control(rca_proto::frame::Control::PairOpen {
+            hash: crate::pairing::ticket_hash(ticket),
+            ttl: crate::pairing::TICKET_TTL.as_secs(),
+        }));
+    });
     let link = crate::pairing::link(url, &keys.id_text(), &keys.public(), &ticket);
     let deadline = tokio::time::Instant::now()
         + crate::pairing::TICKET_TTL

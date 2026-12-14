@@ -47,17 +47,22 @@ impl Pairing {
     }
 
     /// Opens a new slot, replacing any earlier one. Returns the ticket and the event stream.
-    pub fn open(&self) -> ([u8; 32], mpsc::Receiver<PairEvent>) {
+    /// Opens a new ticket, replacing any earlier one. `announce` runs while the ticket is
+    /// installed, before another `open` can replace it.
+    pub fn open(&self, announce: impl FnOnce(&[u8; 32])) -> ([u8; 32], mpsc::Receiver<PairEvent>) {
         let mut ticket = [0u8; 32];
         OsRng.fill_bytes(&mut ticket);
         let (tx, rx) = mpsc::channel(4);
-        let old = self.lock().replace(PairSlot {
+        let mut slot = self.lock();
+        let old = slot.replace(PairSlot {
             ticket,
             expires: Instant::now() + TICKET_TTL,
             claimed: false,
             cancelled: false,
             events: tx,
         });
+        announce(&ticket);
+        drop(slot);
         if let Some(old) = old {
             let _ = old.events.try_send(PairEvent::Done {
                 ok: false,
@@ -280,7 +285,7 @@ mod tests {
     #[test]
     fn ticket_is_claimed_once() {
         let p = Pairing::default();
-        let (t, _rx) = p.open();
+        let (t, _rx) = p.open(|_| {});
         assert!(p.open_ticket().is_some());
         let h = ticket_hash(&t);
         assert!(p.claim(None).is_none());
