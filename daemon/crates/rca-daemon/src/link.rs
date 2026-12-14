@@ -231,22 +231,29 @@ impl PeerTask {
         let mut result = self.pair_inner(&mut io, device_id, ticket, events).await;
         // The answer is made in the same critical section that checks the enrollment still
         // stands: a device revoked meanwhile doesn't get the discovery key.
-        let host = match &result {
-            Ok(en) => {
-                let mut e = lock(&self.ctx.engine);
-                e.active_device(&en.rec.id)
-                    .is_some_and(|d| d.sign_key == en.rec.sign_key)
-                    .then(|| PairedHost {
+        // Without the discovery key the device couldn't find the host: no `ok` without it.
+        let mut host = None;
+        if let Ok(en) = &result {
+            let mut e = lock(&self.ctx.engine);
+            let made = if e
+                .active_device(&en.rec.id)
+                .is_some_and(|d| d.sign_key == en.rec.sign_key && d.added_at == en.rec.added_at)
+            {
+                e.discovery_key()
+                    .context("cannot read the discovery key")
+                    .map(|k| PairedHost {
                         id: self.ctx.keys.id_text(),
                         name: e.host_name().to_owned(),
                         box_key: b64(&self.ctx.keys.box_public()),
-                        discovery_key: e.discovery_key().ok().map(|k| b64(&k)),
+                        discovery_key: Some(b64(&k)),
                     })
+            } else {
+                Err(anyhow::anyhow!("the device was revoked meanwhile"))
+            };
+            match made {
+                Ok(h) => host = Some(h),
+                Err(err) => result = Err(err),
             }
-            Err(_) => None,
-        };
-        if result.is_ok() && host.is_none() {
-            result = Err(anyhow::anyhow!("the device was revoked meanwhile"));
         }
         let response = PairResponse {
             t: "paired".into(),
