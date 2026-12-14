@@ -297,12 +297,18 @@ public struct Welcome: Decodable, Sendable {
         public var version: String
         /// Agent versions, by agent.
         public var agents: [String: String]
+        /// The host's current discovery key (32 bytes), which the device keeps
+        /// (`PairedHost.update(from:)`). `nil` when absent or invalid.
+        public var discoveryKey: Data?
 
         public init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: JSONKey.self)
             name = c.get("name", "")
             version = c.get("version", "")
             agents = c.get("agents", [:])
+            discoveryKey = (c.opt("discovery_key") as String?)
+                .flatMap { try? Base64URL.decode($0) }
+                .flatMap { $0.count == 32 ? $0 : nil }
         }
     }
 
@@ -520,12 +526,14 @@ struct PairResponse: Decodable, Sendable {
         var id: String
         var name: String
         var boxKey: String
+        var discoveryKey: String?
 
         init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: JSONKey.self)
             id = try c.req("id")
             name = try c.req("name")
             boxKey = try c.req("box_key")
+            discoveryKey = c.opt("discovery_key")
         }
     }
 

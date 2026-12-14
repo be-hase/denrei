@@ -43,13 +43,13 @@ targets:
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
         INFOPLIST_KEY_NSCameraUsageDescription: "The camera scans the pairing QR code shown by rca pair on your Mac."
         INFOPLIST_KEY_NSFaceIDUsageDescription: "Face ID unlocks the app and confirms approvals when you turn that on."
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "rca finds and connects to your Mac on the local network, such as your Wi-Fi or Personal Hotspot."
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     info:
       path: RCA/Info.plist
       properties:
-        NSAppTransportSecurity:
-          # A relay on the local network (wrangler dev) during development.
-          NSAllowsLocalNetworking: true
+        # The service the Mac announces; iOS lets the app browse only for services listed here.
+        NSBonjourServices: [_rca._tcp]
         CFBundleURLTypes:
           - CFBundleURLName: rca
             CFBundleURLSchemes: [rca]

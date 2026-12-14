@@ -1,9 +1,12 @@
 import CryptoKit
 import Foundation
+import Network
 
 /// A pairing link, from the QR code `rca pair` shows (docs/spec/06-security.md#pairing):
 ///
-///     rca://pair?v=1&relay=<relay URL>&host=<host_id>&hk=<host signing key>&t=<ticket>
+///     rca://pair?v=2&host=<host_id>&hk=<host signing key>&bk=<host box key>&t=<ticket>
+///
+/// Parameters this version doesn't use (such as the pairing push address `pa`) are ignored.
 public struct PairingLink: Sendable {
     public enum ParseError: Error, Equatable, Sendable, CustomStringConvertible {
         case notAPairingLink
@@ -24,10 +27,11 @@ public struct PairingLink: Sendable {
         }
     }
 
-    public let relay: String
     public let hostID: KeyID
     /// The host's signing key, pinned from here on.
     public let hostKey: P256.Signing.PublicKey
+    /// The key sealed commands are encrypted to. The daemon's answer must name the same one.
+    public let boxKey: P256.KeyAgreement.PublicKey
     /// The 32-byte ticket secret `T`.
     public let ticket: Data
 
@@ -44,13 +48,7 @@ public struct PairingLink: Sendable {
             guard let value = query[name], !value.isEmpty else { throw .missing(name) }
             return value
         }
-        guard try field("v") == "1" else { throw .unsupportedVersion }
-        relay = try field("relay")
-        do {
-            _ = try RelayEndpoint.url(relay, path: "/")
-        } catch {
-            throw .invalid("relay")
-        }
+        guard try field("v") == "2" else { throw .unsupportedVersion }
         do {
             hostKey = try P256.Signing.PublicKey(sec1: Base64URL.decode(try field("hk")))
         } catch {
@@ -63,12 +61,20 @@ public struct PairingLink: Sendable {
         }
         guard hostID == KeyID(publicKey: hostKey) else { throw .hostMismatch }
         do {
+            boxKey = try P256.KeyAgreement.PublicKey(sec1: Base64URL.decode(try field("bk")))
+        } catch {
+            throw error as? ParseError ?? .invalid("bk")
+        }
+        do {
             ticket = try Base64URL.decode(try field("t"))
         } catch {
             throw error as? ParseError ?? .invalid("t")
         }
         guard ticket.count == 32 else { throw .invalid("t") }
     }
+
+    /// The Bonjour instance name the daemon announces while this link's ticket is open.
+    public var pairingTag: String { LocalTags.pairing(ticket: ticket) }
 }
 
 /// The device's keys, as the client uses them. The signing key may live in the Secure
@@ -117,9 +123,8 @@ public struct SoftwareDeviceKeys: Codable, Sendable {
     }
 }
 
-/// A host this device is paired with: what it needs to connect again.
+/// A host this device is paired with: what it needs to find and connect to it again.
 public struct PairedHost: Codable, Sendable {
-    public let relay: String
     /// The host id, always the id of `key`.
     public let id: KeyID
     /// The host's signing key, pinned at pairing.
@@ -128,39 +133,61 @@ public struct PairedHost: Codable, Sendable {
     public var name: String
     /// The key sealed commands are encrypted to.
     public let boxKey: P256.KeyAgreement.PublicKey
+    /// The 32-byte secret behind the host's Bonjour tags. The host replaces it when another
+    /// device is revoked, and `welcome` carries the current one. `nil` when the daemon sent
+    /// none: the host can then be reached only at a known address.
+    public var discoveryKey: Data?
 
-    public init(relay: String, key: P256.Signing.PublicKey, name: String, boxKey: P256.KeyAgreement.PublicKey) {
-        self.relay = relay
+    public init(key: P256.Signing.PublicKey, name: String, boxKey: P256.KeyAgreement.PublicKey, discoveryKey: Data?) {
         id = KeyID(publicKey: key)
         self.key = key
         self.name = name
         self.boxKey = boxKey
+        self.discoveryKey = discoveryKey
+    }
+
+    /// The tags to look for on the local network now, if the discovery key is known.
+    public var discoveryTags: [String] {
+        discoveryKey.map { LocalTags.discovery(key: $0) } ?? []
+    }
+
+    /// Takes what `welcome` says about the host that is worth keeping. True if anything
+    /// changed, so the caller knows to store the host again.
+    public mutating func update(from welcome: Welcome.Host) -> Bool {
+        guard let key = welcome.discoveryKey, key != discoveryKey else { return false }
+        discoveryKey = key
+        return true
     }
 
     private enum CodingKeys: String, CodingKey {
-        case relay, id, key, name
+        case id, key, name
         case boxKey = "box_key"
+        case discoveryKey = "discovery_key"
     }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        relay = try c.decode(String.self, forKey: .relay)
         id = try KeyID(text: c.decode(String.self, forKey: .id))
         key = try .init(sec1: Base64URL.decode(c.decode(String.self, forKey: .key)))
         name = try c.decode(String.self, forKey: .name)
         boxKey = try .init(x963Representation: Base64URL.decode(c.decode(String.self, forKey: .boxKey)))
+        discoveryKey = try c.decodeIfPresent(String.self, forKey: .discoveryKey).map { try Base64URL.decode($0) }
         guard KeyID(publicKey: key) == id else {
             throw DecodingError.dataCorruptedError(forKey: .id, in: c, debugDescription: "id does not match key")
+        }
+        guard discoveryKey == nil || discoveryKey?.count == 32 else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .discoveryKey, in: c, debugDescription: "discovery keys are 32 bytes")
         }
     }
 
     public func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(relay, forKey: .relay)
         try c.encode(id.text, forKey: .id)
         try c.encode(Base64URL.encode(key.sec1), forKey: .key)
         try c.encode(name, forKey: .name)
         try c.encode(Base64URL.encode(boxKey.x963Representation), forKey: .boxKey)
+        try c.encodeIfPresent(discoveryKey.map { Base64URL.encode($0) }, forKey: .discoveryKey)
     }
 }
 
@@ -170,33 +197,46 @@ public struct PairedHost: Codable, Sendable {
 ///     show(pairing.words)                  // the user compares them with the Mac's
 ///     let host = try await pairing.outcome()
 ///
-/// `start` connects to the relay with the ticket, runs the pairing handshake (the host key
-/// from the link is pinned) and sends the device's keys with a proof of possession. The
-/// daemon answers once the user confirms the words at the Mac (up to 5 minutes). Dropping
-/// the pairing closes its connection.
+/// `start` looks for the link's pairing tag on the local network, runs the pairing
+/// handshake (the host key from the link is pinned) and sends the device's keys with a
+/// proof of possession. The daemon answers once the user confirms the words at the Mac (up
+/// to 5 minutes). Dropping the pairing closes its connection.
 public struct Pairing: Sendable {
+    /// How long to look for the Mac on the local network.
+    public static let browseTimeout: Duration = .seconds(10)
+
     /// The six fingerprint words, the same as those shown at the Mac.
     public let words: [String]
     public let link: PairingLink
     let session: ChannelSession
 
+    /// Pairs with the daemon announcing the link's pairing tag on the local network. A
+    /// candidate that fails (another service under the same name, a stale announcement) is
+    /// skipped: only the handshake with the pinned host key counts.
     public static func start(
-        _ link: PairingLink, keys: DeviceKeys, name: String, model: String
+        _ link: PairingLink, keys: DeviceKeys, name: String, model: String, browsing timeout: Duration = browseTimeout
     ) async throws(ConnectionError) -> Pairing {
-        let url = try RelayEndpoint.url(link.relay, path: "/v1/hosts/\(link.hostID)/pair")
-        return try await start(link, keys: keys, name: name, model: model, over: WebSocketTransport(url: url))
+        try await LocalPath.first(tags: [link.pairingTag], timeout: timeout) { endpoint throws(ConnectionError) in
+            try await start(link, keys: keys, name: name, model: model, at: endpoint)
+        }
+    }
+
+    /// Pairs with the daemon at a known address, such as `127.0.0.1:port` during development.
+    public static func start(
+        _ link: PairingLink, keys: DeviceKeys, name: String, model: String, at endpoint: NWEndpoint
+    ) async throws(ConnectionError) -> Pairing {
+        let transport = try await TCPTransport.connect(to: endpoint)
+        return try await start(link, keys: keys, name: name, model: model, over: transport)
     }
 
     static func start(
-        _ link: PairingLink, keys: DeviceKeys, name: String, model: String, over transport: any RelayTransport
+        _ link: PairingLink, keys: DeviceKeys, name: String, model: String, over transport: any FrameTransport,
+        timers: ChannelTimers = ChannelTimers()
     ) async throws(ConnectionError) -> Pairing {
         do throws(ConnectionError) {
-            try await withDeadline(transport, .seconds(15), "the relay") { () async throws(ConnectionError) in
-                transport.send(Control.pairAuth(hash: Base64URL.encode(sha256(link.ticket))))
-                try await transport.awaitReady()
-            }
             let session = try await ChannelSession.open(
-                over: transport, mode: .pairing, hostKey: link.hostKey, deviceID: keys.id, auth: .ticket(link.ticket))
+                over: transport, mode: .pairing, hostKey: link.hostKey, deviceID: keys.id, auth: .ticket(link.ticket),
+                timers: timers)
             let proof: Data
             do throws(RCAError) { proof = try PairingProof.make(signer: keys.signer, th3: session.th3) } catch { throw .channel(error) }
             try await session.send(PairRequest(
@@ -223,13 +263,17 @@ public struct Pairing: Sendable {
             throw .pairingRefused(response.message ?? "the daemon refused")
         }
         guard host.id == link.hostID.text else { throw .unexpected("the daemon answered with another host id") }
-        let boxKey: P256.KeyAgreement.PublicKey
-        do {
-            boxKey = try .init(x963Representation: Base64URL.decode(host.boxKey))
-        } catch {
-            throw .unexpected("the daemon's box key is invalid")
+        guard let boxKey = try? P256.KeyAgreement.PublicKey(sec1: Base64URL.decode(host.boxKey)),
+              boxKey.x963Representation == link.boxKey.x963Representation
+        else { throw .unexpected("the daemon answered with another box key") }
+        var discoveryKey: Data?
+        if let text = host.discoveryKey {
+            guard let key = try? Base64URL.decode(text), key.count == 32 else {
+                throw .unexpected("the daemon's discovery key is invalid")
+            }
+            discoveryKey = key
         }
-        return PairedHost(relay: link.relay, key: link.hostKey, name: host.name, boxKey: boxKey)
+        return PairedHost(key: link.hostKey, name: host.name, boxKey: link.boxKey, discoveryKey: discoveryKey)
     }
 
     /// Gives up: closes the pairing connection.

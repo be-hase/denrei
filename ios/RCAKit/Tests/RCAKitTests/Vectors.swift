@@ -40,7 +40,7 @@ struct Vectors: Decodable {
         let fingerprint: [String]
         let records: [Record]
         let ticket: Data?
-        let ticket_hash: Data?
+        let pairing_tag: String?
         let pairing_proof: Data?
     }
 
@@ -54,31 +54,28 @@ struct Vectors: Decodable {
         let sealed: Data
     }
 
-    struct Frame: Decodable {
-        let kind: UInt8
-        let flags: UInt8
-        let peer: Data
-        let payload: Data
-        let frame: Data
-    }
+    struct Local: Decodable {
+        struct Tag: Decodable {
+            let day: Int64
+            let tag: String
+        }
 
-    struct Relay: Decodable {
-        let challenge: Data
-        let host_auth_message: Data
-        let host_auth_sig: Data
-        let device_auth_message: Data
-        let device_auth_sig: Data
-        let device_list: String
-        let device_list_message: Data
-        let device_list_sig: Data
+        struct Frame: Decodable {
+            let payload: Data
+            let frame: Data
+        }
+
+        let discovery_key: Data
+        let tags: [Tag]
         let frames: [Frame]
-        let invalid_frames: [Data]
+        let max_frame: Int
+        let invalid_headers: [Data]
     }
 
     let keys: [Key]
     let handshakes: [Handshake]
     let sealed: [Sealed]
-    let relay: Relay
+    let local: Local
 
     static let repoRoot = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent()  // RCAKitTests

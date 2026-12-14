@@ -102,7 +102,7 @@ import Testing
 
         if mode == .pairing {
             let ticket = try #require(hs.ticket)
-            #expect(Data(SHA256.hash(data: ticket)) == hs.ticket_hash)
+            #expect(LocalTags.pairing(ticket: ticket) == hs.pairing_tag)
             try PairingProof.verify(
                 try #require(hs.pairing_proof), deviceID: deviceID, deviceKey: device.publicKey, th3: hs.th3)
             let proof = try PairingProof.make(signer: device, th3: dc.th3)
@@ -159,44 +159,18 @@ import Testing
         }
     }
 
-    @Test func relayAuthAndDeviceList() throws {
-        let r = v.relay
-        let host = v.signingKey("host")
-        let device = v.signingKey("device")
-        let (hostID, deviceID) = (KeyID(publicKey: host.publicKey), KeyID(publicKey: device.publicKey))
-
-        let hostAuth = RelayAuth.message(hostID: hostID, clientID: hostID, challenge: r.challenge)
-        #expect(hostAuth == r.host_auth_message)
-        try host.publicKey.verify(r.host_auth_sig, over: hostAuth)
-        let deviceAuth = RelayAuth.message(hostID: hostID, clientID: deviceID, challenge: r.challenge)
-        #expect(deviceAuth == r.device_auth_message)
-        try device.publicKey.verify(r.device_auth_sig, over: deviceAuth)
-        try device.publicKey.verify(try device.sign(deviceAuth), over: deviceAuth)
-        #expect(throws: RCAError.badSignature) { try host.publicKey.verify(r.device_auth_sig, over: deviceAuth) }
-
-        let listMessage = DeviceList.signedMessage(hostID: hostID, list: r.device_list)
-        #expect(listMessage == r.device_list_message)
-        try host.publicKey.verify(r.device_list_sig, over: listMessage)
-        let list = try JSONDecoder().decode(DeviceList.self, from: Data(r.device_list.utf8))
-        #expect(list.version == 1 && list.host == hostID.text)
-        #expect(list.devices == [.init(id: deviceID.text, key: Base64URL.encode(device.publicKey.sec1))])
-        #expect(try Base64URL.decode(list.devices[0].key) == device.publicKey.sec1)
-    }
-
-    @Test func frames() throws {
-        for f in v.relay.frames {
-            let frame = Frame(kind: f.kind, flags: f.flags, peer: f.peer, payload: f.payload)
-            #expect(frame.encode() == f.frame)
-            #expect(try Frame.decode(f.frame) == frame)
+    @Test func localPath() throws {
+        let l = v.local
+        for t in l.tags {
+            #expect(LocalTags.discovery(key: l.discovery_key, day: t.day) == t.tag)
         }
-        let control = try Frame.decode(v.relay.frames[2].frame).controlMessage()
-        let peer = try KeyID(bytes: v.relay.frames[2].peer).text
-        let device = KeyID(publicKey: v.signingKey("device").publicKey).text
-        #expect(control == .peer(peer: peer, device: device, online: true, pairing: false, ticket: nil))
-        #expect(throws: RCAError.malformed("not a control frame")) { try Frame.decode(v.relay.frames[0].frame).controlMessage() }
-
-        for bad in v.relay.invalid_frames {
-            #expect(throws: RCAError.self) { try Frame.decode(bad) }
+        #expect(LocalFrame.maxPayload == l.max_frame)
+        for f in l.frames {
+            #expect(try LocalFrame.encode(f.payload) == f.frame)
+            #expect(try LocalFrame.length(header: f.frame.prefix(4)) == f.payload.count)
+        }
+        for bad in l.invalid_headers {
+            #expect(throws: RCAError.tooLarge) { try LocalFrame.length(header: bad) }
         }
     }
 

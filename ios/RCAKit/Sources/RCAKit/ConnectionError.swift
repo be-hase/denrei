@@ -2,18 +2,17 @@ import Foundation
 
 /// Why a connection to the daemon could not be made, or why it ended.
 public enum ConnectionError: Error, Equatable, Sendable, CustomStringConvertible {
-    /// The relay closed the WebSocket: 4001 replaced, 4003 unauthorized or revoked,
-    /// 4008 rate limit, 4009 kicked, 4010 timeout.
-    case relayClosed(code: Int, reason: String)
-    /// The relay reported an error: `unauthorized`, `host_offline`, `busy`, `bad_request`, `timeout`.
-    case relay(code: String, message: String?)
-    /// The daemon is not connected to the relay, or it disconnected.
-    case hostOffline
+    /// No candidate for the host showed up on the local network in time.
+    case notFound
+    /// There is no connection to send on.
+    case notConnected
+    /// The daemon closed the connection.
+    case disconnected
     /// Nothing arrived in time; says what was awaited.
     case timeout(String)
     /// The network connection failed.
     case network(String)
-    /// A handshake, record or frame check failed.
+    /// A handshake, record or frame check failed, or the daemon aborted the handshake.
     case channel(RCAError)
     /// The peer did something the protocol doesn't allow at this point.
     case unexpected(String)
@@ -22,27 +21,25 @@ public enum ConnectionError: Error, Equatable, Sendable, CustomStringConvertible
     /// Closed by this side.
     case closed
 
-    /// The relay refused this device: it is not (or no longer) in the host's device list.
-    public var isUnauthorized: Bool {
-        switch self {
-        case .relayClosed(let code, _): code == 4003
-        case .relay(let code, _): code == "unauthorized"
-        default: false
-        }
+    /// The reason the peer gave for aborting the handshake, such as "this device is not
+    /// paired". Cleartext and unauthenticated: anyone on the network could have sent it, so
+    /// it is something to show, not proof that the host refused.
+    public var refusal: String? {
+        if case .channel(.aborted(let why)) = self { why } else { nil }
     }
 
     public var description: String {
         switch self {
-        case .relayClosed(let code, let reason): "the relay closed the connection (\(code) \(reason))"
-        case .relay(let code, let message): "relay: \(code)" + (message.map { " \($0)" } ?? "")
-        case .hostOffline: "the daemon is not connected to the relay"
+        case .notFound: "the Mac was not found on the local network"
+        case .notConnected: "not connected to the Mac"
+        case .disconnected: "the Mac closed the connection"
         case .timeout(let what): "timed out waiting for \(what)"
         case .network(let why): "network: \(why)"
+        case .channel(.aborted(let why)): "the Mac refused: \(why)"
         case .channel(let error): "channel: \(error)"
         case .unexpected(let what): "unexpected: \(what)"
         case .pairingRefused(let why): "pairing failed: \(why)"
         case .closed: "closed"
         }
     }
-
 }

@@ -65,13 +65,20 @@ struct HostsView: View {
                 if link != nil, !lock.locked { pairing = true }
             }
             .onChange(of: pairing) { _, shown in
-                if !shown {
-                    // A link still waiting for an unlock stays.
-                    if !lock.locked { model.pendingLink = nil }
-                    if let id = model.openHost {
-                        model.openHost = nil
-                        path = NavigationPath([id])
+                guard !shown else { return }
+                // A link that arrived while the sheet was closing (or waits for an unlock)
+                // stays; PairView takes a link only when its attempt starts.
+                if model.pendingLink != nil, !lock.locked {
+                    // Once the dismissal has finished: a sheet presented during it is dropped.
+                    Task {
+                        try? await Task.sleep(for: .milliseconds(500))
+                        if model.pendingLink != nil, !lock.locked { pairing = true }
                     }
+                    return
+                }
+                if let id = model.openHost {
+                    model.openHost = nil
+                    path = NavigationPath([id])
                 }
             }
             .onAppear {
@@ -116,8 +123,7 @@ struct StateLabel: View {
         case .offline: Text("Offline")
         case .connecting: Text("Connecting…")
         case .online: Text("Online")
-        case .failed(let why): Text("Not connected: \(why)").lineLimit(2)
-        case .revoked: Text("This device was removed at the Mac. Pair again.")
+        case .failed(let why): Text("Not connected: \(why)").lineLimit(3)
         }
     }
 }

@@ -1,22 +1,25 @@
 // rca-swift-dev: a terminal device client built on RCAKit, for checking the Swift client
-// against the daemon and the relay.
+// against the daemon over the local path.
 //
-//   rca-swift-dev pair <link> --dir <dir> [--name <name>]
+//   rca-swift-dev pair <link> --dir <dir> [--addr <host:port>] [--name <name>]
 //       Pairs a new device. Prints the fingerprint words as "Words: ...", then the outcome,
 //       and keeps the identity in <dir>/device.json (mode 0600).
-//   rca-swift-dev connect --dir <dir> [--session <id>]
+//   rca-swift-dev connect --dir <dir> [--addr <host:port>] [--session <id>]
 //       Connects as the paired device and sends hello. Every message from the daemon is
 //       printed as one JSON line. Each line read from stdin is sent as prompt.send to the
 //       session given with --session; "/quit" or the end of stdin exits. Exits non-zero
-//       when the connection ends otherwise (the relay closes it, the device is revoked).
+//       when the connection ends otherwise (the daemon closes it, the device is revoked).
+//
+// Without --addr, the daemon is found with Bonjour, as the app finds it.
 
 import Foundation
+import Network
 import RCAKit
 
 setvbuf(stdout, nil, _IOLBF, 0)
 
 /// `text` without control characters and bidirectional overrides, so that text from the
-/// relay or the daemon can't drive the terminal.
+/// daemon (or whoever answered on the network) can't drive the terminal.
 func printable(_ text: String) -> String {
     let bidi: ClosedRange<UInt32> = 0x202A...0x202E
     let isolates: ClosedRange<UInt32> = 0x2066...0x2069
@@ -35,8 +38,8 @@ func fail(_ message: String) -> Never {
 }
 
 let usage = """
-    usage: rca-swift-dev pair <link> --dir <dir> [--name <name>]
-           rca-swift-dev connect --dir <dir> [--session <id>]
+    usage: rca-swift-dev pair <link> --dir <dir> [--addr <host:port>] [--name <name>]
+           rca-swift-dev connect --dir <dir> [--addr <host:port>] [--session <id>]
     """
 
 /// The paired device, as kept in <dir>/device.json.
@@ -95,12 +98,17 @@ func parse(_ args: ArraySlice<String>) -> (positional: [String], options: [Strin
     return (positional, options)
 }
 
-func pair(link text: String, dir: String, name: String) async {
+func pair(link text: String, dir: String, at endpoint: NWEndpoint?, name: String) async {
     let link: PairingLink
     do { link = try PairingLink(text) } catch { fail("\(error)") }
     let keys = SoftwareDeviceKeys()
     do {
-        let pairing = try await Pairing.start(link, keys: keys.deviceKeys, name: name, model: "rca-swift-dev")
+        let (device, model) = (keys.deviceKeys, "rca-swift-dev")
+        let pairing = if let endpoint {
+            try await Pairing.start(link, keys: device, name: name, model: model, at: endpoint)
+        } else {
+            try await Pairing.start(link, keys: device, name: name, model: model)
+        }
         print("Words: \(printable(pairing.words.joined(separator: " ")))")
         print("Waiting for confirmation at the Mac…")
         let host = try await pairing.outcome()
@@ -111,11 +119,16 @@ func pair(link text: String, dir: String, name: String) async {
     }
 }
 
-func connect(dir: String, session target: String?) async {
-    let identity = Identity.load(dir: dir)
+func connect(dir: String, at endpoint: NWEndpoint?, session target: String?) async {
+    var identity = Identity.load(dir: dir)
     let session: ChannelSession
     do {
-        session = try await ChannelSession.connect(to: identity.host, keys: identity.keys.deviceKeys)
+        let keys = identity.keys.deviceKeys
+        session = if let endpoint {
+            try await ChannelSession.connect(to: identity.host, keys: keys, at: endpoint)
+        } else {
+            try await ChannelSession.connect(to: identity.host, keys: keys)
+        }
         try await session.send(Hello(app: .init(version: "dev")))
     } catch {
         fail("\(error)")
@@ -133,7 +146,7 @@ func connect(dir: String, session target: String?) async {
                 }
                 try await session.send(Command(.promptSend(session: target, text: text)))
             }
-            // Everything sent must reach the relay before the connection closes.
+            // Everything sent must reach the daemon before the connection closes.
             try await session.flush()
         } catch {
             fail("\(error)")
@@ -148,7 +161,12 @@ func connect(dir: String, session target: String?) async {
             let message: ServerMessage
             do { message = try ServerMessage(json: json) } catch { fail("bad message from the daemon: \(error)") }
             switch message {
-            case .welcome where !welcomed: welcomed = true
+            case .welcome(let welcome) where !welcomed:
+                welcomed = true
+                // Keep the current discovery key, so the host is found again after a revocation.
+                if identity.host.update(from: welcome.host) {
+                    do { try identity.save(dir: dir) } catch { warn("cannot save \(dir): \(error)") }
+                }
             case _ where !welcomed: fail("expected welcome first")
             default: break
             }
@@ -162,11 +180,15 @@ func connect(dir: String, session target: String?) async {
 
 let (positional, options) = parse(CommandLine.arguments.dropFirst())
 guard let dir = options["dir"] else { fail(usage) }
+let endpoint = options["addr"].map { addr -> NWEndpoint in
+    guard let endpoint = NWEndpoint(hostPort: addr) else { fail("--addr takes host:port, such as 127.0.0.1:7400") }
+    return endpoint
+}
 switch positional.first {
 case "pair" where positional.count == 2:
-    await pair(link: positional[1], dir: dir, name: options["name"] ?? "rca-swift-dev")
+    await pair(link: positional[1], dir: dir, at: endpoint, name: options["name"] ?? "rca-swift-dev")
 case "connect" where positional.count == 1:
-    await connect(dir: dir, session: options["session"])
+    await connect(dir: dir, at: endpoint, session: options["session"])
 default:
     fail(usage)
 }

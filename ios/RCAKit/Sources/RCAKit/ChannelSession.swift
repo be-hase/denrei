@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Network
 
 /// When to acknowledge received records (docs/spec/05-protocol.md#records): every record
 /// carries an ack, and a side with nothing to send sends an ack-only record (empty
@@ -39,13 +40,23 @@ struct AckState {
     var pending: Bool { records > 0 }
 }
 
-/// An encrypted channel to the daemon over the relay: the handshake, then application
-/// messages in records, acknowledged by the spec's rules.
+/// The channel's timers (docs/spec/04-transport.md#limits).
+struct ChannelTimers: Sendable {
+    /// Time from sending M1 to the daemon's answer.
+    var handshake: Duration = .seconds(5)
+    /// An empty record goes out when nothing was sent for this long.
+    var keepalive: Duration = .seconds(20)
+    /// The connection is closed when nothing was heard for this long.
+    var silence: Duration = .seconds(45)
+}
+
+/// An encrypted channel to the daemon: the handshake, then application messages in
+/// records, acknowledged by the spec's rules and kept alive with empty records.
 ///
 /// Incoming messages arrive on `messages`, one UTF-8 JSON object each (see `ServerMessage`).
 /// The sequence ends by throwing a `ConnectionError` when the connection ends, or finishes
 /// normally after `close()`. Received messages wait in a bounded queue: while it is full,
-/// nothing more is read from the relay. Dropping the session closes it.
+/// nothing more is read from the connection. Dropping the session closes it.
 public actor ChannelSession {
     /// Messages received and not yet read.
     static let messageQueue = (count: 256, bytes: 4 * 1024 * 1024)
@@ -55,21 +66,28 @@ public actor ChannelSession {
     /// The handshake transcript hash.
     nonisolated let th3: Data
 
-    private nonisolated let transport: any RelayTransport
+    private nonisolated let transport: any FrameTransport
     private nonisolated let inbox = Inbox<Data>(
         maxCount: ChannelSession.messageQueue.count, maxBytes: ChannelSession.messageQueue.bytes, size: \.count)
+    /// When the daemon was last heard from; updated by the reading loop.
+    private nonisolated let hearing = HearingClock()
+    private nonisolated let timers: ChannelTimers
     private let channel: Channel
     private var ack: AckState
     private var ackTimer: Task<Void, Never>?
     /// Tells a timer that has already fired from the current one.
     private var ackGeneration = 0
+    /// When the last record went out, for the keepalive.
+    private var lastSent = ContinuousClock.now
+    private var liveness: Task<Void, Never>?
     /// Why the session ended, once it has.
     public private(set) var closeReason: ConnectionError?
 
-    private init(transport: any RelayTransport, channel: Channel, ack: AckState) {
+    private init(transport: any FrameTransport, channel: Channel, ack: AckState, timers: ChannelTimers) {
         self.transport = transport
         self.channel = channel
         self.ack = ack
+        self.timers = timers
         fingerprint = channel.fingerprint
         th3 = channel.th3
     }
@@ -78,6 +96,7 @@ public actor ChannelSession {
         inbox.finish(.closed)
         transport.close(.closed)
         ackTimer?.cancel()
+        liveness?.cancel()
     }
 
     /// Incoming application messages. One reader at a time; iterating keeps the session alive.
@@ -131,79 +150,119 @@ public actor ChannelSession {
         }
     }
 
-    /// Runs the handshake over an authenticated relay connection and starts reading.
+    /// Runs the handshake over a new connection and starts reading.
     static func open(
-        over transport: any RelayTransport, mode: HandshakeMode, hostKey: P256.Signing.PublicKey,
-        deviceID: KeyID, auth: DeviceAuth, ack: AckState = AckState()
-    ) async throws(ConnectionError) -> ChannelSession {
-        let handshake = DeviceHandshake.start(mode: mode, hostKey: hostKey, deviceID: deviceID)
-        transport.send(.data(handshake.m1))
-        let m2 = try await withDeadline(transport, .seconds(30), "the daemon's handshake") {
-            () async throws(ConnectionError) -> Data in try await transport.nextData()
-        }
-        let m3: Data
-        let channel: Channel
-        do throws(RCAError) {
-            (m3, channel) = try handshake.finish(m2: m2, auth: auth)
-        } catch {
-            transport.close(.channel(error))
-            throw .channel(error)
-        }
-        transport.send(.data(m3))
-        try transport.checkCancellation()
-        let session = ChannelSession(transport: transport, channel: channel, ack: ack)
-        session.startReading()
-        return session
-    }
-
-    /// Connects to a paired host as this device: authenticates to the relay with the
-    /// device key, then runs the device handshake. Send `Hello` first.
-    public static func connect(to host: PairedHost, keys: DeviceKeys) async throws(ConnectionError) -> ChannelSession {
-        let url = try RelayEndpoint.url(host.relay, path: "/v1/hosts/\(host.id)/devices/\(keys.id)/connect")
-        return try await connect(to: host, keys: keys, over: WebSocketTransport(url: url))
-    }
-
-    static func connect(
-        to host: PairedHost, keys: DeviceKeys, over transport: any RelayTransport
+        over transport: any FrameTransport, mode: HandshakeMode, hostKey: P256.Signing.PublicKey,
+        deviceID: KeyID, auth: DeviceAuth, ack: AckState = AckState(), timers: ChannelTimers = ChannelTimers()
     ) async throws(ConnectionError) -> ChannelSession {
         do throws(ConnectionError) {
-            try await withDeadline(transport, .seconds(15), "the relay") { () async throws(ConnectionError) in
-                guard case .challenge(let c) = try await transport.nextControl() else {
-                    throw .unexpected("expected a challenge from the relay")
-                }
-                let challenge: Data
-                do throws(RCAError) { challenge = try Base64URL.decode(c) } catch { throw .channel(error) }
-                let message = RelayAuth.message(hostID: host.id, clientID: keys.id, challenge: challenge)
-                let sig: Data
-                do throws(RCAError) { sig = try keys.signer.signature(over: message) } catch { throw .channel(error) }
-                transport.send(Control.auth(key: nil, sig: Base64URL.encode(sig)))
-                try await transport.awaitReady()
+            let handshake = DeviceHandshake.start(mode: mode, hostKey: hostKey, deviceID: deviceID)
+            transport.send(handshake.m1)
+            let m2 = try await withDeadline(transport, timers.handshake, "the daemon's handshake") {
+                () async throws(ConnectionError) -> Data in try await transport.receive()
             }
-            return try await open(
-                over: transport, mode: .device, hostKey: host.key, deviceID: keys.id, auth: .key(keys.signer))
+            let m3: Data
+            let channel: Channel
+            do throws(RCAError) {
+                (m3, channel) = try handshake.finish(m2: m2, auth: auth)
+            } catch {
+                throw .channel(error)
+            }
+            transport.send(m3)
+            try transport.checkCancellation()
+            let session = ChannelSession(transport: transport, channel: channel, ack: ack, timers: timers)
+            await session.begin()
+            return session
         } catch {
             transport.close(error)
             throw error
         }
     }
 
+    /// How long to look for the Mac on the local network.
+    public static let browseTimeout: Duration = .seconds(10)
+
+    /// Connects to a paired host as this device: looks for the host's discovery tags on the
+    /// local network and runs the device handshake with the first candidate that passes it.
+    /// Send `Hello` first.
+    public static func connect(
+        to host: PairedHost, keys: DeviceKeys, browsing timeout: Duration = browseTimeout
+    ) async throws(ConnectionError) -> ChannelSession {
+        guard host.discoveryKey != nil else {
+            throw .unexpected("this Mac can't be found on the local network until it is paired again")
+        }
+        return try await LocalPath.first(tags: Set(host.discoveryTags), timeout: timeout) {
+            endpoint throws(ConnectionError) in try await connect(to: host, keys: keys, at: endpoint)
+        }
+    }
+
+    /// Connects to a paired host at a known address, such as `127.0.0.1:port` during
+    /// development.
+    public static func connect(
+        to host: PairedHost, keys: DeviceKeys, at endpoint: NWEndpoint
+    ) async throws(ConnectionError) -> ChannelSession {
+        let transport = try await TCPTransport.connect(to: endpoint)
+        return try await connect(to: host, keys: keys, over: transport)
+    }
+
+    static func connect(
+        to host: PairedHost, keys: DeviceKeys, over transport: any FrameTransport
+    ) async throws(ConnectionError) -> ChannelSession {
+        try await open(over: transport, mode: .device, hostKey: host.key, deviceID: keys.id, auth: .key(keys.signer))
+    }
+
+    private func begin() {
+        startReading()
+        // The keepalive and the silence limit. Holds the session only while it checks.
+        liveness = Task { [weak self, hearing, timers] in
+            while true {
+                guard let due = await self?.keepaliveDue() else { return }
+                let silentAt = hearing.withLock { $0.silentAt(limit: timers.silence) }
+                do { try await Task.sleep(until: min(due, silentAt ?? due)) } catch { return }
+                guard await self?.checkLiveness() == true else { return }
+            }
+        }
+    }
+
+    /// When an empty record is due, or `nil` once the session has ended.
+    private func keepaliveDue() -> ContinuousClock.Instant? {
+        closeReason == nil ? lastSent + timers.keepalive : nil
+    }
+
+    /// Ends a silent connection, or keeps a quiet one alive. False once the session has ended.
+    private func checkLiveness() -> Bool {
+        guard closeReason == nil else { return false }
+        let now = ContinuousClock.now
+        if hearing.withLock({ $0.isSilent(now: now, limit: timers.silence) }) {
+            finish(.timeout("the Mac (nothing heard for \(timers.silence.components.seconds) s)"))
+            return false
+        }
+        if now >= lastSent + timers.keepalive { sendAck() }
+        return closeReason == nil
+    }
+
     /// Reads frames until the connection ends. The loop holds the session only while it
     /// handles a frame, so a session nobody holds goes away (and its deinit closes it).
     private nonisolated func startReading() {
-        Task { [weak self, transport, inbox] in
+        Task { [weak self, transport, inbox, hearing] in
             while true {
-                let frame: Frame
+                let frame: Data
                 do throws(ConnectionError) {
                     frame = try await transport.receive()
                 } catch {
                     await self?.finish(error)
                     return
                 }
+                hearing.withLock { $0.last = .now }
                 guard let step = await self?.accept(frame) else { return }
                 switch step {
                 case .deliver(let message):
-                    // Waits while the reader is behind.
-                    guard await inbox.push(message) else { return }
+                    // Waits while the reader is behind. Nothing is read meanwhile, so that
+                    // time doesn't count as silence.
+                    hearing.withLock { $0.blocked = true }
+                    let open = await inbox.push(message)
+                    hearing.withLock { $0 = Hearing(last: .now) }
+                    guard open else { return }
                 case .skip: continue
                 case .end: return
                 }
@@ -229,8 +288,8 @@ public actor ChannelSession {
             finish(.channel(error))
             throw .channel(error)
         }
-        transport.send(.data(record))
-        acknowledged()
+        transport.send(record)
+        recordSent()
     }
 
     /// Sends one application message, such as `Hello` or `Command`.
@@ -240,8 +299,8 @@ public actor ChannelSession {
         try send(json: json)
     }
 
-    /// Waits until everything sent so far has been written to the relay connection, for
-    /// example before closing.
+    /// Waits until everything sent so far has been written to the connection, for example
+    /// before closing.
     public func flush() async throws(ConnectionError) {
         if let closeReason { throw closeReason }
         try await transport.flush()
@@ -252,24 +311,11 @@ public actor ChannelSession {
         finish(.closed)
     }
 
-    private func accept(_ frame: Frame) -> Step {
+    private func accept(_ frame: Data) -> Step {
         guard closeReason == nil else { return .end }
-        guard frame.kind == Frame.kindData else {
-            switch try? frame.controlMessage() {
-            case .host(online: false):
-                finish(.hostOffline)
-                return .end
-            case .error(let code, _, let message):
-                // Any relay error on an established channel means a frame was lost.
-                finish(.relay(code: code, message: message))
-                return .end
-            default:
-                return .skip
-            }
-        }
         let plaintext: Data?
         do throws(RCAError) {
-            plaintext = try channel.open(frame.payload)
+            plaintext = try channel.open(frame)
         } catch {
             finish(.channel(error))
             return .end
@@ -280,7 +326,7 @@ public actor ChannelSession {
             finish(.unexpected("a message that is not UTF-8"))
             return .end
         }
-        switch ack.received(recordBytes: frame.payload.count) {
+        switch ack.received(recordBytes: frame.count) {
         case .ackNow: sendAck()
         case .startTimer:
             let (delay, generation) = (ack.delay, ackGeneration)
@@ -300,14 +346,16 @@ public actor ChannelSession {
 
     private func sendAck() {
         do throws(RCAError) {
-            transport.send(.data(try channel.seal(Data())))
-            acknowledged()
+            transport.send(try channel.seal(Data()))
+            recordSent()
         } catch {
             finish(.channel(error))
         }
     }
 
-    private func acknowledged() {
+    /// A record went out: it carried the ack, and keeps the connection alive.
+    private func recordSent() {
+        lastSent = .now
         ack.sent()
         ackGeneration += 1
         ackTimer?.cancel()
@@ -318,6 +366,7 @@ public actor ChannelSession {
         guard closeReason == nil else { return }
         closeReason = reason
         ackTimer?.cancel()
+        liveness?.cancel()
         transport.close(reason)
         inbox.finish(reason)
     }

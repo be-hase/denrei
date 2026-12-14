@@ -42,9 +42,15 @@ final class SessionModel: Identifiable {
     var draft = ""
     /// The time of the newest event, for sorting.
     private(set) var lastActivity: Date = .distantPast
-    /// The Mac no longer lists it: replayed events can't bring its controls back.
+    /// Events up to this sequence number are history: `summary` already reflects them, so
+    /// replaying them must not change the live state. Set from the welcome's `last_seq`.
+    private var liveAfter: Int64
+    /// The Mac no longer lists it: only a live `session.updated` (or a welcome listing it
+    /// again) brings its controls back.
     private var gone = false
-    /// The daemon's clock when it no longer listed the session: later events are live again.
+    /// The daemon's clock at the welcome that didn't list the session. There is no sequence
+    /// boundary for such a session, so events stamped later are live; one stamped in the
+    /// welcome's very millisecond counts as history.
     private var goneAt: Int64 = 0
     /// The latest assistant line, for the session list.
     private(set) var lastLine: String?
@@ -52,6 +58,14 @@ final class SessionModel: Identifiable {
     init(summary: SessionSummary) {
         id = summary.id
         self.summary = summary
+        liveAfter = summary.lastSeq
+    }
+
+    /// A welcome listed the session: its summary is the current state, as of `last_seq`.
+    func welcomed(_ summary: SessionSummary) {
+        self.summary = summary
+        liveAfter = summary.lastSeq
+        gone = false
     }
 
     var title: String {
@@ -87,20 +101,22 @@ final class SessionModel: Identifiable {
         append(TimelineItem(id: "local-\(UUID())", at: .now, kind: .notice(text: text, level: level)))
     }
 
-    /// Applies one event; events at or below the cursor were applied already.
+    /// Applies one event; events at or below the cursor were applied already. History adds
+    /// to the timeline; only live events change the session's state.
     func apply(_ event: Event) {
         guard event.seq > lastSeq else { return }
         lastSeq = event.seq
-        // Opened again (rc on in the same session): live events count again. Both times are
-        // the daemon's clock; a reopen in the very millisecond of the welcome, or across a
-        // backward clock step, shows as closed until the next event.
-        if gone, event.at > goneAt { gone = false }
+        let live = gone ? event.at > goneAt : event.seq > liveAfter
         let at = Date(timeIntervalSince1970: TimeInterval(event.at) / 1000)
         lastActivity = max(lastActivity, at)
         let id = String(event.seq)
         switch event.body {
         case .sessionUpdated(let s):
-            summary = s
+            // Opened again (rc on in the same session) after the welcome.
+            if live {
+                summary = s
+                gone = false
+            }
         case let .sessionConnected(by, _, _, _):
             let text = by == .device
                 ? String(localized: "Connected from a device") : String(localized: "Connected at the PC")
@@ -132,13 +148,15 @@ final class SessionModel: Identifiable {
                 items[index].kind = .tool(t)
             }
         case .approvalRequested(let a):
-            approval = a
+            // From history, only while the welcome said an approval is open: the latest
+            // request not resolved later in the replay is that one.
+            if live || summary.turn == .awaitingApproval { approval = a }
         case let .approvalResolved(n, decision, _):
             if approval?.n == n { approval = nil }
             append(TimelineItem(id: id, at: at,
                                 kind: .notice(text: Self.describe(decision), level: .info)))
         case let .turnUpdated(state, _, _):
-            summary.turn = state
+            if live { summary.turn = state }
         case let .promptState(_, state, reason, position):
             if let text = Self.describe(state, reason: reason, position: position) {
                 append(TimelineItem(id: id, at: at, kind: .notice(text: text, level: state == .rejected ? .warn : .info)))

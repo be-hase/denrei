@@ -77,10 +77,19 @@ extension P256.Signing.PublicKey {
     }
 }
 
-/// The message signed to authenticate a connection to the relay.
-public enum RelayAuth {
-    public static func message(hostID: KeyID, clientID: KeyID, challenge: some DataProtocol) -> Data {
-        Data("rca-relay-auth-v1".utf8) + hostID.bytes + clientID.bytes + Data(challenge)
+extension P256.KeyAgreement.PublicKey {
+    /// Parses a SEC1 public key, uncompressed (65 bytes) or compressed (33 bytes).
+    public init(sec1 bytes: some DataProtocol) throws(RCAError) {
+        let bytes = Data(bytes)
+        do {
+            switch bytes.count {
+            case 65: try self.init(x963Representation: bytes)
+            case 33: try self.init(compressedRepresentation: bytes)
+            default: throw RCAError.encoding("public key")
+            }
+        } catch {
+            throw .encoding("public key")
+        }
     }
 }
 

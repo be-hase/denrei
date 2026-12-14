@@ -49,6 +49,7 @@ struct PairView: View {
             }
         }
         .onChange(of: model.pendingLink) { _, link in
+            // Busy with another link: this one waits until that attempt is over.
             if let link { start(link) }
         }
     }
@@ -120,8 +121,11 @@ struct PairView: View {
     private func start(_ text: String) {
         switch step {
         case .scan, .failed: break
-        default: return  // one attempt at a time
+        default: return  // one attempt at a time; a pending link stays pending
         }
+        // Taken now that its attempt starts (or fails at once). The ticket is single-use, so
+        // a link isn't retried later.
+        if model.pendingLink == text { model.pendingLink = nil }
         let link: PairingLink
         do {
             link = try PairingLink(text.trimmingCharacters(in: .whitespacesAndNewlines))
@@ -129,8 +133,6 @@ struct PairView: View {
             step = .failed(String(localized: "This is not an rca pairing link (\(error.description))."))
             return
         }
-        // The ticket is single-use: a link that started an attempt isn't retried later.
-        if model.pendingLink == text { model.pendingLink = nil }
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         Settings.shared.deviceName = name
         step = .connecting
@@ -145,13 +147,23 @@ struct PairView: View {
                 model.add(host)
                 step = .done(host.name)
                 try? await Task.sleep(for: .seconds(1.5))
-                dismiss()
+                if !startPendingLink() { dismiss() }
             } catch let error as ConnectionError {
                 step = .failed(Self.explain(error))
+                startPendingLink()
             } catch {
                 step = .failed(String(describing: error))
+                startPendingLink()
             }
         }
+    }
+
+    /// Starts a link that arrived while the last attempt ran. False if there is none.
+    @discardableResult
+    private func startPendingLink() -> Bool {
+        guard !Task.isCancelled, let link = model.pendingLink else { return false }
+        start(link)
+        return true
     }
 
     private func close() {
@@ -164,10 +176,12 @@ struct PairView: View {
 
     private static func explain(_ error: ConnectionError) -> String {
         switch error {
-        case .hostOffline:
-            String(localized: "The Mac isn't connected to the relay. Is rca running there?")
-        case .relay(code: "unauthorized", _), .relayClosed(code: 4003, _):
-            String(localized: "The relay refused the link. It may have expired: run rca pair again.")
+        case .notFound:
+            String(localized: "The Mac wasn't found on this network. Is rca pair still running there, on the same Wi-Fi or Personal Hotspot as this device?")
+        case _ where error.refusal != nil:
+            String(localized: "The Mac refused (\(error.refusal ?? "")). The link may have expired: run rca pair again.")
+        case .network(let why):
+            String(localized: "Can't reach the Mac: \(why). If local network access is off for rca, turn it on in Settings.")
         case .pairingRefused(let why):
             String(localized: "Not paired: \(why)")
         default:

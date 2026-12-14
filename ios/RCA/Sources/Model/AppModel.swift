@@ -20,7 +20,7 @@ final class AppModel {
     init() {
         loadKeys()
         if let keys {
-            hosts = HostStore.load().map { HostConnection(host: $0, keys: keys) }
+            hosts = HostStore.load().map { connection(for: $0, keys: keys) }
         }
     }
 
@@ -65,7 +65,7 @@ final class AppModel {
             old.stop()
             hosts.removeAll { $0 === old }
         }
-        let connection = HostConnection(host: paired, keys: keys)
+        let connection = connection(for: paired, keys: keys)
         hosts.append(connection)
         save()
         openHost = connection.id
@@ -77,6 +77,13 @@ final class AppModel {
         connection.stop()
         hosts.removeAll { $0 === connection }
         save()
+    }
+
+    private func connection(for host: PairedHost, keys: DeviceKeys) -> HostConnection {
+        let connection = HostConnection(host: host, keys: keys)
+        // The discovery key changes when the Mac revokes another device: keep the latest.
+        connection.hostChanged = { [weak self] in self?.save() }
+        return connection
     }
 
     private func save() {

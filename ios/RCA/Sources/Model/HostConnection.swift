@@ -12,8 +12,6 @@ final class HostConnection: Identifiable {
         case online
         /// Waiting to try again, with the reason.
         case failed(String)
-        /// The relay no longer accepts this device.
-        case revoked
     }
 
     nonisolated let id: String
@@ -21,6 +19,8 @@ final class HostConnection: Identifiable {
     private(set) var state: State = .offline
     private(set) var sessions: [String: SessionModel] = [:]
     private(set) var hostName: String
+    /// Called when `host` changed in a way worth storing (a new discovery key).
+    var hostChanged: (() -> Void)?
 
     private let keys: DeviceKeys
     private var session: ChannelSession?
@@ -76,7 +76,7 @@ final class HostConnection: Identifiable {
         if let session { Task { await session.close() } }
         session = nil
         failPending(ConnectionError.closed)
-        if state != .revoked { state = .offline }
+        state = .offline
     }
 
     private func current(_ generation: Int) -> Bool {
@@ -84,6 +84,13 @@ final class HostConnection: Identifiable {
     }
 
     private func run(_ generation: Int) async {
+        guard host.discoveryKey != nil else {
+            // Stored before hosts kept one: nothing to look for on the network.
+            guard generation == self.generation else { return }
+            state = .failed(String(localized: "Pair this Mac again to find it on the local network."))
+            loop = nil
+            return
+        }
         var delay: Duration = .seconds(1)
         while wanted, current(generation) {
             state = .connecting
@@ -94,12 +101,7 @@ final class HostConnection: Identifiable {
                 guard current(generation), error != .closed else { break }
                 failPending(error)
                 session = nil
-                if error.isUnauthorized {
-                    state = .revoked
-                    Log.shared.add("host \(id.prefix(6)): this device is not paired any more")
-                    break
-                }
-                state = .failed(error.description)
+                state = .failed(Self.explain(error))
                 Log.shared.add("host \(id.prefix(6)): \(error.description)")
             } catch {
                 guard current(generation) else { break }
@@ -116,6 +118,19 @@ final class HostConnection: Identifiable {
         guard generation == self.generation else { return }
         if state == .connecting || state == .online { state = .offline }
         loop = nil
+    }
+
+    /// Why connecting failed, for the host list. A refusal arrives before the host is
+    /// authenticated, so it is shown, never acted on: the device keeps trying.
+    private static func explain(_ error: ConnectionError) -> String {
+        switch error {
+        case .notFound:
+            String(localized: "The Mac wasn't found on this network. Is it awake, with rca running, on the same Wi-Fi or Personal Hotspot?")
+        case _ where error.refusal != nil:
+            String(localized: "The Mac refused this device (\(error.refusal ?? "")). If it was removed there, pair again.")
+        default:
+            error.description
+        }
     }
 
     private func connectOnce(_ generation: Int, online: inout Bool) async throws {
@@ -148,11 +163,16 @@ final class HostConnection: Identifiable {
         case .welcome(let w):
             state = .online
             hostName = w.host.name
-            if host.name != w.host.name { host.name = w.host.name }
+            var changed = host.update(from: w.host)
+            if host.name != w.host.name {
+                host.name = w.host.name
+                changed = true
+            }
+            if changed { hostChanged?() }
             let listed = Set(w.sessions.map(\.id))
             for s in w.sessions {
                 if let model = sessions[s.id] {
-                    model.summary = s
+                    model.welcomed(s)
                 } else {
                     sessions[s.id] = SessionModel(summary: s)
                 }
@@ -193,7 +213,7 @@ final class HostConnection: Identifiable {
     /// Sends a command and waits for its result; throws when it fails or the connection ends.
     @discardableResult
     func send(_ op: Command.Op) async throws -> CommandResult {
-        guard let session, state == .online else { throw ConnectionError.hostOffline }
+        guard let session, state == .online else { throw ConnectionError.notConnected }
         let command = Command(op)
         let id = command.id ?? command.commandID
         let result = try await withCheckedThrowingContinuation { (c: CheckedContinuation<CommandResult, any Error>) in
