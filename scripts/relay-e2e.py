@@ -18,6 +18,7 @@ Everything lives in a temporary directory; nothing touches your own rca setup.
 """
 
 import argparse
+import contextlib
 import json
 import os
 import signal
@@ -32,6 +33,21 @@ parser.add_argument("--swift", metavar="PATH", help="use this rca-swift-dev as t
 ARGS = parser.parse_args()
 RCA = os.path.abspath(ARGS.rca)
 RELAY = ARGS.relay
+
+
+@contextlib.contextmanager
+def deadline(seconds, what, proc):
+    """Fails (and kills `proc`) if the block takes longer than `seconds`."""
+    def expire(*_):
+        proc.kill()
+        raise SystemExit(f"timed out waiting for {what}")
+    previous = signal.signal(signal.SIGALRM, expire)
+    signal.alarm(seconds)
+    try:
+        yield
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
 
 
 def spawn(args, env):
@@ -98,13 +114,14 @@ class SwiftDevice:
         assert mode == 0o600, oct(mode)
         client.stdin.write("hello from the e2e check\n")
         client.stdin.flush()
-        while True:
-            line = client.stdout.readline()
-            assert line, "the client ended before the result"
-            msg = json.loads(line)
-            if msg.get("t") == "result":
-                assert msg["ok"] is False and msg.get("code") == "no_session", msg
-                break
+        with deadline(30, "the result", client):
+            while True:
+                line = client.stdout.readline()
+                assert line, "the client ended before the result"
+                msg = json.loads(line)
+                if msg.get("t") == "result":
+                    assert msg["ok"] is False and msg.get("code") == "no_session", msg
+                    break
         print("a command got its result")
         client.stdin.write("/quit\n")
         client.stdin.flush()

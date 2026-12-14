@@ -6,8 +6,11 @@ public protocol RelayTransport: Sendable {
     /// Queues a frame. Frames are written in the order they are queued; after the connection
     /// ends they are dropped, and `receive` reports why it ended.
     func send(_ frame: Frame)
+    /// Waits until every frame queued so far has been written.
+    func flush() async throws(ConnectionError)
     /// The next frame. Frames that arrived before the connection ended are returned first,
-    /// then the reason it ended. One reader at a time.
+    /// then the reason it ended. One reader at a time. Cancelling the waiting task closes
+    /// the connection.
     func receive() async throws(ConnectionError) -> Frame
     /// Ends the connection. The first reason given is the one `receive` reports.
     func close(_ reason: ConnectionError)
@@ -16,159 +19,296 @@ public protocol RelayTransport: Sendable {
 /// The relay's WebSocket over `URLSessionWebSocketTask`, with the keepalive of
 /// docs/spec/04-transport.md: a text `ping` every 30 s, and 75 s without hearing anything
 /// from the relay ends the connection.
+///
+/// Received frames wait in a bounded queue: while it is full, nothing more is read from the
+/// socket. Frames to send are queued too; a connection that doesn't take them fast enough
+/// is ended. Dropping the transport closes the connection.
 public final class WebSocketTransport: RelayTransport {
     public static let pingInterval: Duration = .seconds(30)
     public static let silenceLimit: Duration = .seconds(75)
+    /// Received frames waiting to be read.
+    static let receiveQueue = (count: 64, bytes: 2 * 1024 * 1024)
+    /// Frames waiting to be written before the connection is given up.
+    static let sendQueue = (count: 1024, bytes: 8 * 1024 * 1024)
 
-    private let session: URLSession
-    private let task: URLSessionWebSocketTask
-    private let inbox = Inbox<Frame>()
-    private let outbox: AsyncStream<URLSessionWebSocketTask.Message>.Continuation
-    private let lastHeard = Mutex(ContinuousClock.now)
-    private let loops = Mutex<[Task<Void, Never>]>([])
+    private let connection: Connection
 
     public init(url: URL) {
-        session = URLSession(configuration: .ephemeral)
-        task = session.webSocketTask(with: url)
-        task.maximumMessageSize = Frame.headerLength + Frame.maxPayload
-        let (messages, outbox) = AsyncStream.makeStream(of: URLSessionWebSocketTask.Message.self)
-        self.outbox = outbox
-        task.resume()
-        // The loops hold the transport weakly: dropping it closes the connection.
-        let writer = Task { [weak self, task] in
-            for await message in messages {
-                do {
-                    try await task.send(message)
-                } catch {
-                    self?.close(.network(error.localizedDescription))
-                    return
-                }
-            }
-        }
-        let reader = Task { [weak self, task] in
-            while true {
-                let message: URLSessionWebSocketTask.Message
-                do {
-                    message = try await task.receive()
-                } catch {
-                    self?.close(Self.closeReason(task, error))
-                    return
-                }
-                guard let self else { return }
-                lastHeard.withLock { $0 = .now }
-                switch message {
-                case .data(let bytes):
-                    do throws(RCAError) {
-                        inbox.push(try Frame.decode(bytes))
-                    } catch {
-                        close(.channel(error))
-                    }
-                default:
-                    break  // "pong"; the relay sends no other text
-                }
-            }
-        }
-        let keepalive = Task { [weak self] in
-            var nextPing = ContinuousClock.now + Self.pingInterval
-            while let heard = self?.lastHeard.withLock({ $0 }) {
-                let silentAt = heard + Self.silenceLimit
-                do {
-                    try await Task.sleep(until: min(nextPing, silentAt))
-                } catch {
-                    return
-                }
-                guard let self else { return }
-                if ContinuousClock.now >= lastHeard.withLock({ $0 }) + Self.silenceLimit {
-                    close(.timeout("the relay (no answer for 75 s)"))
-                    return
-                }
-                if ContinuousClock.now >= nextPing {
-                    outbox.yield(.string("ping"))
-                    nextPing = .now + Self.pingInterval
-                }
-            }
-        }
-        loops.withLock { $0 = [writer, reader, keepalive] }
+        connection = Connection(url: url)
     }
 
     deinit {
-        close(.closed)
+        connection.close(.closed)
     }
 
-    public func send(_ frame: Frame) {
-        outbox.yield(.data(frame.encode()))
-    }
+    public func send(_ frame: Frame) { connection.send(.data(frame.encode())) }
+    public func flush() async throws(ConnectionError) { try await connection.flush() }
+    public func close(_ reason: ConnectionError) { connection.close(reason) }
 
     public func receive() async throws(ConnectionError) -> Frame {
-        try await inbox.next()
-    }
-
-    public func close(_ reason: ConnectionError) {
-        guard inbox.finish(reason) else { return }
-        outbox.finish()
-        for loop in loops.withLock({ $0 }) { loop.cancel() }
-        task.cancel(with: .normalClosure, reason: nil)
-        session.invalidateAndCancel()
-    }
-
-    /// Why a receive failed: the relay's close code if it sent one.
-    private static func closeReason(_ task: URLSessionWebSocketTask, _ error: any Error) -> ConnectionError {
-        let code = task.closeCode.rawValue
-        guard code != URLSessionWebSocketTask.CloseCode.invalid.rawValue else {
-            return .network(error.localizedDescription)
+        do {
+            return try await connection.inbox.next()
+        } catch {
+            if Task.isCancelled { close(.closed) }
+            throw error
         }
-        return .relayClosed(code: code, reason: task.closeReason.map { String(decoding: $0, as: UTF8.self) } ?? "")
+    }
+
+    /// The socket and its loops. Separate from `WebSocketTransport`, which the loops don't
+    /// hold, so that dropping the transport closes the connection.
+    private final class Connection: Sendable {
+        private struct Outbox {
+            var count = 0
+            var bytes = 0
+            var drained: [CheckedContinuation<Result<Void, ConnectionError>, Never>] = []
+        }
+
+        let inbox = Inbox<Frame>(
+            maxCount: WebSocketTransport.receiveQueue.count, maxBytes: WebSocketTransport.receiveQueue.bytes,
+            size: { $0.payload.count })
+        private let session: URLSession
+        private let task: URLSessionWebSocketTask
+        private let writes: AsyncStream<URLSessionWebSocketTask.Message>.Continuation
+        private let outbox = Mutex(Outbox())
+        private let lastHeard = Mutex(ContinuousClock.now)
+        private let loops = Mutex<[Task<Void, Never>]>([])
+
+        init(url: URL) {
+            session = URLSession(configuration: .ephemeral)
+            task = session.webSocketTask(with: url)
+            task.maximumMessageSize = Frame.headerLength + Frame.maxPayload
+            let (messages, writes) = AsyncStream.makeStream(of: URLSessionWebSocketTask.Message.self)
+            self.writes = writes
+            task.resume()
+            // The loops end when the connection closes (`close` cancels them).
+            let writer = Task { [self] in
+                for await message in messages {
+                    do {
+                        try await task.send(message)
+                    } catch {
+                        close(.network(error.localizedDescription))
+                        return
+                    }
+                    written(message)
+                }
+            }
+            let reader = Task { [self] in
+                while true {
+                    let message: URLSessionWebSocketTask.Message
+                    do {
+                        message = try await task.receive()
+                    } catch {
+                        close(closeReason(error))
+                        return
+                    }
+                    lastHeard.withLock { $0 = .now }
+                    guard case .data(let bytes) = message else { continue }  // "pong"
+                    do throws(RCAError) {
+                        guard await inbox.push(try Frame.decode(bytes)) else { return }
+                    } catch {
+                        close(.channel(error))
+                    }
+                }
+            }
+            let keepalive = Task { [self] in
+                var nextPing = ContinuousClock.now + WebSocketTransport.pingInterval
+                while true {
+                    let silentAt = lastHeard.withLock { $0 } + WebSocketTransport.silenceLimit
+                    do {
+                        try await Task.sleep(until: min(nextPing, silentAt))
+                    } catch {
+                        return
+                    }
+                    if ContinuousClock.now >= lastHeard.withLock({ $0 }) + WebSocketTransport.silenceLimit {
+                        close(.timeout("the relay (no answer for 75 s)"))
+                        return
+                    }
+                    if ContinuousClock.now >= nextPing {
+                        send(.string("ping"))
+                        nextPing = .now + WebSocketTransport.pingInterval
+                    }
+                }
+            }
+            loops.withLock { $0 = [writer, reader, keepalive] }
+            // Closed while starting, before `close` could see the loops.
+            if inbox.ended != nil { for loop in [writer, reader, keepalive] { loop.cancel() } }
+        }
+
+        func send(_ message: URLSessionWebSocketTask.Message) {
+            let size = Self.size(message)
+            let overflow = outbox.withLock { o in
+                o.count += 1
+                o.bytes += size
+                return o.count > WebSocketTransport.sendQueue.count || o.bytes > WebSocketTransport.sendQueue.bytes
+            }
+            if overflow {
+                close(.network("the connection does not take frames fast enough"))
+            } else {
+                writes.yield(message)
+            }
+        }
+
+        private func written(_ message: URLSessionWebSocketTask.Message) {
+            let size = Self.size(message)
+            let drained = outbox.withLock { o -> [CheckedContinuation<Result<Void, ConnectionError>, Never>] in
+                o.count -= 1
+                o.bytes -= size
+                guard o.count == 0 else { return [] }
+                defer { o.drained = [] }
+                return o.drained
+            }
+            for c in drained { c.resume(returning: .success(())) }
+        }
+
+        func flush() async throws(ConnectionError) {
+            let result = await withCheckedContinuation { (c: CheckedContinuation<Result<Void, ConnectionError>, Never>) in
+                let now = outbox.withLock { o -> Result<Void, ConnectionError>? in
+                    if let end = inbox.ended { return .failure(end) }
+                    if o.count == 0 { return .success(()) }
+                    o.drained.append(c)
+                    return nil
+                }
+                if let now { c.resume(returning: now) }
+            }
+            try result.get()
+        }
+
+        func close(_ reason: ConnectionError) {
+            guard inbox.finish(reason) else { return }
+            writes.finish()
+            for loop in loops.withLock({ $0 }) { loop.cancel() }
+            let drained = outbox.withLock { o in
+                defer { o.drained = [] }
+                return o.drained
+            }
+            for c in drained { c.resume(returning: .failure(reason)) }
+            task.cancel(with: .normalClosure, reason: nil)
+            session.invalidateAndCancel()
+        }
+
+        /// Why a receive failed: the relay's close code if it sent one.
+        private func closeReason(_ error: any Error) -> ConnectionError {
+            let code = task.closeCode.rawValue
+            guard code != URLSessionWebSocketTask.CloseCode.invalid.rawValue else {
+                return .network(error.localizedDescription)
+            }
+            return .relayClosed(code: code, reason: task.closeReason.map { String(decoding: $0, as: UTF8.self) } ?? "")
+        }
+
+        private static func size(_ message: URLSessionWebSocketTask.Message) -> Int {
+            switch message {
+            case .data(let d): d.count
+            case .string(let s): s.utf8.count
+            @unknown default: 0
+            }
+        }
     }
 }
 
-/// Items for one reader: buffered until read, then the reason the source ended.
+/// A queue with one reader: items wait until read, then the reason the source ended.
+///
+/// `push` waits while the queue holds `maxCount` items or `maxBytes` (one item always fits),
+/// so a source that is read slowly is slowed down instead of filling memory.
 final class Inbox<Element: Sendable>: Sendable {
+    private typealias Reader = CheckedContinuation<Result<Element, ConnectionError>, Never>
+
     private struct State {
         var items: [Element] = []
+        var bytes = 0
         var end: ConnectionError?
-        var reader: CheckedContinuation<Result<Element, ConnectionError>, Never>?
+        var reader: Reader?
+        /// A `push` waiting for room.
+        var writer: CheckedContinuation<Void, Never>?
     }
 
     private let state = Mutex(State())
+    private let maxCount: Int
+    private let maxBytes: Int
+    private let size: @Sendable (Element) -> Int
 
-    func push(_ item: Element) {
-        let reader = state.withLock { s -> CheckedContinuation<Result<Element, ConnectionError>, Never>? in
+    init(maxCount: Int = .max, maxBytes: Int = .max, size: @escaping @Sendable (Element) -> Int = { _ in 0 }) {
+        self.maxCount = maxCount
+        self.maxBytes = maxBytes
+        self.size = size
+    }
+
+    private func hasRoom(_ s: State, for item: Element) -> Bool {
+        s.end != nil || s.reader != nil || s.items.isEmpty
+            || s.items.count < maxCount && s.bytes + size(item) <= maxBytes
+    }
+
+    /// Adds an item at once, whatever the bound. Dropped if the source has ended.
+    func append(_ item: Element) {
+        let reader = state.withLock { s -> Reader? in
             guard s.end == nil else { return nil }
-            guard let reader = s.reader else {
-                s.items.append(item)
-                return nil
+            if let reader = s.reader {
+                s.reader = nil
+                return reader
             }
-            s.reader = nil
-            return reader
+            s.items.append(item)
+            s.bytes += size(item)
+            return nil
         }
         reader?.resume(returning: .success(item))
+    }
+
+    /// Adds an item, first waiting for room. One writer at a time. Returns false (dropping
+    /// the item) if the source has ended.
+    func push(_ item: Element) async -> Bool {
+        while !state.withLock({ hasRoom($0, for: item) }) {
+            await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                let wait = state.withLock { s in
+                    guard !hasRoom(s, for: item) else { return false }
+                    s.writer = c
+                    return true
+                }
+                if !wait { c.resume() }
+            }
+        }
+        guard ended == nil else { return false }
+        append(item)
+        return true
     }
 
     /// Ends the source. Returns false if it had already ended.
     @discardableResult
     func finish(_ reason: ConnectionError) -> Bool {
-        let (first, reader) = state.withLock { s -> (Bool, CheckedContinuation<Result<Element, ConnectionError>, Never>?) in
-            guard s.end == nil else { return (false, nil) }
+        let (first, reader, writer) = state.withLock { s -> (Bool, Reader?, CheckedContinuation<Void, Never>?) in
+            guard s.end == nil else { return (false, nil, nil) }
             s.end = reason
-            defer { s.reader = nil }
-            return (true, s.reader)
+            defer { (s.reader, s.writer) = (nil, nil) }
+            return (true, s.reader, s.writer)
         }
         reader?.resume(returning: .failure(reason))
+        writer?.resume()
         return first
     }
 
     var ended: ConnectionError? { state.withLock { $0.end } }
 
+    /// The next item, or the reason the source ended. A cancelled wait throws `.closed`.
     func next() async throws(ConnectionError) -> Element {
-        let result = await withCheckedContinuation { (c: CheckedContinuation<Result<Element, ConnectionError>, Never>) in
-            let now = state.withLock { s -> Result<Element, ConnectionError>? in
-                if !s.items.isEmpty { return .success(s.items.removeFirst()) }
-                if let end = s.end { return .failure(end) }
-                precondition(s.reader == nil, "one reader at a time")
-                s.reader = c
-                return nil
+        let result = await withTaskCancellationHandler {
+            await withCheckedContinuation { (c: Reader) in
+                let (now, writer) = state.withLock { s -> (Result<Element, ConnectionError>?, CheckedContinuation<Void, Never>?) in
+                    if !s.items.isEmpty {
+                        let item = s.items.removeFirst()
+                        s.bytes -= size(item)
+                        defer { s.writer = nil }
+                        return (.success(item), s.writer)
+                    }
+                    if let end = s.end { return (.failure(end), nil) }
+                    if Task.isCancelled { return (.failure(.closed), nil) }
+                    precondition(s.reader == nil, "one reader at a time")
+                    s.reader = c
+                    return (nil, s.writer.take())
+                }
+                writer?.resume()
+                if let now { c.resume(returning: now) }
             }
-            if let now { c.resume(returning: now) }
+        } onCancel: {
+            let reader = state.withLock { s in s.reader.take() }
+            reader?.resume(returning: .failure(.closed))
         }
         return try result.get()
     }
@@ -214,6 +354,15 @@ extension RelayTransport {
     func send(_ control: Control) {
         // Encoding these enum cases can't fail.
         send(try! Frame.control(control))
+    }
+
+    /// Closes the connection and throws if the calling task was cancelled, so that a
+    /// cancelled connect never returns a live connection.
+    func checkCancellation() throws(ConnectionError) {
+        if Task.isCancelled {
+            close(.closed)
+            throw .closed
+        }
     }
 
     /// The next control message. Data frames are skipped; a relay error is thrown.

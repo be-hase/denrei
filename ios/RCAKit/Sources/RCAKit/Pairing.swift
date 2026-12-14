@@ -119,19 +119,19 @@ public struct SoftwareDeviceKeys: Codable, Sendable {
 
 /// A host this device is paired with: what it needs to connect again.
 public struct PairedHost: Codable, Sendable {
-    public var relay: String
-    public var id: KeyID
+    public let relay: String
+    /// The host id, always the id of `key`.
+    public let id: KeyID
     /// The host's signing key, pinned at pairing.
-    public var key: P256.Signing.PublicKey
+    public let key: P256.Signing.PublicKey
+    /// A display name, which the user may change.
     public var name: String
     /// The key sealed commands are encrypted to.
-    public var boxKey: P256.KeyAgreement.PublicKey
+    public let boxKey: P256.KeyAgreement.PublicKey
 
-    public init(
-        relay: String, id: KeyID, key: P256.Signing.PublicKey, name: String, boxKey: P256.KeyAgreement.PublicKey
-    ) {
+    public init(relay: String, key: P256.Signing.PublicKey, name: String, boxKey: P256.KeyAgreement.PublicKey) {
         self.relay = relay
-        self.id = id
+        id = KeyID(publicKey: key)
         self.key = key
         self.name = name
         self.boxKey = boxKey
@@ -172,7 +172,8 @@ public struct PairedHost: Codable, Sendable {
 ///
 /// `start` connects to the relay with the ticket, runs the pairing handshake (the host key
 /// from the link is pinned) and sends the device's keys with a proof of possession. The
-/// daemon answers once the user confirms the words at the Mac (up to 5 minutes).
+/// daemon answers once the user confirms the words at the Mac (up to 5 minutes). Dropping
+/// the pairing closes its connection.
 public struct Pairing: Sendable {
     /// The six fingerprint words, the same as those shown at the Mac.
     public let words: [String]
@@ -201,6 +202,7 @@ public struct Pairing: Sendable {
             try await session.send(PairRequest(
                 name: name, model: model, signKey: Base64URL.encode(keys.signer.publicKey.sec1),
                 boxKey: Base64URL.encode(keys.boxKey.x963Representation), proof: Base64URL.encode(proof)))
+            try transport.checkCancellation()
             return Pairing(words: session.fingerprint, link: link, session: session)
         } catch {
             transport.close(error)
@@ -211,14 +213,8 @@ public struct Pairing: Sendable {
     /// Waits for the daemon's answer, then closes the pairing connection.
     public func outcome() async throws(ConnectionError) -> PairedHost {
         defer { Task { [session] in await session.close() } }
-        let json: Data
-        do {
-            var messages = session.messages.makeAsyncIterator()
-            guard let next = try await messages.next() else { throw ConnectionError.closed }
-            json = next
-        } catch {
-            throw ConnectionError(error)
-        }
+        var messages = session.messages.makeAsyncIterator()
+        guard let json = try await messages.next() else { throw .closed }
         let response: PairResponse
         do { response = try JSONDecoder().decode(PairResponse.self, from: json) } catch {
             throw .unexpected("expected paired from the daemon")
@@ -233,7 +229,7 @@ public struct Pairing: Sendable {
         } catch {
             throw .unexpected("the daemon's box key is invalid")
         }
-        return PairedHost(relay: link.relay, id: link.hostID, key: link.hostKey, name: host.name, boxKey: boxKey)
+        return PairedHost(relay: link.relay, key: link.hostKey, name: host.name, boxKey: boxKey)
     }
 
     /// Gives up: closes the pairing connection.

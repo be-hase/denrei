@@ -45,13 +45,4 @@ public enum ConnectionError: Error, Equatable, Sendable, CustomStringConvertible
         }
     }
 
-    /// Any error from this package's async APIs as a `ConnectionError`.
-    init(_ error: any Error) {
-        switch error {
-        case let e as ConnectionError: self = e
-        case let e as RCAError: self = .channel(e)
-        case is CancellationError: self = .closed
-        default: self = .unexpected(String(describing: error))
-        }
-    }
 }

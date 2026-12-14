@@ -15,8 +15,22 @@ import RCAKit
 
 setvbuf(stdout, nil, _IOLBF, 0)
 
+/// `text` without control characters and bidirectional overrides, so that text from the
+/// relay or the daemon can't drive the terminal.
+func printable(_ text: String) -> String {
+    let bidi: ClosedRange<UInt32> = 0x202A...0x202E
+    let isolates: ClosedRange<UInt32> = 0x2066...0x2069
+    return String(String.UnicodeScalarView(text.unicodeScalars.filter {
+        $0.properties.generalCategory != .control && !bidi.contains($0.value) && !isolates.contains($0.value)
+    }))
+}
+
+func warn(_ message: String) {
+    FileHandle.standardError.write(Data("rca-swift-dev: \(printable(message))\n".utf8))
+}
+
 func fail(_ message: String) -> Never {
-    FileHandle.standardError.write(Data("rca-swift-dev: \(message)\n".utf8))
+    warn(message)
     exit(1)
 }
 
@@ -87,11 +101,11 @@ func pair(link text: String, dir: String, name: String) async {
     let keys = SoftwareDeviceKeys()
     do {
         let pairing = try await Pairing.start(link, keys: keys.deviceKeys, name: name, model: "rca-swift-dev")
-        print("Words: \(pairing.words.joined(separator: " "))")
+        print("Words: \(printable(pairing.words.joined(separator: " ")))")
         print("Waiting for confirmation at the Mac…")
         let host = try await pairing.outcome()
         try Identity(name: name, keys: keys, host: host).save(dir: dir)
-        print("Paired with \(host.name) as \(name).")
+        print(printable("Paired with \(host.name) as \(name)."))
     } catch {
         fail("\(error)")
     }
@@ -114,11 +128,13 @@ func connect(dir: String, session target: String?) async {
                 if text.isEmpty { continue }
                 if text == "/quit" { break }
                 guard let target else {
-                    FileHandle.standardError.write(Data("no session to send to (use --session <id>)\n".utf8))
+                    warn("no session to send to (use --session <id>)")
                     continue
                 }
                 try await session.send(Command(.promptSend(session: target, text: text)))
             }
+            // Everything sent must reach the relay before the connection closes.
+            try await session.flush()
         } catch {
             fail("\(error)")
         }
@@ -136,7 +152,7 @@ func connect(dir: String, session target: String?) async {
             case _ where !welcomed: fail("expected welcome first")
             default: break
             }
-            print(String(decoding: json, as: UTF8.self))
+            print(printable(String(decoding: json, as: UTF8.self)))
         }
     } catch {
         fail("connection closed: \(error)")

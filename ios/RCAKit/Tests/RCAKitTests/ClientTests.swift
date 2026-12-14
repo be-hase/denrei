@@ -45,6 +45,37 @@ import Testing
     }
 }
 
+@Suite(.timeLimit(.minutes(1))) struct InboxTests {
+    @Test func pushWaitsForRoom() async throws {
+        let inbox = Inbox<Data>(maxCount: 2, maxBytes: 100, size: \.count)
+        #expect(await inbox.push(Data(count: 10)))
+        #expect(await inbox.push(Data(count: 10)))
+        let third = Task { await inbox.push(Data(count: 10)) }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(try await inbox.next().count == 10, "reading makes room")
+        #expect(await third.value)
+        // Past the byte bound, but a single item always fits.
+        let big = Inbox<Data>(maxCount: 10, maxBytes: 100, size: \.count)
+        #expect(await big.push(Data(count: 500)))
+        let blocked = Task { await big.push(Data(count: 1)) }
+        try await Task.sleep(for: .milliseconds(50))
+        big.finish(.closed)
+        #expect(await blocked.value == false, "ending the source wakes the writer")
+        #expect(try await big.next().count == 500, "items that arrived first are still read")
+        await #expect(throws: ConnectionError.closed) { try await big.next() }
+    }
+
+    @Test func aCancelledReadEnds() async throws {
+        let inbox = Inbox<Int>()
+        let reader = Task { () async throws(ConnectionError) -> Int in try await inbox.next() }
+        try await Task.sleep(for: .milliseconds(20))
+        reader.cancel()
+        await #expect(throws: ConnectionError.closed) { try await reader.value }
+        inbox.append(1)
+        #expect(try await inbox.next() == 1, "the inbox itself goes on")
+    }
+}
+
 @Suite struct AckStateTests {
     @Test func acknowledgesAfter32Records() {
         var ack = AckState()
@@ -191,11 +222,12 @@ import Testing
         #expect(back.box.rawRepresentation == keys.box.rawRepresentation)
         let hostKey = P256.Signing.PrivateKey().publicKey
         let host = PairedHost(
-            relay: "https://r.example.dev", id: KeyID(publicKey: hostKey), key: hostKey, name: "mac",
+            relay: "https://r.example.dev", key: hostKey, name: "mac",
             boxKey: P256.KeyAgreement.PrivateKey().publicKey)
         let data = try JSONEncoder().encode(host)
         let h = try JSONDecoder().decode(PairedHost.self, from: data)
-        #expect(h.id == host.id && h.key.sec1 == hostKey.sec1 && h.name == "mac" && h.relay == host.relay)
+        #expect(h.id == host.id && h.id == KeyID(publicKey: hostKey))
+        #expect(h.key.sec1 == hostKey.sec1 && h.name == "mac" && h.relay == host.relay)
         var wrong = try JSONSerialization.jsonObject(with: data) as! [String: Any]
         wrong["id"] = KeyID(publicKey: P256.Signing.PrivateKey().publicKey).text
         #expect(throws: (any Error).self) {
@@ -211,15 +243,25 @@ final class MemoryTransport: RelayTransport {
     /// Frames the device sent.
     let fromDevice = Inbox<Frame>()
 
-    func send(_ frame: Frame) { fromDevice.push(frame) }
-    func receive() async throws(ConnectionError) -> Frame { try await toDevice.next() }
+    func send(_ frame: Frame) { fromDevice.append(frame) }
+    func flush() async throws(ConnectionError) {
+        if let end = toDevice.ended { throw end }
+    }
+    func receive() async throws(ConnectionError) -> Frame {
+        do {
+            return try await toDevice.next()
+        } catch {
+            if Task.isCancelled { close(.closed) }
+            throw error
+        }
+    }
     func close(_ reason: ConnectionError) {
         toDevice.finish(reason)
         fromDevice.finish(reason)
     }
 
-    func push(_ control: Control) { toDevice.push(try! Frame.control(control)) }
-    func push(data: Data) { toDevice.push(.data(data)) }
+    func push(_ control: Control) { toDevice.append(try! Frame.control(control)) }
+    func push(data: Data) { toDevice.append(.data(data)) }
     func next() async throws -> Frame { try await fromDevice.next() }
     func nextControl() async throws -> Control { try await next().controlMessage() }
     func nextData() async throws -> Data {
@@ -305,18 +347,61 @@ final class MemoryTransport: RelayTransport {
 
         let (session3, _, t3) = try await open()
         t3.close(.relayClosed(code: 4003, reason: "revoked"))
-        do {
+        do throws(ConnectionError) {
             for try await _ in session3.messages {}
             Issue.record("expected an error")
-        } catch let error as ConnectionError {
+        } catch {
             #expect(error.isUnauthorized)
         }
+    }
+
+    @Test func aStaleAckTimerDoesNothing() async throws {
+        let (session, host, t) = try await open(ack: AckState(delay: .seconds(60)))
+        var messages = session.messages.makeAsyncIterator()
+        t.push(data: try host.seal(Data("{}".utf8)))  // starts the timer of batch 0
+        _ = try await messages.next()
+        try await session.send(json: Data("{}".utf8))  // carries the ack: batch 1 begins
+        _ = try host.open(try await t.nextData())
+        t.push(data: try host.seal(Data("{}".utf8)))  // starts the timer of batch 1
+        _ = try await messages.next()
+        // Batch 0's timer waking late must not acknowledge batch 1 early.
+        await session.ackTimerFired(0)
+        t.close(.closed)
+        await #expect(throws: ConnectionError.closed) { try await t.next() }
+    }
+
+    @Test func droppingTheSessionClosesIt() async throws {
+        let t: MemoryTransport
+        do {
+            let (session, _, transport) = try await open()
+            t = transport
+            try await session.send(json: Data("{}".utf8))
+        }
+        for _ in 0..<100 where t.toDevice.ended == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(t.toDevice.ended == .closed)
+    }
+
+    @Test func cancellingAConnectClosesTheConnection() async throws {
+        let t = MemoryTransport()
+        let host = PairedHost(
+            relay: "http://127.0.0.1:8787", key: hostSigner.publicKey, name: "mac",
+            boxKey: P256.KeyAgreement.PrivateKey().publicKey)
+        let keys = device.deviceKeys
+        let connect = Task { () async throws(ConnectionError) -> ChannelSession in
+            try await ChannelSession.connect(to: host, keys: keys, over: t)
+        }
+        try await Task.sleep(for: .milliseconds(20))  // waiting for the challenge
+        connect.cancel()
+        await #expect(throws: ConnectionError.closed) { try await connect.value }
+        #expect(t.toDevice.ended == .closed)
     }
 
     @Test func connectsAsADevice() async throws {
         let t = MemoryTransport()
         let host = PairedHost(
-            relay: "http://127.0.0.1:8787", id: KeyID(publicKey: hostSigner.publicKey), key: hostSigner.publicKey,
+            relay: "http://127.0.0.1:8787", key: hostSigner.publicKey,
             name: "mac", boxKey: P256.KeyAgreement.PrivateKey().publicKey)
         let keys = device.deviceKeys
         async let session = ChannelSession.connect(to: host, keys: keys, over: t)
@@ -338,7 +423,7 @@ final class MemoryTransport: RelayTransport {
     @Test func aRelayRefusalFailsTheConnection() async throws {
         let t = MemoryTransport()
         let host = PairedHost(
-            relay: "http://127.0.0.1:8787", id: KeyID(publicKey: hostSigner.publicKey), key: hostSigner.publicKey,
+            relay: "http://127.0.0.1:8787", key: hostSigner.publicKey,
             name: "mac", boxKey: P256.KeyAgreement.PrivateKey().publicKey)
         t.push(.challenge(c: Base64URL.encode(Data(count: 32))))
         t.push(.error(code: "unauthorized", peer: nil, message: "unknown device"))

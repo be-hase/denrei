@@ -43,22 +43,26 @@ struct AckState {
 /// messages in records, acknowledged by the spec's rules.
 ///
 /// Incoming messages arrive on `messages`, one UTF-8 JSON object each (see `ServerMessage`).
-/// The stream ends by throwing a `ConnectionError` when the connection ends, or finishes
-/// normally after `close()`. The session keeps its connection until one of these happens,
-/// so close it when it is no longer needed.
+/// The sequence ends by throwing a `ConnectionError` when the connection ends, or finishes
+/// normally after `close()`. Received messages wait in a bounded queue: while it is full,
+/// nothing more is read from the relay. Dropping the session closes it.
 public actor ChannelSession {
-    /// Incoming application messages. One consumer.
-    public nonisolated let messages: AsyncThrowingStream<Data, any Error>
+    /// Messages received and not yet read.
+    static let messageQueue = (count: 256, bytes: 4 * 1024 * 1024)
+
     /// The six words of the handshake transcript, compared with the Mac's while pairing.
     public nonisolated let fingerprint: [String]
     /// The handshake transcript hash.
     nonisolated let th3: Data
 
-    private let transport: any RelayTransport
+    private nonisolated let transport: any RelayTransport
+    private nonisolated let inbox = Inbox<Data>(
+        maxCount: ChannelSession.messageQueue.count, maxBytes: ChannelSession.messageQueue.bytes, size: \.count)
     private let channel: Channel
-    private let continuation: AsyncThrowingStream<Data, any Error>.Continuation
     private var ack: AckState
     private var ackTimer: Task<Void, Never>?
+    /// Tells a timer that has already fired from the current one.
+    private var ackGeneration = 0
     /// Why the session ended, once it has.
     public private(set) var closeReason: ConnectionError?
 
@@ -68,7 +72,45 @@ public actor ChannelSession {
         self.ack = ack
         fingerprint = channel.fingerprint
         th3 = channel.th3
-        (messages, continuation) = AsyncThrowingStream.makeStream(of: Data.self)
+    }
+
+    deinit {
+        inbox.finish(.closed)
+        transport.close(.closed)
+        ackTimer?.cancel()
+    }
+
+    /// Incoming application messages. One reader at a time; iterating keeps the session alive.
+    public nonisolated var messages: Messages { Messages(session: self) }
+
+    public struct Messages: AsyncSequence, Sendable {
+        public typealias Element = Data
+        public typealias Failure = ConnectionError
+        let session: ChannelSession
+
+        public func makeAsyncIterator() -> AsyncIterator { AsyncIterator(session: session) }
+
+        public struct AsyncIterator: AsyncIteratorProtocol {
+            /// Held so that iterating keeps the session alive.
+            let session: ChannelSession
+
+            /// The next message; `nil` after `close()`, or when the waiting task is cancelled.
+            public mutating func next() async throws(ConnectionError) -> Data? {
+                try await Self.read(session.inbox)
+            }
+
+            public mutating func next(isolation actor: isolated (any Actor)?) async throws(ConnectionError) -> Data? {
+                try await Self.read(session.inbox)
+            }
+
+            private static func read(_ inbox: Inbox<Data>) async throws(ConnectionError) -> Data? {
+                do {
+                    return try await inbox.next()
+                } catch .closed {
+                    return nil
+                }
+            }
+        }
     }
 
     /// Runs the handshake over an authenticated relay connection and starts reading.
@@ -90,8 +132,9 @@ public actor ChannelSession {
             throw .channel(error)
         }
         transport.send(.data(m3))
+        try transport.checkCancellation()
         let session = ChannelSession(transport: transport, channel: channel, ack: ack)
-        await session.start()
+        session.startReading()
         return session
     }
 
@@ -126,11 +169,34 @@ public actor ChannelSession {
         }
     }
 
-    private func start() {
-        continuation.onTermination = { [weak self] _ in
-            Task { await self?.close() }
+    /// Reads frames until the connection ends. The loop holds the session only while it
+    /// handles a frame, so a session nobody holds goes away (and its deinit closes it).
+    private nonisolated func startReading() {
+        Task { [weak self, transport, inbox] in
+            while true {
+                let frame: Frame
+                do throws(ConnectionError) {
+                    frame = try await transport.receive()
+                } catch {
+                    await self?.finish(error)
+                    return
+                }
+                guard let step = await self?.accept(frame) else { return }
+                switch step {
+                case .deliver(let message):
+                    // Waits while the reader is behind.
+                    guard await inbox.push(message) else { return }
+                case .skip: continue
+                case .end: return
+                }
+            }
         }
-        Task { await self.run() }
+    }
+
+    private enum Step: Sendable {
+        case deliver(Data)
+        case skip
+        case end
     }
 
     /// Sends one application message (UTF-8 JSON, at most 256 KiB).
@@ -156,63 +222,62 @@ public actor ChannelSession {
         try send(json: json)
     }
 
+    /// Waits until everything sent so far has been written to the relay connection, for
+    /// example before closing.
+    public func flush() async throws(ConnectionError) {
+        if let closeReason { throw closeReason }
+        try await transport.flush()
+    }
+
     /// Ends the session. `messages` finishes without an error.
     public func close() {
         finish(.closed)
     }
 
-    private func run() async {
-        while closeReason == nil {
-            let frame: Frame
-            do {
-                frame = try await transport.receive()
-            } catch {
-                finish(error)
-                return
-            }
-            receive(frame)
-        }
-    }
-
-    private func receive(_ frame: Frame) {
-        guard closeReason == nil else { return }
+    private func accept(_ frame: Frame) -> Step {
+        guard closeReason == nil else { return .end }
         guard frame.kind == Frame.kindData else {
             switch try? frame.controlMessage() {
-            case .host(online: false): finish(.hostOffline)
-            // Any relay error on an established channel means a frame was lost.
-            case .error(let code, _, let message): finish(.relay(code: code, message: message))
-            default: break
+            case .host(online: false):
+                finish(.hostOffline)
+                return .end
+            case .error(let code, _, let message):
+                // Any relay error on an established channel means a frame was lost.
+                finish(.relay(code: code, message: message))
+                return .end
+            default:
+                return .skip
             }
-            return
         }
         let plaintext: Data?
         do throws(RCAError) {
             plaintext = try channel.open(frame.payload)
         } catch {
             finish(.channel(error))
-            return
+            return .end
         }
         // A duplicate, or an ack-only record.
-        guard let plaintext, !plaintext.isEmpty else { return }
+        guard let plaintext, !plaintext.isEmpty else { return .skip }
         guard String(data: plaintext, encoding: .utf8) != nil else {
             finish(.unexpected("a message that is not UTF-8"))
-            return
+            return .end
         }
-        continuation.yield(plaintext)
         switch ack.received(recordBytes: frame.payload.count) {
         case .ackNow: sendAck()
         case .startTimer:
-            let delay = ack.delay
+            let (delay, generation) = (ack.delay, ackGeneration)
             ackTimer = Task { [weak self] in
                 do { try await Task.sleep(for: delay) } catch { return }
-                await self?.ackTimerFired()
+                await self?.ackTimerFired(generation)
             }
         case .none: break
         }
+        return .deliver(plaintext)
     }
 
-    private func ackTimerFired() {
-        if ack.pending, closeReason == nil { sendAck() }
+    func ackTimerFired(_ generation: Int) {
+        // A timer that woke after a send already carried its ack belongs to an older batch.
+        if generation == ackGeneration, ack.pending, closeReason == nil { sendAck() }
     }
 
     private func sendAck() {
@@ -226,6 +291,7 @@ public actor ChannelSession {
 
     private func acknowledged() {
         ack.sent()
+        ackGeneration += 1
         ackTimer?.cancel()
         ackTimer = nil
     }
@@ -235,10 +301,6 @@ public actor ChannelSession {
         closeReason = reason
         ackTimer?.cancel()
         transport.close(reason)
-        if reason == .closed {
-            continuation.finish()
-        } else {
-            continuation.finish(throwing: reason)
-        }
+        inbox.finish(reason)
     }
 }
