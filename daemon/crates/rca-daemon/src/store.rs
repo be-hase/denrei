@@ -1,0 +1,513 @@
+//! SQLite persistence. The in-memory state in [`crate::engine`] is authoritative while the
+//! daemon runs; the store makes it survive a restart. Each engine operation is written in
+//! one transaction together with the events it emitted.
+
+use std::path::Path;
+
+use anyhow::Context;
+use rca_proto::{Agent, Event, Origin, SessionStatus, Surface, TurnState};
+use rusqlite::{Connection, OptionalExtension, Row, params};
+use serde::{Serialize, de::DeserializeOwned};
+
+const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_init.sql")];
+
+/// Persisted part of a session.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SessionRec {
+    pub id: String,
+    pub agent: Agent,
+    pub agent_session_id: String,
+    pub cwd: String,
+    pub label: Option<String>,
+    pub surface: Surface,
+    pub status: SessionStatus,
+    pub rc: bool,
+    pub rc_epoch: i64,
+    pub rc_epoch_at: i64,
+    pub synced: bool,
+    pub turn: TurnState,
+    pub turn_gen: i64,
+    pub turn_origin: Option<Origin>,
+    pub turn_prompt_id: Option<String>,
+    pub delivery_command_id: Option<String>,
+    pub stop_requested: bool,
+    pub approval_seq: i64,
+    pub created_by: Origin,
+    pub created_at: i64,
+    pub last_active_at: i64,
+    pub closed_at: Option<i64>,
+    pub last_seq: i64,
+    pub transcript_path: Option<String>,
+    pub transcript_offset: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptRowState {
+    Queued,
+    Delivered,
+    Discarded,
+    Rejected,
+}
+
+impl PromptRowState {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Delivered => "delivered",
+            Self::Discarded => "discarded",
+            Self::Rejected => "rejected",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct PromptRec {
+    pub command_id: String,
+    pub session_id: String,
+    pub device_id: String,
+    pub text: String,
+    pub attachments: Vec<String>,
+    pub sent_at: i64,
+    pub received_at: i64,
+    pub state: PromptRowState,
+}
+
+#[derive(Debug, Clone)]
+pub struct ApprovalRec {
+    pub session_id: String,
+    pub seq: i64,
+    pub turn_gen: i64,
+    pub tool_use_id: Option<String>,
+    pub tool_name: String,
+    pub input_json: String,
+    pub suggestions: Option<String>,
+    /// pending | allowed | denied | expired
+    pub status: &'static str,
+    pub device_open: bool,
+    pub decided_by: Option<String>,
+    pub decision: Option<String>,
+    pub reason: Option<String>,
+    pub expires_at: i64,
+}
+
+#[derive(Debug, Clone)]
+pub enum StoreOp {
+    Session(Box<SessionRec>),
+    Prompt(PromptRec),
+    Approval(ApprovalRec),
+    Event(Event),
+    CommandSeen {
+        command_id: String,
+        device_id: String,
+        result_json: String,
+    },
+}
+
+pub struct Store {
+    conn: Connection,
+}
+
+fn enum_str<T: Serialize>(v: &T) -> String {
+    match serde_json::to_value(v) {
+        Ok(serde_json::Value::String(s)) => s,
+        _ => String::new(),
+    }
+}
+
+fn enum_from<T: DeserializeOwned>(s: &str) -> rusqlite::Result<T> {
+    serde_json::from_value(serde_json::Value::String(s.to_owned())).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
+    })
+}
+
+impl Store {
+    pub fn open(path: &Path) -> anyhow::Result<Self> {
+        let conn =
+            Connection::open(path).with_context(|| format!("cannot open {}", path.display()))?;
+        Self::init(conn)
+    }
+
+    pub fn open_in_memory() -> anyhow::Result<Self> {
+        Self::init(Connection::open_in_memory()?)
+    }
+
+    fn init(conn: Connection) -> anyhow::Result<Self> {
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        let version = conn
+            .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?
+            .max(0) as usize;
+        if version > MIGRATIONS.len() {
+            anyhow::bail!("the database was created by a newer rca (schema {version})");
+        }
+        for (i, sql) in MIGRATIONS.iter().enumerate().skip(version) {
+            let tx = conn.unchecked_transaction()?;
+            tx.execute_batch(sql)?;
+            tx.pragma_update(None, "user_version", (i + 1) as i64)?;
+            tx.commit()?;
+        }
+        Ok(Self { conn })
+    }
+
+    pub fn apply(&mut self, ops: &[StoreOp]) -> rusqlite::Result<()> {
+        if ops.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.transaction()?;
+        for op in ops {
+            match op {
+                StoreOp::Session(s) => upsert_session(&tx, s)?,
+                StoreOp::Prompt(p) => {
+                    tx.execute(
+                        "INSERT INTO prompts (command_id, session_id, device_id, text, attachments, sent_at, received_at, state)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                         ON CONFLICT (command_id) DO UPDATE SET state = excluded.state",
+                        params![
+                            p.command_id,
+                            p.session_id,
+                            p.device_id,
+                            p.text,
+                            serde_json::to_string(&p.attachments).unwrap_or_else(|_| "[]".into()),
+                            p.sent_at,
+                            p.received_at,
+                            p.state.as_str()
+                        ],
+                    )?;
+                }
+                StoreOp::Approval(a) => {
+                    tx.execute(
+                        "INSERT INTO approvals (session_id, seq, turn_gen, tool_use_id, tool_name, input_json, suggestions,
+                           status, device_open, decided_by, decision, reason, expires_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                         ON CONFLICT (session_id, seq) DO UPDATE SET status = excluded.status,
+                           device_open = excluded.device_open, decided_by = excluded.decided_by,
+                           decision = excluded.decision, reason = excluded.reason, tool_use_id = excluded.tool_use_id",
+                        params![
+                            a.session_id,
+                            a.seq,
+                            a.turn_gen,
+                            a.tool_use_id,
+                            a.tool_name,
+                            a.input_json,
+                            a.suggestions,
+                            a.status,
+                            a.device_open,
+                            a.decided_by,
+                            a.decision,
+                            a.reason,
+                            a.expires_at
+                        ],
+                    )?;
+                }
+                StoreOp::Event(ev) => {
+                    let body = serde_json::to_string(ev).unwrap_or_default();
+                    let kind = serde_json::to_value(&ev.body)
+                        .ok()
+                        .and_then(|v| v.get("kind").and_then(|k| k.as_str()).map(str::to_owned))
+                        .unwrap_or_default();
+                    tx.execute(
+                        "INSERT OR REPLACE INTO events (session_id, seq, kind, body_json, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                        params![ev.s, ev.seq, kind, body, ev.at],
+                    )?;
+                }
+                StoreOp::CommandSeen {
+                    command_id,
+                    device_id,
+                    result_json,
+                } => {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO commands_seen (command_id, device_id, result_json, seen_at) VALUES (?1, ?2, ?3, ?4)",
+                        params![command_id, device_id, result_json, crate::util::now_ms()],
+                    )?;
+                }
+            }
+        }
+        tx.commit()
+    }
+
+    pub fn load_sessions(&self) -> rusqlite::Result<Vec<SessionRec>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, agent, agent_session_id, cwd, label, surface, status, rc, rc_epoch, rc_epoch_at, synced,
+                    turn_state, turn_gen, turn_origin, turn_prompt_id, delivery_command_id, stop_requested,
+                    approval_seq, created_by, created_at, last_active_at, closed_at, last_seq,
+                    transcript_path, transcript_offset
+             FROM sessions",
+        )?;
+        let rows = stmt.query_map([], session_from_row)?;
+        rows.collect()
+    }
+
+    pub fn queued_prompts(&self) -> rusqlite::Result<Vec<PromptRec>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT command_id, session_id, device_id, text, attachments, sent_at, received_at
+             FROM prompts WHERE state = 'queued' ORDER BY rowid",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let attachments: String = r.get(4)?;
+            Ok(PromptRec {
+                command_id: r.get(0)?,
+                session_id: r.get(1)?,
+                device_id: r.get(2)?,
+                text: r.get(3)?,
+                attachments: serde_json::from_str(&attachments).unwrap_or_default(),
+                sent_at: r.get(5)?,
+                received_at: r.get(6)?,
+                state: PromptRowState::Queued,
+            })
+        })?;
+        rows.collect()
+    }
+
+    pub fn pending_approvals(&self) -> rusqlite::Result<Vec<ApprovalRec>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT session_id, seq, turn_gen, tool_use_id, tool_name, input_json, suggestions, expires_at
+             FROM approvals WHERE status = 'pending'",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(ApprovalRec {
+                session_id: r.get(0)?,
+                seq: r.get(1)?,
+                turn_gen: r.get(2)?,
+                tool_use_id: r.get(3)?,
+                tool_name: r.get(4)?,
+                input_json: r.get(5)?,
+                suggestions: r.get(6)?,
+                status: "pending",
+                device_open: false,
+                decided_by: None,
+                decision: None,
+                reason: None,
+                expires_at: r.get(7)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    pub fn max_host_seq(&self) -> rusqlite::Result<i64> {
+        self.conn.query_row(
+            "SELECT COALESCE(MAX(seq), 0) FROM events WHERE session_id = ''",
+            [],
+            |r| r.get(0),
+        )
+    }
+
+    /// Events of `session` with `seq > after`, oldest first, and whether older events the
+    /// caller hasn't seen were already pruned.
+    pub fn events_after(
+        &self,
+        session: &str,
+        after: i64,
+        limit: usize,
+    ) -> rusqlite::Result<(Vec<Event>, bool)> {
+        let min: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT MIN(seq) FROM events WHERE session_id = ?1",
+                [session],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        let gap = matches!(min, Some(m) if m > after + 1);
+        let mut stmt = self.conn.prepare(
+            "SELECT body_json FROM events WHERE session_id = ?1 AND seq > ?2 ORDER BY seq LIMIT ?3",
+        )?;
+        let rows = stmt.query_map(params![session, after, limit as i64], |r| {
+            r.get::<_, String>(0)
+        })?;
+        let mut out = Vec::new();
+        for body in rows {
+            if let Ok(ev) = serde_json::from_str::<Event>(&body?) {
+                out.push(ev);
+            }
+        }
+        Ok((out, gap))
+    }
+
+    pub fn command_result(&self, command_id: &str) -> rusqlite::Result<Option<String>> {
+        self.conn
+            .query_row(
+                "SELECT result_json FROM commands_seen WHERE command_id = ?1",
+                [command_id],
+                |r| r.get(0),
+            )
+            .optional()
+    }
+
+    /// Deletes a closed session and everything that belongs to it.
+    pub fn purge_session(&mut self, id: &str) -> rusqlite::Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM events WHERE session_id = ?1", [id])?;
+        tx.execute("DELETE FROM prompts WHERE session_id = ?1", [id])?;
+        tx.execute("DELETE FROM approvals WHERE session_id = ?1", [id])?;
+        tx.execute("DELETE FROM sessions WHERE id = ?1", [id])?;
+        tx.commit()
+    }
+
+    /// Keeps the newest `keep` events per session, and anything younger than `min_age_ms`.
+    pub fn prune(
+        &mut self,
+        keep: i64,
+        min_age_ms: i64,
+        commands_max_age_ms: i64,
+    ) -> rusqlite::Result<usize> {
+        let now = crate::util::now_ms();
+        let tx = self.conn.transaction()?;
+        let n = tx.execute(
+            "DELETE FROM events WHERE created_at < ?2 AND seq <= (
+               SELECT MAX(e2.seq) FROM events e2 WHERE e2.session_id = events.session_id) - ?1",
+            params![keep, now - min_age_ms],
+        )?;
+        tx.execute(
+            "DELETE FROM commands_seen WHERE seen_at < ?1",
+            [now - commands_max_age_ms],
+        )?;
+        tx.execute(
+            "DELETE FROM prompts WHERE state != 'queued' AND received_at < ?1",
+            [now - commands_max_age_ms],
+        )?;
+        tx.commit()?;
+        Ok(n)
+    }
+}
+
+fn upsert_session(tx: &rusqlite::Transaction<'_>, s: &SessionRec) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT INTO sessions (id, agent, agent_session_id, cwd, label, surface, status, rc, rc_epoch, rc_epoch_at,
+           synced, turn_state, turn_gen, turn_origin, turn_prompt_id, delivery_command_id, stop_requested,
+           approval_seq, created_by, created_at, last_active_at, closed_at, last_seq, transcript_path, transcript_offset)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)
+         ON CONFLICT (id) DO UPDATE SET cwd = excluded.cwd, label = excluded.label, surface = excluded.surface,
+           status = excluded.status, rc = excluded.rc, rc_epoch = excluded.rc_epoch, rc_epoch_at = excluded.rc_epoch_at,
+           synced = excluded.synced, turn_state = excluded.turn_state, turn_gen = excluded.turn_gen,
+           turn_origin = excluded.turn_origin, turn_prompt_id = excluded.turn_prompt_id,
+           delivery_command_id = excluded.delivery_command_id, stop_requested = excluded.stop_requested,
+           approval_seq = excluded.approval_seq, last_active_at = excluded.last_active_at,
+           closed_at = excluded.closed_at, last_seq = excluded.last_seq,
+           transcript_path = excluded.transcript_path, transcript_offset = excluded.transcript_offset",
+        params![
+            s.id,
+            s.agent.as_str(),
+            s.agent_session_id,
+            s.cwd,
+            s.label,
+            enum_str(&s.surface),
+            enum_str(&s.status),
+            s.rc,
+            s.rc_epoch,
+            s.rc_epoch_at,
+            s.synced,
+            enum_str(&s.turn),
+            s.turn_gen,
+            s.turn_origin.as_ref().map(enum_str),
+            s.turn_prompt_id,
+            s.delivery_command_id,
+            s.stop_requested,
+            s.approval_seq,
+            enum_str(&s.created_by),
+            s.created_at,
+            s.last_active_at,
+            s.closed_at,
+            s.last_seq,
+            s.transcript_path,
+            s.transcript_offset as i64,
+        ],
+    )?;
+    Ok(())
+}
+
+fn session_from_row(r: &Row<'_>) -> rusqlite::Result<SessionRec> {
+    let turn_origin: Option<String> = r.get(13)?;
+    Ok(SessionRec {
+        id: r.get(0)?,
+        agent: enum_from(&r.get::<_, String>(1)?)?,
+        agent_session_id: r.get(2)?,
+        cwd: r.get(3)?,
+        label: r.get(4)?,
+        surface: enum_from(&r.get::<_, String>(5)?)?,
+        status: enum_from(&r.get::<_, String>(6)?)?,
+        rc: r.get(7)?,
+        rc_epoch: r.get(8)?,
+        rc_epoch_at: r.get(9)?,
+        synced: r.get(10)?,
+        turn: enum_from(&r.get::<_, String>(11)?)?,
+        turn_gen: r.get(12)?,
+        turn_origin: turn_origin.as_deref().map(enum_from).transpose()?,
+        turn_prompt_id: r.get(14)?,
+        delivery_command_id: r.get(15)?,
+        stop_requested: r.get(16)?,
+        approval_seq: r.get(17)?,
+        created_by: enum_from(&r.get::<_, String>(18)?)?,
+        created_at: r.get(19)?,
+        last_active_at: r.get(20)?,
+        closed_at: r.get(21)?,
+        last_seq: r.get(22)?,
+        transcript_path: r.get(23)?,
+        transcript_offset: r.get::<_, i64>(24)?.max(0) as u64,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rca_proto::{EventBody, NoticeLevel};
+
+    fn rec() -> SessionRec {
+        SessionRec {
+            id: "claude:1".into(),
+            agent: Agent::Claude,
+            agent_session_id: "1".into(),
+            cwd: "/tmp".into(),
+            label: None,
+            surface: Surface::Terminal,
+            status: SessionStatus::Active,
+            rc: true,
+            rc_epoch: 1,
+            rc_epoch_at: 5,
+            synced: true,
+            turn: TurnState::AwaitingApproval,
+            turn_gen: 3,
+            turn_origin: Some(Origin::Device),
+            turn_prompt_id: Some("p".into()),
+            delivery_command_id: None,
+            stop_requested: false,
+            approval_seq: 2,
+            created_by: Origin::Pc,
+            created_at: 1,
+            last_active_at: 2,
+            closed_at: None,
+            last_seq: 7,
+            transcript_path: Some("/t".into()),
+            transcript_offset: 99,
+        }
+    }
+
+    #[test]
+    fn round_trips_sessions_and_events() {
+        let mut store = Store::open_in_memory().unwrap();
+        let ev = Event {
+            s: "claude:1".into(),
+            seq: 1,
+            at: 3,
+            body: EventBody::Notice {
+                level: NoticeLevel::Info,
+                code: "x".into(),
+                text: "hi".into(),
+            },
+        };
+        store
+            .apply(&[
+                StoreOp::Session(Box::new(rec())),
+                StoreOp::Event(ev.clone()),
+            ])
+            .unwrap();
+        assert_eq!(store.load_sessions().unwrap(), vec![rec()]);
+        let (events, gap) = store.events_after("claude:1", 0, 10).unwrap();
+        assert_eq!(events, vec![ev]);
+        assert!(!gap);
+        let (_, gap) = store.events_after("claude:1", -5, 10).unwrap();
+        assert!(gap);
+    }
+}

@@ -76,7 +76,7 @@ All events have `t: "event"`, `s` (session id, or `""` for host-wide), `seq`, `a
 | `tool.started` | `tool_use_id?`, `name`, `summary`, `input` (masked; large values replaced), `diff?` (unified, per file), `subagent?` |
 | `tool.finished` | `tool_use_id?`, `ok`, `excerpt?`, `image?` (attachment id) |
 | `approval.requested` | `n` (seq), `tool`, `summary`, `input`, `diff?`, `command?` (full text for Bash), `options` (allow, allow_session (Claude only), deny), `wait_until`, `displayable` (false if the input was too large or omitted, in which case it must be answered at the PC) |
-| `approval.resolved` | `n`, `decision` (allow, allow_session, deny, expired, pc), `by?` |
+| `approval.resolved` | `n`, `decision` (allow, allow_session, deny, expired, pc, handed_back), `by?`. `handed_back`: devices can no longer answer it (timeout, rc off, lost hook); the PC decides |
 | `turn.updated` | `state`, `gen`, `origin` (pc or device) |
 | `prompt.state` | `command_id`, `state` (queued, delivered, discarded, rejected, unknown), `reason?`, `position?` |
 | `notice` | `level` (info, warn, error), `code`, `text` |
@@ -85,7 +85,7 @@ Text fields are already masked by the daemon ([06-security](06-security.md#maski
 
 ### Commands (device → daemon)
 
-Every command has `t: "cmd"`, `id`, `command_id` (UUIDv7, the same on every retry) and `sent_at`. The daemon replies with `{"t":"result","id":..., "ok":true|false, "code"?:..., "data"?:...}`. A repeated `command_id` returns the stored result without running the command again.
+Every command has `t: "cmd"`, `id`, `command_id` (UUIDv7, the same on every retry), `sent_at` and `op` (the command name from the table below), for example `{"t":"cmd","id":"7","command_id":"0193…","sent_at":1765700000123,"op":"turn.stop","s":"claude:6f1e…"}`. The daemon replies with `{"t":"result","id":..., "ok":true|false, "code"?:..., "data"?:...}`. A repeated `command_id` returns the stored result without running the command again.
 
 | Command | Fields | Notes |
 | --- | --- | --- |

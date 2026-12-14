@@ -1,0 +1,480 @@
+//! `rca dev-client`: a terminal client that speaks the application protocol over the local
+//! socket, standing in for the phone during development.
+
+use std::collections::{BTreeMap, HashMap};
+
+use anyhow::{Context, bail};
+use rca_daemon::control::{Lines, LocalRequest, write_json};
+use rca_daemon::paths::Paths;
+use rca_daemon::util::now_ms;
+use rca_proto::{
+    AppInfo, ClientMessage, Command, CommandOp, Decision, Event, EventBody, Hello, Resume,
+    ServerMessage, SessionSummary,
+};
+use tokio::io::AsyncBufReadExt;
+use tokio::net::UnixStream;
+use tokio::net::unix::OwnedWriteHalf;
+
+pub struct Options {
+    pub history: i64,
+    pub raw: bool,
+}
+
+const HELP: &str = "\
+commands:
+  /ls                 list sessions
+  /use <n|id>         select a session (number from /ls, or a prefix of its id)
+  <text>              send an instruction to the selected session
+  /allow              allow the latest approval request
+  /allow-session      allow it for the rest of the session
+  /deny [reason]      deny it
+  /stop               stop the current turn
+  /off                turn rc off for the selected session
+  /rename <label>     set the session's label
+  /help, /quit";
+
+struct State {
+    sessions: BTreeMap<String, SessionSummary>,
+    current: Option<String>,
+    /// Open approval per session.
+    approvals: HashMap<String, i64>,
+    raw: bool,
+}
+
+impl State {
+    fn short(&self, sid: &str) -> String {
+        let s = self.sessions.get(sid);
+        match s.and_then(|s| s.label.clone()) {
+            Some(label) => label,
+            None => {
+                let (agent, id) = sid.split_once(':').unwrap_or(("", sid));
+                format!("{agent}:{}", id.chars().take(8).collect::<String>())
+            }
+        }
+    }
+
+    fn list(&self) {
+        if self.sessions.is_empty() {
+            println!("(no sessions; run /rca:on in a Claude Code session)");
+        }
+        for (i, s) in self.sessions.values().enumerate() {
+            let mark = if self.current.as_deref() == Some(&s.id) {
+                "*"
+            } else {
+                " "
+            };
+            println!(
+                "{mark}{:>2}. {} [{}] rc={} turn={:?} queue={} synced={} {}",
+                i + 1,
+                self.short(&s.id),
+                s.agent.as_str(),
+                if s.rc { "on" } else { "off" },
+                s.turn,
+                s.queue,
+                s.synced,
+                s.cwd
+            );
+        }
+    }
+
+    fn select(&mut self, arg: &str) {
+        let by_number = arg
+            .parse::<usize>()
+            .ok()
+            .and_then(|n| self.sessions.values().nth(n.wrapping_sub(1)));
+        let found = by_number
+            .or_else(|| {
+                self.sessions.values().find(|s| {
+                    s.id.starts_with(arg)
+                        || s.id
+                            .split_once(':')
+                            .is_some_and(|(_, id)| id.starts_with(arg))
+                        || s.label.as_deref() == Some(arg)
+                })
+            })
+            .map(|s| s.id.clone());
+        match found {
+            Some(id) => {
+                println!("using {}", self.short(&id));
+                self.current = Some(id);
+            }
+            None => println!("no such session"),
+        }
+    }
+
+    /// Picks the session automatically when exactly one is connected.
+    fn auto_select(&mut self) {
+        if self
+            .current
+            .as_ref()
+            .is_some_and(|c| self.sessions.get(c).is_some_and(|s| s.rc))
+        {
+            return;
+        }
+        let on: Vec<&SessionSummary> = self.sessions.values().filter(|s| s.rc).collect();
+        if on.len() == 1 {
+            let id = on[0].id.clone();
+            if self.current.as_ref() != Some(&id) {
+                println!("using {}", self.short(&id));
+                self.current = Some(id);
+            }
+        }
+    }
+
+    fn show(&mut self, ev: &Event) {
+        if self.raw {
+            println!("{}", serde_json::to_string(ev).unwrap_or_default());
+        }
+        let who = if ev.s.is_empty() {
+            "host".to_owned()
+        } else {
+            self.short(&ev.s)
+        };
+        let p = |text: String| {
+            if !self.raw {
+                println!("[{who}] {text}");
+            }
+        };
+        match &ev.body {
+            EventBody::SessionUpdated(s) => {
+                self.sessions.insert(s.id.clone(), s.clone());
+                self.auto_select();
+            }
+            EventBody::SessionConnected {
+                last_prompt,
+                last_reply,
+                ..
+            } => {
+                p("● connected".into());
+                if let Some(t) = last_prompt {
+                    p(format!("  last prompt: {}", first_lines(t, 3)));
+                }
+                if let Some(t) = last_reply {
+                    p(format!("  last reply: {}", first_lines(t, 5)));
+                }
+            }
+            EventBody::SessionDisconnected { reason, .. } => p(format!("○ disconnected: {reason}")),
+            EventBody::MessageUser { origin, text, .. } => {
+                p(format!("you ({origin:?}): {}", first_lines(text, 10)))
+            }
+            EventBody::MessageAssistant { is_final, markdown } => {
+                p(format!(
+                    "{} {}",
+                    if *is_final { "◆" } else { "·" },
+                    markdown
+                ));
+            }
+            EventBody::ToolStarted {
+                summary,
+                diff,
+                subagent,
+                ..
+            } => {
+                p(format!(
+                    "{}→ {summary}",
+                    if *subagent { "  (subagent) " } else { "" }
+                ));
+                if let Some(d) = diff {
+                    p(indent(&first_lines(d, 30)));
+                }
+            }
+            EventBody::ToolFinished { ok, excerpt, .. } => {
+                let mark = if *ok { "✓" } else { "✗" };
+                match excerpt {
+                    Some(x) => p(format!("  {mark}\n{}", indent(&first_lines(x, 8)))),
+                    None => p(format!("  {mark}")),
+                }
+            }
+            EventBody::ApprovalRequested {
+                n,
+                summary,
+                command,
+                diff,
+                options,
+                displayable,
+                ..
+            } => {
+                self.approvals.insert(ev.s.clone(), *n);
+                let mut text = format!("⚠ approval #{n}: {summary}");
+                if let Some(c) = command {
+                    text.push_str(&format!("\n{}", indent(c)));
+                }
+                if let Some(d) = diff {
+                    text.push_str(&format!("\n{}", indent(&first_lines(d, 30))));
+                }
+                if !displayable {
+                    text.push_str("\n  (input too large to show; answer at the PC)");
+                }
+                let opts: Vec<String> = options
+                    .iter()
+                    .map(|o| match o {
+                        Decision::Allow => "/allow",
+                        Decision::AllowSession => "/allow-session",
+                        Decision::Deny => "/deny",
+                    })
+                    .map(str::to_owned)
+                    .collect();
+                text.push_str(&format!("\n  answer with {}", opts.join(", ")));
+                p(text);
+            }
+            EventBody::ApprovalResolved { n, decision, by } => {
+                if self.approvals.get(&ev.s) == Some(n) {
+                    self.approvals.remove(&ev.s);
+                }
+                p(format!(
+                    "  approval #{n}: {decision:?}{}",
+                    by.as_deref()
+                        .map(|b| format!(" by {b}"))
+                        .unwrap_or_default()
+                ));
+            }
+            EventBody::TurnUpdated { state, origin, .. } => {
+                p(format!("  turn: {state:?} ({origin:?})"))
+            }
+            EventBody::PromptState {
+                state,
+                reason,
+                position,
+                ..
+            } => {
+                let mut text = format!("  instruction: {state:?}");
+                if let Some(pos) = position {
+                    text.push_str(&format!(" (#{pos} in queue)"));
+                }
+                if let Some(r) = reason {
+                    text.push_str(&format!(": {r}"));
+                }
+                p(text);
+            }
+            EventBody::Notice { level, text, .. } => p(format!("! {level:?}: {text}")),
+        }
+    }
+}
+
+fn first_lines(s: &str, n: usize) -> String {
+    let lines: Vec<&str> = s.lines().collect();
+    if lines.len() <= n {
+        return s.to_owned();
+    }
+    format!(
+        "{}\n… ({} more lines)",
+        lines[..n].join("\n"),
+        lines.len() - n
+    )
+}
+
+fn indent(s: &str) -> String {
+    s.lines()
+        .map(|l| format!("    {l}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+async fn connect(paths: &Paths) -> anyhow::Result<(Lines, OwnedWriteHalf)> {
+    let stream = UnixStream::connect(&paths.socket).await.with_context(|| {
+        format!(
+            "cannot connect to the rca daemon at {} (is `rca daemon` running?)",
+            paths.socket.display()
+        )
+    })?;
+    let (rd, mut wr) = stream.into_split();
+    write_json(
+        &mut wr,
+        &LocalRequest::Client {
+            device: Some("dev-client".into()),
+        },
+    )
+    .await?;
+    Ok((Lines::new(rd), wr))
+}
+
+async fn hello(
+    lines: &mut Lines,
+    wr: &mut OwnedWriteHalf,
+    resume: Resume,
+) -> anyhow::Result<rca_proto::Welcome> {
+    let hello = Hello {
+        app: AppInfo {
+            version: env!("CARGO_PKG_VERSION").into(),
+            build: None,
+        },
+        clock: now_ms(),
+        resume,
+    };
+    write_json(wr, &ClientMessage::Hello(hello)).await?;
+    let line = lines
+        .next()
+        .await?
+        .context("the daemon closed the connection")?;
+    match serde_json::from_str::<ServerMessage>(&line)? {
+        ServerMessage::Welcome(w) => Ok(w),
+        other => bail!("expected welcome, got {other:?}"),
+    }
+}
+
+pub async fn run(opts: Options) -> anyhow::Result<()> {
+    let paths = Paths::from_env();
+    // First connection: learn the sessions, so the second one can ask for recent history.
+    let resume = if opts.history > 0 {
+        let (mut lines, mut wr) = connect(&paths).await?;
+        let w = hello(&mut lines, &mut wr, Resume::default()).await?;
+        Resume {
+            host: None,
+            sessions: w
+                .sessions
+                .iter()
+                .map(|s| (s.id.clone(), (s.last_seq - opts.history).max(0)))
+                .collect(),
+        }
+    } else {
+        Resume::default()
+    };
+    let (mut lines, mut wr) = connect(&paths).await?;
+    let welcome = hello(&mut lines, &mut wr, resume).await?;
+    let mut st = State {
+        sessions: welcome
+            .sessions
+            .iter()
+            .map(|s| (s.id.clone(), s.clone()))
+            .collect(),
+        current: None,
+        approvals: HashMap::new(),
+        raw: opts.raw,
+    };
+    println!(
+        "connected to {} (rca {}). /help for commands.",
+        welcome.host.name, welcome.host.version
+    );
+    st.list();
+    st.auto_select();
+
+    let mut stdin = tokio::io::BufReader::new(tokio::io::stdin()).lines();
+    loop {
+        tokio::select! {
+            line = lines.next() => {
+                let Some(line) = line? else {
+                    println!("the daemon closed the connection");
+                    return Ok(());
+                };
+                match serde_json::from_str::<ServerMessage>(&line) {
+                    Ok(ServerMessage::Event(ev)) => st.show(&ev),
+                    Ok(ServerMessage::Result(r)) => {
+                        if opts.raw {
+                            println!("{}", serde_json::to_string(&r).unwrap_or_default());
+                        } else if r.ok {
+                            if let Some(m) = r.message { println!("  ok: {m}"); }
+                        } else {
+                            println!("  error ({}): {}", r.code.unwrap_or_default(), r.message.unwrap_or_default());
+                        }
+                    }
+                    Ok(ServerMessage::Welcome(_)) => {}
+                    Err(e) => println!("bad message from the daemon: {e}"),
+                }
+            }
+            input = stdin.next_line() => {
+                let Some(input) = input? else { return Ok(()) };
+                let input = input.trim();
+                if input.is_empty() {
+                    continue;
+                }
+                let Some(op) = parse_input(&mut st, input) else { continue };
+                if matches!(op, Op::Quit) {
+                    return Ok(());
+                }
+                if let Op::Cmd(op) = op {
+                    let cmd = Command {
+                        id: Some(uuid::Uuid::now_v7().to_string()),
+                        command_id: uuid::Uuid::now_v7().to_string(),
+                        sent_at: now_ms(),
+                        op,
+                    };
+                    write_json(&mut wr, &ClientMessage::Cmd(cmd)).await?;
+                }
+            }
+        }
+    }
+}
+
+enum Op {
+    Cmd(CommandOp),
+    Quit,
+}
+
+fn parse_input(st: &mut State, input: &str) -> Option<Op> {
+    let (word, rest) = match input.split_once(char::is_whitespace) {
+        Some((w, r)) => (w, r.trim()),
+        None => (input, ""),
+    };
+    let need_session = |st: &State| -> Option<String> {
+        let s = st.current.clone();
+        if s.is_none() {
+            println!("no session selected; /ls then /use <n>");
+        }
+        s
+    };
+    let need_approval = |st: &State, sid: &str| -> Option<i64> {
+        let n = st.approvals.get(sid).copied();
+        if n.is_none() {
+            println!("no open approval request in this session");
+        }
+        n
+    };
+    let decide = |st: &State, decision: Decision, reason: Option<String>| -> Option<Op> {
+        let s = need_session(st)?;
+        let n = need_approval(st, &s)?;
+        Some(Op::Cmd(CommandOp::ApprovalDecide {
+            s,
+            n,
+            decision,
+            reason,
+        }))
+    };
+    match word {
+        "/help" => {
+            println!("{HELP}");
+            None
+        }
+        "/quit" | "/exit" => Some(Op::Quit),
+        "/ls" => {
+            st.list();
+            None
+        }
+        "/use" => {
+            st.select(rest);
+            None
+        }
+        "/allow" => decide(st, Decision::Allow, None),
+        "/allow-session" => decide(st, Decision::AllowSession, None),
+        "/deny" => decide(
+            st,
+            Decision::Deny,
+            (!rest.is_empty()).then(|| rest.to_owned()),
+        ),
+        "/stop" => need_session(st).map(|s| Op::Cmd(CommandOp::TurnStop { s })),
+        "/off" => need_session(st).map(|s| Op::Cmd(CommandOp::SessionRcOff { s })),
+        "/rename" => need_session(st).map(|s| {
+            Op::Cmd(CommandOp::SessionRename {
+                s,
+                label: rest.to_owned(),
+            })
+        }),
+        w if w.starts_with('/') && !w.starts_with("//") => {
+            println!("unknown command {w}; /help for commands (start with // to send a slash)");
+            None
+        }
+        _ => {
+            let text = input
+                .strip_prefix('/')
+                .filter(|t| t.starts_with('/'))
+                .unwrap_or(input)
+                .to_owned();
+            need_session(st).map(|s| {
+                Op::Cmd(CommandOp::PromptSend {
+                    s,
+                    text,
+                    attachments: Vec::new(),
+                })
+            })
+        }
+    }
+}

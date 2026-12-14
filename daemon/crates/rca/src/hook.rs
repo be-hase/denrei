@@ -1,0 +1,195 @@
+//! `rca hook`: the hook client run by the agent plugins.
+//!
+//! It reads the hook input from stdin, sends it to the daemon and prints the daemon's answer
+//! as the hook's JSON output. It is synchronous and small, so hooks of sessions that are not
+//! connected stay cheap. If the daemon can't be reached it prints nothing and exits 0, so
+//! the agent behaves as if rca weren't installed.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::net::UnixStream;
+use std::time::Duration;
+
+use rca_daemon::control::{LocalReply, LocalRequest};
+use rca_daemon::engine::is_rca_command;
+use rca_daemon::paths::Paths;
+use rca_daemon::util::tail;
+use rca_proto::Agent;
+use serde_json::{Value, json};
+
+const MAX_STDIN: u64 = 64 * 1024 * 1024;
+const MAX_FIELD: usize = 64 * 1024;
+const MAX_REQUEST: usize = 1024 * 1024;
+
+pub fn run(agent: Agent, event: &str) -> i32 {
+    let mut raw = String::new();
+    if std::io::stdin()
+        .take(MAX_STDIN)
+        .read_to_string(&mut raw)
+        .is_err()
+    {
+        return 0;
+    }
+    let Ok(input) = serde_json::from_str::<Value>(&raw) else {
+        return 0;
+    };
+    let input = slim(event, input);
+    let paths = Paths::from_env();
+    let Ok(stream) = UnixStream::connect(&paths.socket) else {
+        if is_rca_command(event, &input) {
+            print_output(&json!({
+                "decision": "block",
+                "reason": "rca: the rca daemon is not running. Start it with `rca daemon`, then try again.",
+            }));
+        }
+        return 0;
+    };
+    let _ = exchange(stream, agent, event, input);
+    0
+}
+
+fn exchange(stream: UnixStream, agent: Agent, event: &str, input: Value) -> std::io::Result<()> {
+    stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+    let mut writer = stream.try_clone()?;
+    let request = LocalRequest::Hook {
+        agent,
+        event: event.to_owned(),
+        input,
+    };
+    send(&mut writer, &request)?;
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if reader.read_line(&mut line)? == 0 {
+            return Ok(());
+        }
+        match serde_json::from_str::<LocalReply>(line.trim_end()) {
+            Ok(LocalReply::Deliver { prompt_id, .. }) => {
+                send(&mut writer, &LocalRequest::Ack { prompt_id })?;
+            }
+            Ok(LocalReply::Result { output, .. }) => {
+                if let Some(output) = output {
+                    print_output(&output);
+                }
+                return Ok(());
+            }
+            Err(_) => return Ok(()),
+        }
+    }
+}
+
+fn send(w: &mut UnixStream, msg: &LocalRequest) -> std::io::Result<()> {
+    let mut line = serde_json::to_vec(msg).map_err(std::io::Error::other)?;
+    line.push(b'\n');
+    w.write_all(&line)?;
+    w.flush()
+}
+
+fn print_output(v: &Value) {
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{v}");
+    let _ = out.flush();
+}
+
+/// Drops what the daemon doesn't need and omits oversized fields, recording their JSON
+/// pointers in `rca_omitted`. Fields are omitted whole, never truncated, so the daemon's
+/// masking never sees half a secret.
+pub fn slim(event: &str, mut input: Value) -> Value {
+    if event == "PostToolUse"
+        && let Some(resp) = input.get_mut("tool_response")
+    {
+        *resp = slim_response(resp);
+    }
+    let mut omitted = Vec::new();
+    omit_large(&mut input, String::new(), &mut omitted);
+    // Still too large as a whole: drop the biggest known payloads.
+    for key in ["tool_response", "tool_input", "last_assistant_message"] {
+        if serde_json::to_vec(&input).map(|v| v.len()).unwrap_or(0) < MAX_REQUEST - 4096 {
+            break;
+        }
+        if let Some(obj) = input.as_object_mut()
+            && obj.remove(key).is_some()
+        {
+            omitted.push(format!("/{key}"));
+        }
+    }
+    if !omitted.is_empty()
+        && let Some(obj) = input.as_object_mut()
+    {
+        obj.insert("rca_omitted".into(), json!(omitted));
+    }
+    input
+}
+
+fn slim_response(resp: &Value) -> Value {
+    match resp {
+        Value::Object(m) if m.contains_key("stdout") || m.contains_key("stderr") => {
+            let mut out = serde_json::Map::new();
+            for k in ["stdout", "stderr"] {
+                if let Some(s) = m.get(k).and_then(Value::as_str) {
+                    out.insert(k.into(), Value::String(tail(s, 40, 8 * 1024)));
+                }
+            }
+            for k in ["interrupted", "is_error", "isImage"] {
+                if let Some(v) = m.get(k) {
+                    out.insert(k.into(), v.clone());
+                }
+            }
+            Value::Object(out)
+        }
+        Value::String(s) => Value::String(tail(s, 10, 2 * 1024)),
+        Value::Object(m) => {
+            // Keep small flags; drop file contents and the like.
+            let mut out = serde_json::Map::new();
+            for (k, v) in m {
+                if matches!(v, Value::Bool(_) | Value::Number(_)) {
+                    out.insert(k.clone(), v.clone());
+                }
+            }
+            Value::Object(out)
+        }
+        _ => Value::Null,
+    }
+}
+
+fn omit_large(v: &mut Value, path: String, omitted: &mut Vec<String>) {
+    match v {
+        Value::String(s) if s.len() > MAX_FIELD => {
+            *v = Value::Null;
+            omitted.push(path);
+        }
+        Value::Array(items) => {
+            for (i, item) in items.iter_mut().enumerate() {
+                omit_large(item, format!("{path}/{i}"), omitted);
+            }
+        }
+        Value::Object(map) => {
+            for (k, item) in map.iter_mut() {
+                let key = k.replace('~', "~0").replace('/', "~1");
+                omit_large(item, format!("{path}/{key}"), omitted);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slims_bash_output_and_large_fields() {
+        let big = "x".repeat(MAX_FIELD + 1);
+        let input = json!({
+            "session_id": "s",
+            "tool_input": {"content": big},
+            "tool_response": {"stdout": (0..100).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n"), "stderr": "", "interrupted": false},
+        });
+        let out = slim("PostToolUse", input);
+        assert_eq!(out["rca_omitted"], json!(["/tool_input/content"]));
+        assert!(out["tool_input"]["content"].is_null());
+        let stdout = out["tool_response"]["stdout"].as_str().unwrap();
+        assert!(stdout.starts_with("line 60"), "{stdout}");
+        assert_eq!(out["tool_response"]["interrupted"], json!(false));
+    }
+}

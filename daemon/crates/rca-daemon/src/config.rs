@@ -1,0 +1,258 @@
+//! `config.toml` (docs/spec/09-setup-and-operations.md#configuration). Every item has a default,
+//! so a missing file is valid.
+
+use std::path::Path;
+use std::time::Duration;
+
+use anyhow::{Context, bail};
+use serde::Deserialize;
+
+const MAX_WAIT: Duration = Duration::from_secs(7 * 24 * 3600);
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub relay_url: Option<String>,
+    pub approval_wait: Duration,
+    pub stop_wait: Duration,
+    pub off_session_close_after: Duration,
+    pub closed_session_retention: Duration,
+    pub allow_unsafe_modes: bool,
+    pub queue_limit: usize,
+    pub stale_threshold: Duration,
+    pub retain_per_session: i64,
+    pub redact_extra_patterns: Vec<String>,
+    pub host_name: String,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            relay_url: None,
+            approval_wait: Duration::from_secs(10 * 60),
+            stop_wait: MAX_WAIT,
+            off_session_close_after: MAX_WAIT,
+            closed_session_retention: MAX_WAIT,
+            allow_unsafe_modes: false,
+            queue_limit: 5,
+            stale_threshold: Duration::from_secs(10 * 60),
+            retain_per_session: 5000,
+            redact_extra_patterns: Vec::new(),
+            host_name: default_host_name(),
+        }
+    }
+}
+
+fn default_host_name() -> String {
+    std::process::Command::new("scutil")
+        .args(["--get", "ComputerName"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .or_else(|| std::env::var("HOST").ok())
+        .unwrap_or_else(|| "mac".to_owned())
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawConfig {
+    #[serde(default)]
+    relay: RawRelay,
+    #[serde(default)]
+    attach: RawAttach,
+    #[serde(default)]
+    limits: RawLimits,
+    #[serde(default)]
+    events: RawEvents,
+    #[serde(default)]
+    redact: RawRedact,
+    #[serde(default)]
+    host: RawHost,
+    #[serde(default)]
+    push: toml::Table,
+    #[serde(default)]
+    log: toml::Table,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRelay {
+    url: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawAttach {
+    approval_wait: Option<String>,
+    stop_wait: Option<String>,
+    off_session_close_after: Option<String>,
+    closed_session_retention: Option<String>,
+    allow_unsafe_modes: Option<bool>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawLimits {
+    queue_limit: Option<usize>,
+    stale_threshold: Option<String>,
+    max_launched: Option<usize>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawEvents {
+    retain_per_session: Option<i64>,
+    retain_days: Option<i64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRedact {
+    #[serde(default)]
+    extra_patterns: Vec<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawHost {
+    name: Option<String>,
+}
+
+fn duration(
+    field: &str,
+    value: Option<String>,
+    default: Duration,
+    min: Duration,
+    max: Duration,
+) -> anyhow::Result<Duration> {
+    let Some(raw) = value else { return Ok(default) };
+    let d = humantime::parse_duration(&raw)
+        .with_context(|| format!("{field}: not a duration: {raw:?}"))?;
+    if d < min || d > max {
+        bail!(
+            "{field}: must be between {} and {}",
+            humantime::format_duration(min),
+            humantime::format_duration(max)
+        );
+    }
+    Ok(d)
+}
+
+impl Config {
+    pub fn load(path: &Path) -> anyhow::Result<Self> {
+        match std::fs::read_to_string(path) {
+            Ok(text) => {
+                Self::parse(&text).with_context(|| format!("invalid config {}", path.display()))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(e).with_context(|| format!("cannot read {}", path.display())),
+        }
+    }
+
+    pub fn parse(text: &str) -> anyhow::Result<Self> {
+        // Report only the kind and position of a syntax error: messages can echo values.
+        let raw: RawConfig = toml::from_str(text).map_err(|e| match e.span() {
+            Some(span) => {
+                let line = text[..span.start].matches('\n').count() + 1;
+                anyhow::anyhow!("config error near line {line}")
+            }
+            None => anyhow::anyhow!("config error"),
+        })?;
+        let d = Self::default();
+        let hour = Duration::from_secs(3600);
+        if let Some(url) = &raw.relay.url
+            && url.contains('@')
+        {
+            bail!("relay.url must not contain credentials");
+        }
+        for p in &raw.redact.extra_patterns {
+            regex::Regex::new(p).context("redact.extra_patterns: invalid regular expression")?;
+        }
+        let _ = (
+            raw.limits.max_launched,
+            raw.events.retain_days,
+            raw.push,
+            raw.log,
+        );
+        Ok(Self {
+            relay_url: raw.relay.url,
+            approval_wait: duration(
+                "attach.approval_wait",
+                raw.attach.approval_wait,
+                d.approval_wait,
+                Duration::from_secs(10),
+                MAX_WAIT,
+            )?,
+            stop_wait: duration(
+                "attach.stop_wait",
+                raw.attach.stop_wait,
+                d.stop_wait,
+                Duration::from_secs(10),
+                MAX_WAIT,
+            )?,
+            off_session_close_after: duration(
+                "attach.off_session_close_after",
+                raw.attach.off_session_close_after,
+                d.off_session_close_after,
+                hour,
+                Duration::from_secs(365 * 24 * 3600),
+            )?,
+            closed_session_retention: duration(
+                "attach.closed_session_retention",
+                raw.attach.closed_session_retention,
+                d.closed_session_retention,
+                hour,
+                Duration::from_secs(365 * 24 * 3600),
+            )?,
+            allow_unsafe_modes: raw.attach.allow_unsafe_modes.unwrap_or(false),
+            queue_limit: raw.limits.queue_limit.unwrap_or(d.queue_limit).clamp(1, 50),
+            stale_threshold: duration(
+                "limits.stale_threshold",
+                raw.limits.stale_threshold,
+                d.stale_threshold,
+                Duration::from_secs(10),
+                MAX_WAIT,
+            )?,
+            retain_per_session: raw
+                .events
+                .retain_per_session
+                .unwrap_or(d.retain_per_session)
+                .max(100),
+            redact_extra_patterns: raw.redact.extra_patterns,
+            host_name: raw.host.name.unwrap_or(d.host_name),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_is_default() {
+        let c = Config::parse("").unwrap();
+        assert_eq!(c.approval_wait, Duration::from_secs(600));
+        assert_eq!(c.queue_limit, 5);
+    }
+
+    #[test]
+    fn values_and_limits() {
+        let c = Config::parse("[attach]\napproval_wait = \"30m\"\n[limits]\nqueue_limit = 3\n")
+            .unwrap();
+        assert_eq!(c.approval_wait, Duration::from_secs(1800));
+        assert_eq!(c.queue_limit, 3);
+        assert!(Config::parse("[attach]\nstop_wait = \"8d\"\n").is_err());
+        assert!(Config::parse("[attach]\nunknown = 1\n").is_err());
+        assert!(Config::parse("[relay]\nurl = \"https://u:p@x\"\n").is_err());
+    }
+
+    #[test]
+    fn syntax_error_hides_values() {
+        let err = Config::parse("[relay]\nurl = \"secret-value")
+            .unwrap_err()
+            .to_string();
+        assert!(!err.contains("secret"), "{err}");
+    }
+}

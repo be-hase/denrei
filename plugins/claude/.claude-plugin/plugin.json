@@ -1,0 +1,10 @@
+{
+  "name": "rca",
+  "version": "0.1.0",
+  "description": "Remote control for this Claude Code session from your own devices, through your own rca daemon",
+  "author": {
+    "name": "be-hase"
+  },
+  "homepage": "https://github.com/be-hase/rca",
+  "repository": "https://github.com/be-hase/rca"
+}

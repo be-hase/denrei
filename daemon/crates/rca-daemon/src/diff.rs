@@ -1,0 +1,203 @@
+//! Diffs and one-line summaries for tool calls (docs/spec/02-agent-adapters.md#mirroring).
+
+use serde_json::Value;
+use similar::TextDiff;
+
+use crate::util::{tail, truncate_chars};
+
+const MAX_DIFF_BYTES: usize = 256 * 1024;
+
+/// A unified diff for file-editing tools, computed before the edit is applied.
+pub fn tool_diff(tool: &str, input: &Value) -> Option<String> {
+    let path = input.get("file_path").and_then(Value::as_str)?;
+    let current = std::fs::read_to_string(path).ok();
+    let (old, new) = match tool {
+        "Write" => {
+            let content = input.get("content").and_then(Value::as_str)?;
+            (current.clone().unwrap_or_default(), content.to_owned())
+        }
+        "Edit" => {
+            let edit = Edit::from(input)?;
+            match &current {
+                Some(text) => (text.clone(), edit.apply(text)?),
+                None => (edit.old.clone(), edit.new.clone()),
+            }
+        }
+        "MultiEdit" => {
+            let edits: Vec<Edit> = input
+                .get("edits")?
+                .as_array()?
+                .iter()
+                .filter_map(Edit::from)
+                .collect();
+            let text = current.as_ref()?;
+            let mut out = text.clone();
+            for e in &edits {
+                out = e.apply(&out)?;
+            }
+            (text.clone(), out)
+        }
+        _ => return None,
+    };
+    Some(unified(path, &old, &new))
+}
+
+/// A unified diff of two texts, or a size summary when it is too large to show.
+pub fn unified(path: &str, old: &str, new: &str) -> String {
+    let diff = TextDiff::from_lines(old, new);
+    let text = diff
+        .unified_diff()
+        .context_radius(3)
+        .header(&format!("a/{path}"), &format!("b/{path}"))
+        .to_string();
+    if text.len() <= MAX_DIFF_BYTES {
+        return text;
+    }
+    let (mut add, mut del) = (0, 0);
+    for change in diff.iter_all_changes() {
+        match change.tag() {
+            similar::ChangeTag::Insert => add += 1,
+            similar::ChangeTag::Delete => del += 1,
+            similar::ChangeTag::Equal => {}
+        }
+    }
+    format!("{path}: +{add} -{del} (diff too large to show)")
+}
+
+struct Edit {
+    old: String,
+    new: String,
+    all: bool,
+}
+
+impl Edit {
+    fn from(v: &Value) -> Option<Self> {
+        Some(Self {
+            old: v.get("old_string")?.as_str()?.to_owned(),
+            new: v.get("new_string")?.as_str()?.to_owned(),
+            all: v
+                .get("replace_all")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        })
+    }
+
+    fn apply(&self, text: &str) -> Option<String> {
+        if self.old.is_empty() || !text.contains(&self.old) {
+            return None;
+        }
+        Some(if self.all {
+            text.replace(&self.old, &self.new)
+        } else {
+            text.replacen(&self.old, &self.new, 1)
+        })
+    }
+}
+
+/// One line describing a tool call, for lists and notifications.
+pub fn tool_summary(tool: &str, input: &Value) -> String {
+    let s = |k: &str| input.get(k).and_then(Value::as_str);
+    let line = match tool {
+        "Bash" => match s("description") {
+            Some(d) => format!("Bash: {d}"),
+            None => format!(
+                "Bash: {}",
+                s("command").unwrap_or("").lines().next().unwrap_or("")
+            ),
+        },
+        "Read" | "Write" | "Edit" | "MultiEdit" | "NotebookEdit" => {
+            format!(
+                "{tool} {}",
+                s("file_path").or(s("notebook_path")).unwrap_or("")
+            )
+        }
+        "Glob" | "Grep" => format!("{tool} {}", s("pattern").unwrap_or("")),
+        "WebFetch" => format!("WebFetch {}", s("url").unwrap_or("")),
+        "WebSearch" => format!("WebSearch {}", s("query").unwrap_or("")),
+        "Task" | "Agent" => format!("{tool}: {}", s("description").unwrap_or("")),
+        _ => tool.to_owned(),
+    };
+    truncate_chars(&line, 200)
+}
+
+/// A short excerpt of a tool's result.
+pub fn tool_excerpt(tool: &str, response: &Value) -> Option<String> {
+    match tool {
+        "Bash" => {
+            let out = response.get("stdout").and_then(Value::as_str).unwrap_or("");
+            let err = response.get("stderr").and_then(Value::as_str).unwrap_or("");
+            let both = match (out.is_empty(), err.is_empty()) {
+                (true, true) => return None,
+                (false, true) => out.to_owned(),
+                (true, false) => err.to_owned(),
+                (false, false) => format!("{out}\n{err}"),
+            };
+            Some(tail(&both, 40, 8 * 1024))
+        }
+        _ => match response {
+            Value::String(s) if !s.is_empty() => Some(tail(s, 10, 2 * 1024)),
+            _ => None,
+        },
+    }
+}
+
+/// Whether a tool result reports failure.
+pub fn tool_ok(response: &Value) -> bool {
+    !(response
+        .get("is_error")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || response
+            .get("interrupted")
+            .and_then(Value::as_bool)
+            .unwrap_or(false))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn edit_diff_uses_file_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, "one\ntwo\nthree\n").unwrap();
+        let input =
+            json!({"file_path": path.to_str().unwrap(), "old_string": "two", "new_string": "TWO"});
+        let diff = tool_diff("Edit", &input).unwrap();
+        assert!(diff.contains("-two\n+TWO\n"), "{diff}");
+        assert!(diff.contains(" one\n"), "{diff}");
+    }
+
+    #[test]
+    fn write_diff_for_new_file() {
+        let diff = tool_diff(
+            "Write",
+            &json!({"file_path": "/nonexistent/x", "content": "hi\n"}),
+        )
+        .unwrap();
+        assert!(diff.contains("+hi"), "{diff}");
+    }
+
+    #[test]
+    fn summaries() {
+        assert_eq!(
+            tool_summary("Bash", &json!({"command": "ls -la\nmore"})),
+            "Bash: ls -la"
+        );
+        assert_eq!(
+            tool_summary("Bash", &json!({"command": "x", "description": "List"})),
+            "Bash: List"
+        );
+        assert_eq!(
+            tool_summary("Edit", &json!({"file_path": "/a/b.rs"})),
+            "Edit /a/b.rs"
+        );
+        assert_eq!(
+            tool_excerpt("Bash", &json!({"stdout": "a\nb", "stderr": ""})).as_deref(),
+            Some("a\nb")
+        );
+        assert!(tool_ok(&json!({"interrupted": false})));
+    }
+}

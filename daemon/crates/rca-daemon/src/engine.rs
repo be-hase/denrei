@@ -1,0 +1,2025 @@
+//! AttachedSessions, Mirror and EventLog: the session, turn, instruction and approval state
+//! machines of docs/spec/03-session-lifecycle.md, driven by agent hooks and device commands.
+//!
+//! All methods are synchronous and run under one lock. Hooks that must wait (a `Stop` hook
+//! waiting for an instruction, a `PermissionRequest` waiting for a decision) get a channel
+//! back and wait outside the lock (see `control.rs`).
+
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::time::{Duration, Instant};
+
+use rca_proto::{
+    Agent, ApprovalResolution, Command, CommandOp, CommandResult, Decision, Event, EventBody,
+    Hello, HostInfo, NoticeLevel, Origin, PromptState, SessionStatus, SessionSummary, Surface,
+    TurnState, Welcome,
+};
+use serde_json::{Value, json};
+use tokio::sync::{broadcast, mpsc, oneshot};
+
+use crate::config::Config;
+use crate::diff;
+use crate::redact::Redactor;
+use crate::store::{ApprovalRec, PromptRec, PromptRowState, SessionRec, Store, StoreOp};
+use crate::transcript;
+use crate::util::{now_ms, truncate_chars};
+
+pub const STOP_REASON: &str =
+    "Stopped from rca. Do not use more tools; report the current state and finish.";
+pub const PREFIX: &str = "[rca] ";
+const MAX_EVENT_TEXT: usize = 64 * 1024;
+const MAX_CONTEXT_TEXT: usize = 2000;
+const BACKLOG_LIMIT: usize = 5000;
+
+/// One hook call, as sent by `rca hook`.
+#[derive(Debug, Clone)]
+pub struct HookCall {
+    pub agent: Agent,
+    pub event: String,
+    pub input: Value,
+}
+
+/// What the control socket should do with a hook call.
+pub enum HookReply {
+    /// Answer at once; `None` means no output.
+    Done(Option<Value>),
+    /// A `Stop` hook waiting for an instruction.
+    StopWait(StopWait),
+    /// Hand an instruction to the hook (two-phase: deliver, ack, confirm).
+    Deliver(Delivery),
+    /// A `PermissionRequest` waiting for a decision.
+    PermWait(PermWait),
+}
+
+pub struct StopWait {
+    pub sid: String,
+    pub waiter: u64,
+    pub rx: mpsc::UnboundedReceiver<WaitSignal>,
+    pub deadline: Instant,
+}
+
+#[derive(Debug)]
+pub struct Delivery {
+    pub sid: String,
+    pub waiter: u64,
+    pub command_id: String,
+    pub text: String,
+}
+
+pub struct PermWait {
+    pub sid: String,
+    pub key: u64,
+    pub rx: oneshot::Receiver<PermOutcome>,
+    pub deadline: Instant,
+    pub event: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaitSignal {
+    /// An instruction was queued: poll again.
+    Wake,
+    /// The wait ends with no output.
+    Release,
+}
+
+/// Result of polling a waiting `Stop` hook.
+pub enum StopPoll {
+    Deliver(Delivery),
+    Wait,
+    Release,
+}
+
+#[derive(Debug)]
+pub enum PermOutcome {
+    Allow { updated_permissions: Option<Value> },
+    Deny { message: String },
+}
+
+/// Why a device-side approval wait ended without a decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseReason {
+    Timeout,
+    HookLost,
+}
+
+struct Waiter {
+    id: u64,
+    tx: mpsc::UnboundedSender<WaitSignal>,
+    /// The instruction handed to this waiter and not yet acknowledged.
+    delivering: Option<String>,
+}
+
+struct Approval {
+    key: u64,
+    /// Assigned when the request is shown on devices. Held requests have none.
+    n: Option<i64>,
+    turn_gen: i64,
+    tool: String,
+    input: Value,
+    suggestions: Option<Value>,
+    tool_use_id: Option<String>,
+    summary: String,
+    diff: Option<String>,
+    command: Option<String>,
+    displayable: bool,
+    wait_until: i64,
+    device_open: bool,
+    tx: Option<oneshot::Sender<PermOutcome>>,
+}
+
+struct InflightTool {
+    tool_use_id: Option<String>,
+    name: String,
+    input: Value,
+    agent_id: Option<String>,
+}
+
+pub struct Session {
+    pub rec: SessionRec,
+    queue: VecDeque<PromptRec>,
+    waiter: Option<Waiter>,
+    approvals: Vec<Approval>,
+    inflight: Vec<InflightTool>,
+    /// The one-line turn that answers `on`: not mirrored.
+    on_turn: bool,
+    last_final: Option<String>,
+    sent_summary: Option<SessionSummary>,
+}
+
+impl Session {
+    fn new(rec: SessionRec) -> Self {
+        Self {
+            rec,
+            queue: VecDeque::new(),
+            waiter: None,
+            approvals: Vec::new(),
+            inflight: Vec::new(),
+            on_turn: false,
+            last_final: None,
+            sent_summary: None,
+        }
+    }
+
+    pub fn summary(&self) -> SessionSummary {
+        SessionSummary {
+            id: self.rec.id.clone(),
+            agent: self.rec.agent,
+            cwd: self.rec.cwd.clone(),
+            label: self.rec.label.clone(),
+            surface: self.rec.surface,
+            rc: self.rec.rc,
+            status: self.rec.status,
+            turn: self.rec.turn,
+            synced: self.rec.synced,
+            queue: self.queue.len(),
+            last_seq: self.rec.last_seq,
+        }
+    }
+
+    fn turn_active(&self) -> bool {
+        matches!(
+            self.rec.turn,
+            TurnState::Running | TurnState::AwaitingApproval
+        )
+    }
+
+    fn open_approval(&self) -> Option<&Approval> {
+        self.approvals
+            .iter()
+            .find(|a| a.n.is_some() && a.device_open)
+    }
+}
+
+pub struct Engine {
+    cfg: Config,
+    store: Store,
+    redactor: Redactor,
+    sessions: HashMap<String, Session>,
+    host_seq: i64,
+    events: broadcast::Sender<Event>,
+    pending_events: Vec<Event>,
+    ops: Vec<StoreOp>,
+    dirty: HashSet<String>,
+    next_id: u64,
+    /// `prompt_id` of the last rca command handled per session, so its second copy is ignored.
+    handled_commands: HashMap<String, String>,
+    clients: usize,
+}
+
+fn s_str<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
+    v.get(k).and_then(Value::as_str)
+}
+
+fn block(reason: impl Into<String>) -> Option<Value> {
+    Some(json!({"decision": "block", "reason": reason.into()}))
+}
+
+fn deny_tool(reason: &str) -> Option<Value> {
+    Some(json!({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "deny",
+        "permissionDecisionReason": reason,
+    }}))
+}
+
+/// The hook output for a permission decision.
+pub fn permission_output(outcome: &PermOutcome) -> Value {
+    let decision = match outcome {
+        PermOutcome::Allow {
+            updated_permissions: Some(p),
+        } => json!({"behavior": "allow", "updatedPermissions": p}),
+        PermOutcome::Allow {
+            updated_permissions: None,
+        } => json!({"behavior": "allow"}),
+        PermOutcome::Deny { message } => json!({"behavior": "deny", "message": message}),
+    };
+    json!({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": decision}})
+}
+
+/// rca's own commands, as typed at the PC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RcaCommand {
+    On,
+    Off,
+    Status,
+}
+
+fn parse_rca_command(event: &str, input: &Value) -> Option<RcaCommand> {
+    let name = if event == "UserPromptExpansion" {
+        s_str(input, "command_name")?.to_owned()
+    } else {
+        let prompt = s_str(input, "prompt")?.trim();
+        let word = prompt.split_whitespace().next()?;
+        let word = word.strip_prefix('/').or_else(|| word.strip_prefix('$'))?;
+        word.to_owned()
+    };
+    match name.as_str() {
+        "rca:on" => Some(RcaCommand::On),
+        "rca:off" => Some(RcaCommand::Off),
+        "rca:status" => Some(RcaCommand::Status),
+        _ => None,
+    }
+}
+
+/// Whether a hook input names one of rca's commands. Used by the hook client when the daemon
+/// can't be reached.
+pub fn is_rca_command(event: &str, input: &Value) -> bool {
+    matches!(event, "UserPromptExpansion" | "UserPromptSubmit")
+        && parse_rca_command(event, input).is_some()
+}
+
+fn session_key(agent: Agent, input: &Value) -> Option<String> {
+    let id = s_str(input, "session_id").filter(|s| !s.is_empty())?;
+    Some(format!("{}:{id}", agent.as_str()))
+}
+
+fn prompt_id(input: &Value) -> Option<String> {
+    s_str(input, "prompt_id")
+        .or_else(|| s_str(input, "turn_id"))
+        .map(str::to_owned)
+}
+
+/// JSON pointers the hook client left out because they were too large.
+fn omitted(input: &Value) -> Vec<String> {
+    input
+        .get("rca_omitted")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Shortens long strings inside a tool input for display.
+fn display_input(v: &Value) -> Value {
+    match v {
+        Value::String(s) if s.len() > 16 * 1024 => {
+            Value::String(format!("{}… ({} bytes)", truncate_chars(s, 4000), s.len()))
+        }
+        Value::Array(a) => Value::Array(a.iter().map(display_input).collect()),
+        Value::Object(m) => Value::Object(
+            m.iter()
+                .map(|(k, v)| (k.clone(), display_input(v)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+impl Engine {
+    pub fn new(cfg: Config, store: Store) -> anyhow::Result<Self> {
+        let redactor = Redactor::new(&cfg.redact_extra_patterns)?;
+        let (events, _) = broadcast::channel(4096);
+        let host_seq = store.max_host_seq()?;
+        let mut engine = Self {
+            cfg,
+            store,
+            redactor,
+            sessions: HashMap::new(),
+            host_seq,
+            events,
+            pending_events: Vec::new(),
+            ops: Vec::new(),
+            dirty: HashSet::new(),
+            next_id: 1,
+            handled_commands: HashMap::new(),
+            clients: 0,
+        };
+        engine.recover()?;
+        Ok(engine)
+    }
+
+    pub fn config(&self) -> &Config {
+        &self.cfg
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<Event> {
+        self.events.subscribe()
+    }
+
+    pub fn client_connected(&mut self, delta: isize) {
+        self.clients = self.clients.saturating_add_signed(delta);
+    }
+
+    pub fn session(&self, sid: &str) -> Option<SessionSummary> {
+        self.sessions.get(sid).map(Session::summary)
+    }
+
+    pub fn summaries(&self) -> Vec<SessionSummary> {
+        let mut v: Vec<_> = self
+            .sessions
+            .values()
+            .filter(|s| s.rec.status == SessionStatus::Active)
+            .map(Session::summary)
+            .collect();
+        v.sort_by_key(|s| std::cmp::Reverse(self.sessions[&s.id].rec.last_active_at));
+        v
+    }
+
+    fn next_id(&mut self) -> u64 {
+        self.next_id += 1;
+        self.next_id
+    }
+
+    // ---------------------------------------------------------------- restart recovery
+
+    /// docs/spec/03-session-lifecycle.md#daemon-restart
+    fn recover(&mut self) -> anyhow::Result<()> {
+        for rec in self.store.load_sessions()? {
+            self.sessions.insert(rec.id.clone(), Session::new(rec));
+        }
+        let ids: Vec<String> = self.sessions.keys().cloned().collect();
+        for sid in &ids {
+            let s = self.sessions.get_mut(sid).expect("listed");
+            if s.rec.status != SessionStatus::Active {
+                continue;
+            }
+            s.rec.synced = false;
+            if s.rec.stop_requested {
+                s.rec.stop_requested = false;
+                s.rec.turn = TurnState::Stopping;
+            }
+            self.dirty.insert(sid.clone());
+            self.report_unknown_delivery(sid);
+        }
+        for a in self.store.pending_approvals()? {
+            self.ops.push(StoreOp::Approval(ApprovalRec {
+                status: "expired",
+                device_open: false,
+                ..a.clone()
+            }));
+            if self.sessions.contains_key(&a.session_id) {
+                self.emit(
+                    &a.session_id,
+                    EventBody::ApprovalResolved {
+                        n: a.seq,
+                        decision: ApprovalResolution::Expired,
+                        by: None,
+                    },
+                );
+            }
+        }
+        for p in self.store.queued_prompts()? {
+            self.ops.push(StoreOp::Prompt(PromptRec {
+                state: PromptRowState::Discarded,
+                ..p.clone()
+            }));
+            if self.sessions.contains_key(&p.session_id) {
+                self.emit(
+                    &p.session_id,
+                    EventBody::PromptState {
+                        command_id: p.command_id.clone(),
+                        state: PromptState::Discarded,
+                        reason: Some("the rca daemon restarted".into()),
+                        position: None,
+                    },
+                );
+            }
+        }
+        for sid in &ids {
+            if let Some(s) = self.sessions.get_mut(sid)
+                && s.rec.status == SessionStatus::Active
+                && s.rec.turn == TurnState::AwaitingApproval
+            {
+                s.rec.turn = TurnState::Running;
+            }
+        }
+        self.commit();
+        Ok(())
+    }
+
+    // ---------------------------------------------------------------- events and persistence
+
+    fn emit(&mut self, sid: &str, body: EventBody) {
+        let seq = if sid.is_empty() {
+            self.host_seq += 1;
+            self.host_seq
+        } else {
+            let Some(s) = self.sessions.get_mut(sid) else {
+                return;
+            };
+            s.rec.last_seq += 1;
+            self.dirty.insert(sid.to_owned());
+            s.rec.last_seq
+        };
+        let mut ev = Event {
+            s: sid.to_owned(),
+            seq,
+            at: now_ms(),
+            body,
+        };
+        if let Ok(mut v) = serde_json::to_value(&ev) {
+            self.redactor.value(&mut v);
+            if let Ok(masked) = serde_json::from_value(v) {
+                ev = masked;
+            }
+        }
+        self.ops.push(StoreOp::Event(ev.clone()));
+        self.pending_events.push(ev);
+    }
+
+    fn touch(&mut self, sid: &str) {
+        if let Some(s) = self.sessions.get_mut(sid) {
+            s.rec.last_active_at = now_ms();
+            self.dirty.insert(sid.to_owned());
+        }
+    }
+
+    /// Writes everything the current operation changed in one transaction, then publishes
+    /// its events.
+    fn commit(&mut self) {
+        let dirty: Vec<String> = self.dirty.drain().collect();
+        for sid in &dirty {
+            let Some(s) = self.sessions.get(sid) else {
+                continue;
+            };
+            // last_seq in the summary changes with every event; compare without it.
+            let mut now = s.summary();
+            now.last_seq = 0;
+            let changed = s.sent_summary.as_ref() != Some(&now);
+            if changed {
+                let summary = s.summary();
+                self.emit(sid, EventBody::SessionUpdated(summary));
+                if let Some(s) = self.sessions.get_mut(sid) {
+                    s.sent_summary = Some(now);
+                }
+            }
+            if let Some(s) = self.sessions.get(sid) {
+                self.ops.push(StoreOp::Session(Box::new(s.rec.clone())));
+            }
+        }
+        self.dirty.clear();
+        let ops = std::mem::take(&mut self.ops);
+        if let Err(e) = self.store.apply(&ops) {
+            tracing::error!(error = %e, "store write failed");
+        }
+        for ev in self.pending_events.drain(..) {
+            let _ = self.events.send(ev);
+        }
+    }
+
+    fn set_turn(&mut self, sid: &str, state: TurnState, new_turn: Option<Origin>) {
+        let Some(s) = self.sessions.get_mut(sid) else {
+            return;
+        };
+        let changed = s.rec.turn != state || new_turn.is_some();
+        if let Some(origin) = new_turn {
+            s.rec.turn_gen += 1;
+            s.rec.turn_origin = Some(origin);
+        }
+        s.rec.turn = state;
+        self.dirty.insert(sid.to_owned());
+        if changed {
+            let (gen_, origin) = (s.rec.turn_gen, s.rec.turn_origin.unwrap_or(Origin::Pc));
+            self.emit(
+                sid,
+                EventBody::TurnUpdated {
+                    state,
+                    generation: gen_,
+                    origin,
+                },
+            );
+        }
+    }
+
+    /// Running ⇄ AwaitingApproval from the approvals that are still pending.
+    fn refresh_turn(&mut self, sid: &str) {
+        let Some(s) = self.sessions.get(sid) else {
+            return;
+        };
+        if !s.turn_active() {
+            return;
+        }
+        let want = if s.approvals.iter().any(|a| a.n.is_some()) {
+            TurnState::AwaitingApproval
+        } else {
+            TurnState::Running
+        };
+        if want != s.rec.turn {
+            self.set_turn(sid, want, None);
+        }
+    }
+
+    fn approval_rec(sid: &str, a: &Approval, status: &'static str) -> ApprovalRec {
+        ApprovalRec {
+            session_id: sid.to_owned(),
+            seq: a.n.unwrap_or(0),
+            turn_gen: a.turn_gen,
+            tool_use_id: a.tool_use_id.clone(),
+            tool_name: a.tool.clone(),
+            input_json: a.input.to_string(),
+            suggestions: a.suggestions.as_ref().map(Value::to_string),
+            status,
+            device_open: a.device_open,
+            decided_by: None,
+            decision: None,
+            reason: None,
+            expires_at: a.wait_until,
+        }
+    }
+
+    // ---------------------------------------------------------------- shared transitions
+
+    /// An instruction acknowledged by a hook process is confirmed by any later hook.
+    fn hook_seen(&mut self, sid: &str) {
+        if let Some(s) = self.sessions.get_mut(sid)
+            && s.rec.delivery_command_id.take().is_some()
+        {
+            self.dirty.insert(sid.to_owned());
+        }
+    }
+
+    fn report_unknown_delivery(&mut self, sid: &str) {
+        let Some(s) = self.sessions.get_mut(sid) else {
+            return;
+        };
+        let Some(cmd) = s.rec.delivery_command_id.take() else {
+            return;
+        };
+        self.dirty.insert(sid.to_owned());
+        self.emit(
+            sid,
+            EventBody::PromptState {
+                command_id: cmd,
+                state: PromptState::Unknown,
+                reason: Some("this instruction may not have arrived; resend it if needed".into()),
+                position: None,
+            },
+        );
+    }
+
+    fn release_waiter(&mut self, sid: &str) {
+        if let Some(s) = self.sessions.get_mut(sid)
+            && let Some(w) = s.waiter.take()
+        {
+            let _ = w.tx.send(WaitSignal::Release);
+        }
+    }
+
+    fn discard_queue(&mut self, sid: &str, reason: &str) {
+        let Some(s) = self.sessions.get_mut(sid) else {
+            return;
+        };
+        let dropped: Vec<PromptRec> = s.queue.drain(..).collect();
+        if let Some(w) = s.waiter.as_mut() {
+            w.delivering = None;
+        }
+        if dropped.is_empty() {
+            return;
+        }
+        self.dirty.insert(sid.to_owned());
+        for p in dropped {
+            self.ops.push(StoreOp::Prompt(PromptRec {
+                state: PromptRowState::Discarded,
+                ..p.clone()
+            }));
+            self.emit(
+                sid,
+                EventBody::PromptState {
+                    command_id: p.command_id,
+                    state: PromptState::Discarded,
+                    reason: Some(reason.to_owned()),
+                    position: None,
+                },
+            );
+        }
+    }
+
+    /// Approvals can no longer be answered from devices; the PC decides now. Held requests
+    /// go back to the terminal without ever being shown.
+    fn hand_back_approvals(&mut self, sid: &str) {
+        let Some(s) = self.sessions.get_mut(sid) else {
+            return;
+        };
+        let mut resolved = Vec::new();
+        s.approvals.retain_mut(|a| {
+            if !a.device_open {
+                return true;
+            }
+            a.device_open = false;
+            a.tx = None;
+            match a.n {
+                Some(n) => {
+                    resolved.push((n, Self::approval_rec(sid, a, "pending")));
+                    true
+                }
+                None => false,
+            }
+        });
+        for (n, rec) in resolved {
+            self.ops.push(StoreOp::Approval(rec));
+            self.emit(
+                sid,
+                EventBody::ApprovalResolved {
+                    n,
+                    decision: ApprovalResolution::HandedBack,
+                    by: None,
+                },
+            );
+        }
+    }
+
+    /// Closes every approval of the session with `decision` (expired, or decided at the PC).
+    fn close_approvals(&mut self, sid: &str, decision: ApprovalResolution) {
+        let Some(s) = self.sessions.get_mut(sid) else {
+            return;
+        };
+        let closed: Vec<Approval> = std::mem::take(&mut s.approvals);
+        for a in closed {
+            if let Some(n) = a.n {
+                let (status, by) = match decision {
+                    ApprovalResolution::Pc => ("denied", Some("pc".to_owned())),
+                    _ => ("expired", None),
+                };
+                let mut rec = Self::approval_rec(sid, &a, status);
+                rec.device_open = false;
+                rec.decided_by = by.clone();
+                self.ops.push(StoreOp::Approval(rec));
+                self.emit(sid, EventBody::ApprovalResolved { n, decision, by });
+            }
+        }
+    }
+
+    /// Shows the oldest held approval when none is open on devices.
+    fn show_next_approval(&mut self, sid: &str) {
+        let Some(s) = self.sessions.get_mut(sid) else {
+            return;
+        };
+        if s.open_approval().is_some() {
+            return;
+        }
+        let gen_ = s.rec.turn_gen;
+        let Some(idx) = s
+            .approvals
+            .iter()
+            .position(|a| a.n.is_none() && a.device_open && a.turn_gen == gen_)
+        else {
+            self.refresh_turn(sid);
+            return;
+        };
+        s.rec.approval_seq += 1;
+        let n = s.rec.approval_seq;
+        let options = match s.rec.agent {
+            Agent::Claude => vec![Decision::Allow, Decision::AllowSession, Decision::Deny],
+            Agent::Codex => vec![Decision::Allow, Decision::Deny],
+        };
+        let a = &mut s.approvals[idx];
+        a.n = Some(n);
+        let body = EventBody::ApprovalRequested {
+            n,
+            tool: a.tool.clone(),
+            summary: a.summary.clone(),
+            input: display_input(&a.input),
+            diff: a.diff.clone(),
+            command: a.command.clone(),
+            options,
+            wait_until: a.wait_until,
+            displayable: a.displayable,
+        };
+        let rec = Self::approval_rec(sid, a, "pending");
+        self.dirty.insert(sid.to_owned());
+        self.ops.push(StoreOp::Approval(rec));
+        self.emit(sid, body);
+        self.refresh_turn(sid);
+    }
+
+    fn rc_off(&mut self, sid: &str, by: Origin, reason: &str) {
+        let Some(s) = self.sessions.get_mut(sid) else {
+            return;
+        };
+        if !s.rec.rc {
+            return;
+        }
+        s.rec.rc = false;
+        self.dirty.insert(sid.to_owned());
+        self.discard_queue(sid, &format!("rc was turned off ({reason})"));
+        self.release_waiter(sid);
+        self.hand_back_approvals(sid);
+        self.emit(
+            sid,
+            EventBody::SessionDisconnected {
+                by,
+                reason: reason.to_owned(),
+            },
+        );
+        if let Some(s) = self.sessions.get(sid)
+            && s.rec.turn != TurnState::Stopping
+        {
+            self.set_turn(sid, TurnState::Idle, None);
+        }
+    }
+
+    /// Mirrors assistant text written to the transcript since the last read.
+    fn pull_transcript(&mut self, sid: &str, final_text: Option<&str>) {
+        let Some(s) = self.sessions.get_mut(sid) else {
+            return;
+        };
+        let Some(path) = s.rec.transcript_path.clone() else {
+            return;
+        };
+        let (mut texts, offset) =
+            transcript::read_new_assistant_texts(&path, s.rec.transcript_offset);
+        s.rec.transcript_offset = offset;
+        self.dirty.insert(sid.to_owned());
+        if s.on_turn {
+            return;
+        }
+        if let (Some(f), Some(last)) = (final_text, texts.last())
+            && last.trim() == f.trim()
+        {
+            texts.pop();
+        }
+        let last_final = s.last_final.clone();
+        for t in texts {
+            if last_final.as_deref().map(str::trim) == Some(t.trim()) {
+                continue;
+            }
+            self.emit(
+                sid,
+                EventBody::MessageAssistant {
+                    is_final: false,
+                    markdown: truncate_chars(&t, MAX_EVENT_TEXT),
+                },
+            );
+        }
+    }
+
+    // ---------------------------------------------------------------- hooks
+
+    pub fn hook(&mut self, call: HookCall) -> HookReply {
+        let reply = self.hook_inner(call);
+        self.commit();
+        reply
+    }
+
+    fn hook_inner(&mut self, call: HookCall) -> HookReply {
+        let HookCall {
+            agent,
+            event,
+            input,
+        } = call;
+        let Some(sid) = session_key(agent, &input) else {
+            return HookReply::Done(None);
+        };
+        if self.sessions.contains_key(&sid) {
+            self.touch(&sid);
+        }
+        match event.as_str() {
+            "UserPromptExpansion" | "UserPromptSubmit" => {
+                HookReply::Done(self.on_prompt(agent, &sid, &event, &input))
+            }
+            "PreToolUse" => HookReply::Done(self.on_pre_tool(&sid, &input)),
+            "PostToolUse" => HookReply::Done(self.on_post_tool(&sid, &input)),
+            "PermissionRequest" => self.on_permission_request(&sid, &input),
+            "Stop" => self.on_stop(&sid, &input),
+            "Interrupt" => {
+                self.on_interrupt(&sid);
+                HookReply::Done(None)
+            }
+            "Notification" => {
+                self.on_notification(&sid, &input);
+                HookReply::Done(None)
+            }
+            "SessionEnd" => {
+                self.on_session_end(&sid);
+                HookReply::Done(None)
+            }
+            _ => HookReply::Done(None),
+        }
+    }
+
+    fn rc_is_on(&self, sid: &str) -> bool {
+        self.sessions
+            .get(sid)
+            .is_some_and(|s| s.rec.rc && s.rec.status == SessionStatus::Active)
+    }
+
+    fn is_unsafe(&self, input: &Value) -> bool {
+        !self.cfg.allow_unsafe_modes && s_str(input, "permission_mode") == Some("bypassPermissions")
+    }
+
+    /// After rc on, an unsafe permission mode turns rc off. Returns true when it did.
+    fn check_unsafe(&mut self, sid: &str, input: &Value) -> bool {
+        if self.rc_is_on(sid) && self.is_unsafe(input) {
+            self.emit(
+                sid,
+                EventBody::Notice {
+                    level: NoticeLevel::Warn,
+                    code: "session.unsafe_mode".into(),
+                    text: "The session switched to bypassPermissions, so rc was turned off.".into(),
+                },
+            );
+            self.rc_off(sid, Origin::Pc, "unsafe permission mode");
+            return true;
+        }
+        false
+    }
+
+    /// The first hook after an unsynced period tells the daemon what the agent is doing.
+    fn resync_running(&mut self, sid: &str) {
+        let Some(s) = self.sessions.get_mut(sid) else {
+            return;
+        };
+        if s.rec.synced {
+            if s.rec.turn == TurnState::Idle {
+                // A turn we didn't see start (for example input queued at the PC during a wait).
+                self.set_turn(sid, TurnState::Running, Some(Origin::Pc));
+            }
+            return;
+        }
+        s.rec.synced = true;
+        self.dirty.insert(sid.to_owned());
+        if s.rec.turn != TurnState::Stopping {
+            self.set_turn(sid, TurnState::Running, Some(Origin::Pc));
+        }
+    }
+
+    fn on_prompt(&mut self, agent: Agent, sid: &str, event: &str, input: &Value) -> Option<Value> {
+        let pid = prompt_id(input);
+        if let Some(cmd) = parse_rca_command(event, input) {
+            if pid.is_some() && self.handled_commands.get(sid) == pid.as_ref() {
+                return None;
+            }
+            if let Some(p) = &pid {
+                self.handled_commands.insert(sid.to_owned(), p.clone());
+            }
+            return match cmd {
+                RcaCommand::On => self.cmd_on(agent, sid, event, input),
+                RcaCommand::Off => self.cmd_off(sid),
+                RcaCommand::Status => block(self.status_line(sid)),
+            };
+        }
+        if event == "UserPromptExpansion" {
+            return None;
+        }
+        if pid.is_some() && self.handled_commands.get(sid) == pid.as_ref() {
+            return None;
+        }
+        let turn = self.sessions.get(sid)?.rec.turn;
+        if !self.rc_is_on(sid) {
+            // New input at the PC confirms a stop that was still pending.
+            if turn == TurnState::Stopping {
+                self.set_turn(sid, TurnState::Idle, None);
+            }
+            return None;
+        }
+        if self.check_unsafe(sid, input) {
+            return None;
+        }
+        let prompt = s_str(input, "prompt").unwrap_or("").to_owned();
+        let s = &self.sessions[sid];
+        let same_turn =
+            s.rec.synced && s.turn_active() && pid.is_some() && pid == s.rec.turn_prompt_id;
+        if !same_turn {
+            // A new turn at the PC ends the previous one.
+            self.release_waiter(sid);
+            self.report_unknown_delivery(sid);
+            self.close_approvals(sid, ApprovalResolution::Pc);
+            let s = self.sessions.get_mut(sid).expect("checked");
+            s.inflight.clear();
+            s.on_turn = false;
+            s.rec.stop_requested = false;
+            s.rec.synced = true;
+            s.rec.turn_prompt_id = pid;
+            self.set_turn(sid, TurnState::Running, Some(Origin::Pc));
+        }
+        self.pull_transcript(sid, None);
+        let is_user = s_str(input, "source").is_none_or(|src| src == "user");
+        if is_user
+            && !prompt.trim_start().starts_with("<task-notification>")
+            && !prompt.trim().is_empty()
+        {
+            self.emit(
+                sid,
+                EventBody::MessageUser {
+                    origin: Origin::Pc,
+                    device: None,
+                    text: truncate_chars(&prompt, MAX_EVENT_TEXT),
+                },
+            );
+        }
+        None
+    }
+
+    fn cmd_on(&mut self, agent: Agent, sid: &str, event: &str, input: &Value) -> Option<Value> {
+        if self.is_unsafe(input) {
+            return block(
+                "rca: not turned on. This session bypasses permission prompts (bypassPermissions), \
+                 so it can't be controlled remotely. Set attach.allow_unsafe_modes = true to allow it.",
+            );
+        }
+        let now = now_ms();
+        let cwd = s_str(input, "cwd").unwrap_or("").to_owned();
+        let transcript_path = s_str(input, "transcript_path").map(str::to_owned);
+        let first = !self.sessions.contains_key(sid);
+        if first {
+            let agent_session_id = sid
+                .split_once(':')
+                .map(|(_, id)| id.to_owned())
+                .unwrap_or_default();
+            let rec = SessionRec {
+                id: sid.to_owned(),
+                agent,
+                agent_session_id,
+                cwd: cwd.clone(),
+                label: None,
+                surface: Surface::Terminal,
+                status: SessionStatus::Active,
+                rc: false,
+                rc_epoch: 0,
+                rc_epoch_at: now,
+                synced: true,
+                turn: TurnState::Idle,
+                turn_gen: 0,
+                turn_origin: None,
+                turn_prompt_id: None,
+                delivery_command_id: None,
+                stop_requested: false,
+                approval_seq: 0,
+                created_by: Origin::Pc,
+                created_at: now,
+                last_active_at: now,
+                closed_at: None,
+                last_seq: 0,
+                transcript_path: None,
+                transcript_offset: 0,
+            };
+            self.sessions.insert(sid.to_owned(), Session::new(rec));
+        }
+        // rc on again: the previous turn is over.
+        self.report_unknown_delivery(sid);
+        self.release_waiter(sid);
+        self.close_approvals(sid, ApprovalResolution::Expired);
+        let s = self.sessions.get_mut(sid).expect("inserted");
+        let was_on = s.rec.rc;
+        s.rec.status = SessionStatus::Active;
+        s.rec.closed_at = None;
+        if !cwd.is_empty() {
+            s.rec.cwd = cwd;
+        }
+        s.rec.rc = true;
+        s.rec.rc_epoch += 1;
+        s.rec.rc_epoch_at = now;
+        s.rec.synced = true;
+        s.rec.stop_requested = false;
+        s.rec.turn_prompt_id = prompt_id(input);
+        s.rec.last_active_at = now;
+        s.inflight.clear();
+        s.on_turn = true;
+        let (last_prompt, last_reply) = match &transcript_path {
+            Some(p) => transcript::last_exchange(p),
+            None => (None, None),
+        };
+        s.rec.transcript_offset = transcript_path.as_deref().map(transcript::len).unwrap_or(0);
+        s.rec.transcript_path = transcript_path;
+        self.dirty.insert(sid.to_owned());
+        self.emit(
+            sid,
+            EventBody::SessionConnected {
+                by: Origin::Pc,
+                last_prompt: last_prompt.map(|t| truncate_chars(&t, MAX_CONTEXT_TEXT)),
+                last_reply: last_reply.map(|t| truncate_chars(&t, MAX_CONTEXT_TEXT)),
+            },
+        );
+        self.set_turn(sid, TurnState::Running, Some(Origin::Pc));
+        let devices = match self.clients {
+            0 => "No device is connected right now; instructions sent later will still reach this session.".to_owned(),
+            1 => "1 device is connected.".to_owned(),
+            n => format!("{n} devices are connected."),
+        };
+        let again = if was_on {
+            " (it was already on; reconnected)"
+        } else {
+            ""
+        };
+        let context = format!(
+            "rca: remote control is now ON for this session{again}. {devices} \
+             For this reply only: answer with exactly one short line confirming that remote control is on, \
+             followed by \"To disconnect, press Esc to leave the wait, then /rca:off.\" Do not use any tools. \
+             Do not mention remote control in later replies."
+        );
+        Some(json!({"hookSpecificOutput": {"hookEventName": event, "additionalContext": context}}))
+    }
+
+    fn cmd_off(&mut self, sid: &str) -> Option<Value> {
+        if !self.rc_is_on(sid) {
+            return block("rca: this session is not connected.");
+        }
+        self.rc_off(sid, Origin::Pc, "turned off at the PC");
+        block("rca: off. This session is no longer connected to your devices.")
+    }
+
+    fn status_line(&self, sid: &str) -> String {
+        match self.sessions.get(sid) {
+            Some(s) if s.rec.rc && s.rec.status == SessionStatus::Active => format!(
+                "rca: on. Devices connected: {}. Queued instructions: {}.",
+                self.clients,
+                s.queue.len()
+            ),
+            _ => "rca: off. Use /rca:on to connect this session.".to_owned(),
+        }
+    }
+
+    fn on_pre_tool(&mut self, sid: &str, input: &Value) -> Option<Value> {
+        let s = self.sessions.get(sid)?;
+        if s.rec.turn == TurnState::Stopping {
+            self.hook_seen(sid);
+            return deny_tool(STOP_REASON);
+        }
+        if !self.rc_is_on(sid) || self.check_unsafe(sid, input) {
+            return None;
+        }
+        self.hook_seen(sid);
+        self.resync_running(sid);
+        let s = self.sessions.get_mut(sid).expect("checked");
+        if s.rec.stop_requested {
+            s.rec.stop_requested = false;
+            self.set_turn(sid, TurnState::Stopping, None);
+            return deny_tool(STOP_REASON);
+        }
+        self.pull_transcript(sid, None);
+        let name = s_str(input, "tool_name").unwrap_or("").to_owned();
+        let tool_input = input.get("tool_input").cloned().unwrap_or(Value::Null);
+        let tool_use_id = s_str(input, "tool_use_id").map(str::to_owned);
+        let agent_id = s_str(input, "agent_id").map(str::to_owned);
+        let diff = diff::tool_diff(&name, &tool_input).or_else(|| {
+            (name == "apply_patch")
+                .then(|| s_str(&tool_input, "command").map(str::to_owned))
+                .flatten()
+        });
+        let s = self.sessions.get_mut(sid).expect("checked");
+        s.inflight.push(InflightTool {
+            tool_use_id: tool_use_id.clone(),
+            name: name.clone(),
+            input: tool_input.clone(),
+            agent_id: agent_id.clone(),
+        });
+        if s.inflight.len() > 256 {
+            s.inflight.remove(0);
+        }
+        self.emit(
+            sid,
+            EventBody::ToolStarted {
+                tool_use_id,
+                summary: diff::tool_summary(&name, &tool_input),
+                input: display_input(&tool_input),
+                name,
+                diff,
+                subagent: agent_id.is_some(),
+            },
+        );
+        None
+    }
+
+    fn on_post_tool(&mut self, sid: &str, input: &Value) -> Option<Value> {
+        if !self.rc_is_on(sid) {
+            return None;
+        }
+        self.hook_seen(sid);
+        self.resync_running(sid);
+        let tool_use_id = s_str(input, "tool_use_id").map(str::to_owned);
+        let name = s_str(input, "tool_name").unwrap_or("").to_owned();
+        let response = input.get("tool_response").cloned().unwrap_or(Value::Null);
+        let s = self.sessions.get_mut(sid).expect("rc on");
+        if let Some(id) = &tool_use_id {
+            s.inflight.retain(|t| t.tool_use_id.as_ref() != Some(id));
+            // A request handed back to the terminal and allowed there.
+            if let Some(pos) = s
+                .approvals
+                .iter()
+                .position(|a| !a.device_open && a.tool_use_id.as_ref() == Some(id))
+            {
+                let a = s.approvals.remove(pos);
+                if let Some(n) = a.n {
+                    let mut rec = Self::approval_rec(sid, &a, "allowed");
+                    rec.decided_by = Some("pc".into());
+                    rec.decision = Some("allow".into());
+                    self.ops.push(StoreOp::Approval(rec));
+                    self.emit(
+                        sid,
+                        EventBody::ApprovalResolved {
+                            n,
+                            decision: ApprovalResolution::Pc,
+                            by: Some("pc".into()),
+                        },
+                    );
+                }
+                self.refresh_turn(sid);
+            }
+        }
+        self.pull_transcript(sid, None);
+        self.emit(
+            sid,
+            EventBody::ToolFinished {
+                tool_use_id,
+                ok: diff::tool_ok(&response),
+                excerpt: diff::tool_excerpt(&name, &response),
+            },
+        );
+        None
+    }
+
+    fn on_permission_request(&mut self, sid: &str, input: &Value) -> HookReply {
+        let Some(s) = self.sessions.get(sid) else {
+            return HookReply::Done(None);
+        };
+        if s.rec.turn == TurnState::Stopping {
+            return HookReply::Done(Some(permission_output(&PermOutcome::Deny {
+                message: STOP_REASON.into(),
+            })));
+        }
+        if !self.rc_is_on(sid) || self.check_unsafe(sid, input) {
+            return HookReply::Done(None);
+        }
+        self.hook_seen(sid);
+        self.resync_running(sid);
+        let tool = s_str(input, "tool_name").unwrap_or("").to_owned();
+        let tool_input = input.get("tool_input").cloned().unwrap_or(Value::Null);
+        let agent_id = s_str(input, "agent_id").map(str::to_owned);
+        let suggestions = input
+            .get("permission_suggestions")
+            .filter(|v| v.as_array().is_some_and(|a| !a.is_empty()))
+            .cloned();
+        let displayable = !omitted(input).iter().any(|p| p.starts_with("/tool_input"));
+        let key = self.next_id();
+        let s = self.sessions.get_mut(sid).expect("rc on");
+        let matches: Vec<&InflightTool> = s
+            .inflight
+            .iter()
+            .filter(|t| t.name == tool && t.input == tool_input && t.agent_id == agent_id)
+            .collect();
+        let tool_use_id = if matches.len() == 1 {
+            matches[0].tool_use_id.clone()
+        } else {
+            None
+        };
+        let wait = if s.rec.turn_origin == Some(Origin::Device) {
+            self.cfg.stop_wait
+        } else {
+            self.cfg.approval_wait
+        };
+        let deadline = Instant::now() + wait;
+        let wait_until = now_ms() + wait.as_millis() as i64;
+        let (tx, rx) = oneshot::channel();
+        let command = (tool == "Bash")
+            .then(|| s_str(&tool_input, "command").map(str::to_owned))
+            .flatten();
+        s.approvals.push(Approval {
+            key,
+            n: None,
+            turn_gen: s.rec.turn_gen,
+            summary: diff::tool_summary(&tool, &tool_input),
+            diff: diff::tool_diff(&tool, &tool_input),
+            command,
+            tool,
+            input: tool_input,
+            suggestions,
+            tool_use_id,
+            displayable,
+            wait_until,
+            device_open: true,
+            tx: Some(tx),
+        });
+        self.show_next_approval(sid);
+        HookReply::PermWait(PermWait {
+            sid: sid.to_owned(),
+            key,
+            rx,
+            deadline,
+            event: "PermissionRequest".into(),
+        })
+    }
+
+    /// The device-side wait of an approval ended without a decision.
+    pub fn approval_wait_ended(&mut self, sid: &str, key: u64, reason: CloseReason) {
+        let Some(s) = self.sessions.get_mut(sid) else {
+            return;
+        };
+        let Some(pos) = s.approvals.iter().position(|a| a.key == key) else {
+            return;
+        };
+        if !s.approvals[pos].device_open {
+            return;
+        }
+        let shown = s.approvals[pos].n.is_some();
+        tracing::debug!(sid, key, ?reason, shown, "approval wait ended");
+        if shown {
+            // The open one goes to the terminal, and so does everything held behind it.
+            self.hand_back_approvals(sid);
+        } else {
+            s.approvals.remove(pos);
+        }
+        self.commit();
+    }
+
+    fn on_stop(&mut self, sid: &str, input: &Value) -> HookReply {
+        let Some(s) = self.sessions.get(sid) else {
+            return HookReply::Done(None);
+        };
+        let was_stopping = s.rec.turn == TurnState::Stopping;
+        if !self.rc_is_on(sid) {
+            if was_stopping {
+                self.set_turn(sid, TurnState::Idle, None);
+            }
+            return HookReply::Done(None);
+        }
+        if self.check_unsafe(sid, input) {
+            return HookReply::Done(None);
+        }
+        self.hook_seen(sid);
+        let final_text = s_str(input, "last_assistant_message").map(str::to_owned);
+        self.pull_transcript(sid, final_text.as_deref());
+        let s = self.sessions.get_mut(sid).expect("rc on");
+        if !s.on_turn
+            && let Some(text) = final_text.filter(|t| !t.trim().is_empty())
+        {
+            s.last_final = Some(text.clone());
+            self.emit(
+                sid,
+                EventBody::MessageAssistant {
+                    is_final: true,
+                    markdown: truncate_chars(&text, MAX_EVENT_TEXT),
+                },
+            );
+        }
+        self.close_approvals(sid, ApprovalResolution::Expired);
+        let s = self.sessions.get_mut(sid).expect("rc on");
+        s.inflight.clear();
+        s.on_turn = false;
+        s.rec.stop_requested = false;
+        s.rec.synced = true;
+        if was_stopping {
+            self.emit(
+                sid,
+                EventBody::Notice {
+                    level: NoticeLevel::Info,
+                    code: "turn.stopped".into(),
+                    text: "Stopped.".into(),
+                },
+            );
+        }
+        self.set_turn(sid, TurnState::Idle, None);
+
+        // Wait for the next instruction.
+        self.release_waiter(sid);
+        let id = self.next_id();
+        let (tx, rx) = mpsc::unbounded_channel();
+        let s = self.sessions.get_mut(sid).expect("rc on");
+        s.waiter = Some(Waiter {
+            id,
+            tx,
+            delivering: None,
+        });
+        match self.take_for_delivery(sid) {
+            Some(d) => HookReply::Deliver(d),
+            None => HookReply::StopWait(StopWait {
+                sid: sid.to_owned(),
+                waiter: id,
+                rx,
+                deadline: Instant::now() + self.cfg.stop_wait,
+            }),
+        }
+    }
+
+    fn take_for_delivery(&mut self, sid: &str) -> Option<Delivery> {
+        let s = self.sessions.get_mut(sid)?;
+        if !s.rec.rc || !s.rec.synced {
+            return None;
+        }
+        let w = s.waiter.as_mut()?;
+        if w.delivering.is_some() {
+            return None;
+        }
+        let p = s.queue.front()?;
+        w.delivering = Some(p.command_id.clone());
+        let mut text = format!("{PREFIX}{}", p.text);
+        if !p.attachments.is_empty() {
+            text.push_str("\n\n[rca] Attached images (view them before answering):");
+            for a in &p.attachments {
+                text.push_str("\n- ");
+                text.push_str(a);
+            }
+        }
+        Some(Delivery {
+            sid: sid.to_owned(),
+            waiter: w.id,
+            command_id: p.command_id.clone(),
+            text,
+        })
+    }
+
+    /// A waiting `Stop` hook was woken.
+    pub fn stop_poll(&mut self, sid: &str, waiter: u64) -> StopPoll {
+        let current = self
+            .sessions
+            .get(sid)
+            .and_then(|s| s.waiter.as_ref())
+            .map(|w| w.id);
+        if current != Some(waiter) {
+            return StopPoll::Release;
+        }
+        let r = match self.take_for_delivery(sid) {
+            Some(d) => StopPoll::Deliver(d),
+            None => StopPoll::Wait,
+        };
+        self.commit();
+        r
+    }
+
+    /// The `Stop` hook's wait ended (timeout, or the hook process went away).
+    pub fn stop_wait_ended(&mut self, sid: &str, waiter: u64) {
+        if let Some(s) = self.sessions.get_mut(sid)
+            && s.waiter.as_ref().is_some_and(|w| w.id == waiter)
+        {
+            s.waiter = None;
+        }
+    }
+
+    /// The hook acknowledged an instruction. Returns the hook output, or `None` if the
+    /// instruction was withdrawn in the meantime (stop, rc off).
+    pub fn confirm_delivery(&mut self, d: &Delivery) -> Option<Value> {
+        let out = self.confirm_delivery_inner(d);
+        self.commit();
+        out
+    }
+
+    fn confirm_delivery_inner(&mut self, d: &Delivery) -> Option<Value> {
+        let sid = d.sid.as_str();
+        let s = self.sessions.get_mut(sid)?;
+        let ours = s.waiter.as_ref().is_some_and(|w| {
+            w.id == d.waiter && w.delivering.as_deref() == Some(d.command_id.as_str())
+        });
+        if !ours || s.queue.front().map(|p| p.command_id.as_str()) != Some(d.command_id.as_str()) {
+            if s.waiter.as_ref().is_some_and(|w| w.id == d.waiter) {
+                s.waiter = None;
+            }
+            return None;
+        }
+        s.waiter = None;
+        let p = s.queue.pop_front().expect("checked");
+        s.rec.delivery_command_id = Some(p.command_id.clone());
+        self.dirty.insert(sid.to_owned());
+        self.ops.push(StoreOp::Prompt(PromptRec {
+            state: PromptRowState::Delivered,
+            ..p.clone()
+        }));
+        self.emit(
+            sid,
+            EventBody::PromptState {
+                command_id: p.command_id.clone(),
+                state: PromptState::Delivered,
+                reason: None,
+                position: None,
+            },
+        );
+        self.emit(
+            sid,
+            EventBody::MessageUser {
+                origin: Origin::Device,
+                device: Some(p.device_id.clone()),
+                text: p.text.clone(),
+            },
+        );
+        self.set_turn(sid, TurnState::Running, Some(Origin::Device));
+        self.positions_changed(sid);
+        block(d.text.clone())
+    }
+
+    /// The hook went away before acknowledging: the instruction stays queued.
+    pub fn delivery_failed(&mut self, d: &Delivery) {
+        if let Some(s) = self.sessions.get_mut(&d.sid)
+            && s.waiter.as_ref().is_some_and(|w| w.id == d.waiter)
+        {
+            s.waiter = None;
+        }
+    }
+
+    fn positions_changed(&mut self, sid: &str) {
+        let Some(s) = self.sessions.get(sid) else {
+            return;
+        };
+        let updates: Vec<(String, usize)> = s
+            .queue
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (p.command_id.clone(), i + 1))
+            .collect();
+        for (command_id, position) in updates {
+            self.emit(
+                sid,
+                EventBody::PromptState {
+                    command_id,
+                    state: PromptState::Queued,
+                    reason: None,
+                    position: Some(position),
+                },
+            );
+        }
+    }
+
+    fn on_interrupt(&mut self, sid: &str) {
+        let Some(s) = self.sessions.get(sid) else {
+            return;
+        };
+        let was_stopping = s.rec.turn == TurnState::Stopping;
+        if !self.rc_is_on(sid) {
+            if was_stopping {
+                self.set_turn(sid, TurnState::Idle, None);
+            }
+            return;
+        }
+        self.release_waiter(sid);
+        self.report_unknown_delivery(sid);
+        self.close_approvals(sid, ApprovalResolution::Expired);
+        if let Some(s) = self.sessions.get_mut(sid) {
+            s.inflight.clear();
+            s.rec.stop_requested = false;
+        }
+        if was_stopping {
+            self.emit(
+                sid,
+                EventBody::Notice {
+                    level: NoticeLevel::Info,
+                    code: "turn.stopped".into(),
+                    text: "Stopped.".into(),
+                },
+            );
+        }
+        self.set_turn(sid, TurnState::Idle, None);
+    }
+
+    fn on_notification(&mut self, sid: &str, input: &Value) {
+        if !self.rc_is_on(sid) {
+            return;
+        }
+        let kind = s_str(input, "notification_type").unwrap_or("");
+        let s = &self.sessions[sid];
+        if kind == "permission_prompt" && s.open_approval().is_some() {
+            return;
+        }
+        if kind == "idle_prompt" && s.waiter.is_some() {
+            return;
+        }
+        let Some(message) = s_str(input, "message").filter(|m| !m.is_empty()) else {
+            return;
+        };
+        let text = truncate_chars(message, 2000);
+        self.emit(
+            sid,
+            EventBody::Notice {
+                level: NoticeLevel::Info,
+                code: format!(
+                    "agent.{}",
+                    if kind.is_empty() {
+                        "notification"
+                    } else {
+                        kind
+                    }
+                ),
+                text,
+            },
+        );
+    }
+
+    fn on_session_end(&mut self, sid: &str) {
+        let Some(s) = self.sessions.get(sid) else {
+            return;
+        };
+        if s.rec.status == SessionStatus::Closed {
+            return;
+        }
+        let was_on = s.rec.rc;
+        self.report_unknown_delivery(sid);
+        self.release_waiter(sid);
+        self.discard_queue(sid, "the session ended");
+        self.close_approvals(sid, ApprovalResolution::Expired);
+        let s = self.sessions.get_mut(sid).expect("checked");
+        s.inflight.clear();
+        s.rec.rc = false;
+        s.rec.stop_requested = false;
+        s.rec.status = SessionStatus::Closed;
+        s.rec.closed_at = Some(now_ms());
+        self.dirty.insert(sid.to_owned());
+        if was_on {
+            self.emit(
+                sid,
+                EventBody::SessionDisconnected {
+                    by: Origin::Pc,
+                    reason: "the session ended".into(),
+                },
+            );
+        }
+        self.set_turn(sid, TurnState::Idle, None);
+    }
+
+    // ---------------------------------------------------------------- device commands
+
+    pub fn command(&mut self, device: &str, cmd: &Command) -> CommandResult {
+        if let Ok(Some(stored)) = self.store.command_result(&cmd.command_id)
+            && let Ok(mut r) = serde_json::from_str::<CommandResult>(&stored)
+        {
+            r.id = cmd.id.clone();
+            return r;
+        }
+        let mut result = self.command_inner(device, cmd);
+        result.command_id = cmd.command_id.clone();
+        self.ops.push(StoreOp::CommandSeen {
+            command_id: cmd.command_id.clone(),
+            device_id: device.to_owned(),
+            result_json: serde_json::to_string(&result).unwrap_or_default(),
+        });
+        self.commit();
+        result.id = cmd.id.clone();
+        result
+    }
+
+    /// Common acceptance rules for commands that act on a running session.
+    #[allow(clippy::result_large_err)]
+    fn check_live(&self, sid: &str, sent_at: i64) -> Result<(), CommandResult> {
+        let err = |code: &str, msg: &str| Err(CommandResult::err("", code, msg));
+        let Some(s) = self.sessions.get(sid) else {
+            return err("no_session", "unknown session");
+        };
+        if s.rec.status != SessionStatus::Active || !s.rec.rc {
+            return err("rc_off", "this session is not connected (rc is off)");
+        }
+        if !s.rec.synced {
+            return err("unsynced", "checking session state, try again in a moment");
+        }
+        let now = now_ms();
+        if now - sent_at > self.cfg.stale_threshold.as_millis() as i64 {
+            return err("stale", "this command was sent too long ago");
+        }
+        if sent_at < s.rec.rc_epoch_at {
+            return err(
+                "old_epoch",
+                "the session was reconnected after this command was sent",
+            );
+        }
+        Ok(())
+    }
+
+    fn command_inner(&mut self, device: &str, cmd: &Command) -> CommandResult {
+        let id = &cmd.command_id;
+        match &cmd.op {
+            CommandOp::PromptSend {
+                s: sid,
+                text,
+                attachments,
+            } => {
+                if let Err(r) = self.check_live(sid, cmd.sent_at) {
+                    self.reject_prompt(sid, id, &r);
+                    return r;
+                }
+                if text.trim().is_empty() {
+                    return CommandResult::err(id, "empty", "the instruction is empty");
+                }
+                if !attachments.is_empty() {
+                    return CommandResult::err(
+                        id,
+                        "unsupported",
+                        "attachments are not supported yet",
+                    );
+                }
+                let s = self.sessions.get_mut(sid).expect("checked");
+                if s.queue.len() >= self.cfg.queue_limit {
+                    let r = CommandResult::err(
+                        id,
+                        "queue_full",
+                        format!("{} instructions are already waiting", s.queue.len()),
+                    );
+                    self.reject_prompt(sid, id, &r);
+                    return r;
+                }
+                let p = PromptRec {
+                    command_id: id.clone(),
+                    session_id: sid.clone(),
+                    device_id: device.to_owned(),
+                    text: text.clone(),
+                    attachments: attachments.clone(),
+                    sent_at: cmd.sent_at,
+                    received_at: now_ms(),
+                    state: PromptRowState::Queued,
+                };
+                s.queue.push_back(p.clone());
+                let position = s.queue.len();
+                let waiting = s.waiter.as_ref().is_some_and(|w| w.delivering.is_none());
+                let busy = s.turn_active() || s.rec.turn == TurnState::Stopping;
+                if let Some(w) = &s.waiter {
+                    let _ = w.tx.send(WaitSignal::Wake);
+                }
+                self.dirty.insert(sid.clone());
+                self.ops.push(StoreOp::Prompt(p));
+                self.emit(
+                    sid,
+                    EventBody::PromptState {
+                        command_id: id.clone(),
+                        state: PromptState::Queued,
+                        reason: None,
+                        position: Some(position),
+                    },
+                );
+                let message = if waiting {
+                    "delivering".to_owned()
+                } else if busy {
+                    format!(
+                        "queued; will be delivered when the current turn ends ({position} in queue)"
+                    )
+                } else {
+                    "queued, but the agent is not waiting for remote instructions; it will be delivered when its next turn ends".to_owned()
+                };
+                let mut r = CommandResult::ok(id, Some(message));
+                r.data = Some(json!({"state": "queued", "position": position}));
+                r
+            }
+            CommandOp::ApprovalDecide {
+                s: sid,
+                n,
+                decision,
+                reason,
+            } => {
+                if let Err(r) = self.check_live(sid, cmd.sent_at) {
+                    return r;
+                }
+                self.decide(device, sid, *n, *decision, reason.clone(), id)
+            }
+            CommandOp::TurnStop { s: sid } => {
+                if let Err(r) = self.check_live(sid, cmd.sent_at) {
+                    return r;
+                }
+                self.stop_turn(device, sid, id)
+            }
+            CommandOp::SessionRcOff { s: sid } => {
+                if !self.rc_is_on(sid) {
+                    return CommandResult::err(
+                        id,
+                        "rc_off",
+                        "this session is not connected (rc is off)",
+                    );
+                }
+                self.rc_off(sid, Origin::Device, "turned off from a device");
+                CommandResult::ok(id, Some("rc off".to_owned()))
+            }
+            CommandOp::SessionRename { s: sid, label } => {
+                let Some(s) = self.sessions.get_mut(sid) else {
+                    return CommandResult::err(id, "no_session", "unknown session");
+                };
+                let label = label.trim();
+                s.rec.label = (!label.is_empty()).then(|| truncate_chars(label, 64));
+                self.dirty.insert(sid.clone());
+                CommandResult::ok(id, None)
+            }
+        }
+    }
+
+    fn reject_prompt(&mut self, sid: &str, command_id: &str, r: &CommandResult) {
+        if self.sessions.contains_key(sid) {
+            self.emit(
+                sid,
+                EventBody::PromptState {
+                    command_id: command_id.to_owned(),
+                    state: PromptState::Rejected,
+                    reason: r.message.clone(),
+                    position: None,
+                },
+            );
+        }
+    }
+
+    fn decide(
+        &mut self,
+        device: &str,
+        sid: &str,
+        n: i64,
+        decision: Decision,
+        reason: Option<String>,
+        id: &str,
+    ) -> CommandResult {
+        let s = self.sessions.get_mut(sid).expect("checked");
+        if n != s.rec.approval_seq {
+            return CommandResult::err(id, "not_latest", "a newer approval request exists");
+        }
+        let agent = s.rec.agent;
+        let Some(pos) = s.approvals.iter().position(|a| a.n == Some(n)) else {
+            return CommandResult::err(id, "closed", "this request is no longer open");
+        };
+        if !s.approvals[pos].device_open {
+            return CommandResult::err(
+                id,
+                "handed_back",
+                "this request can now only be answered at the PC",
+            );
+        }
+        let mut a = s.approvals.remove(pos);
+        let mut message = None;
+        let outcome = match decision {
+            Decision::Allow => PermOutcome::Allow {
+                updated_permissions: None,
+            },
+            Decision::AllowSession => match (&a.suggestions, agent) {
+                (Some(Value::Array(list)), Agent::Claude) => {
+                    let updated: Vec<Value> = list
+                        .iter()
+                        .map(|sug| {
+                            let mut sug = sug.clone();
+                            if let Some(o) = sug.as_object_mut() {
+                                o.insert("destination".into(), json!("session"));
+                            }
+                            sug
+                        })
+                        .collect();
+                    PermOutcome::Allow {
+                        updated_permissions: Some(Value::Array(updated)),
+                    }
+                }
+                _ => {
+                    message = Some(
+                        "no session-wide rule is available for this request; allowed once"
+                            .to_owned(),
+                    );
+                    PermOutcome::Allow {
+                        updated_permissions: None,
+                    }
+                }
+            },
+            Decision::Deny => PermOutcome::Deny {
+                message: reason
+                    .clone()
+                    .map(|r| format!("Denied from rca: {r}"))
+                    .unwrap_or_else(|| "Denied from rca.".into()),
+            },
+        };
+        if let Some(tx) = a.tx.take() {
+            let _ = tx.send(outcome);
+        }
+        a.device_open = false;
+        let status = if decision == Decision::Deny {
+            "denied"
+        } else {
+            "allowed"
+        };
+        let mut rec = Self::approval_rec(sid, &a, status);
+        rec.decided_by = Some(device.to_owned());
+        rec.decision = serde_json::to_value(decision)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_owned));
+        rec.reason = reason;
+        self.ops.push(StoreOp::Approval(rec));
+        let resolution = match decision {
+            Decision::Allow => ApprovalResolution::Allow,
+            Decision::AllowSession => ApprovalResolution::AllowSession,
+            Decision::Deny => ApprovalResolution::Deny,
+        };
+        self.emit(
+            sid,
+            EventBody::ApprovalResolved {
+                n,
+                decision: resolution,
+                by: Some(device.to_owned()),
+            },
+        );
+        self.show_next_approval(sid);
+        self.refresh_turn(sid);
+        CommandResult::ok(id, message)
+    }
+
+    fn stop_turn(&mut self, device: &str, sid: &str, id: &str) -> CommandResult {
+        self.discard_queue(sid, "the turn was stopped");
+        let s = self.sessions.get_mut(sid).expect("checked");
+        match s.rec.turn {
+            TurnState::Idle => return CommandResult::ok(id, Some("nothing is running".to_owned())),
+            TurnState::Stopping => {
+                return CommandResult::ok(id, Some("already stopping".to_owned()));
+            }
+            TurnState::Running | TurnState::AwaitingApproval => {}
+        }
+        // Requests still answerable from devices are denied with the stop message.
+        let mut resolved = Vec::new();
+        s.approvals.retain_mut(|a| {
+            if !a.device_open {
+                return true;
+            }
+            if let Some(tx) = a.tx.take() {
+                let _ = tx.send(PermOutcome::Deny {
+                    message: STOP_REASON.into(),
+                });
+            }
+            if let Some(n) = a.n {
+                let mut rec = Self::approval_rec(sid, a, "denied");
+                rec.device_open = false;
+                rec.decided_by = Some(device.to_owned());
+                rec.decision = Some("deny".into());
+                resolved.push((n, rec));
+            }
+            false
+        });
+        let handed_back = !s.approvals.is_empty();
+        for (n, rec) in resolved {
+            self.ops.push(StoreOp::Approval(rec));
+            self.emit(
+                sid,
+                EventBody::ApprovalResolved {
+                    n,
+                    decision: ApprovalResolution::Deny,
+                    by: Some(device.to_owned()),
+                },
+            );
+        }
+        if handed_back {
+            // The PC decides the open request first; the stop takes effect after it.
+            let s = self.sessions.get_mut(sid).expect("checked");
+            s.rec.stop_requested = true;
+            self.dirty.insert(sid.to_owned());
+            return CommandResult::ok(
+                id,
+                Some(
+                    "an approval is waiting at the PC; the turn stops after it is answered"
+                        .to_owned(),
+                ),
+            );
+        }
+        self.set_turn(sid, TurnState::Stopping, None);
+        CommandResult::ok(id, Some("stopping".to_owned()))
+    }
+
+    // ---------------------------------------------------------------- clients
+
+    /// Answers `hello`: the welcome, the backlog after each resume cursor, and the cursors
+    /// to continue from. Subscribe before calling, so no live event is missed.
+    pub fn welcome(&self, hello: &Hello) -> (Welcome, Vec<Event>, BTreeMap<String, i64>) {
+        let sessions = self.summaries();
+        let mut gaps = BTreeMap::new();
+        let mut backlog = Vec::new();
+        let mut cursors = BTreeMap::new();
+        for s in &sessions {
+            let cursor = match hello.resume.sessions.get(&s.id) {
+                Some(&after) => {
+                    match self.store.events_after(&s.id, after, BACKLOG_LIMIT) {
+                        Ok((events, gap)) => {
+                            if gap {
+                                gaps.insert(s.id.clone(), "truncated".to_owned());
+                            }
+                            backlog.extend(events);
+                        }
+                        Err(e) => tracing::warn!(error = %e, "reading the event log failed"),
+                    }
+                    s.last_seq
+                }
+                None => s.last_seq,
+            };
+            cursors.insert(s.id.clone(), cursor);
+        }
+        if let Some(after) = hello.resume.host
+            && let Ok((events, _)) = self.store.events_after("", after, BACKLOG_LIMIT)
+        {
+            backlog.extend(events);
+        }
+        cursors.insert(String::new(), self.host_seq);
+        let welcome = Welcome {
+            host: HostInfo {
+                name: self.cfg.host_name.clone(),
+                version: env!("CARGO_PKG_VERSION").to_owned(),
+            },
+            clock: now_ms(),
+            sessions,
+            gaps,
+        };
+        (welcome, backlog, cursors)
+    }
+
+    /// Events after `after` for one session, used when a client fell behind.
+    pub fn events_after(&self, sid: &str, after: i64) -> Vec<Event> {
+        self.store
+            .events_after(sid, after, BACKLOG_LIMIT)
+            .map(|(e, _)| e)
+            .unwrap_or_default()
+    }
+
+    pub fn session_ids(&self) -> Vec<String> {
+        self.sessions.keys().cloned().collect()
+    }
+
+    // ---------------------------------------------------------------- CLI
+
+    /// `rca off`: turns rc off for one session, or for all.
+    pub fn cli_off(&mut self, target: Option<&str>) -> Vec<String> {
+        let ids: Vec<String> = self
+            .sessions
+            .iter()
+            .filter(|(id, s)| {
+                s.rec.rc
+                    && target.is_none_or(|t| id.as_str() == t || id.ends_with(&format!(":{t}")))
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in &ids {
+            self.rc_off(id, Origin::Pc, "turned off with rca off");
+        }
+        self.commit();
+        ids
+    }
+
+    pub fn clients(&self) -> usize {
+        self.clients
+    }
+
+    // ---------------------------------------------------------------- maintenance
+
+    /// Hourly: closes sessions idle and off for too long, purges old closed sessions and
+    /// prunes the event log.
+    pub fn maintenance(&mut self) {
+        let now = now_ms();
+        let close_after = self.cfg.off_session_close_after.as_millis() as i64;
+        let retention = self.cfg.closed_session_retention.as_millis() as i64;
+        let to_close: Vec<String> = self
+            .sessions
+            .values()
+            .filter(|s| {
+                s.rec.status == SessionStatus::Active
+                    && !s.rec.rc
+                    && s.rec.turn == TurnState::Idle
+                    && s.queue.is_empty()
+                    && now - s.rec.last_active_at > close_after
+            })
+            .map(|s| s.rec.id.clone())
+            .collect();
+        for sid in to_close {
+            if let Some(s) = self.sessions.get_mut(&sid) {
+                s.rec.status = SessionStatus::Closed;
+                s.rec.closed_at = Some(now);
+                self.dirty.insert(sid);
+            }
+        }
+        self.commit();
+        let to_purge: Vec<String> = self
+            .sessions
+            .values()
+            .filter(|s| {
+                s.rec.status == SessionStatus::Closed
+                    && s.rec.closed_at.is_some_and(|c| now - c > retention)
+            })
+            .map(|s| s.rec.id.clone())
+            .collect();
+        for sid in to_purge {
+            if let Err(e) = self.store.purge_session(&sid) {
+                tracing::warn!(error = %e, "purging a session failed");
+                continue;
+            }
+            self.sessions.remove(&sid);
+            self.handled_commands.remove(&sid);
+        }
+        let thirty_days = Duration::from_secs(30 * 24 * 3600).as_millis() as i64;
+        let week = Duration::from_secs(7 * 24 * 3600).as_millis() as i64;
+        if let Err(e) = self
+            .store
+            .prune(self.cfg.retain_per_session, thirty_days, week)
+        {
+            tracing::warn!(error = %e, "pruning the event log failed");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

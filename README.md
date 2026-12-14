@@ -2,7 +2,7 @@
 
 Remote control for **Claude Code** and **Codex** from your iPhone. Self-hosted and end-to-end encrypted.
 
-> **Status: design phase.** Nothing here runs yet. The design is in [docs/spec/](docs/spec/).
+> **Status: early development.** The host core for Claude Code (milestone M1) works: the daemon, the hook client, the Claude Code plugin and a terminal client that stands in for the phone. The relay and the iOS app don't exist yet. The design is in [docs/spec/](docs/spec/), the plan in [docs/spec/10-roadmap.md](docs/spec/10-roadmap.md).
 
 ## What it does
 
@@ -30,15 +30,32 @@ The relay, Cloudflare and Apple can't read your conversations.
 
 rca doesn't run the agents itself. It hooks into the sessions you already run, through Claude Code and Codex plugins that register hooks. The hooks call a local daemon. While the daemon waits for your phone, it holds back the agent's `Stop` hook and its permission hooks. That is how an instruction or an approval from the phone gets into the running conversation. The daemon and the app talk over an end-to-end encrypted channel. That channel goes through the relay, and later also directly over WebRTC when the network allows it. See [docs/spec/00-overview.md](docs/spec/00-overview.md).
 
-## Repository map (planned)
+## Trying the host core
+
+Requires Rust (see `mise.toml`) and Claude Code.
+
+```sh
+cd daemon && cargo build --release && cd ..
+export PATH="$PWD/daemon/target/release:$PATH"
+
+rca daemon                                   # terminal 1
+rca dev-client                               # terminal 2: stands in for the phone
+claude --plugin-dir plugins/claude           # terminal 3, then type /rca:on
+```
+
+After `/rca:on`, the session waits for instructions from `rca dev-client`. Type an instruction there, answer approvals with `/allow` or `/deny`, stop a turn with `/stop`, and disconnect with `/off`. At the PC, press Esc to leave the wait and type as usual. `rca status` and `rca doctor` show what is going on.
+
+The plugin can also be installed from this repository's marketplace: `claude plugin marketplace add be-hase/rca`, then `claude plugin install rca@rca`.
+
+## Repository map
 
 | Path | Contents |
 | --- | --- |
 | [docs/spec/](docs/spec/) | Design specification |
 | [docs/adr/](docs/adr/) | Architecture decision records |
-| `daemon/` | Rust workspace: the `rca` binary (daemon, hook client, CLI) and the protocol crate |
-| `plugins/claude/`, `plugins/codex/` | Claude Code and Codex plugins (hooks, `/rca:on`, `$rca:on`) |
-| `relay/` | Cloudflare Worker and Durable Object |
-| `ios/` | iOS app, notification and share extensions, Live Activity widget |
-| `protocol/` | Wire format schemas and cross-language test vectors |
-| `formal/` | Formal model of the session lifecycle |
+| [daemon/](daemon/) | Rust workspace: the `rca` binary (daemon, hook client, CLI) and the protocol crate |
+| [plugins/claude/](plugins/claude/), `plugins/codex/` | Claude Code and Codex (planned) plugins (hooks, `/rca:on`, `$rca:on`) |
+| `relay/` | Cloudflare Worker and Durable Object (planned) |
+| `ios/` | iOS app, notification and share extensions, Live Activity widget (planned) |
+| `protocol/` | Wire format schemas and cross-language test vectors (planned) |
+| `formal/` | Formal model of the session lifecycle (planned) |

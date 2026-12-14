@@ -1,0 +1,58 @@
+//! The rca daemon: session state, agent hook handling and the local control socket.
+//!
+//! See docs/spec/01-architecture.md for how the parts fit together.
+
+pub mod config;
+pub mod control;
+pub mod diff;
+pub mod engine;
+pub mod paths;
+pub mod redact;
+pub mod store;
+pub mod transcript;
+pub mod util;
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use crate::config::Config;
+use crate::control::SharedEngine;
+use crate::engine::Engine;
+use crate::paths::Paths;
+use crate::store::Store;
+
+/// Binds the socket, recovers state from the database and serves until the future returned
+/// by `shutdown` completes.
+pub async fn run(
+    paths: &Paths,
+    cfg: Config,
+    shutdown: impl std::future::Future<Output = ()>,
+) -> anyhow::Result<()> {
+    // Bind first: if another daemon is running, its state must not be touched.
+    let bound = control::bind(paths)?;
+    control::ensure_private_dir(&paths.data)?;
+    let store = Store::open(&paths.db)?;
+    let engine: SharedEngine = Arc::new(Mutex::new(Engine::new(cfg, store)?));
+    tracing::info!(socket = %paths.socket.display(), "rca daemon started");
+
+    let maint = engine.clone();
+    let maintenance = tokio::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_secs(3600));
+        loop {
+            tick.tick().await;
+            maint
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .maintenance();
+        }
+    });
+
+    let result = tokio::select! {
+        r = control::serve(&bound.listener, engine) => r,
+        () = shutdown => Ok(()),
+    };
+    maintenance.abort();
+    drop(bound);
+    tracing::info!("rca daemon stopped");
+    result
+}

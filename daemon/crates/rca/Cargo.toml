@@ -1,0 +1,26 @@
+[package]
+name = "rca"
+description = "rca: remote control for Claude Code and Codex sessions from your own devices"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "rca"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+rca-daemon.workspace = true
+rca-proto.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

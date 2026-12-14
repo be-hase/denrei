@@ -18,3 +18,12 @@ When a question is resolved, put the conclusion into the spec (and an ADR when i
 | Q12 | Live Activity update budget: how many priority-5 and priority-10 updates per hour are delivered in practice, and does push-to-start work reliably for this use | Live Activity design | Measure, M8 | Open |
 | Q13 | Can the Notification Service Extension use a key stored in the Secure Enclave for HPKE, so the device box key can also live there? | Key protection | Test on a device, M5 | Open |
 | Q14 | Durable Object WebSocket limits in practice: message size, hibernation wake-up latency for an idle host connection, cost of a long-lived connection | Relay design | Measure, M2 | Open |
+
+## Checked behavior
+
+Hook behavior the implementation relies on, checked against real builds.
+
+| Date | Version | Checked |
+| --- | --- | --- |
+| 2026-12-14 | Claude Code 2.1.346 | Hook inputs carry `session_id`, `transcript_path`, `cwd`, `prompt_id`, `permission_mode` and `hook_event_name`. `PreToolUse` has `tool_use_id`; `PermissionRequest` has none, but has `permission_suggestions`. `Stop` has `stop_hook_active` and `last_assistant_message`. With `claude -p`, `UserPromptSubmit` for a plugin command arrives before `UserPromptExpansion`, with the same `prompt_id`. A `Stop` hook returning `decision: "block"` with a `reason` continues the conversation with that text, and the next `Stop` has `stop_hook_active: true`. A `PermissionRequest` answer with `behavior: "allow"` runs the tool. A `PreToolUse` deny with the stop message makes Claude report and end the turn |
+| 2026-12-14 | Claude Code 2.1.346 | End to end with the M1 daemon and plugin (`claude -p "/rca:on"`): rc on, the `Stop` wait, delivering an instruction, mirroring tool calls and the final reply, an approval allowed from the client (linked to its `tool_use_id`), a stop from the client, and rc off releasing the wait |

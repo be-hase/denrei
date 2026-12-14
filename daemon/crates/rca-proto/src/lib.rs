@@ -1,0 +1,412 @@
+//! Application messages exchanged between the rca daemon and its clients.
+//!
+//! See `docs/spec/05-protocol.md`. Every message is one JSON object. The encryption and
+//! framing layers below it are transport concerns and are not part of this crate yet.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// Protocol identifier carried in handshakes.
+pub const PROTOCOL_VERSION: &str = "rca/1";
+
+/// Messages sent by a device (or a development client) to the daemon.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum ClientMessage {
+    Hello(Hello),
+    Cmd(Command),
+}
+
+/// Messages sent by the daemon to a device.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum ServerMessage {
+    Welcome(Welcome),
+    Event(Event),
+    Result(CommandResult),
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct AppInfo {
+    pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<u64>,
+}
+
+/// First message of every channel.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Hello {
+    pub app: AppInfo,
+    /// Device clock, ms since the Unix epoch.
+    pub clock: i64,
+    #[serde(default)]
+    pub resume: Resume,
+}
+
+/// Last sequence number the device has seen, per stream.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Resume {
+    /// Host-wide events (session id `""`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<i64>,
+    #[serde(default)]
+    pub sessions: BTreeMap<String, i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct HostInfo {
+    pub name: String,
+    pub version: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Welcome {
+    pub host: HostInfo,
+    pub clock: i64,
+    pub sessions: Vec<SessionSummary>,
+    /// Sessions whose resume cursor is older than the retained log.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub gaps: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum Agent {
+    Claude,
+    Codex,
+}
+
+impl Agent {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Agent::Claude => "claude",
+            Agent::Codex => "codex",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Surface {
+    Terminal,
+    Desktop,
+    Launched,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionStatus {
+    Active,
+    Closed,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnState {
+    Idle,
+    Running,
+    AwaitingApproval,
+    Stopping,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Origin {
+    Pc,
+    Device,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SessionSummary {
+    pub id: String,
+    pub agent: Agent,
+    pub cwd: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub surface: Surface,
+    pub rc: bool,
+    pub status: SessionStatus,
+    pub turn: TurnState,
+    pub synced: bool,
+    /// Instructions waiting for delivery.
+    pub queue: usize,
+    /// Highest event sequence number of this session.
+    pub last_seq: i64,
+}
+
+/// One entry of a session's event log.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Event {
+    /// Session id, or `""` for host-wide events.
+    pub s: String,
+    pub seq: i64,
+    /// Daemon time, ms since the Unix epoch.
+    pub at: i64,
+    #[serde(flatten)]
+    pub body: EventBody,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "kind")]
+pub enum EventBody {
+    #[serde(rename = "session.updated")]
+    SessionUpdated(SessionSummary),
+    #[serde(rename = "session.connected")]
+    SessionConnected {
+        by: Origin,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        last_prompt: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        last_reply: Option<String>,
+    },
+    #[serde(rename = "session.disconnected")]
+    SessionDisconnected { by: Origin, reason: String },
+    #[serde(rename = "message.user")]
+    MessageUser {
+        origin: Origin,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device: Option<String>,
+        text: String,
+    },
+    #[serde(rename = "message.assistant")]
+    MessageAssistant {
+        #[serde(rename = "final")]
+        is_final: bool,
+        markdown: String,
+    },
+    #[serde(rename = "tool.started")]
+    ToolStarted {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool_use_id: Option<String>,
+        name: String,
+        summary: String,
+        input: Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        diff: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        subagent: bool,
+    },
+    #[serde(rename = "tool.finished")]
+    ToolFinished {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool_use_id: Option<String>,
+        ok: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        excerpt: Option<String>,
+    },
+    #[serde(rename = "approval.requested")]
+    ApprovalRequested {
+        n: i64,
+        tool: String,
+        summary: String,
+        input: Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        diff: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command: Option<String>,
+        options: Vec<Decision>,
+        wait_until: i64,
+        displayable: bool,
+    },
+    #[serde(rename = "approval.resolved")]
+    ApprovalResolved {
+        n: i64,
+        decision: ApprovalResolution,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
+    },
+    #[serde(rename = "turn.updated")]
+    TurnUpdated {
+        state: TurnState,
+        #[serde(rename = "gen")]
+        generation: i64,
+        origin: Origin,
+    },
+    #[serde(rename = "prompt.state")]
+    PromptState {
+        command_id: String,
+        state: PromptState,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        position: Option<usize>,
+    },
+    #[serde(rename = "notice")]
+    Notice {
+        level: NoticeLevel,
+        code: String,
+        text: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Decision {
+    Allow,
+    AllowSession,
+    Deny,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalResolution {
+    Allow,
+    AllowSession,
+    Deny,
+    /// The request went away without a decision (turn ended, session closed, restart).
+    Expired,
+    /// Decided at the PC after it was handed back to the terminal.
+    Pc,
+    /// No longer answerable from devices (timeout, rc off); the PC decides now.
+    HandedBack,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PromptState {
+    Queued,
+    Delivered,
+    Discarded,
+    Rejected,
+    /// Handed to the hook, but no sign yet that the agent received it.
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum NoticeLevel {
+    Info,
+    Warn,
+    Error,
+}
+
+/// A command from a device. `command_id` stays the same on every retry.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Command {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub command_id: String,
+    /// Device clock when the user acted, ms since the Unix epoch.
+    pub sent_at: i64,
+    #[serde(flatten)]
+    pub op: CommandOp,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "op")]
+pub enum CommandOp {
+    #[serde(rename = "prompt.send")]
+    PromptSend {
+        s: String,
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<String>,
+    },
+    #[serde(rename = "approval.decide")]
+    ApprovalDecide {
+        s: String,
+        n: i64,
+        decision: Decision,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    #[serde(rename = "turn.stop")]
+    TurnStop { s: String },
+    #[serde(rename = "session.rc_off")]
+    SessionRcOff { s: String },
+    #[serde(rename = "session.rename")]
+    SessionRename { s: String, label: String },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CommandResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub command_id: String,
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<Value>,
+}
+
+impl CommandResult {
+    pub fn ok(command_id: &str, message: impl Into<Option<String>>) -> Self {
+        Self {
+            id: None,
+            command_id: command_id.to_owned(),
+            ok: true,
+            code: None,
+            message: message.into(),
+            data: None,
+        }
+    }
+
+    pub fn err(command_id: &str, code: &str, message: impl Into<String>) -> Self {
+        Self {
+            id: None,
+            command_id: command_id.to_owned(),
+            ok: false,
+            code: Some(code.to_owned()),
+            message: Some(message.into()),
+            data: None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn event_is_flat_with_kind() {
+        let ev = Event {
+            s: "claude:abc".into(),
+            seq: 3,
+            at: 10,
+            body: EventBody::MessageAssistant {
+                is_final: true,
+                markdown: "done".into(),
+            },
+        };
+        let v = serde_json::to_value(ServerMessage::Event(ev.clone())).unwrap();
+        assert_eq!(
+            v,
+            json!({"t":"event","s":"claude:abc","seq":3,"at":10,"kind":"message.assistant","final":true,"markdown":"done"})
+        );
+        let back: ServerMessage = serde_json::from_value(v).unwrap();
+        assert_eq!(back, ServerMessage::Event(ev));
+    }
+
+    #[test]
+    fn command_round_trip() {
+        let raw = json!({"t":"cmd","id":"1","command_id":"c1","sent_at":5,"op":"approval.decide","s":"claude:x","n":2,"decision":"allow_session"});
+        let msg: ClientMessage = serde_json::from_value(raw.clone()).unwrap();
+        match &msg {
+            ClientMessage::Cmd(Command {
+                op: CommandOp::ApprovalDecide { n, decision, .. },
+                ..
+            }) => {
+                assert_eq!(*n, 2);
+                assert_eq!(*decision, Decision::AllowSession);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        assert_eq!(serde_json::to_value(&msg).unwrap(), raw);
+    }
+
+    #[test]
+    fn hello_defaults() {
+        let msg: ClientMessage =
+            serde_json::from_value(json!({"t":"hello","app":{"version":"dev"},"clock":1})).unwrap();
+        let ClientMessage::Hello(h) = msg else {
+            panic!()
+        };
+        assert!(h.resume.sessions.is_empty());
+    }
+}
