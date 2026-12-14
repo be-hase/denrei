@@ -39,7 +39,7 @@ pub struct PairSlot {
 
 /// At most one pairing at a time.
 #[derive(Clone, Default)]
-pub struct Pairing(Arc<Mutex<Option<PairSlot>>>);
+pub struct Pairing(Arc<Mutex<Option<PairSlot>>>, Arc<tokio::sync::Mutex<()>>);
 
 impl Pairing {
     fn lock(&self) -> std::sync::MutexGuard<'_, Option<PairSlot>> {
@@ -121,6 +121,12 @@ impl Pairing {
             }
             _ => false,
         }
+    }
+
+    /// Held from adding a device until it is confirmed or taken back, so two attempts never
+    /// overlap (a replaced ticket's task may still be finishing).
+    pub async fn enrolling(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        self.1.clone().lock_owned().await
     }
 
     /// Runs `add` while `ticket` is still the open, uncancelled pairing: a newer `rca pair`

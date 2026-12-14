@@ -880,6 +880,8 @@ impl PeerTask {
             revoked_at: None,
             last_seen_at: None,
         };
+        // One enrollment at a time, until it is confirmed or taken back.
+        let enrolling = self.ctx.pairing.enrolling().await;
         // Atomic with the ticket check: a newer `rca pair` can't slip in between.
         let previous = self
             .ctx
@@ -902,14 +904,20 @@ impl PeerTask {
             self.take_back(&rec, previous).await;
             return Err(e);
         }
-        Ok(Enrolled { rec, previous })
+        Ok(Enrolled {
+            rec,
+            previous,
+            _enrolling: enrolling,
+        })
     }
 }
 
-/// A device added by pairing, with the record it replaced.
+/// A device added by pairing, with the record it replaced. Holds the enrollment turn until
+/// the device has its answer (or the enrollment is taken back).
 struct Enrolled {
     rec: DeviceRec,
     previous: Option<DeviceRec>,
+    _enrolling: tokio::sync::OwnedMutexGuard<()>,
 }
 
 /// An outbound message too large for one record (an inbound one ends the channel instead).

@@ -87,7 +87,7 @@ The daemon checks that the id of `sign_key` is the `device_id` of the handshake 
 {"t": "paired", "ok": true, "host": {"id": "<host_id>", "name": "my-mac", "box_key": "<base64url>"}}
 ```
 
-or `{"t": "paired", "ok": false, "message": "…"}`. The daemon answers `ok` only after the relay holds the device list with the new device, so the device can connect in device mode at once. Either way the daemon then closes the ticket, which ends the pairing connection. Names are 1 to 64 characters without control characters.
+or `{"t": "paired", "ok": false, "message": "…"}`. The daemon answers `ok` only after the relay holds the device list with the new device, so the device can connect in device mode at once. Either way the daemon then closes the ticket, which ends the pairing connection. If the daemon cannot send the `ok` answer, it takes the enrollment back (the device's earlier record returns, or the new one is revoked). An answer that was sent but never read leaves the device paired at the Mac; pairing it again replaces the record, and `rca devices revoke` removes it. Enrollments run one at a time. Names are 1 to 64 characters without control characters.
 
 ### Events (daemon → device)
 

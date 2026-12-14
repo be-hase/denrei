@@ -323,7 +323,8 @@ fn pair(paths: &Paths) -> anyhow::Result<ExitCode> {
         match input {
             Input::Answer(answer) => {
                 let ok = matches!(answer.trim(), "y" | "Y" | "yes");
-                send(&mut w, &LocalRequest::PairConfirm { ok })?;
+                // A late answer may find the pairing already over: its reply still comes.
+                let _ = send(&mut w, &LocalRequest::PairConfirm { ok });
             }
             Input::Reply(reply) => match reply? {
                 LocalReply::PairTicket { link, expires_in } => {

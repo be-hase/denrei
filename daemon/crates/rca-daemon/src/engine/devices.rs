@@ -70,8 +70,8 @@ impl Engine {
 
     /// Takes back an `add_device` whose pairing didn't complete: the earlier record of the
     /// same device comes back as it was, or a new device is revoked.
-    /// Does nothing if the record changed since (renamed, revoked, paired again): a later
-    /// decision stands.
+    /// The attempt is known by its `added_at`. Does nothing if the device was revoked or
+    /// paired again since: a later decision stands. A rename is kept.
     pub fn undo_add_device(
         &mut self,
         added: &DeviceRec,
@@ -79,10 +79,10 @@ impl Engine {
     ) -> anyhow::Result<()> {
         let id = added.id.as_str();
         let current = self.devices()?.into_iter().find(|d| d.id == id);
-        let unchanged = current.is_some_and(|c| {
-            c.revoked_at.is_none() && c.added_at == added.added_at && c.name == added.name
-        });
-        if !unchanged {
+        let Some(mut current) = current else {
+            return Ok(());
+        };
+        if current.revoked_at.is_some() || current.added_at != added.added_at {
             return Ok(());
         }
         match previous {
@@ -90,11 +90,20 @@ impl Engine {
                 if prev.revoked_at.is_some() {
                     self.revoked_devices.insert(prev.id.clone());
                 }
-                self.store.put_device(&prev)?;
-                self.bump_list_version()
+                // A rename made meanwhile is kept.
+                let renamed = (current.name != added.name).then_some(current.name);
+                current = prev;
+                if let Some(name) = renamed {
+                    current.name = name;
+                }
             }
-            None => self.revoke_device(id).map(|_| ()),
+            None => {
+                current.revoked_at = Some(now_ms());
+                self.revoked_devices.insert(current.id.clone());
+            }
         }
+        self.store.put_device(&current)?;
+        self.bump_list_version()
     }
 
     /// Finds an active device by name or id.
@@ -273,6 +282,12 @@ mod tests {
         e.undo_add_device(&again, prev.clone()).unwrap();
         assert_eq!(e.active_device(&b.id).unwrap().name, "pad");
         assert!(!e.device_revoked(&b.id));
+        // Renamed meanwhile: still taken back, keeping the name.
+        let c = rec("cam");
+        let none = e.add_device(c.clone()).unwrap();
+        e.rename_device(&c.id, "camera").unwrap();
+        e.undo_add_device(&c, none).unwrap();
+        assert!(e.active_device(&c.id).is_none());
         // Revoked meanwhile: the revocation stands.
         e.add_device(again.clone()).unwrap();
         e.revoke_device(&b.id).unwrap();
