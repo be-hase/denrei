@@ -1,0 +1,186 @@
+{
+  "about": "rca/1 test vectors. Keys: secret = SHA-256(\"rca-test-vector/\" || label). ECDSA signatures here are deterministic (RFC 6979), but implementations may sign with random k: check them with verify, not by comparison. HPKE encapsulation is randomized: open the sealed vectors, don't recreate them.",
+  "handshakes": [
+    {
+      "channel_id": "4398b1e1148a5e7d0d52f1b5544fafb4",
+      "device": "device",
+      "eD_secret": "f6275c6e8f3619c7bb629ba6ccdf35525e6c4bfcde5541a70a87a804afa8ec2a",
+      "eH_secret": "17bb7421c4abac02d43cfd716bbfc0cff52ed56bc30aa638474b899c15849f5a",
+      "ecdh": "0f061384e29f3247ce578336b70fa04ccda47115ab0165ef04f6dcba2dc0f19d",
+      "fingerprint": [
+        "bounce",
+        "oyster",
+        "ocean",
+        "mint",
+        "rocket",
+        "grape"
+      ],
+      "host": "host",
+      "k_d2h": "053176bfda09c91ad4cb63aa81ff1fe0851bfcfe6b5fb2ded00933c1ded1a376",
+      "k_h2d": "af1667af1811203c82e32204b2286077d48de583c7a350daa238a7264687d68f",
+      "m1": "010100c2829511d99b4bb5082632139e40e64b04465baa302eb6a2674046e264ce03931f3ae916ed1529b8a56b28459277b5901f03a6897c196a68b9a862a04dd606b7d923ae45703e8a9ddbb9e8a948fe5caec86502490b09a11cbc03295a15218edc35ae2c14b7f9edd7ccc501f8a82c823b4b",
+      "m2": "02044adee1fe379c5ba0fdea6b4378c0cc7c5ef6a0ea3269a17ba292c0133e22dba156a10ce0132c0368af4568b8c379c1eab7cdccad35c267b473d6a6ec8d7762dc3c14c2d350f128b626fcd149dcd9c5c57453905d27397bfdaf8cdbbd32102b3cf7ff0bdb03f3e269a9ebef1f6b1250c1585a9e81ac52ea84c6dd309177d308ff1c101fe362a47e77086b0628686400e95f2d1bdcb4e504495ebc9f93b6fa703b",
+      "m3": "03f18f9e98743658c59a44158a0cbfdb85233d9640a4503547934b3a8fd94b45856166404575ea971b41a5d6fdb8b3ae0868562a98b1a90fe0d806029d90299084",
+      "mode": 0,
+      "nD": "6502490b09a11cbc03295a15218edc35ae2c14b7f9edd7ccc501f8a82c823b4b",
+      "nH": "3c14c2d350f128b626fcd149dcd9c5c57453905d27397bfdaf8cdbbd32102b3c",
+      "name": "device",
+      "records": [
+        {
+          "ack": 0,
+          "dir": "d2h",
+          "plaintext": "7b2274223a2268656c6c6f227d",
+          "record": "0400000000000000000000000000000000fee21bb525cfd6e80a3400b134cb6a5b53083422e6ec4afa6aef5e0705",
+          "seq": 0
+        },
+        {
+          "ack": 0,
+          "dir": "d2h",
+          "plaintext": "7365636f6e64",
+          "record": "0400000000000000010000000000000000c32873ac6cbea93e30ce410345e55f6e657c98e0cebd",
+          "seq": 1
+        },
+        {
+          "ack": 2,
+          "dir": "h2d",
+          "plaintext": "",
+          "record": "040000000000000000000000000000000229adc0ae26441b3e388b9d85b695c9f4",
+          "seq": 0
+        },
+        {
+          "ack": 1,
+          "dir": "d2h",
+          "plaintext": "61667465722061636b",
+          "record": "04000000000000000200000000000000010a9598b5531e914387751cdde3018184c0b11b82a2a44bfc53",
+          "seq": 2
+        }
+      ],
+      "resume": "e32de543dcbadbc937c8f251ed7bb469cafe033289d374e83a103a2798578606",
+      "th2": "94476aee5f2d7924db9ffc547a8c6e865c0b29a4209c76b769308dfa85af1ef0",
+      "th3": "3164f0b78bb7c16d9801c2e79ab9180b1e15568e61a68d7141c32a55b9896631"
+    },
+    {
+      "channel_id": "cb36948f25789c1d5feff75c495212f6",
+      "device": "device",
+      "eD_secret": "cafceaa47512288f9dc7619b5728270b2e12187159538f3c0ee26985043eb98c",
+      "eH_secret": "71b2cba2d1a926b22375ef5e256fd3aef3b345fac07fbb48cedaee98fa6f3774",
+      "ecdh": "806ea432887f257025504cdd5636712bfef6a488249f5af932ae5a05f3460421",
+      "fingerprint": [
+        "fox",
+        "geyser",
+        "channel",
+        "shadow",
+        "mint",
+        "quartz"
+      ],
+      "host": "host",
+      "k_d2h": "6ea668dcab4ab8d82412866e4d12ad13762a04476aede16a7a678ea7626791df",
+      "k_h2d": "b2a25b74f7305a23661b4d849f549c13f1e8f835e4628b5be516897fa35032fd",
+      "m1": "010101c2829511d99b4bb5082632139e40e64b04b562fddd9c7c04c174e14478c839a6ea62fed836b39d24f80a6c8c81df30eca0bd8e06799b22aa5c47830397ff7e659337fddf0ae6a460168b850f62813ce25d4c683b482e9877045da211867c2b157d71831943a5c09947fbfa8c53f090ad00",
+      "m2": "020457a999464201a1d2219a1c7136f7d944ef116d4262c16b47897c1777a5b92f748260c9257682c34656a2889d470e57346c2e4473e0b0c48079203a2fc5969dbdbda1626ad1fc365bba4480508d00bab9fb51efec53d78029a8a078240b6954d0b4808c3d256fcc29080ecc9a1d5ef7957a800a0967f108354bedf545eb9d22452ad6fd707f11639340d7f345dbad6e777672b6ea0462d17cd4a93f1d266008c4",
+      "m3": "03cebdd556f9ab4efed410acbaca8f798cf7e40f6ee7e7f66d48183b5082289fe6",
+      "mode": 1,
+      "nD": "4c683b482e9877045da211867c2b157d71831943a5c09947fbfa8c53f090ad00",
+      "nH": "bda1626ad1fc365bba4480508d00bab9fb51efec53d78029a8a078240b6954d0",
+      "name": "pairing",
+      "pairing_proof": "43d72c3b11fe5b7bfce623ec80c655d7f1c6b1d9c33f5ffabbca328c13ac0a03d82d4ed6c2d30e678aaadace80f4050dc10a9743eae6fbd9657c479b249a508b",
+      "records": [
+        {
+          "ack": 0,
+          "dir": "d2h",
+          "plaintext": "7b2274223a2268656c6c6f227d",
+          "record": "040000000000000000000000000000000002ea6ff78407b4d9036e103afb584552f4ef5ce47cbfe67865213d8501",
+          "seq": 0
+        },
+        {
+          "ack": 0,
+          "dir": "d2h",
+          "plaintext": "7365636f6e64",
+          "record": "040000000000000001000000000000000082f647e0d29d8bb7af8c58b7e860e1d2654a06922297",
+          "seq": 1
+        },
+        {
+          "ack": 2,
+          "dir": "h2d",
+          "plaintext": "",
+          "record": "0400000000000000000000000000000002a3ac1e8f414015a26e904a9d46e43a7a",
+          "seq": 0
+        },
+        {
+          "ack": 1,
+          "dir": "d2h",
+          "plaintext": "61667465722061636b",
+          "record": "0400000000000000020000000000000001cf69a5454e8134e3268e675b482f76286d88a71888cbcb1563",
+          "seq": 2
+        }
+      ],
+      "resume": "75ae28b167efc6737cb7ec7d718e123ab44a20105e28b5bff26f161da0055cb1",
+      "th2": "3ca5dab6329d63d7442aaf010c49ec287847a0130372de9760fc559115464950",
+      "th3": "b7fe9820a72e2fe4211bc6f07877445ebb2b264f5807bd91c641d3ade9e0469d",
+      "ticket": "4efd9c04b63568eda5d4fe605b57c750a0b7e51ffeb56ca5d6b77b1843b5ca3d",
+      "ticket_hash": "cdc6117d075a80da6fee1ce80bfc89810780229ceafbe4e072d59bff6c6bdf52"
+    }
+  ],
+  "keys": [
+    {
+      "id": "p3twwye5wrxk74v4ermeatgagm",
+      "id_hex": "7ee76b609db46eaff2bc2458404cc033",
+      "label": "host",
+      "public": "049f2a7f710120cd09b1d230595bbc43cdbe09e2df3036b5b6ea146d0e4788d8a7b36f3a3a208b5844fe7de86662a24afa7c75e31f9933b78253a378ee09728fa7",
+      "secret": "aaf735fc5baea532fabe5b28cf2e445e452259b046bc105347150151487a5973"
+    },
+    {
+      "id": "ykbjkeoztnf3kcbggijz4qhgjm",
+      "id_hex": "c2829511d99b4bb5082632139e40e64b",
+      "label": "device",
+      "public": "04420423ec04a69eabfb001c198917576fe77a8186a457bf51f0bc6269e094c863d0391fbe7029ee9f24beed0862b3f2c767cd8816ea135e6b35e4ed68c186621b",
+      "secret": "7b0cf5d9e7a78748259ff4375c93cce00910df9e4087782c7faab7d4562f871b"
+    }
+  ],
+  "relay": {
+    "challenge": "87ec4f1b2c205c6f2f1c342e21da1e9a71f5312255c271c18a9859eb062e9143",
+    "device_auth_message": "7263612d72656c61792d617574682d76317ee76b609db46eaff2bc2458404cc033c2829511d99b4bb5082632139e40e64b87ec4f1b2c205c6f2f1c342e21da1e9a71f5312255c271c18a9859eb062e9143",
+    "device_auth_sig": "ca41c2a8b9c8d7f331549a6e52140114f03493a3c38cb1cb2a6c1a52ebf07f39f58a52284e22705e96da06c30940e228af9835e543533b619918eeeb64ca74e6",
+    "device_list": "{\"devices\":[{\"id\":\"ykbjkeoztnf3kcbggijz4qhgjm\",\"key\":\"BEIEI-wEpp6r-wAcGYkXV2_neoGGpFe_UfC8YmnglMhj0DkfvnAp7p8kvu0IYrPyx2fNiBbqE15rNeTtaMGGYhs\",\"revoked\":false}],\"host\":\"p3twwye5wrxk74v4ermeatgagm\",\"version\":1}",
+    "device_list_message": "7263612d646576696365732f317ee76b609db46eaff2bc2458404cc0337b2264657669636573223a5b7b226964223a22796b626a6b656f7a746e66336b63626767696a7a347168676a6d222c226b6579223a2242454945492d7745707036722d77416347596b5856325f6e656f47477046655f55664338596d6e676c4d686a30446b66766e41703770386b76753049597250797832664e69426271453135724e655474614d4747596873222c227265766f6b6564223a66616c73657d5d2c22686f7374223a2270337477777965357772786b3734763465726d6561746761676d222c2276657273696f6e223a317d",
+    "device_list_sig": "dcee21f43e5c46eff265f61a825817dab6ec8e8b30a3b5d293be9b7c791205f7a4b8976b34673d48b279f0454fbc2ff4b22685a808716c566dff8688353d0a6a",
+    "frames": [
+      {
+        "flags": 0,
+        "frame": "0100c56ed932aec3e9abba57882990ff3a28047061796c6f6164",
+        "kind": 1,
+        "payload": "047061796c6f6164",
+        "peer": "c56ed932aec3e9abba57882990ff3a28"
+      },
+      {
+        "flags": 0,
+        "frame": "0200c56ed932aec3e9abba57882990ff3a287b2274223a2270656572222c2270656572223a227976786e736d766f79707532786f73787261757a62377a326661222c22646576696365223a22796b626a6b656f7a746e66336b63626767696a7a347168676a6d222c226f6e6c696e65223a747275652c2270616972696e67223a66616c73657d",
+        "kind": 2,
+        "payload": "7b2274223a2270656572222c2270656572223a227976786e736d766f79707532786f73787261757a62377a326661222c22646576696365223a22796b626a6b656f7a746e66336b63626767696a7a347168676a6d222c226f6e6c696e65223a747275652c2270616972696e67223a66616c73657d",
+        "peer": "c56ed932aec3e9abba57882990ff3a28"
+      }
+    ],
+    "host_auth_message": "7263612d72656c61792d617574682d76317ee76b609db46eaff2bc2458404cc0337ee76b609db46eaff2bc2458404cc03387ec4f1b2c205c6f2f1c342e21da1e9a71f5312255c271c18a9859eb062e9143",
+    "host_auth_sig": "26878e5e3c48f2bde0fce4ce1b10fb0fd747ba220065f4dc722f4faf3a2af4178f2d9f03f0424c1df2a814d12565ec48ba2bcf931a70f5ae83588b0c011144b0"
+  },
+  "sealed": [
+    {
+      "info": "7263612d7365616c65642f317ee76b609db46eaff2bc2458404cc033c2829511d99b4bb5082632139e40e64b",
+      "kind": "command",
+      "payload": "7b226f70223a22617070726f76616c2e646563696465222c226e223a337d",
+      "recipient_box_public": "04966b51acda4517645dacaccacdf658a9730bf4430069abd6768d49e9ff0f8aa20f5ea6171ead1b028ca82918c2e2c0725fefab1e2354862b5d0274a038298d15",
+      "recipient_box_secret": "f4b448baa856ea0668d7d2a9d50016f4ac702ea785c164c225b4e6f5c0a7467b",
+      "sealed": "045dd9648d17b9a348a873336504972b43039982b3519f80a68016463034ffc61d586f7bcd2ff4a2009c4bc110fa2be3f3fe6fe52ef3adfbb04b647733f89f3b54adae02a29c8d345801bdbaec9203b301ac16e3e48e7ea48835e5be2757c54e3ee789229121a9bc131dd7a74c1d6378b12ab5d7386b39ea708350ba2190dc6e0aabd33652e07d7ba48d7f175faf54a8553d4eadb79afb575a836ff31755dc351a2fe40fbbf12c3c6312985bb3355401e95430",
+      "sender": "device"
+    },
+    {
+      "info": "7263612d707573682f317ee76b609db46eaff2bc2458404cc033c2829511d99b4bb5082632139e40e64b",
+      "kind": "push",
+      "payload": "7b2274223a22617070726f76616c222c226e223a337d",
+      "recipient_box_public": "04aa7736d8fb4343a51f33b632cd91e50095dfbb792c7579b8d11341137ea871278de0fba2cf1cc0833994691acd41de4c90ad57ccacac31a2597daa467ce4a261",
+      "recipient_box_secret": "359a51a1c8d63c0d4ef9b878e2f6c12c3e1e83c8043b63cd8cac008bad2435aa",
+      "sealed": "04613a00a11fac7b713c3dbe9699382015b32bdb734565fc7d629dac63591a23f312582e02f4f2d2233d1ed0593280940a37ddd6038dc5a3179714a32477fe6dc43c5f9bea181d1cc680e05a07a738f7483c729e13bcaf66c0a5e01285307c3b427809696a7e7f8649c49439917b07ef0fde969b1d0ca41ecd91af162634970688aa913d2547c8ee9c7d21d901a70ae61de32316ba6f92a0cd6e8e95f4075ba49d4447e335061cd2018600",
+      "sender": "host"
+    }
+  ]
+}

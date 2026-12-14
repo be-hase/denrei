@@ -78,7 +78,8 @@ pub fn seal(
     hpke_seal(recipient_box, &info, &plaintext, rng)
 }
 
-/// Opens a signed payload and checks the sender's signature.
+/// Opens a signed payload and checks the sender's signature. The sender must be the party
+/// whose id is in `info`: the device for commands, the host for pushes.
 pub fn open(
     kind: Kind,
     host_id: &Id,
@@ -87,13 +88,20 @@ pub fn open(
     recipient_box_secret: &[u8],
     sealed: &[u8],
 ) -> Result<Vec<u8>, ProtoError> {
+    let sender_id = match kind {
+        Kind::Command => device_id,
+        Kind::Push => host_id,
+    };
+    if crate::ids::id_of(sender) != *sender_id {
+        return Err(ProtoError::BadSignature);
+    }
     let info = info(kind, host_id, device_id);
     let pt = hpke_open(recipient_box_secret, &info, sealed)?;
     if pt.len() < 4 + 64 {
         return Err(ProtoError::Malformed("sealed plaintext"));
     }
     let len = u32::from_be_bytes(pt[..4].try_into().expect("4 bytes")) as usize;
-    if pt.len() != 4 + len + 64 {
+    if len != pt.len() - 4 - 64 {
         return Err(ProtoError::Malformed("sealed plaintext"));
     }
     let (payload, sig) = (&pt[4..4 + len], &pt[4 + len..]);

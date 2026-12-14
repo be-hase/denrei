@@ -40,6 +40,10 @@ pub const MSG_ABORT: u8 = 0x0f;
 /// Largest plaintext of one record.
 pub const MAX_RECORD_PLAINTEXT: usize = 256 * 1024;
 
+/// Records per direction before the channel must be replaced by a new handshake. Far below
+/// AES-GCM's limits and the nonce space, so a nonce is never reused under one key.
+pub const MAX_RECORDS: u64 = 1 << 32;
+
 const M1_LEN: usize = 1 + 1 + 1 + 16 + 65 + 32;
 const M2_LEN: usize = 1 + 65 + 32 + 64;
 
@@ -288,6 +292,9 @@ impl Channel {
         if plaintext.len() > MAX_RECORD_PLAINTEXT {
             return Err(ProtoError::TooLarge);
         }
+        if self.send_seq >= MAX_RECORDS {
+            return Err(ProtoError::Exhausted);
+        }
         let (seq, ack) = (self.send_seq, self.recv_next);
         let aad = self.aad(seq, ack);
         let ct = self
@@ -304,12 +311,16 @@ impl Channel {
     }
 
     /// Decrypts a record. Returns `None` for a duplicate (already received).
+    ///
+    /// Only records are accepted: a cleartext abort is a handshake message, and on an
+    /// established channel anyone on the path could forge one. Close reasons travel inside
+    /// records.
     pub fn open(&mut self, record: &[u8]) -> Result<Option<Vec<u8>>, ProtoError> {
-        if record.first() == Some(&MSG_ABORT) {
-            return Err(ProtoError::Aborted(String::from_utf8_lossy(&record[1..]).into_owned()));
-        }
         if record.len() < 17 + 16 || record[0] != MSG_RECORD {
             return Err(ProtoError::Malformed("record"));
+        }
+        if record.len() > 17 + MAX_RECORD_PLAINTEXT + 16 {
+            return Err(ProtoError::TooLarge);
         }
         let seq = u64::from_be_bytes(record[1..9].try_into().expect("8 bytes"));
         let ack = u64::from_be_bytes(record[9..17].try_into().expect("8 bytes"));
@@ -319,11 +330,18 @@ impl Channel {
         if seq > self.recv_next {
             return Err(ProtoError::OutOfOrder);
         }
+        if self.recv_next >= MAX_RECORDS {
+            return Err(ProtoError::Exhausted);
+        }
         let aad = self.aad(seq, ack);
         let pt = self
             .recv
             .decrypt(Nonce::from_slice(&Self::nonce(seq)), Payload { msg: &record[17..], aad: &aad })
             .map_err(|_| ProtoError::Crypto)?;
+        // `ack` is the next seq the peer expects from us: it can't exceed what we sent.
+        if ack > self.send_seq {
+            return Err(ProtoError::Malformed("ack"));
+        }
         self.recv_next += 1;
         self.peer_ack = self.peer_ack.max(ack);
         Ok(Some(pt))
@@ -346,7 +364,16 @@ pub fn pairing_proof(device_key: &SigningKey, th3: &[u8; 32]) -> [u8; 64] {
     sign(device_key, &[b"rca-pair/1".as_slice(), th3].concat())
 }
 
-pub fn verify_pairing_proof(device_key: &VerifyingKey, th3: &[u8; 32], sig: &[u8]) -> Result<(), ProtoError> {
+/// Checks the proof, and that the key is the one behind the device id the handshake used.
+pub fn verify_pairing_proof(
+    device_id: &Id,
+    device_key: &VerifyingKey,
+    th3: &[u8; 32],
+    sig: &[u8],
+) -> Result<(), ProtoError> {
+    if id_of(device_key) != *device_id {
+        return Err(ProtoError::BadSignature);
+    }
     verify(device_key, &[b"rca-pair/1".as_slice(), th3].concat(), sig)
 }
 
@@ -383,6 +410,24 @@ mod tests {
         let mut bad = dc.seal(b"x").unwrap();
         *bad.last_mut().unwrap() ^= 1;
         assert!(hc.open(&bad).is_err());
+        assert!(matches!(dc.open(&abort("forged")), Err(ProtoError::Malformed(_))));
+    }
+
+    #[test]
+    fn rejects_acks_beyond_what_was_sent() {
+        let (host, device) = pair();
+        let device_id = id_of(device.verifying_key());
+        let (d, m1) = DeviceHandshake::start(Mode::Device, *host.verifying_key(), device_id, Ephemeral::random(&mut OsRng));
+        let (h, m2) = HostHandshake::respond(&host, &m1, Ephemeral::random(&mut OsRng)).unwrap();
+        let (m3, mut dc) = d.finish(&m2, DeviceAuth::Key(&device)).unwrap();
+        let mut hc = h.finish(&m3, HostCheck::Key(device.verifying_key())).unwrap();
+        // The host claims to have received a record the device never sent.
+        hc.recv_next = 1;
+        let r = hc.seal(b"x").unwrap();
+        assert!(matches!(dc.open(&r), Err(ProtoError::Malformed("ack"))));
+        let mut big = r.clone();
+        big.resize(17 + MAX_RECORD_PLAINTEXT + 17, 0);
+        assert!(matches!(dc.open(&big), Err(ProtoError::TooLarge)));
     }
 
     #[test]
@@ -411,7 +456,10 @@ mod tests {
         let (m3, dc) = d.finish(&m2, DeviceAuth::Ticket(&ticket)).unwrap();
         let hc = h.finish(&m3, HostCheck::Ticket(&ticket)).unwrap();
         let proof = pairing_proof(&device, &dc.th3);
-        verify_pairing_proof(device.verifying_key(), &hc.th3, &proof).unwrap();
+        verify_pairing_proof(&device_id, device.verifying_key(), &hc.th3, &proof).unwrap();
+        let other = SigningKey::random(&mut OsRng);
+        let proof = pairing_proof(&other, &dc.th3);
+        assert!(verify_pairing_proof(&device_id, other.verifying_key(), &hc.th3, &proof).is_err());
 
         let (d, m1) = DeviceHandshake::start(Mode::Pairing, *host.verifying_key(), device_id, Ephemeral::random(&mut OsRng));
         let (h, m2) = HostHandshake::respond(&host, &m1, Ephemeral::random(&mut OsRng)).unwrap();

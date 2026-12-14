@@ -33,6 +33,8 @@ pub enum ProtoError {
     Version(u8),
     #[error("the peer aborted the handshake: {0}")]
     Aborted(String),
+    #[error("the channel has carried its maximum number of records")]
+    Exhausted,
 }
 
 /// Protocol identifier carried in handshakes.

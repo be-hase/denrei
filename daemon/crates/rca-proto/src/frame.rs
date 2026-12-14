@@ -36,7 +36,9 @@ impl Frame {
         Self { kind: KIND_CONTROL, flags: 0, peer, payload: serde_json::to_vec(msg).expect("serializable") }
     }
 
+    /// Callers keep payloads within `MAX_PAYLOAD`: records are at most 256 KiB plus 33 bytes.
     pub fn encode(&self) -> Vec<u8> {
+        debug_assert!(self.payload.len() <= MAX_PAYLOAD);
         let mut out = Vec::with_capacity(18 + self.payload.len());
         out.push(self.kind);
         out.push(self.flags);
@@ -51,6 +53,9 @@ impl Frame {
         }
         if bytes.len() - 18 > MAX_PAYLOAD {
             return Err(ProtoError::TooLarge);
+        }
+        if !matches!(bytes[0], KIND_DATA | KIND_CONTROL) {
+            return Err(ProtoError::Malformed("frame kind"));
         }
         Ok(Self {
             kind: bytes[0],
@@ -81,6 +86,8 @@ pub enum Control {
         key: Option<String>,
         sig: String,
     },
+    /// Device → relay on `/pair`: the pairing ticket hash, SHA-256(T), base64url.
+    PairAuth { hash: String },
     /// Relay → endpoint: authenticated.
     Ready {
         #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -47,7 +47,7 @@ The relay's operator (the owner's Cloudflare account) can see metadata: host and
 
    A copyable link with the same content is printed below the QR code, for pairing an iPad that can't scan a screen.
 2. The app scans the QR code and checks that `host` matches `hk`. It connects to `/pair` with `SHA-256(T)` and runs the pairing handshake (below). The host key from the QR code is pinned, so the relay can't intercept.
-3. Inside the new channel, the device sends its name, model, signing and box public keys, and a signature with the new signing key (proof of possession).
+3. Inside the new channel, the device sends its name, model, signing and box public keys, and a proof of possession: `Sign(device_sign, "rca-pair/1" || TH3)`. The host checks that the signing key's id is the `device_id` the handshake used.
 4. The Mac's terminal shows the device name and a 6-word fingerprint of the handshake transcript. The app shows the same words. The user compares them and presses `y`. Only then is the device added and the signed device list uploaded to the relay. The ticket is consumed either way.
 5. The app stores the host (id, pinned key, relay URL, name) and registers its APNs token with the relay.
 
@@ -58,9 +58,9 @@ Someone who sees the QR code and pairs first doesn't succeed without the `y`, be
 Version `rca-hs/1`, run over any transport ([04-transport](04-transport.md)). It is a SIGMA-style signed ephemeral Diffie–Hellman.
 
 ```
-D → H  m1: device_id, eD (ephemeral P-256), nD (32 bytes)
+D → H  m1: version, mode, device_id, eD (ephemeral P-256), nD (32 bytes)
 H → D  m2: eH, nH, sigH = Sign(host_sign, TH2)
-           TH2 = SHA-256("rca-hs/1" || host_id || device_id || eD || nD || eH || nH)
+           TH2 = SHA-256("rca-hs/1" || mode || host_id || device_id || eD || nD || eH || nH)
 D → H  m3: sigD = Sign(device_sign, TH3)          TH3 = SHA-256(TH2 || sigH)
            (pairing: macD = HMAC-SHA-256(T, TH3) instead of sigD)
 
@@ -71,8 +71,19 @@ channel  = HKDF-Expand(PRK, "rca/1 channel id", 16)
 resume   = HKDF-Expand(PRK, "rca/1 resume", 32)
 ```
 
-- The device verifies `sigH` with the pinned host key. The host verifies `sigD` with the device's key from its own database, and rejects revoked devices.
-- The host sends no application data before `m3` is verified.
+Wire format (each message starts with a type byte, so handshake messages and records share one stream; keys are 65-byte uncompressed SEC1, signatures 64-byte raw `r || s`):
+
+```
+m1     01 | version (1) | mode (0 device, 1 pairing) | device_id (16) | eD (65) | nD (32)
+m2     02 | eH (65) | nH (32) | sigH (64)
+m3     03 | sigD (64), or macD (32) when pairing
+abort  0f | reason (UTF-8), during the handshake only
+```
+
+- The device verifies `sigH` with the pinned host key. The host verifies `sigD` with the device's key from its own database, checks that the key's id is the `device_id` of m1, and rejects revoked devices.
+- `mode` is in the transcript, so a pairing handshake can't be passed off as a device handshake or the reverse.
+- The host sends no application data before `m3` is verified. The first record each side decrypts confirms that the peer derived the same keys.
+- A cleartext `abort` is accepted only while the handshake runs. On an established channel, close reasons travel inside records, so a relay can't forge them.
 - Ephemeral keys give forward secrecy. Channel keys are never stored.
 - **Channel resumption** (moving to another transport, or reconnecting within 10 min while the daemon process is still running): the device sends `channel` and the host answers with a fresh challenge. The device returns `HMAC(resume, "rca/1 resume" || challenge)`. The record state continues ([05-protocol](05-protocol.md#records)). Resumption secrets are kept in memory only.
 
@@ -87,13 +98,14 @@ These are one-shot messages, for when no channel exists:
 | Device → host | Notification actions, Live Activity buttons, share extension | HPKE base mode (RFC 9180), suite DHKEM(P-256, HKDF-SHA256), HKDF-SHA256, AES-256-GCM, to the host box key. `info = "rca-sealed/1" || host_id || device_id`. The plaintext contains the command and a device signature over `info || command` |
 | Host → device | Push payloads | Same suite, to the device box key. `info = "rca-push/1" || host_id || device_id`. The plaintext is signed by the host |
 
-Replays are rejected by `command_id` de-duplication and by a 10-minute window on `sent_at`.
+The plaintext is `len (u32) || payload || Sign(sender, info || payload)`, and the sealed message is `enc (65) || ciphertext`. The receiver checks the signature with the key of the party named in `info`: the device for commands, the host for pushes. Replays are rejected by `command_id` de-duplication and by a 10-minute window on `sent_at`.
 
 ## Relay authorization
 
 - The daemon's WebSocket: a challenge signed with the host signing key, checked against the key stored in `HostRoom`. The first connection stores the key; since `host_id` is derived from it, it can't be replaced.
-- Device WebSockets and requests: signed with the device key, which must be in the current device list. The list is signed by the host and versioned, and older versions are rejected.
-- Pairing WebSocket: `SHA-256(T)` must match the open ticket. It can only reach the daemon, and only for the pairing handshake.
+- Device WebSockets and requests: signed with the device key, which must be in the current device list. The list is signed by the host over `"rca-devices/1" || host_id || list`, where `list` is the exact JSON text uploaded, and versioned: a version not above the stored one is rejected.
+- Pairing WebSocket: `SHA-256(T)` must match the open ticket. The relay never sees `T` itself, which keys the pairing MAC. The connection can only reach the daemon, at most one is open at a time, and it is closed after 10 minutes.
+- A relay can be limited to the user's own host ids (`RCA_HOSTS`), so nobody else can use it.
 - Revoking a device (`rca devices revoke <name>`) uploads a new list, closes the device's connections and deletes its push tokens on the relay.
 
 ## Unsafe modes

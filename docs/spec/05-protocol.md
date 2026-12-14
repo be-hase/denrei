@@ -20,13 +20,16 @@ Protocol version: `rca/1`. The handshake carries the version. A major mismatch f
 After the handshake, each frame payload is one record:
 
 ```
+u8   type        0x04
 u64  seq         per direction, starting at 0. Also the AES-GCM nonce counter
-u64  ack         highest seq received from the peer (cumulative)
+u64  ack         the next seq expected from the peer: every seq below it was received
 ...  ciphertext  AES-256-GCM(key_dir, nonce = 4 zero bytes || seq, aad = "rca/1" || channel_id || seq || ack)
 ```
 
+Integers are big-endian. `ack` is exclusive: `ack = 3` acknowledges seq 0, 1 and 2. A record whose `ack` is above the number of records the receiver has sent is invalid. A channel carries at most 2^32 records per direction; after that a new handshake is required.
+
 - Each side keeps sent records until the peer acknowledges them, up to 8 MiB. Above that it stops reading application input from the peer until acknowledgements come back.
-- On a transport switch or reconnect with the same channel (channel resumption, see 06), the sender retransmits from the peer's last acknowledged `seq`. Duplicates (`seq` ≤ the highest received) are dropped.
+- On a transport switch or reconnect with the same channel (channel resumption, see 06), the sender retransmits from the peer's `ack`, reusing the original record bytes. Duplicates (`seq` below the next expected) are dropped; a gap (`seq` above it) is an error that ends the channel. Retransmission arrives with channel resumption (M9); until then a reconnect makes a new channel.
 - If the channel can't be resumed (the daemon restarted, or the device was away longer than the resumption window of 10 min), a new handshake creates a new channel. Application-level resume (`hello`) then fills the gap from the event log.
 - Each plaintext is one application message (UTF-8 JSON), at most 256 KiB. Larger content uses chunks.
 
@@ -112,9 +115,11 @@ Allowed commands in sealed messages: `prompt.send` (without attachments; the sha
 
 ## Test vectors
 
-`protocol/vectors/` holds JSON files with fixed keys and nonces:
+`protocol/vectors/rca-1.json` is built from fixed keys and nonces (each secret is `SHA-256("rca-test-vector/" || label)`), by the `rca-proto` test `vectors`:
 
-- handshake transcripts and the derived keys
-- record encryption (including a transport switch with retransmission)
-- sealed messages (HPKE base mode, P-256)
-- the canonical byte strings that are signed (device list, push requests, relay auth)
+- handshake transcripts (device and pairing mode), the derived keys and the fingerprint words
+- record encryption in both directions, with acknowledgements
+- sealed messages (HPKE base mode, P-256), as ciphertexts to open
+- the canonical byte strings that are signed (relay auth, device list) and relay frames
+
+ECDSA signatures in the file happen to be deterministic, but implementations may sign with a random nonce: check signatures by verifying them, not by comparing bytes. HPKE encapsulation is randomized, so sealed vectors are opened, not recreated. `RCA_UPDATE_VECTORS=1 cargo test -p rca-proto --test vectors` rewrites the file after a deliberate change.
