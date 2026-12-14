@@ -323,14 +323,15 @@ async fn connect(paths: &Paths, relay: bool) -> anyhow::Result<Conn> {
     Ok(Conn::Local(Lines::new(rd), wr))
 }
 
-async fn hello(conn: &mut Conn, resume: Resume) -> anyhow::Result<rca_proto::Welcome> {
+async fn hello(conn: &mut Conn, history: i64) -> anyhow::Result<rca_proto::Welcome> {
     let hello = Hello {
         app: AppInfo {
             version: env!("CARGO_PKG_VERSION").into(),
             build: None,
         },
         clock: now_ms(),
-        resume,
+        resume: Resume::default(),
+        want: rca_proto::Want { history },
     };
     conn.send(&ClientMessage::Hello(hello)).await?;
     let line = conn
@@ -345,23 +346,8 @@ async fn hello(conn: &mut Conn, resume: Resume) -> anyhow::Result<rca_proto::Wel
 
 pub async fn run(opts: Options) -> anyhow::Result<()> {
     let paths = Paths::from_env();
-    // First connection: learn the sessions, so the second one can ask for recent history.
-    let resume = if opts.history > 0 {
-        let mut conn = connect(&paths, opts.relay).await?;
-        let w = hello(&mut conn, Resume::default()).await?;
-        Resume {
-            host: None,
-            sessions: w
-                .sessions
-                .iter()
-                .map(|s| (s.id.clone(), (s.last_seq - opts.history).max(0)))
-                .collect(),
-        }
-    } else {
-        Resume::default()
-    };
     let mut conn = connect(&paths, opts.relay).await?;
-    let welcome = hello(&mut conn, resume).await?;
+    let welcome = hello(&mut conn, opts.history).await?;
     let mut st = State {
         sessions: welcome
             .sessions

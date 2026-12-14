@@ -626,7 +626,16 @@ fn welcome_resumes_from_cursor() {
         app: Default::default(),
         clock: 0,
         resume: Default::default(),
+        want: Default::default(),
     };
+    // No cursor: the latest events when asked for history, none otherwise.
+    let (_, replay, _) = e.welcome(&hello);
+    assert!(replay.is_empty());
+    hello.want.history = 3;
+    let (_, replay, cursors) = e.welcome(&hello);
+    assert_eq!(replay, vec![(SID.to_owned(), last - 3)]);
+    assert_eq!(cursors[SID], last - 3);
+    hello.want.history = 0;
     hello.resume.sessions.insert(SID.into(), last - 2);
     let (w, replay, cursors) = e.welcome(&hello);
     assert_eq!(w.sessions.len(), 1);

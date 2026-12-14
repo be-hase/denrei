@@ -79,7 +79,7 @@ import Testing
     @Test func helloEncoding() throws {
         let hello = Hello(
             app: .init(version: "1.0.0", build: 12), resume: .init(host: 4, sessions: ["claude:a": 812]),
-            clock: Date(timeIntervalSince1970: 1765700000.123))
+            history: 200, clock: Date(timeIntervalSince1970: 1765700000.123))
         let j = try json(hello)
         #expect(j["t"] as? String == "hello")
         #expect(j["clock"] as? Int64 == 1765700000123)
@@ -87,6 +87,7 @@ import Testing
         let resume = j["resume"] as? [String: Any]
         #expect(resume?["host"] as? Int == 4)
         #expect((resume?["sessions"] as? [String: Int]) == ["claude:a": 812])
+        #expect((j["want"] as? [String: Int]) == ["history": 200])
     }
 
     @Test func commandEncoding() throws {

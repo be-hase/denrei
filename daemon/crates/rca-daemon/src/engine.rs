@@ -2305,6 +2305,17 @@ impl Engine {
             let after = from(sid, after, s.rec.last_seq);
             cursors.insert(sid.clone(), after);
         }
+        // Sessions the device has no cursor for: their latest events, when asked.
+        let history = hello.want.history.clamp(0, rca_proto::MAX_HISTORY);
+        if history > 0 {
+            for s in &sessions {
+                if hello.resume.sessions.contains_key(&s.id) {
+                    continue;
+                }
+                let after = from(&s.id, (s.last_seq - history).max(0), s.last_seq);
+                cursors.insert(s.id.clone(), after);
+            }
+        }
         let host_after = hello
             .resume
             .host

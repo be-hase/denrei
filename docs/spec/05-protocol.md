@@ -47,7 +47,7 @@ Device → daemon, first message on every channel:
   "app": {"version": "1.0.0", "build": 12},
   "clock": 1765700000123,
   "resume": {"host": 5021, "sessions": {"claude:6f1e...": 812, "codex:019b...": 40}},
-  "want": {"sessions": "all-open", "detail": "full"}
+  "want": {"history": 200}
 }
 ```
 
@@ -64,7 +64,7 @@ Daemon → device:
 ```
 
 - The daemon computes the clock offset between the device and itself from `clock`, the receive time and the round trip. It uses the offset to correct `sent_at` of later commands for the staleness check ([03-session-lifecycle](03-session-lifecycle.md)).
-- After `welcome`, the daemon sends the events after each `resume` cursor, then live events. If a cursor is older than the retained log, `gaps` says so, and the app shows "earlier history is no longer available".
+- After `welcome`, the daemon sends the events after each `resume` cursor, then live events. For a session the device has no cursor for (a new one, or a fresh install), `want.history` asks for up to that many of its latest events (at most 1000; 0, the default, sends none). If a cursor is older than the retained log, `gaps` says so, and the app shows "earlier history is no longer available".
 
 ### pair (pairing channels only)
 

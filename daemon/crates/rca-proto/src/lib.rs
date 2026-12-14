@@ -72,7 +72,20 @@ pub struct Hello {
     pub clock: i64,
     #[serde(default)]
     pub resume: Resume,
+    #[serde(default)]
+    pub want: Want,
 }
+
+/// What the device wants beyond its cursors.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Want {
+    /// For each session without a cursor: replay up to this many of its latest events.
+    #[serde(default)]
+    pub history: i64,
+}
+
+/// The most events `want.history` replays per session.
+pub const MAX_HISTORY: i64 = 1000;
 
 /// Last sequence number the device has seen, per stream.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]

@@ -182,10 +182,14 @@ public struct Hello: Encodable, Sendable {
     /// Device clock, ms since the Unix epoch.
     public var clock: Int64
     public var resume: Resume
+    /// For each session without a cursor: how many of its latest events to replay
+    /// (the daemon caps it at 1000).
+    public var history: Int
 
-    public init(app: App, resume: Resume = Resume(), clock: Date = .now) {
+    public init(app: App, resume: Resume = Resume(), history: Int = 0, clock: Date = .now) {
         self.app = app
         self.resume = resume
+        self.history = history
         self.clock = clock.unixMilliseconds
     }
 
@@ -195,6 +199,7 @@ public struct Hello: Encodable, Sendable {
         try c.put(app, "app")
         try c.put(clock, "clock")
         try c.put(resume, "resume")
+        try c.put(["history": history], "want")
     }
 }
 
