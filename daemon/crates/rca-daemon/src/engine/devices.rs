@@ -146,7 +146,11 @@ impl Engine {
         d.revoked_at = Some(now_ms());
         self.store.put_device(&d)?;
         self.revoked_devices.insert(d.id.clone());
-        self.bump_list_version()?;
+        // The revocation stands even so: the relay acks an upload that isn't newer with
+        // the version it holds, and the list goes up again past it.
+        if let Err(e) = self.bump_list_version() {
+            tracing::error!(error = %e, "cannot raise the device list version");
+        }
         Ok(d)
     }
 

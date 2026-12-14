@@ -76,7 +76,7 @@ Control messages (`t` is the type; binary values are base64url without padding, 
 | `peer` | relay → daemon | `peer`, `device`, `online`, `pairing`, `ticket` | A device connection came or went. Sent for every connection already open when the daemon connects. `ticket` is the hash of the ticket a pairing connection presented: the daemon pairs it only with that ticket, never a newer one |
 | `host` | relay → device | `online` | Whether the daemon is connected |
 | `devices` | daemon → relay | `list`, `sig` | Upload the signed device list ([06-security](06-security.md#relay-authorization)). Connections of devices no longer in it are closed. A list that isn't newer than the one held is ignored |
-| `pair_open` | daemon → relay | `hash`, `ttl` | Open the pairing ticket (at most 300 s) |
+| `pair_open` | daemon → relay | `hash`, `ttl` | Open the pairing ticket (at most 300 s). A different ticket ends the current pairing connection; the same one only renews its expiry |
 | `pair_close` | daemon → relay | `hash` (optional) | Drop the open ticket and close its pairing connection. With `hash`, only if it is that ticket's: a newer ticket and its connection stay |
 | `kick` | daemon → relay | `peer` | Close one device connection |
 | `ack` | relay → daemon | `what`, `version` and `digest` (for `devices`) | Request done. For `devices`, `version` and `digest` (SHA-256 of the list text) describe the list the relay holds now: the one sent, or one it kept that isn't older. A list the daemon didn't send means the relay holds one from an earlier database; the daemon moves its version past it and uploads again |
