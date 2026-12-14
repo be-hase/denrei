@@ -1,0 +1,409 @@
+import CryptoKit
+import Foundation
+import Testing
+
+@testable import RCAKit
+
+@Suite struct PairingLinkTests {
+    let hostKey = P256.Signing.PrivateKey().publicKey
+    let ticket = Data(repeating: 7, count: 32)
+
+    func link(
+        v: String = "1", relay: String = "https%3A%2F%2Frelay.example.dev", host: String? = nil,
+        hk: String? = nil, t: String? = nil
+    ) -> String {
+        "rca://pair?v=\(v)&relay=\(relay)&host=\(host ?? KeyID(publicKey: hostKey).text)"
+            + "&hk=\(hk ?? Base64URL.encode(hostKey.sec1))&t=\(t ?? Base64URL.encode(ticket))"
+    }
+
+    @Test func parsesALink() throws {
+        let l = try PairingLink(" " + link() + "\n")
+        #expect(l.relay == "https://relay.example.dev")
+        #expect(l.hostID == KeyID(publicKey: hostKey))
+        #expect(l.hostKey.sec1 == hostKey.sec1)
+        #expect(l.ticket == ticket)
+    }
+
+    @Test func rejectsBadLinks() {
+        let other = P256.Signing.PrivateKey().publicKey
+        let cases: [(String, PairingLink.ParseError)] = [
+            ("https://pair?v=1", .notAPairingLink),
+            ("rca://other?v=1", .notAPairingLink),
+            (link(v: "2"), .unsupportedVersion),
+            (link().replacingOccurrences(of: "&t=", with: "&x="), .missing("t")),
+            (link(relay: "ftp%3A%2F%2Fx"), .invalid("relay")),
+            (link(host: KeyID(publicKey: other).text), .hostMismatch),
+            (link(host: "nope"), .invalid("host")),
+            (link(hk: "AAAA"), .invalid("hk")),
+            (link(t: Base64URL.encode(Data(count: 31))), .invalid("t")),
+            (link(t: "not+base64"), .invalid("t")),
+            (link() + "&v=1", .invalid("v")),
+        ]
+        for (text, error) in cases {
+            #expect(throws: error, "\(text)") { try PairingLink(text) }
+        }
+    }
+}
+
+@Suite struct AckStateTests {
+    @Test func acknowledgesAfter32Records() {
+        var ack = AckState()
+        #expect(ack.received(recordBytes: 100) == .startTimer)
+        for _ in 2..<32 { #expect(ack.received(recordBytes: 100) == .none) }
+        #expect(ack.received(recordBytes: 100) == .ackNow)
+        ack.sent()
+        #expect(!ack.pending)
+        #expect(ack.received(recordBytes: 100) == .startTimer)
+    }
+
+    @Test func acknowledgesAfter1MiB() {
+        var ack = AckState()
+        #expect(ack.received(recordBytes: 600 * 1024) == .startTimer)
+        #expect(ack.received(recordBytes: 424 * 1024) == .ackNow)
+    }
+
+    @Test func anySendCarriesTheAck() {
+        var ack = AckState()
+        _ = ack.received(recordBytes: 10)
+        #expect(ack.pending)
+        ack.sent()
+        #expect(!ack.pending && ack.records == 0 && ack.bytes == 0)
+    }
+}
+
+@Suite struct MessageTests {
+    func json(_ value: some Encodable) throws -> [String: Any] {
+        try JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as! [String: Any]
+    }
+
+    @Test func helloEncoding() throws {
+        let hello = Hello(
+            app: .init(version: "1.0.0", build: 12), resume: .init(host: 4, sessions: ["claude:a": 812]),
+            clock: Date(timeIntervalSince1970: 1765700000.123))
+        let j = try json(hello)
+        #expect(j["t"] as? String == "hello")
+        #expect(j["clock"] as? Int64 == 1765700000123)
+        #expect((j["app"] as? [String: Any])?["build"] as? Int == 12)
+        let resume = j["resume"] as? [String: Any]
+        #expect(resume?["host"] as? Int == 4)
+        #expect((resume?["sessions"] as? [String: Int]) == ["claude:a": 812])
+    }
+
+    @Test func commandEncoding() throws {
+        let at = Date(timeIntervalSince1970: 5)
+        let c = Command(.approvalDecide(session: "claude:x", n: 2, decision: .allowSession), id: "1", commandID: "c1", sentAt: at)
+        let j = try json(c)
+        #expect(j as NSDictionary == [
+            "t": "cmd", "id": "1", "command_id": "c1", "sent_at": 5000, "op": "approval.decide",
+            "s": "claude:x", "n": 2, "decision": "allow_session",
+        ] as NSDictionary)
+        let p = try json(Command(.promptSend(session: "codex:y", text: "hi"), id: nil, commandID: "c2", sentAt: at))
+        #expect(p as NSDictionary == [
+            "t": "cmd", "command_id": "c2", "sent_at": 5000, "op": "prompt.send", "s": "codex:y", "text": "hi",
+        ] as NSDictionary)
+        #expect(try json(Command(.turnStop(session: "s")))["op"] as? String == "turn.stop")
+        #expect(try json(Command(.sessionRcOff(session: "s")))["op"] as? String == "session.rc_off")
+        #expect(try json(Command(.sessionRename(session: "s", label: "l")))["label"] as? String == "l")
+    }
+
+    @Test func commandIDsAreUUIDv7() throws {
+        let at = Date(timeIntervalSince1970: 1765700000.123)
+        let id = UUIDv7.make(at: at)
+        #expect(UUID(uuidString: id) != nil && id == id.lowercased())
+        let hex = id.replacingOccurrences(of: "-", with: "")
+        #expect(UInt64(hex.prefix(12), radix: 16) == 1765700000123)
+        #expect(hex[hex.index(hex.startIndex, offsetBy: 12)] == "7")
+        #expect("89ab".contains(hex[hex.index(hex.startIndex, offsetBy: 16)]))
+        #expect(UUIDv7.make() != UUIDv7.make())
+    }
+
+    func decode(_ text: String) throws -> ServerMessage { try ServerMessage(json: Data(text.utf8)) }
+
+    @Test func welcome() throws {
+        let msg = try decode("""
+            {"t":"welcome","host":{"name":"mac","version":"0.1.0","agents":{"claude":"2.1"}},"clock":7,
+             "sessions":[{"id":"claude:a","agent":"claude","cwd":"/w","surface":"terminal","rc":true,
+                          "status":"active","turn":"awaiting_approval","synced":true,"queue":1,"last_seq":9,
+                          "launch":{"attach_hint":"claude attach a"},"future":1},
+                         {"agent":"claude"}],
+             "gaps":{"claude:a":"truncated"},"later":true}
+            """)
+        guard case .welcome(let w) = msg else { Issue.record("not welcome"); return }
+        #expect(w.host.name == "mac" && w.host.agents == ["claude": "2.1"] && w.clock == 7)
+        #expect(w.sessions.count == 1, "a summary without an id is skipped")
+        let s = try #require(w.sessions.first)
+        #expect(s.id == "claude:a" && s.agent == .claude && s.turn == .awaitingApproval && s.rc && s.queue == 1)
+        #expect(s.lastSeq == 9 && s.attachHint == "claude attach a" && s.label == nil)
+        #expect(w.gaps == ["claude:a": "truncated"])
+    }
+
+    @Test func events() throws {
+        func event(_ fields: String) throws -> Event {
+            guard case .event(let e) = try decode(#"{"t":"event","s":"claude:a","seq":3,"at":10,"# + fields + "}") else {
+                throw RCAError.malformed("not an event")
+            }
+            return e
+        }
+        guard case .messageAssistant(true, "done") = try event(#""kind":"message.assistant","final":true,"markdown":"done""#).body
+        else { Issue.record("message.assistant"); return }
+        guard case .sessionUpdated(let s) = try event(#""kind":"session.updated","id":"claude:a","agent":"codex","turn":"new_state""#).body,
+              s.agent == .codex, s.turn.rawValue == "new_state"
+        else { Issue.record("session.updated"); return }
+        guard case .approvalRequested(let a) = try event(#"""
+            "kind":"approval.requested","n":4,"tool":"Bash","summary":"ls","input":{"command":"ls","n":[1,null]},
+            "command":"ls","options":["allow","deny","maybe"],"wait_until":99,"displayable":true
+            """#).body
+        else { Issue.record("approval.requested"); return }
+        #expect(a.n == 4 && a.options == [.allow, .deny, "maybe"] && a.command == "ls" && a.displayable)
+        #expect(a.input == .object(["command": .string("ls"), "n": .array([.number(1), .null])]))
+        guard case .promptState("c1", .queued, nil, 2) = try event(#""kind":"prompt.state","command_id":"c1","state":"queued","position":2"#).body
+        else { Issue.record("prompt.state"); return }
+        guard case .turnUpdated(.running, 5, .device) = try event(#""kind":"turn.updated","state":"running","gen":5,"origin":"device""#).body
+        else { Issue.record("turn.updated"); return }
+
+        // Unknown kinds, and known kinds without their required fields, are kept as unknown.
+        let future = try event(#""kind":"future.kind","x":1"#)
+        #expect(future.kind == "future.kind")
+        guard case .unknown = future.body else { Issue.record("future.kind"); return }
+        guard case .unknown = try event(#""kind":"message.user","origin":"pc""#).body else {
+            Issue.record("message.user without text"); return
+        }
+        // Optional fields of an unexpected type read as absent.
+        guard case .toolFinished(nil, true, nil, nil) = try event(#""kind":"tool.finished","ok":true,"excerpt":5"#).body
+        else { Issue.record("tool.finished"); return }
+    }
+
+    @Test func resultsAndUnknownTypes() throws {
+        guard case .result(let r) = try decode(#"{"t":"result","id":"1","command_id":"c","ok":false,"code":"no_session","message":"unknown session"}"#)
+        else { Issue.record("result"); return }
+        #expect(r.id == "1" && r.commandID == "c" && !r.ok && r.code == "no_session" && r.data == nil)
+        guard case .unknown(type: "rtc.offer") = try decode(#"{"t":"rtc.offer","sdp":""}"#) else {
+            Issue.record("unknown"); return
+        }
+        #expect(throws: (any Error).self) { try decode(#"{"t":"event","s":"x"}"#) }
+    }
+
+    @Test func storedIdentitiesRoundTrip() throws {
+        let keys = SoftwareDeviceKeys()
+        let back = try JSONDecoder().decode(SoftwareDeviceKeys.self, from: JSONEncoder().encode(keys))
+        #expect(back.signing.rawRepresentation == keys.signing.rawRepresentation)
+        #expect(back.box.rawRepresentation == keys.box.rawRepresentation)
+        let hostKey = P256.Signing.PrivateKey().publicKey
+        let host = PairedHost(
+            relay: "https://r.example.dev", id: KeyID(publicKey: hostKey), key: hostKey, name: "mac",
+            boxKey: P256.KeyAgreement.PrivateKey().publicKey)
+        let data = try JSONEncoder().encode(host)
+        let h = try JSONDecoder().decode(PairedHost.self, from: data)
+        #expect(h.id == host.id && h.key.sec1 == hostKey.sec1 && h.name == "mac" && h.relay == host.relay)
+        var wrong = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+        wrong["id"] = KeyID(publicKey: P256.Signing.PrivateKey().publicKey).text
+        #expect(throws: (any Error).self) {
+            try JSONDecoder().decode(PairedHost.self, from: JSONSerialization.data(withJSONObject: wrong))
+        }
+    }
+}
+
+/// A relay connection in memory: the test plays the relay and the daemon.
+final class MemoryTransport: RelayTransport {
+    /// Frames for the device.
+    let toDevice = Inbox<Frame>()
+    /// Frames the device sent.
+    let fromDevice = Inbox<Frame>()
+
+    func send(_ frame: Frame) { fromDevice.push(frame) }
+    func receive() async throws(ConnectionError) -> Frame { try await toDevice.next() }
+    func close(_ reason: ConnectionError) {
+        toDevice.finish(reason)
+        fromDevice.finish(reason)
+    }
+
+    func push(_ control: Control) { toDevice.push(try! Frame.control(control)) }
+    func push(data: Data) { toDevice.push(.data(data)) }
+    func next() async throws -> Frame { try await fromDevice.next() }
+    func nextControl() async throws -> Control { try await next().controlMessage() }
+    func nextData() async throws -> Data {
+        let frame = try await next()
+        #expect(frame.kind == Frame.kindData)
+        return frame.payload
+    }
+}
+
+@Suite(.timeLimit(.minutes(1))) struct SessionTests {
+    let hostSigner = P256.Signing.PrivateKey()
+    let device = SoftwareDeviceKeys()
+
+    /// The daemon's side of the handshake, answering the device on `t`.
+    func answerHandshake(_ t: MemoryTransport, check: HostCheck) async throws -> Channel {
+        let h = try HostHandshake.respond(hostKey: hostSigner, m1: try await t.nextData())
+        t.push(data: h.m2)
+        return try h.finish(m3: try await t.nextData(), check: check)
+    }
+
+    func open(ack: AckState = AckState()) async throws -> (ChannelSession, Channel, MemoryTransport) {
+        let t = MemoryTransport()
+        async let session = ChannelSession.open(
+            over: t, mode: .device, hostKey: hostSigner.publicKey, deviceID: device.deviceKeys.id,
+            auth: .key(device.signing), ack: ack)
+        let host = try await answerHandshake(t, check: .key(device.signing.publicKey))
+        return (try await session, host, t)
+    }
+
+    @Test func messagesFlowAndAreAcknowledgedAfter32() async throws {
+        let (session, host, t) = try await open(ack: AckState(delay: .seconds(60)))
+        try await session.send(Hello(app: .init(version: "test")))
+        let hello = try #require(try host.open(try await t.nextData()))
+        #expect(String(decoding: hello, as: UTF8.self).contains(#""t":"hello""#))
+
+        var messages = session.messages.makeAsyncIterator()
+        for i in 0..<32 {
+            t.push(data: try host.seal(Data(#"{"t":"event","i":\#(i)}"#.utf8)))
+            #expect(try await messages.next() == Data(#"{"t":"event","i":\#(i)}"#.utf8))
+        }
+        // The 32nd record is acknowledged at once, with an ack-only record.
+        #expect(try host.open(try await t.nextData()) == Data())
+        #expect(host.peerAck == 32)
+        #expect(host.recvNext == 2)
+        await session.close()
+        #expect(try await messages.next() == nil, "a local close ends the stream without an error")
+    }
+
+    @Test func acknowledgesAfterTheDelay() async throws {
+        let (session, host, t) = try await open(ack: AckState(delay: .milliseconds(50)))
+        let start = ContinuousClock.now
+        t.push(data: try host.seal(Data("{}".utf8)))
+        #expect(try host.open(try await t.nextData()) == Data())
+        #expect(ContinuousClock.now - start >= .milliseconds(50))
+        #expect(host.peerAck == 1)
+        await session.close()
+    }
+
+    @Test func aSentMessageCarriesTheAck() async throws {
+        let (session, host, t) = try await open(ack: AckState(delay: .milliseconds(50)))
+        var messages = session.messages.makeAsyncIterator()
+        t.push(data: try host.seal(Data("{}".utf8)))
+        _ = try await messages.next()
+        try await session.send(json: Data("{}".utf8))
+        let record = try await t.nextData()
+        #expect(try host.open(record) == Data("{}".utf8))
+        try await Task.sleep(for: .milliseconds(200))
+        t.close(.closed)
+        await #expect(throws: ConnectionError.closed) { try await t.next() }
+    }
+
+    @Test func endsWithTheReason() async throws {
+        let (session, _, t) = try await open()
+        t.push(.host(online: false))
+        await #expect(throws: ConnectionError.hostOffline) { for try await _ in session.messages {} }
+        await #expect(throws: ConnectionError.hostOffline) { try await session.send(json: Data("{}".utf8)) }
+
+        let (session2, host2, t2) = try await open()
+        var forged = try host2.seal(Data("{}".utf8))
+        forged[forged.count - 1] ^= 1
+        t2.push(data: forged)
+        await #expect(throws: ConnectionError.channel(.crypto)) { for try await _ in session2.messages {} }
+
+        let (session3, _, t3) = try await open()
+        t3.close(.relayClosed(code: 4003, reason: "revoked"))
+        do {
+            for try await _ in session3.messages {}
+            Issue.record("expected an error")
+        } catch let error as ConnectionError {
+            #expect(error.isUnauthorized)
+        }
+    }
+
+    @Test func connectsAsADevice() async throws {
+        let t = MemoryTransport()
+        let host = PairedHost(
+            relay: "http://127.0.0.1:8787", id: KeyID(publicKey: hostSigner.publicKey), key: hostSigner.publicKey,
+            name: "mac", boxKey: P256.KeyAgreement.PrivateKey().publicKey)
+        let keys = device.deviceKeys
+        async let session = ChannelSession.connect(to: host, keys: keys, over: t)
+        let challenge = Data(repeating: 3, count: 32)
+        t.push(.challenge(c: Base64URL.encode(challenge)))
+        guard case .auth(nil, let sig) = try await t.nextControl() else { Issue.record("expected auth"); return }
+        try keys.signer.publicKey.verify(
+            Base64URL.decode(sig), over: RelayAuth.message(hostID: host.id, clientID: keys.id, challenge: challenge))
+        t.push(.ready(peer: "p"))
+        t.push(.host(online: true))
+        let channel = try await answerHandshake(t, check: .key(device.signing.publicKey))
+        let s = try await session
+        t.push(data: try channel.seal(Data("{}".utf8)))
+        var messages = s.messages.makeAsyncIterator()
+        #expect(try await messages.next() == Data("{}".utf8))
+        await s.close()
+    }
+
+    @Test func aRelayRefusalFailsTheConnection() async throws {
+        let t = MemoryTransport()
+        let host = PairedHost(
+            relay: "http://127.0.0.1:8787", id: KeyID(publicKey: hostSigner.publicKey), key: hostSigner.publicKey,
+            name: "mac", boxKey: P256.KeyAgreement.PrivateKey().publicKey)
+        t.push(.challenge(c: Base64URL.encode(Data(count: 32))))
+        t.push(.error(code: "unauthorized", peer: nil, message: "unknown device"))
+        await #expect(throws: ConnectionError.relay(code: "unauthorized", message: "unknown device")) {
+            try await ChannelSession.connect(to: host, keys: device.deviceKeys, over: t)
+        }
+        let offline = MemoryTransport()
+        offline.push(.challenge(c: Base64URL.encode(Data(count: 32))))
+        offline.push(.ready(peer: nil))
+        offline.push(.host(online: false))
+        await #expect(throws: ConnectionError.hostOffline) {
+            try await ChannelSession.connect(to: host, keys: device.deviceKeys, over: offline)
+        }
+    }
+
+    @Test func deadlinesAndRelayURLs() async throws {
+        let t = MemoryTransport()
+        await #expect(throws: ConnectionError.timeout("the relay")) {
+            try await withDeadline(t, .milliseconds(50), "the relay") { () async throws(ConnectionError) in
+                _ = try await t.receive()
+            }
+        }
+        #expect(try RelayEndpoint.url("https://r.example.dev", path: "/v1/x").absoluteString == "wss://r.example.dev/v1/x")
+        #expect(try RelayEndpoint.url("http://127.0.0.1:8787/", path: "/v1/x").absoluteString == "ws://127.0.0.1:8787/v1/x")
+        #expect(throws: ConnectionError.self) { try RelayEndpoint.url("ftp://x", path: "/") }
+    }
+
+    func pairingLink(_ ticket: Data) throws -> PairingLink {
+        try PairingLink(
+            "rca://pair?v=1&relay=http%3A%2F%2F127.0.0.1%3A8787&host=\(KeyID(publicKey: hostSigner.publicKey).text)"
+                + "&hk=\(Base64URL.encode(hostSigner.publicKey.sec1))&t=\(Base64URL.encode(ticket))")
+    }
+
+    @Test(arguments: [true, false]) func pairs(confirmed: Bool) async throws {
+        let ticket = Data(repeating: 5, count: 32)
+        let link = try pairingLink(ticket)
+        let t = MemoryTransport()
+        let keys = device.deviceKeys
+        async let started = Pairing.start(link, keys: keys, name: "phone", model: "test", over: t)
+        guard case .pairAuth(let hash) = try await t.nextControl() else { Issue.record("expected pair_auth"); return }
+        #expect(try Base64URL.decode(hash) == Data(SHA256.hash(data: ticket)))
+        t.push(.ready(peer: "p"))
+        t.push(.host(online: true))
+        let channel = try await answerHandshake(t, check: .ticket(ticket))
+        let pairing = try await started
+        #expect(pairing.words == channel.fingerprint)
+
+        let request = try #require(try channel.open(try await t.nextData()))
+        let fields = try #require(try JSONSerialization.jsonObject(with: request) as? [String: String])
+        #expect(fields["t"] == "pair" && fields["name"] == "phone" && fields["model"] == "test")
+        let signKey = try P256.Signing.PublicKey(sec1: Base64URL.decode(try #require(fields["sign_key"])))
+        try PairingProof.verify(
+            Base64URL.decode(try #require(fields["proof"])), deviceID: keys.id, deviceKey: signKey, th3: channel.th3)
+        #expect(try Base64URL.decode(try #require(fields["box_key"])) == keys.boxKey.x963Representation)
+
+        let boxKey = P256.KeyAgreement.PrivateKey().publicKey
+        let answer: [String: Any] = confirmed
+            ? ["t": "paired", "ok": true, "host": ["id": link.hostID.text, "name": "mac", "box_key": Base64URL.encode(boxKey.x963Representation)]]
+            : ["t": "paired", "ok": false, "message": "not confirmed at the Mac"]
+        t.push(data: try channel.seal(JSONSerialization.data(withJSONObject: answer)))
+        if confirmed {
+            let host = try await pairing.outcome()
+            #expect(host.id == link.hostID && host.name == "mac" && host.relay == "http://127.0.0.1:8787")
+            #expect(host.boxKey.x963Representation == boxKey.x963Representation)
+        } else {
+            await #expect(throws: ConnectionError.pairingRefused("not confirmed at the Mac")) { try await pairing.outcome() }
+        }
+    }
+}

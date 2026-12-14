@@ -90,6 +90,13 @@ rca dev-client --relay                      # the session list and commands, thr
 
 `scripts/relay-e2e.py` runs the same steps against a local relay in a temporary directory, and also checks that revoking the device ends its live connection.
 
+With `--swift <path>`, the script plays the device with `rca-swift-dev` instead: a terminal client built on the app's Swift package, so the client code of the iOS app is checked against the daemon and the relay as well. It also sends a command and checks its result.
+
+```sh
+swift build --package-path ios/RCAKit
+python3 scripts/relay-e2e.py daemon/target/debug/rca --swift ios/RCAKit/.build/debug/rca-swift-dev
+```
+
 ## Daily use
 
 At the PC:
