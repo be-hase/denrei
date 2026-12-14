@@ -1,0 +1,6 @@
+// Copy to Local.xcconfig (ignored by git) and fill in your own values.
+
+// The bundle ID of the app; extensions append to it (for example .Share).
+RCA_BUNDLE_PREFIX = com.example.rca
+// Your Apple Developer team ID.
+DEVELOPMENT_TEAM = ABCDE12345

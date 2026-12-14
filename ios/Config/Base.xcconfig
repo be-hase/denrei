@@ -1,0 +1,8 @@
+// Settings shared by every target. Your own values go in Local.xcconfig (not committed):
+// copy Local.xcconfig.example and fill it in.
+
+RCA_BUNDLE_PREFIX = com.example.rca
+DEVELOPMENT_TEAM =
+CODE_SIGN_STYLE = Automatic
+
+#include? "Local.xcconfig"

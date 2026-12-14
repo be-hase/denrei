@@ -1,0 +1,182 @@
+import RCAKit
+import SwiftUI
+
+/// One session: the timeline, the open approval and the composer.
+struct SessionView: View {
+    let host: HostConnection
+    let session: SessionModel
+    @State private var error: String?
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    ForEach(session.items) { item in
+                        TimelineRow(item: item).id(item.id)
+                    }
+                }
+                .padding()
+            }
+            .defaultScrollAnchor(.bottom)
+            .onChange(of: session.items.last?.id) { _, last in
+                if let last { withAnimation { proxy.scrollTo(last, anchor: .bottom) } }
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 0) {
+                if let approval = session.approval {
+                    ApprovalCard(approval: approval, agent: session.summary.agent) { decision, reason in
+                        await decide(approval, decision, reason)
+                    }
+                    .padding(.horizontal)
+                    .padding(.bottom, 8)
+                }
+                Composer(session: session, online: host.state == .online && session.summary.rc) { text in
+                    try await host.send(.promptSend(session: session.id, text: text))
+                }
+            }
+            .background(.bar)
+        }
+        .navigationTitle(session.title)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                VStack(spacing: 0) {
+                    Text(session.title).font(.headline).lineLimit(1)
+                    Text(session.summary.cwd).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                        .truncationMode(.head)
+                }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                if session.summary.turn == .running || session.summary.turn == .awaitingApproval {
+                    Button("Stop", systemImage: "stop.circle.fill", role: .destructive) {
+                        run(.turnStop(session: session.id))
+                    }
+                    .tint(.red)
+                } else if session.summary.turn == .stopping {
+                    ProgressView()
+                }
+            }
+            if let hint = session.summary.attachHint {
+                ToolbarItem(placement: .secondaryAction) {
+                    Button("Copy the command to open it on the PC", systemImage: "doc.on.doc") {
+                        UIPasteboard.general.string = hint
+                    }
+                }
+            }
+        }
+        .alert("Couldn't do that", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+            Button("OK") {}
+        } message: {
+            Text(error ?? "")
+        }
+    }
+
+    private func decide(_ approval: Event.ApprovalRequest, _ decision: Decision, _ reason: String?) async {
+        guard await AppLock.confirmApproval() else { return }
+        do {
+            try await host.send(.approvalDecide(session: session.id, n: approval.n, decision: decision, reason: reason))
+        } catch {
+            self.error = String(describing: error)
+        }
+    }
+
+    private func run(_ op: Command.Op) {
+        Task {
+            do { try await host.send(op) } catch { self.error = String(describing: error) }
+        }
+    }
+}
+
+private struct TimelineRow: View {
+    let item: TimelineItem
+
+    var body: some View {
+        switch item.kind {
+        case let .user(text, origin):
+            HStack {
+                Spacer(minLength: 40)
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text(text)
+                        .textSelection(.enabled)
+                        .padding(10)
+                        .background(.tint.opacity(0.15), in: RoundedRectangle(cornerRadius: 14))
+                    Text(origin == .device ? "this iPhone" : "PC")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+        case let .assistant(markdown, final):
+            MarkdownView(markdown, secondary: !final)
+        case .tool(let tool):
+            ToolRow(tool: tool)
+        case let .notice(text, level):
+            Text(text)
+                .font(.caption)
+                .foregroundStyle(level == .error ? .red : level == .warn ? .orange : .secondary)
+                .frame(maxWidth: .infinity)
+        }
+    }
+}
+
+private struct ToolRow: View {
+    let tool: TimelineItem.Tool
+    @State private var expanded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                withAnimation { expanded.toggle() }
+            } label: {
+                HStack(spacing: 6) {
+                    status
+                    Text(tool.name).bold()
+                    Text(tool.summary).foregroundStyle(.secondary).lineLimit(1)
+                    if let diff = tool.diff {
+                        let s = UnifiedDiff.stats(UnifiedDiff.parse(diff))
+                        Text("+\(s.added)").foregroundStyle(.green)
+                        Text("−\(s.removed)").foregroundStyle(.red)
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                        .foregroundStyle(.tertiary)
+                }
+                .font(.footnote)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(tool.name): \(tool.summary)")
+            if expanded {
+                if let diff = tool.diff {
+                    DiffView(diff)
+                } else {
+                    CodeBlockView(language: "input", code: tool.input.pretty)
+                }
+                if let excerpt = tool.excerpt, !excerpt.isEmpty {
+                    CodeBlockView(language: "output", code: excerpt)
+                }
+            }
+        }
+        .padding(8)
+        .background(.fill.quaternary, in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    @ViewBuilder
+    private var status: some View {
+        switch tool.ok {
+        case nil: ProgressView().controlSize(.mini)
+        case true?: Image(systemName: "checkmark.circle").foregroundStyle(.green)
+        case false?: Image(systemName: "xmark.circle").foregroundStyle(.red)
+        }
+    }
+}
+
+extension JSONValue {
+    /// Indented JSON, for showing a tool's input.
+    var pretty: String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        if case .object(let o) = self, o.count == 1, case .string(let s)? = o.values.first {
+            return s
+        }
+        return (try? encoder.encode(self)).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+    }
+}

@@ -2,7 +2,7 @@
 
 Remote control for **Claude Code** and **Codex** from your iPhone. Self-hosted and end-to-end encrypted.
 
-> **Status: early development.** The host core for Claude Code (milestone M1) works: the daemon, the hook client, the Claude Code plugin and a terminal client that stands in for the phone. The relay, the end-to-end encryption and pairing (M2) work with that terminal client; the iOS app doesn't exist yet. The design is in [docs/spec/](docs/spec/), the plan in [docs/spec/10-roadmap.md](docs/spec/10-roadmap.md).
+> **Status: early development.** The host core for Claude Code (milestone M1) works: the daemon, the hook client, the Claude Code plugin and a terminal client that stands in for the phone. The relay, the end-to-end encryption and pairing (M2) work, from that terminal client and from the Swift package `RCAKit`. A first version of the iOS app (M3) pairs, lists sessions, shows their timeline, answers approvals, stops turns and sends instructions; resume, the event cache, notifications and the rest are still to come. The design is in [docs/spec/](docs/spec/), the plan in [docs/spec/10-roadmap.md](docs/spec/10-roadmap.md).
 
 ## What it does
 
@@ -56,6 +56,6 @@ The plugin can also be installed from this repository's marketplace: `claude plu
 | [daemon/](daemon/) | Rust workspace: the `rca` binary (daemon, hook client, CLI) and the protocol crate |
 | [plugins/claude/](plugins/claude/), `plugins/codex/` | Claude Code and Codex (planned) plugins (hooks, `/rca:on`, `$rca:on`) |
 | `relay/` | Cloudflare Worker and Durable Object (planned) |
-| `ios/` | iOS app, notification and share extensions, Live Activity widget (planned) |
+| `ios/` | iOS app (`RCA`), the protocol package `RCAKit`; notification and share extensions and the Live Activity widget are planned |
 | `protocol/` | Wire format schemas and cross-language test vectors (planned) |
 | `formal/` | Formal model of the session lifecycle (planned) |

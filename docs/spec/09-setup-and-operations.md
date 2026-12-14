@@ -59,9 +59,19 @@ codex plugin add rca@rca                    # then trust the hooks: at the next 
 ## 4. Build and install the app
 
 ```sh
+cp ios/Config/Local.xcconfig.example ios/Config/Local.xcconfig   # your bundle ID and team
 cd ios
-xcodegen
-open RCA.xcodeproj                          # choose your team, run on your device
+xcodegen                                    # mise install provides it
+open RCA.xcodeproj                          # run on your device
+```
+
+Without a device, the app runs in the simulator (no Secure Enclave there: it uses a software key in the Keychain). A debug build takes a pairing link from the launch environment, because the simulator can't scan a QR code:
+
+```sh
+xcodebuild -project RCA.xcodeproj -scheme RCA -destination 'generic/platform=iOS Simulator' \
+  -derivedDataPath build/dd build CODE_SIGN_IDENTITY=-
+xcrun simctl install booted build/dd/Build/Products/Debug-iphonesimulator/RCA.app
+SIMCTL_CHILD_RCA_PAIR_LINK='<link from rca pair>' xcrun simctl launch booted com.example.rca
 ```
 
 Or archive it and upload to TestFlight for your own devices.

@@ -1,0 +1,152 @@
+import RCAKit
+import SwiftUI
+
+/// The sessions of one Mac, by section.
+struct SessionsView: View {
+    let host: HostConnection
+    @State private var renaming: SessionModel?
+    @State private var newLabel = ""
+    @State private var showClosed = false
+    @State private var error: String?
+    @State private var opened: SessionModel?
+
+    var body: some View {
+        List {
+            if host.state != .online {
+                Section {
+                    StateLabel(state: host.state).foregroundStyle(.secondary)
+                }
+            }
+            ForEach(SessionSection.allCases) { section in
+                let rows = host.sessions(in: section)
+                if !rows.isEmpty {
+                    Section {
+                        if section != .closed || showClosed {
+                            ForEach(rows) { s in
+                                Button {
+                                    opened = s
+                                } label: {
+                                    HStack {
+                                        SessionRow(session: s)
+                                        Image(systemName: "chevron.right")
+                                            .font(.footnote.bold())
+                                            .foregroundStyle(.tertiary)
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .swipeActions { actions(for: s) }
+                            }
+                        }
+                    } header: {
+                        if section == .closed {
+                            Button {
+                                withAnimation { showClosed.toggle() }
+                            } label: {
+                                Label("\(section.title) (\(rows.count))",
+                                      systemImage: showClosed ? "chevron.down" : "chevron.right")
+                            }
+                        } else {
+                            Text(section.title)
+                        }
+                    }
+                }
+            }
+            if host.state == .online, host.sessions.isEmpty {
+                ContentUnavailableView(
+                    "No sessions",
+                    systemImage: "terminal",
+                    description: Text("Run /rca:on in a Claude Code session on the Mac.")
+                )
+            }
+        }
+        .navigationTitle(host.hostName)
+        .navigationDestination(item: $opened) { s in
+            SessionView(host: host, session: s)
+        }
+        .onChange(of: host.sessions.count) { _, _ in
+            #if DEBUG
+            // For trying the app in the simulator: open the first session.
+            if opened == nil, ProcessInfo.processInfo.environment["RCA_OPEN_SESSION"] != nil {
+                opened = host.sessions.values.first
+            }
+            #endif
+        }
+        .alert("Rename", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+            TextField("Label", text: $newLabel)
+            Button("Cancel", role: .cancel) {}
+            Button("Rename") {
+                if let s = renaming { run(.sessionRename(session: s.id, label: newLabel)) }
+            }
+        }
+        .alert("Couldn't do that", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+            Button("OK") {}
+        } message: {
+            Text(error ?? "")
+        }
+    }
+
+    @ViewBuilder
+    private func actions(for s: SessionModel) -> some View {
+        if s.summary.turn == .running || s.summary.turn == .awaitingApproval {
+            Button("Stop") { run(.turnStop(session: s.id)) }.tint(.red)
+        }
+        if s.summary.rc {
+            Button("Disconnect") { run(.sessionRcOff(session: s.id)) }.tint(.orange)
+        }
+        Button("Rename") {
+            newLabel = s.title
+            renaming = s
+        }
+    }
+
+    private func run(_ op: Command.Op) {
+        Task {
+            do { try await host.send(op) } catch { self.error = String(describing: error) }
+        }
+    }
+}
+
+private struct SessionRow: View {
+    let session: SessionModel
+
+    var body: some View {
+        let s = session.summary
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: s.agent == .codex ? "chevron.left.forwardslash.chevron.right" : "sparkle")
+                .foregroundStyle(.tint)
+                .frame(width: 22)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack {
+                    Text(session.title).font(.headline).lineLimit(1)
+                    Spacer()
+                    if session.lastActivity > .distantPast {
+                        Text(session.lastActivity, style: .relative)
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+                Text(Self.describe(s)).font(.caption).foregroundStyle(.secondary)
+                if let line = session.lastLine {
+                    Text(line).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    static func describe(_ s: SessionSummary) -> String {
+        let place: String = switch s.surface {
+        case .terminal: String(localized: "Terminal")
+        case .desktop: String(localized: "Desktop app")
+        case .launched: String(localized: "Launched")
+        default: s.surface.rawValue
+        }
+        let turn: String = switch s.turn {
+        case .running: String(localized: "running")
+        case .awaitingApproval: String(localized: "needs approval")
+        case .stopping: String(localized: "stopping")
+        default: String(localized: "idle")
+        }
+        return "\(place) · \(turn)"
+    }
+}

@@ -87,13 +87,13 @@ When it is on, final replies are read with `AVSpeechSynthesizer` while the sessi
 
 ## Rendering
 
-- Markdown: a native renderer for blocks (headings, lists, tables, code), with inline styles from `AttributedString`. The library is chosen during implementation ([Q9](../open-questions.md)).
+- Markdown: a native renderer for blocks (headings, lists, tables, code), with inline styles from `AttributedString`: a small in-house block parser, no third-party library ([Q9](../open-questions.md)).
 - Diffs: a native view with line numbers, added and removed colors, and word-level highlighting for changed lines.
 - Long outputs and diffs are collapsed after 30 lines, with "show all".
 
 ## Local storage
 
-- An event cache per host and session in SQLite, in the App Group container, so the app opens instantly and works offline (read-only). The cache follows the daemon's retention, and is also limited to 200 MB per host.
+- (M3 keeps the timeline in memory and asks for recent history with `want.history` on each connection; the cache arrives later.) An event cache per host and session in SQLite, in the App Group container, so the app opens instantly and works offline (read-only). The cache follows the daemon's retention, and is also limited to 200 MB per host.
 - The device outbox (commands not yet sent), in the same database.
 - Settings in `UserDefaults` (App Group suite).
 
