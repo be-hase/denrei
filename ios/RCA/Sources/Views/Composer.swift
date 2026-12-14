@@ -20,6 +20,7 @@ struct Composer: View {
                 TextField(online ? "Instruction" : "Not connected", text: $session.draft, axis: .vertical)
                     .lineLimit(1...8)
                     .focused($focused)
+                    .disabled(sending)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
                     .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 18))
@@ -59,13 +60,8 @@ struct Composer: View {
         Task {
             do {
                 try await send(text)
-                // Only what was sent goes: text typed meanwhile stays.
-                if session.draft.hasPrefix(raw) {
-                    session.draft = String(session.draft.dropFirst(raw.count))
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                } else if session.draft.trimmingCharacters(in: .whitespacesAndNewlines) == text {
-                    session.draft = ""
-                }
+                // The field is locked while sending, so the draft is what was sent.
+                if session.draft == raw { session.draft = "" }
             } catch {
                 self.error = String(describing: error)
             }

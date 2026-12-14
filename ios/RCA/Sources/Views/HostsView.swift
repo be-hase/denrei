@@ -66,7 +66,8 @@ struct HostsView: View {
             }
             .onChange(of: pairing) { _, shown in
                 if !shown {
-                    model.pendingLink = nil
+                    // A link still waiting for an unlock stays.
+                    if !lock.locked { model.pendingLink = nil }
                     if let id = model.openHost {
                         model.openHost = nil
                         path = NavigationPath([id])

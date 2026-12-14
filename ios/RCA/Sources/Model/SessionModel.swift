@@ -42,6 +42,8 @@ final class SessionModel: Identifiable {
     var draft = ""
     /// The time of the newest event, for sorting.
     private(set) var lastActivity: Date = .distantPast
+    /// The Mac no longer lists it: replayed events can't bring its controls back.
+    private var gone = false
     /// The latest assistant line, for the session list.
     private(set) var lastLine: String?
 
@@ -71,6 +73,7 @@ final class SessionModel: Identifiable {
 
     /// The Mac no longer lists the session: nothing about it can be answered from here.
     func markClosed() {
+        gone = true
         summary.status = .closed
         summary.rc = false
         summary.turn = .idle
@@ -137,6 +140,12 @@ final class SessionModel: Identifiable {
             append(TimelineItem(id: id, at: at, kind: .notice(text: text, level: level)))
         case .unknown:
             break
+        }
+        if gone {
+            summary.status = .closed
+            summary.rc = false
+            summary.turn = .idle
+            approval = nil
         }
     }
 

@@ -41,6 +41,13 @@ struct PairView: View {
             if let initialLink { start(initialLink) }
         }
         .interactiveDismissDisabled(isBusy)
+        .onDisappear {
+            // Closed by the system (the app locked): an attempt in progress ends with it.
+            task?.cancel()
+            if case let .compare(_, pairing) = step {
+                Task { await pairing.cancel() }
+            }
+        }
         .onChange(of: model.pendingLink) { _, link in
             if let link { start(link) }
         }
@@ -112,8 +119,8 @@ struct PairView: View {
 
     private func start(_ text: String) {
         switch step {
-        case .connecting, .compare: return  // one attempt at a time
-        default: break
+        case .scan, .failed: break
+        default: return  // one attempt at a time
         }
         let link: PairingLink
         do {
@@ -131,6 +138,8 @@ struct PairView: View {
                 let pairing = try await Pairing.start(link, keys: keys, name: name, model: AppModel.model)
                 step = .compare(words: pairing.words, pairing: pairing)
                 let host = try await pairing.outcome()
+                // The sheet closed meanwhile (for example, the app locked): not added.
+                try Task.checkCancellation()
                 model.add(host)
                 step = .done(host.name)
                 try? await Task.sleep(for: .seconds(1.5))
