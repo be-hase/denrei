@@ -132,6 +132,7 @@ def main(work: str) -> None:
     device = SwiftDevice(work, ARGS.swift) if ARGS.swift else RustDevice(work)
 
     def rca(args, env, **kw):
+        kw.setdefault("timeout", 60)
         return subprocess.run([RCA] + args, env=env, capture_output=True, text=True, **kw)
 
     def read_until(proc, pred, what):

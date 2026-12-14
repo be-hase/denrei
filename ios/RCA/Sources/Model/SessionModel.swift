@@ -44,6 +44,8 @@ final class SessionModel: Identifiable {
     private(set) var lastActivity: Date = .distantPast
     /// The Mac no longer lists it: replayed events can't bring its controls back.
     private var gone = false
+    /// The daemon's clock when it no longer listed the session: later events are live again.
+    private var goneAt: Int64 = 0
     /// The latest assistant line, for the session list.
     private(set) var lastLine: String?
 
@@ -72,8 +74,9 @@ final class SessionModel: Identifiable {
     }
 
     /// The Mac no longer lists the session: nothing about it can be answered from here.
-    func markClosed() {
+    func markClosed(at clock: Int64) {
         gone = true
+        goneAt = clock
         summary.status = .closed
         summary.rc = false
         summary.turn = .idle
@@ -88,6 +91,8 @@ final class SessionModel: Identifiable {
     func apply(_ event: Event) {
         guard event.seq > lastSeq else { return }
         lastSeq = event.seq
+        // Opened again (rc on in the same session): live events count again.
+        if gone, event.at > goneAt { gone = false }
         let at = Date(timeIntervalSince1970: TimeInterval(event.at) / 1000)
         lastActivity = max(lastActivity, at)
         let id = String(event.seq)

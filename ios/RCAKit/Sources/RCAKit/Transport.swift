@@ -136,9 +136,7 @@ public final class WebSocketTransport: RelayTransport {
         }
 
         func send(_ message: URLSessionWebSocketTask.Message) {
-            if outbox.enqueue(bytes: Self.size(message)) {
-                writes.yield(message)
-            } else {
+            if !outbox.enqueue(bytes: Self.size(message), deliver: { writes.yield(message) }) {
                 close(.network("the connection does not take frames fast enough"))
             }
         }
@@ -215,11 +213,15 @@ final class WriteQueue: Sendable {
     }
 
     /// Counts a frame about to be written. False if that puts the queue over its bound.
-    func enqueue(bytes: Int) -> Bool {
+    /// Counts a frame and, if it fits, hands it on with `deliver` under the same lock, so
+    /// frames reach the writer in the order they were counted (which `flush` relies on).
+    func enqueue(bytes: Int, deliver: () -> Void = {}) -> Bool {
         state.withLock { s in
             s.queued += 1
             s.bytes += bytes
-            return s.queued - s.written <= UInt64(maxCount) && s.bytes <= maxBytes
+            let fits = s.queued - s.written <= UInt64(maxCount) && s.bytes <= maxBytes
+            if fits { deliver() }
+            return fits
         }
     }
 

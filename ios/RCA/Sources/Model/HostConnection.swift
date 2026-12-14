@@ -159,7 +159,7 @@ final class HostConnection: Identifiable {
             }
             // The Mac lists open sessions only: one missing has closed meanwhile.
             for (id, model) in sessions where !listed.contains(id) {
-                model.markClosed()
+                model.markClosed(at: w.clock)
             }
             for (sid, reason) in w.gaps {
                 sessions[sid]?.noteGap(reason)
