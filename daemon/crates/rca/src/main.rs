@@ -14,6 +14,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use rca_daemon::config::Config;
 use rca_daemon::control::{LocalReply, LocalRequest};
 use rca_daemon::paths::Paths;
+use rca_daemon::util::printable;
 use rca_proto::Agent;
 use serde_json::{Value, json};
 
@@ -311,6 +312,7 @@ fn pair(paths: &Paths) -> anyhow::Result<ExitCode> {
                 println!("Waiting for a device…");
             }
             LocalReply::PairCandidate { name, model, words } => {
+                let (name, model) = (printable(&name), printable(&model));
                 println!("\nDevice: {name} ({model})");
                 println!("Words:  {}\n", words.join(" "));
                 print!("Do the same six words show on the device? [y/N] ");
@@ -321,6 +323,7 @@ fn pair(paths: &Paths) -> anyhow::Result<ExitCode> {
                 send(&mut w, &LocalRequest::PairConfirm { ok })?;
             }
             LocalReply::PairDone { ok, message } => {
+                let message = printable(&message);
                 if ok {
                     println!("{message}");
                     return Ok(ExitCode::SUCCESS);

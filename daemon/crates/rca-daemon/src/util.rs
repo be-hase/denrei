@@ -44,6 +44,13 @@ pub fn tail(s: &str, max_lines: usize, max_bytes: usize) -> String {
     out
 }
 
+/// Text safe to print in a terminal: control characters become U+FFFD.
+pub fn printable(s: &str) -> String {
+    s.chars()
+        .map(|c| if c.is_control() { '\u{fffd}' } else { c })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

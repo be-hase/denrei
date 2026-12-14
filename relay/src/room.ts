@@ -14,7 +14,9 @@ import {
   idOf,
   importKey,
   relayAuthMessage,
+  sha256,
   unb64,
+  utf8,
   verify,
 } from "./crypto";
 import {
@@ -54,6 +56,8 @@ interface Attachment {
   since: number;
   /** Set before the relay closes a connection: it no longer counts, sends or receives. */
   closed?: boolean;
+  /** For pairing connections: the hash of the ticket they used. */
+  ticket?: string;
 }
 
 interface StoredDevices {
@@ -332,6 +336,7 @@ export class HostRoom extends DurableObject<Env> {
       }
       // Single use: a dropped pairing connection needs a new ticket.
       await this.ctx.storage.delete("ticket");
+      att.ticket = ticket.hash;
     } else {
       if (msg?.t !== "auth" || typeof msg.sig !== "string") return this.reject(ws, "expected auth");
       const sig = unb64(msg.sig);
@@ -406,8 +411,9 @@ export class HostRoom extends DurableObject<Env> {
         if (typeof msg.list !== "string" || typeof msg.sig !== "string") return fail("bad_request", "devices");
         const result = await this.updateDevices(att, msg.list, msg.sig);
         if (typeof result === "string") return fail("bad_request", result);
-        // The version the relay holds now: the one sent, or a newer one it already had.
-        send(ws, control({ t: "ack", what: "devices", version: result }));
+        // The list the relay holds now: the one sent, or one it kept that isn't older.
+        const held = await this.ctx.storage.get<StoredDevices>("devices");
+        send(ws, control({ t: "ack", what: "devices", version: result, digest: held ? b64(await sha256(utf8(held.list))) : undefined }));
         return;
       }
       case "pair_open": {
@@ -419,11 +425,15 @@ export class HostRoom extends DurableObject<Env> {
         send(ws, control({ t: "ack", what: "pair_open" }));
         return;
       }
-      case "pair_close":
-        await this.ctx.storage.delete("ticket");
-        this.closePairing();
+      case "pair_close": {
+        // With a hash, only that ticket (and its connection) ends: a newer one stays.
+        const hash = typeof msg.hash === "string" ? msg.hash : undefined;
+        const ticket = await this.ctx.storage.get<StoredTicket>("ticket");
+        if (ticket && (hash === undefined || ticket.hash === hash)) await this.ctx.storage.delete("ticket");
+        this.closePairing(hash);
         send(ws, control({ t: "ack", what: "pair_close" }));
         return;
+      }
       case "kick": {
         const peer = typeof msg.peer === "string" ? msg.peer : "";
         for (const d of this.ctx.getWebSockets(`peer:${peer}`)) this.terminate(d, CLOSE_KICKED, "kicked");
@@ -475,8 +485,11 @@ export class HostRoom extends DurableObject<Env> {
   }
 
   /** A new or closed ticket ends the pairing connection of the previous one. */
-  private closePairing(): void {
-    for (const p of this.ctx.getWebSockets("pair")) this.terminate(p, CLOSE_KICKED, "pairing closed");
+  private closePairing(hash?: string): void {
+    for (const p of this.ctx.getWebSockets("pair")) {
+      const a = p.deserializeAttachment() as Attachment | null;
+      if (hash === undefined || a?.ticket === hash) this.terminate(p, CLOSE_KICKED, "pairing closed");
+    }
   }
 
   private async gone(ws: WebSocket): Promise<void> {

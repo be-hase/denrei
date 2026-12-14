@@ -514,8 +514,8 @@ fn devices_cli(engine: &SharedEngine, services: &Services, cmd: &str, args: &Val
                     .unwrap_or_else(|| "never connected".into());
                 text.push_str(&format!(
                     "{}  {}  {}  {}{}\n",
-                    d.name,
-                    d.model,
+                    crate::util::printable(&d.name),
+                    crate::util::printable(&d.model),
                     d.id,
                     seen,
                     if d.revoked_at.is_some() {
@@ -538,13 +538,16 @@ fn devices_cli(engine: &SharedEngine, services: &Services, cmd: &str, args: &Val
         }),
         "devices.revoke" => e.revoke_device(arg("device")).map(|d| LocalReply::Result {
             output: Some(json!({"revoked": d.id})),
-            message: Some(format!("revoked {}", d.name)),
+            message: Some(format!("revoked {}", crate::util::printable(&d.name))),
         }),
         "devices.rename" => {
             e.rename_device(arg("device"), arg("name"))
                 .map(|()| LocalReply::Result {
                     output: Some(json!({})),
-                    message: Some(format!("renamed to {}", arg("name").trim())),
+                    message: Some(format!(
+                        "renamed to {}",
+                        crate::util::printable(arg("name").trim())
+                    )),
                 })
         }
         other => Ok(failed(format!("unknown command: {other}"))),
@@ -580,29 +583,38 @@ async fn pair(
         return Ok(());
     };
     let (ticket, mut events) = services.pairing.open();
-    let hash = rca_proto::ids::sha256(&[&ticket]);
     relay.send(LinkCmd::Control(rca_proto::frame::Control::PairOpen {
-        hash: rca_proto::ids::b64(&hash),
+        hash: crate::pairing::ticket_hash(&ticket),
         ttl: crate::pairing::TICKET_TTL.as_secs(),
     }));
     let link = crate::pairing::link(url, &keys.id_text(), &keys.public(), &ticket);
-    write_json(
-        wr,
-        &LocalReply::PairTicket {
-            link,
-            expires_in: crate::pairing::TICKET_TTL.as_secs(),
-        },
-    )
-    .await?;
     let deadline = tokio::time::Instant::now()
         + crate::pairing::TICKET_TTL
         + Duration::from_secs(PAIR_DECISION_SECS);
-    let close = |services: &Services| {
-        // Only while the slot is still ours: a newer `rca pair` owns the relay's ticket now.
-        if services.pairing.close(&ticket) {
-            relay.send(LinkCmd::Control(rca_proto::frame::Control::PairClose));
-        }
+    let shown = LocalReply::PairTicket {
+        link,
+        expires_in: crate::pairing::TICKET_TTL.as_secs(),
     };
+    let result = match write_json(wr, &shown).await {
+        Ok(()) => pair_wait(wr, lines, &mut events, deadline).await,
+        Err(e) => Err(e.into()),
+    };
+    // However the terminal's wait ended: an unclaimed ticket is dropped, and a pairing in
+    // progress is told to stop (it closes the ticket itself, after answering the device).
+    if services.pairing.cancel(&ticket) {
+        relay.send(LinkCmd::Control(rca_proto::frame::Control::PairClose {
+            hash: Some(crate::pairing::ticket_hash(&ticket)),
+        }));
+    }
+    result
+}
+
+async fn pair_wait(
+    wr: &mut OwnedWriteHalf,
+    lines: &mut Lines,
+    events: &mut tokio::sync::mpsc::Receiver<PairEvent>,
+    deadline: tokio::time::Instant,
+) -> anyhow::Result<()> {
     loop {
         tokio::select! {
             ev = events.recv() => match ev {
@@ -624,20 +636,15 @@ async fn pair(
                     write_json(wr, &LocalReply::PairDone { ok, message }).await?;
                     return Ok(());
                 }
-                None => {
-                    close(services);
-                    return Ok(());
-                }
+                None => return Ok(()),
             },
             line = lines.next() => {
                 if !matches!(line, Ok(Some(_))) {
                     // `rca pair` was interrupted.
-                    close(services);
                     return Ok(());
                 }
             }
             () = tokio::time::sleep_until(deadline) => {
-                close(services);
                 write_json(wr, &LocalReply::PairDone { ok: false, message: "the pairing ticket expired".into() }).await?;
                 return Ok(());
             }

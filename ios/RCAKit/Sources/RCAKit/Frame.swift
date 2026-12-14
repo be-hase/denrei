@@ -76,20 +76,21 @@ public enum Control: Equatable, Sendable {
     case devices(list: String, sig: String)
     /// Daemon to relay: open a pairing ticket (SHA-256 of the secret).
     case pairOpen(hash: String, ttl: UInt64)
-    /// Daemon to relay: drop the open ticket.
-    case pairClose
+    /// Daemon to relay: drop the open ticket and end its pairing connection. With `hash`,
+    /// only that ticket's: a newer ticket stays.
+    case pairClose(hash: String?)
     /// Daemon to relay: close this peer's connection.
     case kick(peer: String)
     /// Relay to endpoint: the frame couldn't be delivered, or a request failed.
     case error(code: String, peer: String?, message: String?)
-    /// Relay to endpoint: request accepted. For `devices`, `version` is the list version the
-    /// relay holds now.
-    case ack(what: String?, version: UInt64?)
+    /// Relay to endpoint: request accepted. For `devices`, `version` and `digest` (SHA-256 of
+    /// the list text, base64url) describe the list the relay holds now.
+    case ack(what: String?, version: UInt64?, digest: String?)
 }
 
 extension Control: Codable {
     private enum Key: String, CodingKey {
-        case t, c, key, sig, hash, peer, device, online, pairing, list, ttl, code, message, what, version
+        case t, c, key, sig, hash, peer, device, online, pairing, list, ttl, code, message, what, version, digest
     }
 
     public init(from decoder: any Decoder) throws {
@@ -107,10 +108,10 @@ extension Control: Codable {
         case "host": self = .host(online: try req(.online))
         case "devices": self = .devices(list: try req(.list), sig: try req(.sig))
         case "pair_open": self = .pairOpen(hash: try req(.hash), ttl: try req(.ttl))
-        case "pair_close": self = .pairClose
+        case "pair_close": self = .pairClose(hash: try opt(.hash))
         case "kick": self = .kick(peer: try req(.peer))
         case "error": self = .error(code: try req(.code), peer: try opt(.peer), message: try opt(.message))
-        case "ack": self = .ack(what: try opt(.what), version: try opt(.version))
+        case "ack": self = .ack(what: try opt(.what), version: try opt(.version), digest: try opt(.digest))
         case let t:
             throw DecodingError.dataCorruptedError(forKey: .t, in: c, debugDescription: "unknown control \(t)")
         }
@@ -149,8 +150,9 @@ extension Control: Codable {
             try c.encode("pair_open", forKey: .t)
             try c.encode(hash, forKey: .hash)
             try c.encode(ttl, forKey: .ttl)
-        case .pairClose:
+        case .pairClose(let hash):
             try c.encode("pair_close", forKey: .t)
+            try c.encodeIfPresent(hash, forKey: .hash)
         case .kick(let peer):
             try c.encode("kick", forKey: .t)
             try c.encode(peer, forKey: .peer)
@@ -159,10 +161,11 @@ extension Control: Codable {
             try c.encode(code, forKey: .code)
             try c.encodeIfPresent(peer, forKey: .peer)
             try c.encodeIfPresent(message, forKey: .message)
-        case .ack(let what, let version):
+        case .ack(let what, let version, let digest):
             try c.encode("ack", forKey: .t)
             try c.encodeIfPresent(what, forKey: .what)
             try c.encodeIfPresent(version, forKey: .version)
+            try c.encodeIfPresent(digest, forKey: .digest)
         }
     }
 }

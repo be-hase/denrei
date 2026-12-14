@@ -82,6 +82,7 @@ pub struct RelayConn {
     channel: Channel,
     /// Records received since the last record sent (which carries the ack).
     unacked: u64,
+    unacked_bytes: usize,
     ack_due: Option<tokio::time::Instant>,
     /// A sealed ack-only record not yet written: always written before anything newer.
     pending_ack: Option<Vec<u8>>,
@@ -181,6 +182,7 @@ impl RelayConn {
             self.pending_ack = Some(self.channel.seal(b"")?);
         }
         self.unacked = 0;
+        self.unacked_bytes = 0;
         self.ack_due = None;
         Ok(())
     }
@@ -189,6 +191,7 @@ impl RelayConn {
         self.flush_ack().await?;
         let record = self.channel.seal(&serde_json::to_vec(msg)?)?;
         self.unacked = 0;
+        self.unacked_bytes = 0;
         self.ack_due = None;
         send_data(&mut self.ws, record).await
     }
@@ -212,7 +215,8 @@ impl RelayConn {
                 KIND_DATA => match self.channel.open(&f.payload)? {
                     Some(pt) if !pt.is_empty() => {
                         self.unacked += 1;
-                        if self.unacked >= 32 {
+                        self.unacked_bytes += f.payload.len();
+                        if self.unacked >= 32 || self.unacked_bytes >= 1024 * 1024 {
                             self.seal_ack()?;
                         } else if self.ack_due.is_none() {
                             self.ack_due =
@@ -291,6 +295,7 @@ pub async fn connect(dir: &Path) -> anyhow::Result<(RelayConn, Identity)> {
             ws,
             channel,
             unacked: 0,
+            unacked_bytes: 0,
             ack_due: None,
             pending_ack: None,
         },

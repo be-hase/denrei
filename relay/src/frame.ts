@@ -49,10 +49,10 @@ export type Control =
   | { t: "host"; online: boolean }
   | { t: "devices"; list: string; sig: string }
   | { t: "pair_open"; hash: string; ttl: number }
-  | { t: "pair_close" }
+  | { t: "pair_close"; hash?: string }
   | { t: "kick"; peer: string }
   | { t: "error"; code: string; peer?: string; message?: string }
-  | { t: "ack"; what?: string; version?: number };
+  | { t: "ack"; what?: string; version?: number; digest?: string };
 
 export function control(msg: Control, peer: Uint8Array = NO_PEER): Uint8Array {
   return encode({ kind: KIND_CONTROL, flags: 0, peer, payload: new TextEncoder().encode(JSON.stringify(msg)) });

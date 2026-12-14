@@ -211,6 +211,8 @@ impl Session {
 pub struct Engine {
     cfg: Config,
     store: Store,
+    /// Devices revoked while the daemon runs: their open channels get nothing more.
+    revoked_devices: HashSet<String>,
     redactor: Redactor,
     sessions: HashMap<String, Session>,
     host_seq: i64,
@@ -293,8 +295,27 @@ pub fn is_rca_command(event: &str, input: &Value) -> bool {
         && parse_rca_command(event, input).is_some()
 }
 
-/// Event fields that route or correlate messages: never rewritten by masking.
-const ROUTING_KEYS: &[&str] = &["kind", "s", "command_id", "tool_use_id", "id"];
+/// Top-level event fields that are never rewritten by masking: ids that route and correlate
+/// messages, and protocol enums (a custom pattern matching one would only get the event
+/// withheld).
+const ROUTING_KEYS: &[&str] = &[
+    "kind",
+    "s",
+    "command_id",
+    "tool_use_id",
+    "id",
+    "origin",
+    "by",
+    "state",
+    "level",
+    "code",
+    "decision",
+    "options",
+    "agent",
+    "surface",
+    "status",
+    "turn",
+];
 
 fn session_key(agent: Agent, input: &Value) -> Option<String> {
     let id = s_str(input, "session_id").filter(|s| !s.is_empty())?;
@@ -351,6 +372,7 @@ impl Engine {
             events,
             pending_events: Vec::new(),
             outbox: Vec::new(),
+            revoked_devices: HashSet::new(),
             ops: Vec::new(),
             dirty: HashSet::new(),
             next_id: 1,

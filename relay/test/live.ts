@@ -159,7 +159,11 @@ async function main() {
     h.send(control({ t: "devices", list, sig: b64(await sign(other, deviceListMessage(host.id, list))) }));
     assert.equal((await h.ctl("error")).json!.message, "bad signature");
   }
-  assert.equal((await uploadDevices(h, host, 2, [{ key: dev }])).json!.version, 2);
+  {
+    const ack = await uploadDevices(h, host, 2, [{ key: dev }]);
+    assert.equal(ack.json!.version, 2);
+    assert.equal(typeof ack.json!.digest, "string");
+  }
   // Not newer: the ack names the version the relay keeps.
   assert.equal((await uploadDevices(h, host, 1, [{ key: dev }])).json!.version, 2);
 
@@ -244,6 +248,23 @@ async function main() {
     assert.equal(await p3.waitClose(), 4009);
     h2.send(control({ t: "pair_close" }));
     await h2.next((m) => m.json?.t === "ack" && m.json.what === "pair_close");
+  }
+
+  // pair_close with a hash ends only that ticket and its connection.
+  {
+    const other = new Uint8Array(32).fill(7);
+    h2.send(control({ t: "pair_open", hash: b64(hash), ttl: 60 }));
+    await h2.next((m) => m.json?.t === "ack" && m.json.what === "pair_open");
+    const p4 = new Conn(`${base}/v1/hosts/${encodeId(host.id)}/pair`);
+    await p4.open();
+    p4.send(control({ t: "pair_auth", hash: b64(hash) }));
+    await p4.ctl("ready");
+    h2.send(control({ t: "pair_close", hash: b64(other) }));
+    await h2.next((m) => m.json?.t === "ack" && m.json.what === "pair_close");
+    assert.equal(p4.closed, undefined);
+    h2.send(control({ t: "pair_close", hash: b64(hash) }));
+    await h2.next((m) => m.json?.t === "ack" && m.json.what === "pair_close");
+    assert.equal(await p4.waitClose(), 4009);
   }
 
   // A device keeps at most four connections: the oldest gives way.

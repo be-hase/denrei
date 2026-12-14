@@ -142,8 +142,8 @@ import Testing
         let messages: [Control] = [
             .challenge(c: "abc"), .auth(key: nil, sig: "s"), .auth(key: "k", sig: "s"), .pairAuth(hash: "h"),
             .ready(peer: nil), .ready(peer: "p"), .peer(peer: "p", device: nil, online: false, pairing: true),
-            .host(online: true), .devices(list: "{}", sig: "s"), .pairOpen(hash: "h", ttl: 300), .pairClose,
-            .kick(peer: "p"), .error(code: "offline", peer: "p", message: nil), .ack(what: nil, version: nil), .ack(what: "devices", version: 2),
+            .host(online: true), .devices(list: "{}", sig: "s"), .pairOpen(hash: "h", ttl: 300), .pairClose(hash: nil), .pairClose(hash: "h"),
+            .kick(peer: "p"), .error(code: "offline", peer: "p", message: nil), .ack(what: nil, version: nil, digest: nil), .ack(what: "devices", version: 2, digest: "d"),
         ]
         for m in messages {
             let frame = try Frame.control(m)

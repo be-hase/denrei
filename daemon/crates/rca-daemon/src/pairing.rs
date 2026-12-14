@@ -32,6 +32,8 @@ pub struct PairSlot {
     pub ticket: [u8; 32],
     pub expires: Instant,
     claimed: bool,
+    /// `rca pair` went away while a device was pairing: the device isn't added.
+    cancelled: bool,
     pub events: mpsc::Sender<PairEvent>,
 }
 
@@ -53,6 +55,7 @@ impl Pairing {
             ticket,
             expires: Instant::now() + TICKET_TTL,
             claimed: false,
+            cancelled: false,
             events: tx,
         });
         if let Some(old) = old {
@@ -75,7 +78,7 @@ impl Pairing {
         Some((s.ticket, s.events.clone()))
     }
 
-    /// The open ticket's hash and remaining lifetime, to re-announce after a reconnect.
+    /// The open ticket and its remaining lifetime, to re-announce after a reconnect.
     pub fn open_ticket(&self) -> Option<([u8; 32], Duration)> {
         let slot = self.lock();
         let s = slot.as_ref()?;
@@ -83,7 +86,7 @@ impl Pairing {
             return None;
         }
         let left = s.expires.checked_duration_since(Instant::now())?;
-        Some((rca_proto::ids::sha256(&[&s.ticket]), left))
+        Some((s.ticket, left))
     }
 
     /// Ends the slot if it still belongs to `ticket`. Returns whether it did.
@@ -96,9 +99,37 @@ impl Pairing {
         false
     }
 
-    /// Whether `ticket` is still the open pairing (not replaced by a newer `rca pair`).
-    pub fn is_current(&self, ticket: &[u8; 32]) -> bool {
-        self.lock().as_ref().is_some_and(|s| &s.ticket == ticket)
+    /// `rca pair` stopped waiting. An unclaimed ticket ends here: returns true, and the
+    /// caller closes it at the relay. A claimed one is marked cancelled; its pairing task
+    /// answers the device and closes it.
+    pub fn cancel(&self, ticket: &[u8; 32]) -> bool {
+        let mut slot = self.lock();
+        match slot.as_mut() {
+            Some(s) if &s.ticket == ticket && s.claimed => {
+                s.cancelled = true;
+                false
+            }
+            Some(s) if &s.ticket == ticket => {
+                *slot = None;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Runs `add` while `ticket` is still the open, uncancelled pairing: a newer `rca pair`
+    /// can't replace it meanwhile.
+    pub fn enroll<R>(
+        &self,
+        ticket: &[u8; 32],
+        add: impl FnOnce() -> anyhow::Result<R>,
+    ) -> anyhow::Result<R> {
+        let slot = self.lock();
+        match slot.as_ref() {
+            Some(s) if &s.ticket == ticket && !s.cancelled => add(),
+            Some(s) if &s.ticket == ticket => anyhow::bail!("rca pair was stopped"),
+            _ => anyhow::bail!("another pairing started meanwhile"),
+        }
     }
 
     /// The relay connection was lost: a pairing in progress can't finish (the relay consumed
@@ -148,6 +179,11 @@ pub struct PairedHost {
     pub name: String,
     /// Box key for sealed commands, uncompressed SEC1, base64url.
     pub box_key: String,
+}
+
+/// How the relay knows a ticket: SHA-256 of it, base64url.
+pub fn ticket_hash(ticket: &[u8; 32]) -> String {
+    rca_proto::ids::b64(&rca_proto::ids::sha256(&[ticket]))
 }
 
 /// The pairing link shown as a QR code.

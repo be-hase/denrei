@@ -118,8 +118,12 @@ pub enum Control {
     Devices { list: String, sig: String },
     /// Daemon → relay: open a pairing ticket (SHA-256 of the secret).
     PairOpen { hash: String, ttl: u64 },
-    /// Daemon → relay: drop the open ticket.
-    PairClose,
+    /// Daemon → relay: drop the open ticket and end its pairing connection. With `hash`,
+    /// only that ticket's: a newer ticket stays.
+    PairClose {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hash: Option<String>,
+    },
     /// Daemon → relay: close this peer's connection.
     Kick { peer: String },
     /// Relay → endpoint: the frame couldn't be delivered, or a request failed.
@@ -137,6 +141,9 @@ pub enum Control {
         /// For `devices`: the list version the relay holds now.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         version: Option<u64>,
+        /// For `devices`: SHA-256 of the list text the relay holds, base64url.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        digest: Option<String>,
     },
 }
 

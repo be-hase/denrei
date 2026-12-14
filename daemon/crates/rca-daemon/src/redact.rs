@@ -50,14 +50,19 @@ impl Redactor {
         out
     }
 
-    /// Masks every string inside a JSON value except top-level string fields under the given
-    /// keys (ids that route and correlate messages; a custom pattern must not rewrite them).
-    /// Nested values, such as a tool's input, are always masked whatever their keys.
+    /// Masks every string inside a JSON value except top-level fields under the given keys
+    /// that hold a string or a list of strings (ids and protocol values a custom pattern must
+    /// not rewrite). Nested values, such as a tool's input, are always masked whatever their
+    /// keys.
     pub fn value_keeping(&self, v: &mut Value, keep: &[&str]) {
         match v {
             Value::Object(map) => {
                 for (k, item) in map.iter_mut() {
-                    if !(item.is_string() && keep.contains(&k.as_str())) {
+                    let plain = item.is_string()
+                        || item
+                            .as_array()
+                            .is_some_and(|a| a.iter().all(Value::is_string));
+                    if !(plain && keep.contains(&k.as_str())) {
                         self.value(item);
                     }
                 }

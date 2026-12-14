@@ -45,6 +45,11 @@ impl Engine {
             .find(|d| d.id == id && d.revoked_at.is_none())
     }
 
+    /// Whether the device was revoked since the daemon started (cheap; for every frame).
+    pub fn device_revoked(&self, id: &str) -> bool {
+        self.revoked_devices.contains(id)
+    }
+
     pub fn add_device(&mut self, mut rec: DeviceRec) -> anyhow::Result<()> {
         rec.name = check_device_name(&rec.name)?;
         rec.model.retain(|c| !c.is_control());
@@ -56,6 +61,7 @@ impl Engine {
             bail!("a device named {:?} is already paired", rec.name);
         }
         self.store.put_device(&rec)?;
+        self.revoked_devices.remove(&rec.id);
         self.bump_list_version()
     }
 
@@ -81,6 +87,7 @@ impl Engine {
         let mut d = self.find_device(which)?;
         d.revoked_at = Some(now_ms());
         self.store.put_device(&d)?;
+        self.revoked_devices.insert(d.id.clone());
         self.bump_list_version()?;
         Ok(d)
     }

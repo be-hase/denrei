@@ -25,7 +25,7 @@ fn files(dir: &Path) -> (PathBuf, PathBuf) {
 
 /// Writes a file whole or not at all: a temporary file, then a rename.
 fn write_atomic(path: &Path, pem: &str) -> anyhow::Result<()> {
-    let tmp = path.with_extension("pem.tmp");
+    let tmp = path.with_extension(format!("pem.{}.tmp", std::process::id()));
     let _ = std::fs::remove_file(&tmp);
     let mut f = std::fs::OpenOptions::new()
         .write(true)
@@ -68,6 +68,15 @@ impl HostKeys {
     /// Creates new keys. Refuses to replace existing ones: that would orphan every device.
     pub fn create(dir: &Path) -> anyhow::Result<Self> {
         let (sign_path, box_path) = files(dir);
+        // One init at a time: two would mix their keys.
+        let lock = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(dir.join(".init.lock"))
+            .with_context(|| format!("cannot create a lock in {}", dir.display()))?;
+        lock.lock().context("cannot lock the key directory")?;
         if sign_path.exists() {
             bail!("host keys already exist in {}", dir.display());
         }

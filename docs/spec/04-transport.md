@@ -77,14 +77,14 @@ Control messages (`t` is the type; binary values are base64url without padding, 
 | `host` | relay → device | `online` | Whether the daemon is connected |
 | `devices` | daemon → relay | `list`, `sig` | Upload the signed device list ([06-security](06-security.md#relay-authorization)). Connections of devices no longer in it are closed. A list that isn't newer than the one held is ignored |
 | `pair_open` | daemon → relay | `hash`, `ttl` | Open the pairing ticket (at most 300 s) |
-| `pair_close` | daemon → relay | | Drop the open ticket |
+| `pair_close` | daemon → relay | `hash` (optional) | Drop the open ticket and close its pairing connection. With `hash`, only if it is that ticket's: a newer ticket and its connection stay |
 | `kick` | daemon → relay | `peer` | Close one device connection |
-| `ack` | relay → daemon | `what`, `version` (for `devices`) | Request done. For `devices`, `version` is the list version the relay holds now: the one sent, or a newer one it kept. A version the daemon never sent means the relay holds a list from an earlier database; the daemon moves its version past it and uploads again |
+| `ack` | relay → daemon | `what`, `version` and `digest` (for `devices`) | Request done. For `devices`, `version` and `digest` (SHA-256 of the list text) describe the list the relay holds now: the one sent, or one it kept that isn't older. A list the daemon didn't send means the relay holds one from an earlier database; the daemon moves its version past it and uploads again |
 | `error` | relay → endpoint | `code`, `peer`, `message` | `unauthorized`, `peer_offline`, `host_offline`, `busy`, `bad_request`, `timeout` |
 
 WebSocket close codes from the relay: 4001 replaced, 4003 unauthorized or revoked, 4008 rate limit, 4009 kicked, 4010 timeout.
 
-Revocation takes effect twice: the relay closes the device's connections when it gets the new list, and the daemon disconnects them itself and checks before every command that the device is still paired.
+Revocation takes effect twice: the relay closes the device's connections when it gets the new list, and the daemon stops sending to them at once, disconnects them, and checks before every command that the device is still paired.
 
 ## Connection lifecycle (device)
 
