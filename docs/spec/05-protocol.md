@@ -66,6 +66,29 @@ Daemon → device:
 - The daemon computes the clock offset between the device and itself from `clock`, the receive time and the round trip. It uses the offset to correct `sent_at` of later commands for the staleness check ([03-session-lifecycle](03-session-lifecycle.md)).
 - After `welcome`, the daemon sends the events after each `resume` cursor, then live events. If a cursor is older than the retained log, `gaps` says so, and the app shows "earlier history is no longer available".
 
+### pair (pairing channels only)
+
+A channel made with the pairing handshake ([06-security](06-security.md#pairing)) carries one exchange instead of `hello`. Device → daemon:
+
+```json
+{
+  "t": "pair",
+  "name": "Alice's iPhone",
+  "model": "iPhone18,1",
+  "sign_key": "<P-256 public key, uncompressed SEC1, base64url>",
+  "box_key": "<P-256 public key, uncompressed SEC1, base64url>",
+  "proof": "<Sign(sign_key, \"rca-pair/1\" || TH3), base64url>"
+}
+```
+
+The daemon checks that the id of `sign_key` is the `device_id` of the handshake and verifies `proof`, then waits for the user to compare the fingerprint words at the Mac (up to 5 min). Daemon → device:
+
+```json
+{"t": "paired", "ok": true, "host": {"id": "<host_id>", "name": "my-mac", "box_key": "<base64url>"}}
+```
+
+or `{"t": "paired", "ok": false, "message": "…"}`. Either way the daemon closes the ticket, and the channel ends. The device then connects again in device mode.
+
 ### Events (daemon → device)
 
 All events have `t: "event"`, `s` (session id, or `""` for host-wide), `seq`, `at` (daemon time), `kind` and kind-specific fields.

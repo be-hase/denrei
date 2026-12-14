@@ -2,7 +2,7 @@
 
 Remote control for **Claude Code** and **Codex** from your iPhone. Self-hosted and end-to-end encrypted.
 
-> **Status: early development.** The host core for Claude Code (milestone M1) works: the daemon, the hook client, the Claude Code plugin and a terminal client that stands in for the phone. The relay and the iOS app don't exist yet. The design is in [docs/spec/](docs/spec/), the plan in [docs/spec/10-roadmap.md](docs/spec/10-roadmap.md).
+> **Status: early development.** The host core for Claude Code (milestone M1) works: the daemon, the hook client, the Claude Code plugin and a terminal client that stands in for the phone. The relay, the end-to-end encryption and pairing (M2) work with that terminal client; the iOS app doesn't exist yet. The design is in [docs/spec/](docs/spec/), the plan in [docs/spec/10-roadmap.md](docs/spec/10-roadmap.md).
 
 ## What it does
 

@@ -25,11 +25,13 @@ cd relay
 npm ci
 npx wrangler login
 npx wrangler deploy
+rca init --relay https://<your-relay>      # see 3; prints the host id
+echo <host id> | npx wrangler secret put RCA_HOSTS   # host ids allowed on this relay, comma-separated
 npx wrangler secret put APNS_KEY_P8 < ~/secure/AuthKey_XXXXXXXXXX.p8
 npx wrangler secret put APNS_KEY_ID
 npx wrangler secret put APNS_TEAM_ID
 npx wrangler secret put APNS_TOPIC          # the app's bundle ID
-curl https://<your-relay>/v1/healthz        # {"ok":true}
+curl https://<your-relay>/v1/healthz        # ok
 ```
 
 A custom domain is optional. `workers.dev` works as well.
@@ -71,6 +73,20 @@ rca pair
 ```
 
 Scan the QR code with the app. Compare the six words shown on the Mac and on the phone, then press `y`.
+
+`rca devices` lists the paired devices; `rca devices rename <device> <name>` and `rca devices revoke <device>` change them. A revoked device is refused by the relay from its next connection and is disconnected at once.
+
+### Trying it without the app
+
+The development client pairs and connects like a device, which checks the relay and the host before the app exists:
+
+```sh
+cd relay && npm ci && npx wrangler dev --var RCA_HOSTS:'*'   # a local relay on 127.0.0.1:8787
+rca init --relay http://127.0.0.1:8787
+rca pair                                    # prints a link below the QR code
+rca dev-client --pair '<link>' --name test  # in another terminal; compare the words, press y at rca pair
+rca dev-client --relay                      # the session list and commands, through the relay
+```
 
 ## Daily use
 
