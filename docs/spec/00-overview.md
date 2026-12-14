@@ -4,7 +4,7 @@ Related ADRs: [0001](../adr/0001-attach-via-hooks.md), [0002](../adr/0002-native
 
 ## Purpose
 
-Let one person control the Claude Code and Codex sessions on **their own Mac** from **their own iPhone or iPad**. The content goes only directly between the two, never through a server.
+Let one person control the Claude Code and Codex sessions on **their own Mac** from **their own iPhone or iPad**. The conversation goes only directly between the two, never through a server. Notifications go through Apple, end-to-end encrypted.
 
 - Turn on remote control for a session running in the terminal or desktop app (rc on). Keep it running as usual, and follow and steer it from the phone while away
 - Answer the agent's permission requests from the phone

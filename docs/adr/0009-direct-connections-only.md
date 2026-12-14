@@ -6,7 +6,7 @@
 
 ## Context
 
-The channel between a device and the daemon is end-to-end encrypted ([ADR-0005](0005-p256-identities-and-e2e.md)), so a server that forwards it can't read it. Even so, a server that forwards every byte sees when, how much and how often the owner works with their agents, and every conversation depends on it. The goal is that the content of a conversation never passes through anyone's server, encrypted or not.
+The channel between a device and the daemon is end-to-end encrypted ([ADR-0005](0005-p256-identities-and-e2e.md)), so a server that forwards it can't read it. Even so, a server that forwards every byte sees when, how much and how often the owner works with their agents, and every conversation depends on it. The goal is that the conversation itself never passes through anyone's server, encrypted or not. Only notifications, which must go through Apple anyway, carry short encrypted excerpts.
 
 The phone and the Mac meet in three kinds of places:
 
@@ -25,9 +25,9 @@ The phone and the Mac meet in three kinds of places:
 
 ## Consequences
 
-- No server ever carries conversation content, even encrypted. The gateway carries only pushes: sealed signaling, sealed notification content, and the plaintext of Live Activities ([ADR-0008](0008-minimal-live-activity-content.md)).
-- From some networks (symmetric NAT on both sides, blocked UDP), the Mac can't be reached over the internet. Personal Hotspot always works, because it puts the phone and the Mac on the same network.
-- Connecting over the internet costs two pushes and ICE, about one to three seconds; a local connection is immediate. Push delivery is not guaranteed, so a connection attempt can time out and is retried.
+- The channel never passes through a server. The gateway and APNs carry only pushes: sealed signaling; notifications and the actions taken on them, which hold short end-to-end encrypted excerpts (a command to approve, a reply); and the minimal plaintext of Live Activities ([ADR-0008](0008-minimal-live-activity-content.md)).
+- From some networks (symmetric NAT on both sides, blocked UDP), the Mac can't be reached over the internet. Personal Hotspot usually works, because it puts the phone and the Mac on the same network ([Q16](../open-questions.md)).
+- Connecting over the internet costs two pushes and ICE, usually a few seconds; a local connection is immediate. Push delivery is best effort, so an attempt can time out and is retried. The internet path is therefore best effort too ([Q14](../open-questions.md)).
 - The internet path needs the Mac app, which receives the pushes ([ADR-0010](0010-mac-app-runs-the-daemon.md)). The daemon alone offers only the local path.
 - STUN reveals each side's public IP address and the time of the request to the STUN server. It doesn't learn who talks to whom or anything of the content.
 - Port mapping on the Mac's router (NAT-PMP, PCP, UPnP) can raise the success rate of the internet path later. It is not needed for the first version.

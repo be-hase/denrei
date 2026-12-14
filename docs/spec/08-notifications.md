@@ -16,13 +16,15 @@ daemon PushSender ──(HTTPS, signed request)──▶ push gateway ──(HTT
 
 | Kind | When | APNs type, priority | Collapse id |
 | --- | --- | --- | --- |
-| Approval | `approval.requested` on a session that is rc on | `alert`, 10, `time-sensitive` | `appr:<session>` |
-| Question | The final reply ends with a question, or Claude's `Notification` reports that it is waiting for input | `alert`, 10 | `turn:<session>` |
-| Turn finished | `Stop` in a turn started from a device, or (if enabled) any turn | `alert`, 5 | `turn:<session>` |
-| Connected / disconnected | rc on / rc off / closed | `alert`, 5 (off by default) | `conn:<session>` |
-| Problem | Unknown delivery, failed launch, unsafe mode turned rc off | `alert`, 10 | `warn:<session>` |
+| Approval | `approval.requested` on a session that is rc on | `alert`, 10, `time-sensitive` | `appr:<s>` |
+| Question | The final reply ends with a question, or Claude's `Notification` reports that it is waiting for input | `alert`, 10 | `turn:<s>` |
+| Turn finished | `Stop` in a turn started from a device, or (if enabled) any turn | `alert`, 5 | `turn:<s>` |
+| Connected / disconnected | rc on / rc off / closed | `alert`, 5 (off by default) | `conn:<s>` |
+| Problem | Unknown delivery, failed launch, unsafe mode turned rc off | `alert`, 10 | `warn:<s>` |
 | Refresh | Silent nudge to update widgets | `background`, 5 | — |
 | Live Activity | State changes of a tracked session | `liveactivity`, 5 (10 for "needs you") | — |
+
+`<s>` is the first 16 bytes of SHA-256 over `host_id || session id`, in base32, so collapse ids stay short and don't reveal the session. During quiet hours, alerts use the interruption level `passive`.
 
 Pushes are not sent to a device that has an active channel with the app in the foreground. The app shows the event itself. Approvals that are decided before the push is delivered are withdrawn with a superseding push to the same collapse id ("Decided on another device").
 
@@ -31,24 +33,27 @@ Pushes are not sent to a device that has an active channel with the app in the f
 ```json
 {
   "aps": {"alert": {"title": "rca", "body": "New activity"}, "mutable-content": 1,
-          "category": "RCA_APPROVAL", "thread-id": "<host>:<session>", "interruption-level": "time-sensitive"},
+          "thread-id": "<s>", "interruption-level": "time-sensitive"},
   "rca": {"v": 1, "f": "<host_id>", "s": "<base64url sealed message>"}
 }
 ```
 
 - The gateway builds this payload with a fixed generic text ([04-transport](04-transport.md#requests)). The Notification Service Extension opens `s` with the device box key ([06-security](06-security.md#sealed-messages)) and replaces the title and body. For example: "Claude · my-repo needs approval" / "Bash: rm -rf dist && npm run build". It also stores the event in the app's cache, so the app opens with it already shown.
-- If decryption fails, the generic text stays, and the debug log records why.
-- The whole APNs payload must fit 4 KB. The sealed content is shortened to fit (commands are cut, and the full input is fetched when the app opens).
+- The payload carries no category, so iOS shows no action buttons on it as delivered. The extension sets the category only after it has opened and verified the sealed content ([Actions](#actions)).
+- If decryption or verification fails, or the extension runs out of time, the generic text stays with no actions, and the debug log records why.
+- The whole APNs payload must fit 4 KB. The sealed content is shortened to fit; a shortened approval is marked as such and gets no approval actions.
 
 ## Actions
 
 | Category | Actions |
 | --- | --- |
 | `RCA_APPROVAL` | **Allow**, **Deny**, plus **Allow for session** for Claude. All require the device to be unlocked (`.authenticationRequired`). Optionally they open the app with Face ID instead (setting) |
+| `RCA_APPROVAL_OPEN` | **Open**: for approvals whose full input didn't fit or isn't displayable |
 | `RCA_TURN` / `RCA_QUESTION` | **Reply** (text input action) and **Stop** (if still running) |
 | `RCA_PROBLEM` | **Open** |
 
-- An action sends a sealed one-shot command as a `sealed` push to the Mac app ([05-protocol](05-protocol.md#sealed-one-shot-messages)) from the background, within the time iOS allows. The push expires after 10 minutes, so a Mac that is asleep longer drops it. The daemon confirms a decision by replacing the approval notification (same collapse id) with the result, for example "Allowed from iPhone". If the request to the gateway fails, the command goes into the device outbox and the user gets a local notification: "Not sent — open rca to retry".
+- The extension sets `RCA_APPROVAL` only when the sealed approval verified, is complete (its full input is in the push and shown in the notification or the Content Extension) and is displayable. It stores the approval's host, session, number and input digest with the notification. An action signs a decision for exactly those, and the daemon refuses it if the approval has changed ([05-protocol](05-protocol.md#sealed-one-shot-messages)).
+- An action sends a sealed one-shot command as an urgent `sealed` push to the Mac app ([05-protocol](05-protocol.md#sealed-one-shot-messages)) from the background, within the time iOS allows. The push expires after 10 minutes, so a Mac that is asleep longer drops it. The daemon confirms a decision by replacing the approval notification (same collapse id) with the result, for example "Allowed from iPhone". If the request to the gateway fails, the command goes into the device outbox and the user gets a local notification: "Not sent — open rca to retry". A command that was sent stays in the outbox as unconfirmed until the app sees its result.
 - The Content Extension, the long-press view of an approval, shows the full command or the diff (fetched from the app's cache or over a short channel), with the same buttons.
 
 ## Live Activities
@@ -65,7 +70,8 @@ The purpose is a glanceable status of the sessions you care about, on the lock s
 
   Command text, file paths and replies are never put in a Live Activity.
 - **Buttons** (App Intents run by the widget extension): **Stop** while running, and **Open** to go to the session.
-- **Updates** come from the daemon through the gateway, with the push address of the Live Activity's push token, which the app sends to each host when it starts an activity. Updates are coalesced: at most one per 15 s while running, and state changes right away. "Needs you" uses priority 10, and everything else priority 5, to stay within iOS's update budget.
+- **Tokens.** Each activity has its own update token, and the app has one push-to-start token. The app gets a binding and an address for each and sends them to the host that the activity is about: the push-to-start address at pairing and when it changes, an activity's address when the activity starts (also one started by push, when iOS gives the app its token) and whenever iOS issues a new one.
+- **Updates** come from the daemon through the gateway as `liveactivity` pushes with the event `start`, `update` or `end`. Updates are coalesced: at most one per 15 s while running, and state changes right away. "Needs you" uses priority 10, and everything else priority 5, to stay within iOS's update budget.
 - **End**: when the session goes idle with nothing pending for 30 minutes, closes, or goes rc off, or by hand. iOS ends activities after 8 hours anyway.
 
 ## Quiet hours and preferences

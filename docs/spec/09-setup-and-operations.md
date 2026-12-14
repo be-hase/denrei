@@ -9,6 +9,8 @@ Related ADRs: [0003](../adr/0003-rust-host.md), [0009](../adr/0009-direct-connec
 | A Mac | macOS 14 or later, with Claude Code and/or Codex installed and signed in |
 | An iPhone or iPad | iOS / iPadOS 26 or later |
 
+> This describes rca as designed. Until the direct paths and the Mac app are built (milestones M4 to M6), the code connects through a development relay; see `ios/RCAKit/README.md` and `scripts/relay-e2e.py` for what works today.
+
 With the official builds, nothing else is needed: no developer account and no cloud account. Building the apps yourself is described [below](#building-it-yourself).
 
 ## 1. Install the Mac app
@@ -143,7 +145,7 @@ Checks the following and prints OK, WARN or FAIL with a fix for each. It never c
 | Daemon crash | The agents keep running. Hooks return immediately | The Mac app restarts the daemon. Sessions re-sync on their next hook. Waiting `Stop` hooks are gone, so a session needs one input at the PC before the phone can talk to it again |
 | No direct connection from this network | The app says so | Personal Hotspot, or the same Wi-Fi |
 | Gateway or APNs down | No internet connections and no notifications. Local connections work | Automatic when it is back |
-| APNs reports a token as invalid | The daemon drops that push address. The device sends a new one on its next connection | Automatic |
+| APNs reports a token as invalid | The sender drops that push address. The owner of the token gets a new binding and sends new addresses over a channel, or as a push with the other side's address | Automatic while one side can still reach the other. If both addresses are stale, connect once over the local path (Personal Hotspot), or pair again |
 | Lost phone | — | Revoke it in the Mac app, or `rca devices revoke <name>` |
 | Moving to a new Mac | — | Install the Mac app on the new Mac and pair again. The old host can be removed from the app |
 
@@ -159,7 +161,7 @@ Everything can be built from this repository. A self-built iOS app is a differen
 
 | Item | Notes |
 | --- | --- |
-| An Apple Developer Program membership | For push notifications, App Groups, extensions and Live Activities, and for signing the Mac app. Free accounts can't receive pushes, and their builds expire after 7 days |
+| An Apple Developer Program membership | For push notifications, App Groups, extensions and Live Activities, and for signing the Mac app with Developer ID and a provisioning profile that includes push. Free accounts can't receive pushes, and their builds expire after 7 days |
 | Xcode 26, Rust, Node.js | Versions are in `mise.toml`; `mise install` provides them and XcodeGen |
 | A Cloudflare account | For your gateway. The free plan is enough for one person |
 
@@ -179,7 +181,9 @@ npx wrangler deploy
 npx wrangler secret put APNS_KEY_P8 < ~/secure/AuthKey_XXXXXXXXXX.p8
 npx wrangler secret put APNS_KEY_ID
 npx wrangler secret put APNS_TEAM_ID
-# TOPIC_IOS, TOPIC_MAC and APNS_ENVIRONMENT are variables in wrangler.jsonc
+npx wrangler secret put GATEWAY_KEY           # an Ed25519 private key (PKCS#8, base64) for bindings
+# TOPIC_IOS, TOPIC_MAC and APNS_ENVIRONMENT are variables in wrangler.jsonc.
+# Deploy one gateway per APNs environment: sandbox for development builds, production for release builds.
 curl https://<your-gateway>/v1/healthz        # ok
 ```
 

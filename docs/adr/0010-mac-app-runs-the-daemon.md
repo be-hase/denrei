@@ -12,7 +12,7 @@ The host side also needs a few things that a command-line tool does poorly: star
 
 ## Decision
 
-- **RCA for Mac** is a small menu bar app written in Swift. It is signed with Developer ID and notarized.
+- **RCA for Mac** is a small menu bar app written in Swift. It is signed with Developer ID, with a Developer ID provisioning profile that grants the push entitlement (`com.apple.developer.aps-environment`), and notarized.
 - The app bundles the `rca` binary (in `Contents/Helpers/`) and runs `rca daemon` as its child process. It restarts the daemon if it exits, and stops it when the app quits. The app registers itself to open at login (`SMAppService`).
 - The app registers for remote notifications. It hands its APNs token to the daemon, and it passes every push it receives to the daemon, over the local control socket ([01-architecture](../spec/01-architecture.md#local-control-socket)). It doesn't read or decrypt the pushes; the daemon does.
 - Everything else stays in the Rust daemon: sessions, the channel, the transports, the store, the hooks. The app's UI talks to the daemon like the CLI does.

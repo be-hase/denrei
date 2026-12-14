@@ -57,7 +57,7 @@ Daemon → device:
 {
   "t": "welcome",
   "host": {"name": "my-mac", "version": "0.1.0", "agents": {"claude": "2.1.346", "codex": "0.177.4"},
-           "push": {"body": "...", "sig": "..."}},
+           "push": {"body": "...", "sig": "..."}, "discovery_key": "<32 bytes, base64url>"},
   "clock": 1765700000456,
   "sessions": [ { "...": "session summary, see session.updated" } ],
   "gaps": {"claude:6f1e...": "truncated"}
@@ -65,7 +65,7 @@ Daemon → device:
 ```
 
 - The daemon computes the clock offset between the device and itself from `clock`, the receive time and the round trip. It uses the offset to correct `sent_at` of later commands for the staleness check ([03-session-lifecycle](03-session-lifecycle.md)).
-- `host.push` is the Mac app's current push address for this device (absent while the Mac app has no APNs token). The device keeps the latest one.
+- `host.push` is the Mac app's current push address for this device (absent while the Mac app has no APNs token), renewed well before it expires. `host.discovery_key` is the current discovery key, which changes when a device is revoked ([04-transport](04-transport.md#discovery)). The device keeps the latest of each.
 - After `welcome`, the daemon sends the events after each `resume` cursor, then live events. For a session the device has no cursor for (a new one, or a fresh install), `want.history` asks for up to that many of its latest events (at most 1000; 0, the default, sends none). If a cursor is older than the retained log, `gaps` says so, and the app shows "earlier history is no longer available".
 
 ### Pairing messages
@@ -80,11 +80,11 @@ A channel made with the pairing handshake ([06-security](06-security.md#pairing)
   "sign_key": "<P-256 public key, uncompressed SEC1, base64url>",
   "box_key": "<P-256 public key, uncompressed SEC1, base64url>",
   "proof": "<Sign(sign_key, \"rca-pair/1\" || TH3), base64url>",
-  "push": {"ios": {"body": "...", "sig": "..."}, "ios-liveactivity": {"body": "...", "sig": "..."}}
+  "push": {"ios": {"body": "...", "sig": "..."}, "ios-start": {"body": "...", "sig": "..."}}
 }
 ```
 
-`push` holds the device's push addresses ([04-transport](04-transport.md#push-addresses)), with the host signing key as `sender`: one for the app, and one for Live Activity push-to-start when the device has that token. It is empty while the app has no APNs token; the addresses then arrive later over a channel (`push.addresses`).
+`push` holds the device's push addresses ([04-transport](04-transport.md#push-addresses)), with the host signing key as `sender`: one for the app (`ios`), and one for its Live Activity push-to-start token (`ios-start`) when it has one. Addresses for the update tokens of individual Live Activities are sent when an activity starts ([08-notifications](08-notifications.md#live-activities)). It is empty while the app has no APNs token; the addresses then arrive later over a channel (`push.addresses`).
 
 The daemon checks that the id of `sign_key` is the `device_id` of the handshake and verifies `proof`, then waits for the user to compare the fingerprint words at the Mac (up to 5 min). Daemon → device:
 
@@ -123,8 +123,8 @@ Every command has `t: "cmd"`, `id`, `command_id` (UUIDv7, the same on every retr
 | Command | Fields | Notes |
 | --- | --- | --- |
 | `prompt.send` | `s`, `text`, `attachments?` (ids) | Accepted or rejected per 03. Progress is reported with `prompt.state` |
-| `approval.decide` | `s`, `n`, `decision`, `reason?` | Only the latest open approval |
-| `turn.stop` | `s` | Two-phase stop |
+| `approval.decide` | `s`, `n`, `decision`, `reason?`, `digest?` | Only the latest open approval. `digest` (SHA-256 of the approval's canonical input, from the event) is required in sealed messages, and the daemon refuses a decision whose digest doesn't match |
+| `turn.stop` | `s`, `gen?` | Two-phase stop. With `gen`, only if that turn is still the current one; required in sealed messages |
 | `session.rc_off` | `s` | |
 | `session.end` | `s` | Launched sessions only: stop, rc off, `claude stop` |
 | `session.rename` | `s`, `label` | |
@@ -135,28 +135,33 @@ Every command has `t: "cmd"`, `id`, `command_id` (UUIDv7, the same on every retr
 | `attach.end` | `attachment_id` | The daemon verifies `sha256` |
 | `vocab.get` | `s` or `path` | Words for speech recognition ([07-ios-app](07-ios-app.md#voice-input)) |
 | `push.prefs` | per-kind on/off, quiet hours, Live Activity detail level | Stored per device |
-| `push.addresses` | `addresses` (as in `pair`) | The device's current push addresses, sent after `welcome` when they changed since the last time this host got them |
+| `push.addresses` | `addresses` (as in `pair`) | The device's current push addresses, sent after `welcome` when they are newer than the ones this host has, or due for renewal |
 
 ### Sealed one-shot messages
 
-Notification actions and Live Activity buttons often can't wait for a channel. They send one **sealed message** to the Mac app as a `sealed` push ([04-transport](04-transport.md#requests), [06-security](06-security.md#sealed-messages)). Its plaintext is `{"t": "cmd", ...}`: one command, as above, with `command_id` and `sent_at`. The daemon handles it like a channel command and reports the result in the event log, and to the device's next channel. Pushes are not acknowledged; the result shows in the app, and for approvals the daemon also replaces the notification ([08-notifications](08-notifications.md#actions)).
+Notification actions and Live Activity buttons often can't wait for a channel. They send one **sealed message** to the Mac app as an urgent `sealed` push ([04-transport](04-transport.md#requests), [06-security](06-security.md#sealed-messages)). Its plaintext is `{"t": "cmd", ...}`: one command, as above, with `command_id` and `sent_at`. The daemon handles it like a channel command: the same `command_id` de-duplication (`commands_seen`) covers both, so a command that arrives once as a push and again from the outbox runs once. The result goes into the event log and to the device's next channel, and for approvals the daemon also replaces the notification ([08-notifications](08-notifications.md#actions)). Until the device sees the result, the command stays in its outbox as unconfirmed.
 
-Allowed commands in sealed messages: `prompt.send` (without attachments, and at most 2,000 characters so the push fits), `approval.decide`, `turn.stop`.
+Allowed commands in sealed messages: `prompt.send` (without attachments), `approval.decide` (with `digest`) and `turn.stop` (with `gen`). A command is bound to what the user saw: a stop to the turn that was running, a decision to the exact input. The device checks the size of the final push before sending ([04-transport](04-transport.md#requests)); a reply too long for a push (roughly 1,500 bytes of UTF-8) opens the app instead and is sent over a channel.
 
 ### Signaling messages
 
-Sealed messages that set up the internet path or carry push addresses, sent as `sealed` pushes ([04-transport](04-transport.md#signaling)):
+Sealed messages that set up the internet path or carry push addresses, sent as `sealed` pushes ([04-transport](04-transport.md#signaling)). Every one has `id` (16 random bytes) and `expires` (Unix time); receivers drop expired messages and ids they have seen in the last 10 minutes.
 
 | `t` | Direction | Fields |
 | --- | --- | --- |
-| `rtc.offer` | device → host | `attempt` (16 bytes, base64url), `expires` (Unix time), `sdp` (the complete offer, with candidates), `reply` (the device's push address for the answer) |
-| `rtc.answer` | host → device | `attempt`, `expires`, `sdp` |
+| `rtc.offer` | device → host | `attempt` (16 bytes), `ice` (below), `reply?` (the device's push address for answers, when the host may not have the latest) |
+| `rtc.answer` | host → device | `attempt`, `ice` |
 | `rtc.reject` | host → device | `attempt`, `code`: `busy` (too many attempts), `revoked`, `pairing_closed` |
-| `pair.offer` | device → host, during pairing | As `rtc.offer`, plus `ticket` (`SHA-256(T)`) and `sign_key`. Sent with the pairing address from the QR code |
-| `push.addresses` | device → host | The device's new push addresses, when its token changed |
-| `host.address` | host → device | The Mac app's new push address for this device, when its token changed |
+| `pair.offer` | device → host, during pairing | `attempt`, `ice`, `reply`, `ticket` (`SHA-256(T)`), `sign_key`, `box_key`, `proof`. Sent with the pairing address from the QR code |
+| `push.addresses` | device → host | The device's new push addresses |
+| `host.address` | host → device | The Mac app's new push address for this device |
 
-The daemon answers an `rtc.offer` only from a paired, non-revoked device, and a `pair.offer` only for the open ticket, at most one per ticket. Both sides drop messages whose `expires` has passed or whose `attempt` they have already seen. The SDP is kept short: one data channel, and at most 8 candidates, preferring host and server-reflexive candidates of the interfaces in use, so the push stays below 4 KB.
+`ice` is compact: `{"u": ufrag, "p": pwd, "fp": SHA-256 certificate fingerprint (32 bytes), "c": candidates}`. Each candidate is a string `"<foundation> <component> <priority> <ip> <port> <type> [<related ip> <related port>]"`, with `type` `host` or `srflx`, UDP only, at most 8, preferring the interfaces in use. Each side turns `ice` into an SDP for its WebRTC stack, with one data channel (`m=application`, SCTP port 5000). Binary values are base64url without padding.
+
+- The daemon answers an `rtc.offer` only from a paired, non-revoked device.
+- The daemon answers a `pair.offer` only for the open ticket, at most one per ticket, and only if `proof = HMAC-SHA-256(T, "rca-pair-offer/1" || attempt || id || sign_key || box_key || reply)` is valid. The message is sealed to the host by the device named by `sign_key` ([06-security](06-security.md#sealed-messages)), and `reply` must be an address whose owner is `sign_key` and whose sender is the host signing key. The pairing handshake that follows on the data channel must use the `device_id` of `sign_key`, and the `pair` message must carry the same keys; otherwise the pairing fails.
+- Address updates carry addresses with a higher `gen` than the receiver's ([04-transport](04-transport.md#push-addresses)); others are ignored.
+- The sender checks that the final push fits 4 KB. If an offer doesn't, it drops candidates from the lowest priority; if no candidate is left, the attempt fails with an error that names the cause.
 
 ## Test vectors
 
@@ -165,6 +170,6 @@ The daemon answers an `rtc.offer` only from a paired, non-revoked device, and a 
 - handshake transcripts (device and pairing mode), the derived keys and the fingerprint words
 - record encryption in both directions, with acknowledgements
 - sealed messages (HPKE base mode, P-256), as ciphertexts to open
-- the canonical byte strings that are signed (push addresses, push requests, the local discovery tags) and local frames
+- the canonical byte strings that are signed (bindings, push addresses, push requests), the pairing push key derived from `T`, the `pair.offer` proof, the local discovery tags, local frames and data channel fragments
 
 ECDSA signatures in the file happen to be deterministic, but implementations may sign with a random nonce: check signatures by verifying them, not by comparing bytes. HPKE encapsulation is randomized, so sealed vectors are opened, not recreated. `RCA_UPDATE_VECTORS=1 cargo test -p rca-proto --test vectors` rewrites the file after a deliberate change.
