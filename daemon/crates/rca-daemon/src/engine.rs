@@ -216,6 +216,8 @@ pub struct Engine {
     /// Bumped whenever a device is added, taken back or revoked, so a channel rechecks its
     /// device only then.
     device_epoch: u64,
+    /// The last pairing whose answer was written (device id, `added_at`).
+    answered_enrollment: Option<(String, i64)>,
     redactor: Redactor,
     sessions: HashMap<String, Session>,
     host_seq: i64,
@@ -380,6 +382,7 @@ impl Engine {
             outbox: Vec::new(),
             revoked_devices: HashSet::new(),
             device_epoch: 0,
+            answered_enrollment: None,
             ops: Vec::new(),
             dirty: HashSet::new(),
             next_id: 1,

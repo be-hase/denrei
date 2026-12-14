@@ -555,7 +555,7 @@ fn devices_cli(engine: &SharedEngine, services: &Services, cmd: &str, args: &Val
                         crate::util::printable(&d.name)
                     )
                 }
-                e.revoke_device(&d.id)
+                e.revoke(d)
             })
             .map(|d| {
                 revoked = Some(d.id.clone());
@@ -804,19 +804,16 @@ async fn replay<I: ClientIo>(
         if after >= upto {
             return Ok(());
         }
-        let page = {
-            let e = lock(engine);
-            if !client.authorized(&e) {
-                bail!("the device was revoked");
-            }
-            e.events_page(sid, after)
-        };
+        let page = lock(engine).events_page(sid, after);
         if page.is_empty() {
             return Ok(());
         }
         for ev in page {
             if ev.seq > upto {
                 return Ok(());
+            }
+            if !client.authorized(&lock(engine)) {
+                bail!("the device was revoked");
             }
             let cursor = cursors.entry(ev.s.clone()).or_insert(0);
             if ev.seq > *cursor {
@@ -1016,11 +1013,10 @@ pub async fn serve_client<I: ClientIo>(
                             // Too long to echo back in a result that must fit one record.
                             CommandResult::err("", "bad_request", "command ids are at most 64 characters")
                         } else if too_long(&cmd.command_id) {
-                            CommandResult::err(
-                                cmd.id.as_deref().unwrap_or(""),
-                                "bad_request",
-                                "command ids are at most 64 characters",
-                            )
+                            CommandResult {
+                                id: cmd.id.clone(),
+                                ..CommandResult::err("", "bad_request", "command ids are at most 64 characters")
+                            }
                         } else {
                             e.command(&device, &cmd)
                         }

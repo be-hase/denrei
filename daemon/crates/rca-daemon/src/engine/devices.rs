@@ -88,6 +88,8 @@ impl Engine {
         if let Some(p) = &previous {
             rec.added_at = rec.added_at.max(p.added_at + 1);
         }
+        // Set only by a connection made with this enrollment (see `recover_enrollment`).
+        rec.last_seen_at = None;
         self.store.set_meta(
             PENDING_ENROLLMENT,
             &serde_json::to_string(&(&*rec, &previous))?,
@@ -99,6 +101,13 @@ impl Engine {
                 Err(e)
             }
         }
+    }
+
+    /// The pairing was answered.
+    pub fn confirm_enrollment(&mut self, added: &DeviceRec) {
+        // Remembered here too, in case the record below can't be cleared.
+        self.answered_enrollment = Some((added.id.clone(), added.added_at));
+        self.finish_enrollment();
     }
 
     /// The pairing was answered, or taken back.
@@ -121,7 +130,7 @@ impl Engine {
     }
 
     /// Takes back a pairing a daemon didn't finish answering (at start, or before the next
-    /// one). One whose device has connected since was answered: it is kept.
+    /// one). One known to be answered, or whose device has connected since, is kept.
     pub(super) fn recover_enrollment(&mut self) -> anyhow::Result<()> {
         let Some(text) = self
             .store
@@ -132,11 +141,12 @@ impl Engine {
         };
         match serde_json::from_str::<(DeviceRec, Option<DeviceRec>)>(&text) {
             Ok((rec, previous)) => {
-                let answered = self.devices()?.iter().any(|d| {
-                    d.id == rec.id
-                        && d.added_at == rec.added_at
-                        && d.last_seen_at.is_some_and(|t| t >= rec.added_at)
-                });
+                // A paired record starts without `last_seen_at`: any is from a connection
+                // made with this enrollment (whatever the clock did meanwhile).
+                let answered = self.answered_enrollment == Some((rec.id.clone(), rec.added_at))
+                    || self.devices()?.iter().any(|d| {
+                        d.id == rec.id && d.added_at == rec.added_at && d.last_seen_at.is_some()
+                    });
                 if !answered {
                     tracing::warn!(
                         device = rec.name,
@@ -219,7 +229,12 @@ impl Engine {
     }
 
     pub fn revoke_device(&mut self, which: &str) -> anyhow::Result<DeviceRec> {
-        let mut d = self.find_device(which)?;
+        let d = self.find_device(which)?;
+        self.revoke(d)
+    }
+
+    /// Revokes a device already looked up.
+    pub(crate) fn revoke(&mut self, mut d: DeviceRec) -> anyhow::Result<DeviceRec> {
         d.revoked_at = Some(now_ms());
         // The revoked device knows the discovery key: the others get a new one, in the same
         // transaction, so neither change is made without the other.

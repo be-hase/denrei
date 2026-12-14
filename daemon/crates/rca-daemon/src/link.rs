@@ -383,7 +383,7 @@ impl Drop for Enrolled {
     fn drop(&mut self) {
         let mut e = lock(&self.engine);
         if self.confirmed {
-            e.finish_enrollment();
+            e.confirm_enrollment(&self.rec);
         } else {
             e.abandon_enrollment(&self.rec, self.previous.take());
         }
