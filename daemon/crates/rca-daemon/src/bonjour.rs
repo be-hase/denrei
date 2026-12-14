@@ -4,8 +4,9 @@
 //! tag is announced. A tag that is already taken on the network is not renamed (a renamed
 //! tag is no tag): the registration fails instead, and [`Registration::run`] reports it.
 //!
-//! The responder's API blocks while it reads a reply, so each registration is followed on
-//! its own thread, never on the async runtime.
+//! The responder's API blocks while it registers and while it reads a reply, so each
+//! registration is made and followed on its own thread, never on the async runtime. A
+//! responder that stalls holds only that thread; the registration ends with the process.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,7 +28,7 @@ impl Registration {
         port: u16,
         held: impl Send + 'static,
     ) -> anyhow::Result<Self> {
-        let handle = imp::register(name, service_type, port)?;
+        let (name, service_type) = (name.to_owned(), service_type.to_owned());
         let stop = Arc::new(AtomicBool::new(false));
         let (failed_tx, failed) = oneshot::channel();
         let stopping = stop.clone();
@@ -35,11 +36,19 @@ impl Registration {
             .name("rca-bonjour".into())
             .spawn(move || {
                 let held = held;
-                if let Err(e) = handle.follow(&stopping) {
-                    let _ = failed_tx.send(e);
+                // Registering waits for the responder too, so it happens here as well.
+                match imp::register(&name, &service_type, port) {
+                    Ok(handle) => {
+                        if let Err(e) = handle.follow(&stopping) {
+                            let _ = failed_tx.send(e);
+                        }
+                        // Withdrawn before `held` goes.
+                        drop(handle);
+                    }
+                    Err(e) => {
+                        let _ = failed_tx.send(e);
+                    }
                 }
-                // Withdrawn before `held` goes.
-                drop(handle);
                 drop(held);
             })?;
         Ok(Self { stop, failed })

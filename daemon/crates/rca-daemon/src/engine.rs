@@ -213,6 +213,9 @@ pub struct Engine {
     store: Store,
     /// Devices revoked while the daemon runs: their open channels get nothing more.
     revoked_devices: HashSet<String>,
+    /// Bumped whenever a device is added, taken back or revoked, so a channel rechecks its
+    /// device only then.
+    device_epoch: u64,
     redactor: Redactor,
     sessions: HashMap<String, Session>,
     host_seq: i64,
@@ -376,6 +379,7 @@ impl Engine {
             pending_events: Vec::new(),
             outbox: Vec::new(),
             revoked_devices: HashSet::new(),
+            device_epoch: 0,
             ops: Vec::new(),
             dirty: HashSet::new(),
             next_id: 1,

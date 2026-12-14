@@ -545,21 +545,25 @@ fn devices_cli(engine: &SharedEngine, services: &Services, cmd: &str, args: &Val
                 message: Some(text),
             }
         }),
-        "devices.revoke" => match e.find_device(arg("device")) {
-            // Its pairing answer is being written: revoked once that settles, not meanwhile.
-            Ok(d) if services.pairing.is_staged(&d.id) => Err(anyhow::anyhow!(
-                "{} is being paired right now; try again in a moment",
-                crate::util::printable(&d.name)
-            )),
-            _ => e.revoke_device(arg("device")),
-        }
-        .map(|d| {
-            revoked = Some(d.id.clone());
-            LocalReply::Result {
-                output: Some(json!({"revoked": d.id})),
-                message: Some(format!("revoked {}", crate::util::printable(&d.name))),
-            }
-        }),
+        "devices.revoke" => e
+            .find_device(arg("device"))
+            .and_then(|d| {
+                // Its pairing answer is being written: revoked once that settles, not meanwhile.
+                if services.pairing.is_staged(&d.id) {
+                    bail!(
+                        "{} is being paired right now; try again in a moment",
+                        crate::util::printable(&d.name)
+                    )
+                }
+                e.revoke_device(&d.id)
+            })
+            .map(|d| {
+                revoked = Some(d.id.clone());
+                LocalReply::Result {
+                    output: Some(json!({"revoked": d.id})),
+                    message: Some(format!("revoked {}", crate::util::printable(&d.name))),
+                }
+            }),
         "devices.rename" => {
             e.rename_device(arg("device"), arg("name"))
                 .map(|()| LocalReply::Result {
@@ -786,6 +790,7 @@ impl ClientIo for LocalIo {
 /// holding the engine while writing.
 async fn replay<I: ClientIo>(
     engine: &SharedEngine,
+    client: &mut Client,
     io: &mut I,
     cursors: &mut BTreeMap<String, i64>,
     sid: &str,
@@ -799,7 +804,13 @@ async fn replay<I: ClientIo>(
         if after >= upto {
             return Ok(());
         }
-        let page = lock(engine).events_page(sid, after);
+        let page = {
+            let e = lock(engine);
+            if !client.authorized(&e) {
+                bail!("the device was revoked");
+            }
+            e.events_page(sid, after)
+        };
         if page.is_empty() {
             return Ok(());
         }
@@ -830,47 +841,75 @@ async fn client(
     lines: Lines,
     wr: OwnedWriteHalf,
 ) -> anyhow::Result<()> {
-    let client = Client {
-        name: device,
-        paired_id: None,
-        enrolled_at: None,
-    };
-    serve_client(engine, client, LocalIo { lines, wr }).await
+    serve_client(engine, Client::local(device), LocalIo { lines, wr }).await
 }
 
 /// Who is on the other end of a channel.
 pub struct Client {
     /// Shown in events and logs.
-    pub name: String,
-    /// The paired device's id, checked before each command: a revoked device is cut off
-    /// even if its connection is still open. `None` for local clients.
-    pub paired_id: Option<String>,
+    name: String,
+    /// The paired device's id, checked before everything sent or run: a revoked device is
+    /// cut off even if its connection is still open. `None` for local clients.
+    paired_id: Option<String>,
     /// When that device's record was added: a channel belongs to one enrollment, so one
-    /// left over from before a revocation stays cut off after the device pairs again.
-    pub enrolled_at: Option<i64>,
+    /// left over from before a revocation, or from before the device paired again, stays
+    /// cut off.
+    enrolled_at: i64,
+    /// The engine's device epoch when the device was last found authorized.
+    checked: Option<u64>,
 }
 
-/// Longest `command_id` (a UUID) or `id` accepted.
+/// Longest `command_id` (a UUID) or `id` accepted, in characters.
 const MAX_COMMAND_ID: usize = 64;
 
 impl Client {
-    /// Whether the client may still be served: a local client, or a paired device whose
-    /// enrollment is still the active one.
-    pub fn authorized(&self, e: &Engine) -> bool {
-        match &self.paired_id {
-            None => true,
-            Some(id) => e
-                .active_device(id)
-                .is_some_and(|d| Some(d.added_at) == self.enrolled_at),
+    pub fn local(name: String) -> Self {
+        Self {
+            name,
+            paired_id: None,
+            enrolled_at: 0,
+            checked: None,
         }
     }
+
+    pub fn device(name: String, id: String, enrolled_at: i64) -> Self {
+        Self {
+            name,
+            paired_id: Some(id),
+            enrolled_at,
+            checked: None,
+        }
+    }
+
+    /// Whether the client may still be served: a local client, or a paired device whose
+    /// enrollment is still the active one. Looked up again only after devices changed.
+    pub fn authorized(&mut self, e: &Engine) -> bool {
+        let Some(id) = &self.paired_id else {
+            return true;
+        };
+        let epoch = e.device_epoch();
+        if self.checked == Some(epoch) {
+            return true;
+        }
+        let ok = e
+            .active_device(id)
+            .is_some_and(|d| d.added_at == self.enrolled_at);
+        if ok {
+            self.checked = Some(epoch);
+        }
+        ok
+    }
+}
+
+fn too_long(id: &str) -> bool {
+    id.chars().count() > MAX_COMMAND_ID
 }
 
 /// Runs the application protocol for one client: `hello`, the welcome and backlog, then
 /// live events and commands (docs/spec/05-protocol.md#application-messages).
 pub async fn serve_client<I: ClientIo>(
     engine: SharedEngine,
-    client: Client,
+    mut client: Client,
     mut io: I,
 ) -> anyhow::Result<()> {
     let device = client.name.clone();
@@ -915,7 +954,15 @@ pub async fn serve_client<I: ClientIo>(
     };
     io.send(&ServerMessage::Welcome(welcome)).await?;
     for (sid, upto) in bounds {
-        replay(&engine, &mut io, &mut cursors, &sid, Some(upto)).await?;
+        replay(
+            &engine,
+            &mut client,
+            &mut io,
+            &mut cursors,
+            &sid,
+            Some(upto),
+        )
+        .await?;
     }
     io.send(&ServerMessage::CaughtUp).await?;
     loop {
@@ -939,6 +986,9 @@ pub async fn serve_client<I: ClientIo>(
                         continue;
                     }
                     *cursor = ev.seq;
+                    if !client.authorized(&lock(&engine)) {
+                        bail!("the device was revoked");
+                    }
                     io.send(&ServerMessage::Event(ev)).await?;
                 }
                 Err(RecvError::Lagged(_)) => {
@@ -946,7 +996,7 @@ pub async fn serve_client<I: ClientIo>(
                     let mut ids = lock(&engine).session_ids();
                     ids.push(String::new());
                     for sid in ids {
-                        replay(&engine, &mut io, &mut cursors, &sid, None).await?;
+                        replay(&engine, &mut client, &mut io, &mut cursors, &sid, None).await?;
                     }
                 }
                 Err(RecvError::Closed) => return Ok(()),
@@ -962,11 +1012,15 @@ pub async fn serve_client<I: ClientIo>(
                         if !client.authorized(&e) {
                             bail!("the device was revoked");
                         }
-                        if cmd.command_id.len() > MAX_COMMAND_ID
-                            || cmd.id.as_ref().is_some_and(|i| i.len() > MAX_COMMAND_ID)
-                        {
+                        if cmd.id.as_deref().is_some_and(too_long) {
                             // Too long to echo back in a result that must fit one record.
                             CommandResult::err("", "bad_request", "command ids are at most 64 characters")
+                        } else if too_long(&cmd.command_id) {
+                            CommandResult::err(
+                                cmd.id.as_deref().unwrap_or(""),
+                                "bad_request",
+                                "command ids are at most 64 characters",
+                            )
                         } else {
                             e.command(&device, &cmd)
                         }

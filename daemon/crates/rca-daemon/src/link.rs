@@ -127,8 +127,10 @@ impl PeerTask {
                 let name = {
                     let mut e = lock(&self.ctx.engine);
                     match e.active_device(&device_text) {
+                        // The same enrollment: not one made after a revocation meanwhile.
                         Some(d)
                             if d.sign_key == rec.sign_key
+                                && d.added_at == rec.added_at
                                 && !self.ctx.pairing.is_staged(&device_text)
                                 && Instant::now() <= self.deadline =>
                         {
@@ -145,11 +147,7 @@ impl PeerTask {
                     return self.refuse("this device is not paired").await;
                 };
                 tracing::info!(device = name, "device connected");
-                let client = Client {
-                    name,
-                    paired_id: Some(device_text),
-                    enrolled_at: Some(enrolled_at),
-                };
+                let client = Client::device(name, device_text, enrolled_at);
                 serve_client(
                     self.ctx.engine.clone(),
                     client,
@@ -333,7 +331,7 @@ impl PeerTask {
             _ = io.closed() => bail!("the device left"),
         };
         anyhow::ensure!(ok, "not confirmed at the Mac");
-        let rec = DeviceRec {
+        let mut rec = DeviceRec {
             id: encode_id(&device_id),
             name,
             model,
@@ -351,7 +349,7 @@ impl PeerTask {
         let previous = self
             .ctx
             .pairing
-            .enroll(ticket, || lock(&self.ctx.engine).enroll_device(rec.clone()))?;
+            .enroll(ticket, || lock(&self.ctx.engine).enroll_device(&mut rec))?;
         Ok(Enrolled {
             engine: self.ctx.engine.clone(),
             rec,
@@ -377,12 +375,11 @@ struct Enrolled {
 impl Drop for Enrolled {
     fn drop(&mut self) {
         let mut e = lock(&self.engine);
-        if !self.confirmed
-            && let Err(err) = e.undo_add_device(&self.rec, self.previous.take())
-        {
-            tracing::error!(error = %err, "cannot take back an unfinished pairing");
+        if self.confirmed {
+            e.finish_enrollment();
+        } else {
+            e.abandon_enrollment(&self.rec, self.previous.take());
         }
-        e.finish_enrollment();
     }
 }
 

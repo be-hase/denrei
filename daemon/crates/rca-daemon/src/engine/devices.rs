@@ -32,6 +32,9 @@ impl Engine {
 
     /// A device that may connect.
     pub fn active_device(&self, id: &str) -> Option<DeviceRec> {
+        if self.revoked_devices.contains(id) {
+            return None;
+        }
         self.store
             .devices()
             .ok()?
@@ -42,6 +45,18 @@ impl Engine {
     /// Whether the device was revoked since the daemon started (cheap; for every frame).
     pub fn device_revoked(&self, id: &str) -> bool {
         self.revoked_devices.contains(id)
+    }
+
+    /// Changes whenever a device is added, taken back or revoked.
+    pub fn device_epoch(&self) -> u64 {
+        self.device_epoch
+    }
+
+    /// Cuts a device off until it is paired again or the daemon restarts: for a pairing that
+    /// could not be taken back.
+    fn block_device(&mut self, id: &str) {
+        self.revoked_devices.insert(id.to_owned());
+        self.device_epoch += 1;
     }
 
     /// Adds (or re-adds) a device. Returns the record it replaced, for `undo_add_device`.
@@ -58,18 +73,26 @@ impl Engine {
         let previous = self.devices()?.into_iter().find(|d| d.id == rec.id);
         self.store.put_device(&rec)?;
         self.revoked_devices.remove(&rec.id);
+        self.device_epoch += 1;
         Ok(previous)
     }
 
     /// Adds a device for a pairing whose answer isn't written yet. If the daemon stops
-    /// before `finish_enrollment`, the next start takes it back.
-    pub fn enroll_device(&mut self, rec: DeviceRec) -> anyhow::Result<Option<DeviceRec>> {
+    /// before `finish_enrollment`, the next start takes it back. `rec.added_at` is moved
+    /// past the replaced record's, so each enrollment of a device has its own.
+    pub fn enroll_device(&mut self, rec: &mut DeviceRec) -> anyhow::Result<Option<DeviceRec>> {
+        // One that couldn't be taken back earlier goes first.
+        self.recover_enrollment()
+            .context("an earlier pairing can't be taken back")?;
         let previous = self.devices()?.into_iter().find(|d| d.id == rec.id);
+        if let Some(p) = &previous {
+            rec.added_at = rec.added_at.max(p.added_at + 1);
+        }
         self.store.set_meta(
             PENDING_ENROLLMENT,
-            &serde_json::to_string(&(&rec, &previous))?,
+            &serde_json::to_string(&(&*rec, &previous))?,
         )?;
-        match self.add_device(rec) {
+        match self.add_device(rec.clone()) {
             Ok(p) => Ok(p),
             Err(e) => {
                 self.finish_enrollment();
@@ -85,7 +108,20 @@ impl Engine {
         }
     }
 
-    /// At start: takes back a pairing the last daemon didn't finish answering.
+    /// Takes back a pairing whose answer wasn't written. If that fails, the device is cut
+    /// off and the pairing stays pending, to be taken back by the next enrollment or start.
+    pub fn abandon_enrollment(&mut self, added: &DeviceRec, previous: Option<DeviceRec>) {
+        match self.undo_add_device(added, previous) {
+            Ok(()) => self.finish_enrollment(),
+            Err(e) => {
+                tracing::error!(error = %e, "cannot take back an unfinished pairing");
+                self.block_device(&added.id);
+            }
+        }
+    }
+
+    /// Takes back a pairing a daemon didn't finish answering (at start, or before the next
+    /// one). One whose device has connected since was answered: it is kept.
     pub(super) fn recover_enrollment(&mut self) -> anyhow::Result<()> {
         let Some(text) = self
             .store
@@ -96,11 +132,18 @@ impl Engine {
         };
         match serde_json::from_str::<(DeviceRec, Option<DeviceRec>)>(&text) {
             Ok((rec, previous)) => {
-                tracing::warn!(
-                    device = rec.name,
-                    "taking back a pairing that was never answered"
-                );
-                self.undo_add_device(&rec, previous)?;
+                let answered = self.devices()?.iter().any(|d| {
+                    d.id == rec.id
+                        && d.added_at == rec.added_at
+                        && d.last_seen_at.is_some_and(|t| t >= rec.added_at)
+                });
+                if !answered {
+                    tracing::warn!(
+                        device = rec.name,
+                        "taking back a pairing that was never answered"
+                    );
+                    self.undo_add_device(&rec, previous)?;
+                }
             }
             Err(e) => tracing::error!(error = %e, "unreadable pending enrollment"),
         }
@@ -149,6 +192,11 @@ impl Engine {
             }
         }
         self.store.put_device(&current)?;
+        if current.revoked_at.is_none() {
+            // The earlier record is back: a block from a failed attempt is lifted.
+            self.revoked_devices.remove(&current.id);
+        }
+        self.device_epoch += 1;
         Ok(())
     }
 
@@ -181,6 +229,7 @@ impl Engine {
             .put_device_and_meta(&d, DISCOVERY_KEY, &b64(&key))
             .context("cannot revoke the device")?;
         self.revoked_devices.insert(d.id.clone());
+        self.device_epoch += 1;
         // Connected devices learn the new key at once.
         self.host_changes.send_modify(|g| *g += 1);
         Ok(d)
@@ -285,26 +334,53 @@ mod tests {
     fn a_pairing_left_unanswered_is_taken_back_at_start() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("rca.db");
-        let a = rec("phone");
+        let mut a = rec("phone");
         {
             let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
-            e.enroll_device(a.clone()).unwrap();
+            e.enroll_device(&mut a).unwrap();
             assert!(e.active_device(&a.id).is_some());
             // The daemon stops before the answer is written.
         }
         let e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
         assert!(e.active_device(&a.id).is_none());
 
-        let b = rec("pad");
+        let mut b = rec("pad");
         let mut e = e;
-        e.enroll_device(b.clone()).unwrap();
+        e.enroll_device(&mut b).unwrap();
         e.finish_enrollment();
         drop(e);
-        let e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+        let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
         assert!(
             e.active_device(&b.id).is_some(),
             "an answered pairing stays"
         );
+
+        // Answered, and the device connected, but the daemon stopped before recording it.
+        let mut c = rec("cam");
+        e.enroll_device(&mut c).unwrap();
+        e.device_seen(&c.id);
+        drop(e);
+        let e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+        assert!(
+            e.active_device(&c.id).is_some(),
+            "a pairing whose device connected stays"
+        );
+    }
+
+    #[test]
+    fn each_enrollment_of_a_device_is_its_own() {
+        let mut e = Engine::new(Config::default(), Store::open_in_memory().unwrap()).unwrap();
+        let mut a = rec("phone");
+        e.enroll_device(&mut a).unwrap();
+        e.finish_enrollment();
+        let epoch = e.device_epoch();
+        // Paired again within the same millisecond.
+        let mut again = a.clone();
+        e.enroll_device(&mut again).unwrap();
+        e.finish_enrollment();
+        assert!(again.added_at > a.added_at);
+        assert_eq!(e.active_device(&a.id).unwrap().added_at, again.added_at);
+        assert_ne!(e.device_epoch(), epoch);
     }
 
     #[test]
