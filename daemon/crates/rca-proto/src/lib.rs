@@ -1,12 +1,12 @@
 //! Application messages exchanged between the rca daemon and its clients.
 //!
-//! See `docs/spec/05-protocol.md`. Every message is one JSON object. The encryption and
-//! framing layers below it are transport concerns and are not part of this crate yet.
+//! See `docs/spec/05-protocol.md`. Every message is one JSON object. The handshake, the
+//! record layer, sealed messages and the local framing are in the submodules.
 
 pub mod fingerprint;
-pub mod frame;
 pub mod handshake;
 pub mod ids;
+pub mod local;
 pub mod sealed;
 
 use std::collections::BTreeMap;
@@ -101,6 +101,9 @@ pub struct Resume {
 pub struct HostInfo {
     pub name: String,
     pub version: String,
+    /// The current discovery key, base64url; for paired devices only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discovery_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

@@ -11,7 +11,7 @@ const MAX_WAIT: Duration = Duration::from_secs(7 * 24 * 3600);
 
 #[derive(Debug, Clone)]
 pub struct Config {
-    pub relay_url: Option<String>,
+    pub transport: Transport,
     pub approval_wait: Duration,
     pub stop_wait: Duration,
     pub off_session_close_after: Duration,
@@ -27,7 +27,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            relay_url: None,
+            transport: Transport::default(),
             approval_wait: Duration::from_secs(10 * 60),
             stop_wait: MAX_WAIT,
             off_session_close_after: MAX_WAIT,
@@ -38,6 +38,24 @@ impl Default for Config {
             retain_per_session: 5000,
             redact_extra_patterns: Vec::new(),
             host_name: default_host_name(),
+        }
+    }
+}
+
+/// `[transport]`: which paths run and how.
+#[derive(Debug, Clone)]
+pub struct Transport {
+    pub local: bool,
+    pub listen_port: u16,
+    pub stun: Vec<String>,
+}
+
+impl Default for Transport {
+    fn default() -> Self {
+        Self {
+            local: true,
+            listen_port: 0,
+            stun: vec!["stun:stun.cloudflare.com:3478".to_owned()],
         }
     }
 }
@@ -60,7 +78,7 @@ fn default_host_name() -> String {
 #[serde(deny_unknown_fields)]
 struct RawConfig {
     #[serde(default)]
-    relay: RawRelay,
+    transport: RawTransport,
     #[serde(default)]
     attach: RawAttach,
     #[serde(default)]
@@ -79,8 +97,10 @@ struct RawConfig {
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RawRelay {
-    url: Option<String>,
+struct RawTransport {
+    local: Option<bool>,
+    listen_port: Option<u16>,
+    stun: Option<Vec<String>>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -177,10 +197,11 @@ impl Config {
         })?;
         let d = Self::default();
         let hour = Duration::from_secs(3600);
-        if let Some(url) = &raw.relay.url
-            && url.contains('@')
-        {
-            bail!("relay.url must not contain credentials");
+        let stun = raw.transport.stun.unwrap_or(d.transport.stun);
+        for url in &stun {
+            if !url.starts_with("stun:") || url.contains('@') {
+                bail!("transport.stun: each entry is a stun: URL without credentials");
+            }
         }
         for p in &raw.redact.extra_patterns {
             regex::Regex::new(p).context("redact.extra_patterns: invalid regular expression")?;
@@ -192,7 +213,11 @@ impl Config {
             raw.log,
         );
         Ok(Self {
-            relay_url: raw.relay.url,
+            transport: Transport {
+                local: raw.transport.local.unwrap_or(d.transport.local),
+                listen_port: raw.transport.listen_port.unwrap_or(d.transport.listen_port),
+                stun,
+            },
             approval_wait: duration(
                 "attach.approval_wait",
                 raw.attach.approval_wait,
@@ -260,12 +285,17 @@ mod tests {
         assert_eq!(c.queue_limit, 3);
         assert!(Config::parse("[attach]\nstop_wait = \"8d\"\n").is_err());
         assert!(Config::parse("[attach]\nunknown = 1\n").is_err());
-        assert!(Config::parse("[relay]\nurl = \"https://u:p@x\"\n").is_err());
+        assert!(Config::parse("[transport]\nstun = [\"turn:u@x\"]\n").is_err());
+        let t = Config::parse("[transport]\nlocal = false\nlisten_port = 4567\nstun = []\n")
+            .unwrap()
+            .transport;
+        assert!(!t.local && t.listen_port == 4567 && t.stun.is_empty());
+        assert!(Config::parse("[relay]\nurl = \"https://x\"\n").is_err());
     }
 
     #[test]
     fn syntax_error_hides_values() {
-        let err = Config::parse("[relay]\nurl = \"secret-value")
+        let err = Config::parse("[host]\nname = \"secret-value")
             .unwrap_err()
             .to_string();
         assert!(!err.contains("secret"), "{err}");

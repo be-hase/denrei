@@ -1,24 +1,15 @@
-//! Paired devices and the signed device list the relay enforces
-//! (docs/spec/06-security.md#relay-authorization).
+//! Paired devices and the host's discovery key
+//! (docs/spec/06-security.md#local-listener-pairing-and-the-gateway).
 
-use anyhow::{Context, bail};
-use p256::ecdsa::SigningKey;
-use rca_proto::frame::{DeviceEntry, DeviceList as ListBody};
-use rca_proto::ids::{Id, b64, device_list_message, encode_id, sign};
+use anyhow::bail;
+use rand_core::{OsRng, RngCore};
+use rca_proto::ids::{b64, unb64};
 
 use super::Engine;
 use crate::store::DeviceRec;
 use crate::util::now_ms;
 
-const LIST_VERSION: &str = "device_list_version";
-
-/// The device list as uploaded: the exact JSON text and the host's signature over it.
-#[derive(Debug, Clone)]
-pub struct DeviceList {
-    pub version: u64,
-    pub text: String,
-    pub sig: [u8; 64],
-}
+const DISCOVERY_KEY: &str = "discovery_key";
 
 /// A device name as given, trimmed: 1 to 64 characters, none of them control characters
 /// (names are shown in terminals).
@@ -63,18 +54,6 @@ impl Engine {
         }
         let previous = self.devices()?.into_iter().find(|d| d.id == rec.id);
         self.store.put_device(&rec)?;
-        if let Err(e) = self.bump_list_version() {
-            // Not added after all: put the row back as it was.
-            let back = previous.clone().unwrap_or_else(|| DeviceRec {
-                revoked_at: Some(now_ms()),
-                ..rec.clone()
-            });
-            if let Err(u) = self.store.put_device(&back) {
-                tracing::error!(error = %u, "cannot undo a device that failed to be added");
-                self.revoked_devices.insert(rec.id.clone());
-            }
-            return Err(e);
-        }
         self.revoked_devices.remove(&rec.id);
         Ok(previous)
     }
@@ -120,7 +99,7 @@ impl Engine {
             }
         }
         self.store.put_device(&current)?;
-        self.bump_list_version()
+        Ok(())
     }
 
     /// Finds an active device by name or id.
@@ -146,10 +125,9 @@ impl Engine {
         d.revoked_at = Some(now_ms());
         self.store.put_device(&d)?;
         self.revoked_devices.insert(d.id.clone());
-        // The revocation stands even so: the relay acks an upload that isn't newer with
-        // the version it holds, and the list goes up again past it.
-        if let Err(e) = self.bump_list_version() {
-            tracing::error!(error = %e, "cannot raise the device list version");
+        // The revoked device knows the discovery key: the others get a new one.
+        if let Err(e) = self.rotate_discovery_key() {
+            tracing::error!(error = %e, "cannot replace the discovery key");
         }
         Ok(d)
     }
@@ -178,56 +156,23 @@ impl Engine {
         }
     }
 
-    /// Versions are milliseconds, so they keep growing even across a reinstall of the relay
-    /// or of the daemon's database, and stay exact in JavaScript.
-    fn bump_list_version(&mut self) -> anyhow::Result<()> {
-        self.raise_list_version(0)
-    }
-
-    /// Moves the list version past `above` (and past the current one): the relay holds a
-    /// list from an earlier database, and a new list must be newer to be accepted.
-    pub fn raise_list_version(&mut self, above: u64) -> anyhow::Result<()> {
-        let prev: i64 = self
-            .store
-            .meta(LIST_VERSION)?
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(0);
-        let above = i64::try_from(above).unwrap_or(i64::MAX - 1);
-        let next = now_ms().max(prev + 1).max(above + 1);
-        self.store.set_meta(LIST_VERSION, &next.to_string())?;
-        Ok(())
-    }
-
-    /// The current list, signed with the host key.
-    pub fn device_list(
-        &mut self,
-        host_key: &SigningKey,
-        host_id: &Id,
-    ) -> anyhow::Result<DeviceList> {
-        if self.store.meta(LIST_VERSION)?.is_none() {
-            self.bump_list_version()?;
+    /// The secret behind the local discovery tags, created on first use.
+    pub fn discovery_key(&mut self) -> anyhow::Result<[u8; 32]> {
+        if let Some(v) = self.store.meta(DISCOVERY_KEY)?
+            && let Ok(bytes) = unb64(&v)
+            && let Ok(key) = <[u8; 32]>::try_from(bytes)
+        {
+            return Ok(key);
         }
-        let version: u64 = self
-            .store
-            .meta(LIST_VERSION)?
-            .and_then(|v| v.parse().ok())
-            .context("bad device list version")?;
-        let body = ListBody {
-            version,
-            host: encode_id(host_id),
-            devices: self
-                .devices()?
-                .into_iter()
-                .map(|d| DeviceEntry {
-                    id: d.id,
-                    key: b64(&d.sign_key),
-                    revoked: d.revoked_at.is_some(),
-                })
-                .collect(),
-        };
-        let text = serde_json::to_string(&body)?;
-        let sig = sign(host_key, &device_list_message(host_id, &text));
-        Ok(DeviceList { version, text, sig })
+        self.rotate_discovery_key()
+    }
+
+    /// Replaces the discovery key, so devices revoked so far can't recognize the host.
+    pub fn rotate_discovery_key(&mut self) -> anyhow::Result<[u8; 32]> {
+        let mut key = [0u8; 32];
+        OsRng.fill_bytes(&mut key);
+        self.store.set_meta(DISCOVERY_KEY, &b64(&key))?;
+        Ok(key)
     }
 }
 
@@ -236,8 +181,8 @@ mod tests {
     use super::*;
     use crate::config::Config;
     use crate::store::Store;
-    use rand_core::OsRng;
-    use rca_proto::ids::{id_of, pub_bytes, verify};
+    use p256::ecdsa::SigningKey;
+    use rca_proto::ids::{encode_id, id_of, pub_bytes};
 
     fn rec(name: &str) -> DeviceRec {
         let k = SigningKey::random(&mut OsRng);
@@ -254,34 +199,21 @@ mod tests {
     }
 
     #[test]
-    fn add_rename_revoke_and_sign() {
+    fn add_rename_revoke() {
         let mut e = Engine::new(Config::default(), Store::open_in_memory().unwrap()).unwrap();
-        let host = SigningKey::random(&mut OsRng);
-        let host_id = id_of(host.verifying_key());
         let a = rec("phone");
         e.add_device(a.clone()).unwrap();
         assert!(e.add_device(rec("phone")).is_err(), "names are unique");
-        let l1 = e.device_list(&host, &host_id).unwrap();
-        verify(
-            host.verifying_key(),
-            &device_list_message(&host_id, &l1.text),
-            &l1.sig,
-        )
-        .unwrap();
-        let body: ListBody = serde_json::from_str(&l1.text).unwrap();
-        assert_eq!(body.devices.len(), 1);
-        assert!(!body.devices[0].revoked);
+        let key = e.discovery_key().unwrap();
+        assert_eq!(e.discovery_key().unwrap(), key, "kept");
 
         e.rename_device("phone", "pad").unwrap();
         assert!(e.active_device(&a.id).is_some());
         e.revoke_device("pad").unwrap();
         assert!(e.active_device(&a.id).is_none());
-        let l2 = e.device_list(&host, &host_id).unwrap();
-        let body2: ListBody = serde_json::from_str(&l2.text).unwrap();
-        assert!(body2.devices[0].revoked);
-        assert!(body2.version > body.version);
         assert!(e.revoke_device("pad").is_err());
         assert!(e.device_revoked(&a.id));
+        assert_ne!(e.discovery_key().unwrap(), key, "replaced on revocation");
     }
 
     #[test]

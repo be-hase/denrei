@@ -18,21 +18,22 @@ use tokio::net::unix::OwnedWriteHalf;
 pub struct Options {
     pub history: i64,
     pub raw: bool,
-    /// Connect over the relay as the paired dev device instead of the local socket.
-    pub relay: bool,
+    /// Connect over the local path, to this address, as the paired dev device instead of
+    /// the control socket.
+    pub device: Option<std::net::SocketAddr>,
 }
 
-/// The connection to the daemon: its local socket, or a channel over the relay.
+/// The connection to the daemon: its control socket, or a channel over the local path.
 enum Conn {
     Local(Lines, OwnedWriteHalf),
-    Relay(Box<crate::devrelay::RelayConn>),
+    Device(Box<crate::devdevice::DeviceConn>),
 }
 
 impl Conn {
     async fn send(&mut self, msg: &ClientMessage) -> anyhow::Result<()> {
         match self {
             Conn::Local(_, wr) => Ok(write_json(wr, msg).await?),
-            Conn::Relay(r) => r.send(msg).await,
+            Conn::Device(r) => r.send(msg).await,
         }
     }
 
@@ -40,7 +41,7 @@ impl Conn {
     async fn next(&mut self) -> anyhow::Result<Option<String>> {
         match self {
             Conn::Local(lines, _) => Ok(lines.next().await?),
-            Conn::Relay(r) => r.next().await,
+            Conn::Device(r) => r.next().await,
         }
     }
 }
@@ -297,11 +298,14 @@ fn indent(s: &str) -> String {
         .join("\n")
 }
 
-async fn connect(paths: &Paths, relay: bool) -> anyhow::Result<Conn> {
-    if relay {
-        let (conn, id) = crate::devrelay::connect(&paths.data).await?;
-        let _ = id;
-        return Ok(Conn::Relay(Box::new(conn)));
+async fn connect(paths: &Paths, device: Option<std::net::SocketAddr>) -> anyhow::Result<Conn> {
+    if let Some(addr) = device {
+        let (conn, id) = crate::devdevice::connect(&paths.data, addr).await?;
+        println!(
+            "connected to {} over the local path as {}",
+            id.host_name, id.name
+        );
+        return Ok(Conn::Device(Box::new(conn)));
     }
     let stream = UnixStream::connect(&paths.socket).await.with_context(|| {
         format!(
@@ -346,7 +350,7 @@ async fn hello(conn: &mut Conn, history: i64) -> anyhow::Result<rca_proto::Welco
 
 pub async fn run(opts: Options) -> anyhow::Result<()> {
     let paths = Paths::from_env();
-    let mut conn = connect(&paths, opts.relay).await?;
+    let mut conn = connect(&paths, opts.device).await?;
     let welcome = hello(&mut conn, opts.history).await?;
     let mut st = State {
         sessions: welcome

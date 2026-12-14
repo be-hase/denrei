@@ -1,0 +1,311 @@
+//! The device side of the local path, for `rca dev-client --pair` and `--device`: what the
+//! iOS app does, in a terminal.
+
+use std::io::Write;
+use std::net::SocketAddr;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
+use std::time::Duration;
+
+use anyhow::{Context, bail};
+use p256::SecretKey;
+use p256::ecdsa::SigningKey;
+use rand_core::OsRng;
+use rca_daemon::pairing::{PairRequest, PairResponse, parse_link};
+use rca_proto::handshake::{Channel, DeviceAuth, DeviceHandshake, Ephemeral, Mode, pairing_proof};
+use rca_proto::ids::{b64, id_of, parse_pub, pub_bytes, unb64};
+use rca_proto::local::{encode_frame, frame_len};
+use rca_proto::{ClientMessage, fingerprint, sealed::box_public};
+use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::time::{Instant, timeout};
+
+/// Send an empty record after this long without sending; give up after this long without
+/// hearing anything (docs/spec/04-transport.md#limits).
+const KEEPALIVE: Duration = Duration::from_secs(20);
+const SILENCE: Duration = Duration::from_secs(45);
+
+const IDENTITY_FILE: &str = "dev-device.json";
+
+/// A paired development device. The secrets are kept in a file readable only by the user.
+#[derive(Serialize, Deserialize)]
+pub struct Identity {
+    pub host_id: String,
+    pub host_key: String,
+    pub host_name: String,
+    pub name: String,
+    sign_secret: String,
+    box_secret: String,
+}
+
+impl Identity {
+    fn sign_key(&self) -> anyhow::Result<SigningKey> {
+        Ok(SigningKey::from(SecretKey::from_slice(&unb64(
+            &self.sign_secret,
+        )?)?))
+    }
+
+    pub fn load(dir: &Path) -> anyhow::Result<Self> {
+        let path = dir.join(IDENTITY_FILE);
+        let text = std::fs::read_to_string(&path).with_context(|| {
+            format!(
+                "no paired dev device ({}); pair first with rca dev-client --pair <link>",
+                path.display()
+            )
+        })?;
+        Ok(serde_json::from_str(&text)?)
+    }
+
+    fn save(&self, dir: &Path) -> anyhow::Result<()> {
+        std::fs::create_dir_all(dir)?;
+        let path = dir.join(IDENTITY_FILE);
+        let tmp = dir.join(format!("{IDENTITY_FILE}.tmp"));
+        let _ = std::fs::remove_file(&tmp);
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        f.write_all(serde_json::to_string_pretty(self)?.as_bytes())?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, &path)?;
+        Ok(())
+    }
+}
+
+/// An open channel to the daemon over the local path.
+pub struct DeviceConn {
+    rd: FrameReader,
+    wr: OwnedWriteHalf,
+    channel: Channel,
+    /// Records received since the last record sent (which carries the ack).
+    unacked: u64,
+    unacked_bytes: usize,
+    ack_due: Option<Instant>,
+    last_sent: Instant,
+}
+
+/// Reads frames; cancel-safe, since a partly read frame stays in the buffer.
+struct FrameReader {
+    rd: OwnedReadHalf,
+    buf: Vec<u8>,
+    last_heard: Instant,
+}
+
+impl FrameReader {
+    /// The next frame, or `None` at the end of the stream.
+    async fn next(&mut self) -> anyhow::Result<Option<Vec<u8>>> {
+        loop {
+            if self.buf.len() >= 4 {
+                let len = frame_len(self.buf[..4].try_into().expect("4 bytes"))?;
+                if self.buf.len() >= 4 + len {
+                    let frame = self.buf[4..4 + len].to_vec();
+                    self.buf.drain(..4 + len);
+                    return Ok(Some(frame));
+                }
+            }
+            let mut chunk = [0u8; 16 * 1024];
+            let n = tokio::time::timeout_at(self.last_heard + SILENCE, self.rd.read(&mut chunk))
+                .await
+                .context("the daemon went silent")??;
+            if n == 0 {
+                return Ok(None);
+            }
+            self.last_heard = Instant::now();
+            self.buf.extend_from_slice(&chunk[..n]);
+        }
+    }
+
+    async fn expect(&mut self) -> anyhow::Result<Vec<u8>> {
+        timeout(Duration::from_secs(30), self.next())
+            .await
+            .context("the daemon did not answer")??
+            .context("the daemon closed the connection")
+    }
+}
+
+async fn send_frame(wr: &mut OwnedWriteHalf, payload: &[u8]) -> anyhow::Result<()> {
+    wr.write_all(&encode_frame(payload)?).await?;
+    Ok(())
+}
+
+async fn open(addr: SocketAddr) -> anyhow::Result<(FrameReader, OwnedWriteHalf)> {
+    let stream = timeout(Duration::from_secs(10), TcpStream::connect(addr))
+        .await
+        .context("connecting timed out")?
+        .with_context(|| format!("cannot connect to the daemon at {addr}"))?;
+    stream.set_nodelay(true)?;
+    let (rd, wr) = stream.into_split();
+    Ok((
+        FrameReader {
+            rd,
+            buf: Vec::new(),
+            last_heard: Instant::now(),
+        },
+        wr,
+    ))
+}
+
+async fn handshake(
+    rd: &mut FrameReader,
+    wr: &mut OwnedWriteHalf,
+    mode: Mode,
+    host_key: &[u8],
+    device_id: [u8; 16],
+    auth: DeviceAuth<'_>,
+) -> anyhow::Result<Channel> {
+    let host_key = parse_pub(host_key)?;
+    let (hs, m1) = DeviceHandshake::start(mode, host_key, device_id, Ephemeral::random(&mut OsRng));
+    send_frame(wr, &m1).await?;
+    let m2 = rd.expect().await?;
+    let (m3, channel) = hs.finish(&m2, auth)?;
+    send_frame(wr, &m3).await?;
+    Ok(channel)
+}
+
+impl DeviceConn {
+    async fn send_record(&mut self, plaintext: &[u8]) -> anyhow::Result<()> {
+        let record = self.channel.seal(plaintext)?;
+        self.unacked = 0;
+        self.unacked_bytes = 0;
+        self.ack_due = None;
+        self.last_sent = Instant::now();
+        send_frame(&mut self.wr, &record).await
+    }
+
+    pub async fn send(&mut self, msg: &ClientMessage) -> anyhow::Result<()> {
+        self.send_record(&serde_json::to_vec(msg)?).await
+    }
+
+    /// The next application message. Cancel-safe while waiting; a due acknowledgement or
+    /// keepalive is written in full before reading on.
+    pub async fn next(&mut self) -> anyhow::Result<Option<String>> {
+        loop {
+            let due = self.ack_due.unwrap_or(self.last_sent + KEEPALIVE);
+            let frame = tokio::select! {
+                f = self.rd.next() => f?,
+                () = tokio::time::sleep_until(due) => {
+                    self.send_record(b"").await?;
+                    continue;
+                }
+            };
+            let Some(frame) = frame else {
+                return Ok(None);
+            };
+            if let Some(pt) = self.channel.open(&frame)?
+                && !pt.is_empty()
+            {
+                self.unacked += 1;
+                self.unacked_bytes += frame.len();
+                if self.unacked >= 32 || self.unacked_bytes >= 1024 * 1024 {
+                    self.ack_due = Some(Instant::now());
+                } else if self.ack_due.is_none() {
+                    self.ack_due = Some(Instant::now() + Duration::from_secs(1));
+                }
+                return Ok(Some(String::from_utf8(pt)?));
+            }
+        }
+    }
+}
+
+/// Connects to the daemon at `addr` as the paired dev device.
+pub async fn connect(dir: &Path, addr: SocketAddr) -> anyhow::Result<(DeviceConn, Identity)> {
+    let id = Identity::load(dir)?;
+    let key = id.sign_key()?;
+    let device_id = id_of(key.verifying_key());
+    let (mut rd, mut wr) = open(addr).await?;
+    let channel = handshake(
+        &mut rd,
+        &mut wr,
+        Mode::Device,
+        &unb64(&id.host_key)?,
+        device_id,
+        DeviceAuth::Key(&key),
+    )
+    .await?;
+    Ok((
+        DeviceConn {
+            rd,
+            wr,
+            channel,
+            unacked: 0,
+            unacked_bytes: 0,
+            ack_due: None,
+            last_sent: Instant::now(),
+        },
+        id,
+    ))
+}
+
+/// Pairs a new dev device from a pairing link, with the daemon at `addr`.
+pub async fn pair(dir: &Path, addr: SocketAddr, link: &str, name: &str) -> anyhow::Result<()> {
+    let l = parse_link(link)?;
+    let sign_key = SigningKey::random(&mut OsRng);
+    let box_key = SecretKey::random(&mut OsRng);
+    let device_id = id_of(sign_key.verifying_key());
+    let (mut rd, mut wr) = open(addr).await?;
+    let mut channel = handshake(
+        &mut rd,
+        &mut wr,
+        Mode::Pairing,
+        &l.host_key,
+        device_id,
+        DeviceAuth::Ticket(&l.ticket),
+    )
+    .await?;
+    let words = fingerprint::words(&channel.th3);
+    println!(
+        "Compare these words with the ones shown by rca pair:\n\n    {}\n",
+        words.join(" ")
+    );
+    let req = PairRequest {
+        t: "pair".into(),
+        name: name.into(),
+        model: "rca dev-client".into(),
+        sign_key: b64(&pub_bytes(sign_key.verifying_key())),
+        box_key: b64(&box_public(&box_key)),
+        proof: b64(&pairing_proof(&sign_key, &channel.th3)),
+    };
+    send_frame(&mut wr, &channel.seal(&serde_json::to_vec(&req)?)?).await?;
+    println!("Waiting for confirmation at the Mac…");
+    let mut last_sent = Instant::now();
+    let resp: PairResponse = loop {
+        let frame = tokio::select! {
+            f = rd.next() => f?.context("the daemon closed the connection")?,
+            () = tokio::time::sleep_until(last_sent + KEEPALIVE) => {
+                send_frame(&mut wr, &channel.seal(b"")?).await?;
+                last_sent = Instant::now();
+                continue;
+            }
+        };
+        if let Some(pt) = channel.open(&frame)?
+            && !pt.is_empty()
+        {
+            break serde_json::from_slice(&pt)?;
+        }
+    };
+    let Some(host) = resp.host.filter(|_| resp.ok) else {
+        bail!("pairing failed: {}", resp.message.unwrap_or_default())
+    };
+    anyhow::ensure!(
+        host.id == l.host_id,
+        "the daemon answered with another host id"
+    );
+    anyhow::ensure!(
+        unb64(&host.box_key)? == l.box_key,
+        "the daemon answered with another box key"
+    );
+    Identity {
+        host_id: l.host_id,
+        host_key: b64(&l.host_key),
+        host_name: host.name.clone(),
+        name: name.into(),
+        sign_secret: b64(&sign_key.to_bytes()),
+        box_secret: b64(&box_key.to_bytes()),
+    }
+    .save(dir)?;
+    println!("Paired with {} as {name}.", host.name);
+    Ok(())
+}

@@ -2,15 +2,17 @@
 //!
 //! See docs/spec/01-architecture.md for how the parts fit together.
 
+pub mod bonjour;
 pub mod config;
 pub mod control;
 pub mod diff;
 pub mod engine;
 pub mod keys;
+pub mod link;
+pub mod local;
 pub mod pairing;
 pub mod paths;
 pub mod redact;
-pub mod relay;
 pub mod store;
 pub mod transcript;
 pub mod util;
@@ -35,28 +37,35 @@ pub async fn run(
     let bound = control::bind(paths)?;
     control::ensure_private_dir(&paths.data)?;
     let store = Store::open(&paths.db)?;
-    let relay_url = cfg.relay_url.clone();
+    let transport = cfg.transport.clone();
     let engine: SharedEngine = Arc::new(Mutex::new(Engine::new(cfg, store)?));
     tracing::info!(socket = %paths.socket.display(), "rca daemon started");
 
     let keys = keys::HostKeys::load(&paths.data)?.map(Arc::new);
     let pairing = pairing::Pairing::default();
-    let relay = match (&keys, &relay_url) {
-        (Some(k), Some(url)) => Some(relay::spawn(Arc::new(relay::RelayCtx {
-            engine: engine.clone(),
-            keys: k.clone(),
-            url: url.clone(),
-            pairing: pairing.clone(),
-        }))),
-        (None, Some(_)) => {
-            tracing::warn!("relay.url is set but there are no host keys; run rca init");
+    let local = match &keys {
+        Some(k) if transport.local => {
+            let ctx = Arc::new(link::LinkCtx {
+                engine: engine.clone(),
+                keys: k.clone(),
+                pairing: pairing.clone(),
+            });
+            match local::start(ctx, transport.listen_port) {
+                Ok(l) => Some(l),
+                Err(e) => {
+                    tracing::error!(error = %format!("{e:#}"), "the local path failed to start");
+                    None
+                }
+            }
+        }
+        None if transport.local => {
+            tracing::warn!("no host keys; run rca init to accept devices");
             None
         }
         _ => None,
     };
     let services = control::Services {
-        relay,
-        relay_url,
+        local,
         keys,
         pairing,
     };

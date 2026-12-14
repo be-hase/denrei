@@ -2,22 +2,20 @@
 //!
 //! The vectors are built from fixed keys and nonces and compared with the checked-in file.
 //! `RCA_UPDATE_VECTORS=1 cargo test -p rca-proto --test vectors` rewrites the file. Every other
-//! implementation (the relay, the iOS app) checks itself against the same file.
+//! implementation (the iOS app) checks itself against the same file.
 
 use data_encoding::HEXLOWER;
 use p256::SecretKey;
 use p256::ecdsa::SigningKey;
 use rand_core::{CryptoRng, RngCore};
-use rca_proto::frame::{Control, Frame};
+use rca_proto::fingerprint;
 use rca_proto::handshake::{
     Channel, DeviceAuth, DeviceHandshake, Ephemeral, HostCheck, HostHandshake, Mode, derive_keys,
     pairing_proof, verify_pairing_proof,
 };
-use rca_proto::ids::{
-    device_list_message, encode_id, id_of, pub_bytes, relay_auth_message, sha256, sign, verify,
-};
+use rca_proto::ids::{encode_id, id_of, pub_bytes, sha256, verify};
+use rca_proto::local;
 use rca_proto::sealed::{self, Kind, box_public};
-use rca_proto::{fingerprint, ids};
 use serde_json::{Value, json};
 
 const PATH: &str = concat!(
@@ -184,7 +182,7 @@ fn handshake(mode: Mode) -> Value {
     });
     if mode == Mode::Pairing {
         v["ticket"] = json!(hex(&ticket));
-        v["ticket_hash"] = json!(hex(&sha256(&[&ticket])));
+        v["pairing_tag"] = json!(local::pairing_tag(&ticket));
         let proof = pairing_proof(&device, &th3);
         verify_pairing_proof(&device_id, device.verifying_key(), &th3, &proof).unwrap();
         v["pairing_proof"] = json!(hex(&proof));
@@ -278,58 +276,29 @@ fn sealed_vectors() -> Value {
     json!(out)
 }
 
-fn relay_vectors() -> Value {
-    let host = signing("host");
-    let device = signing("device");
-    let (host_id, device_id) = (id_of(host.verifying_key()), id_of(device.verifying_key()));
-    let challenge = bytes32("challenge");
-    let host_auth = relay_auth_message(&host_id, &host_id, &challenge);
-    let device_auth = relay_auth_message(&host_id, &device_id, &challenge);
-    let list = json!({
-        "version": 1,
-        "host": encode_id(&host_id),
-        "devices": [{"id": encode_id(&device_id), "key": ids::b64(&pub_bytes(device.verifying_key())), "revoked": false}],
-    })
-    .to_string();
-    let list_msg = device_list_message(&host_id, &list);
-    let peer: [u8; 16] = bytes32("peer")[..16].try_into().unwrap();
-    let data = Frame::data(peer, b"\x04payload".to_vec());
-    let pairing = Frame {
-        flags: rca_proto::frame::FLAG_PAIRING,
-        ..Frame::data(peer, b"\x01m1".to_vec())
-    };
-    let ctl = Frame::control(
-        peer,
-        &Control::Peer {
-            peer: encode_id(&peer),
-            device: Some(encode_id(&device_id)),
-            online: true,
-            pairing: false,
-            ticket: None,
-        },
-    );
+fn local_vectors() -> Value {
+    let key = bytes32("discovery");
+    let tags: Vec<Value> = [0u64, 20_000, 20_001]
+        .iter()
+        .map(|&day| json!({"day": day, "tag": local::discovery_tag(&key, day)}))
+        .collect();
+    let frames: Vec<Value> = [&b""[..], b"\x01m1"]
+        .iter()
+        .map(|p| json!({"payload": hex(p), "frame": hex(&local::encode_frame(p).unwrap())}))
+        .collect();
     json!({
-        "challenge": hex(&challenge),
-        "host_auth_message": hex(&host_auth),
-        "host_auth_sig": hex(&sign(&host, &host_auth)),
-        "device_auth_message": hex(&device_auth),
-        "device_auth_sig": hex(&sign(&device, &device_auth)),
-        "device_list": list,
-        "device_list_message": hex(&list_msg),
-        "device_list_sig": hex(&sign(&host, &list_msg)),
-        "frames": [
-            {"kind": 1, "flags": 0, "peer": hex(&peer), "payload": hex(&data.payload), "frame": hex(&data.encode())},
-            {"kind": 1, "flags": 1, "peer": hex(&peer), "payload": hex(&pairing.payload), "frame": hex(&pairing.encode())},
-            {"kind": 2, "flags": 0, "peer": hex(&peer), "payload": hex(&ctl.payload), "frame": hex(&ctl.encode())},
-        ],
-        "invalid_frames": [hex(&[3u8; 18]), hex(&[1u8; 17])],
+        "discovery_key": hex(&key),
+        "tags": tags,
+        "frames": frames,
+        "max_frame": local::MAX_FRAME,
+        "invalid_headers": [hex(&((local::MAX_FRAME + 1) as u32).to_be_bytes())],
     })
 }
 
-fn check_invalid_frames(v: &Value) {
-    for f in v["relay"]["invalid_frames"].as_array().unwrap() {
+fn check_invalid_headers(v: &Value) {
+    for f in v["local"]["invalid_headers"].as_array().unwrap() {
         let bytes = HEXLOWER.decode(f.as_str().unwrap().as_bytes()).unwrap();
-        assert!(Frame::decode(&bytes).is_err());
+        assert!(local::frame_len(bytes.try_into().unwrap()).is_err());
     }
 }
 
@@ -339,7 +308,7 @@ fn build() -> Value {
         "keys": [key_json("host"), key_json("device")],
         "handshakes": [handshake(Mode::Device), handshake(Mode::Pairing)],
         "sealed": sealed_vectors(),
-        "relay": relay_vectors(),
+        "local": local_vectors(),
     })
 }
 
@@ -355,7 +324,7 @@ fn vectors_match_the_checked_in_file() {
     let on_disk =
         std::fs::read_to_string(PATH).expect("run with RCA_UPDATE_VECTORS=1 to create the vectors");
     let on_disk: Value = serde_json::from_str(&on_disk).unwrap();
-    check_invalid_frames(&on_disk);
+    check_invalid_headers(&on_disk);
     assert!(
         on_disk == built,
         "protocol/vectors/rca-1.json is out of date; rerun with RCA_UPDATE_VECTORS=1 and review the diff"

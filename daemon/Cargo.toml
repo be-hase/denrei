@@ -18,9 +18,7 @@ p256 = { version = "0.13", features = ["ecdsa", "ecdh", "pkcs8", "pem"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
 sha2 = "0.10"
 anyhow = "1"
-futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 qrcode = { version = "0.15", default-features = false }
-tokio-tungstenite = { version = "0.30", features = ["native-tls"] }
 url = "2"
 clap = { version = "4", features = ["derive"] }
 humantime = "2"

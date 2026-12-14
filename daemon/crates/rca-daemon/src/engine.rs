@@ -397,10 +397,6 @@ impl Engine {
         &self.cfg.host_name
     }
 
-    pub fn relay_url(&self) -> Option<&str> {
-        self.cfg.relay_url.as_deref()
-    }
-
     pub fn client_connected(&mut self, delta: isize) {
         self.clients = self.clients.saturating_add_signed(delta);
     }
@@ -2325,6 +2321,7 @@ impl Engine {
             host: HostInfo {
                 name: self.cfg.host_name.clone(),
                 version: env!("CARGO_PKG_VERSION").to_owned(),
+                discovery_key: None,
             },
             clock: now_ms(),
             sessions,
@@ -2442,7 +2439,7 @@ impl Engine {
 }
 
 mod devices;
-pub use devices::{DeviceList, check_device_name};
+pub use devices::check_device_name;
 
 #[cfg(test)]
 mod tests;

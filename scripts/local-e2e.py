@@ -1,38 +1,60 @@
 #!/usr/bin/env python3
-"""End-to-end check of the relay path with a development client.
+"""End-to-end check of the local path with a development client.
 
-Runs a daemon against a local relay, pairs a device client, connects through the relay,
-then revokes the device and checks that its live connection ends and it can't reconnect.
+Runs a daemon, checks that it announces the pairing tag with Bonjour, pairs a device client
+over TCP, connects, then revokes the device and checks that its live connection ends and it
+can't reconnect.
 
-    cd relay && npx wrangler dev --var RCA_HOSTS:'*'      # in another terminal
     cargo build --manifest-path daemon/Cargo.toml
-    python3 scripts/relay-e2e.py daemon/target/debug/rca [relay URL]
+    python3 scripts/local-e2e.py daemon/target/debug/rca
 
 The device side is `rca dev-client` by default. With `--swift <path>`, it is the Swift
 client of ios/RCAKit instead (built with `swift build --package-path ios/RCAKit`, at
 ios/RCAKit/.build/debug/rca-swift-dev), which also sends a command and checks its result:
 
-    python3 scripts/relay-e2e.py daemon/target/debug/rca --swift ios/RCAKit/.build/debug/rca-swift-dev
+    python3 scripts/local-e2e.py daemon/target/debug/rca --swift ios/RCAKit/.build/debug/rca-swift-dev
 
 Everything lives in a temporary directory; nothing touches your own rca setup.
 """
 
 import argparse
+import base64
 import contextlib
+import hashlib
+import hmac
 import json
 import os
+import re
 import signal
 import subprocess
 import tempfile
 import time
+import urllib.parse
 
-parser = argparse.ArgumentParser(description="End-to-end check of the relay path.")
+parser = argparse.ArgumentParser(description="End-to-end check of the local path.")
 parser.add_argument("rca", help="the rca binary")
-parser.add_argument("relay", nargs="?", default="http://127.0.0.1:8787", help="the relay URL")
 parser.add_argument("--swift", metavar="PATH", help="use this rca-swift-dev as the device client")
+parser.add_argument("--no-bonjour", action="store_true", help="skip the Bonjour check")
 ARGS = parser.parse_args()
 RCA = os.path.abspath(ARGS.rca)
-RELAY = ARGS.relay
+
+
+def pairing_tag(link):
+    """The Bonjour instance name announced for the link's ticket (docs/spec/04-transport.md)."""
+    t = urllib.parse.parse_qs(urllib.parse.urlparse(link).query)["t"][0]
+    ticket = base64.urlsafe_b64decode(t + "=" * (-len(t) % 4))
+    mac = hmac.new(ticket, b"rca-local-pair/1", hashlib.sha256).digest()[:10]
+    return base64.b32encode(mac).decode().lower()
+
+
+def bonjour_names(seconds=3):
+    """Instance names of _rca._tcp seen by dns-sd within `seconds`."""
+    proc = subprocess.Popen(["dns-sd", "-B", "_rca._tcp", "local."], stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, text=True)
+    time.sleep(seconds)
+    proc.kill()
+    out = proc.communicate()[0]
+    return {l.split()[-1] for l in out.splitlines() if " Add " in l}
 
 
 @contextlib.contextmanager
@@ -58,19 +80,21 @@ def spawn(args, env):
 class RustDevice:
     """`rca dev-client`, with its own RCA_HOME."""
 
-    def __init__(self, work):
+    def __init__(self, work, addr):
+        self.addr = addr
         self.env = dict(os.environ, RCA_HOME=os.path.join(work, "dev"),
                         RCA_CONTROL_SOCK=os.path.join(work, "dev.sock"))
 
     def pair(self, link):
-        return spawn([RCA, "dev-client", "--pair", link, "--name", "e2e-device"], self.env)
+        return spawn([RCA, "dev-client", "--pair", link, "--addr", self.addr,
+                      "--name", "e2e-device"], self.env)
 
     @staticmethod
     def words(line):
         return line.strip() if line.startswith("    ") else None
 
     def connect_args(self):
-        return [RCA, "dev-client", "--relay", "--history", "0"]
+        return [RCA, "dev-client", "--device", "--addr", self.addr, "--history", "0"]
 
     @staticmethod
     def connected(line):
@@ -86,20 +110,23 @@ class SwiftDevice:
 
     SESSION = "claude:00000000-0000-7000-8000-000000000000"
 
-    def __init__(self, work, path):
+    def __init__(self, work, path, addr):
+        self.addr = addr
         self.path = os.path.abspath(path)
         self.dir = os.path.join(work, "swift-dev")
         self.env = dict(os.environ)
 
     def pair(self, link):
-        return spawn([self.path, "pair", link, "--dir", self.dir, "--name", "e2e-device"], self.env)
+        return spawn([self.path, "pair", link, "--addr", self.addr, "--dir", self.dir,
+                      "--name", "e2e-device"], self.env)
 
     @staticmethod
     def words(line):
         return line.split(":", 1)[1].strip() if line.startswith("Words:") else None
 
     def connect_args(self):
-        return [self.path, "connect", "--dir", self.dir, "--session", self.SESSION]
+        return [self.path, "connect", "--addr", self.addr, "--dir", self.dir,
+                "--session", self.SESSION]
 
     @staticmethod
     def connected(line):
@@ -128,8 +155,8 @@ class SwiftDevice:
 
 def main(work: str) -> None:
     host_env = dict(os.environ, RCA_HOME=os.path.join(work, "host"),
-                    RCA_CONTROL_SOCK=os.path.join(work, "host.sock"), RCA_LOG="info")
-    device = SwiftDevice(work, ARGS.swift) if ARGS.swift else RustDevice(work)
+                    RCA_CONTROL_SOCK=os.path.join(work, "host.sock"), RCA_LOG="info",
+                    NO_COLOR="1")
 
     def rca(args, env, **kw):
         kw.setdefault("timeout", 60)
@@ -146,7 +173,7 @@ def main(work: str) -> None:
                 if pred(line):
                     return line
 
-    r = rca(["init", "--relay", RELAY], host_env)
+    r = rca(["init"], host_env)
     assert r.returncode == 0, r.stderr
     log_path = os.path.join(work, "daemon.log")
     log = open(log_path, "w")
@@ -154,14 +181,23 @@ def main(work: str) -> None:
     try:
         for _ in range(50):
             time.sleep(0.2)
-            if "connected to the relay" in open(log_path).read():
+            m = re.search(r"local path listening.*port=(\d+)",
+                          re.sub(r"\x1b\[[0-9;]*m", "", open(log_path).read()))
+            if m:
                 break
         else:
-            raise SystemExit("the daemon did not connect to the relay:\n" + open(log_path).read())
-        print("daemon connected to the relay")
+            raise SystemExit("the local path did not start:\n" + open(log_path).read())
+        addr = f"127.0.0.1:{m.group(1)}"
+        print(f"daemon listening on {addr}")
+        device = SwiftDevice(work, ARGS.swift, addr) if ARGS.swift else RustDevice(work, addr)
 
         pair = spawn([RCA, "pair"], host_env)
         link = read_until(pair, lambda l: l.startswith("rca://pair"), "the link").strip()
+        if not ARGS.no_bonjour:
+            tag = pairing_tag(link)
+            names = bonjour_names()
+            assert tag in names, (tag, names)
+            print("the pairing tag is announced with Bonjour")
         dev = device.pair(link)
         words_mac = read_until(pair, lambda l: l.startswith("Words:"), "the words").split(":", 1)[1].strip()
         words_dev = device.words(read_until(dev, lambda l: device.words(l) is not None, "the device words"))
@@ -173,14 +209,13 @@ def main(work: str) -> None:
         assert dev.wait(timeout=30) == 0, dev.stdout.read()
         print("paired")
 
-        # The relay already holds the new list: connect right away.
         client = spawn(device.connect_args(), device.env)
-        with deadline(60, "the connection through the relay", client):
+        with deadline(60, "the connection over the local path", client):
             first = client.stdout.readline()
             assert device.connected(first), first + client.stdout.read()
             device.check_connection(client)
             assert client.wait(timeout=10) == 0, client.stdout.read()
-        print("connected through the relay")
+        print("connected over the local path")
 
         live = spawn(device.connect_args(), device.env)
         with deadline(30, "the live connection", live):
@@ -200,7 +235,7 @@ def main(work: str) -> None:
                            input="/quit\n", capture_output=True, text=True, timeout=30)
         assert r.returncode != 0, r.stdout
         print("a revoked device can't connect")
-        print("relay e2e: ok")
+        print("local e2e: ok")
     finally:
         daemon.send_signal(signal.SIGTERM)
         daemon.wait(timeout=10)

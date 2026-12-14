@@ -72,22 +72,6 @@ pub fn sha256(parts: &[&[u8]]) -> [u8; 32] {
     h.finalize().into()
 }
 
-/// The message signed to authenticate a connection to the relay.
-pub fn relay_auth_message(host_id: &Id, client_id: &Id, challenge: &[u8]) -> Vec<u8> {
-    [
-        b"rca-relay-auth-v1".as_slice(),
-        host_id,
-        client_id,
-        challenge,
-    ]
-    .concat()
-}
-
-/// The message the host signs over the device list it uploads (`list` is the exact JSON text).
-pub fn device_list_message(host_id: &Id, list: &str) -> Vec<u8> {
-    [b"rca-devices/1".as_slice(), host_id, list.as_bytes()].concat()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

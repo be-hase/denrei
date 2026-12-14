@@ -30,9 +30,9 @@ use crate::engine::{
     WaitSignal, permission_output,
 };
 use crate::keys::HostKeys;
+use crate::local::LocalHandle;
 use crate::pairing::{PairEvent, Pairing};
 use crate::paths::Paths;
-use crate::relay::{LinkCmd, RelayHandle};
 
 pub const MAX_REQUEST: u64 = 1024 * 1024;
 const FIRST_LINE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -96,8 +96,8 @@ pub enum LocalReply {
 /// What the control socket needs besides the engine.
 #[derive(Clone, Default)]
 pub struct Services {
-    pub relay: Option<RelayHandle>,
-    pub relay_url: Option<String>,
+    /// The local path, when it runs.
+    pub local: Option<LocalHandle>,
     pub keys: Option<Arc<HostKeys>>,
     pub pairing: Pairing,
 }
@@ -338,6 +338,14 @@ async fn handle(
         LocalRequest::Cli { cmd, args } => {
             let reply = if cmd.starts_with("devices.") {
                 devices_cli(&engine, &services, &cmd, &args)
+            } else if cmd == "local" {
+                match &services.local {
+                    Some(l) => LocalReply::Result {
+                        output: Some(json!({"port": l.port()})),
+                        message: Some(format!("local path on TCP port {}", l.port())),
+                    },
+                    None => failed("the local path is not running"),
+                }
             } else {
                 cli(&engine, &cmd, &args)
             };
@@ -558,13 +566,10 @@ fn devices_cli(engine: &SharedEngine, services: &Services, cmd: &str, args: &Val
     };
     match result {
         Ok(reply) => {
-            if cmd != "devices.list"
-                && let Some(relay) = &services.relay
-            {
-                if let Some(id) = revoked {
-                    relay.send(LinkCmd::Disconnect(id));
-                }
-                relay.send(LinkCmd::UploadDevices);
+            if let (Some(id), Some(local)) = (revoked, &services.local) {
+                local.disconnect(&id);
+                // The discovery key was replaced.
+                local.retag();
             }
             reply
         }
@@ -572,32 +577,28 @@ fn devices_cli(engine: &SharedEngine, services: &Services, cmd: &str, args: &Val
     }
 }
 
-/// `rca pair`: opens a ticket, shows the link, and relays the confirmation.
+/// `rca pair`: opens a ticket, shows the link, and passes on the confirmation.
 async fn pair(
     services: &Services,
     lines: &mut Lines,
     wr: &mut OwnedWriteHalf,
 ) -> anyhow::Result<()> {
-    let (Some(relay), Some(url), Some(keys)) =
-        (&services.relay, &services.relay_url, &services.keys)
-    else {
+    let (Some(local), Some(keys)) = (&services.local, &services.keys) else {
+        let message = if services.keys.is_none() {
+            "this Mac has no host keys; run rca init and restart the daemon"
+        } else {
+            "the local path is not running; check [transport] in the config and the daemon log"
+        };
         let reply = LocalReply::PairDone {
             ok: false,
-            message: "no relay is configured; run rca init --relay <url> and restart the daemon"
-                .into(),
+            message: message.into(),
         };
         write_json(wr, &reply).await?;
         return Ok(());
     };
-    // Announced while the ticket is installed, so concurrent `rca pair` runs reach the relay
-    // in the order the daemon holds their tickets.
-    let (ticket, mut events) = services.pairing.open(|ticket| {
-        relay.send(LinkCmd::Control(rca_proto::frame::Control::PairOpen {
-            hash: crate::pairing::ticket_hash(ticket),
-            ttl: crate::pairing::TICKET_TTL.as_secs(),
-        }));
-    });
-    let link = crate::pairing::link(url, &keys.id_text(), &keys.public(), &ticket);
+    let (ticket, mut events) = services.pairing.open();
+    local.retag();
+    let link = crate::pairing::link(&keys.id_text(), &keys.public(), &keys.box_public(), &ticket);
     let deadline = tokio::time::Instant::now()
         + crate::pairing::TICKET_TTL
         + Duration::from_secs(PAIR_DECISION_SECS);
@@ -611,11 +612,8 @@ async fn pair(
     };
     // However the terminal's wait ended: an unclaimed ticket is dropped, and a pairing in
     // progress is told to stop (it closes the ticket itself, after answering the device).
-    if services.pairing.cancel(&ticket) {
-        relay.send(LinkCmd::Control(rca_proto::frame::Control::PairClose {
-            hash: Some(crate::pairing::ticket_hash(&ticket)),
-        }));
-    }
+    services.pairing.cancel(&ticket);
+    local.retag();
     result
 }
 
@@ -734,8 +732,8 @@ fn cli(engine: &SharedEngine, cmd: &str, args: &Value) -> LocalReply {
     }
 }
 
-/// One client connection: the local dev client's socket, or an encrypted channel over the
-/// relay. Both carry the same JSON messages.
+/// One client connection: the local dev client's socket, or an encrypted channel to a
+/// device. Both carry the same JSON messages.
 pub trait ClientIo: Send {
     /// The next message, or `None` when the client went away. Must be cancel-safe.
     fn recv(&mut self) -> impl std::future::Future<Output = anyhow::Result<Option<String>>> + Send;
@@ -843,9 +841,15 @@ pub async fn serve_client<I: ClientIo>(
     lock(&engine).client_connected(1);
     let _guard = ClientGuard(engine.clone());
     let (mut rx, welcome, replay_from, mut cursors) = {
-        let e = lock(&engine);
+        let mut e = lock(&engine);
         let rx = e.subscribe();
-        let (w, r, c) = e.welcome(&hello);
+        let (mut w, r, c) = e.welcome(&hello);
+        if client.paired_id.is_some() {
+            match e.discovery_key() {
+                Ok(k) => w.host.discovery_key = Some(rca_proto::ids::b64(&k)),
+                Err(err) => tracing::warn!(error = %err, "no discovery key"),
+            }
+        }
         (rx, w, r, c)
     };
     io.send(&ServerMessage::Welcome(welcome)).await?;

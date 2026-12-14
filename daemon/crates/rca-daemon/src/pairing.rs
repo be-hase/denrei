@@ -1,9 +1,9 @@
 //! Pairing a new device (docs/spec/06-security.md#pairing).
 //!
-//! `rca pair` opens a slot with a fresh ticket. The relay admits one pairing connection with
-//! the ticket's hash; the daemon runs the pairing handshake with the ticket itself, checks
-//! the device's proof of possession, and asks the user at the terminal to compare the
-//! fingerprint words. Only a confirmed device is added.
+//! `rca pair` opens a slot with a fresh ticket. A pairing connection runs the pairing
+//! handshake with the ticket; the first one that proves knowledge of it claims the slot.
+//! The daemon checks the device's proof of possession and asks the user at the terminal to
+//! compare the fingerprint words. Only a confirmed device is added.
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -46,10 +46,8 @@ impl Pairing {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Opens a new slot, replacing any earlier one. Returns the ticket and the event stream.
-    /// Opens a new ticket, replacing any earlier one. `announce` runs while the ticket is
-    /// installed, before another `open` can replace it.
-    pub fn open(&self, announce: impl FnOnce(&[u8; 32])) -> ([u8; 32], mpsc::Receiver<PairEvent>) {
+    /// Opens a new ticket, replacing any earlier one. Returns the ticket and the event stream.
+    pub fn open(&self) -> ([u8; 32], mpsc::Receiver<PairEvent>) {
         let mut ticket = [0u8; 32];
         OsRng.fill_bytes(&mut ticket);
         let (tx, rx) = mpsc::channel(4);
@@ -61,7 +59,6 @@ impl Pairing {
             cancelled: false,
             events: tx,
         });
-        announce(&ticket);
         drop(slot);
         if let Some(old) = old {
             let _ = old.events.try_send(PairEvent::Done {
@@ -72,24 +69,19 @@ impl Pairing {
         (ticket, rx)
     }
 
-    /// The ticket for a pairing handshake, once: a second device gets nothing.
-    /// `hash` is the ticket hash the relay saw on the connection: a connection admitted with
-    /// an earlier ticket can't take a newer one.
-    pub fn claim(&self, hash: Option<&str>) -> Option<([u8; 32], mpsc::Sender<PairEvent>)> {
+    /// Claims the slot for a connection that proved knowledge of `ticket`, once: a second
+    /// device gets nothing, and neither does a connection made with a replaced ticket.
+    pub fn claim(&self, ticket: &[u8; 32]) -> Option<mpsc::Sender<PairEvent>> {
         let mut slot = self.lock();
         let s = slot.as_mut()?;
-        if s.claimed
-            || Instant::now() > s.expires
-            || s.events.is_closed()
-            || hash != Some(ticket_hash(&s.ticket).as_str())
-        {
+        if s.claimed || Instant::now() > s.expires || s.events.is_closed() || &s.ticket != ticket {
             return None;
         }
         s.claimed = true;
-        Some((s.ticket, s.events.clone()))
+        Some(s.events.clone())
     }
 
-    /// The open ticket and its remaining lifetime, to re-announce after a reconnect.
+    /// The open, unclaimed ticket and its remaining lifetime.
     pub fn open_ticket(&self) -> Option<([u8; 32], Duration)> {
         let slot = self.lock();
         let s = slot.as_ref()?;
@@ -110,9 +102,8 @@ impl Pairing {
         false
     }
 
-    /// `rca pair` stopped waiting. An unclaimed ticket ends here: returns true, and the
-    /// caller closes it at the relay. A claimed one is marked cancelled; its pairing task
-    /// answers the device and closes it.
+    /// `rca pair` stopped waiting. An unclaimed ticket ends here: returns true. A claimed one
+    /// is marked cancelled; its pairing task answers the device and closes it.
     pub fn cancel(&self, ticket: &[u8; 32]) -> bool {
         let mut slot = self.lock();
         match slot.as_mut() {
@@ -146,20 +137,6 @@ impl Pairing {
             Some(s) if &s.ticket == ticket && !s.cancelled => add(),
             Some(s) if &s.ticket == ticket => anyhow::bail!("rca pair was stopped"),
             _ => anyhow::bail!("another pairing started meanwhile"),
-        }
-    }
-
-    /// The relay connection was lost: a pairing in progress can't finish (the relay consumed
-    /// its ticket), so it ends. An unclaimed ticket stays, to be announced again.
-    pub fn abandon_claimed(&self) {
-        let mut slot = self.lock();
-        if slot.as_ref().is_some_and(|s| s.claimed)
-            && let Some(s) = slot.take()
-        {
-            let _ = s.events.try_send(PairEvent::Done {
-                ok: false,
-                message: "the relay connection was lost; run rca pair again".into(),
-            });
         }
     }
 }
@@ -196,30 +173,28 @@ pub struct PairedHost {
     pub name: String,
     /// Box key for sealed commands, uncompressed SEC1, base64url.
     pub box_key: String,
+    /// The key behind the local discovery tags, base64url.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discovery_key: Option<String>,
 }
 
-/// How the relay knows a ticket: SHA-256 of it, base64url.
-pub fn ticket_hash(ticket: &[u8; 32]) -> String {
-    rca_proto::ids::b64(&rca_proto::ids::sha256(&[ticket]))
-}
-
-/// The pairing link shown as a QR code.
-pub fn link(relay: &str, host_id: &str, host_key: &[u8], ticket: &[u8; 32]) -> String {
+/// The pairing link shown as a QR code (docs/spec/06-security.md#pairing).
+pub fn link(host_id: &str, host_key: &[u8], box_key: &[u8], ticket: &[u8; 32]) -> String {
     let mut u = url::Url::parse("rca://pair").expect("valid");
     u.query_pairs_mut()
-        .append_pair("v", "1")
-        .append_pair("relay", relay)
+        .append_pair("v", "2")
         .append_pair("host", host_id)
         .append_pair("hk", &rca_proto::ids::b64(host_key))
+        .append_pair("bk", &rca_proto::ids::b64(box_key))
         .append_pair("t", &rca_proto::ids::b64(ticket));
     u.to_string()
 }
 
 /// The parts of a pairing link.
 pub struct PairLink {
-    pub relay: String,
     pub host_id: String,
     pub host_key: Vec<u8>,
+    pub box_key: Vec<u8>,
     pub ticket: [u8; 32],
 }
 
@@ -231,7 +206,7 @@ pub fn parse_link(s: &str) -> anyhow::Result<PairLink> {
     );
     let q: std::collections::HashMap<String, String> = u.query_pairs().into_owned().collect();
     anyhow::ensure!(
-        q.get("v").map(String::as_str) == Some("1"),
+        q.get("v").map(String::as_str) == Some("2"),
         "unsupported pairing link version"
     );
     let get = |k: &str| {
@@ -246,13 +221,15 @@ pub fn parse_link(s: &str) -> anyhow::Result<PairLink> {
         rca_proto::ids::encode_id(&rca_proto::ids::id_of(&key)) == host_id,
         "the host id does not match its key"
     );
+    let box_key = rca_proto::ids::unb64(&get("bk")?)?;
+    rca_proto::ids::parse_pub(&box_key)?;
     let ticket: [u8; 32] = rca_proto::ids::unb64(&get("t")?)?
         .try_into()
         .map_err(|_| anyhow::anyhow!("bad ticket"))?;
     Ok(PairLink {
-        relay: get("relay")?,
         host_id,
         host_key,
+        box_key,
         ticket,
     })
 }
@@ -267,33 +244,28 @@ mod tests {
         let k = SigningKey::random(&mut OsRng);
         let id = rca_proto::ids::encode_id(&rca_proto::ids::id_of(k.verifying_key()));
         let pk = rca_proto::ids::pub_bytes(k.verifying_key());
-        let l = link("https://relay.example.workers.dev", &id, &pk, &[7; 32]);
-        let p = parse_link(&l).unwrap();
-        assert_eq!(p.relay, "https://relay.example.workers.dev");
-        assert_eq!(p.host_id, id);
-        assert_eq!(p.ticket, [7; 32]);
         let other = SigningKey::random(&mut OsRng);
-        let bad = link(
-            "https://r",
-            &id,
-            &rca_proto::ids::pub_bytes(other.verifying_key()),
-            &[7; 32],
-        );
+        let bk = rca_proto::ids::pub_bytes(other.verifying_key());
+        let l = link(&id, &pk, &bk, &[7; 32]);
+        let p = parse_link(&l).unwrap();
+        assert_eq!(p.host_id, id);
+        assert_eq!(p.box_key, bk);
+        assert_eq!(p.ticket, [7; 32]);
+        let bad = link(&id, &bk, &bk, &[7; 32]);
         assert!(parse_link(&bad).is_err());
+        assert!(parse_link("rca://pair?v=1&host=x").is_err());
     }
 
     #[test]
     fn ticket_is_claimed_once() {
         let p = Pairing::default();
-        let (t, _rx) = p.open(|_| {});
+        let (t, _rx) = p.open();
         assert!(p.open_ticket().is_some());
-        let h = ticket_hash(&t);
-        assert!(p.claim(None).is_none());
-        assert!(p.claim(Some("an earlier ticket")).is_none());
-        assert_eq!(p.claim(Some(&h)).unwrap().0, t);
-        assert!(p.claim(Some(&h)).is_none());
+        assert!(p.claim(&[0; 32]).is_none(), "an earlier ticket");
+        assert!(p.claim(&t).is_some());
+        assert!(p.claim(&t).is_none());
         assert!(p.open_ticket().is_none());
         p.close(&t);
-        assert!(p.claim(Some(&h)).is_none());
+        assert!(p.claim(&t).is_none());
     }
 }

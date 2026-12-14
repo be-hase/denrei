@@ -1,7 +1,7 @@
 //! The `rca` binary: daemon, hook client and CLI.
 
 mod devclient;
-mod devrelay;
+mod devdevice;
 mod hook;
 
 use std::io::{BufRead, BufReader, Write};
@@ -58,9 +58,13 @@ enum Cmd {
         /// Print every event as JSON.
         #[arg(long)]
         raw: bool,
-        /// Connect over the relay as the paired dev device (see --pair).
+        /// Connect over the local path as the paired dev device (see --pair).
         #[arg(long)]
-        relay: bool,
+        device: bool,
+        /// The daemon's local path address for --device and --pair; by default, the port the
+        /// running daemon reports, on the loopback address.
+        #[arg(long, value_name = "HOST:PORT")]
+        addr: Option<std::net::SocketAddr>,
         /// Pair this terminal as a device from a pairing link printed by rca pair, then exit.
         #[arg(long, value_name = "LINK")]
         pair: Option<String>,
@@ -68,12 +72,8 @@ enum Cmd {
         #[arg(long, default_value = "dev-client")]
         name: String,
     },
-    /// Create the host keys and point the daemon at your relay.
-    Init {
-        /// Base URL of your relay, e.g. https://rca-relay.<you>.workers.dev
-        #[arg(long)]
-        relay: String,
-    },
+    /// Create the host keys.
+    Init,
     /// Pair a new device: shows a QR code and asks you to compare six words.
     Pair,
     /// Manage paired devices.
@@ -165,19 +165,27 @@ fn run(cmd: Cmd) -> anyhow::Result<ExitCode> {
         Cmd::DevClient {
             history,
             raw,
-            relay,
+            device,
+            addr,
             pair,
             name,
         } => {
+            let local_addr = || match addr {
+                Some(a) => Ok(a),
+                None => local_port(&paths)
+                    .map(|port| std::net::SocketAddr::from(([127, 0, 0, 1], port))),
+            };
             if let Some(link) = pair {
-                runtime()?.block_on(devrelay::pair(&paths.data, &link, &name))?;
+                let addr = local_addr()?;
+                runtime()?.block_on(devdevice::pair(&paths.data, addr, &link, &name))?;
                 return Ok(ExitCode::SUCCESS);
             }
+            let device = if device { Some(local_addr()?) } else { None };
             let rt = runtime()?;
             let result = rt.block_on(devclient::run(devclient::Options {
                 history,
                 raw,
-                relay,
+                device,
             }));
             // Reading stdin blocks a runtime thread that never ends on its own: don't wait
             // for it when the connection ends first.
@@ -185,7 +193,7 @@ fn run(cmd: Cmd) -> anyhow::Result<ExitCode> {
             result?;
             Ok(ExitCode::SUCCESS)
         }
-        Cmd::Init { relay } => init(&paths, &relay),
+        Cmd::Init => init(&paths),
         Cmd::Pair => pair(&paths),
         Cmd::Devices { command } => {
             let (cmd, args) = match command.unwrap_or(DevicesCmd::List { all: false }) {
@@ -220,18 +228,8 @@ fn run(cmd: Cmd) -> anyhow::Result<ExitCode> {
     }
 }
 
-/// `rca init --relay <url>`: host keys and the relay URL in the config.
-fn init(paths: &Paths, relay: &str) -> anyhow::Result<ExitCode> {
-    let url = url::Url::parse(relay).context("--relay must be a URL")?;
-    anyhow::ensure!(
-        matches!(url.scheme(), "https" | "http"),
-        "--relay must be an https:// URL"
-    );
-    anyhow::ensure!(
-        url.username().is_empty() && url.password().is_none(),
-        "--relay must not contain credentials"
-    );
-    let relay = relay.trim_end_matches('/');
+/// `rca init`: the host keys.
+fn init(paths: &Paths) -> anyhow::Result<ExitCode> {
     rca_daemon::control::ensure_private_dir(&paths.data)?;
     let keys = match rca_daemon::keys::HostKeys::load(&paths.data)? {
         Some(k) => {
@@ -244,38 +242,22 @@ fn init(paths: &Paths, relay: &str) -> anyhow::Result<ExitCode> {
             k
         }
     };
-    let cfg = Config::load(&paths.config_file)?;
-    match cfg.relay_url.as_deref() {
-        Some(existing) if existing.trim_end_matches('/') == relay => {}
-        Some(existing) => anyhow::bail!(
-            "{} already points at {existing}; edit relay.url there to change it",
-            paths.config_file.display()
-        ),
-        None => {
-            let text = std::fs::read_to_string(&paths.config_file).unwrap_or_default();
-            anyhow::ensure!(
-                !text.lines().any(|l| l.trim() == "[relay]"),
-                "{} has a [relay] section without url; add url = \"{relay}\" there",
-                paths.config_file.display()
-            );
-            if let Some(dir) = paths.config_file.parent() {
-                std::fs::create_dir_all(dir)?;
-            }
-            let mut text = text;
-            if !text.is_empty() && !text.ends_with('\n') {
-                text.push('\n');
-            }
-            text.push_str(&format!("\n[relay]\nurl = \"{relay}\"\n"));
-            Config::parse(&text).context("the updated config would be invalid")?;
-            std::fs::write(&paths.config_file, text)?;
-            println!("wrote relay.url to {}", paths.config_file.display());
-        }
-    }
     println!(
-        "\nhost id: {id}\n\nAllow this host on your relay, then restart the daemon:\n\n    cd relay && echo {id} | npx wrangler secret put RCA_HOSTS\n",
-        id = keys.id_text()
+        "host id: {}\n\nRestart the daemon if it is running, then pair a device with rca pair.",
+        keys.id_text()
     );
     Ok(ExitCode::SUCCESS)
+}
+
+/// The TCP port of the running daemon's local path.
+fn local_port(paths: &Paths) -> anyhow::Result<u16> {
+    let (output, message) = cli_request(paths, "local", json!({}))?;
+    output
+        .as_ref()
+        .and_then(|o| o.get("port"))
+        .and_then(Value::as_u64)
+        .and_then(|p| u16::try_from(p).ok())
+        .with_context(|| message.unwrap_or_else(|| "the daemon reported no local port".into()))
 }
 
 /// `rca pair`: shows the QR code and asks for the confirmation.
@@ -439,6 +421,14 @@ fn doctor(paths: &Paths) -> ExitCode {
             })
             .map_err(|e| format!("{e:#}; start it with `rca daemon`")),
     );
+    if Config::load(&paths.config_file).is_ok_and(|c| c.transport.local) {
+        check(
+            "local path",
+            local_port(paths)
+                .map(|port| format!("listening on TCP port {port}"))
+                .map_err(|e| format!("{e:#}; see the daemon log")),
+        );
+    }
     for (name, args) in [("claude", ["--version"]), ("codex", ["--version"])] {
         let r = std::process::Command::new(name).args(args).output();
         match r {
