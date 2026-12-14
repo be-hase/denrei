@@ -9,9 +9,11 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
-use rca_daemon::control::{LocalReply, LocalRequest};
+use rca_daemon::config::Config;
+use rca_daemon::control::{LocalReply, LocalRequest, my_uid, peer_uid};
 use rca_daemon::engine::is_rca_command;
 use rca_daemon::paths::Paths;
+use rca_daemon::redact::Redactor;
 use rca_daemon::util::tail;
 use rca_proto::Agent;
 use serde_json::{Value, json};
@@ -19,6 +21,9 @@ use serde_json::{Value, json};
 const MAX_STDIN: u64 = 64 * 1024 * 1024;
 const MAX_FIELD: usize = 64 * 1024;
 const MAX_REQUEST: usize = 1024 * 1024;
+/// Read timeout for events the daemon answers at once. `Stop` and `PermissionRequest`
+/// wait for the phone, bounded by the daemon's own deadlines.
+const QUICK_READ_TIMEOUT: Duration = Duration::from_secs(25);
 
 pub fn run(agent: Agent, event: &str) -> i32 {
     let mut raw = String::new();
@@ -32,23 +37,57 @@ pub fn run(agent: Agent, event: &str) -> i32 {
     let Ok(input) = serde_json::from_str::<Value>(&raw) else {
         return 0;
     };
-    let input = slim(event, input);
     let paths = Paths::from_env();
-    let Ok(stream) = UnixStream::connect(&paths.socket) else {
-        if is_rca_command(event, &input) {
-            print_output(&json!({
-                "decision": "block",
-                "reason": "rca: the rca daemon is not running. Start it with `rca daemon`, then try again.",
-            }));
+    let rca_command = is_rca_command(event, &input);
+    let block = |reason: &str| {
+        if rca_command {
+            print_output(&json!({"decision": "block", "reason": format!("rca: {reason}")}));
         }
-        return 0;
     };
-    let _ = exchange(stream, agent, event, input);
+    let stream = match UnixStream::connect(&paths.socket) {
+        Ok(s) if peer_uid(&s) == Some(my_uid()) => s,
+        Ok(_) => {
+            block("the control socket is served by another user; refusing to use it.");
+            return 0;
+        }
+        Err(_) => {
+            block("the rca daemon is not running. Start it with `rca daemon`, then try again.");
+            return 0;
+        }
+    };
+    let input = if event == "PostToolUse" {
+        // Mask before cutting output down, so a cut never splits a secret.
+        let mask = Config::load(&paths.config_file)
+            .ok()
+            .and_then(|c| Redactor::new(&c.redact_extra_patterns).ok());
+        match mask {
+            Some(r) => slim(event, input, &|s| r.text(s)),
+            None => slim(event, without_response(input), &|s| s.to_owned()),
+        }
+    } else {
+        slim(event, input, &|s| s.to_owned())
+    };
+    match exchange(stream, agent, event, input) {
+        Ok(true) => {}
+        Ok(false) | Err(_) => block("no answer from the rca daemon. Check `rca doctor`, then try again."),
+    }
     0
 }
 
-fn exchange(stream: UnixStream, agent: Agent, event: &str, input: Value) -> std::io::Result<()> {
+/// Drops the tool output when it can't be masked.
+fn without_response(mut input: Value) -> Value {
+    if let Some(obj) = input.as_object_mut() {
+        obj.remove("tool_response");
+    }
+    input
+}
+
+/// Runs the exchange; `Ok(true)` once the daemon gave a result.
+fn exchange(stream: UnixStream, agent: Agent, event: &str, input: Value) -> std::io::Result<bool> {
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+    if !matches!(event, "Stop" | "PermissionRequest") {
+        stream.set_read_timeout(Some(QUICK_READ_TIMEOUT))?;
+    }
     let mut writer = stream.try_clone()?;
     let request = LocalRequest::Hook {
         agent,
@@ -61,7 +100,7 @@ fn exchange(stream: UnixStream, agent: Agent, event: &str, input: Value) -> std:
     loop {
         line.clear();
         if reader.read_line(&mut line)? == 0 {
-            return Ok(());
+            return Ok(false);
         }
         match serde_json::from_str::<LocalReply>(line.trim_end()) {
             Ok(LocalReply::Deliver { prompt_id, .. }) => {
@@ -71,9 +110,9 @@ fn exchange(stream: UnixStream, agent: Agent, event: &str, input: Value) -> std:
                 if let Some(output) = output {
                     print_output(&output);
                 }
-                return Ok(());
+                return Ok(true);
             }
-            Err(_) => return Ok(()),
+            Err(_) => return Ok(false),
         }
     }
 }
@@ -94,11 +133,12 @@ fn print_output(v: &Value) {
 /// Drops what the daemon doesn't need and omits oversized fields, recording their JSON
 /// pointers in `rca_omitted`. Fields are omitted whole, never truncated, so the daemon's
 /// masking never sees half a secret.
-pub fn slim(event: &str, mut input: Value) -> Value {
+/// `mask` is applied to tool output before it is cut down.
+pub fn slim(event: &str, mut input: Value, mask: &dyn Fn(&str) -> String) -> Value {
     if event == "PostToolUse"
         && let Some(resp) = input.get_mut("tool_response")
     {
-        *resp = slim_response(resp);
+        *resp = slim_response(resp, mask);
     }
     let mut omitted = Vec::new();
     omit_large(&mut input, String::new(), &mut omitted);
@@ -121,13 +161,13 @@ pub fn slim(event: &str, mut input: Value) -> Value {
     input
 }
 
-fn slim_response(resp: &Value) -> Value {
+fn slim_response(resp: &Value, mask: &dyn Fn(&str) -> String) -> Value {
     match resp {
         Value::Object(m) if m.contains_key("stdout") || m.contains_key("stderr") => {
             let mut out = serde_json::Map::new();
             for k in ["stdout", "stderr"] {
                 if let Some(s) = m.get(k).and_then(Value::as_str) {
-                    out.insert(k.into(), Value::String(tail(s, 40, 8 * 1024)));
+                    out.insert(k.into(), Value::String(tail(&mask(s), 40, 8 * 1024)));
                 }
             }
             for k in ["interrupted", "is_error", "isImage"] {
@@ -137,7 +177,7 @@ fn slim_response(resp: &Value) -> Value {
             }
             Value::Object(out)
         }
-        Value::String(s) => Value::String(tail(s, 10, 2 * 1024)),
+        Value::String(s) => Value::String(tail(&mask(s), 10, 2 * 1024)),
         Value::Object(m) => {
             // Keep small flags; drop file contents and the like.
             let mut out = serde_json::Map::new();
@@ -185,11 +225,23 @@ mod tests {
             "tool_input": {"content": big},
             "tool_response": {"stdout": (0..100).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n"), "stderr": "", "interrupted": false},
         });
-        let out = slim("PostToolUse", input);
+        let out = slim("PostToolUse", input, &|s| s.to_owned());
         assert_eq!(out["rca_omitted"], json!(["/tool_input/content"]));
         assert!(out["tool_input"]["content"].is_null());
         let stdout = out["tool_response"]["stdout"].as_str().unwrap();
         assert!(stdout.starts_with("line 60"), "{stdout}");
         assert_eq!(out["tool_response"]["interrupted"], json!(false));
+    }
+
+    #[test]
+    fn masks_output_before_cutting() {
+        let secret = "ghp_".to_owned() + &"a".repeat(36);
+        // The secret straddles the cut: masking afterwards would leave a fragment.
+        let stdout = format!("{secret} {}", "z".repeat(8 * 1024 - 20));
+        let input = json!({"tool_response": {"stdout": stdout}});
+        let r = Redactor::new(&[]).unwrap();
+        let out = slim("PostToolUse", input, &|s| r.text(s));
+        let stdout = out["tool_response"]["stdout"].as_str().unwrap();
+        assert!(!stdout.contains("aaaaaaaaaa"), "{stdout}");
     }
 }

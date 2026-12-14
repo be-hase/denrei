@@ -28,7 +28,9 @@ pub const STOP_REASON: &str =
 pub const PREFIX: &str = "[rca] ";
 const MAX_EVENT_TEXT: usize = 64 * 1024;
 const MAX_CONTEXT_TEXT: usize = 2000;
-const BACKLOG_LIMIT: usize = 5000;
+const BACKLOG_PAGE: usize = 1000;
+/// Largest tool input (serialized) that devices may approve; larger ones go to the PC.
+const MAX_APPROVAL_INPUT: usize = 128 * 1024;
 
 /// One hook call, as sent by `rca hook`.
 #[derive(Debug, Clone)]
@@ -36,6 +38,8 @@ pub struct HookCall {
     pub agent: Agent,
     pub event: String,
     pub input: Value,
+    /// Diff of the file edit, computed (and masked) outside the engine lock.
+    pub diff: Option<String>,
 }
 
 /// What the control socket should do with a hook call.
@@ -104,6 +108,7 @@ pub enum CloseReason {
 struct Waiter {
     id: u64,
     tx: mpsc::UnboundedSender<WaitSignal>,
+    deadline: Instant,
     /// The instruction handed to this waiter and not yet acknowledged.
     delivering: Option<String>,
 }
@@ -182,6 +187,11 @@ impl Session {
         )
     }
 
+    /// Approvals shown on devices that are still pending (open, or handed back to the PC).
+    fn open_or_handed_back(&self) -> usize {
+        self.approvals.iter().filter(|a| a.n.is_some()).count()
+    }
+
     fn open_approval(&self) -> Option<&Approval> {
         self.approvals
             .iter()
@@ -203,6 +213,9 @@ pub struct Engine {
     /// `prompt_id` of the last rca command handled per session, so its second copy is ignored.
     handled_commands: HashMap<String, String>,
     clients: usize,
+    /// The last write to the database failed. Device commands are refused until a write
+    /// succeeds again, so nothing is acknowledged that a restart would forget.
+    store_failed: bool,
 }
 
 fn s_str<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
@@ -326,6 +339,7 @@ impl Engine {
             next_id: 1,
             handled_commands: HashMap::new(),
             clients: 0,
+            store_failed: false,
         };
         engine.recover()?;
         Ok(engine)
@@ -427,6 +441,9 @@ impl Engine {
             }
         }
         self.commit();
+        if self.store_failed {
+            anyhow::bail!("cannot write the recovered state to the database");
+        }
         Ok(())
     }
 
@@ -450,14 +467,32 @@ impl Engine {
             at: now_ms(),
             body,
         };
-        if let Ok(mut v) = serde_json::to_value(&ev) {
+        let masked = serde_json::to_value(&ev).ok().and_then(|mut v| {
             self.redactor.value(&mut v);
-            if let Ok(masked) = serde_json::from_value(v) {
-                ev = masked;
+            serde_json::from_value::<Event>(v).ok()
+        });
+        match masked {
+            Some(m) => ev = m,
+            None => {
+                // A custom pattern changed the event's structure: withhold it.
+                ev.body = EventBody::Notice {
+                    level: NoticeLevel::Warn,
+                    code: "event.withheld".into(),
+                    text: "An event was withheld because masking changed its structure.".into(),
+                };
             }
         }
         self.ops.push(StoreOp::Event(ev.clone()));
         self.pending_events.push(ev);
+    }
+
+    /// Masks, then shortens: a cut must never hide the start of a secret from the masker.
+    fn clip(&self, text: &str, max: usize) -> String {
+        truncate_chars(&self.redactor.text(text), max)
+    }
+
+    pub fn redactor(&self) -> &Redactor {
+        &self.redactor
     }
 
     fn touch(&mut self, sid: &str) {
@@ -492,8 +527,12 @@ impl Engine {
         }
         self.dirty.clear();
         let ops = std::mem::take(&mut self.ops);
-        if let Err(e) = self.store.apply(&ops) {
-            tracing::error!(error = %e, "store write failed");
+        match self.store.apply(&ops) {
+            Ok(()) => self.store_failed = false,
+            Err(e) => {
+                tracing::error!(error = %e, "store write failed");
+                self.store_failed = true;
+            }
         }
         for ev in self.pending_events.drain(..) {
             let _ = self.events.send(ev);
@@ -669,6 +708,12 @@ impl Engine {
         let closed: Vec<Approval> = std::mem::take(&mut s.approvals);
         for a in closed {
             if let Some(n) = a.n {
+                // Only a request already handed back can have been answered at the PC.
+                let decision = if decision == ApprovalResolution::Pc && a.device_open {
+                    ApprovalResolution::Expired
+                } else {
+                    decision
+                };
                 let (status, by) = match decision {
                     ApprovalResolution::Pc => ("denied", Some("pc".to_owned())),
                     _ => ("expired", None),
@@ -711,7 +756,7 @@ impl Engine {
             n,
             tool: a.tool.clone(),
             summary: a.summary.clone(),
-            input: display_input(&a.input),
+            input: a.input.clone(),
             diff: a.diff.clone(),
             command: a.command.clone(),
             options,
@@ -744,8 +789,10 @@ impl Engine {
                 reason: reason.to_owned(),
             },
         );
+        // A stop that is still to be confirmed, or deferred behind a PC approval, stays.
         if let Some(s) = self.sessions.get(sid)
             && s.rec.turn != TurnState::Stopping
+            && !s.rec.stop_requested
         {
             self.set_turn(sid, TurnState::Idle, None);
         }
@@ -780,7 +827,7 @@ impl Engine {
                 sid,
                 EventBody::MessageAssistant {
                     is_final: false,
-                    markdown: truncate_chars(&t, MAX_EVENT_TEXT),
+                    markdown: self.clip(&t, MAX_EVENT_TEXT),
                 },
             );
         }
@@ -799,20 +846,23 @@ impl Engine {
             agent,
             event,
             input,
+            diff,
         } = call;
         let Some(sid) = session_key(agent, &input) else {
             return HookReply::Done(None);
         };
         if self.sessions.contains_key(&sid) {
             self.touch(&sid);
+            // Any hook can be the first to report a switch to an unsafe mode.
+            self.check_unsafe(&sid, &input);
         }
         match event.as_str() {
             "UserPromptExpansion" | "UserPromptSubmit" => {
                 HookReply::Done(self.on_prompt(agent, &sid, &event, &input))
             }
-            "PreToolUse" => HookReply::Done(self.on_pre_tool(&sid, &input)),
+            "PreToolUse" => HookReply::Done(self.on_pre_tool(&sid, &input, diff)),
             "PostToolUse" => HookReply::Done(self.on_post_tool(&sid, &input)),
-            "PermissionRequest" => self.on_permission_request(&sid, &input),
+            "PermissionRequest" => self.on_permission_request(&sid, &input, diff),
             "Stop" => self.on_stop(&sid, &input),
             "Interrupt" => {
                 self.on_interrupt(&sid);
@@ -865,15 +915,36 @@ impl Engine {
         if s.rec.synced {
             if s.rec.turn == TurnState::Idle {
                 // A turn we didn't see start (for example input queued at the PC during a wait).
+                s.rec.turn_prompt_id = None;
                 self.set_turn(sid, TurnState::Running, Some(Origin::Pc));
             }
             return;
         }
         s.rec.synced = true;
+        s.rec.turn_prompt_id = None;
         self.dirty.insert(sid.to_owned());
-        if s.rec.turn != TurnState::Stopping {
-            self.set_turn(sid, TurnState::Running, Some(Origin::Pc));
+        let state = if s.rec.turn == TurnState::Stopping {
+            TurnState::Stopping
+        } else {
+            TurnState::Running
+        };
+        self.set_turn(sid, state, Some(Origin::Pc));
+    }
+
+    /// A `Stop` or `PermissionRequest` from a PC turn other than the current one: the user
+    /// already started a newer turn, so it must not end or block that one.
+    fn is_stale_hook(&self, sid: &str, input: &Value) -> bool {
+        let (Some(s), Some(pid)) = (self.sessions.get(sid), prompt_id(input)) else {
+            return false;
+        };
+        let stale = s.rec.synced
+            && s.rec.turn_origin == Some(Origin::Pc)
+            && s.rec.turn != TurnState::Idle
+            && s.rec.turn_prompt_id.as_ref().is_some_and(|cur| *cur != pid);
+        if stale {
+            tracing::debug!(sid, "ignored a hook from an earlier turn");
         }
+        stale
     }
 
     fn on_prompt(&mut self, agent: Agent, sid: &str, event: &str, input: &Value) -> Option<Value> {
@@ -909,6 +980,12 @@ impl Engine {
             return None;
         }
         let prompt = s_str(input, "prompt").unwrap_or("").to_owned();
+        let is_user = s_str(input, "source").is_none_or(|src| src == "user")
+            && !prompt.trim_start().starts_with("<task-notification>");
+        if !is_user {
+            // Background notifications are not the user taking over.
+            return None;
+        }
         let s = &self.sessions[sid];
         let same_turn =
             s.rec.synced && s.turn_active() && pid.is_some() && pid == s.rec.turn_prompt_id;
@@ -926,17 +1003,14 @@ impl Engine {
             self.set_turn(sid, TurnState::Running, Some(Origin::Pc));
         }
         self.pull_transcript(sid, None);
-        let is_user = s_str(input, "source").is_none_or(|src| src == "user");
-        if is_user
-            && !prompt.trim_start().starts_with("<task-notification>")
-            && !prompt.trim().is_empty()
-        {
+        if !prompt.trim().is_empty() {
+            let text = self.clip(&prompt, MAX_EVENT_TEXT);
             self.emit(
                 sid,
                 EventBody::MessageUser {
                     origin: Origin::Pc,
                     device: None,
-                    text: truncate_chars(&prompt, MAX_EVENT_TEXT),
+                    text,
                 },
             );
         }
@@ -988,9 +1062,10 @@ impl Engine {
             };
             self.sessions.insert(sid.to_owned(), Session::new(rec));
         }
-        // rc on again: the previous turn is over.
+        // rc on again: the previous turn is over, and so is the previous epoch's queue.
         self.report_unknown_delivery(sid);
         self.release_waiter(sid);
+        self.discard_queue(sid, "the session was reconnected");
         self.close_approvals(sid, ApprovalResolution::Expired);
         let s = self.sessions.get_mut(sid).expect("inserted");
         let was_on = s.rec.rc;
@@ -1019,8 +1094,8 @@ impl Engine {
             sid,
             EventBody::SessionConnected {
                 by: Origin::Pc,
-                last_prompt: last_prompt.map(|t| truncate_chars(&t, MAX_CONTEXT_TEXT)),
-                last_reply: last_reply.map(|t| truncate_chars(&t, MAX_CONTEXT_TEXT)),
+                last_prompt: last_prompt.map(|t| self.clip(&t, MAX_CONTEXT_TEXT)),
+                last_reply: last_reply.map(|t| self.clip(&t, MAX_CONTEXT_TEXT)),
             },
         );
         self.set_turn(sid, TurnState::Running, Some(Origin::Pc));
@@ -1062,29 +1137,29 @@ impl Engine {
         }
     }
 
-    fn on_pre_tool(&mut self, sid: &str, input: &Value) -> Option<Value> {
+    fn on_pre_tool(&mut self, sid: &str, input: &Value, diff: Option<String>) -> Option<Value> {
+        let s = self.sessions.get_mut(sid)?;
+        if s.rec.stop_requested && s.open_or_handed_back() == 0 {
+            // A stop deferred behind a PC approval takes effect now, even if rc is off.
+            s.rec.stop_requested = false;
+            self.set_turn(sid, TurnState::Stopping, None);
+        }
         let s = self.sessions.get(sid)?;
         if s.rec.turn == TurnState::Stopping {
             self.hook_seen(sid);
             return deny_tool(STOP_REASON);
         }
-        if !self.rc_is_on(sid) || self.check_unsafe(sid, input) {
+        if !self.rc_is_on(sid) {
             return None;
         }
         self.hook_seen(sid);
         self.resync_running(sid);
-        let s = self.sessions.get_mut(sid).expect("checked");
-        if s.rec.stop_requested {
-            s.rec.stop_requested = false;
-            self.set_turn(sid, TurnState::Stopping, None);
-            return deny_tool(STOP_REASON);
-        }
         self.pull_transcript(sid, None);
         let name = s_str(input, "tool_name").unwrap_or("").to_owned();
         let tool_input = input.get("tool_input").cloned().unwrap_or(Value::Null);
         let tool_use_id = s_str(input, "tool_use_id").map(str::to_owned);
         let agent_id = s_str(input, "agent_id").map(str::to_owned);
-        let diff = diff::tool_diff(&name, &tool_input).or_else(|| {
+        let diff = diff.or_else(|| {
             (name == "apply_patch")
                 .then(|| s_str(&tool_input, "command").map(str::to_owned))
                 .flatten()
@@ -1114,15 +1189,15 @@ impl Engine {
     }
 
     fn on_post_tool(&mut self, sid: &str, input: &Value) -> Option<Value> {
-        if !self.rc_is_on(sid) {
-            return None;
+        let rc = self.rc_is_on(sid);
+        if rc {
+            self.hook_seen(sid);
+            self.resync_running(sid);
         }
-        self.hook_seen(sid);
-        self.resync_running(sid);
         let tool_use_id = s_str(input, "tool_use_id").map(str::to_owned);
         let name = s_str(input, "tool_name").unwrap_or("").to_owned();
         let response = input.get("tool_response").cloned().unwrap_or(Value::Null);
-        let s = self.sessions.get_mut(sid).expect("rc on");
+        let s = self.sessions.get_mut(sid)?;
         if let Some(id) = &tool_use_id {
             s.inflight.retain(|t| t.tool_use_id.as_ref() != Some(id));
             // A request handed back to the terminal and allowed there.
@@ -1149,6 +1224,9 @@ impl Engine {
                 self.refresh_turn(sid);
             }
         }
+        if !rc {
+            return None;
+        }
         self.pull_transcript(sid, None);
         self.emit(
             sid,
@@ -1161,7 +1239,7 @@ impl Engine {
         None
     }
 
-    fn on_permission_request(&mut self, sid: &str, input: &Value) -> HookReply {
+    fn on_permission_request(&mut self, sid: &str, input: &Value, diff: Option<String>) -> HookReply {
         let Some(s) = self.sessions.get(sid) else {
             return HookReply::Done(None);
         };
@@ -1170,19 +1248,40 @@ impl Engine {
                 message: STOP_REASON.into(),
             })));
         }
-        if !self.rc_is_on(sid) || self.check_unsafe(sid, input) {
+        if !self.rc_is_on(sid) {
+            return HookReply::Done(None);
+        }
+        if self.is_stale_hook(sid, input) {
             return HookReply::Done(None);
         }
         self.hook_seen(sid);
         self.resync_running(sid);
         let tool = s_str(input, "tool_name").unwrap_or("").to_owned();
         let tool_input = input.get("tool_input").cloned().unwrap_or(Value::Null);
+        // Devices answer only what they can show in full.
+        let omitted_input = omitted(input).iter().any(|p| p.starts_with("/tool_input"));
+        let too_large = tool_input.to_string().len() > MAX_APPROVAL_INPUT;
+        if omitted_input || too_large {
+            let summary = diff::tool_summary(&tool, &tool_input);
+            let text = self.clip(
+                &format!("Approval needed at the PC (too large to show on a device): {summary}"),
+                500,
+            );
+            self.emit(
+                sid,
+                EventBody::Notice {
+                    level: NoticeLevel::Warn,
+                    code: "approval.at_pc".into(),
+                    text,
+                },
+            );
+            return HookReply::Done(None);
+        }
         let agent_id = s_str(input, "agent_id").map(str::to_owned);
         let suggestions = input
             .get("permission_suggestions")
             .filter(|v| v.as_array().is_some_and(|a| !a.is_empty()))
             .cloned();
-        let displayable = !omitted(input).iter().any(|p| p.starts_with("/tool_input"));
         let key = self.next_id();
         let s = self.sessions.get_mut(sid).expect("rc on");
         let matches: Vec<&InflightTool> = s
@@ -1211,13 +1310,13 @@ impl Engine {
             n: None,
             turn_gen: s.rec.turn_gen,
             summary: diff::tool_summary(&tool, &tool_input),
-            diff: diff::tool_diff(&tool, &tool_input),
+            diff,
             command,
             tool,
             input: tool_input,
             suggestions,
             tool_use_id,
-            displayable,
+            displayable: true,
             wait_until,
             device_open: true,
             tx: Some(tx),
@@ -1259,13 +1358,20 @@ impl Engine {
             return HookReply::Done(None);
         };
         let was_stopping = s.rec.turn == TurnState::Stopping;
+        let resync = !s.rec.synced;
         if !self.rc_is_on(sid) {
-            if was_stopping {
+            // The turn ended: a pending or deferred stop is over, and so are its approvals.
+            let deferred = s.rec.stop_requested;
+            if was_stopping || deferred {
+                self.close_approvals(sid, ApprovalResolution::Expired);
+                if let Some(s) = self.sessions.get_mut(sid) {
+                    s.rec.stop_requested = false;
+                }
                 self.set_turn(sid, TurnState::Idle, None);
             }
             return HookReply::Done(None);
         }
-        if self.check_unsafe(sid, input) {
+        if self.is_stale_hook(sid, input) {
             return HookReply::Done(None);
         }
         self.hook_seen(sid);
@@ -1280,7 +1386,7 @@ impl Engine {
                 sid,
                 EventBody::MessageAssistant {
                     is_final: true,
-                    markdown: truncate_chars(&text, MAX_EVENT_TEXT),
+                    markdown: self.clip(&text, MAX_EVENT_TEXT),
                 },
             );
         }
@@ -1300,16 +1406,19 @@ impl Engine {
                 },
             );
         }
-        self.set_turn(sid, TurnState::Idle, None);
+        // A re-sync starts a new generation, even when the agent turns out to be idle.
+        self.set_turn(sid, TurnState::Idle, resync.then_some(Origin::Pc));
 
         // Wait for the next instruction.
         self.release_waiter(sid);
         let id = self.next_id();
         let (tx, rx) = mpsc::unbounded_channel();
+        let deadline = Instant::now() + self.cfg.stop_wait;
         let s = self.sessions.get_mut(sid).expect("rc on");
         s.waiter = Some(Waiter {
             id,
             tx,
+            deadline,
             delivering: None,
         });
         match self.take_for_delivery(sid) {
@@ -1318,7 +1427,7 @@ impl Engine {
                 sid: sid.to_owned(),
                 waiter: id,
                 rx,
-                deadline: Instant::now() + self.cfg.stop_wait,
+                deadline,
             }),
         }
     }
@@ -1329,7 +1438,7 @@ impl Engine {
             return None;
         }
         let w = s.waiter.as_mut()?;
-        if w.delivering.is_some() {
+        if w.delivering.is_some() || Instant::now() >= w.deadline {
             return None;
         }
         let p = s.queue.front()?;
@@ -1427,6 +1536,14 @@ impl Engine {
         block(d.text.clone())
     }
 
+    /// The hook acknowledged, but its result couldn't be written: delivery is unknown.
+    pub fn delivery_unknown(&mut self, d: &Delivery) {
+        if self.sessions.get(&d.sid).and_then(|s| s.rec.delivery_command_id.as_deref()) == Some(d.command_id.as_str()) {
+            self.report_unknown_delivery(&d.sid);
+            self.commit();
+        }
+    }
+
     /// The hook went away before acknowledging: the instruction stays queued.
     pub fn delivery_failed(&mut self, d: &Delivery) {
         if let Some(s) = self.sessions.get_mut(&d.sid)
@@ -1505,7 +1622,7 @@ impl Engine {
         let Some(message) = s_str(input, "message").filter(|m| !m.is_empty()) else {
             return;
         };
-        let text = truncate_chars(message, 2000);
+        let text = self.clip(message, 2000);
         self.emit(
             sid,
             EventBody::Notice {
@@ -1557,11 +1674,26 @@ impl Engine {
     // ---------------------------------------------------------------- device commands
 
     pub fn command(&mut self, device: &str, cmd: &Command) -> CommandResult {
-        if let Ok(Some(stored)) = self.store.command_result(&cmd.command_id)
-            && let Ok(mut r) = serde_json::from_str::<CommandResult>(&stored)
-        {
+        let storage_error = |cmd: &Command| {
+            let mut r = CommandResult::err(&cmd.command_id, "storage", "the rca daemon can't write its database");
             r.id = cmd.id.clone();
-            return r;
+            r
+        };
+        if self.store_failed {
+            return storage_error(cmd);
+        }
+        match self.store.command_result(&cmd.command_id) {
+            Ok(Some(stored)) => {
+                if let Ok(mut r) = serde_json::from_str::<CommandResult>(&stored) {
+                    r.id = cmd.id.clone();
+                    return r;
+                }
+            }
+            Ok(None) => {}
+            Err(e) => {
+                tracing::error!(error = %e, "store read failed");
+                return storage_error(cmd);
+            }
         }
         let mut result = self.command_inner(device, cmd);
         result.command_id = cmd.command_id.clone();
@@ -1571,8 +1703,16 @@ impl Engine {
             result_json: serde_json::to_string(&result).unwrap_or_default(),
         });
         self.commit();
+        if self.store_failed {
+            // The effect happened in memory but wasn't recorded; say so.
+            tracing::error!(command_id = %cmd.command_id, "command result not persisted");
+        }
         result.id = cmd.id.clone();
         result
+    }
+
+    pub fn store_failed(&self) -> bool {
+        self.store_failed
     }
 
     /// Common acceptance rules for commands that act on a running session.
@@ -1699,6 +1839,13 @@ impl Engine {
                         "this session is not connected (rc is off)",
                     );
                 }
+                if cmd.sent_at < self.sessions[sid].rec.rc_epoch_at {
+                    return CommandResult::err(
+                        id,
+                        "old_epoch",
+                        "the session was reconnected after this command was sent",
+                    );
+                }
                 self.rc_off(sid, Origin::Device, "turned off from a device");
                 CommandResult::ok(id, Some("rc off".to_owned()))
             }
@@ -1752,6 +1899,10 @@ impl Engine {
                 "this request can now only be answered at the PC",
             );
         }
+        if now_ms() >= s.approvals[pos].wait_until {
+            self.hand_back_approvals(sid);
+            return CommandResult::err(id, "handed_back", "the wait for this request ended; answer it at the PC");
+        }
         let mut a = s.approvals.remove(pos);
         let mut message = None;
         let outcome = match decision {
@@ -1791,8 +1942,13 @@ impl Engine {
                     .unwrap_or_else(|| "Denied from rca.".into()),
             },
         };
-        if let Some(tx) = a.tx.take() {
-            let _ = tx.send(outcome);
+        let delivered = a.tx.take().is_some_and(|tx| tx.send(outcome).is_ok());
+        if !delivered {
+            // The hook is gone; Claude asks at the PC.
+            let s = self.sessions.get_mut(sid).expect("checked");
+            s.approvals.insert(pos.min(s.approvals.len()), a);
+            self.hand_back_approvals(sid);
+            return CommandResult::err(id, "handed_back", "the request is no longer waiting; answer it at the PC");
         }
         a.device_open = false;
         let status = if decision == Decision::Deny {
@@ -1889,32 +2045,35 @@ impl Engine {
     /// Answers `hello`: the welcome, the backlog after each resume cursor, and the cursors
     /// to continue from. Subscribe before calling, so no live event is missed.
     pub fn welcome(&self, hello: &Hello) -> (Welcome, Vec<Event>, BTreeMap<String, i64>) {
-        let sessions = self.summaries();
+        let sessions: Vec<SessionSummary> = self
+            .summaries()
+            .into_iter()
+            .map(|mut s| {
+                s.cwd = self.redactor.text(&s.cwd);
+                s.label = s.label.map(|l| self.redactor.text(&l));
+                s
+            })
+            .collect();
         let mut gaps = BTreeMap::new();
         let mut backlog = Vec::new();
         let mut cursors = BTreeMap::new();
         for s in &sessions {
-            let cursor = match hello.resume.sessions.get(&s.id) {
-                Some(&after) => {
-                    match self.store.events_after(&s.id, after, BACKLOG_LIMIT) {
-                        Ok((events, gap)) => {
-                            if gap {
-                                gaps.insert(s.id.clone(), "truncated".to_owned());
-                            }
-                            backlog.extend(events);
-                        }
-                        Err(e) => tracing::warn!(error = %e, "reading the event log failed"),
-                    }
-                    s.last_seq
-                }
-                None => s.last_seq,
-            };
-            cursors.insert(s.id.clone(), cursor);
+            cursors.insert(s.id.clone(), s.last_seq);
         }
-        if let Some(after) = hello.resume.host
-            && let Ok((events, _)) = self.store.events_after("", after, BACKLOG_LIMIT)
-        {
+        // Explicit cursors are honored even for sessions that closed meanwhile.
+        for (sid, &after) in &hello.resume.sessions {
+            let Some(s) = self.sessions.get(sid) else {
+                continue;
+            };
+            let (events, gap) = self.events_after_all(sid, after);
+            if gap {
+                gaps.insert(sid.clone(), "truncated".to_owned());
+            }
+            cursors.insert(sid.clone(), events.last().map_or(after.max(s.rec.last_seq), |e| e.seq));
             backlog.extend(events);
+        }
+        if let Some(after) = hello.resume.host {
+            backlog.extend(self.events_after_all("", after).0);
         }
         cursors.insert(String::new(), self.host_seq);
         let welcome = Welcome {
@@ -1929,12 +2088,39 @@ impl Engine {
         (welcome, backlog, cursors)
     }
 
+    /// Every retained event after `after`, read page by page, and whether older ones the
+    /// caller hasn't seen were already pruned.
+    fn events_after_all(&self, sid: &str, after: i64) -> (Vec<Event>, bool) {
+        let mut out = Vec::new();
+        let mut cursor = after;
+        let mut gap = false;
+        loop {
+            match self.store.events_after(sid, cursor, BACKLOG_PAGE) {
+                Ok((page, g)) => {
+                    if cursor == after {
+                        gap = g;
+                    }
+                    let n = page.len();
+                    if let Some(last) = page.last() {
+                        cursor = last.seq;
+                    }
+                    out.extend(page);
+                    if n < BACKLOG_PAGE {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "reading the event log failed");
+                    break;
+                }
+            }
+        }
+        (out, gap)
+    }
+
     /// Events after `after` for one session, used when a client fell behind.
     pub fn events_after(&self, sid: &str, after: i64) -> Vec<Event> {
-        self.store
-            .events_after(sid, after, BACKLOG_LIMIT)
-            .map(|(e, _)| e)
-            .unwrap_or_default()
+        self.events_after_all(sid, after).0
     }
 
     pub fn session_ids(&self) -> Vec<String> {

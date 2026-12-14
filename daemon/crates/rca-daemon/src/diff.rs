@@ -7,10 +7,28 @@ use crate::util::{tail, truncate_chars};
 
 const MAX_DIFF_BYTES: usize = 256 * 1024;
 
-/// A unified diff for file-editing tools, computed before the edit is applied.
-pub fn tool_diff(tool: &str, input: &Value) -> Option<String> {
+/// Largest file read to compute a diff.
+const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Reads a regular file of bounded size. Anything else (a FIFO, a device, a huge file)
+/// is not read, so mirroring can never block on it.
+fn read_regular(path: &str) -> Option<String> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    let meta = if meta.file_type().is_symlink() { std::fs::metadata(path).ok()? } else { meta };
+    if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
+        return None;
+    }
+    std::fs::read_to_string(path).ok()
+}
+
+/// A unified diff for file-editing tools, computed before the edit is applied. Both sides
+/// are masked before diffing, so no hunk can show part of a secret.
+pub fn tool_diff(tool: &str, input: &Value, mask: &dyn Fn(&str) -> String) -> Option<String> {
+    if !matches!(tool, "Write" | "Edit" | "MultiEdit") {
+        return None;
+    }
     let path = input.get("file_path").and_then(Value::as_str)?;
-    let current = std::fs::read_to_string(path).ok();
+    let current = read_regular(path);
     let (old, new) = match tool {
         "Write" => {
             let content = input.get("content").and_then(Value::as_str)?;
@@ -39,7 +57,7 @@ pub fn tool_diff(tool: &str, input: &Value) -> Option<String> {
         }
         _ => return None,
     };
-    Some(unified(path, &old, &new))
+    Some(unified(path, &mask(&old), &mask(&new)))
 }
 
 /// A unified diff of two texts, or a size summary when it is too large to show.
@@ -165,7 +183,7 @@ mod tests {
         std::fs::write(&path, "one\ntwo\nthree\n").unwrap();
         let input =
             json!({"file_path": path.to_str().unwrap(), "old_string": "two", "new_string": "TWO"});
-        let diff = tool_diff("Edit", &input).unwrap();
+        let diff = tool_diff("Edit", &input, &|t: &str| t.to_owned()).unwrap();
         assert!(diff.contains("-two\n+TWO\n"), "{diff}");
         assert!(diff.contains(" one\n"), "{diff}");
     }
@@ -175,9 +193,20 @@ mod tests {
         let diff = tool_diff(
             "Write",
             &json!({"file_path": "/nonexistent/x", "content": "hi\n"}),
+            &|t: &str| t.to_owned(),
         )
         .unwrap();
         assert!(diff.contains("+hi"), "{diff}");
+    }
+
+    #[test]
+    fn diff_is_masked_and_reads_only_for_edits() {
+        let r = crate::redact::Redactor::new(&[]).unwrap();
+        let mask = |t: &str| r.text(t);
+        let key = "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\nBBBB\n-----END OPENSSH PRIVATE KEY-----\n";
+        let diff = tool_diff("Write", &json!({"file_path": "/nonexistent/k", "content": key}), &mask).unwrap();
+        assert!(!diff.contains("AAAA"), "{diff}");
+        assert!(tool_diff("Read", &json!({"file_path": "/dev/zero"}), &mask).is_none());
     }
 
     #[test]

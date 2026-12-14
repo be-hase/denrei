@@ -22,6 +22,7 @@ fn hook(e: &mut Engine, event: &str, extra: Value) -> HookReply {
         agent: Agent::Claude,
         event: event.into(),
         input: input(extra),
+        diff: None,
     })
 }
 
@@ -174,7 +175,14 @@ fn queued_instruction_is_delivered_at_stop() {
     assert_eq!(rx.try_recv().unwrap(), WaitSignal::Release);
     let r = send(&mut e, "next");
     assert!(r.message.unwrap().contains("when the current turn ends"));
-    match hook(&mut e, "Stop", json!({"last_assistant_message": "done"})) {
+    // A late Stop from the earlier turn is ignored.
+    assert_eq!(done(hook(&mut e, "Stop", json!({"prompt_id": "p0"}))), None);
+    assert_eq!(e.session(SID).unwrap().queue, 1);
+    match hook(
+        &mut e,
+        "Stop",
+        json!({"last_assistant_message": "done", "prompt_id": "p1"}),
+    ) {
         HookReply::Deliver(d) => {
             assert_eq!(d.text, "[rca] next");
             assert!(e.confirm_delivery(&d).is_some());
@@ -644,4 +652,26 @@ fn masks_secrets_in_events() {
         })
         .unwrap();
     assert_eq!(text, "use token [REDACTED]");
+}
+
+#[test]
+fn oversized_approval_is_left_to_the_pc() {
+    let mut e = engine();
+    let _w = on_and_wait(&mut e);
+    assert!(send(&mut e, "go").ok);
+    let mut events = e.subscribe();
+    for extra in [
+        json!({"tool_name": "Bash", "tool_input": {"command": "x".repeat(MAX_APPROVAL_INPUT + 1)}}),
+        json!({"tool_name": "Write", "tool_input": {"file_path": "/tmp/a", "content": null}, "rca_omitted": ["/tool_input/content"]}),
+    ] {
+        // No answer: Claude Code shows its own prompt at the PC.
+        assert_eq!(done(hook(&mut e, "PermissionRequest", extra)), None);
+    }
+    let evs = drain(&mut events);
+    let notices = evs
+        .iter()
+        .filter(|b| matches!(b, EventBody::Notice { code, .. } if code == "approval.at_pc"))
+        .count();
+    assert_eq!(notices, 2);
+    assert!(!evs.iter().any(|b| matches!(b, EventBody::ApprovalRequested { .. })));
 }

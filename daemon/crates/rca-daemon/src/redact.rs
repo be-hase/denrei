@@ -5,6 +5,7 @@ use serde_json::Value;
 
 pub const REDACTED: &str = "[REDACTED]";
 
+#[derive(Clone)]
 pub struct Redactor {
     patterns: Vec<Regex>,
 }

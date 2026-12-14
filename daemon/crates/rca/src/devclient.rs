@@ -188,7 +188,7 @@ impl State {
             EventBody::ApprovalRequested {
                 n,
                 summary,
-                command,
+                input,
                 diff,
                 options,
                 displayable,
@@ -196,11 +196,13 @@ impl State {
             } => {
                 self.approvals.insert(ev.s.clone(), *n);
                 let mut text = format!("⚠ approval #{n}: {summary}");
-                if let Some(c) = command {
-                    text.push_str(&format!("\n{}", indent(c)));
+                // Show everything being approved, not a summary of it.
+                if *displayable {
+                    let full = serde_json::to_string_pretty(input).unwrap_or_default();
+                    text.push_str(&format!("\n{}", indent(&full)));
                 }
                 if let Some(d) = diff {
-                    text.push_str(&format!("\n{}", indent(&first_lines(d, 30))));
+                    text.push_str(&format!("\n{}", indent(d)));
                 }
                 if !displayable {
                     text.push_str("\n  (input too large to show; answer at the PC)");

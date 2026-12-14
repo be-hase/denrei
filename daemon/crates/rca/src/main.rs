@@ -156,6 +156,9 @@ fn cli_request(
 ) -> anyhow::Result<(Option<Value>, Option<String>)> {
     let stream = UnixStream::connect(&paths.socket)
         .with_context(|| format!("the rca daemon is not running ({})", paths.socket.display()))?;
+    if rca_daemon::control::peer_uid(&stream) != Some(rca_daemon::control::my_uid()) {
+        anyhow::bail!("{} is served by another user", paths.socket.display());
+    }
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
     let mut w = stream.try_clone()?;
     let mut line = serde_json::to_vec(&LocalRequest::Cli {

@@ -8,7 +8,8 @@
 //! - `{"type":"client","device":..}`: a development client. After it, the connection carries
 //!   application messages (docs/spec/05-protocol.md) as JSON lines in both directions.
 
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -32,6 +33,7 @@ use crate::paths::Paths;
 pub const MAX_REQUEST: u64 = 1024 * 1024;
 const FIRST_LINE_TIMEOUT: Duration = Duration::from_secs(5);
 const ACK_TIMEOUT: Duration = Duration::from_secs(10);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -78,11 +80,13 @@ fn lock(engine: &SharedEngine) -> MutexGuard<'_, Engine> {
     engine.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The bound socket. Dropping it removes the socket file, if it is still ours.
+/// The bound socket and the daemon's lock. Dropping it removes the socket file, if it is
+/// still ours.
 pub struct Bound {
     pub listener: UnixListener,
     path: PathBuf,
     ino: u64,
+    _lock: std::fs::File,
 }
 
 impl Drop for Bound {
@@ -99,8 +103,34 @@ pub fn ensure_private_dir(dir: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Binds the control socket. Fails if another daemon answers on it.
+/// The uid of the process at the other end of a Unix socket.
+pub fn peer_uid(fd: &impl AsRawFd) -> Option<u32> {
+    let (mut uid, mut gid) = (0, 0);
+    // SAFETY: getpeereid only writes the two integers we pass.
+    let rc = unsafe { libc::getpeereid(fd.as_raw_fd(), &mut uid, &mut gid) };
+    (rc == 0).then_some(uid)
+}
+
+pub fn my_uid() -> u32 {
+    // SAFETY: getuid has no preconditions and cannot fail.
+    unsafe { libc::getuid() }
+}
+
+/// Binds the control socket. Startup is serialized by a lock in the data directory, and
+/// only a stale socket (never another kind of file) is removed.
 pub fn bind(paths: &Paths) -> anyhow::Result<Bound> {
+    ensure_private_dir(&paths.data)?;
+    let lock_path = paths.data.join("daemon.lock");
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock_path)
+        .with_context(|| format!("cannot open {}", lock_path.display()))?;
+    // SAFETY: flock on a file descriptor we own.
+    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        bail!("another rca daemon is already running (lock {})", lock_path.display());
+    }
     // The socket's directory is made private only when it is rca's own (or new): an
     // RCA_CONTROL_SOCK in a shared directory leaves that directory alone.
     if let Some(parent) = paths.socket.parent()
@@ -108,12 +138,12 @@ pub fn bind(paths: &Paths) -> anyhow::Result<Bound> {
     {
         ensure_private_dir(parent)?;
     }
-    if paths.socket.exists() {
+    if let Ok(meta) = std::fs::symlink_metadata(&paths.socket) {
+        if !meta.file_type().is_socket() {
+            bail!("{} exists and is not a socket; refusing to replace it", paths.socket.display());
+        }
         if std::os::unix::net::UnixStream::connect(&paths.socket).is_ok() {
-            bail!(
-                "another rca daemon is already running ({})",
-                paths.socket.display()
-            );
+            bail!("another rca daemon is already running ({})", paths.socket.display());
         }
         std::fs::remove_file(&paths.socket)
             .with_context(|| format!("cannot remove stale {}", paths.socket.display()))?;
@@ -126,13 +156,13 @@ pub fn bind(paths: &Paths) -> anyhow::Result<Bound> {
         listener,
         path: paths.socket.clone(),
         ino,
+        _lock: lock,
     })
 }
 
 /// Accepts connections until the listener fails.
 pub async fn serve(listener: &UnixListener, engine: SharedEngine) -> anyhow::Result<()> {
-    // SAFETY: getuid has no preconditions and cannot fail.
-    let uid = unsafe { libc::getuid() };
+    let uid = my_uid();
     loop {
         let (stream, _) = listener.accept().await?;
         match stream.peer_cred() {
@@ -194,7 +224,32 @@ impl Lines {
 pub async fn write_json<T: Serialize>(wr: &mut OwnedWriteHalf, msg: &T) -> std::io::Result<()> {
     let mut line = serde_json::to_vec(msg).map_err(std::io::Error::other)?;
     line.push(b'\n');
-    wr.write_all(&line).await
+    match timeout(WRITE_TIMEOUT, wr.write_all(&line)).await {
+        Ok(r) => r,
+        Err(_) => Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "write timed out",
+        )),
+    }
+}
+
+/// Diff of a file edit, masked, computed off the engine lock.
+async fn edit_diff(engine: &SharedEngine, event: &str, input: &Value) -> Option<String> {
+    if !matches!(event, "PreToolUse" | "PermissionRequest") {
+        return None;
+    }
+    let tool = input.get("tool_name")?.as_str()?.to_owned();
+    if !matches!(tool.as_str(), "Write" | "Edit" | "MultiEdit") {
+        return None;
+    }
+    let tool_input = input.get("tool_input")?.clone();
+    let redactor = lock(engine).redactor().clone();
+    tokio::task::spawn_blocking(move || {
+        crate::diff::tool_diff(&tool, &tool_input, &|s| redactor.text(s))
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 async fn handle(stream: UnixStream, engine: SharedEngine) -> anyhow::Result<()> {
@@ -213,10 +268,12 @@ async fn handle(stream: UnixStream, engine: SharedEngine) -> anyhow::Result<()> 
             event,
             input,
         } => {
+            let diff = edit_diff(&engine, &event, &input).await;
             let reply = lock(&engine).hook(HookCall {
                 agent,
                 event,
                 input,
+                diff,
             });
             handle_hook(reply, &engine, &mut lines, &mut wr).await
         }
@@ -327,7 +384,12 @@ async fn deliver(
         return Ok(());
     }
     let output = lock(engine).confirm_delivery(&d);
-    result(wr, output).await
+    if let Err(e) = result(wr, output).await {
+        // Claude Code may or may not have seen the instruction.
+        lock(engine).delivery_unknown(&d);
+        return Err(e);
+    }
+    Ok(())
 }
 
 async fn perm_wait(
