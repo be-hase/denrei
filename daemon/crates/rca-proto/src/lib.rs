@@ -3,10 +3,37 @@
 //! See `docs/spec/05-protocol.md`. Every message is one JSON object. The encryption and
 //! framing layers below it are transport concerns and are not part of this crate yet.
 
+pub mod fingerprint;
+pub mod frame;
+pub mod handshake;
+pub mod ids;
+pub mod sealed;
+
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+/// Errors of the crypto and framing layers. Messages never include key material.
+#[derive(Debug, thiserror::Error)]
+pub enum ProtoError {
+    #[error("malformed {0}")]
+    Malformed(&'static str),
+    #[error("bad {0} encoding")]
+    Encoding(&'static str),
+    #[error("signature or MAC check failed")]
+    BadSignature,
+    #[error("decryption failed")]
+    Crypto,
+    #[error("message too large")]
+    TooLarge,
+    #[error("record out of order")]
+    OutOfOrder,
+    #[error("unsupported protocol version {0}")]
+    Version(u8),
+    #[error("the peer aborted the handshake: {0}")]
+    Aborted(String),
+}
 
 /// Protocol identifier carried in handshakes.
 pub const PROTOCOL_VERSION: &str = "rca/1";

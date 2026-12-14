@@ -1,0 +1,134 @@
+//! Sealed one-shot messages (docs/spec/06-security.md#sealed-messages).
+//!
+//! HPKE base mode (RFC 9180) with DHKEM(P-256, HKDF-SHA256), HKDF-SHA256 and AES-256-GCM.
+//!
+//! ```text
+//! sealed    = enc(65) || HPKE ciphertext
+//! plaintext = len(u32 BE) || payload || ECDSA signature(64) over info || payload
+//! info      = "rca-sealed/1" || host_id || device_id    (device → host, signed by the device)
+//!           = "rca-push/1"   || host_id || device_id    (host → device, signed by the host)
+//! ```
+
+use hpke::aead::AesGcm256;
+use hpke::kdf::HkdfSha256;
+use hpke::kem::DhP256HkdfSha256;
+use hpke::{Deserializable, Kem as _, OpModeR, OpModeS, Serializable};
+use p256::ecdsa::{SigningKey, VerifyingKey};
+use rand_core::{CryptoRng, RngCore};
+
+use crate::ProtoError;
+use crate::ids::{Id, sign, verify};
+
+type Kem = DhP256HkdfSha256;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// Device → host: a command.
+    Command,
+    /// Host → device: a push payload.
+    Push,
+}
+
+pub fn info(kind: Kind, host_id: &Id, device_id: &Id) -> Vec<u8> {
+    let label: &[u8] = match kind {
+        Kind::Command => b"rca-sealed/1",
+        Kind::Push => b"rca-push/1",
+    };
+    [label, host_id, device_id].concat()
+}
+
+/// HPKE single-shot seal to a P-256 public key (65-byte SEC1).
+pub fn hpke_seal(
+    recipient: &[u8],
+    info: &[u8],
+    plaintext: &[u8],
+    rng: &mut (impl RngCore + CryptoRng),
+) -> Result<Vec<u8>, ProtoError> {
+    let pk = <Kem as hpke::Kem>::PublicKey::from_bytes(recipient).map_err(|_| ProtoError::Encoding("public key"))?;
+    let (enc, ct) = hpke::single_shot_seal::<AesGcm256, HkdfSha256, Kem, _>(&OpModeS::Base, &pk, info, plaintext, b"", rng)
+        .map_err(|_| ProtoError::Crypto)?;
+    Ok([enc.to_bytes().as_slice(), &ct].concat())
+}
+
+/// HPKE single-shot open with a P-256 private key (32-byte scalar).
+pub fn hpke_open(recipient_secret: &[u8], info: &[u8], sealed: &[u8]) -> Result<Vec<u8>, ProtoError> {
+    if sealed.len() < 65 + 16 {
+        return Err(ProtoError::Malformed("sealed"));
+    }
+    let sk = <Kem as hpke::Kem>::PrivateKey::from_bytes(recipient_secret).map_err(|_| ProtoError::Encoding("private key"))?;
+    let enc = <Kem as hpke::Kem>::EncappedKey::from_bytes(&sealed[..65]).map_err(|_| ProtoError::Malformed("enc"))?;
+    hpke::single_shot_open::<AesGcm256, HkdfSha256, Kem>(&OpModeR::Base, &sk, &enc, info, &sealed[65..], b"")
+        .map_err(|_| ProtoError::Crypto)
+}
+
+/// Seals a signed payload.
+pub fn seal(
+    kind: Kind,
+    host_id: &Id,
+    device_id: &Id,
+    signer: &SigningKey,
+    recipient_box: &[u8],
+    payload: &[u8],
+    rng: &mut (impl RngCore + CryptoRng),
+) -> Result<Vec<u8>, ProtoError> {
+    let info = info(kind, host_id, device_id);
+    let sig = sign(signer, &[info.as_slice(), payload].concat());
+    let len = u32::try_from(payload.len()).map_err(|_| ProtoError::TooLarge)?;
+    let plaintext = [len.to_be_bytes().as_slice(), payload, &sig].concat();
+    hpke_seal(recipient_box, &info, &plaintext, rng)
+}
+
+/// Opens a signed payload and checks the sender's signature.
+pub fn open(
+    kind: Kind,
+    host_id: &Id,
+    device_id: &Id,
+    sender: &VerifyingKey,
+    recipient_box_secret: &[u8],
+    sealed: &[u8],
+) -> Result<Vec<u8>, ProtoError> {
+    let info = info(kind, host_id, device_id);
+    let pt = hpke_open(recipient_box_secret, &info, sealed)?;
+    if pt.len() < 4 + 64 {
+        return Err(ProtoError::Malformed("sealed plaintext"));
+    }
+    let len = u32::from_be_bytes(pt[..4].try_into().expect("4 bytes")) as usize;
+    if pt.len() != 4 + len + 64 {
+        return Err(ProtoError::Malformed("sealed plaintext"));
+    }
+    let (payload, sig) = (&pt[4..4 + len], &pt[4 + len..]);
+    verify(sender, &[info.as_slice(), payload].concat(), sig)?;
+    Ok(payload.to_vec())
+}
+
+/// Public part of a box key, as 65-byte SEC1.
+pub fn box_public(secret: &p256::SecretKey) -> [u8; 65] {
+    crate::ids::pub_bytes(&VerifyingKey::from(secret.public_key()))
+}
+
+#[allow(dead_code)]
+fn _kem_name() -> u16 {
+    Kem::KEM_ID
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ids::id_of;
+    use rand_core::OsRng;
+
+    #[test]
+    fn command_round_trip() {
+        let host_sign = SigningKey::random(&mut OsRng);
+        let host_box = p256::SecretKey::random(&mut OsRng);
+        let device = SigningKey::random(&mut OsRng);
+        let (h, d) = (id_of(host_sign.verifying_key()), id_of(device.verifying_key()));
+        let sealed = seal(Kind::Command, &h, &d, &device, &box_public(&host_box), b"{\"op\":\"turn.stop\"}", &mut OsRng).unwrap();
+        let out = open(Kind::Command, &h, &d, device.verifying_key(), &host_box.to_bytes(), &sealed).unwrap();
+        assert_eq!(out, b"{\"op\":\"turn.stop\"}");
+        // Bound to the ids and to the signer.
+        assert!(open(Kind::Command, &d, &h, device.verifying_key(), &host_box.to_bytes(), &sealed).is_err());
+        assert!(open(Kind::Push, &h, &d, device.verifying_key(), &host_box.to_bytes(), &sealed).is_err());
+        assert!(open(Kind::Command, &h, &d, host_sign.verifying_key(), &host_box.to_bytes(), &sealed).is_err());
+    }
+}

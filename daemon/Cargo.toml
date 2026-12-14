@@ -9,6 +9,14 @@ repository = "https://github.com/be-hase/rca"
 rust-version = "1.90"
 
 [workspace.dependencies]
+aes-gcm = "0.10"
+data-encoding = "2"
+hkdf = "0.12"
+hmac = "0.12"
+hpke = { version = "0.12", default-features = false, features = ["p256", "alloc"] }
+p256 = { version = "0.13", features = ["ecdsa", "ecdh", "pkcs8", "pem"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+sha2 = "0.10"
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 humantime = "2"
