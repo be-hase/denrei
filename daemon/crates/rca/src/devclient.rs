@@ -279,6 +279,9 @@ async fn connect(paths: &Paths) -> anyhow::Result<(Lines, OwnedWriteHalf)> {
             paths.socket.display()
         )
     })?;
+    if rca_daemon::control::peer_uid(&stream) != Some(rca_daemon::control::my_uid()) {
+        anyhow::bail!("{} is served by another user", paths.socket.display());
+    }
     let (rd, mut wr) = stream.into_split();
     write_json(
         &mut wr,

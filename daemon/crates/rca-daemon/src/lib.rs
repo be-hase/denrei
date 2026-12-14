@@ -48,10 +48,12 @@ pub async fn run(
     });
 
     let result = tokio::select! {
-        r = control::serve(&bound.listener, engine) => r,
+        r = control::serve(&bound.listener, engine.clone()) => r,
         () = shutdown => Ok(()),
     };
     maintenance.abort();
+    // Connection tasks may still run: stop all writes before another daemon can start.
+    engine.lock().unwrap_or_else(|e| e.into_inner()).shutdown();
     drop(bound);
     tracing::info!("rca daemon stopped");
     result

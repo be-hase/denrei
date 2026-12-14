@@ -23,6 +23,7 @@ fn hook(e: &mut Engine, event: &str, extra: Value) -> HookReply {
         event: event.into(),
         input: input(extra),
         diff: None,
+        diff_token: None,
     })
 }
 
@@ -595,7 +596,7 @@ fn restart_recovery() {
     assert!(!s.synced);
     assert_eq!(s.queue, 0);
     let last = s.last_seq;
-    let events = e.events_after(SID, 0);
+    let events = e.events_page(SID, 0);
     assert_eq!(events.last().unwrap().seq, last);
     assert!(events.iter().any(|ev| matches!(
         ev.body,
@@ -627,10 +628,19 @@ fn welcome_resumes_from_cursor() {
         resume: Default::default(),
     };
     hello.resume.sessions.insert(SID.into(), last - 2);
-    let (w, backlog, cursors) = e.welcome(&hello);
+    let (w, replay, cursors) = e.welcome(&hello);
     assert_eq!(w.sessions.len(), 1);
-    assert_eq!(backlog.len(), 2);
-    assert_eq!(cursors[SID], last);
+    assert!(w.gaps.is_empty());
+    assert_eq!(replay, vec![(SID.to_owned(), last - 2)]);
+    assert_eq!(cursors[SID], last - 2);
+    assert_eq!(e.events_page(SID, last - 2).len(), 2);
+
+    // A cursor from another history starts over and says so.
+    hello.resume.sessions.insert(SID.into(), last + 10);
+    let (w, replay, cursors) = e.welcome(&hello);
+    assert_eq!(w.gaps[SID], "reset");
+    assert_eq!(replay, vec![(SID.to_owned(), 0)]);
+    assert_eq!(cursors[SID], 0);
 }
 
 #[test]
@@ -674,4 +684,20 @@ fn oversized_approval_is_left_to_the_pc() {
         .count();
     assert_eq!(notices, 2);
     assert!(!evs.iter().any(|b| matches!(b, EventBody::ApprovalRequested { .. })));
+}
+
+#[test]
+fn stop_waits_for_an_approval_shown_only_at_the_pc() {
+    let mut e = engine();
+    let _w = on_and_wait(&mut e);
+    assert!(send(&mut e, "go").ok);
+    let tool_input = json!({"command": "x".repeat(MAX_APPROVAL_INPUT + 1)});
+    hook(&mut e, "PreToolUse", json!({"tool_name": "Bash", "tool_input": tool_input, "tool_use_id": "t1"}));
+    assert_eq!(done(hook(&mut e, "PermissionRequest", json!({"tool_name": "Bash", "tool_input": tool_input}))), None);
+    let r = e.command("dev", &cmd(CommandOp::TurnStop { s: SID.into() }));
+    assert!(r.message.unwrap().contains("waiting at the PC"), "deferred");
+    // Allowed at the PC: the tool ran; the next tool is denied by the deferred stop.
+    hook(&mut e, "PostToolUse", json!({"tool_name": "Bash", "tool_use_id": "t1", "tool_response": {}}));
+    let out = done(hook(&mut e, "PreToolUse", json!({"tool_name": "Bash", "tool_input": {"command": "ls"}, "tool_use_id": "t2"}))).unwrap();
+    assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "deny");
 }

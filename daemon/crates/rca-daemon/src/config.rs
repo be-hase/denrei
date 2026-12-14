@@ -43,7 +43,8 @@ impl Default for Config {
 }
 
 fn default_host_name() -> String {
-    std::process::Command::new("scutil")
+    // An absolute path: the daemon may inherit a PATH that searches project directories.
+    std::process::Command::new("/usr/sbin/scutil")
         .args(["--get", "ComputerName"])
         .output()
         .ok()
@@ -141,6 +142,20 @@ fn duration(
 }
 
 impl Config {
+    /// Only the extra masking patterns, validated. Cheap and runs nothing, for the hook client.
+    pub fn load_redact_patterns(path: &Path) -> anyhow::Result<Vec<String>> {
+        let text = match std::fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e).with_context(|| format!("cannot read {}", path.display())),
+        };
+        let raw: RawConfig = toml::from_str(&text).map_err(|_| anyhow::anyhow!("config error"))?;
+        for p in &raw.redact.extra_patterns {
+            regex::Regex::new(p).context("redact.extra_patterns: invalid regular expression")?;
+        }
+        Ok(raw.redact.extra_patterns)
+    }
+
     pub fn load(path: &Path) -> anyhow::Result<Self> {
         match std::fs::read_to_string(path) {
             Ok(text) => {

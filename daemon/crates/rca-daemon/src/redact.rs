@@ -50,6 +50,23 @@ impl Redactor {
         out
     }
 
+    /// Masks every string inside a JSON value except those under the given keys (ids that
+    /// route and correlate messages; a custom pattern must not rewrite them).
+    pub fn value_keeping(&self, v: &mut Value, keep: &[&str]) {
+        match v {
+            Value::String(_) => self.value(v),
+            Value::Array(items) => items.iter_mut().for_each(|i| self.value_keeping(i, keep)),
+            Value::Object(map) => {
+                for (k, item) in map.iter_mut() {
+                    if !(item.is_string() && keep.contains(&k.as_str())) {
+                        self.value_keeping(item, keep);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Masks every string inside a JSON value.
     pub fn value(&self, v: &mut Value) {
         match v {

@@ -40,7 +40,12 @@ pub struct HookCall {
     pub input: Value,
     /// Diff of the file edit, computed (and masked) outside the engine lock.
     pub diff: Option<String>,
+    /// What `diff_gate` returned before the diff was computed.
+    pub diff_token: Option<DiffToken>,
 }
+
+/// Session state a diff was computed for: rc epoch and turn generation.
+pub type DiffToken = (i64, i64);
 
 /// What the control socket should do with a hook call.
 pub enum HookReply {
@@ -216,6 +221,8 @@ pub struct Engine {
     /// The last write to the database failed. Device commands are refused until a write
     /// succeeds again, so nothing is acknowledged that a restart would forget.
     store_failed: bool,
+    /// Set at shutdown: nothing is written after it.
+    stopped: bool,
 }
 
 fn s_str<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
@@ -280,6 +287,9 @@ pub fn is_rca_command(event: &str, input: &Value) -> bool {
         && parse_rca_command(event, input).is_some()
 }
 
+/// Event fields that route or correlate messages: never rewritten by masking.
+const ROUTING_KEYS: &[&str] = &["kind", "s", "command_id", "tool_use_id", "id"];
+
 fn session_key(agent: Agent, input: &Value) -> Option<String> {
     let id = s_str(input, "session_id").filter(|s| !s.is_empty())?;
     Some(format!("{}:{id}", agent.as_str()))
@@ -340,6 +350,7 @@ impl Engine {
             handled_commands: HashMap::new(),
             clients: 0,
             store_failed: false,
+            stopped: false,
         };
         engine.recover()?;
         Ok(engine)
@@ -467,12 +478,12 @@ impl Engine {
             at: now_ms(),
             body,
         };
-        let masked = serde_json::to_value(&ev).ok().and_then(|mut v| {
-            self.redactor.value(&mut v);
-            serde_json::from_value::<Event>(v).ok()
+        let masked = serde_json::to_value(&ev.body).ok().and_then(|mut v| {
+            self.redactor.value_keeping(&mut v, ROUTING_KEYS);
+            serde_json::from_value::<EventBody>(v).ok()
         });
         match masked {
-            Some(m) => ev = m,
+            Some(m) => ev.body = m,
             None => {
                 // A custom pattern changed the event's structure: withhold it.
                 ev.body = EventBody::Notice {
@@ -491,6 +502,17 @@ impl Engine {
         truncate_chars(&self.redactor.text(text), max)
     }
 
+    fn masked(&self, v: &Value) -> Value {
+        let mut v = v.clone();
+        self.redactor.value(&mut v);
+        v
+    }
+
+    /// One-line summary of a tool call, from the masked input.
+    fn masked_summary(&self, tool: &str, input: &Value) -> String {
+        diff::tool_summary(tool, &self.masked(input))
+    }
+
     pub fn redactor(&self) -> &Redactor {
         &self.redactor
     }
@@ -505,6 +527,13 @@ impl Engine {
     /// Writes everything the current operation changed in one transaction, then publishes
     /// its events.
     fn commit(&mut self) {
+        if self.stopped {
+            // Shutting down: another daemon may own the database now.
+            self.dirty.clear();
+            self.ops.clear();
+            self.pending_events.clear();
+            return;
+        }
         let dirty: Vec<String> = self.dirty.drain().collect();
         for sid in &dirty {
             let Some(s) = self.sessions.get(sid) else {
@@ -528,8 +557,9 @@ impl Engine {
         self.dirty.clear();
         let ops = std::mem::take(&mut self.ops);
         match self.store.apply(&ops) {
-            Ok(()) => self.store_failed = false,
+            Ok(()) => {}
             Err(e) => {
+                // Sticky: memory and the database now disagree until the daemon restarts.
                 tracing::error!(error = %e, "store write failed");
                 self.store_failed = true;
             }
@@ -846,15 +876,24 @@ impl Engine {
             agent,
             event,
             input,
-            diff,
+            mut diff,
+            diff_token,
         } = call;
         let Some(sid) = session_key(agent, &input) else {
             return HookReply::Done(None);
         };
+        // The hook itself is current (the agent waits on it), but a diff computed while the
+        // session moved on may describe a file another turn has changed: drop it.
+        if diff.is_some() && diff_token != self.diff_token(&sid) {
+            diff = None;
+        }
         if self.sessions.contains_key(&sid) {
             self.touch(&sid);
-            // Any hook can be the first to report a switch to an unsafe mode.
-            self.check_unsafe(&sid, &input);
+            // Any current hook can be the first to report a switch to an unsafe mode. A late
+            // hook from an earlier turn reports an old mode.
+            if !self.is_stale_hook(&sid, &input) {
+                self.check_unsafe(&sid, &input);
+            }
         }
         match event.as_str() {
             "UserPromptExpansion" | "UserPromptSubmit" => {
@@ -878,6 +917,28 @@ impl Engine {
             }
             _ => HookReply::Done(None),
         }
+    }
+
+    fn diff_token(&self, sid: &str) -> Option<DiffToken> {
+        let s = self.sessions.get(sid)?;
+        Some((s.rec.rc_epoch, s.rec.turn_gen))
+    }
+
+    /// Whether a hook wants an edit diff: only for connected sessions that aren't stopping,
+    /// so the work never delays a stop.
+    pub fn diff_gate(&self, agent: Agent, event: &str, input: &Value) -> Option<DiffToken> {
+        if !matches!(event, "PreToolUse" | "PermissionRequest") {
+            return None;
+        }
+        if !matches!(s_str(input, "tool_name"), Some("Write" | "Edit" | "MultiEdit")) {
+            return None;
+        }
+        let sid = session_key(agent, input)?;
+        let s = self.sessions.get(&sid)?;
+        if !self.rc_is_on(&sid) || s.rec.turn == TurnState::Stopping || s.rec.stop_requested {
+            return None;
+        }
+        self.diff_token(&sid)
     }
 
     fn rc_is_on(&self, sid: &str) -> bool {
@@ -1174,12 +1235,14 @@ impl Engine {
         if s.inflight.len() > 256 {
             s.inflight.remove(0);
         }
+        let summary = self.masked_summary(&name, &tool_input);
+        let shown = display_input(&self.masked(&tool_input));
         self.emit(
             sid,
             EventBody::ToolStarted {
                 tool_use_id,
-                summary: diff::tool_summary(&name, &tool_input),
-                input: display_input(&tool_input),
+                summary,
+                input: shown,
                 name,
                 diff,
                 subagent: agent_id.is_some(),
@@ -1258,11 +1321,45 @@ impl Engine {
         self.resync_running(sid);
         let tool = s_str(input, "tool_name").unwrap_or("").to_owned();
         let tool_input = input.get("tool_input").cloned().unwrap_or(Value::Null);
-        // Devices answer only what they can show in full.
+        let agent_id = s_str(input, "agent_id").map(str::to_owned);
+        let suggestions = input
+            .get("permission_suggestions")
+            .filter(|v| v.as_array().is_some_and(|a| !a.is_empty()))
+            .cloned();
+        let key = self.next_id();
+        let summary = self.masked_summary(&tool, &tool_input);
+        let s = self.sessions.get_mut(sid).expect("rc on");
+        let matches: Vec<&InflightTool> = s
+            .inflight
+            .iter()
+            .filter(|t| t.name == tool && t.input == tool_input && t.agent_id == agent_id)
+            .collect();
+        let tool_use_id = if matches.len() == 1 {
+            matches[0].tool_use_id.clone()
+        } else {
+            None
+        };
+        // Devices answer only what they can show in full, within one message.
         let omitted_input = omitted(input).iter().any(|p| p.starts_with("/tool_input"));
-        let too_large = tool_input.to_string().len() > MAX_APPROVAL_INPUT;
-        if omitted_input || too_large {
-            let summary = diff::tool_summary(&tool, &tool_input);
+        let size = tool_input.to_string().len() + diff.as_ref().map_or(0, String::len);
+        if omitted_input || size > MAX_APPROVAL_INPUT {
+            // Kept, never shown: a stop requested meanwhile waits for the PC's answer.
+            s.approvals.push(Approval {
+                key,
+                n: None,
+                turn_gen: s.rec.turn_gen,
+                tool,
+                input: Value::Null,
+                suggestions: None,
+                tool_use_id,
+                summary: summary.clone(),
+                diff: None,
+                command: None,
+                displayable: false,
+                wait_until: 0,
+                device_open: false,
+                tx: None,
+            });
             let text = self.clip(
                 &format!("Approval needed at the PC (too large to show on a device): {summary}"),
                 500,
@@ -1277,23 +1374,6 @@ impl Engine {
             );
             return HookReply::Done(None);
         }
-        let agent_id = s_str(input, "agent_id").map(str::to_owned);
-        let suggestions = input
-            .get("permission_suggestions")
-            .filter(|v| v.as_array().is_some_and(|a| !a.is_empty()))
-            .cloned();
-        let key = self.next_id();
-        let s = self.sessions.get_mut(sid).expect("rc on");
-        let matches: Vec<&InflightTool> = s
-            .inflight
-            .iter()
-            .filter(|t| t.name == tool && t.input == tool_input && t.agent_id == agent_id)
-            .collect();
-        let tool_use_id = if matches.len() == 1 {
-            matches[0].tool_use_id.clone()
-        } else {
-            None
-        };
         let wait = if s.rec.turn_origin == Some(Origin::Device) {
             self.cfg.stop_wait
         } else {
@@ -1309,7 +1389,7 @@ impl Engine {
             key,
             n: None,
             turn_gen: s.rec.turn_gen,
-            summary: diff::tool_summary(&tool, &tool_input),
+            summary,
             diff,
             command,
             tool,
@@ -1711,6 +1791,12 @@ impl Engine {
         result
     }
 
+    /// Writes what is pending and stops writing, before the startup lock is released.
+    pub fn shutdown(&mut self) {
+        self.commit();
+        self.stopped = true;
+    }
+
     pub fn store_failed(&self) -> bool {
         self.store_failed
     }
@@ -2042,9 +2128,10 @@ impl Engine {
 
     // ---------------------------------------------------------------- clients
 
-    /// Answers `hello`: the welcome, the backlog after each resume cursor, and the cursors
-    /// to continue from. Subscribe before calling, so no live event is missed.
-    pub fn welcome(&self, hello: &Hello) -> (Welcome, Vec<Event>, BTreeMap<String, i64>) {
+    /// Answers `hello`: the welcome, where to replay from, and the cursors live events are
+    /// compared with. Subscribe before calling, so no live event is missed. The replay itself
+    /// is read page by page with `events_page`, so the engine is never held for long.
+    pub fn welcome(&self, hello: &Hello) -> (Welcome, Vec<(String, i64)>, BTreeMap<String, i64>) {
         let sessions: Vec<SessionSummary> = self
             .summaries()
             .into_iter()
@@ -2055,27 +2142,42 @@ impl Engine {
             })
             .collect();
         let mut gaps = BTreeMap::new();
-        let mut backlog = Vec::new();
+        let mut replay = Vec::new();
         let mut cursors = BTreeMap::new();
         for s in &sessions {
             cursors.insert(s.id.clone(), s.last_seq);
         }
+        let mut from = |sid: &str, after: i64, last: i64| {
+            // A cursor ahead of the log belongs to another history (a reset database).
+            let after = if after > last {
+                gaps.insert(sid.to_owned(), "reset".to_owned());
+                0
+            } else {
+                after
+            };
+            match self.store.events_after(sid, after, 1) {
+                Ok((_, true)) => {
+                    gaps.insert(sid.to_owned(), "truncated".to_owned());
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    tracing::warn!(error = %e, "reading the event log failed");
+                    gaps.insert(sid.to_owned(), "unavailable".to_owned());
+                }
+            }
+            replay.push((sid.to_owned(), after));
+            after
+        };
         // Explicit cursors are honored even for sessions that closed meanwhile.
         for (sid, &after) in &hello.resume.sessions {
             let Some(s) = self.sessions.get(sid) else {
                 continue;
             };
-            let (events, gap) = self.events_after_all(sid, after);
-            if gap {
-                gaps.insert(sid.clone(), "truncated".to_owned());
-            }
-            cursors.insert(sid.clone(), events.last().map_or(after.max(s.rec.last_seq), |e| e.seq));
-            backlog.extend(events);
+            let after = from(sid, after, s.rec.last_seq);
+            cursors.insert(sid.clone(), after);
         }
-        if let Some(after) = hello.resume.host {
-            backlog.extend(self.events_after_all("", after).0);
-        }
-        cursors.insert(String::new(), self.host_seq);
+        let host_after = hello.resume.host.map(|after| from("", after, self.host_seq));
+        cursors.insert(String::new(), host_after.unwrap_or(self.host_seq));
         let welcome = Welcome {
             host: HostInfo {
                 name: self.cfg.host_name.clone(),
@@ -2085,42 +2187,18 @@ impl Engine {
             sessions,
             gaps,
         };
-        (welcome, backlog, cursors)
+        (welcome, replay, cursors)
     }
 
-    /// Every retained event after `after`, read page by page, and whether older ones the
-    /// caller hasn't seen were already pruned.
-    fn events_after_all(&self, sid: &str, after: i64) -> (Vec<Event>, bool) {
-        let mut out = Vec::new();
-        let mut cursor = after;
-        let mut gap = false;
-        loop {
-            match self.store.events_after(sid, cursor, BACKLOG_PAGE) {
-                Ok((page, g)) => {
-                    if cursor == after {
-                        gap = g;
-                    }
-                    let n = page.len();
-                    if let Some(last) = page.last() {
-                        cursor = last.seq;
-                    }
-                    out.extend(page);
-                    if n < BACKLOG_PAGE {
-                        break;
-                    }
-                }
-                Err(e) => {
-                    tracing::warn!(error = %e, "reading the event log failed");
-                    break;
-                }
+    /// Up to `BACKLOG_PAGE` events after `after`. An empty page ends a replay.
+    pub fn events_page(&self, sid: &str, after: i64) -> Vec<Event> {
+        match self.store.events_after(sid, after, BACKLOG_PAGE) {
+            Ok((page, _)) => page,
+            Err(e) => {
+                tracing::warn!(error = %e, "reading the event log failed");
+                Vec::new()
             }
         }
-        (out, gap)
-    }
-
-    /// Events after `after` for one session, used when a client fell behind.
-    pub fn events_after(&self, sid: &str, after: i64) -> Vec<Event> {
-        self.events_after_all(sid, after).0
     }
 
     pub fn session_ids(&self) -> Vec<String> {

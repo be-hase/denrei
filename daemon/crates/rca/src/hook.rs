@@ -57,9 +57,9 @@ pub fn run(agent: Agent, event: &str) -> i32 {
     };
     let input = if event == "PostToolUse" {
         // Mask before cutting output down, so a cut never splits a secret.
-        let mask = Config::load(&paths.config_file)
+        let mask = Config::load_redact_patterns(&paths.config_file)
             .ok()
-            .and_then(|c| Redactor::new(&c.redact_extra_patterns).ok());
+            .and_then(|p| Redactor::new(&p).ok());
         match mask {
             Some(r) => slim(event, input, &|s| r.text(s)),
             None => slim(event, without_response(input), &|s| s.to_owned()),
@@ -74,10 +74,19 @@ pub fn run(agent: Agent, event: &str) -> i32 {
     0
 }
 
-/// Drops the tool output when it can't be masked.
+/// Drops the tool output when it can't be masked, keeping the outcome flags.
 fn without_response(mut input: Value) -> Value {
-    if let Some(obj) = input.as_object_mut() {
-        obj.remove("tool_response");
+    if let Some(resp) = input.get_mut("tool_response") {
+        let flags: serde_json::Map<String, Value> = resp
+            .as_object()
+            .map(|m| {
+                m.iter()
+                    .filter(|(_, v)| v.is_boolean())
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        *resp = Value::Object(flags);
     }
     input
 }

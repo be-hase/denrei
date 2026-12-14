@@ -11,14 +11,26 @@ const MAX_DIFF_BYTES: usize = 256 * 1024;
 const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Reads a regular file of bounded size. Anything else (a FIFO, a device, a huge file)
-/// is not read, so mirroring can never block on it.
+/// is not read, so mirroring can never block on it. The file is opened without blocking
+/// and checked through the open handle, so it can't be swapped between check and read.
 fn read_regular(path: &str) -> Option<String> {
-    let meta = std::fs::symlink_metadata(path).ok()?;
-    let meta = if meta.file_type().is_symlink() { std::fs::metadata(path).ok()? } else { meta };
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
+    let meta = file.metadata().ok()?;
     if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
         return None;
     }
-    std::fs::read_to_string(path).ok()
+    let mut buf = Vec::new();
+    file.take(MAX_FILE_BYTES + 1).read_to_end(&mut buf).ok()?;
+    if buf.len() as u64 > MAX_FILE_BYTES {
+        return None;
+    }
+    String::from_utf8(buf).ok()
 }
 
 /// A unified diff for file-editing tools, computed before the edit is applied. Both sides
@@ -207,6 +219,23 @@ mod tests {
         let diff = tool_diff("Write", &json!({"file_path": "/nonexistent/k", "content": key}), &mask).unwrap();
         assert!(!diff.contains("AAAA"), "{diff}");
         assert!(tool_diff("Read", &json!({"file_path": "/dev/zero"}), &mask).is_none());
+    }
+
+    #[test]
+    fn never_blocks_on_a_fifo() {
+        let dir = std::env::temp_dir().join(format!("rca-diff-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fifo = dir.join("pipe");
+        let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        // SAFETY: a valid NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        let mask = |t: &str| t.to_owned();
+        let input = json!({"file_path": fifo, "old_string": "a", "new_string": "b"});
+        // Without a writer, a blocking open would hang here. The FIFO is treated as unreadable.
+        let missing = json!({"file_path": "/nonexistent/x", "old_string": "a", "new_string": "b"});
+        let expected = tool_diff("Edit", &missing, &mask).map(|d| d.replace("/nonexistent/x", fifo.to_str().unwrap()));
+        assert_eq!(tool_diff("Edit", &input, &mask), expected);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

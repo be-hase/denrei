@@ -8,6 +8,7 @@
 //! - `{"type":"client","device":..}`: a development client. After it, the connection carries
 //!   application messages (docs/spec/05-protocol.md) as JSON lines in both directions.
 
+use std::collections::BTreeMap;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -25,8 +26,8 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::time::{sleep_until, timeout};
 
 use crate::engine::{
-    CloseReason, Delivery, Engine, HookCall, HookReply, PermWait, StopPoll, StopWait, WaitSignal,
-    permission_output,
+    CloseReason, Delivery, DiffToken, Engine, HookCall, HookReply, PermWait, StopPoll, StopWait,
+    WaitSignal, permission_output,
 };
 use crate::paths::Paths;
 
@@ -34,6 +35,7 @@ pub const MAX_REQUEST: u64 = 1024 * 1024;
 const FIRST_LINE_TIMEOUT: Duration = Duration::from_secs(5);
 const ACK_TIMEOUT: Duration = Duration::from_secs(10);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+const DIFF_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -233,23 +235,34 @@ pub async fn write_json<T: Serialize>(wr: &mut OwnedWriteHalf, msg: &T) -> std::
     }
 }
 
-/// Diff of a file edit, masked, computed off the engine lock.
-async fn edit_diff(engine: &SharedEngine, event: &str, input: &Value) -> Option<String> {
-    if !matches!(event, "PreToolUse" | "PermissionRequest") {
-        return None;
-    }
-    let tool = input.get("tool_name")?.as_str()?.to_owned();
-    if !matches!(tool.as_str(), "Write" | "Edit" | "MultiEdit") {
-        return None;
-    }
-    let tool_input = input.get("tool_input")?.clone();
-    let redactor = lock(engine).redactor().clone();
-    tokio::task::spawn_blocking(move || {
+/// Diff of a file edit, masked, computed off the engine lock and bounded in time. Returns
+/// the diff and the session state it was computed for.
+async fn edit_diff(
+    engine: &SharedEngine,
+    agent: Agent,
+    event: &str,
+    input: &Value,
+) -> (Option<String>, Option<DiffToken>) {
+    let (token, redactor) = {
+        let e = lock(engine);
+        match e.diff_gate(agent, event, input) {
+            Some(t) => (t, e.redactor().clone()),
+            None => return (None, None),
+        }
+    };
+    let tool = input
+        .get("tool_name")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let tool_input = input.get("tool_input").cloned().unwrap_or(Value::Null);
+    let work = tokio::task::spawn_blocking(move || {
         crate::diff::tool_diff(&tool, &tool_input, &|s| redactor.text(s))
-    })
-    .await
-    .ok()
-    .flatten()
+    });
+    match timeout(DIFF_TIMEOUT, work).await {
+        Ok(Ok(diff)) => (diff, Some(token)),
+        _ => (None, None),
+    }
 }
 
 async fn handle(stream: UnixStream, engine: SharedEngine) -> anyhow::Result<()> {
@@ -268,12 +281,13 @@ async fn handle(stream: UnixStream, engine: SharedEngine) -> anyhow::Result<()> 
             event,
             input,
         } => {
-            let diff = edit_diff(&engine, &event, &input).await;
+            let (diff, diff_token) = edit_diff(&engine, agent, &event, &input).await;
             let reply = lock(&engine).hook(HookCall {
                 agent,
                 event,
                 input,
                 diff,
+                diff_token,
             });
             handle_hook(reply, &engine, &mut lines, &mut wr).await
         }
@@ -484,6 +498,30 @@ fn cli(engine: &SharedEngine, cmd: &str, args: &Value) -> LocalReply {
     }
 }
 
+/// Sends the logged events of one session after its cursor, a page at a time, without
+/// holding the engine while writing.
+async fn replay(
+    engine: &SharedEngine,
+    wr: &mut OwnedWriteHalf,
+    cursors: &mut BTreeMap<String, i64>,
+    sid: &str,
+) -> anyhow::Result<()> {
+    loop {
+        let after = cursors.get(sid).copied().unwrap_or(0);
+        let page = lock(engine).events_page(sid, after);
+        if page.is_empty() {
+            return Ok(());
+        }
+        for ev in page {
+            let cursor = cursors.entry(ev.s.clone()).or_insert(0);
+            if ev.seq > *cursor {
+                *cursor = ev.seq;
+                write_json(wr, &ServerMessage::Event(ev)).await?;
+            }
+        }
+    }
+}
+
 struct ClientGuard(SharedEngine);
 
 impl Drop for ClientGuard {
@@ -510,15 +548,15 @@ async fn client(
     };
     lock(&engine).client_connected(1);
     let _guard = ClientGuard(engine.clone());
-    let (mut rx, welcome, backlog, mut cursors) = {
+    let (mut rx, welcome, replay_from, mut cursors) = {
         let e = lock(&engine);
         let rx = e.subscribe();
-        let (w, b, c) = e.welcome(&hello);
-        (rx, w, b, c)
+        let (w, r, c) = e.welcome(&hello);
+        (rx, w, r, c)
     };
     write_json(&mut wr, &ServerMessage::Welcome(welcome)).await?;
-    for ev in backlog {
-        write_json(&mut wr, &ServerMessage::Event(ev)).await?;
+    for (sid, _) in replay_from {
+        replay(&engine, &mut wr, &mut cursors, &sid).await?;
     }
     loop {
         tokio::select! {
@@ -533,23 +571,10 @@ async fn client(
                 }
                 Err(RecvError::Lagged(_)) => {
                     // Fell behind the live stream: catch up from the event log.
-                    let missed = {
-                        let e = lock(&engine);
-                        let mut ids = e.session_ids();
-                        ids.push(String::new());
-                        ids.into_iter()
-                            .flat_map(|sid| {
-                                let after = cursors.get(&sid).copied().unwrap_or(0);
-                                e.events_after(&sid, after)
-                            })
-                            .collect::<Vec<_>>()
-                    };
-                    for ev in missed {
-                        let cursor = cursors.entry(ev.s.clone()).or_insert(0);
-                        if ev.seq > *cursor {
-                            *cursor = ev.seq;
-                            write_json(&mut wr, &ServerMessage::Event(ev)).await?;
-                        }
+                    let mut ids = lock(&engine).session_ids();
+                    ids.push(String::new());
+                    for sid in ids {
+                        replay(&engine, &mut wr, &mut cursors, &sid).await?;
                     }
                 }
                 Err(RecvError::Closed) => return Ok(()),
