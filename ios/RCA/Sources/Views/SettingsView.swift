@@ -5,6 +5,7 @@ struct SettingsView: View {
     @State private var appLock = Settings.shared.appLock
     @State private var lockAfter = Settings.shared.appLockAfterMinutes
     @State private var faceIDForApprovals = Settings.shared.faceIDForApprovals
+    @State private var needsPasscode = false
 
     var body: some View {
         NavigationStack {
@@ -36,9 +37,55 @@ struct SettingsView: View {
                     Button("Done") { dismiss() }
                 }
             }
-            .onChange(of: appLock) { _, v in Settings.shared.appLock = v }
-            .onChange(of: lockAfter) { _, v in Settings.shared.appLockAfterMinutes = v }
-            .onChange(of: faceIDForApprovals) { _, v in Settings.shared.faceIDForApprovals = v }
+            .onChange(of: appLock) { old, new in change(old, new, \.appLock, $appLock) }
+            .onChange(of: lockAfter) { old, new in
+                // A longer delay weakens the lock: ask first.
+                guard Settings.shared.appLock, new > old else {
+                    Settings.shared.appLockAfterMinutes = new
+                    return
+                }
+                Task {
+                    if await AppLock.authenticate(reason: String(localized: "Change the app lock")) {
+                        Settings.shared.appLockAfterMinutes = new
+                    } else {
+                        lockAfter = old
+                    }
+                }
+            }
+            .onChange(of: faceIDForApprovals) { old, new in
+                change(old, new, \.faceIDForApprovals, $faceIDForApprovals)
+            }
+            .alert("Set a passcode first", isPresented: $needsPasscode) {
+                Button("OK") {}
+            } message: {
+                Text("The app lock and Face ID for approvals need a passcode on this device.")
+            }
+        }
+    }
+}
+
+extension SettingsView {
+    /// Turning a protection on needs a passcode on the device; turning it off needs
+    /// the owner. A change that is refused is put back.
+    private func change(
+        _ old: Bool, _ new: Bool, _ key: ReferenceWritableKeyPath<Settings, Bool>, _ binding: Binding<Bool>
+    ) {
+        guard Settings.shared[keyPath: key] != new else { return }
+        if new {
+            guard AppLock.available else {
+                needsPasscode = true
+                binding.wrappedValue = false
+                return
+            }
+            Settings.shared[keyPath: key] = true
+        } else {
+            Task {
+                if await AppLock.authenticate(reason: String(localized: "Turn off a protection")) {
+                    Settings.shared[keyPath: key] = false
+                } else {
+                    binding.wrappedValue = true
+                }
+            }
         }
     }
 }

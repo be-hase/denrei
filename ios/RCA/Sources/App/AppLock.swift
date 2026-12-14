@@ -37,12 +37,18 @@ final class AppLock {
         return await authenticate(reason: String(localized: "Confirm the approval"))
     }
 
+    /// Whether the device can authenticate its owner (Face ID, Touch ID or the passcode).
+    static var available: Bool {
+        var error: NSError?
+        return LAContext().canEvaluatePolicy(.deviceOwnerAuthentication, error: &error)
+    }
+
+    /// Fails closed: without a way to authenticate (no passcode set), the answer is no.
     static func authenticate(reason: String) async -> Bool {
         let context = LAContext()
         var error: NSError?
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
-            // No passcode set: nothing to check against.
-            return true
+            return false
         }
         return (try? await context.evaluatePolicy(.deviceOwnerAuthentication,
                                                    localizedReason: reason)) ?? false
@@ -55,6 +61,10 @@ struct LockedView: View {
     var body: some View {
         VStack(spacing: 16) {
             Image(systemName: "lock.fill").font(.largeTitle).foregroundStyle(.secondary)
+            if !AppLock.available {
+                Text("Set a passcode on this device to unlock rca.")
+                    .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            }
             Button("Unlock") { Task { await lock.unlock() } }
                 .buttonStyle(.borderedProminent)
         }

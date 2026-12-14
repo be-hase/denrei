@@ -28,6 +28,7 @@ struct SessionView: View {
                     ApprovalCard(approval: approval, agent: session.summary.agent) { decision, reason in
                         await decide(approval, decision, reason)
                     }
+                    .id(approval.n)
                     .padding(.horizontal)
                     .padding(.bottom, 8)
                 }
@@ -48,7 +49,7 @@ struct SessionView: View {
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
-                if session.summary.turn == .running || session.summary.turn == .awaitingApproval {
+                if session.summary.rc, session.summary.turn == .running || session.summary.turn == .awaitingApproval {
                     Button("Stop", systemImage: "stop.circle.fill", role: .destructive) {
                         run(.turnStop(session: session.id))
                     }
@@ -75,7 +76,10 @@ struct SessionView: View {
     private func decide(_ approval: Event.ApprovalRequest, _ decision: Decision, _ reason: String?) async {
         guard await AppLock.confirmApproval() else { return }
         do {
-            try await host.send(.approvalDecide(session: session.id, n: approval.n, decision: decision, reason: reason))
+            let result = try await host.send(
+                .approvalDecide(session: session.id, n: approval.n, decision: decision, reason: reason))
+            // For example: allowed once, because no session-wide rule could be made.
+            if let message = result.message { session.localNotice(message) }
         } catch {
             self.error = String(describing: error)
         }
@@ -170,6 +174,13 @@ private struct ToolRow: View {
 }
 
 extension JSONValue {
+    /// The whole value as indented JSON.
+    var json: String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        return (try? encoder.encode(self)).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+    }
+
     /// Indented JSON, for showing a tool's input.
     var pretty: String {
         let encoder = JSONEncoder()

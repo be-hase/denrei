@@ -56,6 +56,13 @@ final class SessionModel: Identifiable {
     }
 
     func noteGap(_ reason: String) {
+        if reason == "reset" {
+            // Another history: what was applied belongs to the old one.
+            items.removeAll()
+            approval = nil
+            lastSeq = 0
+            lastLine = nil
+        }
         let text = reason == "reset"
             ? String(localized: "The Mac's history was reset.")
             : String(localized: "Earlier history is no longer available.")
@@ -100,7 +107,7 @@ final class SessionModel: Identifiable {
             // The latest running row of that tool use (or the latest running row at all).
             if let index = items.lastIndex(where: {
                 guard case .tool(let t) = $0.kind, t.ok == nil else { return false }
-                return toolUseID == nil || t.id == toolUseID
+                return t.id == toolUseID
             }), case .tool(var t) = items[index].kind {
                 t.ok = ok
                 t.excerpt = excerpt
@@ -163,8 +170,8 @@ extension SessionSummary {
     /// The section of the session list.
     var section: SessionSection {
         if status == .closed { return .closed }
-        if turn == .awaitingApproval { return .needsYou }
         if !rc { return .disconnected }
+        if turn == .awaitingApproval { return .needsYou }
         if turn == .running || turn == .stopping { return .running }
         return .waiting
     }

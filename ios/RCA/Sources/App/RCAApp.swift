@@ -17,6 +17,7 @@ struct RCAApp: App {
                 }
             }
             .environment(model)
+            .environment(lock)
             .onAppear {
                 #if DEBUG
                 // For trying pairing in the simulator: a link from the launch environment.

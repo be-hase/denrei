@@ -58,7 +58,10 @@ struct Composer: View {
         Task {
             do {
                 try await send(text)
-                session.draft = ""
+                // Only what was sent: text typed meanwhile stays.
+                if session.draft.trimmingCharacters(in: .whitespacesAndNewlines) == text {
+                    session.draft = ""
+                }
             } catch {
                 self.error = String(describing: error)
             }

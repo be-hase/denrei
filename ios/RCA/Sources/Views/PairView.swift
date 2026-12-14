@@ -41,6 +41,9 @@ struct PairView: View {
             if let initialLink { start(initialLink) }
         }
         .interactiveDismissDisabled(isBusy)
+        .onChange(of: model.pendingLink) { _, link in
+            if let link { start(link) }
+        }
     }
 
     private var isBusy: Bool {

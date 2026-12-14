@@ -4,6 +4,7 @@ import SwiftUI
 /// The paired Macs. With one Mac, its sessions open directly.
 struct HostsView: View {
     @Environment(AppModel.self) private var model
+    @Environment(AppLock.self) private var lock
     @State private var pairing = false
     @State private var settings = false
     @State private var path = NavigationPath()
@@ -50,6 +51,13 @@ struct HostsView: View {
             }
             .sheet(isPresented: $settings) {
                 SettingsView()
+            }
+            .onChange(of: lock.locked) { _, locked in
+                // Nothing stays above the lock screen.
+                if locked {
+                    pairing = false
+                    settings = false
+                }
             }
             .onChange(of: model.pendingLink) { _, link in
                 if link != nil { pairing = true }

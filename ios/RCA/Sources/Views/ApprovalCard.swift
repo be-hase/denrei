@@ -10,6 +10,7 @@ struct ApprovalCard: View {
     @State private var busy = false
     @State private var denying = false
     @State private var reason = ""
+    @State private var showInput = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -26,20 +27,33 @@ struct ApprovalCard: View {
                 }
             }
             if approval.displayable {
+                // What will run, in full: the command or the diff, and the whole input
+                // (open by default when there is neither).
                 ScrollView {
-                    VStack(alignment: .leading) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        if let command = approval.command {
+                            Text(command)
+                                .font(.footnote.monospaced())
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
                         if let diff = approval.diff {
                             DiffView(diff)
-                        } else {
-                            Text(approval.command ?? approval.summary)
-                                .font(.footnote.monospaced())
+                        }
+                        if showsInputByDefault || showInput {
+                            Text(approval.input.json)
+                                .font(.caption.monospaced())
                                 .textSelection(.enabled)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
                 }
-                .frame(maxHeight: 220)
+                .frame(maxHeight: 260)
                 .fixedSize(horizontal: false, vertical: true)
+                if !showsInputByDefault {
+                    Button(showInput ? "Hide the full input" : "Show the full input") { showInput.toggle() }
+                        .font(.caption)
+                }
                 if denying {
                     TextField("Reason (optional)", text: $reason)
                         .textFieldStyle(.roundedBorder)
@@ -51,15 +65,19 @@ struct ApprovalCard: View {
                         Button("Deny", role: .destructive) { send(.deny, reason.isEmpty ? nil : reason) }
                             .buttonStyle(.borderedProminent)
                     } else {
-                        Button("Deny", role: .destructive) { denying = true }
-                            .buttonStyle(.bordered)
+                        if approval.options.contains(.deny) {
+                            Button("Deny", role: .destructive) { denying = true }
+                                .buttonStyle(.bordered)
+                        }
                         Spacer()
                         if agent == .claude, approval.options.contains(.allowSession) {
                             Button("Allow for this session") { send(.allowSession, nil) }
                                 .buttonStyle(.bordered)
                         }
-                        Button("Allow") { send(.allow, nil) }
-                            .buttonStyle(.borderedProminent)
+                        if approval.options.contains(.allow) {
+                            Button("Allow") { send(.allow, nil) }
+                                .buttonStyle(.borderedProminent)
+                        }
                     }
                 }
                 .disabled(busy)
@@ -74,6 +92,10 @@ struct ApprovalCard: View {
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(.orange.opacity(0.6)))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Approval for \(approval.tool): \(approval.command ?? approval.summary)")
+    }
+
+    private var showsInputByDefault: Bool {
+        approval.command == nil && approval.diff == nil
     }
 
     private func send(_ decision: Decision, _ reason: String?) {

@@ -28,6 +28,14 @@ final class HostConnection: Identifiable {
     private var pending: [String: CheckedContinuation<CommandResult, any Error>] = [:]
     private var hostCursor: Int64?
     private var wanted = false
+    /// Moves on with every start and stop, so a loop that was stopped can't touch the state
+    /// of the one that replaced it.
+    private var generation = 0
+    /// The last send, so commands reach the channel in the order they were made.
+    private var lastSend: Task<Void, Never>?
+
+    /// How long a command waits for its result.
+    private static let resultTimeout: Duration = .seconds(30)
 
     init(host: PairedHost, keys: DeviceKeys) {
         id = host.id.text
@@ -53,12 +61,15 @@ final class HostConnection: Identifiable {
     func start() {
         wanted = true
         guard loop == nil else { return }
-        loop = Task { await run() }
+        generation += 1
+        let generation = generation
+        loop = Task { await run(generation) }
     }
 
     /// Closes the connection (the app went to the background, or the host was removed).
     func stop() {
         wanted = false
+        generation += 1
         loop?.cancel()
         loop = nil
         if let session { Task { await session.close() } }
@@ -67,15 +78,21 @@ final class HostConnection: Identifiable {
         if state != .revoked { state = .offline }
     }
 
-    private func run() async {
+    private func current(_ generation: Int) -> Bool {
+        generation == self.generation && !Task.isCancelled
+    }
+
+    private func run(_ generation: Int) async {
         var delay: Duration = .seconds(1)
-        while wanted, !Task.isCancelled {
+        while wanted, current(generation) {
             state = .connecting
+            var wasOnline = false
             do {
-                try await connectOnce()
-                delay = .seconds(1)
+                try await connectOnce(generation, online: &wasOnline)
             } catch let error as ConnectionError {
-                if error == .closed || Task.isCancelled { break }
+                guard current(generation), error != .closed else { break }
+                failPending(error)
+                session = nil
                 if error.isUnauthorized {
                     state = .revoked
                     Log.shared.add("host \(id.prefix(6)): this device is not paired any more")
@@ -84,29 +101,36 @@ final class HostConnection: Identifiable {
                 state = .failed(error.description)
                 Log.shared.add("host \(id.prefix(6)): \(error.description)")
             } catch {
+                guard current(generation) else { break }
+                failPending(error)
+                session = nil
                 state = .failed(String(describing: error))
             }
-            failPending(ConnectionError.closed)
-            session = nil
-            guard wanted, !Task.isCancelled else { break }
+            guard wanted, current(generation) else { break }
+            // A connection that worked starts the backoff over.
+            if wasOnline { delay = .seconds(1) }
             try? await Task.sleep(for: delay)
             delay = min(delay * 2, .seconds(30))
         }
+        guard generation == self.generation else { return }
         if state == .connecting || state == .online { state = .offline }
         loop = nil
     }
 
-    private func connectOnce() async throws {
+    private func connectOnce(_ generation: Int, online: inout Bool) async throws {
         let session = try await ChannelSession.connect(to: host, keys: keys)
-        self.session = session
         defer { Task { await session.close() } }
+        guard current(generation) else { throw ConnectionError.closed }
+        self.session = session
         let resume = Hello.Resume(host: hostCursor, sessions: sessions.mapValues(\.lastSeq).filter { $0.value > 0 })
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
         let build = Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "")
         try await session.send(Hello(app: .init(version: version, build: build), resume: resume, history: 300))
         Log.shared.add("host \(id.prefix(6)): connected")
         for try await data in session.messages {
+            guard current(generation) else { throw ConnectionError.closed }
             handle(data)
+            if state == .online { online = true }
         }
         throw await session.closeReason ?? ConnectionError.closed
     }
@@ -124,7 +148,7 @@ final class HostConnection: Identifiable {
             state = .online
             hostName = w.host.name
             if host.name != w.host.name { host.name = w.host.name }
-            let open = Set(w.sessions.map(\.id))
+            let listed = Set(w.sessions.map(\.id))
             for s in w.sessions {
                 if let model = sessions[s.id] {
                     model.summary = s
@@ -132,9 +156,9 @@ final class HostConnection: Identifiable {
                     sessions[s.id] = SessionModel(summary: s)
                 }
             }
-            // Sessions the Mac no longer has.
-            for id in sessions.keys where !open.contains(id) {
-                sessions[id] = nil
+            // The Mac lists open sessions only: one missing has closed meanwhile.
+            for (id, model) in sessions where !listed.contains(id) {
+                model.summary.status = .closed
             }
             for (sid, reason) in w.gaps {
                 sessions[sid]?.noteGap(reason)
@@ -173,12 +197,19 @@ final class HostConnection: Identifiable {
         let id = command.id ?? command.commandID
         let result = try await withCheckedThrowingContinuation { (c: CheckedContinuation<CommandResult, any Error>) in
             pending[id] = c
-            Task {
+            // After the previous command, so a Stop never overtakes an instruction sent before it.
+            let previous = lastSend
+            lastSend = Task {
+                await previous?.value
                 do {
                     try await session.send(command)
                 } catch {
                     self.pending.removeValue(forKey: id)?.resume(throwing: error)
                 }
+            }
+            Task {
+                try? await Task.sleep(for: Self.resultTimeout)
+                self.pending.removeValue(forKey: id)?.resume(throwing: ConnectionError.timeout("the result"))
             }
         }
         guard result.ok else { throw CommandFailed(code: result.code, message: result.message) }

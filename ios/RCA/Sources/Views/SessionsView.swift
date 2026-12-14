@@ -88,7 +88,7 @@ struct SessionsView: View {
 
     @ViewBuilder
     private func actions(for s: SessionModel) -> some View {
-        if s.summary.turn == .running || s.summary.turn == .awaitingApproval {
+        if s.summary.rc, s.summary.turn == .running || s.summary.turn == .awaitingApproval {
             Button("Stop") { run(.turnStop(session: s.id)) }.tint(.red)
         }
         if s.summary.rc {
