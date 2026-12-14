@@ -1,0 +1,193 @@
+import CryptoKit
+import Foundation
+
+// Channel handshake rca-hs/1 (docs/spec/06-security.md#channel-handshake).
+//
+//   M1      01 | version(1) | mode(1) | device_id(16) | eD(65) | nD(32)
+//   M2      02 | eH(65) | nH(32) | sigH(64)
+//   M3      03 | sigD(64)  or, when pairing, macD(32)
+//   ABORT   0f | reason (UTF-8)
+//
+//   TH2 = SHA-256("rca-hs/1" || mode || host_id || device_id || eD || nD || eH || nH)
+//   TH3 = SHA-256(TH2 || sigH)
+//   sigH = ECDSA(host, TH2), sigD = ECDSA(device, TH3), macD = HMAC-SHA-256(T, TH3)
+
+public enum Handshake {
+    public static let version: UInt8 = 1
+    public static let typeM1: UInt8 = 0x01
+    public static let typeM2: UInt8 = 0x02
+    public static let typeM3: UInt8 = 0x03
+    public static let typeAbort: UInt8 = 0x0f
+
+    static let m1Length = 1 + 1 + 1 + 16 + 65 + 32
+    static let m2Length = 1 + 65 + 32 + 64
+
+    /// A cleartext abort, valid only while the handshake runs.
+    public static func abort(reason: String) -> Data {
+        Data([typeAbort]) + Data(reason.utf8)
+    }
+
+    static func th2(
+        mode: HandshakeMode, hostID: KeyID, deviceID: KeyID,
+        eD: Data, nD: Data, eH: Data, nH: Data
+    ) -> Data {
+        sha256(Data("rca-hs/1".utf8), Data([mode.rawValue]), hostID.bytes, deviceID.bytes, eD, nD, eH, nH)
+    }
+
+    static func ecdh(_ key: P256.KeyAgreement.PrivateKey, _ peer: Data) throws(RCAError) -> Data {
+        guard let pub = try? P256.KeyAgreement.PublicKey(x963Representation: peer),
+              let shared = try? key.sharedSecretFromKeyAgreement(with: pub)
+        else { throw .malformed("ephemeral key") }
+        return shared.withUnsafeBytes { Data($0) }
+    }
+}
+
+public enum HandshakeMode: UInt8, Sendable {
+    /// A paired device, authenticated by its signing key.
+    case device = 0
+    /// A new device, authenticated by the pairing ticket.
+    case pairing = 1
+}
+
+/// Ephemeral key and nonce for one handshake. Random in use; fixed in test vectors.
+public struct Ephemeral: Sendable {
+    public let key: P256.KeyAgreement.PrivateKey
+    public let nonce: Data
+
+    public init(key: P256.KeyAgreement.PrivateKey, nonce: Data) {
+        precondition(nonce.count == 32, "handshake nonces are 32 bytes")
+        self.key = key
+        self.nonce = nonce
+    }
+
+    public static func random() -> Ephemeral {
+        var rng = SystemRandomNumberGenerator()
+        return Ephemeral(key: .init(), nonce: Data((0..<32).map { _ in UInt8.random(in: .min ... .max, using: &rng) }))
+    }
+
+    var publicKey: Data { key.publicKey.x963Representation }
+}
+
+/// How the device proves itself in M3.
+public enum DeviceAuth: Sendable {
+    case key(any MessageSigner)
+    /// The 32-byte pairing ticket secret `T`.
+    case ticket(Data)
+}
+
+/// How the host checks M3.
+public enum HostCheck: Sendable {
+    case key(P256.Signing.PublicKey)
+    case ticket(Data)
+}
+
+/// Device side of the handshake, after sending M1.
+public struct DeviceHandshake: Sendable {
+    public let mode: HandshakeMode
+    let hostKey: P256.Signing.PublicKey
+    let deviceID: KeyID
+    let ephemeral: Ephemeral
+
+    /// Starts a handshake with a host whose key is pinned. Returns the state and M1.
+    public static func start(
+        mode: HandshakeMode, hostKey: P256.Signing.PublicKey, deviceID: KeyID,
+        ephemeral: Ephemeral = .random()
+    ) -> (DeviceHandshake, m1: Data) {
+        let m1 = Data([Handshake.typeM1, Handshake.version, mode.rawValue])
+            + deviceID.bytes + ephemeral.publicKey + ephemeral.nonce
+        return (DeviceHandshake(mode: mode, hostKey: hostKey, deviceID: deviceID, ephemeral: ephemeral), m1)
+    }
+
+    /// Checks M2 and returns M3 and the channel.
+    public func finish(m2: Data, auth: DeviceAuth) throws(RCAError) -> (m3: Data, channel: Channel) {
+        let m2 = [UInt8](m2)
+        if m2.first == Handshake.typeAbort {
+            throw .aborted(String(decoding: m2.dropFirst(), as: UTF8.self))
+        }
+        guard m2.count == Handshake.m2Length, m2[0] == Handshake.typeM2 else { throw .malformed("m2") }
+        let (eH, nH, sigH) = (Data(m2[1..<66]), Data(m2[66..<98]), Data(m2[98..<162]))
+        let th2 = Handshake.th2(
+            mode: mode, hostID: KeyID(publicKey: hostKey), deviceID: deviceID,
+            eD: ephemeral.publicKey, nD: ephemeral.nonce, eH: eH, nH: nH)
+        try hostKey.verify(sigH, over: th2)
+        let th3 = sha256(th2, sigH)
+        var m3 = Data([Handshake.typeM3])
+        switch (mode, auth) {
+        case (.device, .key(let signer)): m3 += try signer.signature(over: th3)
+        case (.pairing, .ticket(let ticket)):
+            guard ticket.count == 32 else { throw .malformed("ticket") }
+            m3 += Data(HMAC<SHA256>.authenticationCode(for: th3, using: SymmetricKey(data: ticket)))
+        default: throw .malformed("auth does not match mode")
+        }
+        let shared = try Handshake.ecdh(ephemeral.key, eH)
+        return (m3, Channel(role: .device, shared: shared, th3: th3))
+    }
+}
+
+/// Host side of the handshake, after sending M2.
+public struct HostHandshake: Sendable {
+    public let mode: HandshakeMode
+    public let deviceID: KeyID
+    let th3: Data
+    let shared: Data
+
+    /// Peeks at M1 without answering it: the mode and the claimed device id.
+    public static func peek(m1: Data) throws(RCAError) -> (mode: HandshakeMode, deviceID: KeyID) {
+        let m1 = [UInt8](m1)
+        guard m1.count == Handshake.m1Length, m1[0] == Handshake.typeM1 else { throw .malformed("m1") }
+        guard m1[1] == Handshake.version else { throw .unsupportedVersion(m1[1]) }
+        guard let mode = HandshakeMode(rawValue: m1[2]) else { throw .malformed("mode") }
+        return (mode, try KeyID(bytes: m1[3..<19]))
+    }
+
+    /// Answers M1 with M2.
+    public static func respond(
+        hostKey: some MessageSigner, m1: Data, ephemeral: Ephemeral = .random()
+    ) throws(RCAError) -> (HostHandshake, m2: Data) {
+        let (mode, deviceID) = try peek(m1: m1)
+        let m1 = [UInt8](m1)
+        let (eD, nD) = (Data(m1[19..<84]), Data(m1[84..<116]))
+        let eH = ephemeral.publicKey
+        let th2 = Handshake.th2(
+            mode: mode, hostID: hostKey.id, deviceID: deviceID, eD: eD, nD: nD, eH: eH, nH: ephemeral.nonce)
+        let sigH = try hostKey.signature(over: th2)
+        let th3 = sha256(th2, sigH)
+        let shared = try Handshake.ecdh(ephemeral.key, eD)
+        let m2 = Data([Handshake.typeM2]) + eH + ephemeral.nonce + sigH
+        return (HostHandshake(mode: mode, deviceID: deviceID, th3: th3, shared: shared), m2)
+    }
+
+    /// Checks M3 and returns the channel.
+    public func finish(m3: Data, check: HostCheck) throws(RCAError) -> Channel {
+        guard m3.first == Handshake.typeM3 else { throw .malformed("m3") }
+        let proof = Data(m3.dropFirst())
+        switch (mode, check) {
+        case (.device, .key(let key)):
+            guard KeyID(publicKey: key) == deviceID else { throw .badSignature }
+            try key.verify(proof, over: th3)
+        case (.pairing, .ticket(let ticket)):
+            guard ticket.count == 32 else { throw .malformed("ticket") }
+            guard HMAC<SHA256>.isValidAuthenticationCode(proof, authenticating: th3, using: SymmetricKey(data: ticket))
+            else { throw .badSignature }
+        default:
+            throw .malformed("check does not match mode")
+        }
+        return Channel(role: .host, shared: shared, th3: th3)
+    }
+}
+
+/// Proof that a pairing device holds its new signing key, bound to the pairing channel:
+/// `Sign(device, "rca-pair/1" || TH3)`.
+public enum PairingProof {
+    public static func make(signer: some MessageSigner, th3: Data) throws(RCAError) -> Data {
+        try signer.signature(over: Data("rca-pair/1".utf8) + th3)
+    }
+
+    /// Checks the proof, and that the key is the one behind the device id the handshake used.
+    public static func verify(
+        _ proof: Data, deviceID: KeyID, deviceKey: P256.Signing.PublicKey, th3: Data
+    ) throws(RCAError) {
+        guard KeyID(publicKey: deviceKey) == deviceID else { throw .badSignature }
+        try deviceKey.verify(proof, over: Data("rca-pair/1".utf8) + th3)
+    }
+}

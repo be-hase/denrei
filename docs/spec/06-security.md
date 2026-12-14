@@ -36,6 +36,7 @@ The relay's operator (the owner's Cloudflare account) can see metadata: host and
 
 - `host_id` and `device_id` are the first 16 bytes of SHA-256 over the compressed public signing key, written in lowercase base32. They identify themselves: anyone can check that an id belongs to a key.
 - P-256 is used everywhere so the device signing key can live in the Secure Enclave ([ADR-0005](../adr/0005-p256-identities-and-e2e.md)).
+- Signatures are 64 bytes, `r || s`. Verifiers accept either form of `s`: the Secure Enclave doesn't produce low-S signatures, so requiring them would reject devices.
 
 ## Pairing
 
