@@ -92,6 +92,10 @@ extension Control {
     /// Decodes a control payload as strictly as the daemon and the relay do: besides the
     /// type checks, a field this message has may appear only once.
     public static func decode(_ json: Data) throws(RCAError) -> Control {
+        // UTF-8 only (Foundation would also take UTF-16, whose keys the scan below can't see).
+        guard !json.contains(0), String(data: json, encoding: .utf8) != nil else {
+            throw .malformed("control")
+        }
         guard let msg = try? JSONDecoder().decode(Control.self, from: json),
               let keys = JSONKeys.topLevel(json)
         else { throw .malformed("control") }

@@ -289,49 +289,82 @@ fn pair(paths: &Paths) -> anyhow::Result<ExitCode> {
         Ok(())
     };
     send(&mut w, &LocalRequest::Pair)?;
-    let mut reader = BufReader::new(stream);
-    loop {
-        let mut line = String::new();
-        if reader.read_line(&mut line)? == 0 {
-            anyhow::bail!("the daemon closed the connection");
-        }
-        match serde_json::from_str::<LocalReply>(line.trim_end())? {
-            LocalReply::PairTicket { link, expires_in } => {
-                let qr = qrcode::QrCode::new(link.as_bytes())
-                    .map_err(|e| anyhow::anyhow!("cannot make a QR code: {e}"))?;
-                let art = qr
-                    .render::<qrcode::render::unicode::Dense1x2>()
-                    .dark_color(qrcode::render::unicode::Dense1x2::Light)
-                    .light_color(qrcode::render::unicode::Dense1x2::Dark)
-                    .build();
-                println!(
-                    "Scan this with the rca app (valid for {} minutes):\n\n{art}\n",
-                    expires_in / 60
-                );
-                println!("Or open this link on the device:\n{link}\n");
-                println!("Waiting for a device…");
+    // Daemon replies and the user's answer arrive on one channel, so an outcome (the device
+    // left, the ticket expired) shows even while the question is open.
+    enum Input {
+        Reply(anyhow::Result<LocalReply>),
+        Answer(String),
+    }
+    let (tx, rx) = std::sync::mpsc::channel::<Input>();
+    {
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(stream);
+            loop {
+                let mut line = String::new();
+                let reply = match reader.read_line(&mut line) {
+                    Ok(0) => Err(anyhow::anyhow!("the daemon closed the connection")),
+                    Ok(_) => {
+                        serde_json::from_str::<LocalReply>(line.trim_end()).map_err(Into::into)
+                    }
+                    Err(e) => Err(e.into()),
+                };
+                let end = reply.is_err();
+                if tx.send(Input::Reply(reply)).is_err() || end {
+                    return;
+                }
             }
-            LocalReply::PairCandidate { name, model, words } => {
-                let (name, model) = (printable(&name), printable(&model));
-                println!("\nDevice: {name} ({model})");
-                println!("Words:  {}\n", words.join(" "));
-                print!("Do the same six words show on the device? [y/N] ");
-                std::io::stdout().flush()?;
-                let mut answer = String::new();
-                std::io::stdin().read_line(&mut answer)?;
+        });
+    }
+    loop {
+        let Ok(input) = rx.recv() else {
+            anyhow::bail!("the daemon closed the connection");
+        };
+        match input {
+            Input::Answer(answer) => {
                 let ok = matches!(answer.trim(), "y" | "Y" | "yes");
                 send(&mut w, &LocalRequest::PairConfirm { ok })?;
             }
-            LocalReply::PairDone { ok, message } => {
-                let message = printable(&message);
-                if ok {
-                    println!("{message}");
-                    return Ok(ExitCode::SUCCESS);
+            Input::Reply(reply) => match reply? {
+                LocalReply::PairTicket { link, expires_in } => {
+                    let qr = qrcode::QrCode::new(link.as_bytes())
+                        .map_err(|e| anyhow::anyhow!("cannot make a QR code: {e}"))?;
+                    let art = qr
+                        .render::<qrcode::render::unicode::Dense1x2>()
+                        .dark_color(qrcode::render::unicode::Dense1x2::Light)
+                        .light_color(qrcode::render::unicode::Dense1x2::Dark)
+                        .build();
+                    println!(
+                        "Scan this with the rca app (valid for {} minutes):\n\n{art}\n",
+                        expires_in / 60
+                    );
+                    println!("Or open this link on the device:\n{link}\n");
+                    println!("Waiting for a device…");
                 }
-                eprintln!("rca: {message}");
-                return Ok(ExitCode::FAILURE);
-            }
-            _ => {}
+                LocalReply::PairCandidate { name, model, words } => {
+                    let (name, model) = (printable(&name), printable(&model));
+                    println!("\nDevice: {name} ({model})");
+                    println!("Words:  {}\n", words.join(" "));
+                    print!("Do the same six words show on the device? [y/N] ");
+                    std::io::stdout().flush()?;
+                    let tx = tx.clone();
+                    std::thread::spawn(move || {
+                        let mut answer = String::new();
+                        let _ = std::io::stdin().read_line(&mut answer);
+                        let _ = tx.send(Input::Answer(answer));
+                    });
+                }
+                LocalReply::PairDone { ok, message } => {
+                    let message = printable(&message);
+                    if ok {
+                        println!("{message}");
+                        return Ok(ExitCode::SUCCESS);
+                    }
+                    eprintln!("\nrca: {message}");
+                    return Ok(ExitCode::FAILURE);
+                }
+                _ => {}
+            },
         }
     }
 }

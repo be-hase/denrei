@@ -70,7 +70,21 @@ impl Engine {
 
     /// Takes back an `add_device` whose pairing didn't complete: the earlier record of the
     /// same device comes back as it was, or a new device is revoked.
-    pub fn undo_add_device(&mut self, id: &str, previous: Option<DeviceRec>) -> anyhow::Result<()> {
+    /// Does nothing if the record changed since (renamed, revoked, paired again): a later
+    /// decision stands.
+    pub fn undo_add_device(
+        &mut self,
+        added: &DeviceRec,
+        previous: Option<DeviceRec>,
+    ) -> anyhow::Result<()> {
+        let id = added.id.as_str();
+        let current = self.devices()?.into_iter().find(|d| d.id == id);
+        let unchanged = current.is_some_and(|c| {
+            c.revoked_at.is_none() && c.added_at == added.added_at && c.name == added.name
+        });
+        if !unchanged {
+            return Ok(());
+        }
         match previous {
             Some(prev) => {
                 if prev.revoked_at.is_some() {
@@ -247,17 +261,22 @@ mod tests {
         let a = rec("phone");
         let prev = e.add_device(a.clone()).unwrap();
         assert!(prev.is_none());
-        e.undo_add_device(&a.id, prev).unwrap();
+        e.undo_add_device(&a, prev).unwrap();
         assert!(e.active_device(&a.id).is_none());
         // A device paired before: its earlier record comes back.
         let b = rec("pad");
         e.add_device(b.clone()).unwrap();
         let mut again = b.clone();
         again.name = "pad two".into();
-        let prev = e.add_device(again).unwrap();
+        let prev = e.add_device(again.clone()).unwrap();
         assert_eq!(prev.as_ref().map(|d| d.name.as_str()), Some("pad"));
-        e.undo_add_device(&b.id, prev).unwrap();
+        e.undo_add_device(&again, prev.clone()).unwrap();
         assert_eq!(e.active_device(&b.id).unwrap().name, "pad");
         assert!(!e.device_revoked(&b.id));
+        // Revoked meanwhile: the revocation stands.
+        e.add_device(again.clone()).unwrap();
+        e.revoke_device(&b.id).unwrap();
+        e.undo_add_device(&again, prev).unwrap();
+        assert!(e.active_device(&b.id).is_none());
     }
 }

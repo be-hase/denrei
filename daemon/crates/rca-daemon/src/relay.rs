@@ -52,6 +52,8 @@ const LIST_ACK_TIMEOUT: Duration = Duration::from_secs(15);
 const PEER_QUEUE: usize = 256;
 /// Messages waiting for the writer.
 const WRITE_QUEUE: usize = 64;
+/// Messages waiting for room at the writer before the connection is given up.
+const BACKLOG_LIMIT: usize = 4096;
 /// Below the relay's budget for a host (500 frames and 16 MiB a second).
 const PACE_FRAMES: f64 = 400.0;
 const PACE_BYTES: f64 = 12.0 * 1024.0 * 1024.0;
@@ -254,6 +256,9 @@ struct Link {
     wr: mpsc::Sender<WriteItem>,
     /// Room already reserved at the writer.
     spare: Option<OwnedPermit<WriteItem>>,
+    /// Writes waiting for room, in order: the loop hands them over as room frees up, and
+    /// takes no new work meanwhile.
+    backlog: VecDeque<WriteItem>,
     peers: HashMap<PeerId, Peer>,
     /// Device lists sent and not yet acknowledged: version and digest.
     lists_sent: Vec<(u64, String)>,
@@ -262,18 +267,29 @@ struct Link {
 }
 
 impl Link {
+    /// Hands a message to the writer without waiting: if there is no room, it waits in the
+    /// backlog.
     async fn write_item(&mut self, item: WriteItem) -> anyhow::Result<()> {
-        match self.spare.take() {
-            Some(permit) => {
-                permit.send(item);
-                Ok(())
-            }
-            None => self
-                .wr
-                .send(item)
-                .await
-                .map_err(|_| anyhow::anyhow!("the relay writer stopped")),
+        if !self.backlog.is_empty() {
+            return self.defer(item);
         }
+        if let Some(permit) = self.spare.take() {
+            permit.send(item);
+            return Ok(());
+        }
+        match self.wr.try_send(item) {
+            Ok(()) => Ok(()),
+            Err(mpsc::error::TrySendError::Full(item)) => self.defer(item),
+            Err(mpsc::error::TrySendError::Closed(_)) => bail!("the relay writer stopped"),
+        }
+    }
+
+    fn defer(&mut self, item: WriteItem) -> anyhow::Result<()> {
+        if self.backlog.len() >= BACKLOG_LIMIT {
+            bail!("the relay doesn't take writes fast enough");
+        }
+        self.backlog.push_back(item);
+        Ok(())
     }
 
     async fn control(&mut self, msg: &Control) -> anyhow::Result<()> {
@@ -329,13 +345,17 @@ impl Link {
 
     /// The relay acknowledged a device list: it holds version `held` with `digest`.
     async fn list_acked(&mut self, held: u64, digest: Option<String>) -> anyhow::Result<()> {
+        let Some(digest) = digest else {
+            tracing::warn!("the relay acknowledged a device list without its digest; update it");
+            return Ok(());
+        };
         if self.lists_sent.is_empty() {
             return Ok(());
         }
         let ours = self
             .lists_sent
             .iter()
-            .any(|(v, d)| *v == held && digest.as_ref() == Some(d));
+            .any(|(v, d)| *v == held && *d == digest);
         if ours {
             self.lists_sent.retain(|(v, _)| *v > held);
             for (_, w) in self.list_waiters.extract_if(.., |(v, _)| *v <= held) {
@@ -471,6 +491,7 @@ async fn run(
         ctx: ctx.clone(),
         wr,
         spare: None,
+        backlog: VecDeque::new(),
         peers: HashMap::new(),
         lists_sent: Vec::new(),
         list_waiters: Vec::new(),
@@ -596,13 +617,17 @@ async fn serve_link(
                     _ => {}
                 }
             }
-            (permit, out) = with_room(&wr, out_rx.recv()) => {
+            permit = wr.clone().reserve_owned(), if !link.backlog.is_empty() => {
+                let permit = permit.map_err(|_| anyhow::anyhow!("the relay writer stopped"))?;
+                permit.send(link.backlog.pop_front().expect("not empty"));
+            }
+            (permit, out) = with_room(&wr, out_rx.recv()), if link.backlog.is_empty() => {
                 link.spare = permit;
                 if let Some(out) = out {
                     link.out(out).await?;
                 }
             }
-            (permit, cmd) = with_room(&wr, cmds.recv()) => {
+            (permit, cmd) = with_room(&wr, cmds.recv()), if link.backlog.is_empty() => {
                 link.spare = permit;
                 match cmd {
                     Some(LinkCmd::Control(c)) => {
@@ -776,19 +801,34 @@ impl PeerTask {
             }),
             message: result.as_ref().err().map(|e| format!("{e:#}")),
         };
-        io.send_json(&response).await?;
-        result
+        let sent = io.send_json(&response).await;
+        let enrolled = result?;
+        if let Err(e) = sent {
+            // The device never learned it was paired: take the enrollment back.
+            self.take_back(&enrolled.rec, enrolled.previous).await;
+            return Err(e);
+        }
+        Ok(enrolled.rec.name)
+    }
+
+    /// Undoes an enrollment that didn't complete, and tells the relay.
+    async fn take_back(&self, rec: &DeviceRec, previous: Option<DeviceRec>) {
+        if let Err(u) = lock(&self.ctx.engine).undo_add_device(rec, previous) {
+            tracing::error!(error = %u, "cannot take back an unfinished pairing");
+        }
+        let (tx, _) = oneshot::channel();
+        let _ = self.send_out(Out::Devices(tx)).await;
     }
 
     /// Checks the device's request, asks the user, and adds the device once the relay holds
-    /// the new device list. Returns the new device's name.
+    /// the new device list.
     async fn pair_inner(
         &self,
         io: &mut ChannelIo,
         device_id: rca_proto::ids::Id,
         ticket: &[u8; 32],
         events: &mpsc::Sender<PairEvent>,
-    ) -> anyhow::Result<String> {
+    ) -> anyhow::Result<Enrolled> {
         let first = timeout(HANDSHAKE_TIMEOUT, io.recv())
             .await
             .context("no pair request")??
@@ -830,9 +870,8 @@ impl PeerTask {
             _ = io.closed() => bail!("the device left"),
         };
         anyhow::ensure!(ok, "not confirmed at the Mac");
-        let id = encode_id(&device_id);
         let rec = DeviceRec {
-            id: id.clone(),
+            id: encode_id(&device_id),
             name: name.clone(),
             model,
             sign_key,
@@ -845,7 +884,7 @@ impl PeerTask {
         let previous = self
             .ctx
             .pairing
-            .enroll(ticket, || lock(&self.ctx.engine).add_device(rec))?;
+            .enroll(ticket, || lock(&self.ctx.engine).add_device(rec.clone()))?;
         let held = async {
             let (held_tx, held) = oneshot::channel();
             self.send_out(Out::Devices(held_tx)).await?;
@@ -859,18 +898,31 @@ impl PeerTask {
         }
         .await;
         if let Err(e) = held {
-            // Not completed: the device's earlier record comes back (or it is revoked), and
-            // the relay gets the corrected list.
-            if let Err(u) = lock(&self.ctx.engine).undo_add_device(&id, previous) {
-                tracing::error!(error = %u, "cannot take back an unfinished pairing");
-            }
-            let (tx, _) = oneshot::channel();
-            let _ = self.send_out(Out::Devices(tx)).await;
+            // Not completed: the device's earlier record comes back (or it is revoked).
+            self.take_back(&rec, previous).await;
             return Err(e);
         }
-        Ok(name)
+        Ok(Enrolled { rec, previous })
     }
 }
+
+/// A device added by pairing, with the record it replaced.
+struct Enrolled {
+    rec: DeviceRec,
+    previous: Option<DeviceRec>,
+}
+
+/// An outbound message too large for one record (an inbound one ends the channel instead).
+#[derive(Debug)]
+struct TooLarge;
+
+impl std::fmt::Display for TooLarge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the message is too large for one record")
+    }
+}
+
+impl std::error::Error for TooLarge {}
 
 /// The application protocol over one encrypted channel.
 pub struct ChannelIo {
@@ -903,6 +955,9 @@ impl ChannelIo {
 
     async fn send_json<T: serde::Serialize>(&mut self, msg: &T) -> anyhow::Result<()> {
         let bytes = serde_json::to_vec(msg)?;
+        if bytes.len() > rca_proto::handshake::MAX_RECORD_PLAINTEXT {
+            return Err(TooLarge.into());
+        }
         // Room first: a sealed record that never leaves would leave a gap in the sequence.
         // Input keeps being taken in meanwhile (acknowledgements, mostly), so a long run of
         // sends doesn't fill the input queue.
@@ -1012,10 +1067,7 @@ impl ClientIo for ChannelIo {
 
     async fn send(&mut self, msg: &ServerMessage) -> anyhow::Result<()> {
         match self.send_json(msg).await {
-            Err(e)
-                if e.downcast_ref::<ProtoError>()
-                    .is_some_and(|p| matches!(p, ProtoError::TooLarge)) =>
-            {
+            Err(e) if e.is::<TooLarge>() => {
                 // Chunking arrives later; don't end the channel over one message.
                 tracing::warn!("dropped a message too large for one record");
                 Ok(())
