@@ -88,6 +88,8 @@ rca dev-client --pair '<link>' --name test  # in another terminal; compare the w
 rca dev-client --relay                      # the session list and commands, through the relay
 ```
 
+`scripts/relay-e2e.py` runs the same steps against a local relay in a temporary directory, and also checks that revoking the device ends its live connection.
+
 ## Daily use
 
 At the PC:
