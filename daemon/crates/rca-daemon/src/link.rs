@@ -59,8 +59,16 @@ fn lock(engine: &SharedEngine) -> std::sync::MutexGuard<'_, crate::engine::Engin
 pub enum Out {
     /// One frame: a handshake message or a record.
     Frame(Vec<u8>),
-    /// Answered once every earlier frame has been written.
-    Flush(oneshot::Sender<()>),
+    /// A frame whose writing commits something. The path writes it only if `done` is still
+    /// awaited and `deadline` hasn't passed, runs `then` right after the complete write,
+    /// and answers `done`. Otherwise it drops `then` and closes the connection, so the
+    /// frame is never written after its sender gave up.
+    Commit {
+        frame: Vec<u8>,
+        deadline: Instant,
+        then: Box<dyn FnOnce() + Send>,
+        done: oneshot::Sender<()>,
+    },
 }
 
 /// Learns which device a connection belongs to, so a revocation can end it. Called with the
@@ -114,11 +122,16 @@ impl PeerTask {
                 };
                 let key = parse_pub(&rec.sign_key)?;
                 let channel = self.handshake(&m1, &mut rx, HostCheck::Key(&key)).await?;
-                // Checked again: the device may have been revoked during the handshake.
+                // Checked again: the device may have been revoked during the handshake, or
+                // be one whose pairing is still being answered.
                 let name = {
                     let mut e = lock(&self.ctx.engine);
                     match e.active_device(&device_text) {
-                        Some(d) if d.sign_key == rec.sign_key => {
+                        Some(d)
+                            if d.sign_key == rec.sign_key
+                                && !self.ctx.pairing.is_staged(&device_text)
+                                && Instant::now() <= self.deadline =>
+                        {
                             if let Some(register) = self.register.take() {
                                 register(&device_text);
                             }
@@ -151,6 +164,9 @@ impl PeerTask {
                     .handshake(&m1, &mut rx, HostCheck::Ticket(&ticket))
                     .await
                     .context("the pairing handshake failed (wrong ticket?)")?;
+                if Instant::now() > self.deadline {
+                    bail!("the handshake took too long");
+                }
                 // Knowledge of the ticket is proven: from here on it is used up, however the
                 // pairing ends, even if this task is dropped when the connection fails.
                 let Some(events) = self.ctx.pairing.claim(&ticket) else {
@@ -213,35 +229,58 @@ impl PeerTask {
         events: &mpsc::Sender<PairEvent>,
     ) -> anyhow::Result<String> {
         let mut io = ChannelIo::new(channel, rx, self.out.clone());
-        let result = self.pair_inner(&mut io, device_id, ticket, events).await;
+        let mut result = self.pair_inner(&mut io, device_id, ticket, events).await;
+        // The answer is made in the same critical section that checks the enrollment still
+        // stands: a device revoked meanwhile doesn't get the discovery key.
         let host = match &result {
-            Ok(_) => {
+            Ok(en) => {
                 let mut e = lock(&self.ctx.engine);
-                Some(PairedHost {
-                    id: self.ctx.keys.id_text(),
-                    name: e.host_name().to_owned(),
-                    box_key: b64(&self.ctx.keys.box_public()),
-                    discovery_key: e.discovery_key().ok().map(|k| b64(&k)),
-                })
+                e.active_device(&en.rec.id)
+                    .is_some_and(|d| d.sign_key == en.rec.sign_key)
+                    .then(|| PairedHost {
+                        id: self.ctx.keys.id_text(),
+                        name: e.host_name().to_owned(),
+                        box_key: b64(&self.ctx.keys.box_public()),
+                        discovery_key: e.discovery_key().ok().map(|k| b64(&k)),
+                    })
             }
             Err(_) => None,
         };
+        if result.is_ok() && host.is_none() {
+            result = Err(anyhow::anyhow!("the device was revoked meanwhile"));
+        }
         let response = PairResponse {
             t: "paired".into(),
             ok: result.is_ok(),
             host,
             message: result.as_ref().err().map(|e| format!("{e:#}")),
         };
-        let sent = io.send_json(&response).await;
-        let mut enrolled = result?;
-        // Confirmed only once the answer has been written to the connection. Otherwise the
-        // device never learned it was paired, and dropping `enrolled` takes it back.
-        sent?;
-        timeout(PAIR_ANSWER_TIMEOUT, io.flush())
+        let enrolled = match result {
+            Ok(en) => en,
+            Err(e) => {
+                let _ = io.send_json(&response).await;
+                return Err(e);
+            }
+        };
+        let name = enrolled.rec.name.clone();
+        // Confirmed by the writer right after the answer is written. If it isn't written in
+        // time, or at all, dropping `enrolled` takes the enrollment back, and the answer is
+        // never written later.
+        let confirm = move || {
+            let mut en = enrolled;
+            en.confirmed = true;
+        };
+        let written = io
+            .send_final(
+                &response,
+                Instant::now() + PAIR_ANSWER_TIMEOUT,
+                Box::new(confirm),
+            )
+            .await?;
+        written
             .await
-            .context("the pairing answer could not be written")??;
-        enrolled.confirmed = true;
-        Ok(enrolled.rec.name.clone())
+            .map_err(|_| anyhow::anyhow!("the pairing answer could not be written"))?;
+        Ok(name)
     }
 
     /// Checks the device's request, asks the user, and adds the device.
@@ -305,6 +344,8 @@ impl PeerTask {
         };
         // One enrollment at a time, until it is confirmed or taken back.
         let enrolling = self.ctx.pairing.enrolling().await;
+        // Not usable for a device connection until the answer is written.
+        let staged = self.ctx.pairing.stage(&rec.id);
         // Atomic with the ticket check: a newer `rca pair` can't slip in between.
         let previous = self
             .ctx
@@ -315,6 +356,7 @@ impl PeerTask {
             rec,
             previous,
             confirmed: false,
+            _staged: staged,
             _enrolling: enrolling,
         })
     }
@@ -327,6 +369,7 @@ struct Enrolled {
     rec: DeviceRec,
     previous: Option<DeviceRec>,
     confirmed: bool,
+    _staged: crate::pairing::Staged,
     _enrolling: tokio::sync::OwnedMutexGuard<()>,
 }
 
@@ -405,6 +448,33 @@ impl ChannelIo {
     }
 
     async fn send_json<T: serde::Serialize>(&mut self, msg: &T) -> anyhow::Result<()> {
+        self.send_sealed(msg, Out::Frame).await
+    }
+
+    /// Sends `msg` as an [`Out::Commit`]. The receiver resolves once it was written and
+    /// `then` ran; it fails if it wasn't written by `deadline`.
+    async fn send_final<T: serde::Serialize>(
+        &mut self,
+        msg: &T,
+        deadline: Instant,
+        then: Box<dyn FnOnce() + Send>,
+    ) -> anyhow::Result<oneshot::Receiver<()>> {
+        let (done, written) = oneshot::channel();
+        self.send_sealed(msg, |frame| Out::Commit {
+            frame,
+            deadline,
+            then,
+            done,
+        })
+        .await?;
+        Ok(written)
+    }
+
+    async fn send_sealed<T: serde::Serialize>(
+        &mut self,
+        msg: &T,
+        wrap: impl FnOnce(Vec<u8>) -> Out,
+    ) -> anyhow::Result<()> {
         let bytes = serde_json::to_vec(msg)?;
         if bytes.len() > rca_proto::handshake::MAX_RECORD_PLAINTEXT {
             return Err(TooLarge.into());
@@ -426,7 +496,7 @@ impl ChannelIo {
             }
         };
         let record = self.channel.seal(&bytes)?;
-        permit.send(Out::Frame(record));
+        permit.send(wrap(record));
         // Every record carries the current ack.
         self.unacked = 0;
         self.unacked_bytes = 0;
@@ -491,17 +561,6 @@ impl ChannelIo {
         }
     }
 
-    /// Waits until everything sent so far has been written to the connection.
-    async fn flush(&mut self) -> anyhow::Result<()> {
-        let (tx, rx) = oneshot::channel();
-        self.out
-            .send(Out::Flush(tx))
-            .await
-            .map_err(|_| anyhow::anyhow!("the connection closed"))?;
-        rx.await
-            .map_err(|_| anyhow::anyhow!("the connection closed"))
-    }
-
     /// Resolves when the peer is gone, or sends something that isn't valid. Used while no
     /// message is expected; acknowledgements keep flowing meanwhile.
     async fn closed(&mut self) {
@@ -530,6 +589,22 @@ impl ClientIo for ChannelIo {
     async fn send(&mut self, msg: &ServerMessage) -> anyhow::Result<()> {
         match self.send_json(msg).await {
             Err(e) if e.is::<TooLarge>() => match msg {
+                // Without it the device can't go on: end the channel, and say why here.
+                ServerMessage::Welcome(_) => {
+                    bail!("the welcome is too large for one record")
+                }
+                ServerMessage::Result(r) => {
+                    tracing::warn!("a command result too large to send was replaced");
+                    let stand_in = rca_proto::CommandResult {
+                        id: r.id.clone(),
+                        command_id: r.command_id.clone(),
+                        ok: false,
+                        code: Some("too_large".into()),
+                        message: Some("the result is too large to send".into()),
+                        data: None,
+                    };
+                    self.send_json(&ServerMessage::Result(stand_in)).await
+                }
                 // The device's cursor moves past it: a stand-in keeps the sequence whole.
                 ServerMessage::Event(ev) => {
                     tracing::warn!(
@@ -543,11 +618,6 @@ impl ClientIo for ChannelIo {
                         ..ev.clone()
                     };
                     self.send_json(&ServerMessage::Event(stand_in)).await
-                }
-                _ => {
-                    // Don't end the channel over one message.
-                    tracing::warn!("dropped a message too large for one record");
-                    Ok(())
                 }
             },
             r => r,

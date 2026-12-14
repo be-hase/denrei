@@ -43,6 +43,8 @@ struct Inner {
     conns: Mutex<HashMap<u64, Conn>>,
     retag: Notify,
     tasks: Mutex<Vec<JoinHandle<()>>>,
+    /// Held by every connection and registration task, so shutdown can wait for them.
+    live: Arc<()>,
 }
 
 struct Conn {
@@ -90,6 +92,11 @@ impl LocalHandle {
         for c in self.inner.conns().values() {
             c.abort.abort();
         }
+        // Until their guards have run (a pairing taken back, a registration withdrawn).
+        let until = Instant::now() + Duration::from_secs(5);
+        while Arc::strong_count(&self.inner.live) > 1 && Instant::now() < until {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     }
 }
 
@@ -103,6 +110,7 @@ pub fn start(ctx: Arc<LinkCtx>, port: u16) -> anyhow::Result<LocalHandle> {
         conns: Mutex::new(HashMap::new()),
         retag: Notify::new(),
         tasks: Mutex::new(Vec::new()),
+        live: Arc::new(()),
     });
     let tasks = vec![
         tokio::spawn(accept_loop(listener, ctx.clone(), inner.clone())),
@@ -197,6 +205,8 @@ async fn serve_conn(
             self.0.conns().remove(&self.1);
         }
     }
+    // Dropped last, after the guards of the connection's task.
+    let _live = inner.live.clone();
     let _registered = Registered(inner.clone(), id);
 
     let (rd, wr) = stream.into_split();
@@ -214,12 +224,13 @@ async fn serve_conn(
             }
         })),
     };
-    // The reader ends by dropping its sender: the peer then sees the end of input.
+    // At the end of the stream the reader drops its sender, and the peer sees the end of
+    // input. A silent or broken connection ends at once.
     let reader = async {
-        if let Err(e) = read_frames(rd, in_tx).await {
-            tracing::debug!(error = %format!("{e:#}"), "local connection read ended");
+        match read_frames(rd, in_tx).await {
+            Ok(()) => std::future::pending::<anyhow::Error>().await,
+            Err(e) => e,
         }
-        std::future::pending::<()>().await
     };
     let session = async {
         let mut writer = std::pin::pin!(write_frames(wr, out_rx));
@@ -237,15 +248,19 @@ async fn serve_conn(
         r = session => if let Err(e) = r {
             tracing::debug!(error = %format!("{e:#}"), "local connection ended");
         },
-        () = reader => {}
+        e = reader => {
+            tracing::debug!(error = %format!("{e:#}"), "local connection read failed");
+        }
     }
 }
 
-/// Reads frames until the end of the stream, or until nothing was heard for [`SILENCE`].
+/// Reads frames until the end of the stream. Fails when nothing was heard for
+/// [`SILENCE`], or a frame took longer than that to arrive whole.
 async fn read_frames(mut rd: OwnedReadHalf, tx: mpsc::Sender<Vec<u8>>) -> anyhow::Result<()> {
     let mut buf: Vec<u8> = Vec::new();
     let mut chunk = vec![0u8; 64 * 1024];
     let mut last_heard = Instant::now();
+    let mut partial_since: Option<Instant> = None;
     loop {
         while buf.len() >= 4 {
             let len = frame_len(buf[..4].try_into().expect("4 bytes"))?;
@@ -257,8 +272,15 @@ async fn read_frames(mut rd: OwnedReadHalf, tx: mpsc::Sender<Vec<u8>>) -> anyhow
             if tx.send(frame).await.is_err() {
                 return Ok(());
             }
+            partial_since = None;
         }
-        let n = timeout_at(last_heard + SILENCE, rd.read(&mut chunk))
+        if buf.is_empty() {
+            partial_since = None;
+        } else if partial_since.is_none() {
+            partial_since = Some(Instant::now());
+        }
+        let deadline = partial_since.map_or(last_heard, |p| p.min(last_heard)) + SILENCE;
+        let n = timeout_at(deadline, rd.read(&mut chunk))
             .await
             .with_context(|| format!("silent for {}s", SILENCE.as_secs()))??;
         if n == 0 {
@@ -278,7 +300,23 @@ async fn write_frames(mut wr: OwnedWriteHalf, mut rx: mpsc::Receiver<Out>) -> an
                     .await
                     .context("a write stalled")??;
             }
-            Out::Flush(done) => {
+            Out::Commit {
+                frame,
+                deadline,
+                then,
+                done,
+            } => {
+                // Its sender gave up: dropping `then` undoes what it would commit, and the
+                // connection closes rather than send the frame.
+                anyhow::ensure!(
+                    !done.is_closed() && Instant::now() < deadline,
+                    "a final answer was not written in time"
+                );
+                let frame = encode_frame(&frame)?;
+                timeout_at(deadline, wr.write_all(&frame))
+                    .await
+                    .context("a final answer stalled")??;
+                then();
                 let _ = done.send(());
             }
         }
@@ -348,11 +386,22 @@ async fn announce(ctx: Arc<LinkCtx>, inner: Arc<Inner>) {
                 continue;
             }
             match Registration::new(&tag, SERVICE_TYPE, inner.port) {
-                Ok(mut r) => {
+                Ok(r) => {
                     let failed = failed_tx.clone();
                     let name = tag.clone();
+                    let live = inner.live.clone();
                     let task = tokio::spawn(async move {
-                        let e = r.run().await;
+                        // Fields drop in order: the registration is withdrawn before
+                        // shutdown stops waiting for it.
+                        struct Held {
+                            reg: Registration,
+                            _live: Arc<()>,
+                        }
+                        let mut held = Held {
+                            reg: r,
+                            _live: live,
+                        };
+                        let e = held.reg.run().await;
                         tracing::warn!(error = %format!("{e:#}"), tag = name, "a Bonjour tag is not announced");
                         let _ = failed.send(name);
                     });

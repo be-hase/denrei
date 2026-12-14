@@ -622,7 +622,9 @@ async fn pair_wait(
     ticket: &[u8; 32],
 ) -> anyhow::Result<()> {
     // Until the ticket expires; then only while a device that claimed it is still pairing.
-    let mut deadline = tokio::time::Instant::now() + crate::pairing::TICKET_TTL;
+    let mut deadline = pairing
+        .expiry(ticket)
+        .map_or_else(tokio::time::Instant::now, tokio::time::Instant::from_std);
     loop {
         tokio::select! {
             ev = events.recv() => match ev {
@@ -670,6 +672,14 @@ async fn pair_wait(
                     // The device's pairing task bounds its own steps and reports the end.
                     deadline = tokio::time::Instant::now() + PAIR_DECISION;
                     continue;
+                }
+                // The attempt is over. An outcome that arrived meanwhile wins over the
+                // expiry (a candidate before it no longer needs an answer).
+                while let Ok(ev) = events.try_recv() {
+                    if let PairEvent::Done { ok, message } = ev {
+                        write_json(wr, &LocalReply::PairDone { ok, message }).await?;
+                        return Ok(());
+                    }
                 }
                 write_json(wr, &LocalReply::PairDone { ok: false, message: "the pairing ticket expired".into() }).await?;
                 return Ok(());
@@ -848,6 +858,13 @@ pub async fn serve_client<I: ClientIo>(
     let _guard = ClientGuard(engine.clone());
     let (mut rx, welcome, replay_from, mut cursors) = {
         let mut e = lock(&engine);
+        // A device revoked since its handshake gets nothing, the new discovery key least of
+        // all (its connection is being ended).
+        if let Some(id) = &client.paired_id
+            && e.active_device(id).is_none()
+        {
+            bail!("the device was revoked");
+        }
         let rx = e.subscribe();
         let (mut w, r, c) = e.welcome(&hello);
         if client.paired_id.is_some() {

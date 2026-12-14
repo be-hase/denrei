@@ -73,7 +73,8 @@ mod imp {
     /// Not an mDNS error code: the registration was withdrawn without one.
     const WITHDRAWN: i32 = 1;
 
-    /// The last reply: `Some(0)` registered, any other value a failure.
+    /// The first failure reported, if any. Several replies can arrive in one
+    /// `DNSServiceProcessResult`: a later success must not hide an earlier failure.
     type Reply = Cell<Option<i32>>;
 
     unsafe extern "C" fn on_reply(
@@ -90,11 +91,15 @@ mod imp {
         } else if flags & FLAG_ADD == 0 {
             WITHDRAWN
         } else {
-            0
+            return;
         };
-        // SAFETY: `context` is the `Reply` the handle owns; replies are delivered only
-        // from `DNSServiceProcessResult`, on the task that owns the handle.
-        unsafe { (*context.cast::<Reply>()).set(Some(code)) };
+        // SAFETY: `context` is the handle's `Reply`, allocated with `Box::into_raw` and
+        // freed only after the reference is deallocated; replies are delivered only from
+        // `DNSServiceProcessResult`, on the task that owns the handle.
+        let reply = unsafe { &*context.cast::<Reply>() };
+        if reply.get().is_none() {
+            reply.set(Some(code));
+        }
     }
 
     struct Fd(RawFd);
@@ -109,7 +114,8 @@ mod imp {
         sd: DnsServiceRef,
         /// Watches the responder's socket, which `sd` owns. Dropped before `sd`.
         fd: Option<AsyncFd<Fd>>,
-        reply: Box<Reply>,
+        /// From `Box::into_raw`; the responder holds it as the callback context.
+        reply: *mut Reply,
     }
 
     // `sd` and `reply` are only used through `&mut self` or on drop, so by one thread at a
@@ -120,19 +126,22 @@ mod imp {
         fn drop(&mut self) {
             self.fd = None;
             // SAFETY: a reference DNSServiceRegister returned, deallocated once; it closes
-            // the socket, which is no longer watched. No reply arrives after this, so
-            // `reply` may go with it.
-            unsafe { DNSServiceRefDeallocate(self.sd) }
+            // the socket, which is no longer watched. No reply arrives after this, so the
+            // context can be freed, once.
+            unsafe {
+                DNSServiceRefDeallocate(self.sd);
+                drop(Box::from_raw(self.reply));
+            }
         }
     }
 
     pub fn register(name: &str, service_type: &str, port: u16) -> anyhow::Result<Handle> {
         let name = CString::new(name)?;
         let regtype = CString::new(service_type)?;
-        let reply: Box<Reply> = Box::new(Cell::new(None));
+        let reply: *mut Reply = Box::into_raw(Box::new(Cell::new(None)));
         let mut sd: DnsServiceRef = ptr::null_mut();
-        // SAFETY: valid C strings and TXT buffer for the call; the context outlives the
-        // reference (see Drop).
+        // SAFETY: valid C strings and TXT buffer for the call; the context stays valid until
+        // the reference is deallocated (see Drop). Registered in the local domain only.
         let err = unsafe {
             DNSServiceRegister(
                 &mut sd,
@@ -140,19 +149,20 @@ mod imp {
                 0,
                 name.as_ptr(),
                 regtype.as_ptr(),
-                ptr::null(),
+                c"local.".as_ptr(),
                 ptr::null(),
                 port.to_be(),
                 TXT.len() as u16,
                 TXT.as_ptr().cast(),
                 Some(on_reply),
-                ptr::from_ref::<Reply>(&reply).cast_mut().cast(),
+                reply.cast(),
             )
         };
-        anyhow::ensure!(
-            err == 0 && !sd.is_null(),
-            "Bonjour registration failed ({err})"
-        );
+        if err != 0 || sd.is_null() {
+            // SAFETY: no reference holds the context.
+            drop(unsafe { Box::from_raw(reply) });
+            anyhow::bail!("Bonjour registration failed ({err})");
+        }
         let mut handle = Handle {
             sd,
             fd: None,
@@ -170,14 +180,23 @@ mod imp {
     }
 
     /// Whether `fd` has data now, without waiting.
-    fn has_data(fd: RawFd) -> bool {
+    fn has_data(fd: RawFd) -> std::io::Result<bool> {
         let mut p = libc::pollfd {
             fd,
             events: libc::POLLIN,
             revents: 0,
         };
-        // SAFETY: one valid pollfd, no wait.
-        unsafe { libc::poll(&mut p, 1, 0) > 0 && p.revents & libc::POLLIN != 0 }
+        loop {
+            // SAFETY: one valid pollfd, no wait.
+            let n = unsafe { libc::poll(&mut p, 1, 0) };
+            if n >= 0 {
+                return Ok(n > 0 && p.revents & (libc::POLLIN | libc::POLLHUP) != 0);
+            }
+            let e = std::io::Error::last_os_error();
+            if e.kind() != std::io::ErrorKind::Interrupted {
+                return Err(e);
+            }
+        }
     }
 
     impl Handle {
@@ -188,24 +207,29 @@ mod imp {
                     Ok(r) => r,
                     Err(e) => return e.into(),
                 };
-                // Every reply waiting now, then wait for more.
+                // Every reply waiting now, then wait for more. Checked before each call:
+                // `DNSServiceProcessResult` blocks when there is nothing to read, and
+                // readiness can be stale. The responder writes each reply whole.
                 loop {
-                    // SAFETY: a live reference whose socket has data, so this doesn't block.
+                    match has_data(fd.get_ref().0) {
+                        Ok(true) => {}
+                        Ok(false) => break,
+                        Err(e) => return e.into(),
+                    }
+                    // SAFETY: a live reference whose socket has data.
                     let err = unsafe { DNSServiceProcessResult(self.sd) };
                     if err != 0 {
                         return anyhow::anyhow!("the mDNS responder failed ({err})");
                     }
-                    match self.reply.take() {
-                        Some(0) | None => {}
+                    // SAFETY: the live context; no reply is being delivered now.
+                    match unsafe { (*self.reply).get() } {
+                        None => {}
                         Some(WITHDRAWN) => {
                             return anyhow::anyhow!("the registration was withdrawn");
                         }
                         Some(code) => {
                             return anyhow::anyhow!("Bonjour registration failed ({code})");
                         }
-                    }
-                    if !has_data(fd.get_ref().0) {
-                        break;
                     }
                 }
                 ready.clear_ready();

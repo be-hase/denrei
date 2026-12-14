@@ -31,7 +31,7 @@ Integers are big-endian. `ack` is exclusive: `ack = 3` acknowledges seq 0, 1 and
 - Each side keeps sent records until the peer acknowledges them, up to 8 MiB. Above that it stops reading application input from the peer until acknowledgements come back. Like retransmission, this window arrives with channel resumption (M12); until then a record that can't be sent ends the channel.
 - On a transport switch or reconnect with the same channel (channel resumption, see 06), the sender retransmits from the peer's `ack`, reusing the original record bytes. Duplicates (`seq` below the next expected) are dropped; a gap (`seq` above it) is an error that ends the channel. Retransmission arrives with channel resumption (M12); until then a reconnect makes a new channel.
 - If the channel can't be resumed (the daemon restarted, or the device was away longer than the resumption window of 10 min), a new handshake creates a new channel. Application-level resume (`hello`) then fills the gap from the event log.
-- Each plaintext is one application message (UTF-8 JSON), at most 256 KiB. Larger content uses chunks.
+- Each plaintext is one application message (UTF-8 JSON), at most 256 KiB. Larger content uses chunks. Until chunking covers a message the daemon can't fit, it sends `event.omitted` in place of an event, a failed result with code `too_large` in place of a result, and ends the channel rather than send a partial `welcome`.
 
 ## Application messages
 

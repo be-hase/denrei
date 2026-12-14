@@ -130,11 +130,11 @@ impl FrameReader {
 
 /// Writes frames in order on its own task, so a frame handed over is never cut short by a
 /// cancelled caller. A write that fails or stalls closes the connection.
-struct Writer(mpsc::UnboundedSender<Vec<u8>>);
+struct Writer(mpsc::Sender<Vec<u8>>);
 
 impl Writer {
     fn spawn(mut wr: OwnedWriteHalf) -> Self {
-        let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
+        let (tx, mut rx) = mpsc::channel::<Vec<u8>>(64);
         tokio::spawn(async move {
             while let Some(frame) = rx.recv().await {
                 match timeout(WRITE_TIMEOUT, wr.write_all(&frame)).await {
@@ -147,15 +147,20 @@ impl Writer {
         Self(tx)
     }
 
-    fn send(&self, payload: &[u8]) -> anyhow::Result<()> {
+    /// Room for one frame. Cancel-safe: take it before sealing a record, so a record is
+    /// never sealed without being sent.
+    async fn reserve(&self) -> anyhow::Result<mpsc::Permit<'_, Vec<u8>>> {
         self.0
-            .send(encode_frame(payload)?)
+            .reserve()
+            .await
             .map_err(|_| anyhow::anyhow!("the connection closed"))
     }
 }
 
-fn send_frame(wr: &Writer, payload: &[u8]) -> anyhow::Result<()> {
-    wr.send(payload)
+async fn send_frame(wr: &Writer, payload: &[u8]) -> anyhow::Result<()> {
+    let frame = encode_frame(payload)?;
+    wr.reserve().await?.send(frame);
+    Ok(())
 }
 
 async fn open(addr: SocketAddr) -> anyhow::Result<(FrameReader, Writer)> {
@@ -185,21 +190,23 @@ async fn handshake(
 ) -> anyhow::Result<Channel> {
     let host_key = parse_pub(host_key)?;
     let (hs, m1) = DeviceHandshake::start(mode, host_key, device_id, Ephemeral::random(&mut OsRng));
-    send_frame(wr, &m1)?;
+    send_frame(wr, &m1).await?;
     let m2 = rd.expect().await?;
     let (m3, channel) = hs.finish(&m2, auth)?;
-    send_frame(wr, &m3)?;
+    send_frame(wr, &m3).await?;
     Ok(channel)
 }
 
 impl DeviceConn {
     async fn send_record(&mut self, plaintext: &[u8]) -> anyhow::Result<()> {
+        let permit = self.wr.reserve().await?;
         let record = self.channel.seal(plaintext)?;
+        permit.send(encode_frame(&record)?);
         self.unacked = 0;
         self.unacked_bytes = 0;
         self.ack_due = None;
         self.last_sent = Instant::now();
-        send_frame(&self.wr, &record)
+        Ok(())
     }
 
     pub async fn send(&mut self, msg: &ClientMessage) -> anyhow::Result<()> {
@@ -295,14 +302,14 @@ pub async fn pair(dir: &Path, addr: SocketAddr, link: &str, name: &str) -> anyho
         box_key: b64(&box_public(&box_key)),
         proof: b64(&pairing_proof(&sign_key, &channel.th3)),
     };
-    send_frame(&wr, &channel.seal(&serde_json::to_vec(&req)?)?)?;
+    send_frame(&wr, &channel.seal(&serde_json::to_vec(&req)?)?).await?;
     println!("Waiting for confirmation at the Mac…");
     let mut last_sent = Instant::now();
     let resp: PairResponse = loop {
         let frame = tokio::select! {
             f = rd.next() => f?.context("the daemon closed the connection")?,
             () = tokio::time::sleep_until(last_sent + KEEPALIVE) => {
-                send_frame(&wr, &channel.seal(b"")?)?;
+                send_frame(&wr, &channel.seal(b"")?).await?;
                 last_sent = Instant::now();
                 continue;
             }

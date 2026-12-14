@@ -43,7 +43,18 @@ pub struct Pairing(
     Arc<Mutex<Option<PairSlot>>>,
     Arc<tokio::sync::Mutex<()>>,
     Arc<tokio::sync::Notify>,
+    /// The device whose enrollment is being answered: stored, but not yet usable.
+    Arc<Mutex<Option<String>>>,
 );
+
+/// Marks a device as being enrolled until dropped.
+pub struct Staged(Arc<Mutex<Option<String>>>);
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
 
 impl Pairing {
     fn lock(&self) -> std::sync::MutexGuard<'_, Option<PairSlot>> {
@@ -53,6 +64,18 @@ impl Pairing {
     /// Wakes the one task that announces the open ticket when the slot changed.
     fn changed(&self) {
         self.2.notify_one();
+    }
+
+    /// Marks `device` as being enrolled, until the guard is dropped. Enrollments run one at a
+    /// time (see [`Self::enrolling`]).
+    pub fn stage(&self, device: &str) -> Staged {
+        *self.3.lock().unwrap_or_else(|e| e.into_inner()) = Some(device.to_owned());
+        Staged(self.3.clone())
+    }
+
+    /// Whether `device` is being enrolled.
+    pub fn is_staged(&self, device: &str) -> bool {
+        self.3.lock().unwrap_or_else(|e| e.into_inner()).as_deref() == Some(device)
     }
 
     /// Resolves after the slot changed (opened, claimed or ended) since the last call.
@@ -120,6 +143,14 @@ impl Pairing {
             return true;
         }
         false
+    }
+
+    /// When `ticket` expires, while it is the open slot.
+    pub fn expiry(&self, ticket: &[u8; 32]) -> Option<Instant> {
+        self.lock()
+            .as_ref()
+            .filter(|s| &s.ticket == ticket)
+            .map(|s| s.expires)
     }
 
     /// Whether a device has claimed `ticket` and is still pairing with it.

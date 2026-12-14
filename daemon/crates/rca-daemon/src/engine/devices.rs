@@ -122,12 +122,14 @@ impl Engine {
 
     pub fn revoke_device(&mut self, which: &str) -> anyhow::Result<DeviceRec> {
         let mut d = self.find_device(which)?;
-        // The revoked device knows the discovery key: the others get a new one. Replaced
-        // first, so a revocation never succeeds with the old key still announced.
-        self.rotate_discovery_key()
-            .context("cannot replace the discovery key")?;
         d.revoked_at = Some(now_ms());
-        self.store.put_device(&d)?;
+        // The revoked device knows the discovery key: the others get a new one, in the same
+        // transaction, so neither change is made without the other.
+        let mut key = [0u8; 32];
+        OsRng.fill_bytes(&mut key);
+        self.store
+            .put_device_and_meta(&d, DISCOVERY_KEY, &b64(&key))
+            .context("cannot revoke the device")?;
         self.revoked_devices.insert(d.id.clone());
         Ok(d)
     }
