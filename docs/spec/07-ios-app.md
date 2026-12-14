@@ -1,0 +1,110 @@
+# 07. iOS app
+
+Related ADRs: [0002](../adr/0002-native-ios-app.md), [0006](../adr/0006-attachments-as-files.md), [0007](../adr/0007-on-device-speech.md)
+
+## Targets
+
+| Target | Kind | Purpose |
+| --- | --- | --- |
+| `RCA` | App (SwiftUI, iOS/iPadOS 26) | Everything the user sees |
+| `RCANotificationService` | Notification Service Extension | Decrypts push payloads and builds the notification |
+| `RCANotificationContent` | Notification Content Extension | Expanded approval view: the full command, the diff, buttons |
+| `RCAShare` | Share Extension | Send text, URLs and images to a session |
+| `RCAWidgets` | Widget Extension | Live Activities, and a small "needs attention" widget |
+| `RCAKit` | Swift package (local) | Protocol, crypto, transport, the store and models. Shared by all targets |
+
+Shared through an App Group: the cached host and session list (for extensions), the device outbox, and settings. Shared through a keychain access group: the device keys.
+
+The Xcode project is generated from `ios/project.yml` with XcodeGen, so its configuration stays reviewable in plain text.
+
+## Screens
+
+### Hosts
+
+- The list of paired Macs, with their state (online, offline since …) and a badge for sessions that need attention.
+- "Pair a Mac" opens the QR scanner. A link can also be pasted ([06-security](06-security.md#pairing)).
+
+### Sessions (per host)
+
+- Sections: **Needs you** (awaiting approval, or asking a question), **Running**, **Waiting for you** (idle, rc on), **Disconnected** (rc off), **Closed** (collapsed).
+- Each row: the agent icon, the label (default: the directory's name), where it runs (terminal, desktop app, launched), the state and time, and the last line of the reply.
+- Swipe actions: Stop, Disconnect (rc off), Rename. End, for launched sessions.
+- A "+" button opens New session.
+
+### Session
+
+A chat timeline, newest at the bottom:
+
+- **User messages**, marked "PC" or "this iPhone". Attached images appear as thumbnails.
+- **Assistant messages**, rendered as Markdown. Code blocks are scrollable, with a copy button. Intermediate text is shown lighter than the final reply.
+- **Tool rows**, compact (`Bash: Run the tests`, `Edit src/foo.ts +12 −3`). Tapping one expands it to the full input, a diff view (unified on iPhone, side by side on a wide iPad) and the output excerpt.
+- **Approval cards**, pinned above the composer while pending: the tool, the full command or diff, and **Allow**, **Allow for this session** (Claude only) and **Deny** (with an optional reason). A countdown shows when the request will go back to the PC. Optionally, approvals require Face ID (Settings).
+- **Notices**, small grey lines: connected, disconnected, queued, may not have arrived, and so on.
+- The header shows the turn state and a **Stop** button while running, the directory, and for launched sessions an "Open on PC" sheet with the `claude attach` / `codex resume` command to copy.
+
+### Composer
+
+- A multi-line text field with normal iOS text input, including the system dictation button.
+- A row of buttons: **Photos**, **Camera**, **Paste** (a `PasteButton`, so no paste permission prompt), **Mic** (rca's own voice input, below), **Send**.
+- Up to 6 images per message. They are shown as removable chips before sending.
+- While a turn is running, Send says "Queue". The instruction is delivered when the turn ends, and its queue position is shown.
+- Unsent text is saved per session.
+
+### New session
+
+- Pick Claude Code or Codex, then a directory from the recent candidates (searchable, newest first, with a git badge). Optionally turn on Worktree. Write the first prompt with the same composer, images and voice included.
+- When it launches, the app opens the new session. It shows "Starting…" until the launch is bound.
+
+### Settings
+
+- Hosts: rename, unpair, see paired devices (read-only), notification preferences per host.
+- Notifications: per kind (approvals, turn finished, questions, connected/disconnected), quiet hours, and Live Activity detail level ([08-notifications](08-notifications.md)).
+- Security: app lock (Face ID on open and after N minutes in the background); Face ID for approvals.
+- Voice: recognition language (automatic, Japanese, English), send right after dictation or review first, read replies aloud.
+- Images: maximum size (default long edge 2048 px), format (automatic, JPEG, or PNG).
+- Debug log: shareable in-memory log (no content, only events and ids).
+
+## Images
+
+- Sources: Photos (`PhotosPicker`), Camera, Paste, the share extension, drag and drop on iPad.
+- Before upload: downscale to the configured long edge, apply the EXIF orientation, and strip location metadata. Screenshots and PNGs without transparency become JPEG (quality 0.85) unless that is larger; PNG is kept when the image has transparency. HEIC is always converted.
+- Upload over the channel with `attach.begin`, `attach.chunk` and `attach.end` ([05-protocol](05-protocol.md)) before the instruction is sent. Progress is shown in the chip.
+- Images from the agent (`tool.finished.image`) appear inline in the timeline, and open in a zoomable viewer.
+
+## Voice input
+
+On-device speech recognition with `SpeechAnalyzer` and `SpeechTranscriber` (iOS 26) ([ADR-0007](../adr/0007-on-device-speech.md)):
+
+- The mic button starts recording. Text streams into a draft area above the composer. The user stops by tapping again, or by holding the button and releasing it.
+- **Review first** (default): the draft goes into the composer for editing. **Send directly**: the draft is sent when recording stops.
+- Vocabulary: when a session is opened, the app asks the daemon for `vocab.get`. The daemon returns up to 500 terms: file and directory names from `git ls-files`, identifiers from recently mirrored diffs, and branch names. The app passes them to the analyzer as contextual strings (`AnalysisContext`), which helps with mixed Japanese and code terms.
+- The recognition language follows the setting. When it is automatic, the keyboard's current language decides.
+- Audio never leaves the device.
+
+## Reading replies aloud
+
+When it is on, final replies are read with `AVSpeechSynthesizer` while the session is open. Code blocks are summarized ("code block, 12 lines") and Markdown symbols are removed. With **hands-free mode** (headphones connected and the setting on), the app starts listening after the reply has been read, so a whole exchange works without touching the phone.
+
+## Rendering
+
+- Markdown: a native renderer for blocks (headings, lists, tables, code), with inline styles from `AttributedString`. The library is chosen during implementation ([Q9](../open-questions.md)).
+- Diffs: a native view with line numbers, added and removed colors, and word-level highlighting for changed lines.
+- Long outputs and diffs are collapsed after 30 lines, with "show all".
+
+## Local storage
+
+- An event cache per host and session in SQLite, in the App Group container, so the app opens instantly and works offline (read-only). The cache follows the daemon's retention, and is also limited to 200 MB per host.
+- The device outbox (commands not yet sent), in the same database.
+- Settings in `UserDefaults` (App Group suite).
+
+## Lifecycle
+
+- In the foreground: connect to the relay, handshake, `hello` with resume cursors, then live. The direct path is attempted in the background when it is available ([04-transport](04-transport.md)).
+- Going to the background: `beginBackgroundTask` to finish uploads and send the outbox, then close the channel. Notifications and Live Activities take over.
+- Coming back: reconnect, resume, show "Updated" when the gap was large.
+- Notification actions and Live Activity buttons don't open the app. They send sealed messages ([05-protocol](05-protocol.md#sealed-one-shot-messages)).
+
+## Accessibility and localization
+
+- Dynamic Type everywhere. VoiceOver labels for tool rows and approval cards that read the full command.
+- UI strings in English and Japanese (`Localizable.xcstrings`).

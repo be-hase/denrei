@@ -1,0 +1,128 @@
+# 03. Session lifecycle
+
+Related ADRs: [0001](../adr/0001-attach-via-hooks.md)
+
+Formal model: `formal/rca.qnt` (planned). The state and action names below match the model.
+
+A session is one agent conversation running on the host. It is either connected on the PC (rc on) or launched from a device. The agent runs in the terminal, a desktop app or a launched process. The daemon only answers its hooks.
+
+## Ordering and freshness
+
+- Device commands arrive in order on an authenticated channel. Retries after a reconnect are de-duplicated by `command_id`.
+- "Sent before a stop" is decided by channel order: an instruction sent after a stop also arrives after it. Instructions waiting in the device outbox are sent in order.
+- Stale input is judged by the device's send time, corrected by the clock offset measured during the channel handshake ([05-protocol](05-protocol.md#hello)).
+- Approvals are answered with `approval.decide {seq}`. Only the latest open request is accepted.
+
+## States
+
+### Session
+
+| State | Model | Meaning |
+| --- | --- | --- |
+| (none) | `NoSession` | Nothing is connected for this agent session |
+| Active, rc on | `Active`, `rc = true` | Mirrored to devices. Instructions, approvals and stops from devices are accepted |
+| Active, rc off | `Active`, `rc = false` | Not connected. History is kept, and rc on resumes in the same place on devices |
+| Closed | `Closed` | The agent ended the session (`SessionEnd`), or it was idle and off for too long |
+
+Each rc on starts a new **epoch** (`rc_epoch`). Commands created on a device before the current epoch began are rejected.
+
+A session is **unsynced** after a daemon restart, and after rc on from off. In both cases the daemon doesn't know the agent's state until the next hook. While unsynced, instructions, stops and approvals from devices are rejected with "checking session state, try again in a moment". rc off is accepted. A session that was stopping before the restart stays stopping, and keeps denying tools until a stop is confirmed.
+
+### Turn (at most one per session)
+
+| State | Model | Meaning |
+| --- | --- | --- |
+| Idle | `Idle` | Waiting for input. The `Stop` hook may be waiting for a device |
+| Running | `Running` | The agent is working |
+| AwaitingApproval | `AwaitingApproval` | The latest approval is pending |
+| Stopping | `Stopping` | A stop was requested but not yet confirmed. All tool calls are denied |
+
+Every new turn and every re-sync increments `turn_gen`. Events from an older generation, such as a late approval from a stopped turn, are ignored.
+
+### Instruction (device → agent)
+
+| State | Meaning |
+| --- | --- |
+| queued | Accepted. Waiting for the `Stop` hook, in arrival order |
+| delivered | Handed to the `Stop` hook and acknowledged by the hook process |
+| discarded | Dropped after acceptance: a stop, rc off, end, or a daemon restart. The device is told why |
+| rejected | Not accepted: rc off, unsynced, stale, queue full, or not this epoch. The device is told why |
+
+### Approval
+
+| State | Meaning |
+| --- | --- |
+| pending | Waiting. Only the latest approval of a session can be pending |
+| allowed / denied | Decided, on a device or at the PC |
+| expired | The turn ended, was interrupted or re-synced, the session closed, or the daemon restarted |
+
+`device_open` says whether devices can still answer. It becomes 0 on timeout, rc off, a lost hook connection or a restart, and never becomes 1 again. From then on, only the PC can answer.
+
+## Transitions
+
+| Transition | Model | From | Effect |
+| --- | --- | --- | --- |
+| rc on (first) | `rcOn` | PC | Create the session, start epoch 1, emit `session.connected`. The `on` itself comes from this session's hook, so the agent is known to be idle: the session is synced in the same transaction |
+| rc on (again) | `rcOn` | PC | Start a new epoch on the same session, re-sync as above. Approvals left from before are expired. An instruction whose delivery is unknown is reported as "may not have arrived" before the previous turn is cleaned up |
+| rc off | `rcOff` | PC / device | Discard queued instructions (tell devices), close approvals on devices, emit `session.disconnected` |
+| Instruction | `handle(Prompt)` | device | Accepted if rc is on, the session is synced, the command is fresh, belongs to the current epoch and fits the queue (`queueLimit`, default 5). Otherwise rejected with a reason |
+| Stop | `handle(Stop)` | device | If a turn is running or awaiting approval, it becomes Stopping. If the approval was already handed back to the terminal, it can't be revoked, so `stop_requested` is recorded and the stop happens after the PC decides. Queued instructions are discarded |
+| Approval decision | `handle(Decide)` | device | Applied only to the latest approval while `pending` and `device_open`. The first decision wins, whether from a device or the PC |
+| Approval closed on devices | `approvalDeviceClose` | daemon | Timeout (`approvalWait` for PC-started turns, `stopWait` for device-started turns), rc off, or a lost hook connection |
+| Allowed at the PC | `terminalAllow` | PC | Seen as the linked `PostToolUse`. If a stop was requested, it takes effect at the next `PreToolUse` |
+| Denied at the PC | `localTurnStart` | PC | Seen only at the next `UserPromptSubmit`: the approval is closed as decided at the PC, and a new turn starts |
+| Turn starts at the PC | `localTurnStart(device=false)` | PC | `UserPromptSubmit` with a new `prompt_id` / `turn_id`. Queued instructions are kept. A waiting `Stop` hook is released |
+| Turn starts from a device | `localTurnStart(device=true)` | daemon | An instruction delivered through a waiting `Stop` hook. Only while rc is on |
+| Turn ends | `finishTurn` | PC | `Stop` hook. Codex also uses `Interrupt` |
+| Stop confirmed | `stopConfirmed` | PC | `Stop` hook while Stopping. Codex also uses `Interrupt` |
+| Re-sync | `resync` | PC | The first hook after an unsynced period: `UserPromptSubmit`, `PreToolUse` or `PostToolUse` means running; `Stop` means idle |
+| Session end | `localSessionEnd` | PC | Close the session and set rc off. The turn counts as ended and pending approvals expire |
+| Idle close | `idleClose` | daemon (hourly) | rc off and idle for `offSessionCloseAfter` (default 7 days), with nothing in flight: close it |
+| Purge | (outside the model) | daemon (hourly) | Closed for `closedSessionRetention` (default 7 days): delete the session, its events and its attachments |
+
+### Turn state diagram
+
+```
+           localTurnStart               PermissionRequest
+   Idle ────────────────▶ Running ─────────────────────▶ AwaitingApproval
+    ▲ ▲                    │  ▲                              │
+    │ │     finishTurn     │  └── decided (device / PC) ─────┘
+    │ └────────────────────┘                                 │
+    │                      │ stop / end                      │
+    │                      ▼                                 │
+    └── stopConfirmed ── Stopping ◀───────────────────────────┘
+```
+
+## Unknown deliveries
+
+Delivery is acknowledged by the hook *process*, not by the agent. If no hook arrives for a delivered instruction before the next PC input, rc on, a daemon restart or the session's end, devices are told "this instruction may not have arrived". The daemon never redelivers it, so it is never run twice. The user can resend it.
+
+## Daemon restart
+
+Before accepting connections:
+
+1. Mark all sessions unsynced. Expire pending approvals: their hook connections are gone and the decision has moved to the PC.
+2. Keep sessions that were stopping or had `stop_requested` in that state. Deny their tools until a stop is confirmed (`Stop`, `Interrupt`, the next PC input, or for Codex a different `turn_id`).
+3. Discard queued instructions and tell devices why.
+4. Launches: mark `starting` launches as failed (no automatic retry). Terminate leftover Codex `exec` processes. Send a wake to re-sync bound Codex launches.
+
+The agents keep running during a daemon restart. Hooks that run while the daemon is down return immediately.
+
+## Invariants (checked by the model)
+
+| Invariant | Meaning |
+| --- | --- |
+| `atMostOnceEffect` | Retrying a device command never causes a second effect |
+| `onlyPairedDevices` | Only commands from paired, non-revoked devices have effects |
+| `toolsRequireAuthorizedApproval` | A tool run after an approval was allowed by a paired device or at the PC |
+| `awaitingIffPending` | AwaitingApproval ⇔ the latest approval is pending |
+| `singleDecision` | An approval is decided once, even if both a device and the PC answer |
+| `promptsNotDuplicated` | No instruction is queued or delivered twice |
+| `queueCurrentEpoch` | Queued instructions exist only while rc is on and belong to the current epoch |
+| `noQueuedAfterStop` | After a stop, no instruction sent before it is still queued |
+| `unsyncedInert` | An unsynced session has no queued instructions, no approvals open on devices and no pending stop request |
+| `closedSessionsInert` | A closed session runs nothing (a stopping session only waits to stop) |
+| `deviceOpenOnlyWhileOn` | Approvals are open on devices only while pending and rc on |
+| `launchLimit` | Launched sessions never exceed `maxLaunched` |
+| `launchedPromptOnlyWhenBound` | The real prompt of a launch is delivered only after the launch is bound |
+| `attachedNotFromDevice` | A session becomes connected only by rc on at the PC or by a launch requested by a paired device |

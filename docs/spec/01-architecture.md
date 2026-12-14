@@ -1,0 +1,247 @@
+# 01. Architecture
+
+Related ADRs: [0001](../adr/0001-attach-via-hooks.md), [0003](../adr/0003-rust-host.md), [0004](../adr/0004-relay-first-transport.md), [0005](../adr/0005-p256-identities-and-e2e.md)
+
+## Components
+
+| Component | Where | Responsibility |
+| --- | --- | --- |
+| `rca` binary | Host | A single Rust binary. `rca daemon` is the long-running daemon, `rca hook` is the hook client, and the other subcommands are the CLI (`pair`, `devices`, `status`, `off`, `doctor`, `config check`) |
+| Claude Code plugin | Host | Hooks (`UserPromptExpansion`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PermissionRequest`, `Stop`, `Notification`, `SessionEnd`) and the commands `/rca:on`, `/rca:off` and `/rca:status`. Every hook runs `rca hook <event>` |
+| Codex plugin | Host | Hooks (`UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PermissionRequest`, `Stop`, `Interrupt`, `SessionEnd`) and the skills `$rca:on`, `$rca:off` and `$rca:status`. Every hook runs `rca hook --agent codex <event>` |
+| Relay | Owner's Cloudflare account | A Worker and one Durable Object per host (`HostRoom`). It forwards opaque frames between the daemon and devices, holds pairing rendezvous, keeps each device's APNs tokens and sends pushes. It stores no message content |
+| rca app | iPhone / iPad | Pairing, host and session lists, the session chat, the composer (text, images, voice), approvals, launching sessions, settings |
+| Notification Service Extension | iPhone / iPad | Decrypts push payloads and builds the visible notification |
+| Notification Content Extension | iPhone / iPad | A rich expanded view of an approval request (command, diff) |
+| Share Extension | iPhone / iPad | Sends text, URLs and images from other apps to a session |
+| Widget extension | iPhone / iPad | Live Activities (lock screen, Dynamic Island) and their App Intents |
+
+### Inside the daemon
+
+| Part | Responsibility |
+| --- | --- |
+| Store | SQLite through `rusqlite` in WAL mode. One transaction per state transition, together with the events and pushes that transition causes |
+| LocalControl | The Unix socket that hooks and CLI commands use (see below) |
+| AttachedSessions | The session, turn, instruction and approval state machines ([03-session-lifecycle](03-session-lifecycle.md)). It answers hook requests and device commands |
+| Launches | Starts sessions that devices ask for (`claude --bg`, `codex exec`) and binds them when their first hook arrives ([02-agent-adapters](02-agent-adapters.md#launching-sessions-from-a-device)) |
+| Mirror | Turns hook input into events: user prompts, assistant text, tool calls with diffs and output excerpts, approvals and notices. It also reads the transcript for assistant text written between tool calls. Every outgoing text is masked ([06-security](06-security.md#masking)) |
+| EventLog | Appends events per session with a sequence number, serves resume requests and prunes old events |
+| Attachments | Receives chunked uploads from devices, verifies and stores them, and turns them into file references for the agent |
+| Channels | One end-to-end encrypted channel per connected device ([06-security](06-security.md#channel-handshake)). It decrypts device commands and encrypts outgoing events |
+| RelayLink | Keeps one WebSocket to the host's `HostRoom`. It reconnects with backoff and multiplexes the device channels |
+| PeerLinks | WebRTC data channels to devices when ICE succeeds (a later milestone). It moves channels between transports without losing their place in the stream |
+| PushSender | Builds sealed push payloads and sends them through the relay, with coalescing and rate limits ([08-notifications](08-notifications.md)) |
+| Devices | Paired device records, their keys and preferences. Pairing sessions |
+
+The daemon doesn't run any agent. The agents run in the terminal, in a desktop app, or as processes the daemon started for a launch. The daemon only answers their hooks ([ADR-0001](../adr/0001-attach-via-hooks.md)).
+
+### Local control socket
+
+- Path: `~/Library/Application Support/rca/control.sock`. The directory is `0700` and the socket is `0600`. The path can be changed with `RCA_CONTROL_SOCK`, but agent processes started by Codex's app-server and by `claude --bg` don't inherit the terminal's environment. Launches therefore require the default path ([02-agent-adapters](02-agent-adapters.md)).
+- Peer check: the daemon reads the peer's uid with `getpeereid(2)` and drops connections that come from another uid. No token file is needed.
+- One request per connection, as newline-delimited JSON.
+  - Request: `{"type":"hook","agent":"claude|codex","event":"...","input":{...},"meta":{...}}` or `{"type":"cli","cmd":"status|off|pair|devices|...","args":{...}}`.
+  - Response: zero or more interim messages, then `{"type":"result","output":{...}?,"message":"..."?}`. The hook client prints `output` as the hook's JSON result. With no `output` it prints nothing.
+  - Delivery to a waiting `Stop` hook is two-phase. The daemon sends `{"type":"deliver","promptId":"...","text":"..."}`. The hook client answers `{"type":"ack","promptId":"..."}`. Only after the ack does the daemon remove the instruction from the queue and send the final `result` (`decision: "block"`). If the connection drops before the ack (the user pressed Esc and the hook was killed), the instruction stays queued. If it drops after the ack, delivery is *unknown*, and the user is told it may not have arrived ([02-agent-adapters](02-agent-adapters.md#claude-code)).
+- Size limits: the hook client drops `tool_response` except for the output excerpt it needs, and omits any field over 64 KiB, so it never truncates in the middle of a secret the masker must recognize. It reports what it omitted in a separate field (`rca_omitted`). The daemon reads at most 1 MiB per request and closes connections that send nothing for 5 s.
+- When the daemon isn't running or the socket is missing, the hook client exits 0 and prints nothing, so the agent behaves as if rca weren't installed. The exceptions are rca's own commands (`/rca:on` and friends), which report that the daemon is unreachable without sending anything to the model, and launch confirmations ([02-agent-adapters](02-agent-adapters.md#launching-sessions-from-a-device)).
+- The daemon refuses to start when another daemon owns the socket. On exit it removes only a socket it created.
+
+Because the hook client is a native binary, it starts in a few milliseconds. Hooks in sessions that aren't connected stay effectively free.
+
+## Data flows
+
+### Connecting a PC session (rc on)
+
+```
+[Mac]  /rca:on (Claude) or $rca:on (Codex)
+  → hook → LocalControl → AttachedSessions: create or reuse the session, start a new rc epoch
+  → EventLog: session.connected (with the last prompt and reply, for context)
+  → Channels: stream to connected devices. PushSender: "Connected: <label>" (if enabled)
+[Agent] answers one line and ends the turn. Its Stop hook now waits for the device.
+```
+
+### An instruction from a device
+
+```
+[Device] command prompt.send {session, text, attachments}
+  → channel → Channels → AttachedSessions: accept (rc on, in sync, fresh) and queue FIFO
+  → if a Stop hook is waiting: deliver → ack → result(block, reason = instruction)
+  → the agent continues; its hooks become events in the log → devices
+```
+
+### An approval
+
+```
+[Agent] PermissionRequest hook → LocalControl → AttachedSessions: approval #n pending
+  → EventLog: approval.requested (full tool input, diff)
+  → PushSender: approval push (sealed; actions Allow / Deny)
+[Device] command approval.decide {session, seq: n, decision}   (from the app or from a notification action)
+  → AttachedSessions: only if #n is the latest and still open on devices
+  → hook result: allow / deny (with updatedPermissions for "allow for this session")
+```
+
+### Launching from a device
+
+```
+[Device] launch.candidates → the daemon returns recent working directories
+[Device] launch.start {agent, directory, worktree?, prompt, attachments}
+  → Launches: claude --bg "<launch confirmation with marker>" / codex exec ...
+[Agent] first UserPromptSubmit carries the marker → bind: the session is created rc on
+  → its Stop hook receives the real prompt as the first instruction
+```
+
+## Persistence (daemon SQLite)
+
+The state machine tables follow [03-session-lifecycle](03-session-lifecycle.md). The tables below are the starting point. Column-level details are settled during implementation and kept in `daemon/crates/rca-daemon/migrations/`.
+
+```sql
+CREATE TABLE devices (
+  id             TEXT PRIMARY KEY,      -- derived from the signing key (see 06)
+  name           TEXT NOT NULL,         -- shown in rca devices and in the app
+  sign_pub       BLOB NOT NULL,         -- P-256 public key (SEC1)
+  box_pub        BLOB NOT NULL,         -- P-256 public key for sealed messages and pushes
+  prefs_json     TEXT NOT NULL,         -- notification preferences, Live Activity detail level
+  paired_at      INTEGER NOT NULL,
+  last_seen_at   INTEGER,
+  revoked_at     INTEGER
+);
+
+CREATE TABLE sessions (
+  id               TEXT PRIMARY KEY,    -- 'claude:<session_id>' / 'codex:<thread id>'
+  agent            TEXT NOT NULL,       -- claude | codex
+  cwd              TEXT NOT NULL,
+  label            TEXT,                -- user-chosen short name (also used on the lock screen)
+  surface          TEXT NOT NULL,       -- terminal | desktop | launched
+  status           TEXT NOT NULL,       -- active | closed
+  rc               INTEGER NOT NULL,    -- 1 = on
+  rc_epoch         INTEGER NOT NULL,    -- +1 on each rc on
+  synced           INTEGER NOT NULL,    -- 0 after a daemon restart or rc on until the first hook
+  turn_state       TEXT NOT NULL,       -- idle | running | awaiting_approval | stopping
+  turn_gen         INTEGER NOT NULL,    -- +1 for each new turn or resync
+  turn_origin      TEXT,                -- pc | device
+  turn_prompt_id   TEXT,                -- Claude prompt_id / Codex turn_id of the input that started the turn
+  turn_delivery    TEXT,                -- NULL | delivered | unknown (instruction acked but no hook seen yet)
+  stop_requested   INTEGER NOT NULL DEFAULT 0,
+  approval_seq     INTEGER NOT NULL DEFAULT 0,
+  created_by       TEXT NOT NULL,       -- pc | device
+  created_at       INTEGER NOT NULL,
+  last_active_at   INTEGER NOT NULL,
+  closed_at        INTEGER
+);
+
+-- Instructions from devices, before delivery (FIFO by arrival order on the channel)
+CREATE TABLE prompts (
+  id            INTEGER PRIMARY KEY,
+  session_id    TEXT NOT NULL REFERENCES sessions(id),
+  command_id    TEXT NOT NULL UNIQUE,   -- device-generated, for idempotency
+  device_id     TEXT NOT NULL,
+  text          TEXT NOT NULL,
+  attachments   TEXT NOT NULL,          -- JSON list of attachment ids
+  sent_at       INTEGER NOT NULL,       -- device clock, corrected by the channel's clock offset
+  state         TEXT NOT NULL           -- queued | delivered | discarded | rejected
+);
+
+CREATE TABLE approvals (
+  session_id     TEXT NOT NULL REFERENCES sessions(id),
+  seq            INTEGER NOT NULL,
+  turn_gen       INTEGER NOT NULL,
+  tool_use_id    TEXT,
+  tool_name      TEXT NOT NULL,
+  input_json     TEXT NOT NULL,
+  suggestions    TEXT,                  -- Claude permission_suggestions
+  status         TEXT NOT NULL,         -- pending | allowed | denied | expired
+  device_open    INTEGER NOT NULL,      -- can devices still answer it? Once 0, never 1 again
+  decided_by     TEXT,                  -- device id | pc
+  decision       TEXT,                  -- allow | allow_session | deny
+  reason         TEXT,
+  expires_at     INTEGER NOT NULL,
+  PRIMARY KEY (session_id, seq)
+);
+
+-- Per-session event log that devices resume from
+CREATE TABLE events (
+  session_id    TEXT NOT NULL,           -- '' for host-wide events
+  seq           INTEGER NOT NULL,
+  kind          TEXT NOT NULL,
+  body_json     TEXT NOT NULL,           -- already masked
+  created_at    INTEGER NOT NULL,
+  PRIMARY KEY (session_id, seq)
+);
+
+CREATE TABLE attachments (
+  id            TEXT PRIMARY KEY,
+  session_id    TEXT,
+  launch_id     TEXT,
+  path          TEXT NOT NULL,           -- under the attachments directory
+  mime          TEXT NOT NULL,
+  bytes         INTEGER NOT NULL,
+  sha256        BLOB NOT NULL,
+  state         TEXT NOT NULL,           -- uploading | ready | referenced | deleted
+  created_at    INTEGER NOT NULL
+);
+
+CREATE TABLE launches (
+  id             TEXT PRIMARY KEY,       -- 8 characters, used in the marker [rca <id>]
+  device_id      TEXT NOT NULL,
+  command_id     TEXT NOT NULL UNIQUE,
+  agent          TEXT NOT NULL,
+  cwd            TEXT NOT NULL,
+  worktree       INTEGER NOT NULL,
+  prompt         TEXT NOT NULL,
+  attachments    TEXT NOT NULL,
+  state          TEXT NOT NULL,          -- starting | bound | cancelled | failed
+  phase          TEXT,                   -- Codex: exec | resident
+  short_id       TEXT,                   -- claude --bg short id / Codex thread id
+  session_id     TEXT,
+  stop_state     TEXT,                   -- NULL | stopping | stopped
+  wake_id        TEXT,                   -- Codex resume confirmation in flight
+  exec_pid       INTEGER,
+  created_at     INTEGER NOT NULL,
+  updated_at     INTEGER NOT NULL
+);
+
+-- Commands already processed, so retries after a reconnect are not applied twice
+CREATE TABLE commands_seen (
+  command_id    TEXT PRIMARY KEY,
+  device_id     TEXT NOT NULL,
+  result_json   TEXT NOT NULL,
+  seen_at       INTEGER NOT NULL
+);
+
+CREATE TABLE push_outbox (
+  id            INTEGER PRIMARY KEY,
+  device_id     TEXT NOT NULL,
+  kind          TEXT NOT NULL,           -- alert | background | liveactivity
+  collapse_id   TEXT,
+  payload       BLOB NOT NULL,           -- sealed for the device
+  state         TEXT NOT NULL,           -- pending | sent | failed | superseded
+  attempts      INTEGER NOT NULL DEFAULT 0,
+  next_attempt_at INTEGER NOT NULL,
+  created_at    INTEGER NOT NULL
+);
+```
+
+- Event retention: per session, the newest 5,000 events or 30 days, whichever keeps more. Events of closed sessions are removed together with the session ([03-session-lifecycle](03-session-lifecycle.md)).
+- Retention for `commands_seen`: 7 days.
+
+## Repository layout
+
+```
+daemon/                  Rust workspace
+  crates/rca-proto/      wire types, framing, crypto (shared by daemon and tests; test vectors)
+  crates/rca-daemon/     daemon library: store, state machines, adapters, transport
+  crates/rca/            the rca binary (daemon, hook, CLI)
+plugins/
+  claude/                Claude Code plugin (.claude-plugin/plugin.json, hooks/hooks.json, commands/)
+  codex/                 Codex plugin (hooks/hooks.json, skills/)
+relay/                   Cloudflare Worker + Durable Object (TypeScript, wrangler)
+ios/                     Xcode project (generated from project.yml with XcodeGen)
+  RCA/                   app
+  RCANotificationService/, RCANotificationContent/, RCAShare/, RCAWidgets/
+  RCAKit/                Swift package shared by the app and extensions: protocol, crypto, transport
+protocol/                schemas and test vectors used by both Rust and Swift tests
+formal/                  Quint model of the session lifecycle
+docs/spec/, docs/adr/
+.claude-plugin/marketplace.json, .agents/plugins/marketplace.json
+```

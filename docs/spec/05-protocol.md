@@ -1,0 +1,120 @@
+# 05. Protocol
+
+Related ADRs: [0004](../adr/0004-relay-first-transport.md), [0005](../adr/0005-p256-identities-and-e2e.md)
+
+## Layers
+
+```
+application messages (JSON)       hello, events, commands, results, chunks
+records                           encrypted with the channel keys, sequence-numbered, acknowledged
+handshake                         see 06-security
+frames                            relay WebSocket messages or WebRTC data channel messages
+```
+
+The protocol is defined once, in `protocol/`: JSON Schemas for the messages, and test vectors for the handshake, records and sealed messages. The Rust crate `rca-proto` and the Swift package `RCAKit` both test against these vectors.
+
+Protocol version: `rca/1`. The handshake carries the version. A major mismatch fails the handshake with a message that names the newer side, so the user knows what to update.
+
+## Records
+
+After the handshake, each frame payload is one record:
+
+```
+u64  seq         per direction, starting at 0. Also the AES-GCM nonce counter
+u64  ack         highest seq received from the peer (cumulative)
+...  ciphertext  AES-256-GCM(key_dir, nonce = 4 zero bytes || seq, aad = "rca/1" || channel_id || seq || ack)
+```
+
+- Each side keeps sent records until the peer acknowledges them, up to 8 MiB. Above that it stops reading application input from the peer until acknowledgements come back.
+- On a transport switch or reconnect with the same channel (channel resumption, see 06), the sender retransmits from the peer's last acknowledged `seq`. Duplicates (`seq` ≤ the highest received) are dropped.
+- If the channel can't be resumed (the daemon restarted, or the device was away longer than the resumption window of 10 min), a new handshake creates a new channel. Application-level resume (`hello`) then fills the gap from the event log.
+- Each plaintext is one application message (UTF-8 JSON), at most 256 KiB. Larger content uses chunks.
+
+## Application messages
+
+Every message has `t` (type) and optionally `id` (request id, for request–result pairing).
+
+### hello
+
+Device → daemon, first message on every channel:
+
+```json
+{
+  "t": "hello",
+  "app": {"version": "1.0.0", "build": 12},
+  "clock": 1765700000123,
+  "resume": {"host": 5021, "sessions": {"claude:6f1e...": 812, "codex:019b...": 40}},
+  "want": {"sessions": "all-open", "detail": "full"}
+}
+```
+
+Daemon → device:
+
+```json
+{
+  "t": "welcome",
+  "host": {"name": "my-mac", "version": "0.1.0", "agents": {"claude": "2.1.346", "codex": "0.177.4"}},
+  "clock": 1765700000456,
+  "sessions": [ { "...": "session summary, see session.updated" } ],
+  "gaps": {"claude:6f1e...": "truncated"}
+}
+```
+
+- The daemon computes the clock offset between the device and itself from `clock`, the receive time and the round trip. It uses the offset to correct `sent_at` of later commands for the staleness check ([03-session-lifecycle](03-session-lifecycle.md)).
+- After `welcome`, the daemon sends the events after each `resume` cursor, then live events. If a cursor is older than the retained log, `gaps` says so, and the app shows "earlier history is no longer available".
+
+### Events (daemon → device)
+
+All events have `t: "event"`, `s` (session id, or `""` for host-wide), `seq`, `at` (daemon time), `kind` and kind-specific fields.
+
+| kind | Fields |
+| --- | --- |
+| `session.updated` | `agent`, `cwd`, `label`, `surface` (terminal, desktop, launched), `rc`, `status`, `turn` (idle, running, awaiting_approval, stopping), `synced`, `queue` (count), `launch?` (`attach_hint`: the `claude attach` or `codex resume` command) |
+| `session.connected` / `session.disconnected` | `by` (pc or device), `reason`, `last_prompt?`, `last_reply?` |
+| `message.user` | `origin` (pc or device), `device?`, `text`, `attachments?` (ids and thumbnails) |
+| `message.assistant` | `final` (bool), `markdown` |
+| `tool.started` | `tool_use_id?`, `name`, `summary`, `input` (masked; large values replaced), `diff?` (unified, per file), `subagent?` |
+| `tool.finished` | `tool_use_id?`, `ok`, `excerpt?`, `image?` (attachment id) |
+| `approval.requested` | `n` (seq), `tool`, `summary`, `input`, `diff?`, `command?` (full text for Bash), `options` (allow, allow_session (Claude only), deny), `wait_until`, `displayable` (false if the input was too large or omitted, in which case it must be answered at the PC) |
+| `approval.resolved` | `n`, `decision` (allow, allow_session, deny, expired, pc), `by?` |
+| `turn.updated` | `state`, `gen`, `origin` (pc or device) |
+| `prompt.state` | `command_id`, `state` (queued, delivered, discarded, rejected, unknown), `reason?`, `position?` |
+| `notice` | `level` (info, warn, error), `code`, `text` |
+
+Text fields are already masked by the daemon ([06-security](06-security.md#masking)).
+
+### Commands (device → daemon)
+
+Every command has `t: "cmd"`, `id`, `command_id` (UUIDv7, the same on every retry) and `sent_at`. The daemon replies with `{"t":"result","id":..., "ok":true|false, "code"?:..., "data"?:...}`. A repeated `command_id` returns the stored result without running the command again.
+
+| Command | Fields | Notes |
+| --- | --- | --- |
+| `prompt.send` | `s`, `text`, `attachments?` (ids) | Accepted or rejected per 03. Progress is reported with `prompt.state` |
+| `approval.decide` | `s`, `n`, `decision`, `reason?` | Only the latest open approval |
+| `turn.stop` | `s` | Two-phase stop |
+| `session.rc_off` | `s` | |
+| `session.end` | `s` | Launched sessions only: stop, rc off, `claude stop` |
+| `session.rename` | `s`, `label` | |
+| `launch.candidates` | `agent`, `query?`, `cursor?` | Recent directories: `name`, `path`, `last_used`, `git` (bool) |
+| `launch.start` | `agent`, `path`, `worktree?`, `prompt?`, `attachments?` | `path` must be one of the candidates |
+| `attach.begin` | `mime`, `bytes`, `sha256`, `name?` | Returns `attachment_id` |
+| `attach.chunk` | `attachment_id`, `offset`, `data` (base64, ≤ 128 KiB) | |
+| `attach.end` | `attachment_id` | The daemon verifies `sha256` |
+| `vocab.get` | `s` or `path` | Words for speech recognition ([07-ios-app](07-ios-app.md#voice-input)) |
+| `push.prefs` | per-kind on/off, quiet hours, Live Activity detail level | Stored per device |
+| `rtc.offer` / `rtc.answer` / `rtc.candidate` | SDP, candidate | Direct path (04) |
+
+### Sealed one-shot messages
+
+Notification actions, Live Activity buttons and the share extension often can't wait for a channel. They send one **sealed message** through `POST …/deliver` ([06-security](06-security.md#sealed-messages)). Its plaintext is one command, as above, with `command_id` and `sent_at`. The daemon handles it like a channel command and sends the result to the device's next channel.
+
+Allowed commands in sealed messages: `prompt.send` (without attachments; the share extension uploads them over a channel), `approval.decide`, `turn.stop`.
+
+## Test vectors
+
+`protocol/vectors/` holds JSON files with fixed keys and nonces:
+
+- handshake transcripts and the derived keys
+- record encryption (including a transport switch with retransmission)
+- sealed messages (HPKE base mode, P-256)
+- the canonical byte strings that are signed (device list, push requests, relay auth)
