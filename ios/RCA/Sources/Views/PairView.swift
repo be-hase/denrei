@@ -130,7 +130,7 @@ struct PairView: View {
             return
         }
         // The ticket is single-use: a link that started an attempt isn't retried later.
-        if model.pendingLink != nil { model.pendingLink = nil }
+        if model.pendingLink == text { model.pendingLink = nil }
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         Settings.shared.deviceName = name
         step = .connecting

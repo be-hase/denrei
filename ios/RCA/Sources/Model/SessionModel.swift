@@ -91,7 +91,9 @@ final class SessionModel: Identifiable {
     func apply(_ event: Event) {
         guard event.seq > lastSeq else { return }
         lastSeq = event.seq
-        // Opened again (rc on in the same session): live events count again.
+        // Opened again (rc on in the same session): live events count again. Both times are
+        // the daemon's clock; a reopen in the very millisecond of the welcome, or across a
+        // backward clock step, shows as closed until the next event.
         if gone, event.at > goneAt { gone = false }
         let at = Date(timeIntervalSince1970: TimeInterval(event.at) / 1000)
         lastActivity = max(lastActivity, at)
