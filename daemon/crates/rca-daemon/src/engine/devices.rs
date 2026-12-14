@@ -10,6 +10,7 @@ use crate::store::DeviceRec;
 use crate::util::now_ms;
 
 const DISCOVERY_KEY: &str = "discovery_key";
+const LOCAL_PORT: &str = "local_port";
 
 /// A device name as given, trimmed: 1 to 64 characters, none of them control characters
 /// (names are shown in terminals).
@@ -131,6 +132,8 @@ impl Engine {
             .put_device_and_meta(&d, DISCOVERY_KEY, &b64(&key))
             .context("cannot revoke the device")?;
         self.revoked_devices.insert(d.id.clone());
+        // Connected devices learn the new key at once.
+        self.host_changes.send_modify(|g| *g += 1);
         Ok(d)
     }
 
@@ -170,6 +173,17 @@ impl Engine {
     }
 
     /// Replaces the discovery key, so devices revoked so far can't recognize the host.
+    /// The TCP port the local path last listened on, to listen on it again.
+    pub fn last_local_port(&self) -> Option<u16> {
+        self.store.meta(LOCAL_PORT).ok().flatten()?.parse().ok()
+    }
+
+    pub fn set_last_local_port(&mut self, port: u16) {
+        if let Err(e) = self.store.set_meta(LOCAL_PORT, &port.to_string()) {
+            tracing::warn!(error = %e, "cannot keep the local port");
+        }
+    }
+
     pub fn rotate_discovery_key(&mut self) -> anyhow::Result<[u8; 32]> {
         let mut key = [0u8; 32];
         OsRng.fill_bytes(&mut key);

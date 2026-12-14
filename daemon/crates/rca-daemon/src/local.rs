@@ -100,10 +100,26 @@ impl LocalHandle {
     }
 }
 
-/// Binds the listener and starts accepting and announcing.
+/// Binds the listener and starts accepting and announcing. With `port` 0, the port used
+/// last time is tried first, so a device can come back to a known address.
 pub fn start(ctx: Arc<LinkCtx>, port: u16) -> anyhow::Result<LocalHandle> {
-    let listener = bind(port).with_context(|| format!("cannot listen on TCP port {port}"))?;
+    let last = (port == 0)
+        .then(|| {
+            ctx.engine
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .last_local_port()
+        })
+        .flatten();
+    let listener = match last.map(bind) {
+        Some(Ok(l)) => l,
+        _ => bind(port).with_context(|| format!("cannot listen on TCP port {port}"))?,
+    };
     let port = listener.local_addr()?.port();
+    ctx.engine
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .set_last_local_port(port);
     let inner = Arc::new(Inner {
         port,
         next_id: AtomicU64::new(0),

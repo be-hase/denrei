@@ -15,7 +15,7 @@ The channel's encryption doesn't depend on the path. Every path carries the same
 
 ### Discovery
 
-- The daemon listens on TCP, on all interfaces, on a port the system chooses (configurable). It registers the Bonjour service `_rca._tcp` with the system's mDNS responder.
+- The daemon listens on TCP, on all interfaces, on a port the system chooses (configurable). It listens on the same port again after a restart when that port is free. It registers the Bonjour service `_rca._tcp` with the system's mDNS responder.
 - The service instance name is a **tag** that only paired devices can recognize:
   - Paired devices: `tag = base32(HMAC-SHA-256(discovery_key, "rca-local/1" || day)[0..10])`, where `day` is the number of days since 1970-01-01 in UTC, as a decimal string. `discovery_key` is a random 32-byte secret of the host, which devices receive at pairing and in `welcome` ([05-protocol](05-protocol.md#hello)). The daemon announces today's tag, and also yesterday's for the first hour of the day, so devices with a slightly wrong clock still find it. A device looks for today's and yesterday's tags.
   - While a pairing ticket is open: `tag = base32(HMAC-SHA-256(T, "rca-local-pair/1")[0..10])`. It is announced until the ticket closes.
@@ -23,7 +23,8 @@ The channel's encryption doesn't depend on the path. Every path carries the same
 - A tag that another service already uses is not renamed (a renamed tag is no tag): the daemon drops it, logs it, and tries again a minute later. Devices then find the host over the internet path.
 - The tag hides only which rca host this is. The Mac's host name in the service's target record and its IP address are visible on the network as for any Bonjour service. Anyone on the network can copy a tag and announce it.
 - **Discovery is a hint.** A device treats a discovered service as a candidate: when the TCP connection or the handshake fails, it tries the next candidate and then the internet path. Only the handshake authenticates the host.
-- When a device is revoked, the daemon replaces `discovery_key`. Other devices get the new key as a quiet `host.address` push and in their next `welcome`; until then they find the host over the internet path.
+- When a device is revoked, the daemon replaces `discovery_key`. Connected devices get the new key at once (`host`, [05-protocol](05-protocol.md#hello)); others as a quiet `host.address` push and in their next `welcome`. Until then they find the host at its last known address (below) or over the internet path.
+- A device remembers the last address (IP address and port) at which it reached the host, and tries it when no tag answers. Only the handshake authenticates the host there too.
 - On iOS, the app declares `_rca._tcp` in `NSBonjourServices` and a purpose string in `NSLocalNetworkUsageDescription`, and asks for local network access the first time it looks for a host. On macOS, the Mac app may need the same permission to advertise and accept connections; it asks at first start, and `rca doctor` reports a refusal.
 - With Personal Hotspot, the Mac joins the iPhone's network and Bonjour usually works on it as on any Wi-Fi ([Q16](../open-questions.md)). Some Wi-Fi networks (public ones, many offices) isolate their clients; there the local path fails and the internet path is used.
 

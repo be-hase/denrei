@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use anyhow::{Context, bail};
-use rca_proto::{Agent, ClientMessage, CommandResult, ServerMessage};
+use rca_proto::{Agent, ClientMessage, CommandResult, HostUpdate, ServerMessage};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -856,6 +856,7 @@ pub async fn serve_client<I: ClientIo>(
     };
     lock(&engine).client_connected(1);
     let _guard = ClientGuard(engine.clone());
+    let mut host_rx;
     let (mut rx, welcome, replay_from, mut cursors) = {
         let mut e = lock(&engine);
         // A device revoked since its handshake gets nothing, the new discovery key least of
@@ -866,6 +867,8 @@ pub async fn serve_client<I: ClientIo>(
             bail!("the device was revoked");
         }
         let rx = e.subscribe();
+        host_rx = e.watch_host();
+        host_rx.mark_unchanged();
         let (mut w, r, c) = e.welcome(&hello);
         if client.paired_id.is_some() {
             match e.discovery_key() {
@@ -879,8 +882,23 @@ pub async fn serve_client<I: ClientIo>(
     for (sid, _) in replay_from {
         replay(&engine, &mut io, &mut cursors, &sid).await?;
     }
+    io.send(&ServerMessage::CaughtUp).await?;
     loop {
         tokio::select! {
+            Ok(()) = host_rx.changed(), if client.paired_id.is_some() => {
+                let update = {
+                    let mut e = lock(&engine);
+                    if let Some(id) = &client.paired_id
+                        && e.active_device(id).is_none()
+                    {
+                        bail!("the device was revoked");
+                    }
+                    HostUpdate {
+                        discovery_key: e.discovery_key().ok().map(|k| rca_proto::ids::b64(&k)),
+                    }
+                };
+                io.send(&ServerMessage::Host(update)).await?;
+            }
             ev = rx.recv() => match ev {
                 Ok(ev) => {
                     let cursor = cursors.entry(ev.s.clone()).or_insert(0);

@@ -67,6 +67,8 @@ Daemon → device:
 - The daemon computes the clock offset between the device and itself from `clock`, the receive time and the round trip. It uses the offset to correct `sent_at` of later commands for the staleness check ([03-session-lifecycle](03-session-lifecycle.md)).
 - `host.push` is the Mac app's current push address for this device (absent while the Mac app has no APNs token), renewed well before it expires. `host.discovery_key` is the current discovery key, which changes when a device is revoked ([04-transport](04-transport.md#discovery)). The device keeps the latest of each.
 - After `welcome`, the daemon sends the events after each `resume` cursor, then live events. For a session the device has no cursor for (a new one, or a fresh install), `want.history` asks for up to that many of its latest events (at most 1000; 0, the default, sends none). If a cursor is older than the retained log, `gaps` says so, and the app shows "earlier history is no longer available".
+- Then the daemon sends `{"t": "caught_up"}`. Events before it are history: they fill the timeline but don't change a session's state, which `welcome` already gave. Events after it are live.
+- While the channel is open, `{"t": "host", "discovery_key": "..."}` carries host details that changed (absent fields are unchanged). The daemon sends it when the discovery key is replaced.
 
 ### Pairing messages
 

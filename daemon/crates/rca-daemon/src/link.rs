@@ -590,8 +590,8 @@ impl ClientIo for ChannelIo {
         match self.send_json(msg).await {
             Err(e) if e.is::<TooLarge>() => match msg {
                 // Without it the device can't go on: end the channel, and say why here.
-                ServerMessage::Welcome(_) => {
-                    bail!("the welcome is too large for one record")
+                ServerMessage::Welcome(_) | ServerMessage::CaughtUp | ServerMessage::Host(_) => {
+                    bail!("a message the device needs is too large for one record")
                 }
                 ServerMessage::Result(r) => {
                     tracing::warn!("a command result too large to send was replaced");

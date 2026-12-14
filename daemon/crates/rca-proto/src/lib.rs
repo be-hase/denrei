@@ -55,6 +55,17 @@ pub enum ServerMessage {
     Welcome(Welcome),
     Event(Event),
     Result(CommandResult),
+    /// The replay after `welcome` is complete: later events are live.
+    CaughtUp,
+    /// Host details that changed while the channel is open.
+    Host(HostUpdate),
+}
+
+/// Host details that changed; absent fields are unchanged.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct HostUpdate {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discovery_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]

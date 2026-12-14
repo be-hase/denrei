@@ -217,6 +217,8 @@ pub struct Engine {
     sessions: HashMap<String, Session>,
     host_seq: i64,
     events: broadcast::Sender<Event>,
+    /// Bumped when host details that open channels carry change (the discovery key).
+    host_changes: tokio::sync::watch::Sender<u64>,
     pending_events: Vec<Event>,
     /// Approval answers, released to the waiting hooks only once the decision is stored.
     outbox: Vec<(oneshot::Sender<PermOutcome>, PermOutcome)>,
@@ -370,6 +372,7 @@ impl Engine {
             sessions: HashMap::new(),
             host_seq,
             events,
+            host_changes: tokio::sync::watch::Sender::new(0),
             pending_events: Vec::new(),
             outbox: Vec::new(),
             revoked_devices: HashSet::new(),
@@ -391,6 +394,11 @@ impl Engine {
 
     pub fn subscribe(&self) -> broadcast::Receiver<Event> {
         self.events.subscribe()
+    }
+
+    /// Changes when host details that open channels carry change.
+    pub fn watch_host(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.host_changes.subscribe()
     }
 
     pub fn host_name(&self) -> &str {

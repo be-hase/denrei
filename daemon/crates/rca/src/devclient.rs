@@ -389,7 +389,8 @@ pub async fn run(opts: Options) -> anyhow::Result<()> {
                             println!("  error ({}): {}", r.code.unwrap_or_default(), r.message.unwrap_or_default());
                         }
                     }
-                    Ok(ServerMessage::Welcome(_)) => {}
+                    Ok(ServerMessage::Welcome(_)) | Ok(ServerMessage::CaughtUp) => {}
+                    Ok(ServerMessage::Host(_)) => println!("(the host's details changed)"),
                     Err(e) => println!("bad message from the daemon: {e}"),
                 }
             }
