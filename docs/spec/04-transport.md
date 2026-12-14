@@ -22,7 +22,7 @@ The channel's encryption doesn't depend on the path. Every path carries the same
 - The TXT record is `v=1`, nothing else.
 - The tag hides only which rca host this is. The Mac's host name in the service's target record and its IP address are visible on the network as for any Bonjour service. Anyone on the network can copy a tag and announce it.
 - **Discovery is a hint.** A device treats a discovered service as a candidate: when the TCP connection or the handshake fails, it tries the next candidate and then the internet path. Only the handshake authenticates the host.
-- When a device is revoked, the daemon replaces `discovery_key`. Other devices get the new key in their next `welcome`; until then they find the host over the internet path, or after their next connection.
+- When a device is revoked, the daemon replaces `discovery_key`. Other devices get the new key as a quiet `host.address` push and in their next `welcome`; until then they find the host over the internet path.
 - On iOS, the app declares `_rca._tcp` in `NSBonjourServices` and a purpose string in `NSLocalNetworkUsageDescription`, and asks for local network access the first time it looks for a host. On macOS, the Mac app may need the same permission to advertise and accept connections; it asks at first start, and `rca doctor` reports a refusal.
 - With Personal Hotspot, the Mac joins the iPhone's network and Bonjour usually works on it as on any Wi-Fi ([Q16](../open-questions.md)). Some Wi-Fi networks (public ones, many offices) isolate their clients; there the local path fails and the internet path is used.
 
@@ -40,11 +40,11 @@ Each frame is `u32 length (big-endian) || payload`, with a payload of at most 51
 
 ### ICE
 
-- Each attempt is one `RTCPeerConnection` on each side, with one reliable, ordered data channel named `rca/1`. The device is the ICE controlling side and the DTLS client.
+- Each attempt is one `RTCPeerConnection` on each side, with one reliable, ordered data channel named `rca/1`, negotiated out of band with id 0. The device is the ICE controlling side and the DTLS client (`a=setup:active`); the daemon is `a=setup:passive`. The single media section has `mid` 0 and `a=max-message-size:65536`.
 - ICE servers: `stun:stun.cloudflare.com:3478` by default, configurable on both sides (an empty list leaves only host candidates). There is no TURN.
 - Candidates are not trickled: each side gathers for at most 2 s, then sends all of them in one push. This keeps an attempt at two pushes.
-- Both ends are rca, so the signaling messages don't carry SDP. They carry only what differs between attempts: the ICE username fragment and password, the DTLS certificate fingerprint (SHA-256) and the candidates, in a compact form ([05-protocol](05-protocol.md#signaling-messages)). Each side builds the SDP for its WebRTC stack from them. The fingerprints are inside the signed, sealed messages, so the data channel is bound to the identities of both sides. The channel handshake runs on top as usual.
-- **Messages.** A data channel message is at most 64 KiB, the size every WebRTC stack accepts without negotiation. A frame is split into messages of `u8 flags || bytes`, where flag bit 0 means more messages of this frame follow. The receiver reassembles them and rejects frames above 512 KiB.
+- Both ends are rca, so the signaling messages don't carry SDP. They carry only what differs between attempts: the ICE username fragment and password, the DTLS certificate fingerprint (SHA-256) and the candidates, in a compact form ([05-protocol](05-protocol.md#signaling-messages)). Each side builds the SDP for its WebRTC stack from them, with a fixed template that M6 specifies together with round-trip test vectors for both stacks. Candidates carry IP addresses: both stacks are configured not to hide host candidates behind mDNS names. The fingerprints are inside the signed, sealed messages, so the data channel is bound to the identities of both sides. The channel handshake runs on top as usual.
+- **Messages.** The data channel carries frame payloads without the TCP length prefix. A frame is split into messages of `u8 flags || bytes`, where flag bit 0 means more messages of this frame follow; each message is at most the smaller of 64 KiB and the peer's `max-message-size`. A sender sends the messages of one frame before starting the next. The receiver reassembles one frame at a time and rejects frames above 512 KiB; the data channel's send buffer is bounded like the local connection's.
 - Port mapping on the Mac's router (NAT-PMP, PCP, UPnP) is a later improvement ([Q15](../open-questions.md)).
 
 ### Signaling
@@ -100,10 +100,12 @@ Configuration: the secrets `APNS_KEY_P8`, `APNS_KEY_ID`, `APNS_TEAM_ID` and `GAT
 Before anyone can push to an APNs token, the app that owns the token proves it receives pushes there, and gets a **binding** from the gateway:
 
 1. The app sends `POST /v1/bind` with its token, `app` (`ios`, `ios-liveactivity`, `ios-start`, `mac`) and its owner key: the host signing key for the Mac app (the daemon signs for it), the device signing key for the iOS app.
-2. The gateway pushes a challenge to that token: `HMAC(GATEWAY_KEY-derived secret, token || app || owner || time)`, as an alert push with priority 10 that the app hides (on iOS the app is in the foreground at this point). For Live Activity tokens, which can't receive such a push, the app's own binding (`ios`) vouches for them: the request for an `ios-liveactivity` or `ios-start` binding is signed by the owner and names the app binding.
-3. The app sends `POST /v1/bind/confirm` with the challenge, signed by the owner key. The gateway returns the binding: `{"token", "app", "env", "owner", "issued"}`, signed with `GATEWAY_KEY`.
+2. Before sending anything, the gateway applies its limits for binding: at most 3 challenges per token per hour and 20 per client IP address per hour. Then it pushes a challenge to the token as a `background` push (priority 5, nothing visible): `c = HMAC-SHA-256(K_bind, "rca-bind/1" || env || topic || token || app || owner || t)`, with `t` the current Unix time and `K_bind` a secret derived from `GATEWAY_KEY`. The push carries `c` and `t`.
+3. The app sends `POST /v1/bind/confirm` with the same fields, `t`, `c`, and `Sign(owner, "rca-bind-confirm/1" || c)`. The gateway recomputes `c`, checks that `t` is less than 10 minutes old and checks the signature. It returns the binding `{"token", "app", "env", "topic", "owner", "issued", "expires"}`, signed with `GATEWAY_KEY`. Confirming the same challenge again returns an equal binding. Background pushes can be slow, so the app retries a binding that hasn't completed with backoff.
 
-A binding is valid for 400 days and is renewed when an app starts with less than 30 days left. A new token needs a new binding.
+Live Activity tokens (`ios-liveactivity` for one activity, `ios-start` for push-to-start) can't receive a challenge. They are **bearer capabilities**: whoever knows such a token can address that app's Live Activities. The app gets their bindings by naming its own `ios` binding, with a request signed by the same owner; the gateway checks the parent binding and issues a child binding that expires no later than the parent, and that only `liveactivity` pushes of the matching kind (`start` for `ios-start`, `update` and `end` for `ios-liveactivity`) can use. Live Activity content is minimal by design ([ADR-0008](../adr/0008-minimal-live-activity-content.md)), and its buttons act only on data the app has verified ([08-notifications](08-notifications.md#live-activities)).
+
+A binding is valid for 400 days. The Mac app and the iOS app renew it once fewer than 30 days remain: at start, and at least once a day while running. A new token needs a new binding.
 
 ### Push addresses
 
@@ -122,14 +124,16 @@ A recipient lets one peer push to it by giving that peer a **push address**, sig
 
 The address travels as `{"body": "<base64url of the JSON text>", "sig": "<base64url>"}`, with `sig = Sign(owner, "rca-push-address/1" || body)`, where `owner` is the binding's owner.
 
-- `gen` counts the addresses an owner has issued for its current and earlier tokens. A receiver keeps the address with the highest `gen` and ignores older ones, so a replayed update can't roll it back.
-- The Mac app's addresses for devices expire after 30 days and are renewed in `welcome` and by `host.address` pushes ([05-protocol](05-protocol.md#signaling-messages)). The expiry bounds how long a revoked device can still make the Mac app receive pushes. A device's addresses for a host expire after 400 days, and are renewed when the device connects.
-- When a token changes, its owner gets a new binding and new addresses. The device sends them in its next channel, and as a `push.addresses` push with the host's current address. The daemon sends new addresses in `welcome`, and as a `host.address` push to every device it has a valid address for. A peer acknowledges a new address by using it; until one of the paths works for both sides, a stale pair of addresses leaves only the local path, or pairing again ([09-setup-and-operations](09-setup-and-operations.md#failure-behavior)).
+- `gen` counts the addresses an owner has issued. A receiver keeps, per **slot** (the owner, the binding's `app`, and for Live Activities the activity id), the address with the highest `gen`, and ignores older ones, so a replayed or reordered update can't roll it back.
+- An address expires no later than its binding. The Mac app's addresses for devices expire after 30 days, which bounds how long a revoked device can still make the Mac app receive pushes. A device's addresses for a host expire after 400 days.
+- **Renewal.** An owner issues a new address when its token or binding changes, and when the current one has less than a third of its lifetime left. It sends the address over a channel (`welcome` for the host, `push.addresses` for the device) or, without a channel, as a quiet sealed push (`host.address`, `push.addresses`). The receiver acknowledges each new address with `address.ack` naming the slot and `gen`, over a channel or as a sealed push; the owner resends until it gets the acknowledgement or the old address has expired.
+- A `410` from the gateway concerns only the address that request used. The sender stops using that address and waits for a newer one.
+- If both sides' addresses have become unusable, the internet path can't recover by itself. One connection over the local path (Personal Hotspot) exchanges new ones; otherwise the device pairs again ([09-setup-and-operations](09-setup-and-operations.md#failure-behavior)).
 - A pairing address (`purpose: "pair"`) lets the device push before it is paired. Its `sender` is a key derived from the ticket secret ([06-security](06-security.md#pairing)), it expires with the ticket, and the gateway allows only `sealed` pushes with it.
 
 ### Requests
 
-`POST /v1/push` with a JSON body of at most 6 KiB:
+`POST /v1/push` with a JSON body of at most 8 KiB:
 
 ```json
 {
@@ -143,7 +147,7 @@ The request body:
 | Field | Meaning |
 | --- | --- |
 | `address_sig` | The `sig` of the address it is used with, so a request can't be moved to another address |
-| `id` | A random 16-byte id. Recipients drop ids they have seen |
+| `id` | A random 16-byte id, for the gateway's logs and errors. Recipients rely on the ids inside sealed messages instead, which the gateway can't change |
 | `kind` | `sealed`, `alert`, `background` or `liveactivity` (below) |
 | `urgent` | For `sealed`: true for signaling and commands, which someone is waiting for; false for address updates |
 | `from` | For `sealed` and `alert`: the sender's id (`host_id` or `device_id`), which the recipient needs to open the sealed message |
@@ -156,14 +160,14 @@ The gateway checks, in order: the binding's signature (its own key) and validity
 
 | `kind` | To | APNs request |
 | --- | --- | --- |
-| `sealed`, urgent | Mac app | `alert` push, priority 10, with `content-available: 1` and a fixed text ("A device is connecting"). The app handles it in `application(_:didReceiveRemoteNotification:)` and tells the notification center not to present it; the text is seen only if the app isn't running ([Q14](../open-questions.md)) |
+| `sealed`, urgent | Mac app | `alert` push, priority 10, with `content-available: 1` and a fixed text ("A device is connecting"). The Mac app never asks for permission to show notifications, so macOS doesn't display it; the app receives it in `application(_:didReceiveRemoteNotification:)` while it runs. Whether this delivery is prompt and reliable for a menu bar app that isn't frontmost is checked in M5 with the exported app ([Q14](../open-questions.md)); if it isn't, these become `background` pushes |
 | `sealed`, urgent | iOS app | `alert` push, priority 10, `mutable-content`, with a fixed text ("Your Mac answered"). The app in the foreground doesn't present it. If the app went to the background meanwhile, the Notification Service Extension replaces the text with "Open rca to connect" |
 | `sealed`, not urgent | Mac app or iOS app | `background` push, priority 5, `content-available: 1` |
 | `alert` | iOS app | `alert` push with a fixed generic text ("New activity"), `mutable-content`, and the given thread, level and priority. No category: the Notification Service Extension sets it after it has verified the content ([08-notifications](08-notifications.md#actions)) |
 | `background` | iOS app | `background` push, priority 5, `content-available: 1` and no other payload (refresh). The app has the Remote notifications background mode |
 | `liveactivity` | iOS app's Live Activity tokens | `liveactivity` push to the topic `<TOPIC_IOS>.push-type.liveactivity`, priority 5 or 10 |
 
-The APNs payload carries `"rca": {"v": 1, "f": from, "s": payload}` for `sealed` and `alert`. The sender checks the size of the final APNs payload, which the gateway builds the same way for every request of a kind, before sending: it must fit 4 KB. The gateway refuses larger ones with `413`.
+The APNs payload carries `"rca": {"v": 1, "f": from, "s": payload}` for `sealed` and `alert`. The exact payloads of each kind, including the fields ActivityKit requires (`timestamp`, `event`, `attributes-type` and the `alert` for `start`, and `input-push-token` where the app wants a token for a remotely started activity), are fixed in the gateway's tests. The sender checks both budgets before sending: the final APNs payload, which the gateway builds the same way for every request of a kind, must fit 4 KB, and the request body 8 KiB. The gateway refuses larger ones with `413`. Messages that can't fit go over a channel instead ([05-protocol](05-protocol.md#signaling-messages)).
 
 Responses: `200 {"ok": true}`; `400` malformed; `403` a signature or a combination doesn't check out; `410 {"error": "Unregistered"}` when APNs reports the token as no longer valid (the sender drops the address; see the address renewal above); `413`; `429` with `Retry-After` when the recipient's limit is reached; `502` when APNs fails.
 
@@ -174,7 +178,7 @@ The rate limit is 30 pushes per minute per token. Cloudflare's rate-limit bindin
 ### What the gateway checks, and what it can do
 
 - A push needs a binding, which only the token's app can get, and an address its owner signed for the sender. Knowing a token isn't enough to push to it, and a leaked address is useless without the sender's key.
-- The gateway holds the APNs key. Whoever controls it can push anything to any token it has seen, including visible alerts with its own text and Live Activity states, without a binding. It can't read sealed payloads or forge them: they are signed inside by the sender's identity key, and the apps act only on verified content. It can drop, delay or replay pushes. Receivers reject replays by request `id`, `attempt` id and `command_id`, and by time windows ([06-security](06-security.md#sealed-messages)).
+- The gateway holds the APNs key. Whoever controls it can push anything to any token it has seen, including visible alerts with its own text and Live Activity states, without a binding. It can't read sealed payloads or forge them: they are signed inside by the sender's identity key, and the apps act only on verified content. It can drop, delay or replay pushes. Receivers reject replays by the `id` inside sealed messages, the `attempt` id and `command_id`, and by time windows ([06-security](06-security.md#sealed-messages)).
 
 ## Limits and costs
 

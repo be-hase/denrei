@@ -20,7 +20,7 @@ An official build has one APNs key, owned by the project. Sending a push needs t
 
 ## Consequences
 
-- Installing rca needs no developer account and no cloud account. The host is the owner's Mac; the only service involved is the gateway, which sees no content.
+- Installing rca needs no developer account and no cloud account. The host is the owner's Mac; the only service involved is the gateway, which sees no plaintext content except the minimal status of Live Activities.
 - The gateway sees metadata: APNs tokens and public keys in push addresses (which links a host to its devices), the time and size of each push, and the sender's IP address. It can drop or delay pushes, which can delay a connection or a notification, but it can't change or forge their sealed content. Apple sees the same for APNs.
 - Cost grows with the number of users, but each user causes a few short requests per connection and per notification. It is expected to stay within Cloudflare's free or entry plan for a long time.
 - The gateway is a single point of failure for the internet path and for notifications. Local connections don't need it.

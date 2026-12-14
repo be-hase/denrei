@@ -18,7 +18,7 @@ With the official builds, nothing else is needed: no developer account and no cl
 1. Download RCA for Mac from the GitHub releases (a notarized disk image), and move it to Applications.
 2. Open it. It asks to open at login, starts the daemon, and shows its state in the menu bar. On first start it creates the host keys and `~/.config/rca/config.toml`.
 3. Choose **Install Command Line Tool** in its menu. This links `rca` into `~/.local/bin` (or another directory on `PATH` you choose), for the plugins and the terminal.
-4. If macOS asks whether RCA may accept incoming network connections, allow it: the local path needs it.
+4. Allow what macOS asks for: access to the local network (to announce itself with Bonjour and accept devices), and incoming connections if the firewall is on. The local path needs both.
 
 ## 2. Install the plugins
 
@@ -43,8 +43,8 @@ The Mac app's **Devices** window (or `rca devices`) lists the paired devices, an
 
 ## Connecting
 
-- **Same network.** When the Mac is on the iPhone's Personal Hotspot, or both are on the same Wi-Fi, the app connects directly within a second. This works on any network that doesn't isolate its clients, and needs no internet access.
-- **Over the internet.** Otherwise the app asks the Mac to connect through a push, and the two sides connect with WebRTC. This takes one to three seconds. It doesn't work when both networks block direct connections (some office and public networks, some mobile carriers). The app then says so; join the Mac to the iPhone's Personal Hotspot instead.
+- **Same network.** When the Mac is on the iPhone's Personal Hotspot, or both are on the same Wi-Fi, the app usually connects directly within a second. This works on networks that don't isolate their clients, and needs no internet access.
+- **Over the internet.** Otherwise the app asks the Mac to connect through a push, and the two sides connect with WebRTC. This usually takes a few seconds; it depends on push delivery, so it is best effort. It doesn't work when both networks block direct connections (some office and public networks, some mobile carriers). The app then says so; join the Mac to the iPhone's Personal Hotspot instead.
 - The Mac must be awake, with the Mac app running.
 
 ## Daily use
@@ -141,7 +141,7 @@ Checks the following and prints OK, WARN or FAIL with a fix for each. It never c
 | Event | Behavior | Recovery |
 | --- | --- | --- |
 | Mac asleep or offline | Devices show the host as unreachable. Commands wait in the device outbox | Automatic on wake. Stale commands are refused and reported |
-| Mac app not running | Only the local path works, and no notifications are sent | Open the Mac app |
+| Mac app not running | The daemon isn't running either: no connections and no notifications. Hooks return immediately | Open the Mac app |
 | Daemon crash | The agents keep running. Hooks return immediately | The Mac app restarts the daemon. Sessions re-sync on their next hook. Waiting `Stop` hooks are gone, so a session needs one input at the PC before the phone can talk to it again |
 | No direct connection from this network | The app says so | Personal Hotspot, or the same Wi-Fi |
 | Gateway or APNs down | No internet connections and no notifications. Local connections work | Automatic when it is back |
@@ -152,7 +152,7 @@ Checks the following and prints OK, WARN or FAIL with a fix for each. It never c
 ## Upgrades
 
 - The Mac app contains the daemon and the CLI, so they always match. Updating the app restarts the daemon. Update the plugins together with it; running sessions keep the old hooks until they are restarted.
-- The protocol is versioned ([05-protocol](05-protocol.md)). The app works with daemons of the same major version.
+- The protocol is versioned ([05-protocol](05-protocol.md)). The app works with daemons of the same major version. Devices paired before the direct paths (M4 to M6) lack the discovery key and push addresses, and pair again.
 - Event log schema migrations run on daemon start.
 
 ## Building it yourself

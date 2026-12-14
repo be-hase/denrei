@@ -108,7 +108,7 @@ All events have `t: "event"`, `s` (session id, or `""` for host-wide), `seq`, `a
 | `message.assistant` | `final` (bool), `markdown` |
 | `tool.started` | `tool_use_id?`, `name`, `summary`, `input` (masked; large values replaced), `diff?` (unified, per file), `subagent?` |
 | `tool.finished` | `tool_use_id?`, `ok`, `excerpt?`, `image?` (attachment id) |
-| `approval.requested` | `n` (seq), `tool`, `summary`, `input`, `diff?`, `command?` (full text for Bash), `options` (allow, allow_session (Claude only), deny), `wait_until`, `displayable` (false if the input was too large or omitted, in which case it must be answered at the PC) |
+| `approval.requested` | `n` (seq), `tool`, `summary`, `input`, `digest` (SHA-256 of the canonical JSON of the full, masked `input`), `diff?`, `command?` (full text for Bash), `options` (allow, allow_session (Claude only), deny), `wait_until`, `displayable` (false if the input was too large or omitted, in which case it must be answered at the PC) |
 | `approval.resolved` | `n`, `decision` (allow, allow_session, deny, expired, pc, handed_back), `by?`. `handed_back`: devices can no longer answer it (timeout, rc off, lost hook); the PC decides |
 | `turn.updated` | `state`, `gen`, `origin` (pc or device) |
 | `prompt.state` | `command_id`, `state` (queued, delivered, discarded, rejected, unknown), `reason?`, `position?` |
@@ -122,8 +122,8 @@ Every command has `t: "cmd"`, `id`, `command_id` (UUIDv7, the same on every retr
 
 | Command | Fields | Notes |
 | --- | --- | --- |
-| `prompt.send` | `s`, `text`, `attachments?` (ids) | Accepted or rejected per 03. Progress is reported with `prompt.state` |
-| `approval.decide` | `s`, `n`, `decision`, `reason?`, `digest?` | Only the latest open approval. `digest` (SHA-256 of the approval's canonical input, from the event) is required in sealed messages, and the daemon refuses a decision whose digest doesn't match |
+| `prompt.send` | `s`, `text`, `attachments?` (ids), `epoch?`, `after_seq?` | Accepted or rejected per 03. Progress is reported with `prompt.state`. `epoch` and `after_seq` are required in sealed messages (below) |
+| `approval.decide` | `s`, `n`, `decision`, `reason?`, `digest?` | Only the latest open approval. `digest` is the one from `approval.requested`; it is required in sealed messages, and the daemon refuses a decision whose digest doesn't match |
 | `turn.stop` | `s`, `gen?` | Two-phase stop. With `gen`, only if that turn is still the current one; required in sealed messages |
 | `session.rc_off` | `s` | |
 | `session.end` | `s` | Launched sessions only: stop, rc off, `claude stop` |
@@ -135,13 +135,15 @@ Every command has `t: "cmd"`, `id`, `command_id` (UUIDv7, the same on every retr
 | `attach.end` | `attachment_id` | The daemon verifies `sha256` |
 | `vocab.get` | `s` or `path` | Words for speech recognition ([07-ios-app](07-ios-app.md#voice-input)) |
 | `push.prefs` | per-kind on/off, quiet hours, Live Activity detail level | Stored per device |
-| `push.addresses` | `addresses` (as in `pair`) | The device's current push addresses, sent after `welcome` when they are newer than the ones this host has, or due for renewal |
+| `push.addresses` | `addresses` (as in `pair`) | The device's current push addresses, sent after `welcome` when they are newer than the ones this host has acknowledged |
+| `address.ack` | `slot`, `gen` | Acknowledges the host's address from `welcome` ([04-transport](04-transport.md#push-addresses)). The daemon acknowledges `push.addresses` in its result |
+| `liveactivity.token` | `activity`, `s`, `address` | The push address for one Live Activity's update token. The daemon accepts it only for a session the device can see |
 
 ### Sealed one-shot messages
 
 Notification actions and Live Activity buttons often can't wait for a channel. They send one **sealed message** to the Mac app as an urgent `sealed` push ([04-transport](04-transport.md#requests), [06-security](06-security.md#sealed-messages)). Its plaintext is `{"t": "cmd", ...}`: one command, as above, with `command_id` and `sent_at`. The daemon handles it like a channel command: the same `command_id` de-duplication (`commands_seen`) covers both, so a command that arrives once as a push and again from the outbox runs once. The result goes into the event log and to the device's next channel, and for approvals the daemon also replaces the notification ([08-notifications](08-notifications.md#actions)). Until the device sees the result, the command stays in its outbox as unconfirmed.
 
-Allowed commands in sealed messages: `prompt.send` (without attachments), `approval.decide` (with `digest`) and `turn.stop` (with `gen`). A command is bound to what the user saw: a stop to the turn that was running, a decision to the exact input. The device checks the size of the final push before sending ([04-transport](04-transport.md#requests)); a reply too long for a push (roughly 1,500 bytes of UTF-8) opens the app instead and is sent over a channel.
+Allowed commands in sealed messages: `prompt.send` (without attachments, with `epoch` and `after_seq`), `approval.decide` (with `digest`) and `turn.stop` (with `gen`). A command is bound to what the user saw: a reply to the rc epoch and the event it answers (the daemon refuses it after a new rc on, or once the PC has started a newer turn), a stop to the turn that was running, a decision to the exact input. `sent_at` is the time of the user's action, not of the notification. The result of every command is stored with its `command_id` for 7 days, so a retry returns it. The device checks the size of the final push before sending ([04-transport](04-transport.md#requests)); a reply too long for a push (roughly 1,500 bytes of UTF-8) opens the app instead and is sent over a channel.
 
 ### Signaling messages
 
@@ -154,14 +156,15 @@ Sealed messages that set up the internet path or carry push addresses, sent as `
 | `rtc.reject` | host → device | `attempt`, `code`: `busy` (too many attempts), `revoked`, `pairing_closed` |
 | `pair.offer` | device → host, during pairing | `attempt`, `ice`, `reply`, `ticket` (`SHA-256(T)`), `sign_key`, `box_key`, `proof`. Sent with the pairing address from the QR code |
 | `push.addresses` | device → host | The device's new push addresses |
-| `host.address` | host → device | The Mac app's new push address for this device |
+| `host.address` | host → device | The Mac app's new push address for this device, and the current discovery key when it changed (after a revocation) |
+| `address.ack` | both | `slot`, `gen`: acknowledges an address received as a push |
 
 `ice` is compact: `{"u": ufrag, "p": pwd, "fp": SHA-256 certificate fingerprint (32 bytes), "c": candidates}`. Each candidate is a string `"<foundation> <component> <priority> <ip> <port> <type> [<related ip> <related port>]"`, with `type` `host` or `srflx`, UDP only, at most 8, preferring the interfaces in use. Each side turns `ice` into an SDP for its WebRTC stack, with one data channel (`m=application`, SCTP port 5000). Binary values are base64url without padding.
 
 - The daemon answers an `rtc.offer` only from a paired, non-revoked device.
-- The daemon answers a `pair.offer` only for the open ticket, at most one per ticket, and only if `proof = HMAC-SHA-256(T, "rca-pair-offer/1" || attempt || id || sign_key || box_key || reply)` is valid. The message is sealed to the host by the device named by `sign_key` ([06-security](06-security.md#sealed-messages)), and `reply` must be an address whose owner is `sign_key` and whose sender is the host signing key. The pairing handshake that follows on the data channel must use the `device_id` of `sign_key`, and the `pair` message must carry the same keys; otherwise the pairing fails.
+- The daemon answers a `pair.offer` only for the open ticket, and only if `proof = HMAC-SHA-256(T, "rca-pair-offer/1" || attempt || sign_key || box_key || SHA-256(reply.body || "." || reply.sig))` is valid, where `attempt` is the 16 raw bytes, the keys are 65-byte SEC1, and `reply.body` and `reply.sig` are the base64url strings as sent. The first valid offer reserves the ticket for its `attempt`. The device may send the same attempt again (with a new `id`) when no answer came; the daemon then resends its answer for that attempt. If the attempt fails after ICE, a new ticket is needed. The message is sealed to the host by the device named by `sign_key` ([06-security](06-security.md#sealed-messages)), and `reply` must be an address whose owner is `sign_key` and whose sender is the host signing key. The pairing handshake that follows on the data channel must use the `device_id` of `sign_key`, and the `pair` message must carry the same keys; otherwise the pairing fails.
 - Address updates carry addresses with a higher `gen` than the receiver's ([04-transport](04-transport.md#push-addresses)); others are ignored.
-- The sender checks that the final push fits 4 KB. If an offer doesn't, it drops candidates from the lowest priority; if no candidate is left, the attempt fails with an error that names the cause.
+- The sender checks that the final push fits ([04-transport](04-transport.md#requests)). If an offer or answer doesn't, it drops candidates from the lowest priority, but keeps at least one server-reflexive candidate per address family while it has one; if no candidate is left, the attempt fails with an error that names the cause. Address updates that don't fit wait for a channel.
 
 ## Test vectors
 

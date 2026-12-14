@@ -10,7 +10,7 @@ daemon PushSender ──(HTTPS, signed request)──▶ push gateway ──(HTT
 ```
 
 - The daemon sends each push with the device's push address and a request signed by the host key ([04-transport](04-transport.md#push-gateway)).
-- The gateway signs its APNs requests with the APNs key (ES256 JWT, cached for 50 minutes), and picks the sandbox or production endpoint from the address. It never sees content, except in Live Activity updates (below).
+- The gateway signs its APNs requests with the APNs key (ES256 JWT, cached for 50 minutes), and uses the endpoint of its deployment's APNs environment ([04-transport](04-transport.md#push-gateway)). It never sees plaintext content, except in Live Activity updates (below).
 
 ## Push kinds
 
@@ -52,9 +52,11 @@ Pushes are not sent to a device that has an active channel with the app in the f
 | `RCA_TURN` / `RCA_QUESTION` | **Reply** (text input action) and **Stop** (if still running) |
 | `RCA_PROBLEM` | **Open** |
 
-- The extension sets `RCA_APPROVAL` only when the sealed approval verified, is complete (its full input is in the push and shown in the notification or the Content Extension) and is displayable. It stores the approval's host, session, number and input digest with the notification. An action signs a decision for exactly those, and the daemon refuses it if the approval has changed ([05-protocol](05-protocol.md#sealed-one-shot-messages)).
+- The Notification Service Extension sets `RCA_APPROVAL` only when the sealed approval verified, is complete (its full input is in the push) and is displayable; otherwise `RCA_APPROVAL_OPEN`. It stores the verified approval (host, session, number, input, digest, `wait_until`) in the App Group, keyed by the notification.
+- Actions show only in the expanded view, which the Content Extension draws. It renders the full input from the stored, verified approval and only then sets the actions it offers (`extensionContext.notificationActions`): **Allow** appears only next to the complete input. If it finds no verified record, it offers **Open** only.
+- When an action runs, the app's handler looks the approval up again in the App Group, checks that it is still open and not past `wait_until`, and signs a decision for exactly that host, session, number and digest. A category sent by anyone in the APNs payload grants nothing: without a verified record there is nothing to sign. The daemon refuses the decision if the approval has changed ([05-protocol](05-protocol.md#sealed-one-shot-messages)).
 - An action sends a sealed one-shot command as an urgent `sealed` push to the Mac app ([05-protocol](05-protocol.md#sealed-one-shot-messages)) from the background, within the time iOS allows. The push expires after 10 minutes, so a Mac that is asleep longer drops it. The daemon confirms a decision by replacing the approval notification (same collapse id) with the result, for example "Allowed from iPhone". If the request to the gateway fails, the command goes into the device outbox and the user gets a local notification: "Not sent — open rca to retry". A command that was sent stays in the outbox as unconfirmed until the app sees its result.
-- The Content Extension, the long-press view of an approval, shows the full command or the diff (fetched from the app's cache or over a short channel), with the same buttons.
+- The Content Extension, the long-press view of an approval, shows the full command or the diff from the verified record.
 
 ## Live Activities
 
@@ -69,7 +71,7 @@ The purpose is a glanceable status of the sessions you care about, on the lock s
   | Standard | Minimal, plus the directory name and the name of the tool currently running (e.g. "Bash") |
 
   Command text, file paths and replies are never put in a Live Activity.
-- **Buttons** (App Intents run by the widget extension): **Stop** while running, and **Open** to go to the session.
+- **Buttons** (App Intents run by the widget extension): **Stop** while running, and **Open** to go to the session. A button acts on the host, session and turn that the app recorded when it started or last verified the activity, never on what a Live Activity push says.
 - **Tokens.** Each activity has its own update token, and the app has one push-to-start token. The app gets a binding and an address for each and sends them to the host that the activity is about: the push-to-start address at pairing and when it changes, an activity's address when the activity starts (also one started by push, when iOS gives the app its token) and whenever iOS issues a new one.
 - **Updates** come from the daemon through the gateway as `liveactivity` pushes with the event `start`, `update` or `end`. Updates are coalesced: at most one per 15 s while running, and state changes right away. "Needs you" uses priority 10, and everything else priority 5, to stay within iOS's update budget.
 - **End**: when the session goes idle with nothing pending for 30 minutes, closes, or goes rc off, or by hand. iOS ends activities after 8 hours anyway.

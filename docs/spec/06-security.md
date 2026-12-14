@@ -23,7 +23,7 @@ rca turns taps on a phone into code running on a Mac. Its security rests on thre
 [STUN server]                             untrusted; sees public IP addresses only
 ```
 
-Content never passes through a server. The push gateway's operator, Apple and the STUN server see metadata ([T13](#threats-and-mitigations)). None of them can read or change channel content or sealed payloads.
+The channel never passes through a server. Notifications and the actions taken on them pass through the push gateway and APNs as sealed messages, and Live Activities as minimal plaintext ([ADR-0008](../adr/0008-minimal-live-activity-content.md)). The gateway's operator, Apple and the STUN server see metadata ([T13](#threats-and-mitigations)). None of them can read or change channel content or sealed payloads.
 
 ## Keys
 
@@ -108,7 +108,7 @@ Replays are rejected by `command_id` de-duplication and a 10-minute window on `s
 ## Local listener, pairing and the gateway
 
 - **Local listener.** Anyone on the same network can connect to the daemon's port. Before the handshake completes, the daemon accepts nothing but handshake messages, within the limits in [04-transport](04-transport.md#limits). A device handshake needs a paired, non-revoked device key. A pairing handshake is accepted only while a ticket is open.
-- **Pairing.** `T` is never sent to any server: the QR code carries it from the Mac's screen to the phone. The pairing handshake proves knowledge of it, and the confirmation at the Mac decides. The daemon takes up at most one pairing per ticket, from either path, counted from the first proof of `T` (a valid `pair.offer` or `m3`); if that pairing fails or drops, a new ticket is needed. The pairing address in the QR code lets only holders of `T` push to the Mac app, and expires with the ticket.
+- **Pairing.** `T` is never sent to any server: the QR code carries it from the Mac's screen to the phone. The pairing handshake proves knowledge of it, and the confirmation at the Mac decides. The daemon takes up at most one pairing per ticket, from either path, counted from the first proof of `T` (a valid `pair.offer`, which reserves it for its attempt, or a valid `m3`); if that pairing fails or drops, a new ticket is needed. The pairing address in the QR code lets only holders of `T` push to the Mac app, and expires with the ticket.
 - **Gateway.** The gateway authorizes pushes, not devices: a push needs a binding, which proves the recipient's app receives pushes at the token, an address signed by the recipient, and a request signed by the sender that the address names ([04-transport](04-transport.md#push-gateway)). What a paired device may do is decided only by the daemon.
 - **Revocation.** Revoking a device (in the Mac app, or `rca devices revoke <name>`) marks it revoked, closes its channels at once, drops its push addresses, replaces the discovery key, and makes the daemon ignore its sealed messages and offers. The device still holds the Mac app's address for it, so it can make the Mac app receive pushes until that address expires (at most 30 days); they are ignored, and rate limited by the gateway.
 
