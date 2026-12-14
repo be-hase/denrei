@@ -1,6 +1,7 @@
 //! The `rca` binary: daemon, hook client and CLI.
 
 mod devclient;
+mod devrelay;
 mod hook;
 
 use std::io::{BufRead, BufReader, Write};
@@ -56,6 +57,28 @@ enum Cmd {
         /// Print every event as JSON.
         #[arg(long)]
         raw: bool,
+        /// Connect over the relay as the paired dev device (see --pair).
+        #[arg(long)]
+        relay: bool,
+        /// Pair this terminal as a device from a pairing link printed by rca pair, then exit.
+        #[arg(long, value_name = "LINK")]
+        pair: Option<String>,
+        /// Device name to pair with.
+        #[arg(long, default_value = "dev-client")]
+        name: String,
+    },
+    /// Create the host keys and point the daemon at your relay.
+    Init {
+        /// Base URL of your relay, e.g. https://rca-relay.<you>.workers.dev
+        #[arg(long)]
+        relay: String,
+    },
+    /// Pair a new device: shows a QR code and asks you to compare six words.
+    Pair,
+    /// Manage paired devices.
+    Devices {
+        #[command(subcommand)]
+        command: Option<DevicesCmd>,
     },
     /// Check the installation.
     Doctor,
@@ -64,6 +87,20 @@ enum Cmd {
         #[command(subcommand)]
         command: ConfigCmd,
     },
+}
+
+#[derive(Subcommand)]
+enum DevicesCmd {
+    /// List paired devices.
+    List {
+        /// Include revoked devices.
+        #[arg(long)]
+        all: bool,
+    },
+    /// Revoke a device: it can no longer connect.
+    Revoke { device: String },
+    /// Rename a device.
+    Rename { device: String, name: String },
 }
 
 #[derive(Subcommand)]
@@ -124,8 +161,45 @@ fn run(cmd: Cmd) -> anyhow::Result<ExitCode> {
             println!("{}", message.unwrap_or_default());
             Ok(ExitCode::SUCCESS)
         }
-        Cmd::DevClient { history, raw } => {
-            runtime()?.block_on(devclient::run(devclient::Options { history, raw }))?;
+        Cmd::DevClient {
+            history,
+            raw,
+            relay,
+            pair,
+            name,
+        } => {
+            if let Some(link) = pair {
+                runtime()?.block_on(devrelay::pair(&paths.data, &link, &name))?;
+                return Ok(ExitCode::SUCCESS);
+            }
+            runtime()?.block_on(devclient::run(devclient::Options {
+                history,
+                raw,
+                relay,
+            }))?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Init { relay } => init(&paths, &relay),
+        Cmd::Pair => pair(&paths),
+        Cmd::Devices { command } => {
+            let (cmd, args) = match command.unwrap_or(DevicesCmd::List { all: false }) {
+                DevicesCmd::List { all } => ("devices.list", json!({"all": all})),
+                DevicesCmd::Revoke { device } => ("devices.revoke", json!({"device": device})),
+                DevicesCmd::Rename { device, name } => {
+                    ("devices.rename", json!({"device": device, "name": name}))
+                }
+            };
+            let (output, message) = cli_request(&paths, cmd, args)?;
+            let failed = output.as_ref().and_then(|o| o.get("error")).is_some();
+            let text = message.unwrap_or_default();
+            if failed {
+                eprintln!("rca: {text}");
+                return Ok(ExitCode::FAILURE);
+            }
+            print!("{text}");
+            if !text.ends_with('\n') {
+                println!();
+            }
             Ok(ExitCode::SUCCESS)
         }
         Cmd::Doctor => Ok(doctor(&paths)),
@@ -140,6 +214,120 @@ fn run(cmd: Cmd) -> anyhow::Result<ExitCode> {
     }
 }
 
+/// `rca init --relay <url>`: host keys and the relay URL in the config.
+fn init(paths: &Paths, relay: &str) -> anyhow::Result<ExitCode> {
+    let url = url::Url::parse(relay).context("--relay must be a URL")?;
+    anyhow::ensure!(
+        matches!(url.scheme(), "https" | "http"),
+        "--relay must be an https:// URL"
+    );
+    anyhow::ensure!(
+        url.username().is_empty() && url.password().is_none(),
+        "--relay must not contain credentials"
+    );
+    let relay = relay.trim_end_matches('/');
+    rca_daemon::control::ensure_private_dir(&paths.data)?;
+    let keys = match rca_daemon::keys::HostKeys::load(&paths.data)? {
+        Some(k) => {
+            println!("host keys already exist in {}", paths.data.display());
+            k
+        }
+        None => {
+            let k = rca_daemon::keys::HostKeys::create(&paths.data)?;
+            println!("created host keys in {}", paths.data.display());
+            k
+        }
+    };
+    let cfg = Config::load(&paths.config_file)?;
+    match cfg.relay_url.as_deref() {
+        Some(existing) if existing.trim_end_matches('/') == relay => {}
+        Some(existing) => anyhow::bail!(
+            "{} already points at {existing}; edit relay.url there to change it",
+            paths.config_file.display()
+        ),
+        None => {
+            let text = std::fs::read_to_string(&paths.config_file).unwrap_or_default();
+            anyhow::ensure!(
+                !text.lines().any(|l| l.trim() == "[relay]"),
+                "{} has a [relay] section without url; add url = \"{relay}\" there",
+                paths.config_file.display()
+            );
+            if let Some(dir) = paths.config_file.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            let mut text = text;
+            if !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push_str(&format!("\n[relay]\nurl = \"{relay}\"\n"));
+            Config::parse(&text).context("the updated config would be invalid")?;
+            std::fs::write(&paths.config_file, text)?;
+            println!("wrote relay.url to {}", paths.config_file.display());
+        }
+    }
+    println!(
+        "\nhost id: {id}\n\nAllow this host on your relay, then restart the daemon:\n\n    cd relay && echo {id} | npx wrangler secret put RCA_HOSTS\n",
+        id = keys.id_text()
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `rca pair`: shows the QR code and asks for the confirmation.
+fn pair(paths: &Paths) -> anyhow::Result<ExitCode> {
+    let stream = connect_daemon(paths)?;
+    let mut w = stream.try_clone()?;
+    let send = |w: &mut UnixStream, req: &LocalRequest| -> anyhow::Result<()> {
+        let mut line = serde_json::to_vec(req)?;
+        line.push(b'\n');
+        w.write_all(&line)?;
+        Ok(())
+    };
+    send(&mut w, &LocalRequest::Pair)?;
+    let mut reader = BufReader::new(stream);
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line)? == 0 {
+            anyhow::bail!("the daemon closed the connection");
+        }
+        match serde_json::from_str::<LocalReply>(line.trim_end())? {
+            LocalReply::PairTicket { link, expires_in } => {
+                let qr = qrcode::QrCode::new(link.as_bytes())
+                    .map_err(|e| anyhow::anyhow!("cannot make a QR code: {e}"))?;
+                let art = qr
+                    .render::<qrcode::render::unicode::Dense1x2>()
+                    .dark_color(qrcode::render::unicode::Dense1x2::Light)
+                    .light_color(qrcode::render::unicode::Dense1x2::Dark)
+                    .build();
+                println!(
+                    "Scan this with the rca app (valid for {} minutes):\n\n{art}\n",
+                    expires_in / 60
+                );
+                println!("Or open this link on the device:\n{link}\n");
+                println!("Waiting for a device…");
+            }
+            LocalReply::PairCandidate { name, model, words } => {
+                println!("\nDevice: {name} ({model})");
+                println!("Words:  {}\n", words.join(" "));
+                print!("Do the same six words show on the device? [y/N] ");
+                std::io::stdout().flush()?;
+                let mut answer = String::new();
+                std::io::stdin().read_line(&mut answer)?;
+                let ok = matches!(answer.trim(), "y" | "Y" | "yes");
+                send(&mut w, &LocalRequest::PairConfirm { ok })?;
+            }
+            LocalReply::PairDone { ok, message } => {
+                if ok {
+                    println!("{message}");
+                    return Ok(ExitCode::SUCCESS);
+                }
+                eprintln!("rca: {message}");
+                return Ok(ExitCode::FAILURE);
+            }
+            _ => {}
+        }
+    }
+}
+
 async fn shutdown_signal() {
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .expect("signal handler");
@@ -149,16 +337,22 @@ async fn shutdown_signal() {
     }
 }
 
-fn cli_request(
-    paths: &Paths,
-    cmd: &str,
-    args: Value,
-) -> anyhow::Result<(Option<Value>, Option<String>)> {
+/// Connects to the daemon's socket, checking that it is served by this user.
+fn connect_daemon(paths: &Paths) -> anyhow::Result<UnixStream> {
     let stream = UnixStream::connect(&paths.socket)
         .with_context(|| format!("the rca daemon is not running ({})", paths.socket.display()))?;
     if rca_daemon::control::peer_uid(&stream) != Some(rca_daemon::control::my_uid()) {
         anyhow::bail!("{} is served by another user", paths.socket.display());
     }
+    Ok(stream)
+}
+
+fn cli_request(
+    paths: &Paths,
+    cmd: &str,
+    args: Value,
+) -> anyhow::Result<(Option<Value>, Option<String>)> {
+    let stream = connect_daemon(paths)?;
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
     let mut w = stream.try_clone()?;
     let mut line = serde_json::to_vec(&LocalRequest::Cli {
@@ -173,7 +367,7 @@ fn cli_request(
         .context("bad reply from the daemon")?
     {
         LocalReply::Result { output, message } => Ok((output, message)),
-        LocalReply::Deliver { .. } => anyhow::bail!("unexpected reply from the daemon"),
+        _ => anyhow::bail!("unexpected reply from the daemon"),
     }
 }
 

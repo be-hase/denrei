@@ -29,7 +29,10 @@ use crate::engine::{
     CloseReason, Delivery, DiffToken, Engine, HookCall, HookReply, PermWait, StopPoll, StopWait,
     WaitSignal, permission_output,
 };
+use crate::keys::HostKeys;
+use crate::pairing::{PairEvent, Pairing};
 use crate::paths::Paths;
+use crate::relay::{LinkCmd, RelayHandle};
 
 pub const MAX_REQUEST: u64 = 1024 * 1024;
 const FIRST_LINE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -58,6 +61,10 @@ pub enum LocalRequest {
         #[serde(rename = "promptId")]
         prompt_id: String,
     },
+    /// `rca pair`: open a pairing ticket and report progress.
+    Pair,
+    /// `rca pair`: the user's answer after comparing the words.
+    PairConfirm { ok: bool },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -74,6 +81,25 @@ pub enum LocalReply {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message: Option<String>,
     },
+    /// Pairing: the link to show as a QR code.
+    PairTicket { link: String, expires_in: u64 },
+    /// Pairing: a device to confirm.
+    PairCandidate {
+        name: String,
+        model: String,
+        words: Vec<String>,
+    },
+    /// Pairing ended.
+    PairDone { ok: bool, message: String },
+}
+
+/// What the control socket needs besides the engine.
+#[derive(Clone, Default)]
+pub struct Services {
+    pub relay: Option<RelayHandle>,
+    pub relay_url: Option<String>,
+    pub keys: Option<Arc<HostKeys>>,
+    pub pairing: Pairing,
 }
 
 pub type SharedEngine = Arc<Mutex<Engine>>;
@@ -131,7 +157,10 @@ pub fn bind(paths: &Paths) -> anyhow::Result<Bound> {
         .with_context(|| format!("cannot open {}", lock_path.display()))?;
     // SAFETY: flock on a file descriptor we own.
     if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        bail!("another rca daemon is already running (lock {})", lock_path.display());
+        bail!(
+            "another rca daemon is already running (lock {})",
+            lock_path.display()
+        );
     }
     // The socket's directory is made private only when it is rca's own (or new): an
     // RCA_CONTROL_SOCK in a shared directory leaves that directory alone.
@@ -142,10 +171,16 @@ pub fn bind(paths: &Paths) -> anyhow::Result<Bound> {
     }
     if let Ok(meta) = std::fs::symlink_metadata(&paths.socket) {
         if !meta.file_type().is_socket() {
-            bail!("{} exists and is not a socket; refusing to replace it", paths.socket.display());
+            bail!(
+                "{} exists and is not a socket; refusing to replace it",
+                paths.socket.display()
+            );
         }
         if std::os::unix::net::UnixStream::connect(&paths.socket).is_ok() {
-            bail!("another rca daemon is already running ({})", paths.socket.display());
+            bail!(
+                "another rca daemon is already running ({})",
+                paths.socket.display()
+            );
         }
         std::fs::remove_file(&paths.socket)
             .with_context(|| format!("cannot remove stale {}", paths.socket.display()))?;
@@ -163,7 +198,11 @@ pub fn bind(paths: &Paths) -> anyhow::Result<Bound> {
 }
 
 /// Accepts connections until the listener fails.
-pub async fn serve(listener: &UnixListener, engine: SharedEngine) -> anyhow::Result<()> {
+pub async fn serve(
+    listener: &UnixListener,
+    engine: SharedEngine,
+    services: Services,
+) -> anyhow::Result<()> {
     let uid = my_uid();
     loop {
         let (stream, _) = listener.accept().await?;
@@ -175,8 +214,9 @@ pub async fn serve(listener: &UnixListener, engine: SharedEngine) -> anyhow::Res
             }
         }
         let engine = engine.clone();
+        let services = services.clone();
         tokio::spawn(async move {
-            if let Err(e) = handle(stream, engine).await {
+            if let Err(e) = handle(stream, engine, services).await {
                 tracing::debug!(error = %e, "control connection ended");
             }
         });
@@ -265,7 +305,11 @@ async fn edit_diff(
     }
 }
 
-async fn handle(stream: UnixStream, engine: SharedEngine) -> anyhow::Result<()> {
+async fn handle(
+    stream: UnixStream,
+    engine: SharedEngine,
+    services: Services,
+) -> anyhow::Result<()> {
     let (rd, mut wr) = stream.into_split();
     let mut lines = Lines::new(rd);
     let Some(first) = timeout(FIRST_LINE_TIMEOUT, lines.next())
@@ -292,10 +336,16 @@ async fn handle(stream: UnixStream, engine: SharedEngine) -> anyhow::Result<()> 
             handle_hook(reply, &engine, &mut lines, &mut wr).await
         }
         LocalRequest::Cli { cmd, args } => {
-            let reply = cli(&engine, &cmd, &args);
+            let reply = if cmd.starts_with("devices.") {
+                devices_cli(&engine, &services, &cmd, &args)
+            } else {
+                cli(&engine, &cmd, &args)
+            };
             write_json(&mut wr, &reply).await?;
             Ok(())
         }
+        LocalRequest::Pair => pair(&services, &mut lines, &mut wr).await,
+        LocalRequest::PairConfirm { .. } => Ok(()),
         LocalRequest::Client { device } => {
             let device = device.unwrap_or_else(|| "dev-client".to_owned());
             client(engine, device, lines, wr).await
@@ -441,6 +491,161 @@ async fn perm_wait(
     }
 }
 
+fn failed(message: impl Into<String>) -> LocalReply {
+    let message = message.into();
+    LocalReply::Result {
+        output: Some(json!({"error": message})),
+        message: Some(message),
+    }
+}
+
+fn devices_cli(engine: &SharedEngine, services: &Services, cmd: &str, args: &Value) -> LocalReply {
+    let arg = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or_default();
+    let mut e = lock(engine);
+    let result = match cmd {
+        "devices.list" => e.devices().map(|list| {
+            let mut text = String::new();
+            for d in list.iter().filter(|d| {
+                d.revoked_at.is_none() || args.get("all").and_then(Value::as_bool) == Some(true)
+            }) {
+                let seen = d
+                    .last_seen_at
+                    .map(|t| format!("last seen {}", crate::util::ago(t)))
+                    .unwrap_or_else(|| "never connected".into());
+                text.push_str(&format!(
+                    "{}  {}  {}  {}{}\n",
+                    d.name,
+                    d.model,
+                    d.id,
+                    seen,
+                    if d.revoked_at.is_some() {
+                        "  (revoked)"
+                    } else {
+                        ""
+                    }
+                ));
+            }
+            if text.is_empty() {
+                text.push_str("no paired devices; run rca pair\n");
+            }
+            LocalReply::Result {
+                output: Some(json!({"devices": list.iter().map(|d| json!({
+                    "id": d.id, "name": d.name, "model": d.model, "added_at": d.added_at,
+                    "revoked": d.revoked_at.is_some(), "last_seen_at": d.last_seen_at,
+                })).collect::<Vec<_>>()})),
+                message: Some(text),
+            }
+        }),
+        "devices.revoke" => e.revoke_device(arg("device")).map(|d| LocalReply::Result {
+            output: Some(json!({"revoked": d.id})),
+            message: Some(format!("revoked {}", d.name)),
+        }),
+        "devices.rename" => {
+            e.rename_device(arg("device"), arg("name"))
+                .map(|()| LocalReply::Result {
+                    output: Some(json!({})),
+                    message: Some(format!("renamed to {}", arg("name").trim())),
+                })
+        }
+        other => Ok(failed(format!("unknown command: {other}"))),
+    };
+    match result {
+        Ok(reply) => {
+            if cmd != "devices.list"
+                && let Some(relay) = &services.relay
+            {
+                relay.send(LinkCmd::UploadDevices);
+            }
+            reply
+        }
+        Err(e) => failed(format!("{e:#}")),
+    }
+}
+
+/// `rca pair`: opens a ticket, shows the link, and relays the confirmation.
+async fn pair(
+    services: &Services,
+    lines: &mut Lines,
+    wr: &mut OwnedWriteHalf,
+) -> anyhow::Result<()> {
+    let (Some(relay), Some(url), Some(keys)) =
+        (&services.relay, &services.relay_url, &services.keys)
+    else {
+        let reply = LocalReply::PairDone {
+            ok: false,
+            message: "no relay is configured; run rca init --relay <url> and restart the daemon"
+                .into(),
+        };
+        write_json(wr, &reply).await?;
+        return Ok(());
+    };
+    let (ticket, mut events) = services.pairing.open();
+    let hash = rca_proto::ids::sha256(&[&ticket]);
+    relay.send(LinkCmd::Control(rca_proto::frame::Control::PairOpen {
+        hash: rca_proto::ids::b64(&hash),
+        ttl: crate::pairing::TICKET_TTL.as_secs(),
+    }));
+    let link = crate::pairing::link(url, &keys.id_text(), &keys.public(), &ticket);
+    write_json(
+        wr,
+        &LocalReply::PairTicket {
+            link,
+            expires_in: crate::pairing::TICKET_TTL.as_secs(),
+        },
+    )
+    .await?;
+    let deadline = tokio::time::Instant::now()
+        + crate::pairing::TICKET_TTL
+        + Duration::from_secs(PAIR_DECISION_SECS);
+    let close = |services: &Services| {
+        services.pairing.close(&ticket);
+        relay.send(LinkCmd::Control(rca_proto::frame::Control::PairClose));
+    };
+    loop {
+        tokio::select! {
+            ev = events.recv() => match ev {
+                Some(PairEvent::Candidate { name, model, words, reply }) => {
+                    write_json(wr, &LocalReply::PairCandidate { name, model, words: words.to_vec() }).await?;
+                    // The user's answer, or nothing if `rca pair` went away.
+                    let ok = loop {
+                        match lines.next().await {
+                            Ok(Some(line)) => match serde_json::from_str::<LocalRequest>(&line) {
+                                Ok(LocalRequest::PairConfirm { ok }) => break ok,
+                                _ => continue,
+                            },
+                            _ => break false,
+                        }
+                    };
+                    let _ = reply.send(ok);
+                }
+                Some(PairEvent::Done { ok, message }) => {
+                    write_json(wr, &LocalReply::PairDone { ok, message }).await?;
+                    return Ok(());
+                }
+                None => {
+                    close(services);
+                    return Ok(());
+                }
+            },
+            line = lines.next() => {
+                if !matches!(line, Ok(Some(_))) {
+                    // `rca pair` was interrupted.
+                    close(services);
+                    return Ok(());
+                }
+            }
+            () = tokio::time::sleep_until(deadline) => {
+                close(services);
+                write_json(wr, &LocalReply::PairDone { ok: false, message: "the pairing ticket expired".into() }).await?;
+                return Ok(());
+            }
+        }
+    }
+}
+
+/// How long the terminal waits for a decision after the ticket expired, in seconds.
+const PAIR_DECISION_SECS: u64 = 300;
+
 fn cli(engine: &SharedEngine, cmd: &str, args: &Value) -> LocalReply {
     let mut e = lock(engine);
     match cmd {
@@ -498,25 +703,59 @@ fn cli(engine: &SharedEngine, cmd: &str, args: &Value) -> LocalReply {
     }
 }
 
+/// One client connection: the local dev client's socket, or an encrypted channel over the
+/// relay. Both carry the same JSON messages.
+pub trait ClientIo: Send {
+    /// The next message, or `None` when the client went away. Must be cancel-safe.
+    fn recv(&mut self) -> impl std::future::Future<Output = anyhow::Result<Option<String>>> + Send;
+    fn send(
+        &mut self,
+        msg: &ServerMessage,
+    ) -> impl std::future::Future<Output = anyhow::Result<()>> + Send;
+}
+
+struct LocalIo {
+    lines: Lines,
+    wr: OwnedWriteHalf,
+}
+
+impl ClientIo for LocalIo {
+    async fn recv(&mut self) -> anyhow::Result<Option<String>> {
+        Ok(self.lines.next().await?)
+    }
+
+    async fn send(&mut self, msg: &ServerMessage) -> anyhow::Result<()> {
+        Ok(write_json(&mut self.wr, msg).await?)
+    }
+}
+
 /// Sends the logged events of one session after its cursor, a page at a time, without
 /// holding the engine while writing.
-async fn replay(
+async fn replay<I: ClientIo>(
     engine: &SharedEngine,
-    wr: &mut OwnedWriteHalf,
+    io: &mut I,
     cursors: &mut BTreeMap<String, i64>,
     sid: &str,
 ) -> anyhow::Result<()> {
+    // Bounded: events written meanwhile arrive on the live stream.
+    let upto = lock(engine).last_seq(sid);
     loop {
         let after = cursors.get(sid).copied().unwrap_or(0);
+        if after >= upto {
+            return Ok(());
+        }
         let page = lock(engine).events_page(sid, after);
         if page.is_empty() {
             return Ok(());
         }
         for ev in page {
+            if ev.seq > upto {
+                return Ok(());
+            }
             let cursor = cursors.entry(ev.s.clone()).or_insert(0);
             if ev.seq > *cursor {
                 *cursor = ev.seq;
-                write_json(wr, &ServerMessage::Event(ev)).await?;
+                io.send(&ServerMessage::Event(ev)).await?;
             }
         }
     }
@@ -533,10 +772,20 @@ impl Drop for ClientGuard {
 async fn client(
     engine: SharedEngine,
     device: String,
-    mut lines: Lines,
-    mut wr: OwnedWriteHalf,
+    lines: Lines,
+    wr: OwnedWriteHalf,
 ) -> anyhow::Result<()> {
-    let Some(first) = timeout(Duration::from_secs(30), lines.next())
+    serve_client(engine, device, LocalIo { lines, wr }).await
+}
+
+/// Runs the application protocol for one client: `hello`, the welcome and backlog, then
+/// live events and commands (docs/spec/05-protocol.md#application-messages).
+pub async fn serve_client<I: ClientIo>(
+    engine: SharedEngine,
+    device: String,
+    mut io: I,
+) -> anyhow::Result<()> {
+    let Some(first) = timeout(Duration::from_secs(30), io.recv())
         .await
         .context("no hello")??
     else {
@@ -554,9 +803,9 @@ async fn client(
         let (w, r, c) = e.welcome(&hello);
         (rx, w, r, c)
     };
-    write_json(&mut wr, &ServerMessage::Welcome(welcome)).await?;
+    io.send(&ServerMessage::Welcome(welcome)).await?;
     for (sid, _) in replay_from {
-        replay(&engine, &mut wr, &mut cursors, &sid).await?;
+        replay(&engine, &mut io, &mut cursors, &sid).await?;
     }
     loop {
         tokio::select! {
@@ -567,19 +816,19 @@ async fn client(
                         continue;
                     }
                     *cursor = ev.seq;
-                    write_json(&mut wr, &ServerMessage::Event(ev)).await?;
+                    io.send(&ServerMessage::Event(ev)).await?;
                 }
                 Err(RecvError::Lagged(_)) => {
                     // Fell behind the live stream: catch up from the event log.
                     let mut ids = lock(&engine).session_ids();
                     ids.push(String::new());
                     for sid in ids {
-                        replay(&engine, &mut wr, &mut cursors, &sid).await?;
+                        replay(&engine, &mut io, &mut cursors, &sid).await?;
                     }
                 }
                 Err(RecvError::Closed) => return Ok(()),
             },
-            line = lines.next() => {
+            line = io.recv() => {
                 let Some(line) = line? else { return Ok(()) };
                 if line.trim().is_empty() {
                     continue;
@@ -589,7 +838,7 @@ async fn client(
                     Ok(ClientMessage::Hello(_)) => CommandResult::err("", "bad_request", "hello was already sent"),
                     Err(e) => CommandResult::err("", "bad_request", format!("cannot parse message: {e}")),
                 };
-                write_json(&mut wr, &ServerMessage::Result(reply)).await?;
+                io.send(&ServerMessage::Result(reply)).await?;
             }
         }
     }

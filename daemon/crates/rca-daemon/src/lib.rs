@@ -6,8 +6,11 @@ pub mod config;
 pub mod control;
 pub mod diff;
 pub mod engine;
+pub mod keys;
+pub mod pairing;
 pub mod paths;
 pub mod redact;
+pub mod relay;
 pub mod store;
 pub mod transcript;
 pub mod util;
@@ -32,8 +35,31 @@ pub async fn run(
     let bound = control::bind(paths)?;
     control::ensure_private_dir(&paths.data)?;
     let store = Store::open(&paths.db)?;
+    let relay_url = cfg.relay_url.clone();
     let engine: SharedEngine = Arc::new(Mutex::new(Engine::new(cfg, store)?));
     tracing::info!(socket = %paths.socket.display(), "rca daemon started");
+
+    let keys = keys::HostKeys::load(&paths.data)?.map(Arc::new);
+    let pairing = pairing::Pairing::default();
+    let relay = match (&keys, &relay_url) {
+        (Some(k), Some(url)) => Some(relay::spawn(Arc::new(relay::RelayCtx {
+            engine: engine.clone(),
+            keys: k.clone(),
+            url: url.clone(),
+            pairing: pairing.clone(),
+        }))),
+        (None, Some(_)) => {
+            tracing::warn!("relay.url is set but there are no host keys; run rca init");
+            None
+        }
+        _ => None,
+    };
+    let services = control::Services {
+        relay,
+        relay_url,
+        keys,
+        pairing,
+    };
 
     let maint = engine.clone();
     let maintenance = tokio::spawn(async move {
@@ -48,7 +74,7 @@ pub async fn run(
     });
 
     let result = tokio::select! {
-        r = control::serve(&bound.listener, engine.clone()) => r,
+        r = control::serve(&bound.listener, engine.clone(), services) => r,
         () = shutdown => Ok(()),
     };
     maintenance.abort();

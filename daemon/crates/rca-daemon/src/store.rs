@@ -9,7 +9,23 @@ use rca_proto::{Agent, Event, Origin, SessionStatus, Surface, TurnState};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Serialize, de::DeserializeOwned};
 
-const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_init.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("../migrations/0001_init.sql"),
+    include_str!("../migrations/0002_devices.sql"),
+];
+
+/// A paired device.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceRec {
+    pub id: String,
+    pub name: String,
+    pub model: String,
+    pub sign_key: Vec<u8>,
+    pub box_key: Vec<u8>,
+    pub added_at: i64,
+    pub revoked_at: Option<i64>,
+    pub last_seen_at: Option<i64>,
+}
 
 /// Persisted part of a session.
 #[derive(Debug, Clone, PartialEq)]
@@ -337,6 +353,51 @@ impl Store {
     }
 
     /// Deletes a closed session and everything that belongs to it.
+    pub fn devices(&self) -> rusqlite::Result<Vec<DeviceRec>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, name, model, sign_key, box_key, added_at, revoked_at, last_seen_at
+             FROM devices ORDER BY added_at",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(DeviceRec {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                model: r.get(2)?,
+                sign_key: r.get(3)?,
+                box_key: r.get(4)?,
+                added_at: r.get(5)?,
+                revoked_at: r.get(6)?,
+                last_seen_at: r.get(7)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    pub fn put_device(&mut self, d: &DeviceRec) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT INTO devices (id, name, model, sign_key, box_key, added_at, revoked_at, last_seen_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(id) DO UPDATE SET name = ?2, model = ?3, sign_key = ?4, box_key = ?5,
+               added_at = ?6, revoked_at = ?7, last_seen_at = ?8",
+            params![d.id, d.name, d.model, d.sign_key, d.box_key, d.added_at, d.revoked_at, d.last_seen_at],
+        )?;
+        Ok(())
+    }
+
+    pub fn meta(&self, key: &str) -> rusqlite::Result<Option<String>> {
+        self.conn
+            .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
+            .optional()
+    }
+
+    pub fn set_meta(&mut self, key: &str, value: &str) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = ?2",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
     pub fn purge_session(&mut self, id: &str) -> rusqlite::Result<()> {
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM events WHERE session_id = ?1", [id])?;

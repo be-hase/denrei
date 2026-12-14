@@ -26,7 +26,9 @@ pub fn encode_id(id: &Id) -> String {
 }
 
 pub fn decode_id(s: &str) -> Result<Id, ProtoError> {
-    let bytes = BASE32_NOPAD.decode(s.to_ascii_uppercase().as_bytes()).map_err(|_| ProtoError::Encoding("id"))?;
+    let bytes = BASE32_NOPAD
+        .decode(s.to_ascii_uppercase().as_bytes())
+        .map_err(|_| ProtoError::Encoding("id"))?;
     bytes.try_into().map_err(|_| ProtoError::Encoding("id"))
 }
 
@@ -35,7 +37,9 @@ pub fn b64(bytes: &[u8]) -> String {
 }
 
 pub fn unb64(s: &str) -> Result<Vec<u8>, ProtoError> {
-    BASE64URL_NOPAD.decode(s.as_bytes()).map_err(|_| ProtoError::Encoding("base64"))
+    BASE64URL_NOPAD
+        .decode(s.as_bytes())
+        .map_err(|_| ProtoError::Encoding("base64"))
 }
 
 pub fn pub_bytes(key: &VerifyingKey) -> PubBytes {
@@ -70,7 +74,13 @@ pub fn sha256(parts: &[&[u8]]) -> [u8; 32] {
 
 /// The message signed to authenticate a connection to the relay.
 pub fn relay_auth_message(host_id: &Id, client_id: &Id, challenge: &[u8]) -> Vec<u8> {
-    [b"rca-relay-auth-v1".as_slice(), host_id, client_id, challenge].concat()
+    [
+        b"rca-relay-auth-v1".as_slice(),
+        host_id,
+        client_id,
+        challenge,
+    ]
+    .concat()
 }
 
 /// The message the host signs over the device list it uploads (`list` is the exact JSON text).

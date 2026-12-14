@@ -18,6 +18,31 @@ use tokio::net::unix::OwnedWriteHalf;
 pub struct Options {
     pub history: i64,
     pub raw: bool,
+    /// Connect over the relay as the paired dev device instead of the local socket.
+    pub relay: bool,
+}
+
+/// The connection to the daemon: its local socket, or a channel over the relay.
+enum Conn {
+    Local(Lines, OwnedWriteHalf),
+    Relay(Box<crate::devrelay::RelayConn>),
+}
+
+impl Conn {
+    async fn send(&mut self, msg: &ClientMessage) -> anyhow::Result<()> {
+        match self {
+            Conn::Local(_, wr) => Ok(write_json(wr, msg).await?),
+            Conn::Relay(r) => r.send(msg).await,
+        }
+    }
+
+    /// Cancel-safe.
+    async fn next(&mut self) -> anyhow::Result<Option<String>> {
+        match self {
+            Conn::Local(lines, _) => Ok(lines.next().await?),
+            Conn::Relay(r) => r.next().await,
+        }
+    }
 }
 
 const HELP: &str = "\
@@ -272,7 +297,12 @@ fn indent(s: &str) -> String {
         .join("\n")
 }
 
-async fn connect(paths: &Paths) -> anyhow::Result<(Lines, OwnedWriteHalf)> {
+async fn connect(paths: &Paths, relay: bool) -> anyhow::Result<Conn> {
+    if relay {
+        let (conn, id) = crate::devrelay::connect(&paths.data).await?;
+        let _ = id;
+        return Ok(Conn::Relay(Box::new(conn)));
+    }
     let stream = UnixStream::connect(&paths.socket).await.with_context(|| {
         format!(
             "cannot connect to the rca daemon at {} (is `rca daemon` running?)",
@@ -290,14 +320,10 @@ async fn connect(paths: &Paths) -> anyhow::Result<(Lines, OwnedWriteHalf)> {
         },
     )
     .await?;
-    Ok((Lines::new(rd), wr))
+    Ok(Conn::Local(Lines::new(rd), wr))
 }
 
-async fn hello(
-    lines: &mut Lines,
-    wr: &mut OwnedWriteHalf,
-    resume: Resume,
-) -> anyhow::Result<rca_proto::Welcome> {
+async fn hello(conn: &mut Conn, resume: Resume) -> anyhow::Result<rca_proto::Welcome> {
     let hello = Hello {
         app: AppInfo {
             version: env!("CARGO_PKG_VERSION").into(),
@@ -306,8 +332,8 @@ async fn hello(
         clock: now_ms(),
         resume,
     };
-    write_json(wr, &ClientMessage::Hello(hello)).await?;
-    let line = lines
+    conn.send(&ClientMessage::Hello(hello)).await?;
+    let line = conn
         .next()
         .await?
         .context("the daemon closed the connection")?;
@@ -321,8 +347,8 @@ pub async fn run(opts: Options) -> anyhow::Result<()> {
     let paths = Paths::from_env();
     // First connection: learn the sessions, so the second one can ask for recent history.
     let resume = if opts.history > 0 {
-        let (mut lines, mut wr) = connect(&paths).await?;
-        let w = hello(&mut lines, &mut wr, Resume::default()).await?;
+        let mut conn = connect(&paths, opts.relay).await?;
+        let w = hello(&mut conn, Resume::default()).await?;
         Resume {
             host: None,
             sessions: w
@@ -334,8 +360,8 @@ pub async fn run(opts: Options) -> anyhow::Result<()> {
     } else {
         Resume::default()
     };
-    let (mut lines, mut wr) = connect(&paths).await?;
-    let welcome = hello(&mut lines, &mut wr, resume).await?;
+    let mut conn = connect(&paths, opts.relay).await?;
+    let welcome = hello(&mut conn, resume).await?;
     let mut st = State {
         sessions: welcome
             .sessions
@@ -356,7 +382,7 @@ pub async fn run(opts: Options) -> anyhow::Result<()> {
     let mut stdin = tokio::io::BufReader::new(tokio::io::stdin()).lines();
     loop {
         tokio::select! {
-            line = lines.next() => {
+            line = conn.next() => {
                 let Some(line) = line? else {
                     println!("the daemon closed the connection");
                     return Ok(());
@@ -393,7 +419,7 @@ pub async fn run(opts: Options) -> anyhow::Result<()> {
                         sent_at: now_ms(),
                         op,
                     };
-                    write_json(&mut wr, &ClientMessage::Cmd(cmd)).await?;
+                    conn.send(&ClientMessage::Cmd(cmd)).await?;
                 }
             }
         }

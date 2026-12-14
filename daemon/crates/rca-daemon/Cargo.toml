@@ -8,8 +8,13 @@ rust-version.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+futures-util.workspace = true
+tokio-tungstenite.workspace = true
+url.workspace = true
 humantime.workspace = true
 libc.workspace = true
+p256.workspace = true
+rand_core.workspace = true
 regex.workspace = true
 rusqlite.workspace = true
 serde.workspace = true

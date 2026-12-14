@@ -86,7 +86,10 @@ impl Ephemeral {
     pub fn random(rng: &mut (impl RngCore + CryptoRng)) -> Self {
         let mut nonce = [0u8; 32];
         rng.fill_bytes(&mut nonce);
-        Self { secret: SecretKey::random(rng), nonce }
+        Self {
+            secret: SecretKey::random(rng),
+            nonce,
+        }
     }
 
     fn public(&self) -> [u8; 65] {
@@ -106,8 +109,25 @@ pub enum HostCheck<'a> {
     Ticket(&'a [u8; 32]),
 }
 
-fn th2(mode: Mode, host_id: &Id, device_id: &Id, e_d: &[u8], n_d: &[u8], e_h: &[u8], n_h: &[u8]) -> [u8; 32] {
-    sha256(&[b"rca-hs/1", &[mode as u8], host_id, device_id, e_d, n_d, e_h, n_h])
+fn th2(
+    mode: Mode,
+    host_id: &Id,
+    device_id: &Id,
+    e_d: &[u8],
+    n_d: &[u8],
+    e_h: &[u8],
+    n_h: &[u8],
+) -> [u8; 32] {
+    sha256(&[
+        b"rca-hs/1",
+        &[mode as u8],
+        host_id,
+        device_id,
+        e_d,
+        n_d,
+        e_h,
+        n_h,
+    ])
 }
 
 fn ticket_mac(ticket: &[u8; 32], th3: &[u8; 32]) -> [u8; 32] {
@@ -117,7 +137,8 @@ fn ticket_mac(ticket: &[u8; 32], th3: &[u8; 32]) -> [u8; 32] {
 }
 
 fn ecdh(secret: &SecretKey, peer: &[u8]) -> Result<[u8; 32], ProtoError> {
-    let peer = PublicKey::from_sec1_bytes(peer).map_err(|_| ProtoError::Malformed("ephemeral key"))?;
+    let peer =
+        PublicKey::from_sec1_bytes(peer).map_err(|_| ProtoError::Malformed("ephemeral key"))?;
     let shared = p256::ecdh::diffie_hellman(secret.to_nonzero_scalar(), peer.as_affine());
     Ok((*shared.raw_secret_bytes()).into())
 }
@@ -133,27 +154,51 @@ pub struct DeviceHandshake {
 
 impl DeviceHandshake {
     /// Starts a handshake with a host whose key is pinned. Returns M1.
-    pub fn start(mode: Mode, host_key: VerifyingKey, device_id: Id, eph: Ephemeral) -> (Self, Vec<u8>) {
+    pub fn start(
+        mode: Mode,
+        host_key: VerifyingKey,
+        device_id: Id,
+        eph: Ephemeral,
+    ) -> (Self, Vec<u8>) {
         let host_id = id_of(&host_key);
         let mut m1 = Vec::with_capacity(M1_LEN);
         m1.extend_from_slice(&[MSG_M1, VERSION, mode as u8]);
         m1.extend_from_slice(&device_id);
         m1.extend_from_slice(&eph.public());
         m1.extend_from_slice(&eph.nonce);
-        (Self { mode, host_id, host_key, device_id, eph }, m1)
+        (
+            Self {
+                mode,
+                host_id,
+                host_key,
+                device_id,
+                eph,
+            },
+            m1,
+        )
     }
 
     /// Checks M2 and returns M3 and the channel.
     pub fn finish(self, m2: &[u8], auth: DeviceAuth<'_>) -> Result<(Vec<u8>, Channel), ProtoError> {
         if m2.first() == Some(&MSG_ABORT) {
-            return Err(ProtoError::Aborted(String::from_utf8_lossy(&m2[1..]).into_owned()));
+            return Err(ProtoError::Aborted(
+                String::from_utf8_lossy(&m2[1..]).into_owned(),
+            ));
         }
         if m2.len() != M2_LEN || m2[0] != MSG_M2 {
             return Err(ProtoError::Malformed("m2"));
         }
         let (e_h, n_h, sig_h) = (&m2[1..66], &m2[66..98], &m2[98..162]);
         let e_d = self.eph.public();
-        let th2 = th2(self.mode, &self.host_id, &self.device_id, &e_d, &self.eph.nonce, e_h, n_h);
+        let th2 = th2(
+            self.mode,
+            &self.host_id,
+            &self.device_id,
+            &e_d,
+            &self.eph.nonce,
+            e_h,
+            n_h,
+        );
         verify(&self.host_key, &th2, sig_h)?;
         let th3 = sha256(&[&th2, sig_h]);
         let mut m3 = vec![MSG_M3];
@@ -189,7 +234,11 @@ impl HostHandshake {
     }
 
     /// Answers M1 with M2.
-    pub fn respond(host_key: &SigningKey, m1: &[u8], eph: Ephemeral) -> Result<(Self, Vec<u8>), ProtoError> {
+    pub fn respond(
+        host_key: &SigningKey,
+        m1: &[u8],
+        eph: Ephemeral,
+    ) -> Result<(Self, Vec<u8>), ProtoError> {
         let (mode, device_id) = Self::peek(m1)?;
         let (e_d, n_d) = (&m1[19..84], &m1[84..116]);
         let host_id = id_of(host_key.verifying_key());
@@ -203,7 +252,15 @@ impl HostHandshake {
         m2.extend_from_slice(&e_h);
         m2.extend_from_slice(&eph.nonce);
         m2.extend_from_slice(&sig_h);
-        Ok((Self { mode, device_id, th3, shared }, m2))
+        Ok((
+            Self {
+                mode,
+                device_id,
+                th3,
+                shared,
+            },
+            m2,
+        ))
     }
 
     /// Checks M3 and returns the channel.
@@ -222,7 +279,8 @@ impl HostHandshake {
             (Mode::Pairing, HostCheck::Ticket(t)) => {
                 let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(t).expect("any key length");
                 mac.update(&self.th3);
-                mac.verify_slice(proof).map_err(|_| ProtoError::BadSignature)?;
+                mac.verify_slice(proof)
+                    .map_err(|_| ProtoError::BadSignature)?;
             }
             _ => return Err(ProtoError::Malformed("check does not match mode")),
         }
@@ -255,11 +313,20 @@ pub struct ChannelKeys {
 
 pub fn derive_keys(shared: &[u8; 32], th3: &[u8; 32]) -> ChannelKeys {
     let hk = Hkdf::<Sha256>::new(Some(th3), shared);
-    let mut keys = ChannelKeys { d2h: [0; 32], h2d: [0; 32], channel_id: [0; 16], resume: [0; 32] };
-    hk.expand(b"rca/1 d2h", &mut keys.d2h).expect("valid length");
-    hk.expand(b"rca/1 h2d", &mut keys.h2d).expect("valid length");
-    hk.expand(b"rca/1 channel id", &mut keys.channel_id).expect("valid length");
-    hk.expand(b"rca/1 resume", &mut keys.resume).expect("valid length");
+    let mut keys = ChannelKeys {
+        d2h: [0; 32],
+        h2d: [0; 32],
+        channel_id: [0; 16],
+        resume: [0; 32],
+    };
+    hk.expand(b"rca/1 d2h", &mut keys.d2h)
+        .expect("valid length");
+    hk.expand(b"rca/1 h2d", &mut keys.h2d)
+        .expect("valid length");
+    hk.expand(b"rca/1 channel id", &mut keys.channel_id)
+        .expect("valid length");
+    hk.expand(b"rca/1 resume", &mut keys.resume)
+        .expect("valid length");
     keys
 }
 
@@ -291,7 +358,13 @@ impl Channel {
     }
 
     fn aad(&self, seq: u64, ack: u64) -> Vec<u8> {
-        [b"rca/1".as_slice(), &self.channel_id, &seq.to_be_bytes(), &ack.to_be_bytes()].concat()
+        [
+            b"rca/1".as_slice(),
+            &self.channel_id,
+            &seq.to_be_bytes(),
+            &ack.to_be_bytes(),
+        ]
+        .concat()
     }
 
     /// Encrypts one application message into a record.
@@ -299,14 +372,21 @@ impl Channel {
         if plaintext.len() > MAX_RECORD_PLAINTEXT {
             return Err(ProtoError::TooLarge);
         }
-        if self.send_seq >= MAX_RECORDS || self.sent_bytes + plaintext.len() as u64 > MAX_KEY_BYTES {
+        if self.send_seq >= MAX_RECORDS || self.sent_bytes + plaintext.len() as u64 > MAX_KEY_BYTES
+        {
             return Err(ProtoError::Exhausted);
         }
         let (seq, ack) = (self.send_seq, self.recv_next);
         let aad = self.aad(seq, ack);
         let ct = self
             .send
-            .encrypt(Nonce::from_slice(&Self::nonce(seq)), Payload { msg: plaintext, aad: &aad })
+            .encrypt(
+                Nonce::from_slice(&Self::nonce(seq)),
+                Payload {
+                    msg: plaintext,
+                    aad: &aad,
+                },
+            )
             .map_err(|_| ProtoError::Crypto)?;
         self.send_seq += 1;
         self.sent_bytes += plaintext.len() as u64;
@@ -344,7 +424,13 @@ impl Channel {
         let aad = self.aad(seq, ack);
         let pt = self
             .recv
-            .decrypt(Nonce::from_slice(&Self::nonce(seq)), Payload { msg: &record[17..], aad: &aad })
+            .decrypt(
+                Nonce::from_slice(&Self::nonce(seq)),
+                Payload {
+                    msg: &record[17..],
+                    aad: &aad,
+                },
+            )
             .map_err(|_| ProtoError::Crypto)?;
         // `ack` is the next seq the peer expects from us: it can't exceed what we sent.
         if ack > self.send_seq {
@@ -391,18 +477,28 @@ mod tests {
     use rand_core::OsRng;
 
     fn pair() -> (SigningKey, SigningKey) {
-        (SigningKey::random(&mut OsRng), SigningKey::random(&mut OsRng))
+        (
+            SigningKey::random(&mut OsRng),
+            SigningKey::random(&mut OsRng),
+        )
     }
 
     #[test]
     fn device_handshake_and_records() {
         let (host, device) = pair();
         let device_id = id_of(device.verifying_key());
-        let (d, m1) = DeviceHandshake::start(Mode::Device, *host.verifying_key(), device_id, Ephemeral::random(&mut OsRng));
+        let (d, m1) = DeviceHandshake::start(
+            Mode::Device,
+            *host.verifying_key(),
+            device_id,
+            Ephemeral::random(&mut OsRng),
+        );
         assert_eq!(HostHandshake::peek(&m1).unwrap(), (Mode::Device, device_id));
         let (h, m2) = HostHandshake::respond(&host, &m1, Ephemeral::random(&mut OsRng)).unwrap();
         let (m3, mut dc) = d.finish(&m2, DeviceAuth::Key(&device)).unwrap();
-        let mut hc = h.finish(&m3, HostCheck::Key(device.verifying_key())).unwrap();
+        let mut hc = h
+            .finish(&m3, HostCheck::Key(device.verifying_key()))
+            .unwrap();
         assert_eq!(dc.channel_id, hc.channel_id);
         assert_eq!(dc.th3, hc.th3);
 
@@ -418,17 +514,27 @@ mod tests {
         let mut bad = dc.seal(b"x").unwrap();
         *bad.last_mut().unwrap() ^= 1;
         assert!(hc.open(&bad).is_err());
-        assert!(matches!(dc.open(&abort("forged")), Err(ProtoError::Malformed(_))));
+        assert!(matches!(
+            dc.open(&abort("forged")),
+            Err(ProtoError::Malformed(_))
+        ));
     }
 
     #[test]
     fn rejects_acks_beyond_what_was_sent() {
         let (host, device) = pair();
         let device_id = id_of(device.verifying_key());
-        let (d, m1) = DeviceHandshake::start(Mode::Device, *host.verifying_key(), device_id, Ephemeral::random(&mut OsRng));
+        let (d, m1) = DeviceHandshake::start(
+            Mode::Device,
+            *host.verifying_key(),
+            device_id,
+            Ephemeral::random(&mut OsRng),
+        );
         let (h, m2) = HostHandshake::respond(&host, &m1, Ephemeral::random(&mut OsRng)).unwrap();
         let (m3, mut dc) = d.finish(&m2, DeviceAuth::Key(&device)).unwrap();
-        let mut hc = h.finish(&m3, HostCheck::Key(device.verifying_key())).unwrap();
+        let mut hc = h
+            .finish(&m3, HostCheck::Key(device.verifying_key()))
+            .unwrap();
         // The host claims to have received a record the device never sent.
         hc.recv_next = 1;
         let r = hc.seal(b"x").unwrap();
@@ -444,14 +550,30 @@ mod tests {
         let other = SigningKey::random(&mut OsRng);
         let device_id = id_of(device.verifying_key());
         // The device pinned a different host key.
-        let (d, m1) = DeviceHandshake::start(Mode::Device, *other.verifying_key(), device_id, Ephemeral::random(&mut OsRng));
+        let (d, m1) = DeviceHandshake::start(
+            Mode::Device,
+            *other.verifying_key(),
+            device_id,
+            Ephemeral::random(&mut OsRng),
+        );
         let (_, m2) = HostHandshake::respond(&host, &m1, Ephemeral::random(&mut OsRng)).unwrap();
-        assert!(matches!(d.finish(&m2, DeviceAuth::Key(&device)), Err(ProtoError::BadSignature)));
+        assert!(matches!(
+            d.finish(&m2, DeviceAuth::Key(&device)),
+            Err(ProtoError::BadSignature)
+        ));
         // The device signs with a key the host doesn't have.
-        let (d, m1) = DeviceHandshake::start(Mode::Device, *host.verifying_key(), device_id, Ephemeral::random(&mut OsRng));
+        let (d, m1) = DeviceHandshake::start(
+            Mode::Device,
+            *host.verifying_key(),
+            device_id,
+            Ephemeral::random(&mut OsRng),
+        );
         let (h, m2) = HostHandshake::respond(&host, &m1, Ephemeral::random(&mut OsRng)).unwrap();
         let (m3, _) = d.finish(&m2, DeviceAuth::Key(&other)).unwrap();
-        assert!(h.finish(&m3, HostCheck::Key(device.verifying_key())).is_err());
+        assert!(
+            h.finish(&m3, HostCheck::Key(device.verifying_key()))
+                .is_err()
+        );
     }
 
     #[test]
@@ -459,7 +581,12 @@ mod tests {
         let (host, device) = pair();
         let ticket = [9u8; 32];
         let device_id = id_of(device.verifying_key());
-        let (d, m1) = DeviceHandshake::start(Mode::Pairing, *host.verifying_key(), device_id, Ephemeral::random(&mut OsRng));
+        let (d, m1) = DeviceHandshake::start(
+            Mode::Pairing,
+            *host.verifying_key(),
+            device_id,
+            Ephemeral::random(&mut OsRng),
+        );
         let (h, m2) = HostHandshake::respond(&host, &m1, Ephemeral::random(&mut OsRng)).unwrap();
         let (m3, dc) = d.finish(&m2, DeviceAuth::Ticket(&ticket)).unwrap();
         let hc = h.finish(&m3, HostCheck::Ticket(&ticket)).unwrap();
@@ -469,7 +596,12 @@ mod tests {
         let proof = pairing_proof(&other, &dc.th3);
         assert!(verify_pairing_proof(&device_id, other.verifying_key(), &hc.th3, &proof).is_err());
 
-        let (d, m1) = DeviceHandshake::start(Mode::Pairing, *host.verifying_key(), device_id, Ephemeral::random(&mut OsRng));
+        let (d, m1) = DeviceHandshake::start(
+            Mode::Pairing,
+            *host.verifying_key(),
+            device_id,
+            Ephemeral::random(&mut OsRng),
+        );
         let (h, m2) = HostHandshake::respond(&host, &m1, Ephemeral::random(&mut OsRng)).unwrap();
         let (m3, _) = d.finish(&m2, DeviceAuth::Ticket(&[1u8; 32])).unwrap();
         assert!(h.finish(&m3, HostCheck::Ticket(&ticket)).is_err());

@@ -29,11 +29,21 @@ pub struct Frame {
 
 impl Frame {
     pub fn data(peer: PeerId, payload: Vec<u8>) -> Self {
-        Self { kind: KIND_DATA, flags: 0, peer, payload }
+        Self {
+            kind: KIND_DATA,
+            flags: 0,
+            peer,
+            payload,
+        }
     }
 
     pub fn control(peer: PeerId, msg: &Control) -> Self {
-        Self { kind: KIND_CONTROL, flags: 0, peer, payload: serde_json::to_vec(msg).expect("serializable") }
+        Self {
+            kind: KIND_CONTROL,
+            flags: 0,
+            peer,
+            payload: serde_json::to_vec(msg).expect("serializable"),
+        }
     }
 
     /// Callers keep payloads within `MAX_PAYLOAD`: records are at most 256 KiB plus 33 bytes.
@@ -150,14 +160,30 @@ mod tests {
 
     #[test]
     fn frame_round_trip() {
-        let f = Frame { kind: KIND_DATA, flags: FLAG_PAIRING, peer: [3; 16], payload: vec![1, 2, 3] };
+        let f = Frame {
+            kind: KIND_DATA,
+            flags: FLAG_PAIRING,
+            peer: [3; 16],
+            payload: vec![1, 2, 3],
+        };
         assert_eq!(Frame::decode(&f.encode()).unwrap(), f);
-        let c = Frame::control([0; 16], &Control::Peer { peer: "p".into(), device: None, online: true, pairing: false });
+        let c = Frame::control(
+            [0; 16],
+            &Control::Peer {
+                peer: "p".into(),
+                device: None,
+                online: true,
+                pairing: false,
+            },
+        );
         assert_eq!(
             String::from_utf8(c.payload.clone()).unwrap(),
             r#"{"t":"peer","peer":"p","online":true,"pairing":false}"#
         );
-        assert!(matches!(c.control_msg().unwrap(), Control::Peer { online: true, .. }));
+        assert!(matches!(
+            c.control_msg().unwrap(),
+            Control::Peer { online: true, .. }
+        ));
         assert!(Frame::decode(&[1, 0]).is_err());
     }
 }

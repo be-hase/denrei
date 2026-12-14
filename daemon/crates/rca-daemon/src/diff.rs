@@ -215,8 +215,14 @@ mod tests {
     fn diff_is_masked_and_reads_only_for_edits() {
         let r = crate::redact::Redactor::new(&[]).unwrap();
         let mask = |t: &str| r.text(t);
-        let key = "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\nBBBB\n-----END OPENSSH PRIVATE KEY-----\n";
-        let diff = tool_diff("Write", &json!({"file_path": "/nonexistent/k", "content": key}), &mask).unwrap();
+        let key =
+            "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\nBBBB\n-----END OPENSSH PRIVATE KEY-----\n";
+        let diff = tool_diff(
+            "Write",
+            &json!({"file_path": "/nonexistent/k", "content": key}),
+            &mask,
+        )
+        .unwrap();
         assert!(!diff.contains("AAAA"), "{diff}");
         assert!(tool_diff("Read", &json!({"file_path": "/dev/zero"}), &mask).is_none());
     }
@@ -233,7 +239,8 @@ mod tests {
         let input = json!({"file_path": fifo, "old_string": "a", "new_string": "b"});
         // Without a writer, a blocking open would hang here. The FIFO is treated as unreadable.
         let missing = json!({"file_path": "/nonexistent/x", "old_string": "a", "new_string": "b"});
-        let expected = tool_diff("Edit", &missing, &mask).map(|d| d.replace("/nonexistent/x", fifo.to_str().unwrap()));
+        let expected = tool_diff("Edit", &missing, &mask)
+            .map(|d| d.replace("/nonexistent/x", fifo.to_str().unwrap()));
         assert_eq!(tool_diff("Edit", &input, &mask), expected);
         std::fs::remove_dir_all(&dir).unwrap();
     }

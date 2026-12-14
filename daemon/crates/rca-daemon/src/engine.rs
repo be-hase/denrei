@@ -192,9 +192,13 @@ impl Session {
         )
     }
 
-    /// Approvals shown on devices that are still pending (open, or handed back to the PC).
+    /// Approvals still pending: open on devices, handed back to the PC, or shown only at the
+    /// PC. A deferred stop waits for them.
     fn open_or_handed_back(&self) -> usize {
-        self.approvals.iter().filter(|a| a.n.is_some()).count()
+        self.approvals
+            .iter()
+            .filter(|a| a.n.is_some() || !a.device_open)
+            .count()
     }
 
     fn open_approval(&self) -> Option<&Approval> {
@@ -212,6 +216,8 @@ pub struct Engine {
     host_seq: i64,
     events: broadcast::Sender<Event>,
     pending_events: Vec<Event>,
+    /// Approval answers, released to the waiting hooks only once the decision is stored.
+    outbox: Vec<(oneshot::Sender<PermOutcome>, PermOutcome)>,
     ops: Vec<StoreOp>,
     dirty: HashSet<String>,
     next_id: u64,
@@ -344,6 +350,7 @@ impl Engine {
             host_seq,
             events,
             pending_events: Vec::new(),
+            outbox: Vec::new(),
             ops: Vec::new(),
             dirty: HashSet::new(),
             next_id: 1,
@@ -362,6 +369,14 @@ impl Engine {
 
     pub fn subscribe(&self) -> broadcast::Receiver<Event> {
         self.events.subscribe()
+    }
+
+    pub fn host_name(&self) -> &str {
+        &self.cfg.host_name
+    }
+
+    pub fn relay_url(&self) -> Option<&str> {
+        self.cfg.relay_url.as_deref()
     }
 
     pub fn client_connected(&mut self, delta: isize) {
@@ -527,11 +542,13 @@ impl Engine {
     /// Writes everything the current operation changed in one transaction, then publishes
     /// its events.
     fn commit(&mut self) {
-        if self.stopped {
-            // Shutting down: another daemon may own the database now.
+        if self.stopped || self.store_failed {
+            // Shutting down (another daemon may own the database now), or the database
+            // failed: nothing more is written, announced or answered.
             self.dirty.clear();
             self.ops.clear();
             self.pending_events.clear();
+            self.outbox.clear();
             return;
         }
         let dirty: Vec<String> = self.dirty.drain().collect();
@@ -556,16 +573,20 @@ impl Engine {
         }
         self.dirty.clear();
         let ops = std::mem::take(&mut self.ops);
-        match self.store.apply(&ops) {
-            Ok(()) => {}
-            Err(e) => {
-                // Sticky: memory and the database now disagree until the daemon restarts.
-                tracing::error!(error = %e, "store write failed");
-                self.store_failed = true;
-            }
+        if let Err(e) = self.store.apply(&ops) {
+            // Sticky: memory and the database now disagree until the daemon restarts.
+            // Unstored events and decisions are dropped: waiting hooks fall back to the PC.
+            tracing::error!(error = %e, "store write failed");
+            self.store_failed = true;
+            self.pending_events.clear();
+            self.outbox.clear();
+            return;
         }
         for ev in self.pending_events.drain(..) {
             let _ = self.events.send(ev);
+        }
+        for (tx, outcome) in self.outbox.drain(..) {
+            let _ = tx.send(outcome);
         }
     }
 
@@ -866,6 +887,9 @@ impl Engine {
     // ---------------------------------------------------------------- hooks
 
     pub fn hook(&mut self, call: HookCall) -> HookReply {
+        if self.stopped {
+            return HookReply::Done(None);
+        }
         let reply = self.hook_inner(call);
         self.commit();
         reply
@@ -930,7 +954,10 @@ impl Engine {
         if !matches!(event, "PreToolUse" | "PermissionRequest") {
             return None;
         }
-        if !matches!(s_str(input, "tool_name"), Some("Write" | "Edit" | "MultiEdit")) {
+        if !matches!(
+            s_str(input, "tool_name"),
+            Some("Write" | "Edit" | "MultiEdit")
+        ) {
             return None;
         }
         let sid = session_key(agent, input)?;
@@ -1030,19 +1057,29 @@ impl Engine {
             return None;
         }
         let turn = self.sessions.get(sid)?.rec.turn;
+        let prompt = s_str(input, "prompt").unwrap_or("").to_owned();
+        let is_user = s_str(input, "source").is_none_or(|src| src == "user")
+            && !prompt.trim_start().starts_with("<task-notification>");
         if !self.rc_is_on(sid) {
             // New input at the PC confirms a stop that was still pending.
             if turn == TurnState::Stopping {
                 self.set_turn(sid, TurnState::Idle, None);
+            }
+            let s = self.sessions.get_mut(sid)?;
+            let leftover = s.rec.stop_requested || !s.approvals.is_empty();
+            if is_user && leftover && (pid.is_none() || pid != s.rec.turn_prompt_id) {
+                // A new turn: what the previous one left (a deferred stop, requests answered
+                // at the PC) no longer applies to it.
+                s.rec.stop_requested = false;
+                s.inflight.clear();
+                self.dirty.insert(sid.to_owned());
+                self.close_approvals(sid, ApprovalResolution::Pc);
             }
             return None;
         }
         if self.check_unsafe(sid, input) {
             return None;
         }
-        let prompt = s_str(input, "prompt").unwrap_or("").to_owned();
-        let is_user = s_str(input, "source").is_none_or(|src| src == "user")
-            && !prompt.trim_start().starts_with("<task-notification>");
         if !is_user {
             // Background notifications are not the user taking over.
             return None;
@@ -1199,6 +1236,10 @@ impl Engine {
     }
 
     fn on_pre_tool(&mut self, sid: &str, input: &Value, diff: Option<String>) -> Option<Value> {
+        if self.is_stale_hook(sid, input) {
+            // A late hook of an earlier turn must not change the current one.
+            return None;
+        }
         let s = self.sessions.get_mut(sid)?;
         if s.rec.stop_requested && s.open_or_handed_back() == 0 {
             // A stop deferred behind a PC approval takes effect now, even if rc is off.
@@ -1302,11 +1343,18 @@ impl Engine {
         None
     }
 
-    fn on_permission_request(&mut self, sid: &str, input: &Value, diff: Option<String>) -> HookReply {
+    fn on_permission_request(
+        &mut self,
+        sid: &str,
+        input: &Value,
+        diff: Option<String>,
+    ) -> HookReply {
         let Some(s) = self.sessions.get(sid) else {
             return HookReply::Done(None);
         };
-        if s.rec.turn == TurnState::Stopping {
+        if s.rec.turn == TurnState::Stopping || s.rec.stop_requested {
+            // A stop is underway (or waiting for the PC's answer to another request): nothing
+            // new is approved, from devices or by waiting.
             return HookReply::Done(Some(permission_output(&PermOutcome::Deny {
                 message: STOP_REASON.into(),
             })));
@@ -1328,6 +1376,19 @@ impl Engine {
             .cloned();
         let key = self.next_id();
         let summary = self.masked_summary(&tool, &tool_input);
+        // What the approval event carries, as sent: masked, JSON-escaped, plus room for the
+        // envelope and its other fields.
+        let json_len = |t: &str| serde_json::to_string(t).map_or(t.len(), |j| j.len());
+        let size = self.masked(&tool_input).to_string().len()
+            + diff.as_deref().map_or(0, json_len)
+            + if tool == "Bash" {
+                s_str(&tool_input, "command").map_or(0, json_len)
+            } else {
+                0
+            }
+            + suggestions.as_ref().map_or(0, |v| v.to_string().len())
+            + json_len(&summary)
+            + 4096;
         let s = self.sessions.get_mut(sid).expect("rc on");
         let matches: Vec<&InflightTool> = s
             .inflight
@@ -1341,7 +1402,6 @@ impl Engine {
         };
         // Devices answer only what they can show in full, within one message.
         let omitted_input = omitted(input).iter().any(|p| p.starts_with("/tool_input"));
-        let size = tool_input.to_string().len() + diff.as_ref().map_or(0, String::len);
         if omitted_input || size > MAX_APPROVAL_INPUT {
             // Kept, never shown: a stop requested meanwhile waits for the PC's answer.
             s.approvals.push(Approval {
@@ -1618,7 +1678,12 @@ impl Engine {
 
     /// The hook acknowledged, but its result couldn't be written: delivery is unknown.
     pub fn delivery_unknown(&mut self, d: &Delivery) {
-        if self.sessions.get(&d.sid).and_then(|s| s.rec.delivery_command_id.as_deref()) == Some(d.command_id.as_str()) {
+        if self
+            .sessions
+            .get(&d.sid)
+            .and_then(|s| s.rec.delivery_command_id.as_deref())
+            == Some(d.command_id.as_str())
+        {
             self.report_unknown_delivery(&d.sid);
             self.commit();
         }
@@ -1755,7 +1820,11 @@ impl Engine {
 
     pub fn command(&mut self, device: &str, cmd: &Command) -> CommandResult {
         let storage_error = |cmd: &Command| {
-            let mut r = CommandResult::err(&cmd.command_id, "storage", "the rca daemon can't write its database");
+            let mut r = CommandResult::err(
+                &cmd.command_id,
+                "storage",
+                "the rca daemon can't write its database",
+            );
             r.id = cmd.id.clone();
             r
         };
@@ -1775,6 +1844,9 @@ impl Engine {
                 return storage_error(cmd);
             }
         }
+        if self.stopped {
+            return storage_error(cmd);
+        }
         let mut result = self.command_inner(device, cmd);
         result.command_id = cmd.command_id.clone();
         self.ops.push(StoreOp::CommandSeen {
@@ -1784,8 +1856,9 @@ impl Engine {
         });
         self.commit();
         if self.store_failed {
-            // The effect happened in memory but wasn't recorded; say so.
+            // The effect happened in memory but wasn't recorded: report failure, not success.
             tracing::error!(command_id = %cmd.command_id, "command result not persisted");
+            return storage_error(cmd);
         }
         result.id = cmd.id.clone();
         result
@@ -1987,7 +2060,11 @@ impl Engine {
         }
         if now_ms() >= s.approvals[pos].wait_until {
             self.hand_back_approvals(sid);
-            return CommandResult::err(id, "handed_back", "the wait for this request ended; answer it at the PC");
+            return CommandResult::err(
+                id,
+                "handed_back",
+                "the wait for this request ended; answer it at the PC",
+            );
         }
         let mut a = s.approvals.remove(pos);
         let mut message = None;
@@ -2028,13 +2105,20 @@ impl Engine {
                     .unwrap_or_else(|| "Denied from rca.".into()),
             },
         };
-        let delivered = a.tx.take().is_some_and(|tx| tx.send(outcome).is_ok());
-        if !delivered {
+        let waiting = a.tx.as_ref().is_some_and(|tx| !tx.is_closed());
+        if waiting {
+            let tx = a.tx.take().expect("checked");
+            self.outbox.push((tx, outcome));
+        } else {
             // The hook is gone; Claude asks at the PC.
             let s = self.sessions.get_mut(sid).expect("checked");
             s.approvals.insert(pos.min(s.approvals.len()), a);
             self.hand_back_approvals(sid);
-            return CommandResult::err(id, "handed_back", "the request is no longer waiting; answer it at the PC");
+            return CommandResult::err(
+                id,
+                "handed_back",
+                "the request is no longer waiting; answer it at the PC",
+            );
         }
         a.device_open = false;
         let status = if decision == Decision::Deny {
@@ -2079,14 +2163,13 @@ impl Engine {
         }
         // Requests still answerable from devices are denied with the stop message.
         let mut resolved = Vec::new();
+        let mut stop_denials = Vec::new();
         s.approvals.retain_mut(|a| {
             if !a.device_open {
                 return true;
             }
             if let Some(tx) = a.tx.take() {
-                let _ = tx.send(PermOutcome::Deny {
-                    message: STOP_REASON.into(),
-                });
+                stop_denials.push(tx);
             }
             if let Some(n) = a.n {
                 let mut rec = Self::approval_rec(sid, a, "denied");
@@ -2098,6 +2181,14 @@ impl Engine {
             false
         });
         let handed_back = !s.approvals.is_empty();
+        for tx in stop_denials {
+            self.outbox.push((
+                tx,
+                PermOutcome::Deny {
+                    message: STOP_REASON.into(),
+                },
+            ));
+        }
         for (n, rec) in resolved {
             self.ops.push(StoreOp::Approval(rec));
             self.emit(
@@ -2157,12 +2248,14 @@ impl Engine {
             };
             match self.store.events_after(sid, after, 1) {
                 Ok((_, true)) => {
-                    gaps.insert(sid.to_owned(), "truncated".to_owned());
+                    gaps.entry(sid.to_owned())
+                        .or_insert_with(|| "truncated".to_owned());
                 }
                 Ok(_) => {}
                 Err(e) => {
                     tracing::warn!(error = %e, "reading the event log failed");
-                    gaps.insert(sid.to_owned(), "unavailable".to_owned());
+                    gaps.entry(sid.to_owned())
+                        .or_insert_with(|| "unavailable".to_owned());
                 }
             }
             replay.push((sid.to_owned(), after));
@@ -2176,7 +2269,10 @@ impl Engine {
             let after = from(sid, after, s.rec.last_seq);
             cursors.insert(sid.clone(), after);
         }
-        let host_after = hello.resume.host.map(|after| from("", after, self.host_seq));
+        let host_after = hello
+            .resume
+            .host
+            .map(|after| from("", after, self.host_seq));
         cursors.insert(String::new(), host_after.unwrap_or(self.host_seq));
         let welcome = Welcome {
             host: HostInfo {
@@ -2198,6 +2294,16 @@ impl Engine {
                 tracing::warn!(error = %e, "reading the event log failed");
                 Vec::new()
             }
+        }
+    }
+
+    /// The newest event of a session (`""` for host-wide events). A replay stops there: what
+    /// follows arrives live.
+    pub fn last_seq(&self, sid: &str) -> i64 {
+        if sid.is_empty() {
+            self.host_seq
+        } else {
+            self.sessions.get(sid).map_or(0, |s| s.rec.last_seq)
         }
     }
 
@@ -2234,6 +2340,9 @@ impl Engine {
     /// Hourly: closes sessions idle and off for too long, purges old closed sessions and
     /// prunes the event log.
     pub fn maintenance(&mut self) {
+        if self.stopped || self.store_failed {
+            return;
+        }
         let now = now_ms();
         let close_after = self.cfg.off_session_close_after.as_millis() as i64;
         let retention = self.cfg.closed_session_retention.as_millis() as i64;
@@ -2284,6 +2393,9 @@ impl Engine {
         }
     }
 }
+
+mod devices;
+pub use devices::DeviceList;
 
 #[cfg(test)]
 mod tests;

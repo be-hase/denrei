@@ -44,21 +44,42 @@ pub fn hpke_seal(
     plaintext: &[u8],
     rng: &mut (impl RngCore + CryptoRng),
 ) -> Result<Vec<u8>, ProtoError> {
-    let pk = <Kem as hpke::Kem>::PublicKey::from_bytes(recipient).map_err(|_| ProtoError::Encoding("public key"))?;
-    let (enc, ct) = hpke::single_shot_seal::<AesGcm256, HkdfSha256, Kem, _>(&OpModeS::Base, &pk, info, plaintext, b"", rng)
-        .map_err(|_| ProtoError::Crypto)?;
+    let pk = <Kem as hpke::Kem>::PublicKey::from_bytes(recipient)
+        .map_err(|_| ProtoError::Encoding("public key"))?;
+    let (enc, ct) = hpke::single_shot_seal::<AesGcm256, HkdfSha256, Kem, _>(
+        &OpModeS::Base,
+        &pk,
+        info,
+        plaintext,
+        b"",
+        rng,
+    )
+    .map_err(|_| ProtoError::Crypto)?;
     Ok([enc.to_bytes().as_slice(), &ct].concat())
 }
 
 /// HPKE single-shot open with a P-256 private key (32-byte scalar).
-pub fn hpke_open(recipient_secret: &[u8], info: &[u8], sealed: &[u8]) -> Result<Vec<u8>, ProtoError> {
+pub fn hpke_open(
+    recipient_secret: &[u8],
+    info: &[u8],
+    sealed: &[u8],
+) -> Result<Vec<u8>, ProtoError> {
     if sealed.len() < 65 + 16 {
         return Err(ProtoError::Malformed("sealed"));
     }
-    let sk = <Kem as hpke::Kem>::PrivateKey::from_bytes(recipient_secret).map_err(|_| ProtoError::Encoding("private key"))?;
-    let enc = <Kem as hpke::Kem>::EncappedKey::from_bytes(&sealed[..65]).map_err(|_| ProtoError::Malformed("enc"))?;
-    hpke::single_shot_open::<AesGcm256, HkdfSha256, Kem>(&OpModeR::Base, &sk, &enc, info, &sealed[65..], b"")
-        .map_err(|_| ProtoError::Crypto)
+    let sk = <Kem as hpke::Kem>::PrivateKey::from_bytes(recipient_secret)
+        .map_err(|_| ProtoError::Encoding("private key"))?;
+    let enc = <Kem as hpke::Kem>::EncappedKey::from_bytes(&sealed[..65])
+        .map_err(|_| ProtoError::Malformed("enc"))?;
+    hpke::single_shot_open::<AesGcm256, HkdfSha256, Kem>(
+        &OpModeR::Base,
+        &sk,
+        &enc,
+        info,
+        &sealed[65..],
+        b"",
+    )
+    .map_err(|_| ProtoError::Crypto)
 }
 
 /// Seals a signed payload.
@@ -130,13 +151,63 @@ mod tests {
         let host_sign = SigningKey::random(&mut OsRng);
         let host_box = p256::SecretKey::random(&mut OsRng);
         let device = SigningKey::random(&mut OsRng);
-        let (h, d) = (id_of(host_sign.verifying_key()), id_of(device.verifying_key()));
-        let sealed = seal(Kind::Command, &h, &d, &device, &box_public(&host_box), b"{\"op\":\"turn.stop\"}", &mut OsRng).unwrap();
-        let out = open(Kind::Command, &h, &d, device.verifying_key(), &host_box.to_bytes(), &sealed).unwrap();
+        let (h, d) = (
+            id_of(host_sign.verifying_key()),
+            id_of(device.verifying_key()),
+        );
+        let sealed = seal(
+            Kind::Command,
+            &h,
+            &d,
+            &device,
+            &box_public(&host_box),
+            b"{\"op\":\"turn.stop\"}",
+            &mut OsRng,
+        )
+        .unwrap();
+        let out = open(
+            Kind::Command,
+            &h,
+            &d,
+            device.verifying_key(),
+            &host_box.to_bytes(),
+            &sealed,
+        )
+        .unwrap();
         assert_eq!(out, b"{\"op\":\"turn.stop\"}");
         // Bound to the ids and to the signer.
-        assert!(open(Kind::Command, &d, &h, device.verifying_key(), &host_box.to_bytes(), &sealed).is_err());
-        assert!(open(Kind::Push, &h, &d, device.verifying_key(), &host_box.to_bytes(), &sealed).is_err());
-        assert!(open(Kind::Command, &h, &d, host_sign.verifying_key(), &host_box.to_bytes(), &sealed).is_err());
+        assert!(
+            open(
+                Kind::Command,
+                &d,
+                &h,
+                device.verifying_key(),
+                &host_box.to_bytes(),
+                &sealed
+            )
+            .is_err()
+        );
+        assert!(
+            open(
+                Kind::Push,
+                &h,
+                &d,
+                device.verifying_key(),
+                &host_box.to_bytes(),
+                &sealed
+            )
+            .is_err()
+        );
+        assert!(
+            open(
+                Kind::Command,
+                &h,
+                &d,
+                host_sign.verifying_key(),
+                &host_box.to_bytes(),
+                &sealed
+            )
+            .is_err()
+        );
     }
 }

@@ -69,7 +69,9 @@ pub fn run(agent: Agent, event: &str) -> i32 {
     };
     match exchange(stream, agent, event, input) {
         Ok(true) => {}
-        Ok(false) | Err(_) => block("no answer from the rca daemon. Check `rca doctor`, then try again."),
+        Ok(false) | Err(_) => {
+            block("no answer from the rca daemon. Check `rca doctor`, then try again.")
+        }
     }
     0
 }
@@ -121,7 +123,7 @@ fn exchange(stream: UnixStream, agent: Agent, event: &str, input: Value) -> std:
                 }
                 return Ok(true);
             }
-            Err(_) => return Ok(false),
+            Ok(_) | Err(_) => return Ok(false),
         }
     }
 }

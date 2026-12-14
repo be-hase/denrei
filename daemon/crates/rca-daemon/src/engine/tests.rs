@@ -683,7 +683,10 @@ fn oversized_approval_is_left_to_the_pc() {
         .filter(|b| matches!(b, EventBody::Notice { code, .. } if code == "approval.at_pc"))
         .count();
     assert_eq!(notices, 2);
-    assert!(!evs.iter().any(|b| matches!(b, EventBody::ApprovalRequested { .. })));
+    assert!(
+        !evs.iter()
+            .any(|b| matches!(b, EventBody::ApprovalRequested { .. }))
+    );
 }
 
 #[test]
@@ -692,12 +695,40 @@ fn stop_waits_for_an_approval_shown_only_at_the_pc() {
     let _w = on_and_wait(&mut e);
     assert!(send(&mut e, "go").ok);
     let tool_input = json!({"command": "x".repeat(MAX_APPROVAL_INPUT + 1)});
-    hook(&mut e, "PreToolUse", json!({"tool_name": "Bash", "tool_input": tool_input, "tool_use_id": "t1"}));
-    assert_eq!(done(hook(&mut e, "PermissionRequest", json!({"tool_name": "Bash", "tool_input": tool_input}))), None);
+    hook(
+        &mut e,
+        "PreToolUse",
+        json!({"tool_name": "Bash", "tool_input": tool_input, "tool_use_id": "t1"}),
+    );
+    assert_eq!(
+        done(hook(
+            &mut e,
+            "PermissionRequest",
+            json!({"tool_name": "Bash", "tool_input": tool_input})
+        )),
+        None
+    );
     let r = e.command("dev", &cmd(CommandOp::TurnStop { s: SID.into() }));
     assert!(r.message.unwrap().contains("waiting at the PC"), "deferred");
+    // A parallel request meanwhile is denied, not offered to devices.
+    let out = done(hook(
+        &mut e,
+        "PermissionRequest",
+        json!({"tool_name": "Bash", "tool_input": {"command": "ls"}}),
+    ))
+    .unwrap();
+    assert_eq!(out["hookSpecificOutput"]["decision"]["behavior"], "deny");
     // Allowed at the PC: the tool ran; the next tool is denied by the deferred stop.
-    hook(&mut e, "PostToolUse", json!({"tool_name": "Bash", "tool_use_id": "t1", "tool_response": {}}));
-    let out = done(hook(&mut e, "PreToolUse", json!({"tool_name": "Bash", "tool_input": {"command": "ls"}, "tool_use_id": "t2"}))).unwrap();
+    hook(
+        &mut e,
+        "PostToolUse",
+        json!({"tool_name": "Bash", "tool_use_id": "t1", "tool_response": {}}),
+    );
+    let out = done(hook(
+        &mut e,
+        "PreToolUse",
+        json!({"tool_name": "Bash", "tool_input": {"command": "ls"}, "tool_use_id": "t2"}),
+    ))
+    .unwrap();
     assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "deny");
 }

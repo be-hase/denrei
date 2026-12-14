@@ -9,6 +9,17 @@ pub fn now_ms() -> i64 {
 }
 
 /// Shortens `s` to at most `max` characters, adding an ellipsis when cut.
+/// "3m ago" for a past time in milliseconds.
+pub fn ago(at_ms: i64) -> String {
+    let secs = ((now_ms() - at_ms) / 1000).max(0);
+    match secs {
+        0..60 => format!("{secs}s ago"),
+        60..3600 => format!("{}m ago", secs / 60),
+        3600..86400 => format!("{}h ago", secs / 3600),
+        _ => format!("{}d ago", secs / 86400),
+    }
+}
+
 pub fn truncate_chars(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         return s.to_owned();

@@ -50,20 +50,19 @@ impl Redactor {
         out
     }
 
-    /// Masks every string inside a JSON value except those under the given keys (ids that
-    /// route and correlate messages; a custom pattern must not rewrite them).
+    /// Masks every string inside a JSON value except top-level string fields under the given
+    /// keys (ids that route and correlate messages; a custom pattern must not rewrite them).
+    /// Nested values, such as a tool's input, are always masked whatever their keys.
     pub fn value_keeping(&self, v: &mut Value, keep: &[&str]) {
         match v {
-            Value::String(_) => self.value(v),
-            Value::Array(items) => items.iter_mut().for_each(|i| self.value_keeping(i, keep)),
             Value::Object(map) => {
                 for (k, item) in map.iter_mut() {
                     if !(item.is_string() && keep.contains(&k.as_str())) {
-                        self.value_keeping(item, keep);
+                        self.value(item);
                     }
                 }
             }
-            _ => {}
+            _ => self.value(v),
         }
     }
 
@@ -87,6 +86,19 @@ impl Redactor {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn keeps_only_top_level_routing_fields() {
+        let r = Redactor::new(&["secret-[0-9]+".to_owned()]).unwrap();
+        let mut v = json!({
+            "id": "secret-1",
+            "input": {"id": "secret-2", "list": [{"kind": "secret-3"}]},
+        });
+        r.value_keeping(&mut v, &["id", "kind"]);
+        assert_eq!(v["id"], "secret-1");
+        assert_eq!(v["input"]["id"], REDACTED);
+        assert_eq!(v["input"]["list"][0]["kind"], REDACTED);
+    }
 
     #[test]
     fn masks_known_shapes() {

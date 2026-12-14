@@ -20,7 +20,10 @@ use rca_proto::sealed::{self, Kind, box_public};
 use rca_proto::{fingerprint, ids};
 use serde_json::{Value, json};
 
-const PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../protocol/vectors/rca-1.json");
+const PATH: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../../protocol/vectors/rca-1.json"
+);
 
 fn hex(b: &[u8]) -> String {
     HEXLOWER.encode(b)
@@ -48,7 +51,11 @@ struct TestRng {
 
 impl TestRng {
     fn new(label: &str) -> Self {
-        Self { seed: bytes32(label), counter: 0, buf: Vec::new() }
+        Self {
+            seed: bytes32(label),
+            counter: 0,
+            buf: Vec::new(),
+        }
     }
 }
 
@@ -101,8 +108,14 @@ fn handshake(mode: Mode) -> Value {
     let ticket = bytes32("ticket");
     let host_id = id_of(host.verifying_key());
     let device_id = id_of(device.verifying_key());
-    let e_d = Ephemeral { secret: secret(&format!("{name}/eD")), nonce: bytes32(&format!("{name}/nD")) };
-    let e_h = Ephemeral { secret: secret(&format!("{name}/eH")), nonce: bytes32(&format!("{name}/nH")) };
+    let e_d = Ephemeral {
+        secret: secret(&format!("{name}/eD")),
+        nonce: bytes32(&format!("{name}/nD")),
+    };
+    let e_h = Ephemeral {
+        secret: secret(&format!("{name}/eH")),
+        nonce: bytes32(&format!("{name}/nH")),
+    };
     let (e_d_secret, n_d) = (e_d.secret.clone(), e_d.nonce);
     let (e_h_secret, n_h) = (e_h.secret.clone(), e_h.nonce);
 
@@ -124,12 +137,24 @@ fn handshake(mode: Mode) -> Value {
     let e_h_pub = pub_bytes(&e_h_secret.public_key().into());
     assert_eq!(&m1[19..84], e_d_pub);
     assert_eq!(&m2[1..66], e_h_pub);
-    let th2 = sha256(&[b"rca-hs/1", &[mode as u8], &host_id, &device_id, &e_d_pub, &n_d, &e_h_pub, &n_h]);
+    let th2 = sha256(&[
+        b"rca-hs/1",
+        &[mode as u8],
+        &host_id,
+        &device_id,
+        &e_d_pub,
+        &n_d,
+        &e_h_pub,
+        &n_h,
+    ]);
     let sig_h = &m2[98..162];
     verify(host.verifying_key(), &th2, sig_h).unwrap();
     let th3 = sha256(&[&th2, sig_h]);
     assert_eq!(th3, dc.th3);
-    let shared = p256::ecdh::diffie_hellman(e_d_secret.to_nonzero_scalar(), e_h_secret.public_key().as_affine());
+    let shared = p256::ecdh::diffie_hellman(
+        e_d_secret.to_nonzero_scalar(),
+        e_h_secret.public_key().as_affine(),
+    );
     let shared: [u8; 32] = (*shared.raw_secret_bytes()).into();
     let keys = derive_keys(&shared, &th3);
     assert_eq!(keys.channel_id, dc.channel_id);
@@ -177,7 +202,11 @@ fn exchange(dc: &mut Channel, hc: &mut Channel) -> Value {
         ("d2h", b"after ack"),
     ];
     for (dir, pt) in steps {
-        let (from, to) = if dir == "d2h" { (&mut *dc, &mut *hc) } else { (&mut *hc, &mut *dc) };
+        let (from, to) = if dir == "d2h" {
+            (&mut *dc, &mut *hc)
+        } else {
+            (&mut *hc, &mut *dc)
+        };
         let rec = from.seal(pt).unwrap();
         assert_eq!(to.open(&rec).unwrap().as_deref(), Some(pt));
         out.push(json!({
@@ -198,14 +227,43 @@ fn sealed_vectors() -> Value {
     let host_box = secret("host/box");
     let device_box = secret("device/box");
     let cases = [
-        (Kind::Command, "command", &device, &host_box, br#"{"op":"approval.decide","n":3}"#.as_slice()),
-        (Kind::Push, "push", &host, &device_box, br#"{"t":"approval","n":3}"#.as_slice()),
+        (
+            Kind::Command,
+            "command",
+            &device,
+            &host_box,
+            br#"{"op":"approval.decide","n":3}"#.as_slice(),
+        ),
+        (
+            Kind::Push,
+            "push",
+            &host,
+            &device_box,
+            br#"{"t":"approval","n":3}"#.as_slice(),
+        ),
     ];
     let mut out = Vec::new();
     for (kind, name, signer, recipient, payload) in cases {
         let mut rng = TestRng::new(&format!("sealed/{name}"));
-        let sealed = sealed::seal(kind, &host_id, &device_id, signer, &box_public(recipient), payload, &mut rng).unwrap();
-        let opened = sealed::open(kind, &host_id, &device_id, signer.verifying_key(), &recipient.to_bytes(), &sealed).unwrap();
+        let sealed = sealed::seal(
+            kind,
+            &host_id,
+            &device_id,
+            signer,
+            &box_public(recipient),
+            payload,
+            &mut rng,
+        )
+        .unwrap();
+        let opened = sealed::open(
+            kind,
+            &host_id,
+            &device_id,
+            signer.verifying_key(),
+            &recipient.to_bytes(),
+            &sealed,
+        )
+        .unwrap();
         assert_eq!(opened, payload);
         out.push(json!({
             "kind": name,
@@ -236,8 +294,19 @@ fn relay_vectors() -> Value {
     let list_msg = device_list_message(&host_id, &list);
     let peer: [u8; 16] = bytes32("peer")[..16].try_into().unwrap();
     let data = Frame::data(peer, b"\x04payload".to_vec());
-    let pairing = Frame { flags: rca_proto::frame::FLAG_PAIRING, ..Frame::data(peer, b"\x01m1".to_vec()) };
-    let ctl = Frame::control(peer, &Control::Peer { peer: encode_id(&peer), device: Some(encode_id(&device_id)), online: true, pairing: false });
+    let pairing = Frame {
+        flags: rca_proto::frame::FLAG_PAIRING,
+        ..Frame::data(peer, b"\x01m1".to_vec())
+    };
+    let ctl = Frame::control(
+        peer,
+        &Control::Peer {
+            peer: encode_id(&peer),
+            device: Some(encode_id(&device_id)),
+            online: true,
+            pairing: false,
+        },
+    );
     json!({
         "challenge": hex(&challenge),
         "host_auth_message": hex(&host_auth),
@@ -282,10 +351,14 @@ fn vectors_match_the_checked_in_file() {
         std::fs::write(PATH, &text).unwrap();
         return;
     }
-    let on_disk = std::fs::read_to_string(PATH).expect("run with RCA_UPDATE_VECTORS=1 to create the vectors");
+    let on_disk =
+        std::fs::read_to_string(PATH).expect("run with RCA_UPDATE_VECTORS=1 to create the vectors");
     let on_disk: Value = serde_json::from_str(&on_disk).unwrap();
     check_invalid_frames(&on_disk);
-    assert!(on_disk == built, "protocol/vectors/rca-1.json is out of date; rerun with RCA_UPDATE_VECTORS=1 and review the diff");
+    assert!(
+        on_disk == built,
+        "protocol/vectors/rca-1.json is out of date; rerun with RCA_UPDATE_VECTORS=1 and review the diff"
+    );
 }
 
 #[test]
@@ -302,7 +375,15 @@ fn checked_in_sealed_vectors_open() {
             "command" => (Kind::Command, &device),
             _ => (Kind::Push, &host),
         };
-        let out = sealed::open(kind, &host_id, &device_id, sender.verifying_key(), &unhex("recipient_box_secret"), &unhex("sealed")).unwrap();
+        let out = sealed::open(
+            kind,
+            &host_id,
+            &device_id,
+            sender.verifying_key(),
+            &unhex("recipient_box_secret"),
+            &unhex("sealed"),
+        )
+        .unwrap();
         assert_eq!(out, unhex("payload"));
     }
 }
