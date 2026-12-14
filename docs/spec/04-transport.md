@@ -60,7 +60,8 @@ u8  flags         bit 0: the peer is a pairing connection (set by the relay)
 
 - The relay gives each device connection a random 16-byte peer id, because one device may have several connections (the app and an extension) and a pairing device has no id yet. The daemon addresses frames by peer id; on device connections the field is zero.
 - The maximum payload is 512 KiB, safely below the platform's message size limit. Larger application messages are split into chunks by the protocol layer.
-- The relay enforces rate limits per device (shared by its connections), per pairing connection and for the daemon (default 50 frames/s, 4 MiB/s), and closes connections that exceed them.
+- The relay enforces rate limits per device (shared by its connections) and per pairing connection (50 frames/s, 4 MiB/s), and for the daemon, which carries every device's traffic (500 frames/s, 16 MiB/s). It closes connections that exceed them. The daemon paces its writes below its limit.
+- Keepalive: an endpoint sends the text message `ping` every 30 s and the relay answers `pong` (without waking the room). The daemon reconnects when it hears nothing from the relay for 75 s, or when a write doesn't complete within 20 s.
 - Per host, at most 64 connections are open and at most 16 are still authenticating; further upgrades get `429`. A device keeps at most 4 connections; a fifth replaces the oldest.
 - A relay serves only the host ids listed in `RCA_HOSTS` and refuses everything until it is set (`*` allows any host, for local development).
 
@@ -74,15 +75,16 @@ Control messages (`t` is the type; binary values are base64url without padding, 
 | `ready` | relay → endpoint | `peer` (devices) | Authenticated |
 | `peer` | relay → daemon | `peer`, `device`, `online`, `pairing` | A device connection came or went. Sent for every connection already open when the daemon connects |
 | `host` | relay → device | `online` | Whether the daemon is connected |
-| `devices` | daemon → relay | `list`, `sig` | Upload the signed device list ([06-security](06-security.md#relay-authorization)). Connections of devices no longer in it are closed |
+| `devices` | daemon → relay | `list`, `sig` | Upload the signed device list ([06-security](06-security.md#relay-authorization)). Connections of devices no longer in it are closed. A list that isn't newer than the one held is ignored |
 | `pair_open` | daemon → relay | `hash`, `ttl` | Open the pairing ticket (at most 300 s) |
 | `pair_close` | daemon → relay | | Drop the open ticket |
 | `kick` | daemon → relay | `peer` | Close one device connection |
-| `ack` | relay → daemon | `what` | Request done |
+| `ack` | relay → daemon | `what`, `version` (for `devices`) | Request done. For `devices`, `version` is the list version the relay holds now: the one sent, or a newer one it kept. A version the daemon never sent means the relay holds a list from an earlier database; the daemon moves its version past it and uploads again |
 | `error` | relay → endpoint | `code`, `peer`, `message` | `unauthorized`, `peer_offline`, `host_offline`, `busy`, `bad_request`, `timeout` |
 
 WebSocket close codes from the relay: 4001 replaced, 4003 unauthorized or revoked, 4008 rate limit, 4009 kicked, 4010 timeout.
-- The relay enforces per-device rate limits (default 50 frames/s, 4 MiB/s) and closes misbehaving connections.
+
+Revocation takes effect twice: the relay closes the device's connections when it gets the new list, and the daemon disconnects them itself and checks before every command that the device is still paired.
 
 ## Connection lifecycle (device)
 

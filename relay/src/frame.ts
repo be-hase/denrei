@@ -52,7 +52,7 @@ export type Control =
   | { t: "pair_close" }
   | { t: "kick"; peer: string }
   | { t: "error"; code: string; peer?: string; message?: string }
-  | { t: "ack"; what?: string };
+  | { t: "ack"; what?: string; version?: number };
 
 export function control(msg: Control, peer: Uint8Array = NO_PEER): Uint8Array {
   return encode({ kind: KIND_CONTROL, flags: 0, peer, payload: new TextEncoder().encode(JSON.stringify(msg)) });

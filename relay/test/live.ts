@@ -44,6 +44,11 @@ class Conn {
     this.ws = new WebSocket(url);
     this.ws.binaryType = "arraybuffer";
     this.ws.onmessage = (e) => {
+      if (typeof e.data === "string") {
+        this.inbox.push({ kind: -1, flags: 0, peer: new Uint8Array(16), payload: new TextEncoder().encode(e.data) });
+        this.waiters.splice(0).forEach((w) => w());
+        return;
+      }
       const f = decode(new Uint8Array(e.data as ArrayBuffer))!;
       const m: Msg = { ...f };
       if (f.kind === KIND_CONTROL) m.json = JSON.parse(new TextDecoder().decode(f.payload));
@@ -154,8 +159,13 @@ async function main() {
     h.send(control({ t: "devices", list, sig: b64(await sign(other, deviceListMessage(host.id, list))) }));
     assert.equal((await h.ctl("error")).json!.message, "bad signature");
   }
-  assert.equal((await uploadDevices(h, host, 1, [{ key: dev }])).json!.t, "ack");
-  assert.equal((await uploadDevices(h, host, 1, [{ key: dev }])).json!.message, "stale version");
+  assert.equal((await uploadDevices(h, host, 2, [{ key: dev }])).json!.version, 2);
+  // Not newer: the ack names the version the relay keeps.
+  assert.equal((await uploadDevices(h, host, 1, [{ key: dev }])).json!.version, 2);
+
+  // Keepalive: a text "ping" is answered with "pong".
+  h.ws.send("ping");
+  assert.equal(text(await h.next((m) => m.kind === -1)), "pong");
 
   // Device connects; frames flow both ways.
   const d = await connectDevice(host, dev);
@@ -255,14 +265,14 @@ async function main() {
   // Revocation closes the device's connections.
   const dr = await connectDevice(host, dev);
   const drPeer = (await dr.ctl("ready")).json!.peer;
-  assert.equal((await uploadDevices(h2, host, 2, [{ key: dev, revoked: true }])).json!.t, "ack");
+  assert.equal((await uploadDevices(h2, host, 3, [{ key: dev, revoked: true }])).json!.t, "ack");
   assert.equal(await dr.waitClose(), 4003);
   await h2.next((m) => m.json?.t === "peer" && m.json.online === false && m.json.peer === drPeer);
   const d2 = await connectDevice(host, dev);
   assert.equal((await d2.ctl("error")).json!.code, "unauthorized");
 
   // Daemon goes away: devices learn it.
-  assert.equal((await uploadDevices(h2, host, 3, [{ key: dev }])).json!.t, "ack");
+  assert.equal((await uploadDevices(h2, host, 4, [{ key: dev }])).json!.t, "ack");
   const d3 = await connectDevice(host, dev);
   await d3.ctl("ready");
   assert.equal((await d3.ctl("host")).json!.online, true);

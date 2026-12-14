@@ -1629,8 +1629,16 @@ impl Engine {
     /// The hook acknowledged an instruction. Returns the hook output, or `None` if the
     /// instruction was withdrawn in the meantime (stop, rc off).
     pub fn confirm_delivery(&mut self, d: &Delivery) -> Option<Value> {
+        if self.stopped || self.store_failed {
+            return None;
+        }
         let out = self.confirm_delivery_inner(d);
         self.commit();
+        if self.store_failed {
+            // Not recorded as delivered: it stays queued on disk, so it must not run now and
+            // again after a restart.
+            return None;
+        }
         out
     }
 
@@ -2395,7 +2403,7 @@ impl Engine {
 }
 
 mod devices;
-pub use devices::DeviceList;
+pub use devices::{DeviceList, check_device_name};
 
 #[cfg(test)]
 mod tests;

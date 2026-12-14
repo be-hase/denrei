@@ -80,6 +80,11 @@ impl Identity {
 pub struct RelayConn {
     ws: Ws,
     channel: Channel,
+    /// Records received since the last record sent (which carries the ack).
+    unacked: u64,
+    ack_due: Option<tokio::time::Instant>,
+    /// A sealed ack-only record not yet written: always written before anything newer.
+    pending_ack: Option<Vec<u8>>,
 }
 
 async fn recv_frame(ws: &mut Ws) -> anyhow::Result<Option<Frame>> {
@@ -161,20 +166,60 @@ async fn handshake(
 }
 
 impl RelayConn {
+    /// Writes a pending ack-only record. Written again if interrupted: the daemon drops the
+    /// duplicate, while a lost record would leave a gap.
+    async fn flush_ack(&mut self) -> anyhow::Result<()> {
+        if let Some(r) = self.pending_ack.clone() {
+            send_data(&mut self.ws, r).await?;
+            self.pending_ack = None;
+        }
+        Ok(())
+    }
+
+    fn seal_ack(&mut self) -> anyhow::Result<()> {
+        if self.pending_ack.is_none() {
+            self.pending_ack = Some(self.channel.seal(b"")?);
+        }
+        self.unacked = 0;
+        self.ack_due = None;
+        Ok(())
+    }
+
     pub async fn send(&mut self, msg: &ClientMessage) -> anyhow::Result<()> {
+        self.flush_ack().await?;
         let record = self.channel.seal(&serde_json::to_vec(msg)?)?;
+        self.unacked = 0;
+        self.ack_due = None;
         send_data(&mut self.ws, record).await
     }
 
     /// The next application message. Relay notices are printed. Cancel-safe.
     pub async fn next(&mut self) -> anyhow::Result<Option<String>> {
         loop {
-            let Some(f) = recv_frame(&mut self.ws).await? else {
+            self.flush_ack().await?;
+            let due = self.ack_due;
+            let f = tokio::select! {
+                f = recv_frame(&mut self.ws) => f?,
+                () = tokio::time::sleep_until(due.unwrap_or_else(tokio::time::Instant::now)), if due.is_some() => {
+                    self.seal_ack()?;
+                    continue;
+                }
+            };
+            let Some(f) = f else {
                 return Ok(None);
             };
             match f.kind {
                 KIND_DATA => match self.channel.open(&f.payload)? {
-                    Some(pt) if !pt.is_empty() => return Ok(Some(String::from_utf8(pt)?)),
+                    Some(pt) if !pt.is_empty() => {
+                        self.unacked += 1;
+                        if self.unacked >= 32 {
+                            self.seal_ack()?;
+                        } else if self.ack_due.is_none() {
+                            self.ack_due =
+                                Some(tokio::time::Instant::now() + Duration::from_secs(1));
+                        }
+                        return Ok(Some(String::from_utf8(pt)?));
+                    }
                     _ => {}
                 },
                 _ => match f.control_msg()? {
@@ -241,7 +286,16 @@ pub async fn connect(dir: &Path) -> anyhow::Result<(RelayConn, Identity)> {
         DeviceAuth::Key(&key),
     )
     .await?;
-    Ok((RelayConn { ws, channel }, id))
+    Ok((
+        RelayConn {
+            ws,
+            channel,
+            unacked: 0,
+            ack_due: None,
+            pending_ack: None,
+        },
+        id,
+    ))
 }
 
 /// Pairs a new dev device from a pairing link.

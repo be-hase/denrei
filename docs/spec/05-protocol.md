@@ -28,7 +28,7 @@ u64  ack         the next seq expected from the peer: every seq below it was rec
 
 Integers are big-endian. `ack` is exclusive: `ack = 3` acknowledges seq 0, 1 and 2. A record whose `ack` is above the number of records the receiver has sent is invalid. A record with an empty plaintext carries only its `ack`. A side with nothing to send sends one 1 s after receiving records, or at once when 32 records or 1 MiB are unacknowledged. A channel carries at most 2^32 records and 64 GiB of plaintext per direction; after that a new handshake is required.
 
-- Each side keeps sent records until the peer acknowledges them, up to 8 MiB. Above that it stops reading application input from the peer until acknowledgements come back.
+- Each side keeps sent records until the peer acknowledges them, up to 8 MiB. Above that it stops reading application input from the peer until acknowledgements come back. Like retransmission, this window arrives with channel resumption (M9); until then a record that can't be sent ends the channel.
 - On a transport switch or reconnect with the same channel (channel resumption, see 06), the sender retransmits from the peer's `ack`, reusing the original record bytes. Duplicates (`seq` below the next expected) are dropped; a gap (`seq` above it) is an error that ends the channel. Retransmission arrives with channel resumption (M9); until then a reconnect makes a new channel.
 - If the channel can't be resumed (the daemon restarted, or the device was away longer than the resumption window of 10 min), a new handshake creates a new channel. Application-level resume (`hello`) then fills the gap from the event log.
 - Each plaintext is one application message (UTF-8 JSON), at most 256 KiB. Larger content uses chunks.
@@ -87,7 +87,7 @@ The daemon checks that the id of `sign_key` is the `device_id` of the handshake 
 {"t": "paired", "ok": true, "host": {"id": "<host_id>", "name": "my-mac", "box_key": "<base64url>"}}
 ```
 
-or `{"t": "paired", "ok": false, "message": "…"}`. Either way the daemon closes the ticket, and the channel ends. The device then connects again in device mode.
+or `{"t": "paired", "ok": false, "message": "…"}`. The daemon answers `ok` only after the relay holds the device list with the new device, so the device can connect in device mode at once. Either way the daemon then closes the ticket, which ends the pairing connection. Names are 1 to 64 characters without control characters.
 
 ### Events (daemon → device)
 

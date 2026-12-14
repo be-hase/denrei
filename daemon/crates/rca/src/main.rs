@@ -172,11 +172,16 @@ fn run(cmd: Cmd) -> anyhow::Result<ExitCode> {
                 runtime()?.block_on(devrelay::pair(&paths.data, &link, &name))?;
                 return Ok(ExitCode::SUCCESS);
             }
-            runtime()?.block_on(devclient::run(devclient::Options {
+            let rt = runtime()?;
+            let result = rt.block_on(devclient::run(devclient::Options {
                 history,
                 raw,
                 relay,
-            }))?;
+            }));
+            // Reading stdin blocks a runtime thread that never ends on its own: don't wait
+            // for it when the connection ends first.
+            rt.shutdown_background();
+            result?;
             Ok(ExitCode::SUCCESS)
         }
         Cmd::Init { relay } => init(&paths, &relay),

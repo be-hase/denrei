@@ -598,8 +598,10 @@ async fn pair(
         + crate::pairing::TICKET_TTL
         + Duration::from_secs(PAIR_DECISION_SECS);
     let close = |services: &Services| {
-        services.pairing.close(&ticket);
-        relay.send(LinkCmd::Control(rca_proto::frame::Control::PairClose));
+        // Only while the slot is still ours: a newer `rca pair` owns the relay's ticket now.
+        if services.pairing.close(&ticket) {
+            relay.send(LinkCmd::Control(rca_proto::frame::Control::PairClose));
+        }
     };
     loop {
         tokio::select! {
@@ -775,16 +777,30 @@ async fn client(
     lines: Lines,
     wr: OwnedWriteHalf,
 ) -> anyhow::Result<()> {
-    serve_client(engine, device, LocalIo { lines, wr }).await
+    let client = Client {
+        name: device,
+        paired_id: None,
+    };
+    serve_client(engine, client, LocalIo { lines, wr }).await
+}
+
+/// Who is on the other end of a channel.
+pub struct Client {
+    /// Shown in events and logs.
+    pub name: String,
+    /// The paired device's id, checked before each command: a revoked device is cut off
+    /// even if its connection is still open. `None` for local clients.
+    pub paired_id: Option<String>,
 }
 
 /// Runs the application protocol for one client: `hello`, the welcome and backlog, then
 /// live events and commands (docs/spec/05-protocol.md#application-messages).
 pub async fn serve_client<I: ClientIo>(
     engine: SharedEngine,
-    device: String,
+    client: Client,
     mut io: I,
 ) -> anyhow::Result<()> {
+    let device = client.name;
     let Some(first) = timeout(Duration::from_secs(30), io.recv())
         .await
         .context("no hello")??
@@ -834,7 +850,15 @@ pub async fn serve_client<I: ClientIo>(
                     continue;
                 }
                 let reply = match serde_json::from_str::<ClientMessage>(&line) {
-                    Ok(ClientMessage::Cmd(cmd)) => lock(&engine).command(&device, &cmd),
+                    Ok(ClientMessage::Cmd(cmd)) => {
+                        let mut e = lock(&engine);
+                        if let Some(id) = &client.paired_id
+                            && e.active_device(id).is_none()
+                        {
+                            bail!("the device was revoked");
+                        }
+                        e.command(&device, &cmd)
+                    }
                     Ok(ClientMessage::Hello(_)) => CommandResult::err("", "bad_request", "hello was already sent"),
                     Err(e) => CommandResult::err("", "bad_request", format!("cannot parse message: {e}")),
                 };

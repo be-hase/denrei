@@ -15,8 +15,19 @@ const LIST_VERSION: &str = "device_list_version";
 /// The device list as uploaded: the exact JSON text and the host's signature over it.
 #[derive(Debug, Clone)]
 pub struct DeviceList {
+    pub version: u64,
     pub text: String,
     pub sig: [u8; 64],
+}
+
+/// A device name as given, trimmed: 1 to 64 characters, none of them control characters
+/// (names are shown in terminals).
+pub fn check_device_name(name: &str) -> anyhow::Result<String> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
+        bail!("a device name has 1 to 64 characters and no control characters");
+    }
+    Ok(name.to_owned())
 }
 
 impl Engine {
@@ -34,7 +45,9 @@ impl Engine {
             .find(|d| d.id == id && d.revoked_at.is_none())
     }
 
-    pub fn add_device(&mut self, rec: DeviceRec) -> anyhow::Result<()> {
+    pub fn add_device(&mut self, mut rec: DeviceRec) -> anyhow::Result<()> {
+        rec.name = check_device_name(&rec.name)?;
+        rec.model.retain(|c| !c.is_control());
         if self
             .devices()?
             .iter()
@@ -73,10 +86,8 @@ impl Engine {
     }
 
     pub fn rename_device(&mut self, which: &str, name: &str) -> anyhow::Result<()> {
-        let name = name.trim();
-        if name.is_empty() || name.chars().count() > 64 {
-            bail!("a device name has 1 to 64 characters");
-        }
+        let name = check_device_name(name)?;
+        let name = name.as_str();
         let mut d = self.find_device(which)?;
         if self
             .devices()?
@@ -101,12 +112,19 @@ impl Engine {
     /// Versions are milliseconds, so they keep growing even across a reinstall of the relay
     /// or of the daemon's database, and stay exact in JavaScript.
     fn bump_list_version(&mut self) -> anyhow::Result<()> {
+        self.raise_list_version(0)
+    }
+
+    /// Moves the list version past `above` (and past the current one): the relay holds a
+    /// list from an earlier database, and a new list must be newer to be accepted.
+    pub fn raise_list_version(&mut self, above: u64) -> anyhow::Result<()> {
         let prev: i64 = self
             .store
             .meta(LIST_VERSION)?
             .and_then(|v| v.parse().ok())
             .unwrap_or(0);
-        let next = now_ms().max(prev + 1);
+        let above = i64::try_from(above).unwrap_or(i64::MAX - 1);
+        let next = now_ms().max(prev + 1).max(above + 1);
         self.store.set_meta(LIST_VERSION, &next.to_string())?;
         Ok(())
     }
@@ -140,7 +158,7 @@ impl Engine {
         };
         let text = serde_json::to_string(&body)?;
         let sig = sign(host_key, &device_list_message(host_id, &text));
-        Ok(DeviceList { text, sig })
+        Ok(DeviceList { version, text, sig })
     }
 }
 

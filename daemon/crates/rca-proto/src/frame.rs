@@ -134,6 +134,9 @@ pub enum Control {
     Ack {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         what: Option<String>,
+        /// For `devices`: the list version the relay holds now.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        version: Option<u64>,
     },
 }
 

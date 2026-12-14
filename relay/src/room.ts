@@ -78,8 +78,12 @@ const MAX_SOCKETS = 64;
 /** Connections of one device (the app and its extensions). The oldest gives way. */
 const MAX_PER_DEVICE = 4;
 const MAX_TICKET_TTL_S = 300;
+/** Per device or pairing connection, per second (and burst). */
 const RATE_FRAMES = 50;
 const RATE_BYTES = 4 * 1024 * 1024;
+/** For the daemon, which carries every device's traffic. */
+const HOST_RATE_FRAMES = 500;
+const HOST_RATE_BYTES = 16 * 1024 * 1024;
 
 const CLOSE_POLICY = 1008;
 const CLOSE_TOO_BIG = 1009;
@@ -91,16 +95,24 @@ const CLOSE_TIMEOUT = 4010;
 
 /** Token bucket per connection. Kept in memory only: it resets when the object hibernates. */
 class Bucket {
-  frames = RATE_FRAMES;
-  bytes = RATE_BYTES;
+  frames: number;
+  bytes: number;
   at = Date.now();
+
+  constructor(
+    private readonly maxFrames: number,
+    private readonly maxBytes: number,
+  ) {
+    this.frames = maxFrames;
+    this.bytes = maxBytes;
+  }
 
   take(size: number): boolean {
     const now = Date.now();
     const dt = (now - this.at) / 1000;
     this.at = now;
-    this.frames = Math.min(RATE_FRAMES, this.frames + dt * RATE_FRAMES);
-    this.bytes = Math.min(RATE_BYTES, this.bytes + dt * RATE_BYTES);
+    this.frames = Math.min(this.maxFrames, this.frames + dt * this.maxFrames);
+    this.bytes = Math.min(this.maxBytes, this.bytes + dt * this.maxBytes);
     if (this.frames < 1 || this.bytes < size) return false;
     this.frames -= 1;
     this.bytes -= size;
@@ -131,6 +143,12 @@ function close(ws: WebSocket, code: number, reason: string): void {
 export class HostRoom extends DurableObject<Env> {
   /** Rate budgets per device (or pairing connection, or the daemon). */
   private buckets = new Map<string, Bucket>();
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    // Keepalive without waking the object: a text "ping" is answered with "pong".
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
+  }
 
   async fetch(request: Request): Promise<Response> {
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
@@ -175,6 +193,7 @@ export class HostRoom extends DurableObject<Env> {
 
   async webSocketMessage(ws: WebSocket, message: ArrayBuffer | string): Promise<void> {
     if (typeof message === "string") {
+      // "ping" is answered by the runtime; nothing else is text.
       this.terminate(ws, CLOSE_POLICY, "binary frames only");
       return;
     }
@@ -196,7 +215,7 @@ export class HostRoom extends DurableObject<Env> {
     const budget = att.role === "host" ? "host" : att.role === "device" ? `dev:${att.device}` : `peer:${att.peer}`;
     let bucket = this.buckets.get(budget);
     if (!bucket) {
-      bucket = new Bucket();
+      bucket = att.role === "host" ? new Bucket(HOST_RATE_FRAMES, HOST_RATE_BYTES) : new Bucket(RATE_FRAMES, RATE_BYTES);
       this.buckets.set(budget, bucket);
     }
     if (!bucket.take(message.byteLength)) {
@@ -386,8 +405,9 @@ export class HostRoom extends DurableObject<Env> {
       case "devices": {
         if (typeof msg.list !== "string" || typeof msg.sig !== "string") return fail("bad_request", "devices");
         const result = await this.updateDevices(att, msg.list, msg.sig);
-        if (result) return fail("bad_request", result);
-        send(ws, control({ t: "ack", what: "devices" }));
+        if (typeof result === "string") return fail("bad_request", result);
+        // The version the relay holds now: the one sent, or a newer one it already had.
+        send(ws, control({ t: "ack", what: "devices", version: result }));
         return;
       }
       case "pair_open": {
@@ -415,8 +435,8 @@ export class HostRoom extends DurableObject<Env> {
     }
   }
 
-  /** Checks and stores a signed device list; returns an error message or null. */
-  private async updateDevices(att: Attachment, list: string, sigText: string): Promise<string | null> {
+  /** Checks and stores a signed device list; returns an error message or the version held. */
+  private async updateDevices(att: Attachment, list: string, sigText: string): Promise<string | number> {
     const hostId = decodeId(att.host)!;
     const hostKey = await this.ctx.storage.get<string>("host");
     const key = hostKey ? await importKey(unb64(hostKey)!) : null;
@@ -433,7 +453,8 @@ export class HostRoom extends DurableObject<Env> {
       return "malformed list";
     }
     const stored = await this.ctx.storage.get<StoredDevices>("devices");
-    if (stored && (parsed.version as number) <= stored.version) return "stale version";
+    // Not newer: kept as is. The host learns the version held from the ack.
+    if (stored && (parsed.version as number) <= stored.version) return stored.version;
     const keys: Record<string, string> = {};
     const seen = new Set<string>();
     for (const d of parsed.devices as { id?: unknown; key?: unknown; revoked?: unknown }[]) {
@@ -450,7 +471,7 @@ export class HostRoom extends DurableObject<Env> {
       const a = ws.deserializeAttachment() as Attachment;
       if (!keys[a.device!]) this.terminate(ws, CLOSE_UNAUTHORIZED, "revoked");
     }
-    return null;
+    return parsed.version as number;
   }
 
   /** A new or closed ticket ends the pairing connection of the previous one. */

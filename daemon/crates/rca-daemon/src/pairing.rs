@@ -86,11 +86,32 @@ impl Pairing {
         Some((rca_proto::ids::sha256(&[&s.ticket]), left))
     }
 
-    /// Ends the slot if it still belongs to `ticket`.
-    pub fn close(&self, ticket: &[u8; 32]) {
+    /// Ends the slot if it still belongs to `ticket`. Returns whether it did.
+    pub fn close(&self, ticket: &[u8; 32]) -> bool {
         let mut slot = self.lock();
         if slot.as_ref().is_some_and(|s| &s.ticket == ticket) {
             *slot = None;
+            return true;
+        }
+        false
+    }
+
+    /// Whether `ticket` is still the open pairing (not replaced by a newer `rca pair`).
+    pub fn is_current(&self, ticket: &[u8; 32]) -> bool {
+        self.lock().as_ref().is_some_and(|s| &s.ticket == ticket)
+    }
+
+    /// The relay connection was lost: a pairing in progress can't finish (the relay consumed
+    /// its ticket), so it ends. An unclaimed ticket stays, to be announced again.
+    pub fn abandon_claimed(&self) {
+        let mut slot = self.lock();
+        if slot.as_ref().is_some_and(|s| s.claimed)
+            && let Some(s) = slot.take()
+        {
+            let _ = s.events.try_send(PairEvent::Done {
+                ok: false,
+                message: "the relay connection was lost; run rca pair again".into(),
+            });
         }
     }
 }

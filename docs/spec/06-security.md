@@ -48,7 +48,7 @@ The relay's operator (the owner's Cloudflare account) can see metadata: host and
    A copyable link with the same content is printed below the QR code, for pairing an iPad that can't scan a screen.
 2. The app scans the QR code and checks that `host` matches `hk`. It connects to `/pair` with `SHA-256(T)` and runs the pairing handshake (below). The host key from the QR code is pinned, so the relay can't intercept.
 3. Inside the new channel, the device sends its name, model, signing and box public keys, and a proof of possession: `Sign(device_sign, "rca-pair/1" || TH3)`. The host checks that the signing key's id is the `device_id` the handshake used.
-4. The Mac's terminal shows the device name and a 6-word fingerprint of the handshake transcript. The app shows the same words. The user compares them and presses `y`. Only then is the device added and the signed device list uploaded to the relay. The ticket is consumed either way.
+4. The Mac's terminal shows the device name and a 6-word fingerprint of the handshake transcript. The app shows the same words. The user compares them and presses `y`. Only then is the device added and the signed device list uploaded to the relay. The ticket is consumed either way. A newer `rca pair` replaces the open ticket, and a pairing still running on the replaced one can't add its device.
 5. The app stores the host (id, pinned key, relay URL, name) and registers its APNs token with the relay.
 
 Someone who sees the QR code and pairs first doesn't succeed without the `y`, because the Mac shows *their* device name and fingerprint.

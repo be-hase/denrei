@@ -23,15 +23,24 @@ fn files(dir: &Path) -> (PathBuf, PathBuf) {
     (dir.join("host_sign.pem"), dir.join("host_box.pem"))
 }
 
-fn write_new(path: &Path, pem: &str) -> anyhow::Result<()> {
+/// Writes a file whole or not at all: a temporary file, then a rename.
+fn write_atomic(path: &Path, pem: &str) -> anyhow::Result<()> {
+    let tmp = path.with_extension("pem.tmp");
+    let _ = std::fs::remove_file(&tmp);
     let mut f = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(path)
-        .with_context(|| format!("cannot create {}", path.display()))?;
+        .open(&tmp)
+        .with_context(|| format!("cannot create {}", tmp.display()))?;
     f.write_all(pem.as_bytes())?;
     f.sync_all()?;
+    std::fs::rename(&tmp, path).with_context(|| format!("cannot create {}", path.display()))?;
+    if let Some(dir) = path.parent()
+        && let Ok(d) = std::fs::File::open(dir)
+    {
+        let _ = d.sync_all();
+    }
     Ok(())
 }
 
@@ -43,10 +52,11 @@ fn read_key(path: &Path) -> anyhow::Result<SecretKey> {
 }
 
 impl HostKeys {
-    /// The keys in `dir`, or `None` before `rca init`.
+    /// The keys in `dir`, or `None` before `rca init`. The signing key is written last, so
+    /// without it there is no identity yet (a box key alone is left from an interrupted init).
     pub fn load(dir: &Path) -> anyhow::Result<Option<Self>> {
         let (sign, boxk) = files(dir);
-        if !sign.exists() && !boxk.exists() {
+        if !sign.exists() {
             return Ok(None);
         }
         let sign = SigningKey::from(read_key(&sign)?);
@@ -58,13 +68,14 @@ impl HostKeys {
     /// Creates new keys. Refuses to replace existing ones: that would orphan every device.
     pub fn create(dir: &Path) -> anyhow::Result<Self> {
         let (sign_path, box_path) = files(dir);
-        if sign_path.exists() || box_path.exists() {
+        if sign_path.exists() {
             bail!("host keys already exist in {}", dir.display());
         }
         let sign = SecretKey::random(&mut OsRng);
         let boxk = SecretKey::random(&mut OsRng);
-        write_new(&sign_path, &sign.to_pkcs8_pem(LineEnding::LF)?)?;
-        write_new(&box_path, &boxk.to_pkcs8_pem(LineEnding::LF)?)?;
+        // The box key first: the signing key completes the identity.
+        write_atomic(&box_path, &boxk.to_pkcs8_pem(LineEnding::LF)?)?;
+        write_atomic(&sign_path, &sign.to_pkcs8_pem(LineEnding::LF)?)?;
         let sign = SigningKey::from(sign);
         let id = id_of(sign.verifying_key());
         Ok(Self { sign, boxk, id })
@@ -107,5 +118,11 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+        // An init interrupted after the box key: no identity yet, and init can redo it.
+        let partial = tempfile::tempdir().unwrap();
+        std::fs::write(partial.path().join("host_box.pem"), "partial").unwrap();
+        assert!(HostKeys::load(partial.path()).unwrap().is_none());
+        HostKeys::create(partial.path()).unwrap();
+        assert!(HostKeys::load(partial.path()).unwrap().is_some());
     }
 }
