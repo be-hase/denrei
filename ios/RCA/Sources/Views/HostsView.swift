@@ -57,10 +57,12 @@ struct HostsView: View {
                 if locked {
                     pairing = false
                     settings = false
+                } else if model.pendingLink != nil {
+                    pairing = true
                 }
             }
             .onChange(of: model.pendingLink) { _, link in
-                if link != nil { pairing = true }
+                if link != nil, !lock.locked { pairing = true }
             }
             .onChange(of: pairing) { _, shown in
                 if !shown {

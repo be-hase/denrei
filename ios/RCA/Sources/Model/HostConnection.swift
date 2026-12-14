@@ -69,6 +69,7 @@ final class HostConnection: Identifiable {
     /// Closes the connection (the app went to the background, or the host was removed).
     func stop() {
         wanted = false
+        lastSend = nil
         generation += 1
         loop?.cancel()
         loop = nil
@@ -158,7 +159,7 @@ final class HostConnection: Identifiable {
             }
             // The Mac lists open sessions only: one missing has closed meanwhile.
             for (id, model) in sessions where !listed.contains(id) {
-                model.summary.status = .closed
+                model.markClosed()
             }
             for (sid, reason) in w.gaps {
                 sessions[sid]?.noteGap(reason)
@@ -201,6 +202,8 @@ final class HostConnection: Identifiable {
             let previous = lastSend
             lastSend = Task {
                 await previous?.value
+                // Given up meanwhile (timed out, or the connection stopped): not sent.
+                guard self.pending[id] != nil else { return }
                 do {
                     try await session.send(command)
                 } catch {

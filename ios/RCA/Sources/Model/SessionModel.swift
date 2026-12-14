@@ -69,6 +69,14 @@ final class SessionModel: Identifiable {
         append(TimelineItem(id: "gap-\(UUID())", at: .now, kind: .notice(text: text, level: .info)))
     }
 
+    /// The Mac no longer lists the session: nothing about it can be answered from here.
+    func markClosed() {
+        summary.status = .closed
+        summary.rc = false
+        summary.turn = .idle
+        approval = nil
+    }
+
     func localNotice(_ text: String, level: NoticeLevel = .info) {
         append(TimelineItem(id: "local-\(UUID())", at: .now, kind: .notice(text: text, level: level)))
     }

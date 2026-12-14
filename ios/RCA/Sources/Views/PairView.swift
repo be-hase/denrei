@@ -111,7 +111,10 @@ struct PairView: View {
     }
 
     private func start(_ text: String) {
-        guard case .scan = step else { return }
+        switch step {
+        case .connecting, .compare: return  // one attempt at a time
+        default: break
+        }
         let link: PairingLink
         do {
             link = try PairingLink(text.trimmingCharacters(in: .whitespacesAndNewlines))

@@ -51,15 +51,19 @@ struct Composer: View {
     }
 
     private func submit() {
-        let text = session.draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let raw = session.draft
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         sending = true
         error = nil
         Task {
             do {
                 try await send(text)
-                // Only what was sent: text typed meanwhile stays.
-                if session.draft.trimmingCharacters(in: .whitespacesAndNewlines) == text {
+                // Only what was sent goes: text typed meanwhile stays.
+                if session.draft.hasPrefix(raw) {
+                    session.draft = String(session.draft.dropFirst(raw.count))
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                } else if session.draft.trimmingCharacters(in: .whitespacesAndNewlines) == text {
                     session.draft = ""
                 }
             } catch {
