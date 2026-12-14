@@ -134,16 +134,22 @@ public struct PairedHost: Codable, Sendable {
     /// The key sealed commands are encrypted to.
     public let boxKey: P256.KeyAgreement.PublicKey
     /// The 32-byte secret behind the host's Bonjour tags. The host replaces it when another
-    /// device is revoked, and `welcome` carries the current one. `nil` when the daemon sent
-    /// none: the host can then be reached only at a known address.
+    /// device is revoked; `welcome` and `host` carry the current one. `nil` for a host stored
+    /// without one, which can then be reached only at its last address.
     public var discoveryKey: Data?
+    /// Where the host was last reached (`ip:port`), tried when no tag answers.
+    public var lastAddress: String?
 
-    public init(key: P256.Signing.PublicKey, name: String, boxKey: P256.KeyAgreement.PublicKey, discoveryKey: Data?) {
+    public init(
+        key: P256.Signing.PublicKey, name: String, boxKey: P256.KeyAgreement.PublicKey, discoveryKey: Data?,
+        lastAddress: String? = nil
+    ) {
         id = KeyID(publicKey: key)
         self.key = key
         self.name = name
         self.boxKey = boxKey
         self.discoveryKey = discoveryKey
+        self.lastAddress = lastAddress
     }
 
     /// The tags to look for on the local network now, if the discovery key is known.
@@ -151,11 +157,18 @@ public struct PairedHost: Codable, Sendable {
         discoveryKey.map { LocalTags.discovery(key: $0) } ?? []
     }
 
-    /// Takes what `welcome` says about the host that is worth keeping. True if anything
-    /// changed, so the caller knows to store the host again.
-    public mutating func update(from welcome: Welcome.Host) -> Bool {
-        guard let key = welcome.discoveryKey, key != discoveryKey else { return false }
+    /// Keeps a new discovery key, from `welcome` or `host`. True if it changed, so the
+    /// caller knows to store the host again.
+    public mutating func update(discoveryKey key: Data?) -> Bool {
+        guard let key, key != discoveryKey else { return false }
         discoveryKey = key
+        return true
+    }
+
+    /// Keeps the address the host was just reached at. True if it changed.
+    public mutating func update(reachedAt address: String?) -> Bool {
+        guard let address, address != lastAddress else { return false }
+        lastAddress = address
         return true
     }
 
@@ -163,6 +176,7 @@ public struct PairedHost: Codable, Sendable {
         case id, key, name
         case boxKey = "box_key"
         case discoveryKey = "discovery_key"
+        case lastAddress = "last_address"
     }
 
     public init(from decoder: any Decoder) throws {
@@ -172,6 +186,7 @@ public struct PairedHost: Codable, Sendable {
         name = try c.decode(String.self, forKey: .name)
         boxKey = try .init(x963Representation: Base64URL.decode(c.decode(String.self, forKey: .boxKey)))
         discoveryKey = try c.decodeIfPresent(String.self, forKey: .discoveryKey).map { try Base64URL.decode($0) }
+        lastAddress = try c.decodeIfPresent(String.self, forKey: .lastAddress)
         guard KeyID(publicKey: key) == id else {
             throw DecodingError.dataCorruptedError(forKey: .id, in: c, debugDescription: "id does not match key")
         }
@@ -188,6 +203,7 @@ public struct PairedHost: Codable, Sendable {
         try c.encode(name, forKey: .name)
         try c.encode(Base64URL.encode(boxKey.x963Representation), forKey: .boxKey)
         try c.encodeIfPresent(discoveryKey.map { Base64URL.encode($0) }, forKey: .discoveryKey)
+        try c.encodeIfPresent(lastAddress, forKey: .lastAddress)
     }
 }
 
@@ -229,6 +245,8 @@ public struct Pairing: Sendable {
         return try await start(link, keys: keys, name: name, model: model, over: transport)
     }
 
+    /// Runs the pairing handshake and sends the pairing request. A cancelled task stops
+    /// before M3, which would use up the single-use ticket, and before the request.
     static func start(
         _ link: PairingLink, keys: DeviceKeys, name: String, model: String, over transport: any FrameTransport,
         timers: ChannelTimers = ChannelTimers()
@@ -239,9 +257,14 @@ public struct Pairing: Sendable {
                 timers: timers)
             let proof: Data
             do throws(RCAError) { proof = try PairingProof.make(signer: keys.signer, th3: session.th3) } catch { throw .channel(error) }
+            try transport.checkCancellation()
             try await session.send(PairRequest(
                 name: name, model: model, signKey: Base64URL.encode(keys.signer.publicKey.sec1),
                 boxKey: Base64URL.encode(keys.boxKey.x963Representation), proof: Base64URL.encode(proof)))
+            // Written, or this candidate failed: only then is it the one.
+            try await withDeadline(transport, timers.handshake, "the pairing request") { () async throws(ConnectionError) in
+                try await session.flush()
+            }
             try transport.checkCancellation()
             return Pairing(words: session.fingerprint, link: link, session: session)
         } catch {
@@ -266,14 +289,12 @@ public struct Pairing: Sendable {
         guard let boxKey = try? P256.KeyAgreement.PublicKey(sec1: Base64URL.decode(host.boxKey)),
               boxKey.x963Representation == link.boxKey.x963Representation
         else { throw .unexpected("the daemon answered with another box key") }
-        var discoveryKey: Data?
-        if let text = host.discoveryKey {
-            guard let key = try? Base64URL.decode(text), key.count == 32 else {
-                throw .unexpected("the daemon's discovery key is invalid")
-            }
-            discoveryKey = key
-        }
-        return PairedHost(key: link.hostKey, name: host.name, boxKey: link.boxKey, discoveryKey: discoveryKey)
+        // Without it the Mac could be found only at this one address.
+        guard let text = host.discoveryKey, let discoveryKey = try? Base64URL.decode(text), discoveryKey.count == 32
+        else { throw .unexpected("the daemon's discovery key is missing or invalid") }
+        return PairedHost(
+            key: link.hostKey, name: host.name, boxKey: link.boxKey, discoveryKey: discoveryKey,
+            lastAddress: session.remoteAddress)
     }
 
     /// Gives up: closes the pairing connection.

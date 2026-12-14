@@ -16,6 +16,8 @@ public final class TCPTransport: FrameTransport {
     static let receiveQueue = (count: 64, bytes: 2 * 1024 * 1024)
     /// Frames waiting to be written before the connection is given up.
     static let sendQueue = (count: 1024, bytes: 8 * 1024 * 1024)
+    /// The most read from the socket at once while a frame arrives.
+    static let readChunk = 64 * 1024
 
     private let connection: Connection
 
@@ -49,9 +51,17 @@ public final class TCPTransport: FrameTransport {
         return transport
     }
 
-    public func send(_ payload: Data) { connection.send(payload) }
+    func send(_ payload: Data) throws(ConnectionError) { try connection.send(payload) }
     public func flush() async throws(ConnectionError) { try await connection.outbox.flush() }
     public func close(_ reason: ConnectionError) { connection.close(reason) }
+    func observe(_ hearing: HearingClock) { connection.hearing.withLock { $0 = hearing } }
+
+    /// The peer's IP address and port, such as `192.168.1.5:7400` or `[fe80::1%en0]:7400`.
+    public var remoteAddress: String? {
+        guard case .hostPort(let host, let port)? = connection.remoteEndpoint else { return nil }
+        let text = "\(host)"
+        return text.contains(":") ? "[\(text)]:\(port)" : "\(text):\(port)"
+    }
 
     public func receive() async throws(ConnectionError) -> Data {
         do {
@@ -71,8 +81,12 @@ public final class TCPTransport: FrameTransport {
         let outbox = WriteQueue(maxCount: TCPTransport.sendQueue.count, maxBytes: TCPTransport.sendQueue.bytes)
         /// Gets one item when the connection is ready, or ends with the reason it failed.
         let ready = Inbox<Void>()
+        /// Told about every chunk received, once a channel watches for silence.
+        let hearing = Mutex<HearingClock?>(nil)
         private let nw: NWConnection
         private let reader = Mutex<Task<Void, Never>?>(nil)
+
+        var remoteEndpoint: NWEndpoint? { nw.currentPath?.remoteEndpoint }
 
         init(_ nw: NWConnection) {
             self.nw = nw
@@ -104,7 +118,14 @@ public final class TCPTransport: FrameTransport {
                         do throws(RCAError) { length = try LocalFrame.length(header: header) } catch {
                             throw .channel(error)
                         }
-                        let payload = length == 0 ? Data() : try await read(length)
+                        // Read in chunks, so the silence clock sees a large frame arriving.
+                        var payload = Data()
+                        payload.reserveCapacity(length)
+                        heard(frameStarted: length > 0)
+                        while payload.count < length {
+                            payload += try await read(min(length - payload.count, TCPTransport.readChunk), atLeast: 1)
+                            heard(frameStarted: payload.count < length)
+                        }
                         guard await inbox.push(payload) else { return }
                     }
                 } catch {
@@ -116,11 +137,23 @@ public final class TCPTransport: FrameTransport {
             if inbox.ended != nil { task.cancel() }
         }
 
-        /// Exactly `count` bytes. The connection's end before them is `.disconnected`.
-        private func read(_ count: Int) async throws(ConnectionError) -> Data {
+        /// Bytes arrived: `frameStarted` while a frame is still incomplete.
+        private func heard(frameStarted: Bool) {
+            guard let clock = hearing.withLock({ $0 }) else { return }
+            let now = ContinuousClock.now
+            clock.withLock { h in
+                h.last = now
+                h.frameStart = frameStarted ? (h.frameStart ?? now) : nil
+            }
+        }
+
+        /// Between `atLeast` and `count` bytes (exactly `count` by default). The connection's
+        /// end before them is `.disconnected`.
+        private func read(_ count: Int, atLeast minimum: Int? = nil) async throws(ConnectionError) -> Data {
+            let minimum = minimum ?? count
             let result = await withCheckedContinuation { (c: CheckedContinuation<Result<Data, ConnectionError>, Never>) in
-                nw.receive(minimumIncompleteLength: count, maximumLength: count) { data, _, isComplete, error in
-                    if let data, data.count == count {
+                nw.receive(minimumIncompleteLength: minimum, maximumLength: count) { data, _, isComplete, error in
+                    if let data, data.count >= minimum {
                         c.resume(returning: .success(data))
                     } else if let error {
                         c.resume(returning: .failure(.network(error.localizedDescription)))
@@ -134,12 +167,12 @@ public final class TCPTransport: FrameTransport {
             return try result.get()
         }
 
-        func send(_ payload: Data) {
-            guard inbox.ended == nil else { return }
+        func send(_ payload: Data) throws(ConnectionError) {
+            if let ended = inbox.ended { throw ended }
             let frame: Data
             do throws(RCAError) { frame = try LocalFrame.encode(payload) } catch {
                 close(.channel(error))
-                return
+                throw .channel(error)
             }
             let fits = outbox.enqueue(bytes: frame.count) {
                 nw.send(content: frame, completion: .contentProcessed { [weak self] error in
@@ -151,7 +184,11 @@ public final class TCPTransport: FrameTransport {
                     }
                 })
             }
-            if !fits { close(.network("the connection does not take frames fast enough")) }
+            if !fits {
+                let reason = ConnectionError.network("the connection does not take frames fast enough")
+                close(reason)
+                throw inbox.ended ?? reason
+            }
         }
 
         func close(_ reason: ConnectionError) {

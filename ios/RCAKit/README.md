@@ -17,19 +17,27 @@ let pairing = try await Pairing.start(PairingLink(link), keys: keys, name: "My i
 show(pairing.words)                      // the user compares them with the words at the Mac
 var host = try await pairing.outcome()   // keep it, then connect:
 
-let session = try await ChannelSession.connect(to: host, keys: keys)
-try await session.send(Hello(app: .init(version: "1.0")))
-for try await json in session.messages {
+let connected = try await ChannelSession.connect(to: host, keys: keys,
+                                                hello: Hello(app: .init(version: "1.0")))
+try handle(connected.welcome)             // the first message is always the welcome
+if host.update(reachedAt: connected.address) { save(host) }  // tried when no tag answers
+for try await json in connected.session.messages { try handle(json) }
+
+func handle(_ json: Data) throws {
     switch try ServerMessage(json: json) {
-    case .welcome(let w): if host.update(from: w.host) { save(host) }  // a new discovery key
+    case .welcome(let w): if host.update(discoveryKey: w.host.discoveryKey) { save(host) }
+    case .host(let h): if host.update(discoveryKey: h.discoveryKey) { save(host) }  // a new key
+    case .caughtUp: break  // events before this are history; after it, live
     default: break  // events and results
     }
 }
 ```
 
 Both look for the Mac on the local network (the pairing tag, or the host's discovery tags) and
-try each candidate in turn: discovery is only a hint, and the pinned host key decides. Both also
-take an explicit address (`at: NWEndpoint(hostPort: "127.0.0.1:7400")`).
+try each candidate in turn: discovery is only a hint, and the pinned host key decides. A device
+connection counts once an authenticated welcome arrives; when no tag answers, the host's last
+address is tried (the daemon keeps its port). Both also take an explicit address
+(`at: NWEndpoint(hostPort: "127.0.0.1:7400")`).
 
 `rca-swift-dev` is a macOS terminal client built on the package. `scripts/local-e2e.py --swift`
 uses it to check the client against the daemon over the local path:

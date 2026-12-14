@@ -48,6 +48,8 @@ struct ChannelTimers: Sendable {
     var keepalive: Duration = .seconds(20)
     /// The connection is closed when nothing was heard for this long.
     var silence: Duration = .seconds(45)
+    /// Time from sending `hello` to the daemon's `welcome`.
+    var welcome: Duration = .seconds(10)
 }
 
 /// An encrypted channel to the daemon: the handshake, then application messages in
@@ -150,26 +152,33 @@ public actor ChannelSession {
         }
     }
 
-    /// Runs the handshake over a new connection and starts reading.
+    /// Runs the handshake over a new connection and starts reading. The whole handshake,
+    /// up to M3 being written, has one deadline. A cancelled task stops before M1 and before
+    /// M3, so a pairing given up after M2 doesn't use up the ticket.
     static func open(
         over transport: any FrameTransport, mode: HandshakeMode, hostKey: P256.Signing.PublicKey,
         deviceID: KeyID, auth: DeviceAuth, ack: AckState = AckState(), timers: ChannelTimers = ChannelTimers()
     ) async throws(ConnectionError) -> ChannelSession {
         do throws(ConnectionError) {
-            let handshake = DeviceHandshake.start(mode: mode, hostKey: hostKey, deviceID: deviceID)
-            transport.send(handshake.m1)
-            let m2 = try await withDeadline(transport, timers.handshake, "the daemon's handshake") {
-                () async throws(ConnectionError) -> Data in try await transport.receive()
+            let channel = try await withDeadline(transport, timers.handshake, "the daemon's handshake") {
+                () async throws(ConnectionError) -> Channel in
+                try transport.checkCancellation()
+                let handshake = DeviceHandshake.start(mode: mode, hostKey: hostKey, deviceID: deviceID)
+                try transport.send(handshake.m1)
+                let m2 = try await transport.receive()
+                let m3: Data
+                let channel: Channel
+                do throws(RCAError) {
+                    (m3, channel) = try handshake.finish(m2: m2, auth: auth)
+                } catch {
+                    throw .channel(error)
+                }
+                try transport.checkCancellation()
+                try transport.send(m3)
+                // A connection that failed meanwhile shows here, not after this candidate won.
+                try await transport.flush()
+                return channel
             }
-            let m3: Data
-            let channel: Channel
-            do throws(RCAError) {
-                (m3, channel) = try handshake.finish(m2: m2, auth: auth)
-            } catch {
-                throw .channel(error)
-            }
-            transport.send(m3)
-            try transport.checkCancellation()
             let session = ChannelSession(transport: transport, channel: channel, ack: ack, timers: timers)
             await session.begin()
             return session
@@ -182,36 +191,69 @@ public actor ChannelSession {
     /// How long to look for the Mac on the local network.
     public static let browseTimeout: Duration = .seconds(10)
 
+    /// A channel to a paired host, opened up to its `welcome`.
+    public struct Connected: Sendable {
+        public let session: ChannelSession
+        /// The daemon's `welcome` (UTF-8 JSON), the first message. `session.messages` goes on
+        /// after it.
+        public let welcome: Data
+        /// Where the host was reached (`ip:port`), to keep as `PairedHost.lastAddress`.
+        public let address: String?
+    }
+
     /// Connects to a paired host as this device: looks for the host's discovery tags on the
-    /// local network and runs the device handshake with the first candidate that passes it.
-    /// Send `Hello` first.
+    /// local network (and tries its last address when none answers), runs the device
+    /// handshake, sends `hello` and waits for `welcome`. A candidate counts only once its
+    /// authenticated `welcome` has arrived; until then the next one is tried.
     public static func connect(
-        to host: PairedHost, keys: DeviceKeys, browsing timeout: Duration = browseTimeout
-    ) async throws(ConnectionError) -> ChannelSession {
-        guard host.discoveryKey != nil else {
+        to host: PairedHost, keys: DeviceKeys, hello: Hello, browsing timeout: Duration = browseTimeout
+    ) async throws(ConnectionError) -> Connected {
+        let fallback = host.lastAddress.flatMap { NWEndpoint(hostPort: $0) }
+        guard host.discoveryKey != nil || fallback != nil else {
             throw .unexpected("this Mac can't be found on the local network until it is paired again")
         }
-        return try await LocalPath.first(tags: Set(host.discoveryTags), timeout: timeout) {
-            endpoint throws(ConnectionError) in try await connect(to: host, keys: keys, at: endpoint)
+        return try await LocalPath.first(tags: Set(host.discoveryTags), timeout: timeout, fallback: fallback) {
+            endpoint throws(ConnectionError) in try await connect(to: host, keys: keys, hello: hello, at: endpoint)
         }
     }
 
     /// Connects to a paired host at a known address, such as `127.0.0.1:port` during
     /// development.
     public static func connect(
-        to host: PairedHost, keys: DeviceKeys, at endpoint: NWEndpoint
-    ) async throws(ConnectionError) -> ChannelSession {
+        to host: PairedHost, keys: DeviceKeys, hello: Hello, at endpoint: NWEndpoint
+    ) async throws(ConnectionError) -> Connected {
         let transport = try await TCPTransport.connect(to: endpoint)
-        return try await connect(to: host, keys: keys, over: transport)
+        return try await connect(to: host, keys: keys, hello: hello, over: transport)
     }
 
     static func connect(
-        to host: PairedHost, keys: DeviceKeys, over transport: any FrameTransport
-    ) async throws(ConnectionError) -> ChannelSession {
-        try await open(over: transport, mode: .device, hostKey: host.key, deviceID: keys.id, auth: .key(keys.signer))
+        to host: PairedHost, keys: DeviceKeys, hello: Hello, over transport: any FrameTransport,
+        timers: ChannelTimers = ChannelTimers()
+    ) async throws(ConnectionError) -> Connected {
+        let session = try await open(
+            over: transport, mode: .device, hostKey: host.key, deviceID: keys.id, auth: .key(keys.signer),
+            timers: timers)
+        do throws(ConnectionError) {
+            try await session.send(hello)
+            let welcome = try await withDeadline(transport, timers.welcome, "the daemon's welcome") {
+                () async throws(ConnectionError) -> Data in try await session.inbox.next()
+            }
+            guard case .welcome? = try? ServerMessage(json: welcome) else {
+                throw .unexpected("expected welcome from the daemon")
+            }
+            try transport.checkCancellation()
+            return Connected(session: session, welcome: welcome, address: transport.remoteAddress)
+        } catch {
+            await session.end(error)
+            throw error
+        }
     }
 
+    /// The peer's address (`ip:port`), if the path has one.
+    public nonisolated var remoteAddress: String? { transport.remoteAddress }
+
     private func begin() {
+        transport.observe(hearing)
         startReading()
         // The keepalive and the silence limit. Holds the session only while it checks.
         liveness = Task { [weak self, hearing, timers] in
@@ -261,7 +303,10 @@ public actor ChannelSession {
                     // time doesn't count as silence.
                     hearing.withLock { $0.blocked = true }
                     let open = await inbox.push(message)
-                    hearing.withLock { $0 = Hearing(last: .now) }
+                    hearing.withLock {
+                        $0.blocked = false
+                        $0.last = .now
+                    }
                     guard open else { return }
                 case .skip: continue
                 case .end: return
@@ -288,7 +333,11 @@ public actor ChannelSession {
             finish(.channel(error))
             throw .channel(error)
         }
-        transport.send(record)
+        // The record is sealed: if the connection doesn't take it, the channel can't go on.
+        do throws(ConnectionError) { try transport.send(record) } catch {
+            finish(error)
+            throw error
+        }
         recordSent()
     }
 
@@ -309,6 +358,10 @@ public actor ChannelSession {
     /// Ends the session. `messages` finishes without an error.
     public func close() {
         finish(.closed)
+    }
+
+    func end(_ reason: ConnectionError) {
+        finish(reason)
     }
 
     private func accept(_ frame: Data) -> Step {
@@ -345,12 +398,16 @@ public actor ChannelSession {
     }
 
     private func sendAck() {
-        do throws(RCAError) {
-            transport.send(try channel.seal(Data()))
-            recordSent()
-        } catch {
+        let record: Data
+        do throws(RCAError) { record = try channel.seal(Data()) } catch {
             finish(.channel(error))
+            return
         }
+        do throws(ConnectionError) { try transport.send(record) } catch {
+            finish(error)
+            return
+        }
+        recordSent()
     }
 
     /// A record went out: it carried the ack, and keeps the connection alive.

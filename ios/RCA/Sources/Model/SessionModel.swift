@@ -42,30 +42,23 @@ final class SessionModel: Identifiable {
     var draft = ""
     /// The time of the newest event, for sorting.
     private(set) var lastActivity: Date = .distantPast
-    /// Events up to this sequence number are history: `summary` already reflects them, so
-    /// replaying them must not change the live state. Set from the welcome's `last_seq`.
-    private var liveAfter: Int64
     /// The Mac no longer lists it: only a live `session.updated` (or a welcome listing it
     /// again) brings its controls back.
     private var gone = false
-    /// The daemon's clock at the welcome that didn't list the session. There is no sequence
-    /// boundary for such a session, so events stamped later are live; one stamped in the
-    /// welcome's very millisecond counts as history.
-    private var goneAt: Int64 = 0
     /// The latest assistant line, for the session list.
     private(set) var lastLine: String?
 
     init(summary: SessionSummary) {
         id = summary.id
         self.summary = summary
-        liveAfter = summary.lastSeq
     }
 
-    /// A welcome listed the session: its summary is the current state, as of `last_seq`.
+    /// A welcome listed the session: its summary is the current state. An approval kept
+    /// from before is dropped unless one is still open; the replay brings the open one.
     func welcomed(_ summary: SessionSummary) {
         self.summary = summary
-        liveAfter = summary.lastSeq
         gone = false
+        if summary.turn != .awaitingApproval { approval = nil }
     }
 
     var title: String {
@@ -88,9 +81,8 @@ final class SessionModel: Identifiable {
     }
 
     /// The Mac no longer lists the session: nothing about it can be answered from here.
-    func markClosed(at clock: Int64) {
+    func markClosed() {
         gone = true
-        goneAt = clock
         summary.status = .closed
         summary.rc = false
         summary.turn = .idle
@@ -101,18 +93,18 @@ final class SessionModel: Identifiable {
         append(TimelineItem(id: "local-\(UUID())", at: .now, kind: .notice(text: text, level: level)))
     }
 
-    /// Applies one event; events at or below the cursor were applied already. History adds
-    /// to the timeline; only live events change the session's state.
-    func apply(_ event: Event) {
+    /// Applies one event; events at or below the cursor were applied already. History (the
+    /// replay before `caught_up`) adds to the timeline; only `live` events change the
+    /// session's state, which the welcome gave.
+    func apply(_ event: Event, live: Bool) {
         guard event.seq > lastSeq else { return }
         lastSeq = event.seq
-        let live = gone ? event.at > goneAt : event.seq > liveAfter
         let at = Date(timeIntervalSince1970: TimeInterval(event.at) / 1000)
         lastActivity = max(lastActivity, at)
         let id = String(event.seq)
         switch event.body {
         case .sessionUpdated(let s):
-            // Opened again (rc on in the same session) after the welcome.
+            // Changed after the welcome, or opened again (rc on in the same session).
             if live {
                 summary = s
                 gone = false

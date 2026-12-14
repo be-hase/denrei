@@ -9,6 +9,8 @@ struct HostsView: View {
     @State private var settings = false
     @State private var path = NavigationPath()
     @State private var openedSingle = false
+    /// The pairing sheet is on screen, or still closing.
+    @State private var pairingVisible = false
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -46,8 +48,9 @@ struct HostsView: View {
                     Button("Pair a Mac", systemImage: "plus") { pairing = true }
                 }
             }
-            .sheet(isPresented: $pairing) {
+            .sheet(isPresented: $pairing, onDismiss: pairingDismissed) {
                 PairView(initialLink: model.pendingLink)
+                    .onAppear { pairingVisible = true }
             }
             .sheet(isPresented: $settings) {
                 SettingsView()
@@ -57,29 +60,14 @@ struct HostsView: View {
                 if locked {
                     pairing = false
                     settings = false
-                } else if model.pendingLink != nil {
+                } else if model.pendingLink != nil, !pairingVisible {
                     pairing = true
                 }
             }
             .onChange(of: model.pendingLink) { _, link in
-                if link != nil, !lock.locked { pairing = true }
-            }
-            .onChange(of: pairing) { _, shown in
-                guard !shown else { return }
-                // A link that arrived while the sheet was closing (or waits for an unlock)
-                // stays; PairView takes a link only when its attempt starts.
-                if model.pendingLink != nil, !lock.locked {
-                    // Once the dismissal has finished: a sheet presented during it is dropped.
-                    Task {
-                        try? await Task.sleep(for: .milliseconds(500))
-                        if model.pendingLink != nil, !lock.locked { pairing = true }
-                    }
-                    return
-                }
-                if let id = model.openHost {
-                    model.openHost = nil
-                    path = NavigationPath([id])
-                }
+                // A pairing sheet that is up takes the link itself; one that is closing
+                // passes it on when it has closed (`pairingDismissed`).
+                if link != nil, !lock.locked, !pairingVisible { pairing = true }
             }
             .onAppear {
                 if !openedSingle, model.hosts.count == 1, let only = model.hosts.first {
@@ -87,6 +75,20 @@ struct HostsView: View {
                     path.append(only.id)
                 }
             }
+        }
+    }
+
+    /// The pairing sheet has closed. A link that arrived meanwhile (and wasn't taken) opens
+    /// it again; a link waiting for an unlock stays.
+    private func pairingDismissed() {
+        pairingVisible = false
+        if model.pendingLink != nil, !lock.locked {
+            pairing = true
+            return
+        }
+        if let id = model.openHost {
+            model.openHost = nil
+            path = NavigationPath([id])
         }
     }
 }

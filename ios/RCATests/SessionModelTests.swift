@@ -25,49 +25,74 @@ struct SessionModelTests {
         try event(seq, at: at, #""kind":"session.updated","id":"\#(sid)","agent":"claude","cwd":"/w","surface":"terminal","rc":true,"status":"active","turn":"\#(turn)""#)
     }
 
+    var request: String { #""kind":"approval.requested","n":3,"tool":"Bash","summary":"ls","input":{},"options":["allow","deny"]"# }
+
     @Test func historyDoesNotChangeTheWelcomedState() throws {
         let model = SessionModel(summary: try summary(lastSeq: 10))
-        try model.apply(event(4, at: 100, #""kind":"turn.updated","state":"running","gen":1"#))
-        try model.apply(updated(5, at: 100, turn: "running"))
+        try model.apply(event(4, at: 100, #""kind":"turn.updated","state":"running","gen":1"#), live: false)
+        try model.apply(updated(5, at: 100, turn: "running"), live: false)
         #expect(model.summary.turn == .idle, "replayed history")
         #expect(model.lastSeq == 5)
-        try model.apply(event(11, at: 200, #""kind":"turn.updated","state":"running","gen":2"#))
+        #expect(model.items.isEmpty)
+        // After caught_up, whatever the event's time.
+        try model.apply(event(11, at: 50, #""kind":"turn.updated","state":"running","gen":2"#), live: true)
         #expect(model.summary.turn == .running, "live")
     }
 
+    @Test func historyFillsTheTimeline() throws {
+        let model = SessionModel(summary: try summary(lastSeq: 10))
+        try model.apply(event(4, at: 100, #""kind":"message.user","origin":"pc","text":"hi""#), live: false)
+        try model.apply(event(4, at: 100, #""kind":"message.user","origin":"pc","text":"hi""#), live: true)
+        #expect(model.items.count == 1, "applied once")
+    }
+
     @Test func historyApprovalsShowOnlyWhileOneIsOpen() throws {
-        let request = #""kind":"approval.requested","n":3,"tool":"Bash","summary":"ls","input":{},"options":["allow","deny"]"#
         let open = SessionModel(summary: try summary(turn: "awaiting_approval", lastSeq: 10))
-        try open.apply(event(9, at: 100, request))
+        try open.apply(event(9, at: 100, request), live: false)
         #expect(open.approval?.n == 3)
         let answered = SessionModel(summary: try summary(lastSeq: 10))
-        try answered.apply(event(9, at: 100, request))
+        try answered.apply(event(9, at: 100, request), live: false)
         #expect(answered.approval == nil)
+        try answered.apply(event(11, at: 100, request), live: true)
+        #expect(answered.approval?.n == 3, "live")
+    }
+
+    @Test func aWelcomeWithNoApprovalOpenDropsTheOldOne() throws {
+        let model = SessionModel(summary: try summary(lastSeq: 10))
+        try model.apply(event(11, at: 100, request), live: true)
+        #expect(model.approval?.n == 3)
+        // Answered at the PC while this device was away.
+        model.welcomed(try summary(lastSeq: 30))
+        #expect(model.approval == nil)
+        // Still open: kept.
+        try model.apply(event(31, at: 100, request), live: true)
+        model.welcomed(try summary(turn: "awaiting_approval", lastSeq: 31))
+        #expect(model.approval?.n == 3)
     }
 
     @Test func aClosedSessionReopensOnlyWithALiveUpdate() throws {
         let model = SessionModel(summary: try summary(lastSeq: 10))
-        model.markClosed(at: 1000)
+        model.markClosed()
         #expect(model.summary.status == .closed)
-        // Stamped in the welcome's millisecond: history, so it changes nothing.
-        try model.apply(updated(11, at: 1000))
+        // From the replay: history, so it changes nothing.
+        try model.apply(updated(11, at: 1000), live: false)
         #expect(model.summary.status == .closed && !model.summary.rc)
         // A later event without a summary can't bring the controls back.
-        try model.apply(event(12, at: 1001, #""kind":"message.user","origin":"pc","text":"hi""#))
+        try model.apply(event(12, at: 1001, #""kind":"message.user","origin":"pc","text":"hi""#), live: true)
         #expect(model.summary.status == .closed && !model.summary.rc)
         // A live update does, and later events keep it open.
-        try model.apply(updated(13, at: 1002, turn: "running"))
+        try model.apply(updated(13, at: 1002, turn: "running"), live: true)
         #expect(model.summary.status != .closed && model.summary.rc && model.summary.turn == .running)
-        try model.apply(event(14, at: 1003, #""kind":"message.user","origin":"pc","text":"hi""#))
+        try model.apply(event(14, at: 1003, #""kind":"message.user","origin":"pc","text":"hi""#), live: true)
         #expect(model.summary.status != .closed)
     }
 
     @Test func aWelcomeListingTheSessionReopensIt() throws {
         let model = SessionModel(summary: try summary(lastSeq: 10))
-        model.markClosed(at: 1000)
+        model.markClosed()
         model.welcomed(try summary(turn: "running", lastSeq: 20))
         #expect(model.summary.status != .closed && model.summary.turn == .running)
-        try model.apply(event(21, at: 900, #""kind":"message.user","origin":"pc","text":"hi""#))
-        #expect(model.summary.status != .closed, "no longer gone, whatever the event's time")
+        try model.apply(event(21, at: 900, #""kind":"message.user","origin":"pc","text":"hi""#), live: false)
+        #expect(model.summary.status != .closed, "no longer gone")
     }
 }

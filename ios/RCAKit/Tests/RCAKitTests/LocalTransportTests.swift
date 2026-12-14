@@ -60,14 +60,15 @@ final class LoopbackListener: @unchecked Sendable {
         let device = try await client
         let big = Data((0..<300_000).map { UInt8(truncatingIfNeeded: $0) })
         for payload in [Data("m1".utf8), Data(), big] {
-            device.send(payload)
+            try device.send(payload)
             #expect(try await server.receive() == payload)
-            server.send(payload)
+            try server.send(payload)
             #expect(try await device.receive() == payload)
         }
         try await device.flush()
         server.close(.closed)
         await #expect(throws: ConnectionError.disconnected) { try await device.receive() }
+        #expect(throws: ConnectionError.disconnected, "a write after the end is refused") { try device.send(Data()) }
     }
 
     @Test func anOversizedFrameEndsTheConnection() async throws {
@@ -101,19 +102,83 @@ final class LoopbackListener: @unchecked Sendable {
         let host = PairedHost(
             key: hostSigner.publicKey, name: "mac", boxKey: boxKey, discoveryKey: Data(repeating: 1, count: 32))
 
-        async let session = ChannelSession.connect(to: host, keys: device.deviceKeys, at: listener.endpoint)
+        async let connected = ChannelSession.connect(
+            to: host, keys: device.deviceKeys, hello: Hello(app: .init(version: "test")), at: listener.endpoint)
         let server = try await listener.transport()
         let h = try HostHandshake.respond(hostKey: hostSigner, m1: try await server.receive())
-        server.send(h.m2)
+        try server.send(h.m2)
         let channel = try h.finish(m3: try await server.receive(), check: .key(device.signing.publicKey))
-        let s = try await session
-        try await s.send(json: Data(#"{"t":"hello"}"#.utf8))
-        #expect(try channel.open(try await server.receive()) == Data(#"{"t":"hello"}"#.utf8))
-        server.send(try channel.seal(Data(#"{"t":"welcome"}"#.utf8)))
-        var messages = s.messages.makeAsyncIterator()
-        #expect(try await messages.next() == Data(#"{"t":"welcome"}"#.utf8))
+        let hello = try #require(try channel.open(try await server.receive()))
+        #expect(String(decoding: hello, as: UTF8.self).contains(#""t":"hello""#))
+        try server.send(try channel.seal(SessionTests.welcome))
+        try server.send(try channel.seal(Data(#"{"t":"event"}"#.utf8)))
+        let c = try await connected
+        #expect(c.welcome == SessionTests.welcome)
+        #expect(c.address == "127.0.0.1:\(listener.port)")
+        var messages = c.session.messages.makeAsyncIterator()
+        #expect(try await messages.next() == Data(#"{"t":"event"}"#.utf8))
         server.close(.closed)
         await #expect(throws: ConnectionError.disconnected) { _ = try await messages.next() }
+    }
+
+    @Test func aLargeFrameArrivingSlowlyIsNotSilence() async throws {
+        let listener = try await LoopbackListener()
+        async let client = TCPTransport.connect(to: listener.endpoint)
+        let server = try await listener.raw()
+        let device = try await client
+        let hearing = HearingClock()
+        device.observe(hearing)
+        let start = ContinuousClock.now
+        // A 200 KB frame, in pieces 100 ms apart.
+        let length = 200_000
+        server.send(content: Data([0, 3, 0x0d, 0x40]), completion: .idempotent)
+        for _ in 0..<4 {
+            try await Task.sleep(for: .milliseconds(100))
+            server.send(content: Data(count: length / 4), completion: .idempotent)
+        }
+        let frame = try await device.receive()
+        #expect(frame.count == length)
+        let heard = hearing.withLock { $0 }
+        #expect(heard.last - start >= .milliseconds(300), "the clock moved with the pieces")
+        #expect(heard.frameStart == nil, "the frame is complete")
+        server.cancel()
+    }
+
+    @Test func theLastAddressIsTriedWhenNoTagAnswers() async throws {
+        let listener = try await LoopbackListener()
+        async let found = LocalPath.first(
+            tags: ["no-such-tag-\(UUID().uuidString.prefix(8).lowercased())"], timeout: .seconds(5),
+            fallback: listener.endpoint, fallbackAfter: .milliseconds(100)
+        ) { endpoint throws(ConnectionError) in try await TCPTransport.connect(to: endpoint) }
+        let server = try await listener.transport()
+        let device = try await found
+        try device.send(Data("hi".utf8))
+        #expect(try await server.receive() == Data("hi".utf8))
+        device.close(.closed)
+    }
+
+    @Test func nothingFoundIsNotFound() async throws {
+        await #expect(throws: ConnectionError.notFound) {
+            try await LocalPath.first(tags: ["no-such-tag-xyz"], timeout: .milliseconds(300)) {
+                endpoint throws(ConnectionError) in try await TCPTransport.connect(to: endpoint)
+            }
+        }
+    }
+
+    @Test func theWholeSearchIsBounded() async throws {
+        let listener = try await LoopbackListener()
+        let start = ContinuousClock.now
+        // The only candidate never answers: the search ends at its limit anyway.
+        await #expect(throws: ConnectionError.timeout("the Mac on the local network")) {
+            try await LocalPath.first(
+                tags: ["no-such-tag-xyz"], timeout: .milliseconds(200), fallback: listener.endpoint,
+                fallbackAfter: .milliseconds(10), allowance: .milliseconds(300)
+            ) { endpoint throws(ConnectionError) in
+                let t = try await TCPTransport.connect(to: endpoint)
+                return try await t.receive()
+            }
+        }
+        #expect(ContinuousClock.now - start < .seconds(2))
     }
 
     @Test func endpoints() {

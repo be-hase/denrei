@@ -271,6 +271,11 @@ public struct Command: Encodable, Sendable {
 /// A message from the daemon on a device channel.
 public enum ServerMessage: Decodable, Sendable {
     case welcome(Welcome)
+    /// The replay after `welcome` is complete. Events before it are history: they fill the
+    /// timeline but don't change a session's state, which `welcome` gave. Later ones are live.
+    case caughtUp
+    /// Host details that changed while the channel is open.
+    case host(HostUpdate)
     case event(Event)
     case result(CommandResult)
     /// A message type this version doesn't know.
@@ -284,10 +289,31 @@ public enum ServerMessage: Decodable, Sendable {
         let c = try decoder.container(keyedBy: JSONKey.self)
         switch try c.req("t") as String {
         case "welcome": self = .welcome(try Welcome(from: decoder))
+        case "caught_up": self = .caughtUp
+        case "host": self = .host(try HostUpdate(from: decoder))
         case "event": self = .event(try Event(from: decoder))
         case "result": self = .result(try CommandResult(from: decoder))
         case let t: self = .unknown(type: t)
         }
+    }
+}
+
+/// Host details that changed; absent fields are unchanged.
+public struct HostUpdate: Decodable, Sendable {
+    /// The new discovery key (32 bytes). `nil` when absent or invalid.
+    public var discoveryKey: Data?
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: JSONKey.self)
+        discoveryKey = DiscoveryKey.lenient(c.opt("discovery_key"))
+    }
+}
+
+/// Reading a discovery key from a message.
+enum DiscoveryKey {
+    /// For updates: one that can't be read is ignored, the device keeps the one it has.
+    static func lenient(_ text: String?) -> Data? {
+        text.flatMap { try? Base64URL.decode($0) }.flatMap { $0.count == 32 ? $0 : nil }
     }
 }
 
@@ -306,9 +332,7 @@ public struct Welcome: Decodable, Sendable {
             name = c.get("name", "")
             version = c.get("version", "")
             agents = c.get("agents", [:])
-            discoveryKey = (c.opt("discovery_key") as String?)
-                .flatMap { try? Base64URL.decode($0) }
-                .flatMap { $0.count == 32 ? $0 : nil }
+            discoveryKey = DiscoveryKey.lenient(c.opt("discovery_key"))
         }
     }
 
@@ -533,7 +557,8 @@ struct PairResponse: Decodable, Sendable {
             id = try c.req("id")
             name = try c.req("name")
             boxKey = try c.req("box_key")
-            discoveryKey = c.opt("discovery_key")
+            // A value of the wrong type fails the answer rather than reading as absent.
+            discoveryKey = try c.decodeIfPresent(String.self, forKey: JSONKey("discovery_key"))
         }
     }
 

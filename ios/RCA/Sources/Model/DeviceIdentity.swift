@@ -37,7 +37,8 @@ enum DeviceIdentity {
     }
 }
 
-/// Generic-password items, readable after the first unlock, never leaving this device.
+/// Generic-password items, readable after the first unlock, never leaving this device (not
+/// synced, and not restored onto another device from a backup).
 enum Keychain {
     struct Failure: Error, CustomStringConvertible {
         var status: OSStatus
@@ -61,6 +62,10 @@ enum Keychain {
         if status == errSecItemNotFound { return nil }
         guard status == errSecSuccess else { throw Failure(status: status) }
         return out as? Data
+    }
+
+    static func delete(_ account: String) {
+        SecItemDelete(query(account) as CFDictionary)
     }
 
     static func write(_ account: String, _ data: Data) throws {

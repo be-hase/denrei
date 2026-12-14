@@ -27,6 +27,8 @@ final class HostConnection: Identifiable {
     private var loop: Task<Void, Never>?
     private var pending: [String: CheckedContinuation<CommandResult, any Error>] = [:]
     private var hostCursor: Int64?
+    /// Between `welcome` and `caught_up`: events are history and don't change state.
+    private var replaying = false
     private var wanted = false
     /// Moves on with every start and stop, so a loop that was stopped can't touch the state
     /// of the one that replaced it.
@@ -84,8 +86,8 @@ final class HostConnection: Identifiable {
     }
 
     private func run(_ generation: Int) async {
-        guard host.discoveryKey != nil else {
-            // Stored before hosts kept one: nothing to look for on the network.
+        guard host.discoveryKey != nil || host.lastAddress != nil else {
+            // Nothing to look for on the network.
             guard generation == self.generation else { return }
             state = .failed(String(localized: "Pair this Mac again to find it on the local network."))
             loop = nil
@@ -134,15 +136,20 @@ final class HostConnection: Identifiable {
     }
 
     private func connectOnce(_ generation: Int, online: inout Bool) async throws {
-        let session = try await ChannelSession.connect(to: host, keys: keys)
-        defer { Task { await session.close() } }
-        guard current(generation) else { throw ConnectionError.closed }
-        self.session = session
         let resume = Hello.Resume(host: hostCursor, sessions: sessions.mapValues(\.lastSeq).filter { $0.value > 0 })
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
         let build = Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "")
-        try await session.send(Hello(app: .init(version: version, build: build), resume: resume, history: 300))
+        let hello = Hello(app: .init(version: version, build: build), resume: resume, history: 300)
+        let connected = try await ChannelSession.connect(to: host, keys: keys, hello: hello)
+        let session = connected.session
+        defer { Task { await session.close() } }
+        guard current(generation) else { throw ConnectionError.closed }
+        self.session = session
         Log.shared.add("host \(id.prefix(6)): connected")
+        // Found here: the next search tries this address if no tag answers.
+        if host.update(reachedAt: connected.address) { hostChanged?() }
+        handle(connected.welcome)
+        if state == .online { online = true }
         for try await data in session.messages {
             guard current(generation) else { throw ConnectionError.closed }
             handle(data)
@@ -162,8 +169,9 @@ final class HostConnection: Identifiable {
         switch message {
         case .welcome(let w):
             state = .online
+            replaying = true
             hostName = w.host.name
-            var changed = host.update(from: w.host)
+            var changed = host.update(discoveryKey: w.host.discoveryKey)
             if host.name != w.host.name {
                 host.name = w.host.name
                 changed = true
@@ -179,7 +187,7 @@ final class HostConnection: Identifiable {
             }
             // The Mac lists open sessions only: one missing has closed meanwhile.
             for (id, model) in sessions where !listed.contains(id) {
-                model.markClosed(at: w.clock)
+                model.markClosed()
             }
             for (sid, reason) in w.gaps {
                 sessions[sid]?.noteGap(reason)
@@ -190,9 +198,17 @@ final class HostConnection: Identifiable {
                 return
             }
             if case .sessionUpdated(let s) = e.body, sessions[e.s] == nil {
-                sessions[e.s] = SessionModel(summary: s)
+                let model = SessionModel(summary: s)
+                // Replayed, so not in the welcome's list: it has closed.
+                if replaying { model.markClosed() }
+                sessions[e.s] = model
             }
-            sessions[e.s]?.apply(e)
+            sessions[e.s]?.apply(e, live: !replaying)
+        case .caughtUp:
+            replaying = false
+        case .host(let update):
+            // A device was revoked at the Mac: its tags change.
+            if host.update(discoveryKey: update.discoveryKey) { hostChanged?() }
         case .result(let r):
             if let id = r.id, let waiter = pending.removeValue(forKey: id) {
                 waiter.resume(returning: r)

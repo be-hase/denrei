@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Synchronization
 import Testing
 
 @testable import RCAKit
@@ -137,6 +138,9 @@ import Testing
         h.blocked = true
         #expect(!h.isSilent(now: start + .seconds(600), limit: .seconds(45)))
         #expect(h.silentAt(limit: .seconds(45)) == nil)
+        // Bytes keep coming, but a frame must still arrive whole within the limit.
+        h = Hearing(last: start + .seconds(40), frameStart: start)
+        #expect(h.isSilent(now: start + .seconds(45), limit: .seconds(45)))
     }
 }
 
@@ -302,11 +306,12 @@ import Testing
         let hostKey = P256.Signing.PrivateKey().publicKey
         let host = PairedHost(
             key: hostKey, name: "mac", boxKey: P256.KeyAgreement.PrivateKey().publicKey,
-            discoveryKey: Data(repeating: 9, count: 32))
+            discoveryKey: Data(repeating: 9, count: 32), lastAddress: "[fe80::1%en0]:7400")
         let data = try JSONEncoder().encode(host)
         let h = try JSONDecoder().decode(PairedHost.self, from: data)
         #expect(h.id == host.id && h.id == KeyID(publicKey: hostKey))
         #expect(h.key.sec1 == hostKey.sec1 && h.name == "mac" && h.discoveryKey == host.discoveryKey)
+        #expect(h.lastAddress == "[fe80::1%en0]:7400")
         #expect(h.discoveryTags == LocalTags.discovery(key: Data(repeating: 9, count: 32)))
         let object = try JSONSerialization.jsonObject(with: data) as! [String: Any]
         var wrong = object
@@ -336,8 +341,23 @@ final class MemoryTransport: FrameTransport {
     /// Frames the device sent.
     let fromDevice = Inbox<Data>()
 
-    func send(_ payload: Data) { fromDevice.append(payload) }
+    /// Refuses writes, as a full send queue does.
+    let rejecting = Mutex(false)
+    /// `flush` waits until the connection ends, as with a peer that stopped reading.
+    let stalling = Mutex(false)
+
+    func send(_ payload: Data) throws(ConnectionError) {
+        if let end = toDevice.ended { throw end }
+        if rejecting.withLock({ $0 }) {
+            close(.network("full"))
+            throw .network("full")
+        }
+        fromDevice.append(payload)
+    }
     func flush() async throws(ConnectionError) {
+        while stalling.withLock({ $0 }), toDevice.ended == nil {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
         if let end = toDevice.ended { throw end }
     }
     func receive() async throws(ConnectionError) -> Data {
@@ -490,10 +510,58 @@ final class MemoryTransport: FrameTransport {
         #expect(t.toDevice.ended != nil)
     }
 
+    @Test func theHandshakeDeadlineCoversWritingM3() async throws {
+        let t = MemoryTransport()
+        t.stalling.withLock { $0 = true }
+        let (hostKey, keys) = (hostSigner.publicKey, device)
+        let session = Task { () async throws(ConnectionError) -> ChannelSession in
+            try await ChannelSession.open(
+                over: t, mode: .device, hostKey: hostKey, deviceID: keys.deviceKeys.id,
+                auth: .key(keys.signing), timers: ChannelTimers(handshake: .milliseconds(200)))
+        }
+        _ = try await answerHandshake(t, check: .key(device.signing.publicKey))
+        await #expect(throws: ConnectionError.timeout("the daemon's handshake")) { try await session.value }
+    }
+
+    @Test func aConnectionLostBeforeM3IsNoSession() async throws {
+        let t = MemoryTransport()
+        let (hostKey, keys) = (hostSigner.publicKey, device)
+        let session = Task { () async throws(ConnectionError) -> ChannelSession in
+            try await ChannelSession.open(
+                over: t, mode: .device, hostKey: hostKey, deviceID: keys.deviceKeys.id, auth: .key(keys.signing))
+        }
+        let h = try HostHandshake.respond(hostKey: hostSigner, m1: try await t.next())
+        t.push(h.m2)
+        t.close(.disconnected)  // M2 still arrives; M3 can't be written
+        await #expect(throws: ConnectionError.disconnected) { try await session.value }
+    }
+
+    @Test func aCancelledPairingSendsNoM3() async throws {
+        let t = MemoryTransport()
+        let link = try pairingLink(Data(repeating: 5, count: 32), boxKey: P256.KeyAgreement.PrivateKey().publicKey)
+        let keys = device.deviceKeys
+        let pairing = Task { () async throws(ConnectionError) -> Pairing in
+            try await Pairing.start(link, keys: keys, name: "phone", model: "test", over: t)
+        }
+        _ = try await t.next()  // M1
+        pairing.cancel()
+        await #expect(throws: ConnectionError.closed) { try await pairing.value }
+        await #expect(throws: ConnectionError.closed, "nothing after M1") { try await t.next() }
+    }
+
+    @Test func aRejectedWriteEndsTheChannel() async throws {
+        let (session, host, t) = try await open()
+        t.rejecting.withLock { $0 = true }
+        await #expect(throws: ConnectionError.network("full")) { try await session.send(json: Data("{}".utf8)) }
+        #expect(await session.closeReason == .network("full"))
+        await #expect(throws: ConnectionError.network("full")) { try await session.send(json: Data("{}".utf8)) }
+        #expect(host.recvNext == 0)
+    }
+
     @Test func anAbortedHandshakeSaysWhy() async throws {
         let t = MemoryTransport()
         let keys = device.deviceKeys
-        async let session = ChannelSession.connect(to: host, keys: keys, over: t)
+        async let session = ChannelSession.connect(to: host, keys: keys, hello: hello, over: t)
         _ = try await t.next()
         t.push(Handshake.abort(reason: "this device is not paired"))
         do {
@@ -553,9 +621,9 @@ final class MemoryTransport: FrameTransport {
 
     @Test func cancellingAConnectClosesTheConnection() async throws {
         let t = MemoryTransport()
-        let (host, keys) = (host, device.deviceKeys)
-        let connect = Task { () async throws(ConnectionError) -> ChannelSession in
-            try await ChannelSession.connect(to: host, keys: keys, over: t)
+        let (host, keys, hello) = (host, device.deviceKeys, hello)
+        let connect = Task { () async throws(ConnectionError) -> ChannelSession.Connected in
+            try await ChannelSession.connect(to: host, keys: keys, hello: hello, over: t)
         }
         _ = try await t.next()  // M1: now waiting for M2
         connect.cancel()
@@ -563,23 +631,53 @@ final class MemoryTransport: FrameTransport {
         #expect(t.toDevice.ended == .closed)
     }
 
-    @Test func connectsAsADevice() async throws {
+    let hello = Hello(app: .init(version: "test"))
+    static let welcome = Data(#"{"t":"welcome","host":{"name":"mac","version":"1"},"clock":1,"sessions":[]}"#.utf8)
+
+    @Test func connectsAsADeviceUpToWelcome() async throws {
         let t = MemoryTransport()
         let keys = device.deviceKeys
-        async let session = ChannelSession.connect(to: host, keys: keys, over: t)
+        async let connected = ChannelSession.connect(to: host, keys: keys, hello: hello, over: t)
         let channel = try await answerHandshake(t, check: .key(device.signing.publicKey))
-        let s = try await session
-        t.push(try channel.seal(Data("{}".utf8)))
-        var messages = s.messages.makeAsyncIterator()
-        #expect(try await messages.next() == Data("{}".utf8))
-        await s.close()
+        let hello = try #require(try channel.open(try await t.next()))
+        #expect(String(decoding: hello, as: UTF8.self).contains(#""t":"hello""#))
+        t.push(try channel.seal(Self.welcome))
+        t.push(try channel.seal(Data(#"{"t":"caught_up"}"#.utf8)))
+        let c = try await connected
+        #expect(c.welcome == Self.welcome && c.address == nil)
+        var messages = c.session.messages.makeAsyncIterator()
+        guard case .caughtUp = try ServerMessage(json: try #require(try await messages.next())) else {
+            Issue.record("expected caught_up after the welcome"); return
+        }
+        await c.session.close()
     }
 
-    @Test func aHostWithoutADiscoveryKeyCannotBeBrowsedFor() async throws {
+    @Test func aCandidateWithoutWelcomeFails() async throws {
+        let (host, keys, hello) = (host, device.deviceKeys, hello)
+        let t = MemoryTransport()
+        let connected = Task { () async throws(ConnectionError) -> ChannelSession.Connected in
+            try await ChannelSession.connect(to: host, keys: keys, hello: hello, over: t)
+        }
+        let channel = try await answerHandshake(t, check: .key(device.signing.publicKey))
+        _ = try await t.next()
+        t.push(try channel.seal(Data(#"{"t":"caught_up"}"#.utf8)))
+        await #expect(throws: ConnectionError.unexpected("expected welcome from the daemon")) { try await connected.value }
+        #expect(t.toDevice.ended != nil)
+
+        let silent = MemoryTransport()
+        let late = Task { () async throws(ConnectionError) -> ChannelSession.Connected in
+            try await ChannelSession.connect(
+                to: host, keys: keys, hello: hello, over: silent, timers: ChannelTimers(welcome: .milliseconds(100)))
+        }
+        _ = try await answerHandshake(silent, check: .key(device.signing.publicKey))
+        await #expect(throws: ConnectionError.timeout("the daemon's welcome")) { try await late.value }
+    }
+
+    @Test func aHostWithNothingToFindItByIsRefused() async throws {
         var host = host
         host.discoveryKey = nil
         await #expect(throws: ConnectionError.self) {
-            try await ChannelSession.connect(to: host, keys: device.deviceKeys, browsing: .milliseconds(10))
+            try await ChannelSession.connect(to: host, keys: device.deviceKeys, hello: hello, browsing: .milliseconds(10))
         }
     }
 
@@ -601,7 +699,7 @@ final class MemoryTransport: FrameTransport {
     }
 
     enum Answer: CaseIterable {
-        case confirmed, refused, otherBoxKey, badDiscoveryKey
+        case confirmed, refused, otherBoxKey, shortDiscoveryKey, numericDiscoveryKey, noDiscoveryKey
     }
 
     @Test(arguments: Answer.allCases) func pairs(answer: Answer) async throws {
@@ -624,17 +722,20 @@ final class MemoryTransport: FrameTransport {
             Base64URL.decode(try #require(fields["proof"])), deviceID: keys.id, deviceKey: signKey, th3: channel.th3)
         #expect(try Base64URL.decode(try #require(fields["box_key"])) == keys.boxKey.x963Representation)
 
-        func paired(box: P256.KeyAgreement.PublicKey = boxKey, discovery: String = Base64URL.encode(discoveryKey)) -> [String: Any] {
-            ["t": "paired", "ok": true, "host": [
+        func paired(box: P256.KeyAgreement.PublicKey = boxKey, discovery: Any? = Base64URL.encode(discoveryKey)) -> [String: Any] {
+            var host: [String: Any] = [
                 "id": link.hostID.text, "name": "mac", "box_key": Base64URL.encode(box.x963Representation),
-                "discovery_key": discovery,
-            ]]
+            ]
+            host["discovery_key"] = discovery
+            return ["t": "paired", "ok": true, "host": host]
         }
         let response: [String: Any] = switch answer {
         case .confirmed: paired()
         case .refused: ["t": "paired", "ok": false, "message": "not confirmed at the Mac"]
         case .otherBoxKey: paired(box: P256.KeyAgreement.PrivateKey().publicKey)
-        case .badDiscoveryKey: paired(discovery: Base64URL.encode(Data(count: 16)))
+        case .shortDiscoveryKey: paired(discovery: Base64URL.encode(Data(count: 16)))
+        case .numericDiscoveryKey: paired(discovery: 5)
+        case .noDiscoveryKey: paired(discovery: nil)
         }
         t.push(try channel.seal(JSONSerialization.data(withJSONObject: response)))
         switch answer {
@@ -648,25 +749,44 @@ final class MemoryTransport: FrameTransport {
             await #expect(throws: ConnectionError.unexpected("the daemon answered with another box key")) {
                 try await pairing.outcome()
             }
-        case .badDiscoveryKey:
-            await #expect(throws: ConnectionError.unexpected("the daemon's discovery key is invalid")) {
+        case .shortDiscoveryKey, .noDiscoveryKey:
+            await #expect(throws: ConnectionError.unexpected("the daemon's discovery key is missing or invalid")) {
+                try await pairing.outcome()
+            }
+        case .numericDiscoveryKey:
+            await #expect(throws: ConnectionError.unexpected("expected paired from the daemon")) {
                 try await pairing.outcome()
             }
         }
     }
 
-    @Test func welcomeUpdatesTheDiscoveryKey() throws {
+    @Test func welcomeAndHostUpdateTheDiscoveryKey() throws {
         var host = host
         let key = Data(repeating: 8, count: 32)
-        func welcome(_ fields: String) throws -> Welcome.Host {
+        func welcome(_ fields: String) throws -> Data? {
             let json = #"{"t":"welcome","clock":1,"sessions":[],"host":{"name":"mac","version":"1""# + fields + "}}"
             guard case .welcome(let w) = try ServerMessage(json: Data(json.utf8)) else { throw RCAError.malformed("welcome") }
-            return w.host
+            return w.host.discoveryKey
         }
-        #expect(!host.update(from: try welcome("")), "absent: kept")
-        #expect(!host.update(from: try welcome(#","discovery_key":"AAAA""#)), "invalid: ignored")
-        #expect(host.update(from: try welcome(#","discovery_key":"\#(Base64URL.encode(key))""#)))
+        func update(_ fields: String) throws -> Data? {
+            guard case .host(let h) = try ServerMessage(json: Data((#"{"t":"host""# + fields + "}").utf8)) else {
+                throw RCAError.malformed("host")
+            }
+            return h.discoveryKey
+        }
+        #expect(!host.update(discoveryKey: try welcome("")), "absent: kept")
+        #expect(!host.update(discoveryKey: try welcome(#","discovery_key":"AAAA""#)), "invalid: ignored")
+        #expect(host.update(discoveryKey: try welcome(#","discovery_key":"\#(Base64URL.encode(key))""#)))
         #expect(host.discoveryKey == key)
-        #expect(!host.update(from: try welcome(#","discovery_key":"\#(Base64URL.encode(key))""#)), "unchanged")
+        #expect(!host.update(discoveryKey: try update(#","discovery_key":"\#(Base64URL.encode(key))""#)), "unchanged")
+        #expect(!host.update(discoveryKey: try update("")), "absent: unchanged")
+        let next = Data(repeating: 9, count: 32)
+        #expect(host.update(discoveryKey: try update(#","discovery_key":"\#(Base64URL.encode(next))""#)))
+        #expect(host.discoveryKey == next)
+        guard case .caughtUp = try ServerMessage(json: Data(#"{"t":"caught_up"}"#.utf8)) else {
+            Issue.record("caught_up"); return
+        }
+        #expect(host.update(reachedAt: "192.168.1.5:7400") && host.lastAddress == "192.168.1.5:7400")
+        #expect(!host.update(reachedAt: nil) && !host.update(reachedAt: "192.168.1.5:7400"))
     }
 }

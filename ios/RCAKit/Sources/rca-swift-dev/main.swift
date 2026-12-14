@@ -121,18 +121,29 @@ func pair(link text: String, dir: String, at endpoint: NWEndpoint?, name: String
 
 func connect(dir: String, at endpoint: NWEndpoint?, session target: String?) async {
     var identity = Identity.load(dir: dir)
-    let session: ChannelSession
+    let connected: ChannelSession.Connected
     do {
-        let keys = identity.keys.deviceKeys
-        session = if let endpoint {
-            try await ChannelSession.connect(to: identity.host, keys: keys, at: endpoint)
+        let (host, keys, hello) = (identity.host, identity.keys.deviceKeys, Hello(app: .init(version: "dev")))
+        connected = if let endpoint {
+            try await ChannelSession.connect(to: host, keys: keys, hello: hello, at: endpoint)
         } else {
-            try await ChannelSession.connect(to: identity.host, keys: keys)
+            try await ChannelSession.connect(to: host, keys: keys, hello: hello)
         }
-        try await session.send(Hello(app: .init(version: "dev")))
     } catch {
         fail("\(error)")
     }
+    let session = connected.session
+
+    /// Keeps what lets the host be found again: its discovery key and address.
+    func keep(_ changed: Bool) {
+        guard changed else { return }
+        do { try identity.save(dir: dir) } catch { warn("cannot save \(dir): \(error)") }
+    }
+    guard case .welcome(let welcome) = try? ServerMessage(json: connected.welcome) else { fail("expected welcome first") }
+    let newKey = identity.host.update(discoveryKey: welcome.host.discoveryKey)
+    let newAddress = identity.host.update(reachedAt: connected.address)
+    keep(newKey || newAddress)
+    print(printable(String(decoding: connected.welcome, as: UTF8.self)))
 
     Task.detached {
         do {
@@ -155,20 +166,13 @@ func connect(dir: String, at endpoint: NWEndpoint?, session target: String?) asy
         exit(0)
     }
 
-    var welcomed = false
     do {
         for try await json in session.messages {
             let message: ServerMessage
             do { message = try ServerMessage(json: json) } catch { fail("bad message from the daemon: \(error)") }
-            switch message {
-            case .welcome(let welcome) where !welcomed:
-                welcomed = true
-                // Keep the current discovery key, so the host is found again after a revocation.
-                if identity.host.update(from: welcome.host) {
-                    do { try identity.save(dir: dir) } catch { warn("cannot save \(dir): \(error)") }
-                }
-            case _ where !welcomed: fail("expected welcome first")
-            default: break
+            if case .host(let update) = message {
+                // A device was revoked at the Mac: the tags change.
+                keep(identity.host.update(discoveryKey: update.discoveryKey))
             }
             print(printable(String(decoding: json, as: UTF8.self)))
         }

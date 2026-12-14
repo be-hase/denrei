@@ -1,27 +1,58 @@
 import Foundation
 import RCAKit
 
-/// The paired hosts, in a file in Application Support. (Ids, public keys and each host's
-/// discovery key, which only lets the device recognize the Mac's Bonjour announcement. It
-/// moves to the App Group container with the extensions.)
+/// The paired hosts. The file in Application Support holds what isn't sensitive (ids,
+/// public keys, names). What finds a host on the network, its discovery key and last
+/// address, stays in a Keychain item per host that never leaves this device: not synced, and
+/// not restored onto another device from a backup. (The file moves to the App Group
+/// container with the extensions.)
 enum HostStore {
     private static var url: URL {
         URL.applicationSupportDirectory.appending(path: "hosts.json")
     }
 
+    private static func account(_ id: KeyID) -> String { "host.\(id.text).locator" }
+
+    /// What finds a host on the network.
+    private struct Locator: Codable {
+        var discoveryKey: Data?
+        var lastAddress: String?
+
+        enum CodingKeys: String, CodingKey {
+            case discoveryKey = "discovery_key"
+            case lastAddress = "last_address"
+        }
+
+        var isEmpty: Bool { discoveryKey == nil && lastAddress == nil }
+    }
+
     /// The stored hosts. An entry that can't be read is skipped (and logged), not fatal:
-    /// the user pairs that Mac again. One stored without a discovery key loads, and says
-    /// it needs pairing again when it can't be found.
+    /// the user pairs that Mac again. A locator found in the file (where earlier versions
+    /// kept it) moves to the Keychain.
     static func load() -> [PairedHost] {
         guard let data = try? Data(contentsOf: url) else { return [] }
         guard let entries = try? JSONDecoder().decode([Entry].self, from: data) else {
             Log.shared.add("cannot read the stored hosts; pair again")
             return []
         }
-        let hosts = entries.compactMap(\.host)
+        var hosts = entries.compactMap(\.host)
         if hosts.count < entries.count {
             Log.shared.add("skipped \(entries.count - hosts.count) stored host(s) that can't be read; pair again")
         }
+        var inFile = false
+        for i in hosts.indices {
+            if hosts[i].discoveryKey != nil || hosts[i].lastAddress != nil { inFile = true }
+            do {
+                if let item = try Keychain.read(account(hosts[i].id)) {
+                    let locator = try JSONDecoder().decode(Locator.self, from: item)
+                    hosts[i].discoveryKey = locator.discoveryKey ?? hosts[i].discoveryKey
+                    hosts[i].lastAddress = locator.lastAddress ?? hosts[i].lastAddress
+                }
+            } catch {
+                Log.shared.add("cannot read how to find host \(hosts[i].id.text.prefix(6)): \(error)")
+            }
+        }
+        if inFile { save(hosts) }
         return hosts
     }
 
@@ -32,10 +63,32 @@ enum HostStore {
     }
 
     static func save(_ hosts: [PairedHost]) {
+        let kept = Set(hosts.map(\.id))
+        let before = (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode([Entry].self, from: $0) } ?? []
+        for gone in before.compactMap(\.host?.id) where !kept.contains(gone) {
+            Keychain.delete(account(gone))
+        }
+        let file = hosts.map { host -> PairedHost in
+            var stripped = host
+            let locator = Locator(discoveryKey: host.discoveryKey, lastAddress: host.lastAddress)
+            do {
+                if locator.isEmpty {
+                    Keychain.delete(account(host.id))
+                } else {
+                    try Keychain.write(account(host.id), JSONEncoder().encode(locator))
+                }
+                stripped.discoveryKey = nil
+                stripped.lastAddress = nil
+            } catch {
+                // Kept in the file rather than lost; moved again at the next start.
+                Log.shared.add("cannot keep how to find host \(host.id.text.prefix(6)) in the Keychain: \(error)")
+            }
+            return stripped
+        }
         do {
             try FileManager.default.createDirectory(
                 at: URL.applicationSupportDirectory, withIntermediateDirectories: true)
-            try JSONEncoder().encode(hosts).write(to: url, options: [.atomic, .completeFileProtection])
+            try JSONEncoder().encode(file).write(to: url, options: [.atomic, .completeFileProtection])
         } catch {
             Log.shared.add("cannot save the hosts: \(error)")
         }

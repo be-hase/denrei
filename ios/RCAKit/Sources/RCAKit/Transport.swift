@@ -4,10 +4,12 @@ import Synchronization
 /// A connection that carries frames: each one handshake message or one sealed record
 /// (docs/spec/04-transport.md). The local path's TCP connection is one; the internet path's
 /// data channel will be another.
-public protocol FrameTransport: Sendable {
-    /// Queues a frame's payload. Frames are written in the order they are queued; after the
-    /// connection ends they are dropped, and `receive` reports why it ended.
-    func send(_ payload: Data)
+protocol FrameTransport: Sendable {
+    /// Queues a frame's payload. Frames are written in the order they are queued. Throws,
+    /// queueing nothing, once the connection has ended or when the frame doesn't fit the
+    /// send queue (which ends the connection). A write that fails later ends the connection,
+    /// and `flush` and `receive` report it.
+    func send(_ payload: Data) throws(ConnectionError)
     /// Waits until every frame queued so far has been written.
     func flush() async throws(ConnectionError)
     /// The next frame's payload. Frames that arrived before the connection ended are
@@ -16,16 +18,34 @@ public protocol FrameTransport: Sendable {
     func receive() async throws(ConnectionError) -> Data
     /// Ends the connection. The first reason given is the one `receive` reports.
     func close(_ reason: ConnectionError)
+    /// The peer's address as `host:port`, once connected, if the path has one.
+    var remoteAddress: String? { get }
+    /// Reports received bytes to `hearing` as they arrive, including those of a frame that
+    /// is still incomplete, so a large frame arriving steadily isn't silence.
+    func observe(_ hearing: HearingClock)
 }
 
-/// When the peer was last heard from, for the silence limit.
+extension FrameTransport {
+    var remoteAddress: String? { nil }
+    func observe(_ hearing: HearingClock) {}
+}
+
+/// When the peer was last heard from, for the silence limit
+/// (docs/spec/04-transport.md#limits): nothing heard for the limit, or a frame that hasn't
+/// arrived whole within it, ends the connection.
 struct Hearing {
     var last: ContinuousClock.Instant
+    /// When the first bytes of a frame that is still incomplete arrived.
+    var frameStart: ContinuousClock.Instant?
     /// The reader is waiting for room to store a message, so it hears nothing meanwhile.
     var blocked = false
 
     /// When silence ends the connection, unless something is heard first.
-    func silentAt(limit: Duration) -> ContinuousClock.Instant? { blocked ? nil : last + limit }
+    func silentAt(limit: Duration) -> ContinuousClock.Instant? {
+        guard !blocked else { return nil }
+        // A frame under way started before the last bytes: its own deadline comes first.
+        return (frameStart ?? last) + limit
+    }
 
     func isSilent(now: ContinuousClock.Instant, limit: Duration) -> Bool {
         silentAt(limit: limit).map { now >= $0 } ?? false
@@ -247,14 +267,29 @@ func withDeadline<T>(
     _ transport: any FrameTransport, _ limit: Duration, _ what: String,
     _ body: () async throws(ConnectionError) -> T
 ) async throws(ConnectionError) -> T {
+    try await withDeadline(limit, what, onTimeout: { transport.close($0) }, body)
+}
+
+/// Runs `body`, calling `onTimeout` if it takes longer than `limit`. `onTimeout` must make
+/// whatever `body` waits for fail (by closing the connection); the call then throws
+/// `.timeout(what)` whatever `body` threw.
+func withDeadline<T>(
+    _ limit: Duration, _ what: String, onTimeout: @escaping @Sendable (ConnectionError) -> Void,
+    _ body: () async throws(ConnectionError) -> T
+) async throws(ConnectionError) -> T {
     // Whichever comes first, the body's end or the deadline, decides.
     let decided = Inbox<Void>()
     let timer = Task {
         do { try await Task.sleep(for: limit) } catch { return }
-        if decided.finish(.timeout(what)) { transport.close(.timeout(what)) }
+        if decided.finish(.timeout(what)) { onTimeout(.timeout(what)) }
     }
     defer { timer.cancel() }
-    let result = try await body()
+    let result: T
+    do throws(ConnectionError) {
+        result = try await body()
+    } catch {
+        throw decided.finish(.closed) ? error : .timeout(what)
+    }
     guard decided.finish(.closed) else { throw .timeout(what) }
     return result
 }

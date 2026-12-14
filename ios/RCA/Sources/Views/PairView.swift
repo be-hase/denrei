@@ -7,6 +7,7 @@ import VisionKit
 struct PairView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @Environment(AppLock.self) private var lock
 
     let initialLink: String?
 
@@ -22,6 +23,10 @@ struct PairView: View {
     @State private var linkText = ""
     @State private var name = Settings.shared.deviceName
     @State private var task: Task<Void, Never>?
+    /// Counts the attempts, so a finished one can tell whether another has started since.
+    @State private var attempt = 0
+    /// Dismissed by this view: no new link starts here.
+    @State private var leaving = false
 
     var body: some View {
         NavigationStack {
@@ -49,8 +54,9 @@ struct PairView: View {
             }
         }
         .onChange(of: model.pendingLink) { _, link in
-            // Busy with another link: this one waits until that attempt is over.
-            if let link { start(link) }
+            // Busy with another link: this one waits until that attempt is over. A sheet
+            // that is closing leaves it to the list, which opens the sheet again.
+            if let link, !leaving, !lock.locked { start(link) }
         }
     }
 
@@ -111,18 +117,23 @@ struct PairView: View {
         case .done(let host):
             Label("Paired with \(host)", systemImage: "checkmark.circle.fill")
                 .foregroundStyle(.green)
-            Button("Done") { dismiss() }
+            Button("Done") { leave() }
         case .failed(let why):
             Label(why, systemImage: "xmark.octagon.fill").foregroundStyle(.red)
             Button("Try again") { step = .scan }
         }
     }
 
-    private func start(_ text: String) {
+    /// Starts pairing with `text`. False if an attempt is under way: the link then stays
+    /// pending, and is taken when that attempt is over.
+    @discardableResult
+    private func start(_ text: String) -> Bool {
         switch step {
-        case .scan, .failed: break
-        default: return  // one attempt at a time; a pending link stays pending
+        case .scan, .failed, .done: break
+        case .connecting, .compare: return false  // one attempt at a time
         }
+        attempt += 1
+        let mine = attempt
         // Taken now that its attempt starts (or fails at once). The ticket is single-use, so
         // a link isn't retried later.
         if model.pendingLink == text { model.pendingLink = nil }
@@ -131,7 +142,7 @@ struct PairView: View {
             link = try PairingLink(text.trimmingCharacters(in: .whitespacesAndNewlines))
         } catch {
             step = .failed(String(localized: "This is not an rca pairing link (\(error.description))."))
-            return
+            return true
         }
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         Settings.shared.deviceName = name
@@ -147,7 +158,9 @@ struct PairView: View {
                 model.add(host)
                 step = .done(host.name)
                 try? await Task.sleep(for: .seconds(1.5))
-                if !startPendingLink() { dismiss() }
+                // Another link may have started meanwhile: then this sheet is its.
+                guard attempt == mine else { return }
+                if !startPendingLink() { leave() }
             } catch let error as ConnectionError {
                 step = .failed(Self.explain(error))
                 startPendingLink()
@@ -156,14 +169,16 @@ struct PairView: View {
                 startPendingLink()
             }
         }
+        return true
     }
 
-    /// Starts a link that arrived while the last attempt ran. False if there is none.
+    /// Starts a link that arrived while the last attempt ran. False if none was taken.
     @discardableResult
     private func startPendingLink() -> Bool {
-        guard !Task.isCancelled, let link = model.pendingLink else { return false }
-        start(link)
-        return true
+        guard !Task.isCancelled, !leaving, !lock.locked, let link = model.pendingLink else {
+            return false
+        }
+        return start(link)
     }
 
     private func close() {
@@ -171,6 +186,11 @@ struct PairView: View {
         if case let .compare(_, pairing) = step {
             Task { await pairing.cancel() }
         }
+        leave()
+    }
+
+    private func leave() {
+        leaving = true
         dismiss()
     }
 
