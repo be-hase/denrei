@@ -22,10 +22,11 @@ export default {
       if (!m) continue;
       const [host, device] = [m[1], m[2]];
       if (!decodeId(host) || (device !== undefined && !decodeId(device))) break;
+      // Fail closed: a relay serves only the hosts it is configured for ("*" for any,
+      // meant for local development).
       const allowed = (env.RCA_HOSTS ?? "").split(",").map((s) => s.trim()).filter(Boolean);
-      if (allowed.length > 0 && !allowed.includes(host)) {
-        return new Response("unknown host\n", { status: 403 });
-      }
+      if (allowed.length === 0) return new Response("relay not configured: set RCA_HOSTS\n", { status: 403 });
+      if (!allowed.includes("*") && !allowed.includes(host)) return new Response("unknown host\n", { status: 403 });
       const target = new URL("https://room/connect");
       target.searchParams.set("role", role);
       target.searchParams.set("host", host);

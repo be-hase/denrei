@@ -40,9 +40,9 @@ The relay stores no messages. A frame for a peer that isn't connected is dropped
 | `GET /v1/hosts/{host_id}/devices/{device_id}/connect` (WebSocket) | device | Challenge signed with the device key, which must be in the signed device list |
 | `GET /v1/hosts/{host_id}/pair` (WebSocket) | device during pairing | Knowledge of the pairing ticket |
 | `devices` control message | daemon (over its WebSocket) | Host signature on the list |
-| `PUT /v1/hosts/{host_id}/devices/{device_id}/push` | device | Device signature. Registers APNs and Live Activity tokens |
-| `POST /v1/hosts/{host_id}/devices/{device_id}/deliver` | device (from extensions and background actions) | Device signature. Delivers one sealed message to the host ([06-security](06-security.md#sealed-messages)). Answers `202`, or `409 host_offline` |
-| `POST /v1/hosts/{host_id}/push` | daemon (over its WebSocket) | Host signature. Asks the relay to push a sealed payload to a device |
+| `PUT /v1/hosts/{host_id}/devices/{device_id}/push` (M8) | device | Device signature. Registers APNs and Live Activity tokens |
+| `POST /v1/hosts/{host_id}/devices/{device_id}/deliver` (M8) | device (from extensions and background actions) | Device signature. Delivers one sealed message to the host ([06-security](06-security.md#sealed-messages)). Answers `202`, or `409 host_offline` |
+| `push` control message (M8) | daemon (over its WebSocket) | Host signature. Asks the relay to push a sealed payload to a device |
 | `GET /v1/healthz` | anyone | none |
 
 Authentication of a WebSocket: the relay sends a random challenge right after the upgrade. The client answers within 5 s with a signature over `"rca-relay-auth-v1" || host_id || client id || challenge`, where the client id is the host id for the daemon and the device id for a device. The daemon also sends its public key, which must hash to `host_id`. A pairing connection gets no challenge: it sends `pair_auth` with `SHA-256(T)` instead. Connections that fail the check or stay silent are closed. Only one daemon connection per host is kept; a newer one replaces the older one, which is closed with `replaced`. A device may have several connections (the app and an extension).
@@ -60,7 +60,9 @@ u8  flags         bit 0: the peer is a pairing connection (set by the relay)
 
 - The relay gives each device connection a random 16-byte peer id, because one device may have several connections (the app and an extension) and a pairing device has no id yet. The daemon addresses frames by peer id; on device connections the field is zero.
 - The maximum payload is 512 KiB, safely below the platform's message size limit. Larger application messages are split into chunks by the protocol layer.
-- The relay enforces per-connection rate limits (default 50 frames/s, 4 MiB/s) and closes misbehaving connections.
+- The relay enforces rate limits per device (shared by its connections), per pairing connection and for the daemon (default 50 frames/s, 4 MiB/s), and closes connections that exceed them.
+- Per host, at most 64 connections are open and at most 16 are still authenticating; further upgrades get `429`. A device keeps at most 4 connections; a fifth replaces the oldest.
+- A relay serves only the host ids listed in `RCA_HOSTS` and refuses everything until it is set (`*` allows any host, for local development).
 
 Control messages (`t` is the type; binary values are base64url without padding, ids lowercase base32):
 

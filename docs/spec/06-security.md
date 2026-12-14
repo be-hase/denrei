@@ -103,9 +103,10 @@ The plaintext is `len (u32) || payload || Sign(sender, info || payload)`, and th
 ## Relay authorization
 
 - The daemon's WebSocket: a challenge signed with the host signing key, checked against the key stored in `HostRoom`. The first connection stores the key; since `host_id` is derived from it, it can't be replaced.
-- Device WebSockets and requests: signed with the device key, which must be in the current device list. The list is signed by the host over `"rca-devices/1" || host_id || list`, where `list` is the exact JSON text uploaded, and versioned: a version not above the stored one is rejected.
-- Pairing WebSocket: `SHA-256(T)` must match the open ticket. The relay never sees `T` itself, which keys the pairing MAC. The connection can only reach the daemon, at most one is open at a time, and it is closed after 10 minutes.
-- A relay can be limited to the user's own host ids (`RCA_HOSTS`), so nobody else can use it.
+- Device WebSockets and requests: signed with the device key, which must be in the current device list. The list is signed by the host over `"rca-devices/1" || host_id || list`, where `list` is the exact JSON text uploaded, and versioned: a version not above the stored one is rejected. Versions are integers below 2^53, so JavaScript compares them exactly, and a list naming a device twice is rejected.
+- Pairing WebSocket: `SHA-256(T)` must match the open ticket. The relay never sees `T` itself, which keys the pairing MAC. The ticket admits one connection: the relay consumes it then, so a dropped pairing needs a new `rca pair`. The connection can only reach the daemon, at most one is open at a time, a new or closed ticket ends it, and it is closed after 10 minutes.
+- A relay serves only the host ids in its `RCA_HOSTS` setting, so nobody else can use it or store data in it.
+- Connections the relay closes (revoked, kicked, replaced, timed out) stop forwarding at once, before the close completes.
 - Revoking a device (`rca devices revoke <name>`) uploads a new list, closes the device's connections and deletes its push tokens on the relay.
 
 ## Unsafe modes

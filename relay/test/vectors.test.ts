@@ -87,9 +87,14 @@ describe("frames", () => {
       expect(hex(encode(frame))).toBe(f.frame);
       const back = decode(unhex(f.frame))!;
       expect(back.kind).toBe(f.kind);
+      expect(back.flags).toBe(f.flags);
       expect(hex(back.peer)).toBe(f.peer);
       expect(hex(back.payload)).toBe(f.payload);
     }
+  });
+
+  it("rejects the invalid frames", () => {
+    for (const f of vectors.relay.invalid_frames) expect(decode(unhex(f))).toBeNull();
   });
 
   it("rejects short and oversized frames", () => {

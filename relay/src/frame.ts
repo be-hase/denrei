@@ -30,6 +30,7 @@ export function encode(f: Frame): Uint8Array {
 
 export function decode(bytes: Uint8Array): Frame | null {
   if (bytes.length < HEADER || bytes.length - HEADER > MAX_PAYLOAD) return null;
+  if (bytes[0] !== KIND_DATA && bytes[0] !== KIND_CONTROL) return null;
   return {
     kind: bytes[0],
     flags: bytes[1],

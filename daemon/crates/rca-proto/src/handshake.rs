@@ -40,9 +40,14 @@ pub const MSG_ABORT: u8 = 0x0f;
 /// Largest plaintext of one record.
 pub const MAX_RECORD_PLAINTEXT: usize = 256 * 1024;
 
-/// Records per direction before the channel must be replaced by a new handshake. Far below
-/// AES-GCM's limits and the nonce space, so a nonce is never reused under one key.
+/// Records per direction before the channel must be replaced by a new handshake. Keeps the
+/// nonce counter far from wrapping.
 pub const MAX_RECORDS: u64 = 1 << 32;
+
+/// Plaintext bytes per direction under one key: 2^36 bytes (64 GiB) is 2^32 AES blocks,
+/// which keeps the confidentiality bound of AES-GCM around 2^-64 per key (compare TLS 1.3's
+/// limit of 2^24.5 full records, about 2^38.5 bytes, for 2^-60).
+pub const MAX_KEY_BYTES: u64 = 1 << 36;
 
 const M1_LEN: usize = 1 + 1 + 1 + 16 + 65 + 32;
 const M2_LEN: usize = 1 + 65 + 32 + 64;
@@ -236,6 +241,7 @@ pub struct Channel {
     send: Aes256Gcm,
     recv: Aes256Gcm,
     send_seq: u64,
+    sent_bytes: u64,
     recv_next: u64,
     peer_ack: u64,
 }
@@ -272,6 +278,7 @@ impl Channel {
             send: Aes256Gcm::new(&send.into()),
             recv: Aes256Gcm::new(&recv.into()),
             send_seq: 0,
+            sent_bytes: 0,
             recv_next: 0,
             peer_ack: 0,
         }
@@ -292,7 +299,7 @@ impl Channel {
         if plaintext.len() > MAX_RECORD_PLAINTEXT {
             return Err(ProtoError::TooLarge);
         }
-        if self.send_seq >= MAX_RECORDS {
+        if self.send_seq >= MAX_RECORDS || self.sent_bytes + plaintext.len() as u64 > MAX_KEY_BYTES {
             return Err(ProtoError::Exhausted);
         }
         let (seq, ack) = (self.send_seq, self.recv_next);
@@ -302,6 +309,7 @@ impl Channel {
             .encrypt(Nonce::from_slice(&Self::nonce(seq)), Payload { msg: plaintext, aad: &aad })
             .map_err(|_| ProtoError::Crypto)?;
         self.send_seq += 1;
+        self.sent_bytes += plaintext.len() as u64;
         let mut out = Vec::with_capacity(17 + ct.len());
         out.push(MSG_RECORD);
         out.extend_from_slice(&seq.to_be_bytes());

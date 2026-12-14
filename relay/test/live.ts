@@ -118,7 +118,7 @@ async function uploadDevices(c: Conn, host: Key, version: number, devices: { key
     devices: devices.map((d) => ({ id: encodeId(d.key.id), key: b64(d.key.pub), revoked: d.revoked ?? false })),
   });
   c.send(control({ t: "devices", list, sig: b64(await sign(host, deviceListMessage(host.id, list))) }));
-  return c.next((m) => m.json?.t === "ack" || m.json?.t === "error");
+  return c.next((m) => (m.json?.t === "ack" && m.json.what === "devices") || m.json?.t === "error");
 }
 
 const data = (payload: string, peer = NO_PEER) =>
@@ -198,7 +198,7 @@ async function main() {
     assert.equal((await p.ctl("error")).json!.code, "unauthorized");
   }
   h2.send(control({ t: "pair_open", hash: b64(hash), ttl: 60 }));
-  assert.equal((await h2.ctl("ack")).json!.what, "pair_open");
+  await h2.next((m) => m.json?.t === "ack" && m.json.what === "pair_open");
   const p = new Conn(`${base}/v1/hosts/${encodeId(host.id)}/pair`);
   await p.open();
   p.send(control({ t: "pair_auth", hash: b64(hash) }));
@@ -208,23 +208,56 @@ async function main() {
   p.send(data("\x01pair"));
   const pUp = await h2.next((m) => m.kind === KIND_DATA);
   assert.equal(pUp.flags & FLAG_PAIRING, FLAG_PAIRING);
-  // A second pairing connection is refused while one is open.
+  // The ticket is single use.
   {
     const p2 = new Conn(`${base}/v1/hosts/${encodeId(host.id)}/pair`);
     await p2.open();
     p2.send(control({ t: "pair_auth", hash: b64(hash) }));
-    assert.equal((await p2.ctl("error")).json!.code, "busy");
+    assert.equal((await p2.ctl("error")).json!.code, "unauthorized");
   }
   h2.send(control({ t: "kick", peer: pReady.json!.peer as string }));
   assert.equal(await p.waitClose(), 4009);
   await h2.next((m) => m.json?.t === "peer" && m.json.online === false && m.json.pairing === true);
   h2.send(control({ t: "pair_close" }));
-  await h2.ctl("ack");
+  await h2.next((m) => m.json?.t === "ack" && m.json.what === "pair_close");
 
-  // Revocation closes the device's connection.
+  // A new ticket ends the previous pairing connection.
+  {
+    h2.send(control({ t: "pair_open", hash: b64(hash), ttl: 60 }));
+    await h2.next((m) => m.json?.t === "ack" && m.json.what === "pair_open");
+    const p3 = new Conn(`${base}/v1/hosts/${encodeId(host.id)}/pair`);
+    await p3.open();
+    p3.send(control({ t: "pair_auth", hash: b64(hash) }));
+    await p3.ctl("ready");
+    h2.send(control({ t: "pair_open", hash: b64(hash), ttl: 60 }));
+    await h2.next((m) => m.json?.t === "ack" && m.json.what === "pair_open");
+    assert.equal(await p3.waitClose(), 4009);
+    h2.send(control({ t: "pair_close" }));
+    await h2.next((m) => m.json?.t === "ack" && m.json.what === "pair_close");
+  }
+
+  // A device keeps at most four connections: the oldest gives way.
+  {
+    const extra: Conn[] = [];
+    for (let i = 0; i < 4; i++) {
+      const c = await connectDevice(host, dev);
+      await c.ctl("ready");
+      extra.push(c);
+    }
+    assert.equal(await d.waitClose(), 4001);
+    await h2.next((m) => m.json?.t === "peer" && m.json.online === false && m.json.peer === peerText);
+    for (const c of extra) c.ws.close(1000);
+  }
+
+  // Duplicate ids in a device list are refused.
+  assert.equal((await uploadDevices(h2, host, 9, [{ key: dev }, { key: dev, revoked: true }])).json!.message, "duplicate device");
+
+  // Revocation closes the device's connections.
+  const dr = await connectDevice(host, dev);
+  const drPeer = (await dr.ctl("ready")).json!.peer;
   assert.equal((await uploadDevices(h2, host, 2, [{ key: dev, revoked: true }])).json!.t, "ack");
-  assert.equal(await d.waitClose(), 4003);
-  await h2.next((m) => m.json?.t === "peer" && m.json.online === false && m.json.peer === peerText);
+  assert.equal(await dr.waitClose(), 4003);
+  await h2.next((m) => m.json?.t === "peer" && m.json.online === false && m.json.peer === drPeer);
   const d2 = await connectDevice(host, dev);
   assert.equal((await d2.ctl("error")).json!.code, "unauthorized");
 

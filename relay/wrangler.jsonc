@@ -8,7 +8,8 @@
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["HostRoom"] }],
   "vars": {
-    // Comma-separated host ids this relay serves. Set it after `rca init` to keep others out.
+    // Comma-separated host ids this relay serves (`rca init` prints yours). Nothing is served
+    // until it is set.
     "RCA_HOSTS": ""
   }
 }

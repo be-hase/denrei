@@ -31,7 +31,7 @@ import {
 
 export interface Env {
   HOST_ROOM: DurableObjectNamespace<HostRoom>;
-  /** Optional comma-separated host ids this relay serves. Empty: any host. */
+  /** Comma-separated host ids this relay serves; "*" for any (local development only). */
   RCA_HOSTS?: string;
 }
 
@@ -50,6 +50,10 @@ interface Attachment {
   deadline: number;
   /** Pairing connections are closed after this time. */
   expires?: number;
+  /** When the connection was accepted. */
+  since: number;
+  /** Set before the relay closes a connection: it no longer counts, sends or receives. */
+  closed?: boolean;
 }
 
 interface StoredDevices {
@@ -67,6 +71,12 @@ interface StoredTicket {
 const AUTH_TIMEOUT_MS = 5_000;
 const PAIR_CONNECTION_MS = 10 * 60_000;
 const SWEEP_SLACK_MS = 250;
+/** Connections still authenticating, per host. */
+const MAX_PENDING = 16;
+/** All connections, per host. */
+const MAX_SOCKETS = 64;
+/** Connections of one device (the app and its extensions). The oldest gives way. */
+const MAX_PER_DEVICE = 4;
 const MAX_TICKET_TTL_S = 300;
 const RATE_FRAMES = 50;
 const RATE_BYTES = 4 * 1024 * 1024;
@@ -119,7 +129,8 @@ function close(ws: WebSocket, code: number, reason: string): void {
 }
 
 export class HostRoom extends DurableObject<Env> {
-  private buckets = new WeakMap<WebSocket, Bucket>();
+  /** Rate budgets per device (or pairing connection, or the daemon). */
+  private buckets = new Map<string, Bucket>();
 
   async fetch(request: Request): Promise<Response> {
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
@@ -131,6 +142,10 @@ export class HostRoom extends DurableObject<Env> {
     const device = url.searchParams.get("device") ?? undefined;
     if (!role || !["host", "device", "pair"].includes(role)) {
       return new Response("bad role", { status: 400 });
+    }
+    const open = this.ctx.getWebSockets().map((ws) => ws.deserializeAttachment() as Attachment).filter((a) => !a.closed);
+    if (open.length >= MAX_SOCKETS || open.filter((a) => !a.authed).length >= MAX_PENDING) {
+      return new Response("too many connections", { status: 429 });
     }
     const pair = new WebSocketPair();
     const [client, server] = [pair[0], pair[1]];
@@ -144,6 +159,7 @@ export class HostRoom extends DurableObject<Env> {
       authed: false,
       deadline: now + AUTH_TIMEOUT_MS,
       expires: role === "pair" ? now + PAIR_CONNECTION_MS : undefined,
+      since: now,
     };
     const tags: string[] = [role];
     if (att.peer) tags.push(`peer:${att.peer}`);
@@ -159,26 +175,32 @@ export class HostRoom extends DurableObject<Env> {
 
   async webSocketMessage(ws: WebSocket, message: ArrayBuffer | string): Promise<void> {
     if (typeof message === "string") {
-      close(ws, CLOSE_POLICY, "binary frames only");
+      this.terminate(ws, CLOSE_POLICY, "binary frames only");
       return;
     }
     const frame = decode(new Uint8Array(message));
     if (!frame) {
-      close(ws, CLOSE_TOO_BIG, "bad frame");
+      this.terminate(ws, CLOSE_TOO_BIG, "bad frame");
       return;
     }
     const att = ws.deserializeAttachment() as Attachment;
+    if (att.closed) return;
     if (!att.authed) {
       await this.authenticate(ws, att, frame.kind === KIND_CONTROL ? parseControl(frame.payload) : null);
       return;
     }
-    let bucket = this.buckets.get(ws);
+    if (att.expires !== undefined && Date.now() > att.expires) {
+      this.expire(ws, "pairing timeout");
+      return;
+    }
+    const budget = att.role === "host" ? "host" : att.role === "device" ? `dev:${att.device}` : `peer:${att.peer}`;
+    let bucket = this.buckets.get(budget);
     if (!bucket) {
       bucket = new Bucket();
-      this.buckets.set(ws, bucket);
+      this.buckets.set(budget, bucket);
     }
     if (!bucket.take(message.byteLength)) {
-      close(ws, CLOSE_RATE, "rate limit");
+      this.terminate(ws, CLOSE_RATE, "rate limit");
       return;
     }
     if (att.role === "host") {
@@ -202,6 +224,16 @@ export class HostRoom extends DurableObject<Env> {
     }
   }
 
+  /** Marks a connection as closed before closing it, so it stops counting at once. */
+  private terminate(ws: WebSocket, code: number, reason: string): void {
+    const att = ws.deserializeAttachment() as Attachment | null;
+    if (att && !att.closed) {
+      att.closed = true;
+      ws.serializeAttachment(att);
+    }
+    close(ws, code, reason);
+  }
+
   async webSocketClose(ws: WebSocket, code: number): Promise<void> {
     close(ws, code === 1005 || code === 1006 ? 1000 : code, "closing");
     await this.gone(ws);
@@ -217,6 +249,7 @@ export class HostRoom extends DurableObject<Env> {
     let next = Infinity;
     for (const ws of this.ctx.getWebSockets()) {
       const att = ws.deserializeAttachment() as Attachment;
+      if (att.closed) continue;
       if (!att.authed) {
         if (now >= att.deadline) this.expire(ws, "auth timeout");
         else next = Math.min(next, att.deadline);
@@ -231,7 +264,7 @@ export class HostRoom extends DurableObject<Env> {
   /** Says why before closing: a close from an alarm doesn't always reach the client. */
   private expire(ws: WebSocket, why: string): void {
     send(ws, control({ t: "error", code: "timeout", message: why }));
-    close(ws, CLOSE_TIMEOUT, why);
+    this.terminate(ws, CLOSE_TIMEOUT, why);
   }
 
   private async scheduleSweep(at: number): Promise<void> {
@@ -240,7 +273,10 @@ export class HostRoom extends DurableObject<Env> {
   }
 
   private authed(tag: string): WebSocket[] {
-    return this.ctx.getWebSockets(tag).filter((ws) => (ws.deserializeAttachment() as Attachment).authed);
+    return this.ctx.getWebSockets(tag).filter((ws) => {
+      const a = ws.deserializeAttachment() as Attachment;
+      return a.authed && !a.closed;
+    });
   }
 
   private currentHost(): WebSocket | undefined {
@@ -253,12 +289,12 @@ export class HostRoom extends DurableObject<Env> {
 
   private reject(ws: WebSocket, message: string): void {
     send(ws, control({ t: "error", code: "unauthorized", message }));
-    close(ws, CLOSE_UNAUTHORIZED, "unauthorized");
+    this.terminate(ws, CLOSE_UNAUTHORIZED, "unauthorized");
   }
 
   private async authenticate(ws: WebSocket, att: Attachment, msg: Record<string, unknown> | null): Promise<void> {
     if (Date.now() > att.deadline) {
-      close(ws, CLOSE_TIMEOUT, "auth timeout");
+      this.terminate(ws, CLOSE_TIMEOUT, "auth timeout");
       return;
     }
     const hostId = decodeId(att.host)!;
@@ -272,9 +308,11 @@ export class HostRoom extends DurableObject<Env> {
       }
       if (this.authed("pair").length > 0) {
         send(ws, control({ t: "error", code: "busy", message: "another device is pairing" }));
-        close(ws, CLOSE_POLICY, "busy");
+        this.terminate(ws, CLOSE_POLICY, "busy");
         return;
       }
+      // Single use: a dropped pairing connection needs a new ticket.
+      await this.ctx.storage.delete("ticket");
     } else {
       if (msg?.t !== "auth" || typeof msg.sig !== "string") return this.reject(ws, "expected auth");
       const sig = unb64(msg.sig);
@@ -294,12 +332,23 @@ export class HostRoom extends DurableObject<Env> {
         if (!(await verify(key, relayAuthMessage(hostId, deviceId, challenge), sig))) return this.reject(ws, "bad signature");
       }
     }
+    // Re-read: the connection may have been closed while the checks awaited.
+    const current = ws.deserializeAttachment() as Attachment;
+    if (current.closed) return;
     // Pairing connections keep their expiry; the auth deadline no longer applies.
     att.authed = true;
     ws.serializeAttachment(att);
+    if (att.role === "device") {
+      const mine = this.authed(`dev:${att.device}`).sort(
+        (a, b) => (a.deserializeAttachment() as Attachment).since - (b.deserializeAttachment() as Attachment).since,
+      );
+      for (const old of mine.slice(0, Math.max(0, mine.length - MAX_PER_DEVICE))) {
+        this.terminate(old, CLOSE_REPLACED, "too many connections for this device");
+      }
+    }
     if (att.role === "host") {
       for (const other of this.authed("host")) {
-        if (other !== ws) close(other, CLOSE_REPLACED, "replaced");
+        if (other !== ws) this.terminate(other, CLOSE_REPLACED, "replaced");
       }
       send(ws, control({ t: "ready" }));
       for (const d of this.devices()) {
@@ -346,16 +395,18 @@ export class HostRoom extends DurableObject<Env> {
         const ttl = typeof msg.ttl === "number" ? Math.min(Math.max(msg.ttl, 1), MAX_TICKET_TTL_S) : MAX_TICKET_TTL_S;
         if (!hash || hash.length !== 32) return fail("bad_request", "pair_open");
         await this.ctx.storage.put<StoredTicket>("ticket", { hash: b64(hash), expires: Date.now() + ttl * 1000 });
+        this.closePairing();
         send(ws, control({ t: "ack", what: "pair_open" }));
         return;
       }
       case "pair_close":
         await this.ctx.storage.delete("ticket");
+        this.closePairing();
         send(ws, control({ t: "ack", what: "pair_close" }));
         return;
       case "kick": {
         const peer = typeof msg.peer === "string" ? msg.peer : "";
-        for (const d of this.ctx.getWebSockets(`peer:${peer}`)) close(d, CLOSE_KICKED, "kicked");
+        for (const d of this.ctx.getWebSockets(`peer:${peer}`)) this.terminate(d, CLOSE_KICKED, "kicked");
         send(ws, control({ t: "ack", what: "kick" }));
         return;
       }
@@ -377,25 +428,34 @@ export class HostRoom extends DurableObject<Env> {
     } catch {
       return "list is not JSON";
     }
-    if (typeof parsed.version !== "number" || parsed.host !== att.host || !Array.isArray(parsed.devices)) {
+    // Versions are exact integers in both JavaScript and Rust.
+    if (!Number.isSafeInteger(parsed.version) || (parsed.version as number) < 0 || parsed.host !== att.host || !Array.isArray(parsed.devices)) {
       return "malformed list";
     }
     const stored = await this.ctx.storage.get<StoredDevices>("devices");
-    if (stored && parsed.version <= stored.version) return "stale version";
+    if (stored && (parsed.version as number) <= stored.version) return "stale version";
     const keys: Record<string, string> = {};
+    const seen = new Set<string>();
     for (const d of parsed.devices as { id?: unknown; key?: unknown; revoked?: unknown }[]) {
       if (typeof d?.id !== "string" || typeof d.key !== "string") return "malformed device";
+      if (seen.has(d.id)) return "duplicate device";
+      seen.add(d.id);
       const raw = unb64(d.key);
       if (!raw || !(await importKey(raw)) || encodeId(await idOf(raw)) !== d.id) return "device key does not match its id";
       if (d.revoked !== true) keys[d.id] = d.key;
     }
-    await this.ctx.storage.put<StoredDevices>("devices", { version: parsed.version, list, sig: sigText, keys });
+    await this.ctx.storage.put<StoredDevices>("devices", { version: parsed.version as number, list, sig: sigText, keys });
     // Close connections of devices that are no longer allowed.
     for (const ws of this.authed("device")) {
       const a = ws.deserializeAttachment() as Attachment;
-      if (!keys[a.device!]) close(ws, CLOSE_UNAUTHORIZED, "revoked");
+      if (!keys[a.device!]) this.terminate(ws, CLOSE_UNAUTHORIZED, "revoked");
     }
     return null;
+  }
+
+  /** A new or closed ticket ends the pairing connection of the previous one. */
+  private closePairing(): void {
+    for (const p of this.ctx.getWebSockets("pair")) this.terminate(p, CLOSE_KICKED, "pairing closed");
   }
 
   private async gone(ws: WebSocket): Promise<void> {

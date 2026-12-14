@@ -236,6 +236,7 @@ fn relay_vectors() -> Value {
     let list_msg = device_list_message(&host_id, &list);
     let peer: [u8; 16] = bytes32("peer")[..16].try_into().unwrap();
     let data = Frame::data(peer, b"\x04payload".to_vec());
+    let pairing = Frame { flags: rca_proto::frame::FLAG_PAIRING, ..Frame::data(peer, b"\x01m1".to_vec()) };
     let ctl = Frame::control(peer, &Control::Peer { peer: encode_id(&peer), device: Some(encode_id(&device_id)), online: true, pairing: false });
     json!({
         "challenge": hex(&challenge),
@@ -248,9 +249,18 @@ fn relay_vectors() -> Value {
         "device_list_sig": hex(&sign(&host, &list_msg)),
         "frames": [
             {"kind": 1, "flags": 0, "peer": hex(&peer), "payload": hex(&data.payload), "frame": hex(&data.encode())},
+            {"kind": 1, "flags": 1, "peer": hex(&peer), "payload": hex(&pairing.payload), "frame": hex(&pairing.encode())},
             {"kind": 2, "flags": 0, "peer": hex(&peer), "payload": hex(&ctl.payload), "frame": hex(&ctl.encode())},
         ],
+        "invalid_frames": [hex(&[3u8; 18]), hex(&[1u8; 17])],
     })
+}
+
+fn check_invalid_frames(v: &Value) {
+    for f in v["relay"]["invalid_frames"].as_array().unwrap() {
+        let bytes = HEXLOWER.decode(f.as_str().unwrap().as_bytes()).unwrap();
+        assert!(Frame::decode(&bytes).is_err());
+    }
 }
 
 fn build() -> Value {
@@ -267,20 +277,21 @@ fn build() -> Value {
 fn vectors_match_the_checked_in_file() {
     let built = build();
     let text = serde_json::to_string_pretty(&built).unwrap() + "\n";
-    if std::env::var_os("RCA_UPDATE_VECTORS").is_some() {
+    if std::env::var("RCA_UPDATE_VECTORS").as_deref() == Ok("1") {
         std::fs::create_dir_all(std::path::Path::new(PATH).parent().unwrap()).unwrap();
         std::fs::write(PATH, &text).unwrap();
         return;
     }
     let on_disk = std::fs::read_to_string(PATH).expect("run with RCA_UPDATE_VECTORS=1 to create the vectors");
     let on_disk: Value = serde_json::from_str(&on_disk).unwrap();
+    check_invalid_frames(&on_disk);
     assert!(on_disk == built, "protocol/vectors/rca-1.json is out of date; rerun with RCA_UPDATE_VECTORS=1 and review the diff");
 }
 
 #[test]
 fn checked_in_sealed_vectors_open() {
     // Opens what is on disk, as a client that can't recreate HPKE output would.
-    let Ok(text) = std::fs::read_to_string(PATH) else { return };
+    let text = std::fs::read_to_string(PATH).expect("protocol/vectors/rca-1.json");
     let v: Value = serde_json::from_str(&text).unwrap();
     let host = signing("host");
     let device = signing("device");

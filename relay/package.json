@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "wrangler dev",
+    "dev": "wrangler dev --var RCA_HOSTS:*",
     "deploy": "wrangler deploy",
     "check": "tsc --noEmit",
     "test": "vitest run",
