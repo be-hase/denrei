@@ -1509,7 +1509,10 @@ impl Engine {
         if s.rec.synced {
             if s.rec.turn == TurnState::Idle {
                 // A turn we didn't see start (for example input queued at the PC during a wait).
+                // The wait is over: an instruction offered to it and not yet acknowledged
+                // stays queued, unless it answered an earlier event (`drop_bound_replies`).
                 s.rec.turn_prompt_id = seen;
+                self.release_waiter(sid);
                 self.set_turn(sid, TurnState::Running, Some(Origin::Pc));
             }
             return;
@@ -2470,7 +2473,9 @@ impl Engine {
         if kind == "permission_prompt" && s.open_approval().is_some() {
             return;
         }
-        if kind == "idle_prompt" && s.waiter.is_some() {
+        // Waiting for input only between turns: one read after a newer turn started (its
+        // hook waited on the transcript meanwhile) is about an earlier turn.
+        if kind == "idle_prompt" && (s.waiter.is_some() || s.rec.turn != TurnState::Idle) {
             return;
         }
         let Some(message) = s_str(input, "message").filter(|m| !m.is_empty()) else {

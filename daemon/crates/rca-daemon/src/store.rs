@@ -603,19 +603,17 @@ impl Store {
 
     /// The `approval.resolved` event of approval `n`, if the log still has it.
     pub fn approval_resolution(&self, session_id: &str, n: i64) -> rusqlite::Result<Option<Event>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT body_json FROM events WHERE session_id = ?1 AND kind = 'approval.resolved'
-             ORDER BY seq DESC LIMIT 100",
-        )?;
-        let rows = stmt.query_map([session_id], |r| r.get::<_, String>(0))?;
-        for body in rows {
-            if let Ok(ev) = serde_json::from_str::<Event>(&body?)
-                && matches!(ev.body, rca_proto::EventBody::ApprovalResolved { n: m, .. } if m == n)
-            {
-                return Ok(Some(ev));
-            }
-        }
-        Ok(None)
+        let body: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT body_json FROM events WHERE session_id = ?1 AND kind = 'approval.resolved'
+                   AND json_extract(body_json, '$.n') = ?2
+                 ORDER BY seq DESC LIMIT 1",
+                params![session_id, n],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(body.and_then(|b| serde_json::from_str::<Event>(&b).ok()))
     }
 
     pub fn put_push_prefs(&mut self, device_id: &str, prefs: &str) -> rusqlite::Result<()> {
@@ -951,5 +949,39 @@ mod tests {
         assert!(!gap);
         let (_, gap) = store.events_after("claude:1", -5, 10).unwrap();
         assert!(gap);
+    }
+
+    #[test]
+    fn finds_an_approvals_resolution_and_keeps_alerts_shown() {
+        let mut store = Store::open_in_memory().unwrap();
+        let resolved = |seq, n| Event {
+            s: "claude:1".into(),
+            seq,
+            at: 3,
+            body: EventBody::ApprovalResolved {
+                n,
+                decision: rca_proto::ApprovalResolution::Expired,
+                by: None,
+            },
+        };
+        let mut ops = vec![StoreOp::Session(Box::new(rec()))];
+        ops.extend((1..=150).map(|n| StoreOp::Event(resolved(n, n))));
+        store.apply(&ops).unwrap();
+        assert_eq!(
+            store.approval_resolution("claude:1", 1).unwrap(),
+            Some(resolved(1, 1)),
+            "older than the latest 100 too"
+        );
+        assert_eq!(store.approval_resolution("claude:1", 151).unwrap(), None);
+        store.set_alert_shown("d", "claude:1", Some(4)).unwrap();
+        store.set_alert_shown("d", "claude:1", Some(5)).unwrap();
+        assert_eq!(
+            store.alerts_shown().unwrap(),
+            vec![("d".into(), "claude:1".into(), 5)]
+        );
+        // A purge forgets them and raises where new sessions start.
+        store.purge_session("claude:1").unwrap();
+        assert!(store.alerts_shown().unwrap().is_empty());
+        assert_eq!(store.session_floor().unwrap(), 3);
     }
 }

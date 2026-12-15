@@ -417,13 +417,31 @@ impl Planner {
         }
     }
 
-    /// The device no longer shows an approval of the session.
-    pub fn forget_shown(&mut self, device: &str, sid: &str) {
-        if let Some(slot) = self.devices.get_mut(device).and_then(|q| {
-            q.slots
-                .get_mut(&(sid.to_owned(), AlertKind::Approval.collapse()))
-        }) {
-            slot.shown = None;
+    /// The approval of the session the device shows, as far as known.
+    pub fn shown_in(&self, device: &str, sid: &str) -> Option<i64> {
+        self.devices
+            .get(device)
+            .and_then(|q| {
+                q.slots
+                    .get(&(sid.to_owned(), AlertKind::Approval.collapse()))
+            })
+            .and_then(|slot| slot.shown)
+    }
+
+    /// The alert was dropped: a withdrawal that an approval displaced goes instead.
+    pub fn not_sent(&mut self, device: &str, t: &Trigger, now: u64) {
+        if t.kind != AlertKind::Approval {
+            return;
+        }
+        if let Some(slot) = self
+            .devices
+            .get_mut(device)
+            .and_then(|q| q.slots.get_mut(&(t.sid().to_owned(), t.kind.collapse())))
+            && slot.pending.is_none()
+            && let Some(w) = slot.displaced.take()
+        {
+            slot.due = slot.due.max(now);
+            slot.pending = Some(w);
         }
     }
 
@@ -604,23 +622,28 @@ pub(crate) fn content(t: &Trigger, s: &AlertSession, level: &str, step: u8) -> V
 pub(crate) const MAX_STEP: u8 = 4;
 
 /// Whether the alert is still true: an approval still open on devices, a question or
-/// finished turn not replaced by a newer turn.
+/// finished turn of the session's current turn while rc is on, a connection change not
+/// undone since.
 fn still_true(e: &Engine, t: &Trigger) -> bool {
+    let session = e.alert_session(t.sid());
     match t.kind {
         AlertKind::Approval => t.n().is_some_and(|n| e.approval_open(t.sid(), n)),
-        AlertKind::Question | AlertKind::Turn => e
-            .alert_session(t.sid())
-            .is_some_and(|s| s.turn_gen == t.turn_gen),
-        _ => true,
+        AlertKind::Question | AlertKind::Turn => {
+            session.is_some_and(|s| s.rc && s.turn_gen == t.turn_gen)
+        }
+        AlertKind::Connection => session
+            .is_some_and(|s| s.rc == matches!(t.event.body, EventBody::SessionConnected { .. })),
+        // A problem stays true; some come with rc turning off (unsafe mode).
+        AlertKind::Problem | AlertKind::Resolved => true,
     }
 }
 
-/// Whether the alert may go to the device now: wanted, the device not looking at the app,
-/// and still true. A withdrawal goes even to a device in the foreground: it corrects a
-/// notification already shown.
+/// Whether the alert may go to the device now: wanted, not already seen on a channel in
+/// the foreground since it happened, and still true. A withdrawal goes even to a device in
+/// the foreground: it corrects a notification already shown.
 fn may_send(e: &Engine, device: &str, prefs: &PushPrefs, t: &Trigger) -> bool {
     t.wanted(prefs)
-        && (t.kind == AlertKind::Resolved || !e.device_in_foreground(device))
+        && (t.kind == AlertKind::Resolved || !e.device_seen_since(device, t.event.at))
         && still_true(e, t)
 }
 
@@ -696,7 +719,8 @@ impl PushService {
             let prefs = e.push_prefs(&device.id);
             self.same_enrollment(e, device)
                 && may_send(e, &device.id, &prefs, t)
-                && prefs.quiet.is_some_and(|q| q.contains(self.now())) == quiet
+                && (t.kind == AlertKind::Resolved
+                    || prefs.quiet.is_some_and(|q| q.contains(self.now())) == quiet)
         };
         match self.post_if(&to, prepared, still).await {
             Ok(()) => Outcome::Sent,
@@ -776,21 +800,33 @@ pub(crate) async fn run(push: PushService) {
                 );
                 continue;
             }
-            match push.send_alert(&device, &t).await {
+            // Kept before the push leaves, so a restart while it is under way still
+            // withdraws it; put back if it doesn't leave.
+            if t.kind == AlertKind::Approval {
+                push.engine().set_alert_shown(&device_id, t.sid(), t.n());
+            }
+            let outcome = push.send_alert(&device, &t).await;
+            let now = push.now();
+            match outcome {
                 Outcome::Sent => {
-                    if let Some(shown) = planner.sent(&device_id, &t, push.now()) {
+                    if let Some(shown) = planner.sent(&device_id, &t, now) {
                         push.engine().set_alert_shown(&device_id, t.sid(), shown);
                     }
+                    continue;
                 }
-                Outcome::Held(until) => planner.hold(&device_id, t, until),
-                Outcome::Dropped => {}
+                Outcome::Held(until) => planner.hold(&device_id, t.clone(), until),
+                Outcome::Dropped => planner.not_sent(&device_id, &t, now),
+            }
+            if t.kind == AlertKind::Approval {
+                let shown = planner.shown_in(&device_id, t.sid());
+                push.engine().set_alert_shown(&device_id, t.sid(), shown);
             }
         }
     }
 }
 
 /// Queues the withdrawal of each approval shown on a device that is no longer open, from
-/// its `approval.resolved` event. Without one (the log no longer has it), it is forgotten.
+/// its `approval.resolved` event.
 fn withdraw_resolved(push: &PushService, planner: &mut Planner) {
     let now = push.now();
     for (device, sid, n) in planner.shown_approvals() {
@@ -801,12 +837,10 @@ fn withdraw_resolved(push: &PushService, planner: &mut Planner) {
             }
             e.approval_resolution(&sid, n)
         };
-        match resolution {
-            Some(ev) => planner.enqueue(&device, &Trigger::new(AlertKind::Resolved, ev, 0), now),
-            None => {
-                planner.forget_shown(&device, &sid);
-                push.engine().set_alert_shown(&device, &sid, None);
-            }
+        // Without one yet (a decision still being checked), the resolution's event
+        // withdraws it when it comes.
+        if let Some(ev) = resolution {
+            planner.enqueue(&device, &Trigger::new(AlertKind::Resolved, ev, 0), now);
         }
     }
 }
@@ -819,7 +853,15 @@ fn observe(push: &PushService, planner: &mut Planner, ev: &Event) {
     }
     let (session, devices) = {
         let e = push.engine();
-        (e.alert_session(&ev.s), e.alert_devices())
+        let devices: Vec<_> = e
+            .alert_devices()
+            .into_iter()
+            .map(|d| {
+                let seen = e.device_seen_since(&d.device.id, ev.at);
+                (d, seen)
+            })
+            .collect();
+        (e.alert_session(&ev.s), devices)
     };
     let Some(session) = session else {
         planner.retain_sessions(|sid| sid != ev.s);
@@ -828,10 +870,10 @@ fn observe(push: &PushService, planner: &mut Planner, ev: &Event) {
     let Some(t) = planner.observe(ev, session.rc) else {
         return;
     };
-    planner.retain_devices(|d| devices.iter().any(|a| a.device.id == d));
+    planner.retain_devices(|d| devices.iter().any(|(a, _)| a.device.id == d));
     let now = push.now();
-    for d in devices {
-        if t.wanted(&d.prefs) && (t.kind == AlertKind::Resolved || !d.foreground) {
+    for (d, seen) in devices {
+        if t.wanted(&d.prefs) && (t.kind == AlertKind::Resolved || !seen) {
             planner.enqueue(&d.device.id, &t, now);
         }
     }

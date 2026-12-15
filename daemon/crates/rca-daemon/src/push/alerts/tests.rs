@@ -425,7 +425,32 @@ fn approvals_shown_before_a_restart_are_withdrawn() {
     assert_eq!(p.shown_approvals(), vec![("d".into(), S.into(), 7)]);
     let w = p.observe(&resolved(9, 7), true).unwrap();
     p.enqueue("d", &w, 100);
-    assert_eq!(p.take_due(100).len(), 1);
-    p.forget_shown("d", S);
+    let due = p.take_due(100);
+    assert_eq!(due.len(), 1);
+    assert_eq!(p.sent("d", &due[0].1, 100), Some(None));
     assert!(p.shown_approvals().is_empty());
+}
+
+#[test]
+fn a_dropped_approval_gives_back_the_withdrawal_it_displaced() {
+    let mut p = Planner::default();
+    let a = p.observe(&approval(1, 1), true).unwrap();
+    p.enqueue("d", &a, 100);
+    let sent = p.take_due(100).remove(0).1;
+    p.sent("d", &sent, 100);
+    let wa = p.observe(&resolved(2, 1), true).unwrap();
+    p.enqueue("d", &wa, 101);
+    let b = p.observe(&approval(3, 2), true).unwrap();
+    p.enqueue("d", &b, 102);
+    let due = p.take_due(110);
+    assert_eq!(due[0].1.n(), Some(2));
+    // B doesn't go (the app came to the foreground): A's withdrawal does.
+    p.not_sent("d", &due[0].1, 110);
+    let due = p.take_due(110);
+    assert_eq!(due.len(), 1);
+    assert_eq!(
+        (due[0].1.kind, due[0].1.n()),
+        (AlertKind::Resolved, Some(1))
+    );
+    assert_eq!(p.shown_in("d", S), Some(1));
 }

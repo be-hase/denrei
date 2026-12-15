@@ -898,6 +898,72 @@ fn a_session_made_again_after_a_purge_starts_above_the_old_one() {
 }
 
 #[test]
+fn a_turn_seen_first_in_a_tool_hook_ends_the_offer_of_a_bound_reply() {
+    let mut e = engine();
+    let mut w = on_and_wait(&mut e);
+    deliver(&mut e, &mut w, "go");
+    let HookReply::StopWait(w) = hook(&mut e, "Stop", json!({"last_assistant_message": "ok"}))
+    else {
+        panic!()
+    };
+    let epoch = e.sessions[SID].rec.rc_epoch;
+    let seen = e.sessions[SID].rec.last_seq;
+    assert!(bound_reply(&mut e, epoch, seen).ok);
+    let StopPoll::Deliver(d) = e.stop_poll(&w.sid, w.waiter) else {
+        panic!("expected an offer")
+    };
+    // Input typed at the PC during the wait: its first hook is a tool's.
+    done(hook(
+        &mut e,
+        "PreToolUse",
+        json!({"tool_name": "Read", "tool_input": {"file_path": "/x"}, "tool_use_id": "t9"}),
+    ));
+    assert_eq!(turn(&e), TurnState::Running);
+    assert!(e.confirm_delivery(&d).is_none(), "no longer offered");
+    assert_eq!(
+        e.session(SID).unwrap().queue,
+        0,
+        "it answered an earlier turn"
+    );
+}
+
+#[test]
+fn an_idle_prompt_read_during_a_newer_turn_is_dropped() {
+    let mut e = engine();
+    let mut w = on_and_wait(&mut e);
+    deliver(&mut e, &mut w, "go");
+    let mut events = e.subscribe();
+    let idle =
+        json!({"notification_type": "idle_prompt", "message": "Claude is waiting for your input"});
+    hook(&mut e, "Notification", idle.clone());
+    assert_eq!(turn(&e), TurnState::Running);
+    assert!(
+        !drain(&mut events)
+            .iter()
+            .any(|b| matches!(b, EventBody::Notice { code, .. } if code == "agent.idle_prompt"))
+    );
+}
+
+#[test]
+fn a_device_seen_in_the_foreground_since_an_event_saw_it() {
+    let mut e = engine();
+    let ch = e.channel_opened(Some("phone"));
+    let before = now_ms() - 1;
+    assert!(e.device_seen_since("phone", before));
+    e.channel_foreground(ch, false);
+    assert!(
+        e.device_seen_since("phone", before),
+        "went to the background after it"
+    );
+    assert!(!e.device_seen_since("phone", now_ms() + 1));
+    assert!(!e.device_seen_since("other", before));
+    e.channel_foreground(ch, true);
+    e.channel_closed(ch);
+    assert!(!e.device_seen_since("phone", now_ms() + 1));
+    assert!(e.device_seen_since("phone", before));
+}
+
+#[test]
 fn a_decision_bound_to_a_digest_applies_only_to_that_input() {
     let mut e = engine();
     let mut events = e.subscribe();

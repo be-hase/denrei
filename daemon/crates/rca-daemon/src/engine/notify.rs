@@ -152,14 +152,14 @@ pub struct AlertSession {
 pub struct AlertDevice {
     pub device: DeviceRec,
     pub prefs: PushPrefs,
-    /// A channel of the device is open in the foreground.
-    pub foreground: bool,
 }
 
 #[derive(Default)]
 pub(super) struct Channels {
     next: u64,
     open: HashMap<u64, Channel>,
+    /// Per device: when it last stopped having a channel in the foreground (ms).
+    foreground_ended: HashMap<String, i64>,
 }
 
 impl Engine {
@@ -178,14 +178,46 @@ impl Engine {
     }
 
     pub fn channel_closed(&mut self, id: u64) {
+        let device = self.channels.open.get(&id).and_then(|c| c.device.clone());
+        let was = device
+            .as_deref()
+            .is_some_and(|d| self.device_in_foreground(d));
         self.channels.open.remove(&id);
+        self.note_foreground_end(device, was);
     }
 
     /// `app.state`: whether the app shows the channel in the foreground.
     pub fn channel_foreground(&mut self, id: u64, foreground: bool) {
+        let device = self.channels.open.get(&id).and_then(|c| c.device.clone());
+        let was = device
+            .as_deref()
+            .is_some_and(|d| self.device_in_foreground(d));
         if let Some(c) = self.channels.open.get_mut(&id) {
             c.foreground = foreground;
         }
+        self.note_foreground_end(device, was);
+    }
+
+    fn note_foreground_end(&mut self, device: Option<String>, was: bool) {
+        if let Some(d) = device
+            && was
+            && !self.device_in_foreground(&d)
+        {
+            self.channels
+                .foreground_ended
+                .insert(d, crate::util::now_ms());
+        }
+    }
+
+    /// Whether the device has had a channel in the foreground at any time since `at` (ms):
+    /// it was shown what happened then on the channel, so no alert repeats it.
+    pub fn device_seen_since(&self, device: &str, at: i64) -> bool {
+        self.device_in_foreground(device)
+            || self
+                .channels
+                .foreground_ended
+                .get(device)
+                .is_some_and(|end| *end >= at)
     }
 
     /// Open channels, of devices and local clients.
@@ -232,7 +264,6 @@ impl Engine {
             .filter(|d| d.revoked_at.is_none())
             .map(|d| AlertDevice {
                 prefs: self.push_prefs(&d.id),
-                foreground: self.device_in_foreground(&d.id),
                 device: d,
             })
             .collect()
