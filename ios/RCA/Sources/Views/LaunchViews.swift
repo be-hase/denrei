@@ -200,8 +200,12 @@ struct NewSessionView: View {
             .onDisappear {
                 quiet()
                 // Closed by the lock (not by Cancel or a launch): kept for the next opening.
+                // A change of the unanswered request is kept even when emptied.
                 let written = !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !images.isEmpty
-                if lock.locked, !taken, written { host.launchDraft = (prompt, images, editing) }
+                if lock.locked, !taken, written || editing {
+                    let form = selected.map { LaunchRequest(agent: agent, candidate: $0, worktree: worktree, prompt: "") }
+                    host.launchDraft = (prompt, images, editing, agent, form ?? restored)
+                }
             }
             .onChange(of: scenePhase) { _, phase in
                 // Nothing is heard once the app isn't in front.
@@ -484,16 +488,13 @@ struct NewSessionView: View {
         host.launchDraft = nil
         if prompt.isEmpty { prompt = draft.prompt }
         if images.isEmpty { images = draft.images }
+        // The agent, and the directory and Worktree to pick again from the list as it is now.
+        agent = draft.agent
+        if let form = draft.form { restored = form }
         // Still changing the request it was changing (the form as saved, nothing put back
         // from the request): if the Mac took that one meanwhile, its answer says so without
         // closing the change.
-        if draft.editing {
-            if let unanswered = host.unansweredLaunch {
-                restored = unanswered.request
-                agent = unanswered.request.agent
-            }
-            editing = true
-        }
+        if draft.editing { editing = true }
     }
 
     /// Listening ends; what was heard so far stays in the prompt, to look at.

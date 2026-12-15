@@ -18,8 +18,9 @@ final class HostConnection: Identifiable {
     nonisolated let id: String
     /// The New session form's first prompt and images when the lock closed it: given back
     /// when it opens again.
-    /// `editing`: it was changing the unanswered launch.
-    var launchDraft: (prompt: String, images: ImageDraft, editing: Bool)?
+    /// `editing`: it was changing the unanswered launch; `agent` and `form` (its directory and
+    /// Worktree) as chosen.
+    var launchDraft: (prompt: String, images: ImageDraft, editing: Bool, agent: Agent, form: LaunchRequest?)?
     private(set) var host: PairedHost
     /// `host` as last stored (or as given), which a change that can't be stored reverts to.
     private var storedHost: PairedHost
