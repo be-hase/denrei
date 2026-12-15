@@ -201,6 +201,11 @@ impl Device {
 
     /// A push carrying `msg` sealed to the host, as the Mac app would hand it over.
     pub(crate) fn push(&self, host: &HostKeys, msg: &Value) -> Value {
+        // Made for this enrollment, unless the message names one itself.
+        let mut msg = msg.clone();
+        if let Some(o) = msg.as_object_mut() {
+            o.entry("enrollment").or_insert(json!(self.rec.added_at));
+        }
         let sealed = sealed::seal(
             Kind::Command,
             &host.id,
@@ -1701,4 +1706,31 @@ async fn a_4xx_refuses_a_push_and_a_5xx_may_have_sent_it() {
         fx.push.send_to_device(&d.rec, &msg).await,
         Err(SendFailure::Unreachable(_))
     ));
+}
+
+#[tokio::test]
+async fn a_sealed_push_made_for_another_enrollment_is_ignored() {
+    let fx = Fixture::new().await.bound().await;
+    let d = fx.pair("phone");
+    fx.push.tick().await;
+    let stop = || command(json!({"op": "turn.stop", "s": "claude:none", "gen": 3}));
+    // Made before the device paired again with the same key, or naming none.
+    let mut rec = d.rec.clone();
+    rec.added_at += 1000;
+    pair_again(&fx, &mut rec, &[]);
+    let old = stop();
+    fx.push.dispatch(d.push(&fx.keys, &old)).await;
+    assert!(stored(&fx, &old).is_none());
+    let mut none = stop();
+    none["enrollment"] = Value::Null;
+    fx.push.dispatch(d.push(&fx.keys, &none)).await;
+    assert!(stored(&fx, &none).is_none());
+    // Made for the enrollment that stands.
+    let mut current = stop();
+    current["enrollment"] = json!(rec.added_at);
+    fx.push.dispatch(d.push(&fx.keys, &current)).await;
+    assert_eq!(
+        stored(&fx, &current).unwrap().code.as_deref(),
+        Some("no_session")
+    );
 }

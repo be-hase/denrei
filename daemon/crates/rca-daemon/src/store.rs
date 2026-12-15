@@ -27,6 +27,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0014_live_activities.sql"),
     include_str!("../migrations/0015_live_activity_ends.sql"),
     include_str!("../migrations/0016_stops.sql"),
+    include_str!("../migrations/0017_signal_ids.sql"),
 ];
 
 /// The last diffs of a session's tools; its terms are those of the index `events_diffs`.
@@ -665,6 +666,40 @@ impl Store {
                AND (session_id IS NULL OR session_id NOT IN (SELECT id FROM sessions))",
             [before],
         )
+    }
+
+    /// Takes a signaling message's id until `until` (Unix s), if it wasn't taken already:
+    /// `Some(true)` when taken now, `Some(false)` for a replay, `None` when `max` ids are
+    /// kept already. Ids whose time is over (by `now`) are dropped first.
+    pub fn take_signal_id(
+        &mut self,
+        id: &[u8; 16],
+        until: u64,
+        now: u64,
+        max: usize,
+    ) -> rusqlite::Result<Option<bool>> {
+        let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM signal_ids WHERE until <= ?1", [now as i64])?;
+        let seen: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM signal_ids WHERE id = ?1)",
+            [id.as_slice()],
+            |r| r.get(0),
+        )?;
+        if seen {
+            tx.commit()?;
+            return Ok(Some(false));
+        }
+        let kept: i64 = tx.query_row("SELECT COUNT(*) FROM signal_ids", [], |r| r.get(0))?;
+        if kept as usize >= max {
+            tx.commit()?;
+            return Ok(None);
+        }
+        tx.execute(
+            "INSERT INTO signal_ids (id, until) VALUES (?1, ?2)",
+            params![id.as_slice(), until as i64],
+        )?;
+        tx.commit()?;
+        Ok(Some(true))
     }
 
     /// The latest stop each device sent to each session: (session, owner, `sent_at`).
@@ -1757,6 +1792,26 @@ mod tests {
         };
         store.put_host_address(&a, "gen").unwrap();
         assert_eq!(store.host_address("d").unwrap().unwrap().discovery_epoch, 3);
+    }
+
+    /// Signaling replay ids outlive a restart until they expire, and their number is bounded.
+    #[test]
+    fn signal_ids_are_kept_across_a_restart_until_they_expire() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rca.db");
+        {
+            let mut store = Store::open(&path).unwrap();
+            assert_eq!(store.take_signal_id(&[1; 16], 100, 10, 2), Ok(Some(true)));
+            assert_eq!(store.take_signal_id(&[1; 16], 100, 11, 2), Ok(Some(false)));
+            assert_eq!(store.take_signal_id(&[2; 16], 50, 12, 2), Ok(Some(true)));
+            assert_eq!(store.take_signal_id(&[3; 16], 100, 13, 2), Ok(None), "full");
+        }
+        let mut store = Store::open(&path).unwrap();
+        assert_eq!(store.take_signal_id(&[1; 16], 100, 20, 2), Ok(Some(false)));
+        assert_eq!(store.take_signal_id(&[2; 16], 50, 49, 2), Ok(Some(false)));
+        // Once [2] expired, it is forgotten, and there is room again.
+        assert_eq!(store.take_signal_id(&[3; 16], 100, 50, 2), Ok(Some(true)));
+        assert_eq!(store.take_signal_id(&[1; 16], 100, 100, 2), Ok(Some(true)));
     }
 
     #[test]

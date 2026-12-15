@@ -348,8 +348,6 @@ struct Inner {
     clock: Clock,
     state: Mutex<State>,
     wake: Notify,
-    /// Signaling message ids seen, and until when they are kept.
-    seen: Mutex<HashMap<[u8; 16], u64>>,
     /// Received pushes being handled.
     in_flight: Arc<tokio::sync::Semaphore>,
     /// The read position of the last `push_token` kept. Read and written only with the
@@ -382,7 +380,6 @@ impl PushService {
             clock,
             state: Mutex::new(State::default()),
             wake: Notify::new(),
-            seen: Mutex::new(HashMap::new()),
             in_flight: Arc::new(tokio::sync::Semaphore::new(MAX_IN_FLIGHT)),
             token_read: AtomicU64::new(0),
             internet: OnceLock::new(),
@@ -1171,6 +1168,20 @@ impl PushService {
             }
         };
         match serde_json::from_slice::<Value>(&plaintext) {
+            // Made for this enrollment: one signed before the device was revoked, or before
+            // it paired again with the same key, isn't taken. A `pair.offer` (pairing again)
+            // has none yet.
+            Ok(msg)
+                if msg.is_object()
+                    && msg.get("t").and_then(Value::as_str) != Some("pair.offer")
+                    && enrollment_of(&msg) != Some(device.added_at) =>
+            {
+                tracing::warn!(
+                    device = device.name,
+                    "ignored a sealed push made for another enrollment of the device"
+                );
+                None
+            }
             Ok(msg) if msg.is_object() => Some(Opened::Paired(device, msg)),
             _ => {
                 tracing::warn!(device = device.name, "a sealed push held no message");
@@ -1286,18 +1297,19 @@ impl PushService {
             tracing::warn!(device, "ignored a signaling message that expires too late");
             return false;
         }
-        let mut seen = self.0.seen.lock().unwrap_or_else(|e| e.into_inner());
-        seen.retain(|_, until| *until > now);
-        if seen.contains_key(&id) {
-            tracing::info!(device, "ignored a replayed signaling message");
-            return false;
+        // Kept in the database, so a restart doesn't forget them.
+        let until = expires.max(now + SIGNAL_WINDOW);
+        match self.engine().take_signal_id(&id, until, now, MAX_SEEN) {
+            Some(true) => true,
+            Some(false) => {
+                tracing::info!(device, "ignored a replayed signaling message");
+                false
+            }
+            None => {
+                tracing::warn!("too many signaling messages kept; ignored one");
+                false
+            }
         }
-        if seen.len() >= MAX_SEEN {
-            tracing::warn!("too many signaling messages; ignored one");
-            return false;
-        }
-        seen.insert(id, expires.max(now + SIGNAL_WINDOW));
-        true
     }
 
     /// `push.addresses` and `address.ack` from a sealed push.
@@ -1372,4 +1384,10 @@ impl PushService {
             }
         }
     }
+}
+
+/// The enrollment a sealed message from a paired device names
+/// (docs/spec/06-security.md#sealed-messages).
+fn enrollment_of(msg: &Value) -> Option<i64> {
+    msg.get("enrollment").and_then(Value::as_i64)
 }

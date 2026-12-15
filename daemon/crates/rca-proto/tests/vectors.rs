@@ -13,7 +13,7 @@ use rca_proto::handshake::{
     Channel, DeviceAuth, DeviceHandshake, DeviceResume, Ephemeral, HostCheck, HostHandshake,
     HostResume, Mode, derive_keys, pairing_proof, verify_pairing_proof,
 };
-use rca_proto::ids::{b64, encode_id, id_of, pub_bytes, sha256, sign, unb64, verify};
+use rca_proto::ids::{b64, encode_id, id_of, low_s, pub_bytes, sha256, sign, unb64, verify};
 use rca_proto::local;
 use rca_proto::push::{
     self, Address, BindingBody, CTX_ADDRESS, CTX_BINDING, CTX_REQUEST, Purpose, PushBody,
@@ -152,7 +152,7 @@ fn handshake(mode: Mode) -> Value {
     ]);
     let sig_h = &m2[98..162];
     verify(host.verifying_key(), &th2, sig_h).unwrap();
-    let th3 = sha256(&[&th2, sig_h]);
+    let th3 = sha256(&[&th2, &low_s(sig_h).unwrap()]);
     assert_eq!(th3, dc.th3);
     let shared = p256::ecdh::diffie_hellman(
         e_d_secret.to_nonzero_scalar(),
@@ -187,6 +187,7 @@ fn handshake(mode: Mode) -> Value {
     });
     if mode == Mode::Device {
         v["resumption"] = resumption(&mut dc, &mut hc, device_id);
+        v["rejected"] = rejected(&m1, &m2, &th3, &e_d_secret, n_d, &e_h_secret, n_h);
     }
     if mode == Mode::Pairing {
         v["ticket"] = json!(hex(&ticket));
@@ -196,6 +197,171 @@ fn handshake(mode: Mode) -> Value {
         v["pairing_proof"] = json!(hex(&proof));
     }
     v
+}
+
+/// What a device must refuse in place of the `device` handshake's M2, and what it must
+/// accept: each `m2` answers the same M1, from the same `eD` and `nD`.
+fn rejected(
+    m1: &[u8],
+    m2: &[u8],
+    th3: &[u8; 32],
+    e_d: &SecretKey,
+    n_d: [u8; 32],
+    e_h: &SecretKey,
+    n_h: [u8; 32],
+) -> Value {
+    let host = signing("host");
+    let device = signing("device");
+    let device_id = id_of(device.verifying_key());
+    let finish = |m2: &[u8]| {
+        let eph = Ephemeral {
+            secret: e_d.clone(),
+            nonce: n_d,
+        };
+        let (d, again) =
+            DeviceHandshake::start(Mode::Device, *host.verifying_key(), device_id, eph);
+        assert_eq!(again, m1);
+        d.finish(m2, DeviceAuth::Key(&device)).map(|(_, c)| c.th3)
+    };
+    let respond = |key: &SigningKey, m1: &[u8]| {
+        let eph = Ephemeral {
+            secret: e_h.clone(),
+            nonce: n_h,
+        };
+        HostHandshake::respond(key, m1, eph).unwrap().1
+    };
+    assert_eq!(&finish(m2).unwrap(), th3);
+
+    // The host's first record sent back to it: sealed under k_h2d, it can't be authenticated
+    // as the device's first record.
+    let reflected = {
+        let eph = Ephemeral {
+            secret: e_d.clone(),
+            nonce: n_d,
+        };
+        let (d, _) = DeviceHandshake::start(Mode::Device, *host.verifying_key(), device_id, eph);
+        let eph = Ephemeral {
+            secret: e_h.clone(),
+            nonce: n_h,
+        };
+        let (h, m2) = HostHandshake::respond(&host, m1, eph).unwrap();
+        let (m3, _) = d.finish(&m2, DeviceAuth::Key(&device)).unwrap();
+        let mut hc = h
+            .finish(&m3, HostCheck::Key(device.verifying_key()))
+            .unwrap();
+        let rec = hc.seal(b"reflected").unwrap();
+        assert!(matches!(hc.open(&rec), Err(rca_proto::ProtoError::Crypto)));
+        rec
+    };
+
+    // The other valid s of the same signature, n - s: it verifies, and TH3 is unchanged.
+    let sig = p256::ecdsa::Signature::from_slice(&m2[98..162]).unwrap();
+    let (r, s) = sig.split_scalars();
+    let other = p256::ecdsa::Signature::from_scalars(r, -*s).unwrap();
+    let mut alt = m2.to_vec();
+    alt[98..162].copy_from_slice(&other.to_bytes());
+    assert_ne!(alt, m2);
+    assert_eq!(&finish(&alt).unwrap(), th3);
+
+    // The host's answer to an M1 changed on the way: its sigH covers another TH2.
+    let changes: [(&str, usize, Vec<u8>); 3] = [
+        ("mode", 2, vec![Mode::Pairing as u8]),
+        (
+            "device_id",
+            3,
+            id_of(signing("other-device").verifying_key()).to_vec(),
+        ),
+        ("nD", 84, bytes32("other/nD").to_vec()),
+    ];
+    let mut changed = Vec::new();
+    for (field, at, bytes) in changes {
+        let mut m1x = m1.to_vec();
+        m1x[at..at + bytes.len()].copy_from_slice(&bytes);
+        let m2x = respond(&host, &m1x);
+        assert!(finish(&m2x).is_err(), "{field}");
+        changed.push(json!({"field": field, "m1": hex(&m1x), "m2": hex(&m2x)}));
+    }
+    // An answer signed by another host key.
+    let other_host = respond(&signing("other-host"), m1);
+    assert!(finish(&other_host).is_err());
+
+    // A signed M2 whose eH isn't a valid uncompressed point.
+    let e_h_pub = pub_bytes(&e_h.public_key().into());
+    let bad_points = bad_points(&e_h_pub);
+    let mut bad_eh = Vec::new();
+    for (why, point) in &bad_points {
+        let th2 = sha256(&[
+            b"rca-hs/1",
+            &[Mode::Device as u8],
+            &id_of(host.verifying_key()),
+            &device_id,
+            &m1[19..84],
+            &n_d,
+            point,
+            &n_h,
+        ]);
+        let mut m2x = vec![0x02];
+        m2x.extend_from_slice(point);
+        m2x.extend_from_slice(&n_h);
+        m2x.extend_from_slice(&sign(&host, &th2));
+        assert!(finish(&m2x).is_err(), "{why}");
+        bad_eh.push(json!({"why": why, "m2": hex(&m2x)}));
+    }
+    json!({
+        "about": "Each m2 answers the device handshake's m1 (its eD_secret and nD). accept: the device finishes with the same th3. reject: the device refuses the m2.",
+        "accept": [{"why": "the other s of sigH (n - s)", "m2": hex(&alt), "th3": hex(th3)}],
+        "reject": {
+            "changed_m1": changed,
+            "other_host": hex(&other_host),
+            "bad_eH": bad_eh,
+        },
+        "reflected_h2d": {
+            "about": "The host's first record (seq 0, under k_h2d), given back to the host as the device's first: it can't be authenticated, and closes the transport.",
+            "record": hex(&reflected),
+        },
+        "invalid_keys": invalid_keys(&bad_points, e_h),
+    })
+}
+
+/// Keys every boundary refuses: only the 65-byte uncompressed form of a point on the curve
+/// is a key.
+fn invalid_keys(bad_points: &[(&str, [u8; 65])], key: &SecretKey) -> Vec<Value> {
+    use p256::elliptic_curve::sec1::ToEncodedPoint as _;
+    let point = key.public_key().to_encoded_point(true);
+    let good = pub_bytes(&key.public_key().into());
+    let mut out: Vec<Value> = bad_points
+        .iter()
+        .map(|(why, k)| json!({"why": why, "key": hex(k)}))
+        .collect();
+    out.push(json!({"why": "compressed", "key": hex(point.as_bytes())}));
+    out.push(json!({"why": "no prefix", "key": hex(&good[1..])}));
+    out.push(json!({"why": "the point at infinity", "key": "00"}));
+    for k in &out {
+        let k = HEXLOWER
+            .decode(k["key"].as_str().unwrap().as_bytes())
+            .unwrap();
+        assert!(rca_proto::ids::parse_pub(&k).is_err());
+    }
+    out
+}
+
+/// Encodings of a public key that travel in a 65-byte field but aren't an uncompressed
+/// point on the curve.
+fn bad_points(good: &[u8; 65]) -> Vec<(&'static str, [u8; 65])> {
+    let mut hybrid = *good;
+    hybrid[0] = 0x06 | (good[64] & 1);
+    let mut off_curve = *good;
+    off_curve[64] ^= 1;
+    let mut zero = [0u8; 65];
+    zero[0] = 0x04;
+    let mut prefix = *good;
+    prefix[0] = 0x02;
+    vec![
+        ("hybrid encoding", hybrid),
+        ("not on the curve", off_curve),
+        ("x = y = 0", zero),
+        ("a compressed prefix", prefix),
+    ]
 }
 
 /// After the exchange, a record in each direction is lost with the transport, and the
@@ -240,8 +406,8 @@ fn resumption(dc: &mut Channel, hc: &mut Channel, device_id: rca_proto::ids::Id)
     assert_eq!(again_h, vec![lost_h.clone()]);
     assert_eq!(hc.open(&again_d[0]).unwrap().unwrap(), b"lost d2h");
     assert_eq!(dc.open(&again_h[0]).unwrap().unwrap(), b"lost h2d");
-    // After the resumption, a record that skips one: authenticated, it is a gap that ends
-    // the channel; changed, it can't be authenticated, and closes only the transport.
+    // After the resumption, a record that skips one: authenticated, it is a gap; changed,
+    // it can't be authenticated. Either closes only the transport, and the channel resumes.
     let _skipped = dc.seal(b"skipped").unwrap();
     let gap = dc.seal(b"after a gap").unwrap();
     let mut forged = gap.clone();
@@ -255,6 +421,8 @@ fn resumption(dc: &mut Channel, hc: &mut Channel, device_id: rca_proto::ids::Id)
         hc.open(&gap),
         Err(rca_proto::ProtoError::OutOfOrder)
     ));
+    assert!(rca_proto::ProtoError::OutOfOrder.closes_transport());
+    assert!(rca_proto::ProtoError::Crypto.closes_transport());
     json!({
         "lost": [
             {"dir": "d2h", "plaintext": hex(b"lost d2h"), "record": hex(&lost_d)},
@@ -274,8 +442,8 @@ fn resumption(dc: &mut Channel, hc: &mut Channel, device_id: rca_proto::ids::Id)
         "macA": hex(&mac_a),
         "resent_d2h": again_d.iter().map(|r| hex(r)).collect::<Vec<_>>(),
         "resent_h2d": again_h.iter().map(|r| hex(r)).collect::<Vec<_>>(),
-        "gap_d2h": {"record": hex(&gap), "expect": "gap"},
-        "forged_gap_d2h": {"record": hex(&forged), "expect": "unauthenticated"},
+        "gap_d2h": {"record": hex(&gap), "expect": "gap", "closes": "transport"},
+        "forged_gap_d2h": {"record": hex(&forged), "expect": "unauthenticated", "closes": "transport"},
     })
 }
 
@@ -678,6 +846,36 @@ fn push_vectors() -> Value {
         t + 300,
     )
     .unwrap();
+    // A `pair.offer` (docs/spec/05-protocol.md#signaling): its reply is the device's address
+    // for the host, and its proof binds the attempt, both keys and that reply to T.
+    let reply = Address::issue(
+        &device,
+        parent.clone(),
+        host.verifying_key(),
+        Purpose::Peer,
+        9,
+        t + 30 * 86_400,
+    )
+    .unwrap();
+    let attempt = &bytes32("attempt")[..16];
+    let device_box = box_public(&secret("device/box"));
+    let device_sign = pub_bytes(device.verifying_key());
+    let reply_hash = sha256(&[reply.body.as_bytes(), b".", reply.sig.as_bytes()]);
+    let offer_proof = {
+        use hmac::{Hmac, Mac};
+        let mut m = <Hmac<sha2::Sha256> as Mac>::new_from_slice(&ticket).unwrap();
+        for part in [
+            &b"rca-pair-offer/1"[..],
+            attempt,
+            &device_sign,
+            &device_box,
+            &reply_hash,
+        ] {
+            m.update(part);
+        }
+        m.finalize().into_bytes().to_vec()
+    };
+
     let request = RequestBody {
         address_sig: String::new(),
         id: b64(&bytes32("request-id")[..16]),
@@ -729,6 +927,16 @@ fn push_vectors() -> Value {
             "public": hex(&pub_bytes(pair_key.verifying_key())),
         },
         "pair_address": serde_json::to_value(&pair_address).unwrap(),
+        "pair_offer": {
+            "ticket": hex(&ticket),
+            "ticket_hash": hex(&sha256(&[&ticket])),
+            "attempt": hex(attempt),
+            "sign_key": hex(&device_sign),
+            "box_key": hex(&device_box),
+            "reply": serde_json::to_value(&reply).unwrap(),
+            "reply_hash": hex(&reply_hash),
+            "proof": hex(&offer_proof),
+        },
         "push": serde_json::to_value(&push_body).unwrap(),
         "request_json": String::from_utf8(unb64(&push_body.request.body).unwrap()).unwrap(),
     })

@@ -29,7 +29,9 @@ pub enum ProtoError {
     Crypto,
     #[error("message too large")]
     TooLarge,
-    #[error("record out of order")]
+    /// An authenticated record past the next one expected: one in between went missing
+    /// on the way (docs/spec/05-protocol.md#records).
+    #[error("a record is missing before this one")]
     OutOfOrder,
     #[error("unsupported protocol version {0}")]
     Version(u8),
@@ -45,13 +47,20 @@ pub enum ProtoError {
 
 impl ProtoError {
     /// From [`handshake::Channel::open`]: the record couldn't be authenticated (malformed,
-    /// oversized, or it doesn't decrypt), so it says nothing about the channel. Such a
-    /// record closes the transport; any other error ends the channel.
+    /// oversized, or it doesn't decrypt), so it says nothing about the channel.
     pub fn is_unauthenticated(&self) -> bool {
         matches!(
             self,
             Self::Crypto | Self::TooLarge | Self::Malformed("record")
         )
+    }
+
+    /// From [`handshake::Channel::open`]: a fault of the transport rather than of the
+    /// peer, which closes only the transport (the channel is resumed on another): a record
+    /// that can't be authenticated, or a gap, which only shows that the path lost or held
+    /// back a record. Any other error ends the channel.
+    pub fn closes_transport(&self) -> bool {
+        self.is_unauthenticated() || matches!(self, Self::OutOfOrder)
     }
 }
 
@@ -147,6 +156,10 @@ pub struct HostInfo {
     /// that replaced it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discovery_epoch: Option<u64>,
+    /// The device's enrollment: when it was paired (ms since the Unix epoch). Every sealed
+    /// message the device sends names it (`enrollment`); for paired devices only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enrollment: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

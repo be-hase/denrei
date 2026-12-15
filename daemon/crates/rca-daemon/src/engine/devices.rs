@@ -58,6 +58,29 @@ impl Engine {
         self.revoked_devices.contains(id)
     }
 
+    /// Takes a signaling message's id (docs/spec/05-protocol.md#signaling-messages): kept
+    /// in the database until `until`, so a replay is refused after a restart too. `None`
+    /// when too many are kept, or the database can't be read or written (the message is
+    /// refused either way).
+    pub fn take_signal_id(
+        &mut self,
+        id: &[u8; 16],
+        until: u64,
+        now: u64,
+        max: usize,
+    ) -> Option<bool> {
+        if self.stopped || self.store_failed {
+            return None;
+        }
+        match self.store.take_signal_id(id, until, now, max) {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::warn!(error = %e, "cannot record a signaling message id");
+                None
+            }
+        }
+    }
+
     /// Changes whenever a device is added, taken back or revoked.
     pub fn device_epoch(&self) -> u64 {
         self.device_epoch

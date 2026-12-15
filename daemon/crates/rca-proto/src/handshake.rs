@@ -16,8 +16,10 @@
 //! ABORT   0f | reason (UTF-8)
 //!
 //! TH2 = SHA-256("rca-hs/1" || mode || host_id || device_id || eD || nD || eH || nH)
-//! TH3 = SHA-256(TH2 || sigH)
+//! TH3 = SHA-256(TH2 || lowS(sigH))
 //! sigH = ECDSA(host, TH2), sigD = ECDSA(device, TH3), macD = HMAC-SHA-256(T, TH3)
+//! ECDSA is ECDSA-P256-SHA256 over the 32-byte TH2 or TH3 (hashed again by the signature)
+//! lowS(sig) = r || min(s, n - s): a signature verifies in either form, and hashes as one
 //! PRK = HKDF-Extract(salt = TH3, ikm = ECDH(eD, eH)); keys expanded with "rca/1 …" labels
 //! nonce = 00000000 || seq, aad = "rca/1" || channel_id || seq || ack
 //!
@@ -39,7 +41,7 @@ use rand_core::{CryptoRng, RngCore};
 use sha2::Sha256;
 
 use crate::ProtoError;
-use crate::ids::{Id, id_of, sha256, sign, verify};
+use crate::ids::{Id, id_of, low_s, sha256, sign, verify};
 
 pub const VERSION: u8 = 1;
 pub const MSG_M1: u8 = 0x01;
@@ -165,6 +167,9 @@ fn ticket_mac(ticket: &[u8; 32], th3: &[u8; 32]) -> [u8; 32] {
 }
 
 fn ecdh(secret: &SecretKey, peer: &[u8]) -> Result<[u8; 32], ProtoError> {
+    if peer.len() != 65 || peer[0] != 0x04 {
+        return Err(ProtoError::Malformed("ephemeral key"));
+    }
     let peer =
         PublicKey::from_sec1_bytes(peer).map_err(|_| ProtoError::Malformed("ephemeral key"))?;
     let shared = p256::ecdh::diffie_hellman(secret.to_nonzero_scalar(), peer.as_affine());
@@ -228,7 +233,7 @@ impl DeviceHandshake {
             n_h,
         );
         verify(&self.host_key, &th2, sig_h)?;
-        let th3 = sha256(&[&th2, sig_h]);
+        let th3 = sha256(&[&th2, &low_s(sig_h)?]);
         let mut m3 = vec![MSG_M3];
         match (self.mode, auth) {
             (Mode::Device, DeviceAuth::Key(key)) => m3.extend_from_slice(&sign(key, &th3)),
@@ -273,7 +278,7 @@ impl HostHandshake {
         let e_h = eph.public();
         let th2 = th2(mode, &host_id, &device_id, e_d, n_d, &e_h, &eph.nonce);
         let sig_h = sign(host_key, &th2);
-        let th3 = sha256(&[&th2, &sig_h]);
+        let th3 = sha256(&[&th2, &low_s(&sig_h)?]);
         let shared = ecdh(&eph.secret, e_d)?;
         let mut m2 = Vec::with_capacity(M2_LEN);
         m2.push(MSG_M2);
@@ -907,10 +912,11 @@ mod tests {
         assert_eq!(dc.open(&again_h[0]).unwrap().unwrap(), b"h1");
         // A copy that still comes on the old transport is a duplicate.
         assert_eq!(hc.open(&d1).unwrap(), None);
-        // A gap is an error.
+        // A gap is an error (it closes the transport).
         let _skipped = dc.seal(b"d2").unwrap();
         let d3 = dc.seal(b"d3").unwrap();
         assert!(matches!(hc.open(&d3), Err(ProtoError::OutOfOrder)));
+        assert!(hc.open(&d3).unwrap_err().closes_transport());
         // A gap that can't be authenticated is only a bad record.
         let mut forged = d3.clone();
         let last = forged.len() - 1;

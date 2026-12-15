@@ -519,7 +519,9 @@ impl Internet {
         if bytes_field(msg, "sign_key", 65).as_deref() != Some(sign_key) {
             return drop("signed with another key");
         }
-        let Some(box_key) = bytes_field(msg, "box_key", 65).filter(|k| parse_pub(k).is_ok()) else {
+        let Some(box_key) = bytes_field(msg, "box_key", 65)
+            .filter(|k| rca_proto::ids::check_key_pair(sign_key, k).is_ok())
+        else {
             return drop("no valid box key");
         };
         let Some(reply) = msg

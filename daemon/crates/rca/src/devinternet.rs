@@ -104,6 +104,7 @@ struct Keys {
     host_box: Vec<u8>,
     host_push: Signed,
     device_id: [u8; 16],
+    enrollment: i64,
 }
 
 impl Keys {
@@ -124,6 +125,7 @@ impl Keys {
                 .clone()
                 .context("no address of the Mac app; pair again while it has a push binding")?,
             device_id,
+            enrollment: id.enrollment.context("no enrollment; pair again")?,
             sign,
         })
     }
@@ -173,6 +175,7 @@ async fn open_attempt(
         "t": "rtc.offer", "id": b64(&random16()), "expires": now + 60,
         "attempt": b64(&attempt), "ice": serde_json::from_str::<Value>(&ice)?,
         "reply": reply_address(&k.sign, &k.host_key, token, now)?,
+        "enrollment": k.enrollment,
     });
     let sealed = sealed::seal(
         Kind::Command,

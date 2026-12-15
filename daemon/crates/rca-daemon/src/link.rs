@@ -366,17 +366,16 @@ impl PeerTask {
         };
         self.unauthenticated = None;
         let (release, released) = oneshot::channel();
+        // The channel's task writes R4 when it makes the move, having let the old transport
+        // go: from R4 on, the device uses only this one.
         let attach = Attach {
             rx,
             out: self.out.clone(),
             release,
             next,
+            r4,
             generation: 0,
         };
-        // R4 is written as part of the move, so it reaches the device however long the
-        // channel's task takes to come to the new transport.
-        let out = self.out.clone();
-        let confirm = move || out.try_send(Out::Frame(r4)).is_ok();
         // As for a new channel: a revocation either comes first, and the resumption is
         // refused, or finds the channel on this connection.
         let committed = {
@@ -394,7 +393,7 @@ impl PeerTask {
                     let ok = self
                         .ctx
                         .channels
-                        .commit(&channel_id, generation, enrollment, attach, confirm)
+                        .commit(&channel_id, generation, enrollment, attach)
                         .is_ok();
                     if ok {
                         if let Some(register) = self.register.take() {
@@ -489,6 +488,7 @@ impl PeerTask {
                                 discovery_key: Some(b64(&k)),
                                 discovery_epoch: Some(epoch),
                                 push: e.host_address_for(&en.rec.id, now),
+                                enrollment: Some(en.rec.added_at),
                             }
                         })
                 } else {
@@ -568,7 +568,7 @@ impl PeerTask {
         verify_pairing_proof(&device_id, &key, &io.th3(), &unb64(&req.proof)?)
             .context("bad proof of possession")?;
         let box_key = unb64(&req.box_key)?;
-        parse_pub(&box_key).context("bad box key")?;
+        rca_proto::ids::check_key_pair(&sign_key, &box_key).context("bad box key")?;
         if let Some((offered_sign, offered_box)) = &keys {
             anyhow::ensure!(
                 *offered_sign == sign_key && *offered_box == box_key,
@@ -869,15 +869,16 @@ impl ChannelIo {
     }
 
     /// Opens a record: an application message goes to the inbox, an ack-only record only
-    /// updates the channel. One that can't be authenticated closes the transport; an
-    /// authenticated error ends the channel. Never awaits.
+    /// updates the channel. One that can't be authenticated, or a gap, closes the
+    /// transport (the channel is resumed on another); any other error ends the channel.
+    /// Never awaits.
     fn accept(&mut self, record: &[u8]) -> anyhow::Result<()> {
         let opened = self.channel().open(record);
         let pt = match opened {
             Ok(Some(pt)) => pt,
             Ok(None) => return Ok(()), // a duplicate
-            Err(e) if e.is_unauthenticated() => {
-                tracing::debug!(error = %e, "a record that can't be authenticated");
+            Err(e) if e.closes_transport() => {
+                tracing::debug!(error = %e, "a record that closes the transport");
                 self.detach();
                 return Ok(());
             }
@@ -957,9 +958,10 @@ impl ChannelIo {
         }
     }
 
-    /// Takes the transport a resumption hands over (which has `r4` already), and sends the
-    /// records the device is missing, byte for byte. The transport the channel had is let
-    /// go. Never awaits.
+    /// Moves to the transport a resumption hands over: lets the transport the channel had
+    /// go (nothing more is read from it or written to it), then queues `r4` and, after it,
+    /// the records the device is missing, byte for byte. Never awaits, so nothing comes in
+    /// between.
     fn adopt(&mut self, a: Attach) -> anyhow::Result<()> {
         if let Some(m) = &self.member {
             match m
@@ -974,14 +976,15 @@ impl ChannelIo {
             }
         }
         let records = self.channel().resend(a.next)?;
-        let old = self.link.replace(Link {
+        drop(self.link.take());
+        self.backlog.clear();
+        self.link = Some(Link {
             rx: a.rx,
             out: a.out,
             _release: Some(a.release),
         });
-        self.backlog.clear();
+        self.backlog.push_back(Out::Frame(a.r4));
         self.backlog.extend(records.into_iter().map(Out::Frame));
-        drop(old);
         // The device learns this side's ack soon, once its own acknowledgements had a chance
         // to make room for an ack-only record.
         self.ack_due = Some(Instant::now() + ACK_DELAY);
@@ -1441,6 +1444,117 @@ mod tests {
             .expect("closed in time")
             .is_some()
         {}
+        tool_use(&fx, 1);
+        let last = lock(&fx.engine).last_seq("claude:s1");
+        let seqs = phone
+            .events_until(|m| m["seq"] == last && m["s"] != "")
+            .await;
+        assert_eq!(seqs, vec![seen + 1]);
+    }
+
+    /// Two resumptions of one channel at once: the later one takes it, its R4 comes before
+    /// anything else on it, and the earlier connection is let go.
+    #[tokio::test]
+    async fn of_two_resumptions_at_once_the_later_takes_the_channel() {
+        let fx = Fixture::new().await;
+        let ctx = ctx(&fx);
+        let mut phone = Phone::connect(&ctx, fx.pair("phone")).await;
+        assert_eq!(phone.message().await["t"], "caught_up");
+        let seen = rc_on(&fx, &mut phone).await;
+        let device_id = id_of(phone.d.sign.verifying_key());
+        let (mut a, mut b) = (Conn::open(&ctx), Conn::open(&ctx));
+        let (ra, r1a) = DeviceResume::start(&phone.channel, device_id, [3; 32]);
+        let (rb, r1b) = DeviceResume::start(&phone.channel, device_id, [4; 32]);
+        a.send(r1a).await;
+        let r2a = a.frame().await.unwrap();
+        b.send(r1b).await;
+        let r2b = b.frame().await.unwrap();
+        let (r3a, _, _) = ra.finish(&phone.channel, &r2a).unwrap();
+        let (r3b, next_h, confirm) = rb.finish(&phone.channel, &r2b).unwrap();
+        a.send(r3a).await;
+        b.send(r3b).await;
+        let r4 = b.frame().await.unwrap();
+        confirm.check(&phone.channel, &r4).unwrap();
+        // The earlier one ends, whether or not it got its R4 first.
+        while a.frame().await.is_some() {}
+        for record in phone.channel.resend(next_h).unwrap() {
+            b.send(record).await;
+        }
+        phone.conn = b;
+        assert_eq!(ctx.channels.counts(), (1, 0));
+        tool_use(&fx, 1);
+        let last = lock(&fx.engine).last_seq("claude:s1");
+        let seqs = phone
+            .events_until(|m| m["seq"] == last && m["s"] != "")
+            .await;
+        assert_eq!(seqs, vec![seen + 1]);
+    }
+
+    /// The old connection fails while the channel moves: a record that can't be
+    /// authenticated, a gap, and its end. None of it ends the channel, which goes on on the
+    /// new connection with the records sent again.
+    #[tokio::test]
+    async fn the_old_connection_failing_during_a_move_leaves_the_channel() {
+        let fx = Fixture::new().await;
+        let ctx = ctx(&fx);
+        let mut phone = Phone::connect(&ctx, fx.pair("phone")).await;
+        assert_eq!(phone.message().await["t"], "caught_up");
+        let seen = rc_on(&fx, &mut phone).await;
+        let device_id = id_of(phone.d.sign.verifying_key());
+        let mut new = Conn::open(&ctx);
+        let (r, r1) = DeviceResume::start(&phone.channel, device_id, [3; 32]);
+        new.send(r1).await;
+        let r2 = new.frame().await.unwrap();
+        let (r3, next_h, confirm) = r.finish(&phone.channel, &r2).unwrap();
+        let state = |fg: bool| format!(r#"{{"t":"app.state","foreground":{fg}}}"#);
+        let _skipped = phone.channel.seal(state(true).as_bytes()).unwrap();
+        let gap = phone.channel.seal(state(false).as_bytes()).unwrap();
+        let mut forged = gap.clone();
+        *forged.last_mut().unwrap() ^= 1;
+        new.send(r3).await;
+        phone.conn.send(forged).await;
+        phone.conn.send(gap).await;
+        drop(std::mem::replace(&mut phone.conn, new));
+        let r4 = phone.conn.frame().await.unwrap();
+        confirm.check(&phone.channel, &r4).unwrap();
+        let again = phone.channel.resend(next_h).unwrap();
+        assert_eq!(again.len(), 2);
+        for record in again {
+            phone.conn.send(record).await;
+        }
+        assert_eq!(ctx.channels.counts(), (1, 0));
+        tool_use(&fx, 1);
+        let last = lock(&fx.engine).last_seq("claude:s1");
+        let seqs = phone
+            .events_until(|m| m["seq"] == last && m["s"] != "")
+            .await;
+        assert_eq!(seqs, vec![seen + 1]);
+        assert_eq!(ctx.channels.counts(), (1, 0));
+    }
+
+    /// A gap on a live connection closes it, and the channel resumes on the next.
+    #[tokio::test]
+    async fn a_gap_closes_the_connection_and_the_channel_resumes() {
+        let fx = Fixture::new().await;
+        let ctx = ctx(&fx);
+        let mut phone = Phone::connect(&ctx, fx.pair("phone")).await;
+        assert_eq!(phone.message().await["t"], "caught_up");
+        let seen = rc_on(&fx, &mut phone).await;
+        let _skipped = phone
+            .channel
+            .seal(br#"{"t":"app.state","foreground":true}"#)
+            .unwrap();
+        let gap = phone
+            .channel
+            .seal(br#"{"t":"app.state","foreground":false}"#)
+            .unwrap();
+        phone.conn.send(gap).await;
+        while phone.conn.frame().await.is_some() {}
+        until("the channel to lose its transport", || {
+            ctx.channels.counts() == (1, 1)
+        })
+        .await;
+        phone.resume(&ctx).await.unwrap();
         tool_use(&fx, 1);
         let last = lock(&fx.engine).last_seq("claude:s1");
         let seqs = phone

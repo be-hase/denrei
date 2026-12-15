@@ -1837,6 +1837,7 @@ pub async fn serve_client<I: ClientIo>(
             w.host.discovery_key = key.as_ref().map(|k| k.key.clone());
             // Sent until the device acknowledges it (address.ack).
             w.host.push = push.clone();
+            w.host.enrollment = Some(client.enrolled_at);
             sent_host = (key, push);
         } else {
             sent_host = (None, None);

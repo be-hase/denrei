@@ -4554,6 +4554,7 @@ impl Engine {
                 push: None,
                 discovery_key: None,
                 discovery_epoch: None,
+                enrollment: None,
             },
             clock: now_ms(),
             sessions,

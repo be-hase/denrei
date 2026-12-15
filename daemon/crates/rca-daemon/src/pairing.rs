@@ -449,6 +449,9 @@ pub struct PairedHost {
     /// The Mac app's push address for the device, when the Mac app has a binding.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub push: Option<Signed>,
+    /// The device's enrollment, which its sealed messages name (`enrollment`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enrollment: Option<i64>,
 }
 
 /// The pairing link shown as a QR code (docs/spec/06-security.md#pairing). `pa`, the
@@ -509,7 +512,8 @@ pub fn parse_link(s: &str) -> anyhow::Result<PairLink> {
         "the host id does not match its key"
     );
     let box_key = rca_proto::ids::unb64(&get("bk")?)?;
-    rca_proto::ids::parse_pub(&box_key)?;
+    rca_proto::ids::check_key_pair(&host_key, &box_key)
+        .map_err(|e| anyhow::anyhow!("bad box key: {e}"))?;
     let ticket: [u8; 32] = rca_proto::ids::unb64(&get("t")?)?
         .try_into()
         .map_err(|_| anyhow::anyhow!("bad ticket"))?;

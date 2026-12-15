@@ -48,6 +48,9 @@ pub struct Identity {
     /// The Mac app's push address for this device, from the pairing answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_push: Option<rca_proto::push::Signed>,
+    /// This enrollment of the device, from the pairing answer: its sealed messages name it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enrollment: Option<i64>,
 }
 
 impl Identity {
@@ -475,8 +478,9 @@ impl DeviceConn {
             };
             let opened = match self.channel.open(&frame) {
                 Ok(o) => o,
-                // A record that isn't the daemon's ends the transport, not the channel.
-                Err(e) if e.is_unauthenticated() => {
+                // A record that isn't the daemon's, or a gap, ends the transport, not the
+                // channel.
+                Err(e) if e.closes_transport() => {
                     self.pipe = None;
                     return Ok(None);
                 }
@@ -574,6 +578,7 @@ pub async fn pair(dir: &Path, addr: SocketAddr, link: &str, name: &str) -> anyho
         box_secret: b64(&box_key.to_bytes()),
         host_box: Some(b64(&l.box_key)),
         host_push: host.push.clone(),
+        enrollment: host.enrollment,
     }
     .save(dir)?;
     println!("Paired with {} as {name}.", host.name);

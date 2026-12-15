@@ -44,6 +44,7 @@ pub fn hpke_seal(
     plaintext: &[u8],
     rng: &mut (impl RngCore + CryptoRng),
 ) -> Result<Vec<u8>, ProtoError> {
+    crate::ids::parse_pub(recipient)?;
     let pk = <Kem as hpke::Kem>::PublicKey::from_bytes(recipient)
         .map_err(|_| ProtoError::Encoding("public key"))?;
     let (enc, ct) = hpke::single_shot_seal::<AesGcm256, HkdfSha256, Kem, _>(
@@ -69,6 +70,9 @@ pub fn hpke_open(
     }
     let sk = <Kem as hpke::Kem>::PrivateKey::from_bytes(recipient_secret)
         .map_err(|_| ProtoError::Encoding("private key"))?;
+    if sealed[0] != 0x04 {
+        return Err(ProtoError::Malformed("enc"));
+    }
     let enc = <Kem as hpke::Kem>::EncappedKey::from_bytes(&sealed[..65])
         .map_err(|_| ProtoError::Malformed("enc"))?;
     hpke::single_shot_open::<AesGcm256, HkdfSha256, Kem>(

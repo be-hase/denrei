@@ -49,8 +49,34 @@ pub fn pub_bytes(key: &VerifyingKey) -> PubBytes {
     out
 }
 
+/// A public key as it travels: 65-byte uncompressed SEC1 (`04 || x || y`), a point on the
+/// curve. Compressed and other encodings are refused.
 pub fn parse_pub(bytes: &[u8]) -> Result<VerifyingKey, ProtoError> {
+    if bytes.len() != 65 || bytes[0] != 0x04 {
+        return Err(ProtoError::Encoding("public key"));
+    }
     VerifyingKey::from_sec1_bytes(bytes).map_err(|_| ProtoError::Encoding("public key"))
+}
+
+/// A side's signing and box keys, checked as pairing takes them: each a valid wire key, and not the
+/// same key, which would serve both signing and encryption.
+pub fn check_key_pair(sign_key: &[u8], box_key: &[u8]) -> Result<(), ProtoError> {
+    parse_pub(sign_key)?;
+    parse_pub(box_key)?;
+    if sign_key == box_key {
+        return Err(ProtoError::Encoding(
+            "the signing and box keys are the same",
+        ));
+    }
+    Ok(())
+}
+
+/// The low-S form of a valid signature (`r || s` with s ≤ n/2), as transcripts hash it:
+/// both forms of `s` verify, and give the same transcript.
+pub fn low_s(sig: &[u8]) -> Result<[u8; 64], ProtoError> {
+    let sig = Signature::from_slice(sig).map_err(|_| ProtoError::BadSignature)?;
+    let sig = sig.normalize_s().unwrap_or(sig);
+    Ok(sig.to_bytes().into())
 }
 
 /// ECDSA P-256 with SHA-256 over `msg`; raw `r || s` (64 bytes).
@@ -89,5 +115,41 @@ mod tests {
         let sig = sign(&key, b"m");
         verify(key.verifying_key(), b"m", &sig).unwrap();
         assert!(verify(key.verifying_key(), b"n", &sig).is_err());
+    }
+
+    #[test]
+    fn keys_travel_uncompressed_and_a_side_has_two() {
+        let key = SigningKey::from_slice(&[7u8; 32]).unwrap();
+        let other = SigningKey::from_slice(&[8u8; 32]).unwrap();
+        let pk = pub_bytes(key.verifying_key());
+        let compressed = key.verifying_key().to_encoded_point(true);
+        assert!(parse_pub(compressed.as_bytes()).is_err());
+        let mut hybrid = pk;
+        hybrid[0] = 0x06 | (pk[64] & 1);
+        assert!(parse_pub(&hybrid).is_err());
+        let mut off_curve = pk;
+        off_curve[64] ^= 1;
+        assert!(parse_pub(&off_curve).is_err());
+        assert!(parse_pub(&pk[..64]).is_err());
+        assert!(parse_pub(&[0]).is_err());
+        let opk = pub_bytes(other.verifying_key());
+        check_key_pair(&pk, &opk).unwrap();
+        assert!(check_key_pair(&pk, &pk).is_err());
+        assert!(check_key_pair(&pk, compressed.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn both_forms_of_s_verify_and_normalize_alike() {
+        let key = SigningKey::from_slice(&[7u8; 32]).unwrap();
+        let sig = Signature::from_slice(&sign(&key, b"m")).unwrap();
+        let low = sig.normalize_s().unwrap_or(sig);
+        let (r, s) = low.split_scalars();
+        let high = Signature::from_scalars(r, -*s).unwrap();
+        let (low, high): ([u8; 64], [u8; 64]) = (low.to_bytes().into(), high.to_bytes().into());
+        assert_ne!(low, high);
+        verify(key.verifying_key(), b"m", &low).unwrap();
+        verify(key.verifying_key(), b"m", &high).unwrap();
+        assert_eq!(low_s(&high).unwrap(), low);
+        assert_eq!(low_s(&low).unwrap(), low);
     }
 }

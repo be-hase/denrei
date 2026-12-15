@@ -27,6 +27,10 @@ pub struct Attach {
     pub release: oneshot::Sender<()>,
     /// The device's `next_d`: where the records sent again start.
     pub next: u64,
+    /// The resumption's `r4`, which the channel's task writes when it takes the transport,
+    /// ahead of the records it sends again: once the device has it, the old transport is
+    /// already let go.
+    pub r4: Vec<u8>,
     /// The resumption's number; [`Channels::commit`] sets it.
     pub generation: u64,
 }
@@ -147,19 +151,18 @@ impl Channels {
         Some((e.channel.clone(), e.generation))
     }
 
-    /// Moves channel `id` to the transport in `attach`, if no resumption answered after
+    /// Hands channel `id`'s task the transport in `attach`, if no resumption answered after
     /// `generation` has moved it already, the channel is kept and within its window, and it
     /// was made with the device's current enrollment. Call it with the engine locked, after
-    /// checking the device is still paired with `enrollment`. Once all that holds, `confirm`
-    /// writes `r4` (before the channel's task can write anything there); if it can't, the
-    /// channel stays where it was. Gives `attach` back when the channel wasn't moved.
+    /// checking the device is still paired with `enrollment`. The task makes the move: it
+    /// lets the old transport go, then writes `r4` and the records the device is missing
+    /// ([`Channels::attached`]). Gives `attach` back when it wasn't handed over.
     pub fn commit(
         &self,
         id: &[u8; 16],
         generation: u64,
         enrollment: Enrollment<'_>,
         mut attach: Attach,
-        confirm: impl FnOnce() -> bool,
     ) -> Result<(), Attach> {
         attach.generation = generation;
         let mut r = self.lock();
@@ -174,7 +177,7 @@ impl Channels {
         {
             return Err(attach);
         }
-        if e.attach.capacity() == 0 || e.attach.is_closed() || !confirm() {
+        if e.attach.capacity() == 0 || e.attach.is_closed() {
             return Err(attach);
         }
         match e.attach.try_send(attach) {
@@ -315,6 +318,7 @@ pub(crate) mod tests {
                 out,
                 release,
                 next: 0,
+                r4: Vec::new(),
                 generation: 0,
             },
             released,
@@ -335,26 +339,26 @@ pub(crate) mod tests {
         };
         assert!(
             channels
-                .commit(&[1; 16], second, changed, attach().0, || true)
+                .commit(&[1; 16], second, changed, attach().0)
                 .is_err()
         );
         assert!(
             channels
-                .commit(&[1; 16], second, enrollment("d"), attach().0, || true)
+                .commit(&[1; 16], second, enrollment("d"), attach().0)
                 .is_ok()
         );
         assert!(m.attach.try_recv().is_ok());
         // The first one's late R3.
         assert!(
             channels
-                .commit(&[1; 16], first, enrollment("d"), attach().0, || true)
+                .commit(&[1; 16], first, enrollment("d"), attach().0)
                 .is_err()
         );
         // A later one still can.
         let (_, third) = channels.answer(&[1; 16], enrollment("d")).unwrap();
         assert!(
             channels
-                .commit(&[1; 16], third, enrollment("d"), attach().0, || true)
+                .commit(&[1; 16], third, enrollment("d"), attach().0)
                 .is_ok()
         );
     }
@@ -378,19 +382,12 @@ pub(crate) mod tests {
         let channels = Channels::default();
         let (_, hc) = channel_pair();
         let mut m = channels.add([1; 16], enrollment("d"), Arc::new(Mutex::new(hc)));
-        let (_, g) = channels.answer(&[1; 16], enrollment("d")).unwrap();
-        // R4 couldn't be written: nothing moves.
-        assert!(
-            channels
-                .commit(&[1; 16], g, enrollment("d"), attach().0, || false)
-                .is_err()
-        );
-        assert!(m.attach.try_recv().is_err());
+        let (_, _g) = channels.answer(&[1; 16], enrollment("d")).unwrap();
         channels.detached(&[1; 16]);
         let (_, g) = channels.answer(&[1; 16], enrollment("d")).unwrap();
         assert!(
             channels
-                .commit(&[1; 16], g, enrollment("d"), attach().0, || true)
+                .commit(&[1; 16], g, enrollment("d"), attach().0)
                 .is_ok()
         );
         // The channel's task notices the old transport's end before it takes the new one.
@@ -406,13 +403,13 @@ pub(crate) mod tests {
         let (_, first) = channels.answer(&[1; 16], enrollment("d")).unwrap();
         assert!(
             channels
-                .commit(&[1; 16], first, enrollment("d"), attach().0, || true)
+                .commit(&[1; 16], first, enrollment("d"), attach().0)
                 .is_ok()
         );
         let (_, second) = channels.answer(&[1; 16], enrollment("d")).unwrap();
         assert!(
             channels
-                .commit(&[1; 16], second, enrollment("d"), attach().0, || true)
+                .commit(&[1; 16], second, enrollment("d"), attach().0)
                 .is_ok()
         );
         assert_eq!(channels.attached(&[1; 16], first), Some(false));
