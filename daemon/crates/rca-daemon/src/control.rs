@@ -366,11 +366,12 @@ async fn handle(
             input,
         } => {
             let (diff, diff_token) = edit_diff(&engine, agent, &event, &input).await;
-            let (wanted, want_transcript) = {
+            let (wanted, want_transcript, turn_gen) = {
                 let e = lock(&engine);
                 (
                     e.sandbox_wanted(agent, &event, &input),
                     e.transcript_wanted(agent, &event, &input),
+                    e.hook_turn_gen(agent, &input),
                 )
             };
             let (sandbox, transcript) =
@@ -383,6 +384,7 @@ async fn handle(
                 diff_token,
                 sandbox,
                 transcript,
+                turn_gen,
             });
             handle_hook(reply, &engine, &mut lines, &mut wr).await
         }

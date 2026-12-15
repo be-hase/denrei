@@ -454,3 +454,15 @@ fn a_dropped_approval_gives_back_the_withdrawal_it_displaced() {
     );
     assert_eq!(p.shown_in("d", S), Some(1));
 }
+
+#[test]
+fn a_withdrawal_that_failed_is_tried_again_unless_replaced() {
+    let mut p = Planner::default();
+    p.shown("d", S, 1);
+    let w = p.observe(&resolved(2, 1), true).unwrap();
+    p.enqueue("d", &w, 100);
+    let t = p.take_due(100).remove(0).1;
+    p.retry("d", t, 160);
+    assert_eq!(p.next_due(), Some(160));
+    assert_eq!(p.take_due(160)[0].1.n(), Some(1));
+}

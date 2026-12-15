@@ -47,6 +47,9 @@ pub struct HookCall {
     pub sandbox: Option<SandboxReading>,
     /// The transcript read `transcript_wanted` asked for, outside the lock.
     pub transcript: Option<transcript::Reading>,
+    /// The session's turn generation when the hook arrived, before those reads
+    /// (`hook_turn_gen`); `None` when not known.
+    pub turn_gen: Option<i64>,
 }
 
 /// A rollout path and the sandbox read from it.
@@ -213,6 +216,8 @@ pub struct Session {
     /// Queued replies bound to an event (`after_seq`): dropped when a turn starts at the
     /// PC before they are delivered. In memory only: a restart discards the queue.
     bound: HashSet<String>,
+    /// The seq of the latest `session.connected` or `session.disconnected` (in memory).
+    conn_seq: i64,
 }
 
 impl Session {
@@ -234,6 +239,7 @@ impl Session {
             allowing: Vec::new(),
             pc_turn_seq,
             bound: HashSet::new(),
+            conn_seq: 0,
         }
     }
 
@@ -304,6 +310,8 @@ pub struct Engine {
     hook_sandbox: Option<SandboxReading>,
     /// The transcript read for the current hook (`HookCall::transcript`).
     hook_transcript: Option<transcript::Reading>,
+    /// The turn generation when the current hook arrived (`HookCall::turn_gen`).
+    hook_turn_gen: Option<i64>,
     channels: notify::Channels,
     /// The last write to the database failed. Device commands are refused until a write
     /// succeeds again, so nothing is acknowledged that a restart would forget.
@@ -501,6 +509,7 @@ impl Engine {
             handled_commands: HashMap::new(),
             hook_sandbox: None,
             hook_transcript: None,
+            hook_turn_gen: None,
             channels: notify::Channels::default(),
             store_failed: false,
             stopped: false,
@@ -630,6 +639,12 @@ impl Engine {
                 return;
             };
             s.rec.last_seq += 1;
+            if matches!(
+                body,
+                EventBody::SessionConnected { .. } | EventBody::SessionDisconnected { .. }
+            ) {
+                s.conn_seq = s.rec.last_seq;
+            }
             self.dirty.insert(sid.to_owned());
             s.rec.last_seq
         };
@@ -1140,8 +1155,10 @@ impl Engine {
             diff_token,
             sandbox,
             transcript,
+            turn_gen,
         } = call;
         self.hook_transcript = transcript;
+        self.hook_turn_gen = turn_gen;
         let Some(sid) = session_key(agent, &input) else {
             return HookReply::Done(None);
         };
@@ -1284,6 +1301,12 @@ impl Engine {
     /// The transcript read a hook needs, for the caller to do off the lock and hand to
     /// `hook` (as `HookCall::transcript`): what `rca on` shows, or the text a connected
     /// session appended since the last read.
+    /// The session's turn generation as a hook arrives (`HookCall::turn_gen`).
+    pub fn hook_turn_gen(&self, agent: Agent, input: &Value) -> Option<i64> {
+        let sid = session_key(agent, input)?;
+        self.sessions.get(&sid).map(|s| s.rec.turn_gen)
+    }
+
     pub fn transcript_wanted(
         &self,
         agent: Agent,
@@ -2113,7 +2136,25 @@ impl Engine {
         if self.is_stale_hook(sid, input) {
             return HookReply::Done(None);
         }
+        // Codex: a Stop naming another turn than the one waiting at its Stop hook. That
+        // turn ran at the PC with no hook seen before its end: it is a newer turn, so the
+        // wait is over and replies bound to earlier events no longer apply.
+        if let Some(s) = self.sessions.get(sid)
+            && s.rec.agent == Agent::Codex
+            && s.rec.synced
+            && s.rec.turn == TurnState::Idle
+            && let (Some(pid), Some(cur)) = (prompt_id(input), s.rec.turn_prompt_id.as_ref())
+            && pid != *cur
+        {
+            self.release_waiter(sid);
+            self.set_turn(sid, TurnState::Running, Some(Origin::Pc));
+        }
         self.hook_seen(sid);
+        if resync {
+            // The first hook after a gap: the turn it ends ran unseen, and is a new
+            // generation, which its final reply belongs to.
+            self.set_turn(sid, TurnState::Running, Some(Origin::Pc));
+        }
         let final_text = s_str(input, "last_assistant_message").map(str::to_owned);
         self.pull_transcript(sid, final_text.as_deref());
         let s = self.sessions.get_mut(sid).expect("rc on");
@@ -2150,8 +2191,7 @@ impl Engine {
                 },
             );
         }
-        // A re-sync starts a new generation, even when the agent turns out to be idle.
-        self.set_turn(sid, TurnState::Idle, resync.then_some(Origin::Pc));
+        self.set_turn(sid, TurnState::Idle, None);
 
         if self.drop_unsafe_codex(sid) {
             return HookReply::Done(None);
@@ -2473,9 +2513,13 @@ impl Engine {
         if kind == "permission_prompt" && s.open_approval().is_some() {
             return;
         }
-        // Waiting for input only between turns: one read after a newer turn started (its
+        // Waiting for input only between turns: one handled after a newer turn started (its
         // hook waited on the transcript meanwhile) is about an earlier turn.
-        if kind == "idle_prompt" && (s.waiter.is_some() || s.rec.turn != TurnState::Idle) {
+        if kind == "idle_prompt"
+            && (s.waiter.is_some()
+                || s.rec.turn != TurnState::Idle
+                || self.hook_turn_gen.is_some_and(|g| g != s.rec.turn_gen))
+        {
             return;
         }
         let Some(message) = s_str(input, "message").filter(|m| !m.is_empty()) else {

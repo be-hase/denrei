@@ -127,6 +127,9 @@ impl PushPrefs {
     }
 }
 
+/// How long the end of a device's time in the foreground is kept.
+const FOREGROUND_KEPT_MS: i64 = 10 * 60 * 1000;
+
 /// An open channel: whose it is, and whether the app shows it in the foreground.
 #[derive(Debug, Clone)]
 pub(super) struct Channel {
@@ -203,9 +206,12 @@ impl Engine {
             && was
             && !self.device_in_foreground(&d)
         {
+            let now = crate::util::now_ms();
+            // Only events not yet read by the alert task are checked against it.
             self.channels
                 .foreground_ended
-                .insert(d, crate::util::now_ms());
+                .retain(|_, end| now - *end < FOREGROUND_KEPT_MS);
+            self.channels.foreground_ended.insert(d, now);
         }
     }
 
@@ -316,6 +322,11 @@ impl Engine {
             tracing::warn!(error = %e, "reading the event log failed");
             None
         })
+    }
+
+    /// The seq of the session's latest connection change.
+    pub fn last_connection_seq(&self, sid: &str) -> Option<i64> {
+        self.sessions.get(sid).map(|s| s.conn_seq)
     }
 
     /// Whether approval `n` of the session is still open and answerable from devices.

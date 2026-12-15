@@ -32,6 +32,7 @@ fn hook(e: &mut Engine, event: &str, extra: Value) -> HookReply {
         diff_token: None,
         sandbox: None,
         transcript,
+        turn_gen: None,
     })
 }
 
@@ -651,6 +652,35 @@ fn restart_recovery() {
 }
 
 #[test]
+fn the_first_stop_after_a_restart_ends_a_new_turn_its_reply_belongs_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("rca.db");
+    {
+        let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+        let mut w = on_and_wait(&mut e);
+        deliver(&mut e, &mut w, "go");
+    }
+    let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+    let before = e.sessions[SID].rec.turn_gen;
+    let mut events = e.subscribe();
+    hook(
+        &mut e,
+        "Stop",
+        json!({"last_assistant_message": "Shall I go on?"}),
+    );
+    let evs = drain(&mut events);
+    let started = evs.iter().position(|b| {
+        matches!(b, EventBody::TurnUpdated { state: TurnState::Running, generation, .. } if *generation == before + 1)
+    });
+    let reply = evs
+        .iter()
+        .position(|b| matches!(b, EventBody::MessageAssistant { is_final: true, .. }));
+    assert!(started.unwrap() < reply.unwrap(), "{evs:?}");
+    assert_eq!(turn(&e), TurnState::Idle);
+    assert_eq!(e.sessions[SID].rec.turn_gen, before + 1);
+}
+
+#[test]
 fn welcome_resumes_from_cursor() {
     let mut e = engine();
     let _w = on_and_wait(&mut e);
@@ -937,11 +967,34 @@ fn an_idle_prompt_read_during_a_newer_turn_is_dropped() {
         json!({"notification_type": "idle_prompt", "message": "Claude is waiting for your input"});
     hook(&mut e, "Notification", idle.clone());
     assert_eq!(turn(&e), TurnState::Running);
-    assert!(
-        !drain(&mut events)
-            .iter()
+    let idle_notice = |evs: &[EventBody]| {
+        evs.iter()
             .any(|b| matches!(b, EventBody::Notice { code, .. } if code == "agent.idle_prompt"))
-    );
+    };
+    assert!(!idle_notice(&drain(&mut events)));
+    // Arrived before that turn and the next started and ended: about an earlier one.
+    let arrived = e.sessions[SID].rec.turn_gen - 1;
+    let HookReply::StopWait(w) = hook(&mut e, "Stop", json!({"last_assistant_message": "ok"}))
+    else {
+        panic!()
+    };
+    e.stop_wait_ended(&w.sid, w.waiter);
+    assert!(e.sessions[SID].waiter.is_none());
+    drain(&mut events);
+    let call = |turn_gen| HookCall {
+        agent: Agent::Claude,
+        event: "Notification".into(),
+        input: input(idle.clone()),
+        diff: None,
+        diff_token: None,
+        sandbox: None,
+        transcript: None,
+        turn_gen,
+    };
+    e.hook(call(Some(arrived)));
+    assert!(!idle_notice(&drain(&mut events)));
+    e.hook(call(Some(e.sessions[SID].rec.turn_gen)));
+    assert!(idle_notice(&drain(&mut events)));
 }
 
 #[test]
@@ -1209,6 +1262,7 @@ fn the_transcript_is_read_outside_the_engine() {
         diff_token: None,
         sandbox: None,
         transcript: Some(stale),
+        turn_gen: None,
     });
     assert!(texts(&drain(&mut events)).is_empty());
 
@@ -1223,6 +1277,7 @@ fn the_transcript_is_read_outside_the_engine() {
         diff_token: None,
         sandbox: None,
         transcript: None,
+        turn_gen: None,
     });
     hook(&mut e, "Stop", json!({"last_assistant_message": "on"}));
     hook(

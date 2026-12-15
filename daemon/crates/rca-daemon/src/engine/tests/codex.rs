@@ -57,6 +57,7 @@ impl Lab {
             diff_token: None,
             sandbox,
             transcript,
+            turn_gen: None,
         })
     }
 
@@ -818,4 +819,41 @@ fn a_delivery_rechecks_the_sandbox() {
     lab.recheck(&mut e);
     assert_eq!(e.confirm_delivery(&d), None);
     assert!(!e.session(&lab.sid).unwrap().rc);
+}
+
+#[test]
+fn a_stop_of_an_unseen_turn_ends_the_offer_of_a_bound_reply() {
+    let lab = Lab::new();
+    let mut e = engine();
+    let w = lab.on_and_wait(&mut e);
+    let gen_ = e.sessions[&lab.sid].rec.turn_gen;
+    let r = e.command(
+        "dev",
+        &cmd(CommandOp::PromptSend {
+            s: lab.sid.clone(),
+            text: "next".into(),
+            attachments: vec![],
+            epoch: Some(e.sessions[&lab.sid].rec.rc_epoch),
+            after_seq: Some(e.sessions[&lab.sid].rec.last_seq),
+        }),
+    );
+    assert!(r.ok, "{r:?}");
+    lab.recheck(&mut e);
+    let StopPoll::Deliver(d) = e.stop_poll(&w.sid, w.waiter) else {
+        panic!("expected an offer")
+    };
+    // A turn typed at the PC whose first hook is its Stop.
+    let reply = lab.hook_with(
+        &mut e,
+        "stop_done",
+        json!({"turn_id": "01a27876-0000-7000-8000-00000000beef"}),
+    );
+    assert!(matches!(reply, HookReply::StopWait(_)));
+    assert!(e.sessions[&lab.sid].rec.turn_gen > gen_, "a newer turn");
+    assert!(e.confirm_delivery(&d).is_none(), "no longer offered");
+    assert_eq!(
+        e.session(&lab.sid).unwrap().queue,
+        0,
+        "it answered an earlier turn"
+    );
 }

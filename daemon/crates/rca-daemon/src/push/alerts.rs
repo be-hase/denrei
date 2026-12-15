@@ -428,6 +428,19 @@ impl Planner {
             .and_then(|slot| slot.shown)
     }
 
+    /// The alert goes again at `at`, unless a newer one for the same collapse id came.
+    pub fn retry(&mut self, device: &str, t: Trigger, at: u64) {
+        let q = self.devices.entry(device.to_owned()).or_default();
+        let slot = q
+            .slots
+            .entry((t.sid().to_owned(), t.kind.collapse()))
+            .or_default();
+        if slot.pending.is_none() {
+            slot.pending = Some(t);
+            slot.due = slot.due.max(at);
+        }
+    }
+
     /// The alert was dropped: a withdrawal that an approval displaced goes instead.
     pub fn not_sent(&mut self, device: &str, t: &Trigger, now: u64) {
         if t.kind != AlertKind::Approval {
@@ -631,8 +644,8 @@ fn still_true(e: &Engine, t: &Trigger) -> bool {
         AlertKind::Question | AlertKind::Turn => {
             session.is_some_and(|s| s.rc && s.turn_gen == t.turn_gen)
         }
-        AlertKind::Connection => session
-            .is_some_and(|s| s.rc == matches!(t.event.body, EventBody::SessionConnected { .. })),
+        // Not undone since, even if done again.
+        AlertKind::Connection => e.last_connection_seq(t.sid()) == Some(t.event.seq),
         // A problem stays true; some come with rc turning off (unsafe mode).
         AlertKind::Problem | AlertKind::Resolved => true,
     }
@@ -650,8 +663,13 @@ fn may_send(e: &Engine, device: &str, prefs: &PushPrefs, t: &Trigger) -> bool {
 enum Outcome {
     Sent,
     Held(u64),
+    /// Not sent for now (the gateway couldn't be reached, no address yet).
+    Failed,
     Dropped,
 }
+
+/// A withdrawal that couldn't be sent is tried again after this long.
+const RETRY_AFTER: u64 = 60;
 
 impl PushService {
     /// Sends one alert to a device, if it may still go.
@@ -728,7 +746,10 @@ impl PushService {
             Err(SendFailure::NotPaired) => Outcome::Dropped,
             Err(e) => {
                 tracing::info!(device = device.name, kind = t.kind.as_str(), error = ?e, "an alert wasn't sent");
-                Outcome::Dropped
+                match e {
+                    SendFailure::Failed(_) | SendFailure::NoRoute => Outcome::Failed,
+                    _ => Outcome::Dropped,
+                }
             }
         }
     }
@@ -815,7 +836,11 @@ pub(crate) async fn run(push: PushService) {
                     continue;
                 }
                 Outcome::Held(until) => planner.hold(&device_id, t.clone(), until),
-                Outcome::Dropped => planner.not_sent(&device_id, &t, now),
+                // A withdrawal is still owed to the device: it is tried again.
+                Outcome::Failed if t.kind == AlertKind::Resolved => {
+                    planner.retry(&device_id, t.clone(), now + RETRY_AFTER);
+                }
+                Outcome::Failed | Outcome::Dropped => planner.not_sent(&device_id, &t, now),
             }
             if t.kind == AlertKind::Approval {
                 let shown = planner.shown_in(&device_id, t.sid());
