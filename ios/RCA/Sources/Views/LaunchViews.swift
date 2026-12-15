@@ -200,13 +200,18 @@ struct NewSessionView: View {
                     host.launchDraft = nil
                     if prompt.isEmpty { prompt = draft.prompt }
                     if images.isEmpty { images = draft.images }
+                    // Still changing the request it was changing, if that is still unanswered.
+                    if draft.editing, let unanswered = host.unansweredLaunch {
+                        restore(unanswered)
+                        editing = true
+                    }
                 }
             }
             .onDisappear {
                 quiet()
                 // Closed by the lock (not by Cancel or a launch): kept for the next opening.
                 let written = !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !images.isEmpty
-                if lock.locked, !taken, written { host.launchDraft = (prompt, images) }
+                if lock.locked, !taken, written { host.launchDraft = (prompt, images, editing) }
             }
             .onChange(of: scenePhase) { _, phase in
                 // Nothing is heard once the app isn't in front.

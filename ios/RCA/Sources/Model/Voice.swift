@@ -353,11 +353,11 @@ final class VoiceActivity: Sendable {
         let length = Duration.seconds(Double(buffer.frameLength) / max(buffer.format.sampleRate, 1))
         lock.withLock {
             // A gap (frames skipped, or the engine paused) isn't quiet that was heard.
-            if let at = sampleTime, let next = $0.nextSample {
-                if abs(at - next) > Int64(buffer.frameLength / 2) { $0.quiet = .zero }
-            } else if let previous = $0.buffer, now - previous > length * 1.5 {
+            // A buffer that came late (newer audio may be waiting behind it) also starts it again.
+            if let at = sampleTime, let next = $0.nextSample, abs(at - next) > Int64(buffer.frameLength / 2) {
                 $0.quiet = .zero
             }
+            if let previous = $0.buffer, now - previous > length * 1.5 { $0.quiet = .zero }
             $0.nextSample = sampleTime.map { $0 + Int64(buffer.frameLength) }
             $0.buffer = now
             $0.length = length
