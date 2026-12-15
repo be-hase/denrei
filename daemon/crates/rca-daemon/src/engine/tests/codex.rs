@@ -857,3 +857,56 @@ fn a_stop_of_an_unseen_turn_ends_the_offer_of_a_bound_reply() {
         "it answered an earlier turn"
     );
 }
+
+#[test]
+fn a_stop_of_another_turn_during_a_device_continuation_drops_bound_replies() {
+    let lab = Lab::new();
+    let mut e = engine();
+    let mut w = lab.on_and_wait(&mut e);
+    lab.deliver(&mut e, &mut w, "go").unwrap();
+    assert_eq!(e.sessions[&lab.sid].rec.turn_origin, Some(Origin::Device));
+    let gen_ = e.sessions[&lab.sid].rec.turn_gen;
+    let r = e.command(
+        "dev",
+        &cmd(CommandOp::PromptSend {
+            s: lab.sid.clone(),
+            text: "next".into(),
+            attachments: vec![],
+            epoch: Some(e.sessions[&lab.sid].rec.rc_epoch),
+            after_seq: Some(e.sessions[&lab.sid].rec.last_seq),
+        }),
+    );
+    assert!(r.ok, "{r:?}");
+    // The continuation's own Stop is lost; a PC turn's Stop is the next hook.
+    let reply = lab.hook_with(
+        &mut e,
+        "stop_done",
+        json!({"turn_id": "01a27876-0000-7000-8000-00000000cafe"}),
+    );
+    assert!(matches!(reply, HookReply::StopWait(_)));
+    assert!(e.sessions[&lab.sid].rec.turn_gen > gen_);
+    assert_eq!(
+        e.session(&lab.sid).unwrap().queue,
+        0,
+        "not handed to that turn"
+    );
+}
+
+#[test]
+fn the_first_stop_after_a_restart_of_the_same_turn_keeps_it() {
+    let lab = Lab::new();
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("rca.db");
+    let (gen_, turn_id) = {
+        let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+        let mut w = lab.on_and_wait(&mut e);
+        lab.deliver(&mut e, &mut w, "go").unwrap();
+        let s = &e.sessions[&lab.sid].rec;
+        (s.turn_gen, s.turn_prompt_id.clone().unwrap())
+    };
+    let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+    lab.hook_with(&mut e, "stop_done", json!({"turn_id": turn_id}));
+    let s = &e.sessions[&lab.sid].rec;
+    assert_eq!(s.turn_gen, gen_, "the device's turn, ended");
+    assert_eq!(s.turn_origin, Some(Origin::Device));
+}

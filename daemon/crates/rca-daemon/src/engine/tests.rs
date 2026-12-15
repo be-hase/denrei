@@ -998,6 +998,32 @@ fn an_idle_prompt_read_during_a_newer_turn_is_dropped() {
 }
 
 #[test]
+fn a_stop_from_before_a_newer_turn_is_ignored() {
+    let mut e = engine();
+    let mut w = on_and_wait(&mut e);
+    deliver(&mut e, &mut w, "go");
+    let arrived = e.sessions[SID].rec.turn_gen;
+    // Handled only after a newer turn began at the PC.
+    hook(
+        &mut e,
+        "UserPromptSubmit",
+        json!({"prompt": "at the pc", "prompt_id": "p5"}),
+    );
+    let reply = e.hook(HookCall {
+        agent: Agent::Claude,
+        event: "Stop".into(),
+        input: input(json!({"last_assistant_message": "old"})),
+        diff: None,
+        diff_token: None,
+        sandbox: None,
+        transcript: None,
+        turn_gen: Some(arrived),
+    });
+    assert!(matches!(reply, HookReply::Done(None)));
+    assert_eq!(turn(&e), TurnState::Running);
+}
+
+#[test]
 fn a_device_seen_in_the_foreground_since_an_event_saw_it() {
     let mut e = engine();
     let ch = e.channel_opened(Some("phone"));

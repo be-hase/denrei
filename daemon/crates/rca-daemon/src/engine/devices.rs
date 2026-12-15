@@ -275,6 +275,7 @@ impl Engine {
             )
             .context("cannot revoke the device")?;
         self.revoked_devices.insert(d.id.clone());
+        self.forget_foreground(&d.id);
         self.device_epoch += 1;
         self.push_changed();
         // Connected devices learn the new key at once.

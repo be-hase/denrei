@@ -127,9 +127,6 @@ impl PushPrefs {
     }
 }
 
-/// How long the end of a device's time in the foreground is kept.
-const FOREGROUND_KEPT_MS: i64 = 10 * 60 * 1000;
-
 /// An open channel: whose it is, and whether the app shows it in the foreground.
 #[derive(Debug, Clone)]
 pub(super) struct Channel {
@@ -161,7 +158,7 @@ pub struct AlertDevice {
 pub(super) struct Channels {
     next: u64,
     open: HashMap<u64, Channel>,
-    /// Per device: when it last stopped having a channel in the foreground (ms).
+    /// Per paired device: when it last stopped having a channel in the foreground (ms).
     foreground_ended: HashMap<String, i64>,
 }
 
@@ -206,13 +203,15 @@ impl Engine {
             && was
             && !self.device_in_foreground(&d)
         {
-            let now = crate::util::now_ms();
-            // Only events not yet read by the alert task are checked against it.
             self.channels
                 .foreground_ended
-                .retain(|_, end| now - *end < FOREGROUND_KEPT_MS);
-            self.channels.foreground_ended.insert(d, now);
+                .insert(d, crate::util::now_ms());
         }
+    }
+
+    /// A revoked device's time in the foreground no longer matters.
+    pub(super) fn forget_foreground(&mut self, device: &str) {
+        self.channels.foreground_ended.remove(device);
     }
 
     /// Whether the device has had a channel in the foreground at any time since `at` (ms):

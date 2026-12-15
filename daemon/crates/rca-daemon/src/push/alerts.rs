@@ -663,8 +663,10 @@ fn may_send(e: &Engine, device: &str, prefs: &PushPrefs, t: &Trigger) -> bool {
 enum Outcome {
     Sent,
     Held(u64),
-    /// Not sent for now (the gateway couldn't be reached, no address yet).
-    Failed,
+    /// Not sent: the device has no address for now, or the gateway couldn't be reached.
+    Unsent,
+    /// The request failed without an answer: the gateway may have sent it.
+    Unknown,
     Dropped,
 }
 
@@ -689,7 +691,8 @@ impl PushService {
             };
             match self.recipient_in(&e, device) {
                 Ok(to) => (to, session, prefs),
-                Err(_) => return Outcome::Dropped,
+                // No address for now: a new one may come.
+                Err(_) => return Outcome::Unsent,
             }
         };
         let quiet = prefs.quiet.is_some_and(|q| q.contains(now));
@@ -747,7 +750,8 @@ impl PushService {
             Err(e) => {
                 tracing::info!(device = device.name, kind = t.kind.as_str(), error = ?e, "an alert wasn't sent");
                 match e {
-                    SendFailure::Failed(_) | SendFailure::NoRoute => Outcome::Failed,
+                    SendFailure::NoRoute => Outcome::Unsent,
+                    SendFailure::Failed(_) => Outcome::Unknown,
                     _ => Outcome::Dropped,
                 }
             }
@@ -837,10 +841,17 @@ pub(crate) async fn run(push: PushService) {
                 }
                 Outcome::Held(until) => planner.hold(&device_id, t.clone(), until),
                 // A withdrawal is still owed to the device: it is tried again.
-                Outcome::Failed if t.kind == AlertKind::Resolved => {
+                Outcome::Unsent | Outcome::Unknown if t.kind == AlertKind::Resolved => {
                     planner.retry(&device_id, t.clone(), now + RETRY_AFTER);
                 }
-                Outcome::Failed | Outcome::Dropped => planner.not_sent(&device_id, &t, now),
+                // The approval may have reached the device: it is withdrawn when resolved.
+                Outcome::Unknown if t.kind == AlertKind::Approval => {
+                    planner.sent(&device_id, &t, now);
+                    continue;
+                }
+                Outcome::Unsent | Outcome::Unknown | Outcome::Dropped => {
+                    planner.not_sent(&device_id, &t, now);
+                }
             }
             if t.kind == AlertKind::Approval {
                 let shown = planner.shown_in(&device_id, t.sid());

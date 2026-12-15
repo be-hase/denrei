@@ -2136,25 +2136,36 @@ impl Engine {
         if self.is_stale_hook(sid, input) {
             return HookReply::Done(None);
         }
-        // Codex: a Stop naming another turn than the one waiting at its Stop hook. That
-        // turn ran at the PC with no hook seen before its end: it is a newer turn, so the
-        // wait is over and replies bound to earlier events no longer apply.
-        if let Some(s) = self.sessions.get(sid)
-            && s.rec.agent == Agent::Codex
-            && s.rec.synced
-            && s.rec.turn == TurnState::Idle
-            && let (Some(pid), Some(cur)) = (prompt_id(input), s.rec.turn_prompt_id.as_ref())
-            && pid != *cur
+        // A newer turn began while this hook waited to be handled (on the transcript read):
+        // it ends an earlier turn, which must not end or wait in the newer one.
+        if self
+            .hook_turn_gen
+            .is_some_and(|g| g != self.sessions[sid].rec.turn_gen)
         {
+            tracing::debug!(sid, "ignored a Stop from before a newer turn");
+            return HookReply::Done(None);
+        }
+        // Codex names the turn a Stop ends. Another turn than the one last seen ran at the
+        // PC with no hook seen before its end: a newer turn, so a wait is over and replies
+        // bound to earlier events no longer apply. (A late Stop of an earlier PC turn was
+        // dropped above.) After a gap, the same turn as before goes on.
+        let s = &self.sessions[sid];
+        let named = (s.rec.agent == Agent::Codex)
+            .then(|| prompt_id(input))
+            .flatten();
+        let same_turn = named.is_some() && named == s.rec.turn_prompt_id;
+        let unseen = if resync {
+            // After a gap, also without a turn id: a new generation, which the final reply
+            // belongs to.
+            !same_turn
+        } else {
+            named.is_some() && s.rec.turn_prompt_id.is_some() && !same_turn
+        };
+        if unseen {
             self.release_waiter(sid);
             self.set_turn(sid, TurnState::Running, Some(Origin::Pc));
         }
         self.hook_seen(sid);
-        if resync {
-            // The first hook after a gap: the turn it ends ran unseen, and is a new
-            // generation, which its final reply belongs to.
-            self.set_turn(sid, TurnState::Running, Some(Origin::Pc));
-        }
         let final_text = s_str(input, "last_assistant_message").map(str::to_owned);
         self.pull_transcript(sid, final_text.as_deref());
         let s = self.sessions.get_mut(sid).expect("rc on");
