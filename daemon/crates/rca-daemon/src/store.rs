@@ -25,6 +25,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0012_attachments_shown.sql"),
     include_str!("../migrations/0013_command_owner.sql"),
     include_str!("../migrations/0014_live_activities.sql"),
+    include_str!("../migrations/0015_live_activity_ends.sql"),
 ];
 
 /// The last diffs of a session's tools; its terms are those of the index `events_diffs`.
@@ -1192,7 +1193,8 @@ impl Store {
         }
         if let Some(r) = start {
             tx.execute(
-                "UPDATE live_activity_starts SET activity = ?3 WHERE device_id = ?1 AND ref_id = ?2",
+                "UPDATE live_activity_starts SET activity = ?3
+                 WHERE device_id = ?1 AND ref_id = ?2 AND activity IS NULL",
                 params![a.device_id, r, a.activity],
             )?;
         }
@@ -1231,24 +1233,29 @@ impl Store {
         Ok(())
     }
 
-    /// Forgets an activity whose `end` went through its address `sig`, unless a newer
-    /// address came meanwhile.
-    pub fn drop_live_activity(
+    /// An activity whose `end` went through its address `sig` (unless a newer address came
+    /// meanwhile) becomes an end marker, like one the device ended.
+    pub fn ended_live_activity(
         &mut self,
         device_id: &str,
         activity: &str,
         sig: &str,
+        now: u64,
+        keep: usize,
     ) -> rusqlite::Result<()> {
-        self.conn.execute(
-            "DELETE FROM live_activities
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "UPDATE live_activities SET address = NULL, ended = 1, sent_json = NULL,
+               ended_at = COALESCE(ended_at, ?4)
              WHERE device_id = ?1 AND activity = ?2 AND json_extract(address, '$.sig') = ?3",
-            params![device_id, activity, sig],
+            params![device_id, activity, sig, now as i64],
         )?;
-        Ok(())
+        keep_ended(&tx, device_id, keep)?;
+        tx.commit()
     }
 
     /// The device ended an activity: kept as ended, without its address, so that a late
-    /// token doesn't bring it back; at most `keep` of those per device, the latest.
+    /// token doesn't bring it back; at most `keep` of those per device, the latest ended.
     pub fn end_live_activity(
         &mut self,
         device_id: &str,
@@ -1259,19 +1266,30 @@ impl Store {
         let tx = self.conn.transaction()?;
         tx.execute(
             "INSERT INTO live_activities
-               (device_id, activity, session_id, address, gen, expires, created_at, ended)
-             VALUES (?1, ?2, '', NULL, 0, 0, ?3, 1)
+               (device_id, activity, session_id, address, gen, expires, created_at, ended,
+                ended_at)
+             VALUES (?1, ?2, '', NULL, 0, 0, ?3, 1, ?3)
              ON CONFLICT(device_id, activity) DO UPDATE SET address = NULL, ended = 1,
-               sent_json = NULL",
+               sent_json = NULL, ended_at = COALESCE(ended_at, ?3)",
             params![device_id, activity, now as i64],
         )?;
-        tx.execute(
-            "DELETE FROM live_activities WHERE device_id = ?1 AND ended = 1 AND activity NOT IN
-               (SELECT activity FROM live_activities WHERE device_id = ?1 AND ended = 1
-                ORDER BY created_at DESC, activity LIMIT ?2)",
-            params![device_id, keep as i64],
-        )?;
+        keep_ended(&tx, device_id, keep)?;
         tx.commit()
+    }
+
+    /// Records that a push-to-start reference was taken by `activity`, if no other took it.
+    pub fn claim_live_start(
+        &mut self,
+        device_id: &str,
+        ref_id: &str,
+        activity: &str,
+    ) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE live_activity_starts SET activity = ?3
+             WHERE device_id = ?1 AND ref_id = ?2 AND activity IS NULL",
+            params![device_id, ref_id, activity],
+        )?;
+        Ok(())
     }
 
     /// Forgets a device's Live Activities and push-to-start references (it paired anew).
@@ -1330,7 +1348,8 @@ impl Store {
         Ok(())
     }
 
-    /// Forgets Live Activities learned of at or before `activities_before`, and push-to-start
+    /// Forgets Live Activities learned of (end markers: ended) at or before
+    /// `activities_before`, and push-to-start
     /// references made before `starts_before` (Unix seconds).
     pub fn prune_live(
         &mut self,
@@ -1338,7 +1357,9 @@ impl Store {
         starts_before: u64,
     ) -> rusqlite::Result<()> {
         self.conn.execute(
-            "DELETE FROM live_activities WHERE created_at <= ?1",
+            "DELETE FROM live_activities
+             WHERE (ended = 0 AND created_at <= ?1)
+                OR (ended = 1 AND COALESCE(ended_at, created_at) <= ?1)",
             [activities_before as i64],
         )?;
         self.conn.execute(
@@ -1435,6 +1456,21 @@ fn put_metas(tx: &rusqlite::Transaction<'_>, meta: &[(&str, &str)]) -> rusqlite:
             params![key, value],
         )?;
     }
+    Ok(())
+}
+
+/// Keeps the latest `keep` end markers of a device's Live Activities.
+fn keep_ended(
+    tx: &rusqlite::Transaction<'_>,
+    device_id: &str,
+    keep: usize,
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "DELETE FROM live_activities WHERE device_id = ?1 AND ended = 1 AND activity NOT IN
+           (SELECT activity FROM live_activities WHERE device_id = ?1 AND ended = 1
+            ORDER BY COALESCE(ended_at, created_at) DESC, rowid DESC LIMIT ?2)",
+        params![device_id, keep as i64],
+    )?;
     Ok(())
 }
 
@@ -1726,6 +1762,49 @@ mod shown_tests {
             .map(Result::unwrap)
             .collect();
         assert!(plan.iter().any(|p| p.contains("events_diffs")), "{plan:?}");
+    }
+
+    #[test]
+    fn live_activities_of_schema_14_get_end_markers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("rca.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            for sql in &MIGRATIONS[..14] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.pragma_update(None, "user_version", 14).unwrap();
+            conn.execute_batch(
+                "INSERT INTO live_activities (device_id, activity, session_id, address, gen,
+                   expires, created_at) VALUES ('d', 'A', 'claude:s', NULL, 1, 0, 100);
+                 INSERT INTO live_activity_starts (device_id, ref_id, session_id, created_at, used)
+                   VALUES ('d', 'r1', 'claude:s', 100, 1), ('d', 'r2', 'claude:s', 100, 0);",
+            )
+            .unwrap();
+        }
+        let mut store = Store::open(&path).unwrap();
+        let a = store.live_activities().unwrap();
+        assert_eq!((a.len(), a[0].ended), (1, false));
+        let starts = store.live_starts().unwrap();
+        // A used reference counts as taken, by no activity known.
+        assert_eq!(starts[0].activity.as_deref(), Some(""));
+        assert_eq!(starts[1].activity, None);
+        // Markers are kept by when they ended, the latest.
+        store.end_live_activity("d", "A", 1_000, 2).unwrap();
+        store.end_live_activity("d", "B", 900, 2).unwrap();
+        store.end_live_activity("d", "C", 1_100, 2).unwrap();
+        let kept: Vec<String> = store
+            .live_activities()
+            .unwrap()
+            .into_iter()
+            .map(|a| a.activity)
+            .collect();
+        assert_eq!(kept, ["A", "C"]);
+        // Forgotten 8 hours after they ended, not after they were learned of.
+        store.prune_live(999, 0).unwrap();
+        assert_eq!(store.live_activities().unwrap().len(), 2);
+        store.prune_live(1_000, 0).unwrap();
+        assert_eq!(store.live_activities().unwrap().len(), 1);
     }
 
     #[test]

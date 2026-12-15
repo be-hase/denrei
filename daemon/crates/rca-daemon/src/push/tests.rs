@@ -1648,6 +1648,8 @@ async fn a_4xx_refuses_a_push_and_a_5xx_may_have_sent_it() {
     for (reason, unreachable) in [
         ("BadTopic", false),
         ("ServiceUnavailable", true),
+        ("ExpiredProviderToken", true),
+        ("", true),
         ("unreachable", false),
     ] {
         fx.gw.answer(move |path, _| {

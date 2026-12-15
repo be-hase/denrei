@@ -145,13 +145,17 @@ impl Engine {
         }
     }
 
-    /// Forgets an activity whose `end` went through its address `sig` (not if a newer
-    /// address came meanwhile).
+    /// An activity whose `end` went through its address `sig` (unless a newer address came
+    /// meanwhile) is kept as ended, so that a late token doesn't bring it back.
     pub fn forget_live_activity(&mut self, device_id: &str, activity: &str, sig: &str) {
         if !self.push_writable() {
             return;
         }
-        if let Err(e) = self.store.drop_live_activity(device_id, activity, sig) {
+        let now = crate::util::now_secs();
+        if let Err(e) = self
+            .store
+            .ended_live_activity(device_id, activity, sig, now, ENDED_KEPT)
+        {
             tracing::warn!(error = %e, "cannot forget a Live Activity");
         }
     }
@@ -226,6 +230,13 @@ impl Engine {
                 "activity: 1 to 64 letters, digits and dashes",
             );
         }
+        // Ended: no token brings it back, whatever its generation or the session's state.
+        if self
+            .live_activity(device_id, activity)
+            .is_some_and(|a| a.ended)
+        {
+            return err("ended", "this Live Activity has ended");
+        }
         let Some(s) = self.sessions.get(sid) else {
             return err("no_session", "unknown session");
         };
@@ -278,10 +289,6 @@ impl Engine {
             r.data = Some(json!({"activity": activity, "gen": generation}));
             r
         };
-        // Ended on the device: no token brings it back, whatever its generation.
-        if held.is_some_and(|h| h.ended) {
-            return err("ended", "this Live Activity has ended");
-        }
         if held.is_some_and(|h| h.session_id != sid) {
             return err("bad_request", "this activity shows another session");
         }
@@ -301,8 +308,23 @@ impl Engine {
                 );
             }
         }
-        let live = |a: &&LiveRec| a.device_id == device_id && !a.ended;
-        if held.is_none() && all.iter().filter(live).count() >= MAX_LIVE_PER_DEVICE {
+        // Room: its activities, and those started for it whose tokens haven't come (but
+        // this one's).
+        let live = all
+            .iter()
+            .filter(|a| a.device_id == device_id && !a.ended && a.created_at + LIVE_LIFETIME > now)
+            .count();
+        let waiting = self
+            .live_starts()
+            .iter()
+            .filter(|st| {
+                st.device_id == device_id
+                    && st.activity.is_none()
+                    && st.created_at + LIVE_REF_LIFETIME > now
+                    && Some(st.ref_id.as_str()) != reference
+            })
+            .count();
+        if held.is_none() && live + waiting >= MAX_LIVE_PER_DEVICE {
             return err(
                 "limit",
                 "this device has too many Live Activities on this Mac",
@@ -313,6 +335,12 @@ impl Engine {
         if let Some(h) = held
             && h.generation >= generation
         {
+            if let Some(r) = reference
+                && let Err(e) = self.store.claim_live_start(device_id, r, activity)
+            {
+                tracing::warn!(error = %e, "cannot keep a Live Activity start");
+                return err("storage", "the rca daemon can't write its database");
+            }
             return ok(h.generation);
         }
         let rec = LiveRec {

@@ -48,15 +48,21 @@ fn message_suffix(m: &str) -> String {
 
 impl GatewayError {
     /// Whether APNs answered the push with an error, so it wasn't delivered: `Some(true)`
-    /// when that error is a passing one (APNs busy or shutting down), `Some(false)` when it
-    /// isn't, `None` when the push may have been delivered.
+    /// when that error may pass (APNs busy or shutting down, the gateway's provider token,
+    /// or no reason given), `Some(false)` when it won't, `None` when the push may have been
+    /// delivered (the gateway got no answer from APNs).
     pub fn apns_refused(&self) -> Option<bool> {
         match self {
             Self::Status {
                 apns: Some(reason), ..
-            } if reason != "unreachable" && !reason.is_empty() => Some(matches!(
+            } if reason != "unreachable" => Some(matches!(
                 reason.as_str(),
-                "InternalServerError" | "ServiceUnavailable" | "Shutdown" | "TooManyRequests"
+                "" | "InternalServerError"
+                    | "ServiceUnavailable"
+                    | "Shutdown"
+                    | "TooManyRequests"
+                    | "ExpiredProviderToken"
+                    | "InvalidProviderToken"
             )),
             _ => None,
         }

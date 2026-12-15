@@ -975,8 +975,14 @@ impl PushService {
         still: impl FnOnce(&Engine) -> bool,
     ) -> Result<(), SendFailure> {
         let now = self.now();
-        // A 429 is about the token: a newer address (a new token, maybe) isn't held.
-        let limit_key = (to.id.clone(), to.slot.clone(), to.address.sig.clone());
+        // A 429 holds the device's pushes to the app; a Live Activity's (or push-to-start)
+        // address is held on its own, and a newer one isn't.
+        let scope = if to.slot == "ios" {
+            String::new()
+        } else {
+            to.address.sig.clone()
+        };
+        let limit_key = (to.id.clone(), to.slot.clone(), scope);
         {
             let mut st = self.state();
             st.limited.retain(|_, until| *until > now);

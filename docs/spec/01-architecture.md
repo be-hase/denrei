@@ -249,7 +249,8 @@ CREATE TABLE live_activities (
   gen           INTEGER NOT NULL,        -- the highest address generation seen (slot liveactivity:<activity>)
   expires       INTEGER NOT NULL,        -- when the address or its binding ends
   replaced      INTEGER NOT NULL DEFAULT 0, -- another activity of the device shows the session: ended
-  ended         INTEGER NOT NULL DEFAULT 0, -- ended on the device: an end marker, so no token revives it
+  ended         INTEGER NOT NULL DEFAULT 0, -- ended: an end marker, so no token revives it
+  ended_at      INTEGER,                 -- when it ended; a marker is forgotten 8 hours later
   sent_json     TEXT,                    -- the last content pushed, when, and the address it went to
   created_at    INTEGER NOT NULL,        -- when the daemon learned of it; forgotten 8 hours later
   PRIMARY KEY (device_id, activity)

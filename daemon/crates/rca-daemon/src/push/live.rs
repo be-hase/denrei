@@ -460,20 +460,60 @@ pub(crate) fn may_start(
     now: u64,
 ) -> bool {
     // Its activities, those waiting for a new token included.
-    let live: Vec<&LiveRec> = activities
-        .iter()
-        .filter(|a| a.device_id == device_id && !a.ended && a.created_at + LIVE_LIFETIME > now)
-        .collect();
-    let tracked = live.iter().any(|a| a.session_id == sid && !a.replaced);
+    let tracked = activities.iter().any(|a| {
+        a.device_id == device_id
+            && a.session_id == sid
+            && !a.ended
+            && !a.replaced
+            && a.created_at + LIVE_LIFETIME > now
+    });
     let recent: Vec<&LiveStartRec> = starts
         .iter()
         .filter(|s| s.device_id == device_id && s.created_at + HOUR > now)
         .collect();
-    let waiting = recent.iter().filter(|s| s.activity.is_none()).count();
     !tracked
         && !recent.iter().any(|s| s.session_id == sid)
         && recent.len() < STARTS_PER_HOUR
-        && live.len() + waiting < MAX_LIVE_PER_DEVICE
+        && has_room(device_id, activities, starts, None, now)
+}
+
+/// Whether a device has room for another activity: its activities, and those started for
+/// it whose tokens haven't come (but `except`'s), fewer than 16.
+fn has_room(
+    device_id: &str,
+    activities: &[LiveRec],
+    starts: &[LiveStartRec],
+    except: Option<&str>,
+    now: u64,
+) -> bool {
+    let live = activities
+        .iter()
+        .filter(|a| a.device_id == device_id && !a.ended && a.created_at + LIVE_LIFETIME > now)
+        .count();
+    let waiting = starts
+        .iter()
+        .filter(|s| {
+            s.device_id == device_id
+                && s.activity.is_none()
+                && s.created_at + HOUR > now
+                && Some(s.ref_id.as_str()) != except
+        })
+        .count();
+    live + waiting < MAX_LIVE_PER_DEVICE
+}
+
+/// Whether an activity of `device_id` showing `sid` is still to end, for a reason other
+/// than being replaced: the session is gone or rc off, the device turned Live Activities
+/// off, or it has been idle with nothing pending (how long isn't checked again).
+fn end_due(e: &Engine, device_id: &str, sid: &str) -> bool {
+    match e.live_session(sid) {
+        None => true,
+        Some(s) => {
+            !s.rc
+                || e.push_prefs(device_id).live_activity == "off"
+                || (s.turn == TurnState::Idle && !s.approvals_pending && s.queued == 0)
+        }
+    }
 }
 
 /// Key of an activity: device, activity id.
@@ -552,8 +592,8 @@ struct Live {
     /// When the next step is due anyway.
     next_due: Option<u64>,
     pruned: u64,
-    /// Push-to-starts to try again: session, approval, tries so far, when.
-    start_again: Vec<(String, i64, u8, u64)>,
+    /// Push-to-starts to try again: device, session, approval, tries so far, when.
+    start_again: Vec<(String, String, i64, u8, u64)>,
 }
 
 fn key(rec: &LiveRec) -> Key {
@@ -604,7 +644,7 @@ pub(crate) async fn run(push: PushService) {
                     // Approvals that opened meanwhile may want a push-to-start.
                     let open = push.engine().live_open_approvals();
                     for (sid, n) in open {
-                        live.remote_start(&push, &sid, n, 0, &done_tx);
+                        live.remote_start(&push, &sid, n, None, 0, &done_tx);
                     }
                 }
                 Err(RecvError::Closed) => return,
@@ -683,7 +723,7 @@ impl Live {
             self.dirty = true;
         }
         if let EventBody::ApprovalRequested { n, .. } = &ev.body {
-            self.remote_start(push, &ev.s, *n, 0, done);
+            self.remote_start(push, &ev.s, *n, None, 0, done);
         }
     }
 
@@ -728,13 +768,13 @@ impl Live {
         self.next_due = None;
         let (due_starts, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.start_again)
             .into_iter()
-            .partition(|(_, _, _, at)| *at <= now);
+            .partition(|(_, _, _, _, at)| *at <= now);
         self.start_again = later;
-        if let Some(at) = self.start_again.iter().map(|(_, _, _, at)| *at).min() {
+        if let Some(at) = self.start_again.iter().map(|(.., at)| *at).min() {
             self.due(at);
         }
-        for (sid, n, tries, _) in due_starts {
-            self.remote_start(push, &sid, n, tries, done);
+        for (device, sid, n, tries, _) in due_starts {
+            self.remote_start(push, &sid, n, Some(&device), tries, done);
         }
         let mut prefs: HashMap<String, PushPrefs> = HashMap::new();
         let rows = self.rows.clone();
@@ -790,6 +830,9 @@ impl Live {
             let step = plan(&desired, rt.last.as_ref(), agent, now, rt.fresh);
             let p = match step {
                 Step::Wait(at) => {
+                    // What it shows is what went last: a push held back is obsolete.
+                    rt.given_up = None;
+                    rt.retry = None;
                     if let Some(at) = at {
                         self.due(at);
                     }
@@ -846,16 +889,24 @@ impl Live {
                 let again = match &s.result {
                     Err(SendFailure::RateLimited(after)) => Some(*after),
                     Err(SendFailure::Unreachable(_) | SendFailure::NoRoute) => Some(10),
+                    // Something changed as it left (its address, say): looked at again.
+                    Err(SendFailure::NotPaired) => Some(1),
                     _ => None,
                 };
                 tracing::info!(error = ?s.result.err(), "a Live Activity start wasn't sent");
                 push.engine().drop_live_start(&s.device_id, &s.ref_id);
                 // Tried again while the approval stays open, with everything checked again.
+                let queued = self
+                    .start_again
+                    .iter()
+                    .any(|(d, sid, n, ..)| *d == s.device_id && *sid == s.sid && *n == s.n);
                 if let Some(after) = again
                     && s.tries + 1 < START_TRIES
+                    && !queued
                 {
                     let at = push.now() + after.max(1);
-                    self.start_again.push((s.sid, s.n, s.tries + 1, at));
+                    self.start_again
+                        .push((s.device_id, s.sid, s.n, s.tries + 1, at));
                     self.due(at);
                 }
             }
@@ -965,13 +1016,15 @@ impl Live {
         });
     }
 
-    /// A push-to-start for each device that wants one, when approval `n` of `sid` opens
-    /// (docs/spec/08-notifications.md#lifecycle). `tries`: of an earlier one held back.
+    /// A push-to-start for each device that wants one (or for `only`), when approval `n`
+    /// of `sid` opens (docs/spec/08-notifications.md#lifecycle). `tries`: of an earlier one
+    /// held back.
     fn remote_start(
         &mut self,
         push: &PushService,
         sid: &str,
         n: i64,
+        only: Option<&str>,
         tries: u8,
         done: &tokio::sync::mpsc::UnboundedSender<Finished>,
     ) {
@@ -991,6 +1044,9 @@ impl Live {
         };
         let mut starts = starts;
         for d in devices {
+            if only.is_some_and(|o| o != d.device.id) {
+                continue;
+            }
             let prefs = &d.prefs;
             if !prefs.live_activity_start
                 || prefs.live_activity == "off"
@@ -1048,6 +1104,7 @@ impl Live {
             let done = done.clone();
             let device = d.device.clone();
             let sid = sid.to_owned();
+            let level = prefs.live_activity.clone();
             tokio::spawn(async move {
                 // Everything that decided it still holds as it leaves.
                 let still = |e: &Engine| {
@@ -1056,8 +1113,15 @@ impl Live {
                     push.same_enrollment(e, &device)
                         && !e.device_in_foreground(&device.id)
                         && prefs.live_activity_start
-                        && prefs.live_activity != "off"
+                        && prefs.live_activity == level
                         && !prefs.quiet.is_some_and(|q| q.contains(now))
+                        && has_room(
+                            &device.id,
+                            &e.live_activities(),
+                            &e.live_starts(),
+                            Some(&ref_id),
+                            now,
+                        )
                         && e.live_session(&sid)
                             .is_some_and(|s| s.rc && s.approval == Some(n))
                         && e.device_address(&device.id, "ios-start", now)
@@ -1120,6 +1184,9 @@ fn withdraw(push: &PushService, rec: LiveRec) {
         return;
     };
     let now = push.now();
+    if rec.expires <= now || rec.created_at + LIVE_LIFETIME <= now {
+        return;
+    }
     let agent = push
         .engine()
         .live_session(&rec.session_id)
@@ -1175,14 +1242,21 @@ impl PushService {
             paired: false,
         };
         let prepared = self.prepare_liveactivity(&to, &payload(p, now), now + PUSH_EXPIRES_IN)?;
-        let update = matches!(p, Push::Update { .. });
         self.post_if(&to, prepared, |e: &Engine| {
+            let now = self.now();
             self.same_enrollment(e, device)
                 && e.live_activity(&device.id, activity).is_some_and(|r| {
-                    !r.ended
+                    let usable = !r.ended
                         && r.address.as_ref().is_some_and(|a| a.sig == address.sig)
-                        && (!update
-                            || (!r.replaced && e.push_prefs(&device.id).live_activity == level))
+                        && r.expires > now
+                        && r.created_at + LIVE_LIFETIME > now;
+                    usable
+                        && match p {
+                            Push::Update { .. } => {
+                                !r.replaced && e.push_prefs(&device.id).live_activity == level
+                            }
+                            Push::End { .. } => r.replaced || end_due(e, &device.id, &r.session_id),
+                        }
                 })
         })
         .await

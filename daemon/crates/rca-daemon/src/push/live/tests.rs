@@ -655,12 +655,28 @@ async fn an_activity_follows_its_session_until_rc_off() {
     assert_eq!(p["content-state"]["state"], "ended");
     assert_eq!(p["dismiss"], p["timestamp"]);
     for _ in 0..100 {
-        if fx.e().live_activities().is_empty() {
+        if fx.e().live_activities().iter().all(|a| a.ended) {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    assert!(fx.e().live_activities().is_empty());
+    let kept = fx.e().live_activities();
+    assert!(kept.len() == 1 && kept[0].ended && kept[0].address.is_none());
+    quiet(&fx).await;
+    // A late token for it, with rc on again, doesn't bring it back.
+    let _stop = rc_on(&fx);
+    let address = la_address(&fx, &d, "ios-liveactivity", START_TOKEN, 2);
+    let r = fx.e().device_command(
+        "phone",
+        &d.rec.id,
+        &cmd(CommandOp::LiveActivityToken {
+            activity: "A".into(),
+            s: S.into(),
+            address: serde_json::to_value(&address).unwrap(),
+            reference: None,
+        }),
+    );
+    assert_eq!(r.code.as_deref(), Some("ended"));
     quiet(&fx).await;
 }
 
