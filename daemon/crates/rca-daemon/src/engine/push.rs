@@ -62,6 +62,8 @@ pub enum TokenApplied {
     Applied { changed: bool },
     /// Refused: its `not_after` had passed. The app has given up on it by then.
     Expired,
+    /// Refused: a request read after it was kept already, so it is no longer the newest.
+    Superseded,
 }
 
 /// The binding as received, and the gateway that issued it.

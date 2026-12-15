@@ -283,6 +283,7 @@ impl Fixture {
         self.push
             .set_token(
                 &json!({"token": TOKEN, "env": "sandbox", "topic": TOPIC, "gateway": self.gw.url, "not_after": now_ms() + 5_000}),
+                ReadOrder::next(),
             )
             .unwrap();
     }
@@ -431,7 +432,7 @@ async fn binds_the_token_and_renews_the_binding() {
 
     // A new token needs a new binding.
     fx.push
-        .set_token(&json!({"token": "ab".repeat(32), "env": "sandbox", "topic": TOPIC, "gateway": fx.gw.url, "not_after": now_ms() + 5_000}))
+        .set_token(&json!({"token": "ab".repeat(32), "env": "sandbox", "topic": TOPIC, "gateway": fx.gw.url, "not_after": now_ms() + 5_000}), ReadOrder::next())
         .unwrap();
     assert_eq!(fx.push.status(), PushStatus::Binding);
     fx.push.tick().await;
@@ -1240,7 +1241,13 @@ async fn push_token_needs_a_not_after_a_few_seconds_ahead() {
         if let Some(t) = not_after {
             args["not_after"] = json!(t);
         }
-        let reply = crate::control::app(&fx.engine, &services, "push_token", &args);
+        let reply = crate::control::app(
+            &fx.engine,
+            &services,
+            "push_token",
+            &args,
+            ReadOrder::next(),
+        );
         serde_json::to_value(reply).unwrap()["output"].clone()
     };
     assert!(
@@ -1265,6 +1272,53 @@ async fn push_token_needs_a_not_after_a_few_seconds_ahead() {
     assert!(fx.e().push_token().is_none());
     assert_eq!(ask(Some(now_ms() + 5_000)), json!({"ok": true}));
     assert_eq!(fx.e().push_token().unwrap().token.as_deref(), Some(TOKEN));
+}
+
+#[tokio::test]
+async fn a_push_token_read_before_one_kept_is_superseded() {
+    let fx = Fixture::new().await;
+    let args = |token: &str| json!({"token": token, "env": "sandbox", "topic": TOPIC, "gateway": fx.gw.url, "not_after": now_ms() + 5_000});
+    let older = "a1".repeat(32);
+    let newer = "b2".repeat(32);
+    // Read in the order A, B; B is committed first.
+    let a = ReadOrder::next();
+    let b = ReadOrder::next();
+    assert_eq!(
+        fx.push.set_token(&args(&newer), b).unwrap(),
+        TokenApplied::Applied { changed: true }
+    );
+    // A's commit comes after B's: refused, and B's token stays.
+    assert_eq!(
+        fx.push.set_token(&args(&older), a).unwrap(),
+        TokenApplied::Superseded
+    );
+    assert_eq!(fx.e().push_token().unwrap().token, Some(newer.clone()));
+    // A request read after B is kept as before.
+    assert_eq!(
+        fx.push.set_token(&args(&older), ReadOrder::next()).unwrap(),
+        TokenApplied::Applied { changed: true }
+    );
+    assert_eq!(fx.e().push_token().unwrap().token, Some(older));
+}
+
+#[tokio::test]
+async fn a_superseded_push_token_is_reported() {
+    let fx = Fixture::new().await;
+    let services = crate::control::Services {
+        local: None,
+        keys: Some(fx.keys.clone()),
+        pairing: Pairing::default(),
+        push: Some(fx.push.clone()),
+    };
+    let args =
+        json!({"token": TOKEN, "env": "sandbox", "topic": TOPIC, "not_after": now_ms() + 5_000});
+    let (a, b) = (ReadOrder::next(), ReadOrder::next());
+    let reply = |read| {
+        let reply = crate::control::app(&fx.engine, &services, "push_token", &args, read);
+        serde_json::to_value(reply).unwrap()["output"].clone()
+    };
+    assert_eq!(reply(b), json!({"ok": true}));
+    assert_eq!(reply(a), json!({"ok": false, "code": "superseded"}));
 }
 
 #[test]
@@ -1514,8 +1568,13 @@ async fn the_push_request_is_bounded() {
         push: Some(fx.push.clone()),
     };
     let ask = |payload: Value| {
-        let reply =
-            crate::control::app(&fx.engine, &services, "push", &json!({"payload": payload}));
+        let reply = crate::control::app(
+            &fx.engine,
+            &services,
+            "push",
+            &json!({"payload": payload}),
+            ReadOrder::next(),
+        );
         serde_json::to_value(reply).unwrap()["output"].clone()
     };
     assert_eq!(ask(json!({"aps": {}})), json!({"ok": true}));

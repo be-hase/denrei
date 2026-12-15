@@ -138,7 +138,9 @@ public struct ControlClient: Sendable {
 
     /// Hands the APNs registration to the daemon; returns the process that took it. One
     /// the daemon reads or would commit after its `not_after` fails with
-    /// `ControlError.expired`. Unlike `app`, a connection closed before the result stays
+    /// `ControlError.expired`. One the daemon refuses as `superseded` (it read a newer one
+    /// first and kept it) counts as taken: a newer registration won, so it isn't sent again.
+    /// Unlike `app`, a connection closed before the result stays
     /// `ControlError.closed`: the daemon may have ended during the request.
     @discardableResult
     public func sendPushToken(_ registration: PushRegistration, now: Date = .now) async throws(ControlError)
@@ -162,8 +164,11 @@ public struct ControlClient: Sendable {
         let (peer, result) = await client.attempt(request)
         do throws(ControlError) {
             let reply = try Self.checked(result.get(), what: "push_token")
-            if reply.output?["code"]?.stringValue == "expired" { throw .expired }
-            return (peer, nil)
+            switch reply.output?["code"]?.stringValue {
+            case "expired"?: throw .expired
+            case "superseded"?: return (peer, nil)
+            default: return (peer, nil)
+            }
         } catch {
             return (peer, error)
         }

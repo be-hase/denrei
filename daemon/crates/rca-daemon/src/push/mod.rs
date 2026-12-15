@@ -17,6 +17,7 @@ pub mod gateway;
 mod tests;
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -165,6 +166,19 @@ fn random_id() -> String {
 /// How far ahead of the daemon's clock a `push_token`'s `not_after` may be, in ms.
 pub const MAX_TOKEN_WINDOW_MS: i64 = 60_000;
 
+/// When a request was read off its socket, as a position in the daemon's own order of
+/// reads: later reads compare greater, whatever the clocks do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ReadOrder(u64);
+
+impl ReadOrder {
+    /// The next position; call it as the request is read.
+    pub fn next() -> Self {
+        static READS: AtomicU64 = AtomicU64::new(1);
+        Self(READS.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
 /// Checks the arguments of `push_token`. The app's `gateway` must be a public `https` URL;
 /// with `push.gateway` in the config (`overridden`) it isn't used, and one that isn't is
 /// ignored.
@@ -236,6 +250,9 @@ struct Inner {
     seen: Mutex<HashMap<[u8; 16], u64>>,
     /// Received pushes being handled.
     in_flight: Arc<tokio::sync::Semaphore>,
+    /// The read position of the last `push_token` kept. Read and written only with the
+    /// engine locked, so it orders commits.
+    token_read: AtomicU64,
 }
 
 impl PushService {
@@ -263,6 +280,7 @@ impl PushService {
             wake: Notify::new(),
             seen: Mutex::new(HashMap::new()),
             in_flight: Arc::new(tokio::sync::Semaphore::new(MAX_IN_FLIGHT)),
+            token_read: AtomicU64::new(0),
         })))
     }
 
@@ -280,14 +298,17 @@ impl PushService {
 
     // ------------------------------------------------------------ requests from the Mac app
 
-    /// `push_token`: keeps the Mac app's registration and binds it if needed. A request
-    /// whose `not_after` has passed is refused as expired, when it is read and again right
-    /// before it is committed.
+    /// `push_token`: keeps the Mac app's registration and binds it if needed. `read` is
+    /// when the request was read off its socket. A request whose `not_after` has passed is
+    /// refused as expired, when it is read and again right before it is committed. One read
+    /// before a request kept already is refused as superseded, so commits keep the order of
+    /// reads however long a request stalls in between: a request still pending from an app
+    /// that has quit can't replace the token its relaunch gave since.
     ///
     /// Accepted: the app and the daemon share the Mac's wall clock, so a jump of that clock
     /// backwards by more than the window while a request is in flight (a few seconds) could
     /// still let it be committed after the app gave up on it.
-    pub fn set_token(&self, args: &Value) -> anyhow::Result<TokenApplied> {
+    pub fn set_token(&self, args: &Value, read: ReadOrder) -> anyhow::Result<TokenApplied> {
         let overridden = self.engine().config().push.gateway.is_some();
         let token = parse_token(args, overridden)?;
         let not_after = args
@@ -302,7 +323,17 @@ impl PushService {
         if now > not_after {
             return Ok(TokenApplied::Expired);
         }
-        let applied = self.engine().set_push_token(&token, not_after, now_ms)?;
+        let applied = {
+            let mut engine = self.engine();
+            if self.0.token_read.load(Ordering::Relaxed) > read.0 {
+                return Ok(TokenApplied::Superseded);
+            }
+            let applied = engine.set_push_token(&token, not_after, now_ms)?;
+            if let TokenApplied::Applied { .. } = applied {
+                self.0.token_read.store(read.0, Ordering::Relaxed);
+            }
+            applied
+        };
         let TokenApplied::Applied { changed } = applied else {
             return Ok(applied);
         };

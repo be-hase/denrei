@@ -213,6 +213,19 @@ import Testing
         }
     }
 
+    @Test func aSupersededPushTokenCountsAsTaken() async throws {
+        let daemon = try FakeDaemon { conn in
+            _ = conn.readLine()
+            conn.result(output: ["ok": false, "code": "superseded"])
+        }
+        let registration = PushRegistration(
+            token: nil, environment: .sandbox, topic: "com.example.rca.mac",
+            gateway: "https://gateway.example.invalid")
+        let (peer, error) = await daemon.client.attemptPushToken(registration)
+        #expect(error == nil)
+        #expect(peer != nil)
+    }
+
     @Test func thePushTokenWaitOutlastsItsWindow() async throws {
         #expect(ControlClient.pushTokenTimeout > ControlClient.pushTokenWindow)
         // A daemon that never answers: the app waits past the window, whatever its own

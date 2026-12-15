@@ -329,6 +329,7 @@ async fn handle(
     else {
         return Ok(());
     };
+    let read = crate::push::ReadOrder::next();
     let request: LocalRequest = serde_json::from_str(&first).context("bad request")?;
     match request {
         LocalRequest::Hook {
@@ -364,7 +365,7 @@ async fn handle(
             Ok(())
         }
         LocalRequest::App { cmd, args } => {
-            let reply = app(&engine, &services, &cmd, &args);
+            let reply = app(&engine, &services, &cmd, &args, read);
             write_json(&mut wr, &reply).await?;
             Ok(())
         }
@@ -737,6 +738,7 @@ pub(crate) fn app(
     services: &Services,
     cmd: &str,
     args: &Value,
+    read: crate::push::ReadOrder,
 ) -> LocalReply {
     let ok = || LocalReply::Result {
         output: Some(json!({"ok": true})),
@@ -762,11 +764,15 @@ pub(crate) fn app(
                 message: None,
             }
         }
-        ("push_token", Some(push)) => match push.set_token(args) {
+        ("push_token", Some(push)) => match push.set_token(args, read) {
             Ok(crate::engine::TokenApplied::Applied { .. }) => ok(),
             Ok(crate::engine::TokenApplied::Expired) => LocalReply::Result {
                 output: Some(json!({"ok": false, "code": "expired"})),
                 message: Some("the push_token came after its not_after".into()),
+            },
+            Ok(crate::engine::TokenApplied::Superseded) => LocalReply::Result {
+                output: Some(json!({"ok": false, "code": "superseded"})),
+                message: Some("a push_token read after this one was kept already".into()),
             },
             Err(e) => failed(format!("{e:#}")),
         },
