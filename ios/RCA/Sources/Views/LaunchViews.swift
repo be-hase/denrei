@@ -509,7 +509,10 @@ struct NewSessionView: View {
     /// Puts a request given up back in the form, to change and send anew: the agent and the
     /// prompt (the directory is picked again from the list as it is now).
     private func restore(_ attempt: UnansweredLaunch) {
-        worktrees[Self.key(attempt.request.agent, attempt.request.candidate.path)] = attempt.request.worktree
+        let r = attempt.request
+        worktrees[Self.key(r.agent, r.candidate.path)] = r.worktree
+        // Its directory already picked: the toggle shows the request's choice too.
+        if let selected, selected.path == r.candidate.path, agent == r.agent { worktree = r.worktree && selected.git }
         agent = attempt.request.agent
         if prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { prompt = attempt.request.prompt }
         // Its images, as uploaded: sent unchanged, the request is still the same one.
