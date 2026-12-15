@@ -84,7 +84,7 @@ stun = ["stun:stun.cloudflare.com:3478"]   # an empty list leaves only host cand
 
 [push]
 alerts_per_hour = 60
-# gateway = "https://..."       # set by the Mac app; only self-built apps change it
+# gateway = "https://..."       # set by the Mac app; only self-built apps change it (any URL, http to this Mac included)
 
 [attach]
 approval_wait = "10m"           # PC-started turns: how long devices can answer an approval (max 7d)

@@ -68,6 +68,10 @@ const MAX_APNS_PAYLOAD: usize = 4096;
 const MAX_SEALED_TEXT: usize = 8 * 1024;
 /// Hourly at least: renewal checks and address lifetimes.
 const IDLE_WAKE: u64 = 3600;
+/// Longest push payload taken from the Mac app (APNs payloads are at most 4 KB).
+pub const MAX_PUSH_PAYLOAD: usize = 16 * 1024;
+/// Received pushes handled at once; beyond that the Mac app is told the daemon is busy.
+const MAX_IN_FLIGHT: usize = 8;
 
 /// What the Mac app's menu shows about pushes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -135,6 +139,8 @@ struct Resend {
 enum SendFailure {
     /// The device has no usable address, or there is no gateway.
     NoRoute,
+    /// The device was revoked or paired anew since the push was prepared.
+    NotPaired,
     TooLarge,
     /// `410`: the address was dropped.
     Gone,
@@ -156,8 +162,10 @@ fn random_id() -> String {
     b64(&id)
 }
 
-/// Checks the arguments of `push_token`.
-fn parse_token(args: &Value) -> anyhow::Result<PushToken> {
+/// Checks the arguments of `push_token`. The app's `gateway` must be a public `https` URL;
+/// with `push.gateway` in the config (`overridden`) it isn't used, and one that isn't is
+/// ignored.
+fn parse_token(args: &Value, overridden: bool) -> anyhow::Result<PushToken> {
     let text = |k: &str| args.get(k).and_then(Value::as_str);
     let token = match args.get("token") {
         None | Some(Value::Null) => None,
@@ -187,8 +195,12 @@ fn parse_token(args: &Value) -> anyhow::Result<PushToken> {
                 .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-'),
         "topic: the app's bundle ID"
     );
-    let gateway = match text("gateway") {
-        Some(url) => Some(gateway::check_url(url)?),
+    // An empty one (a build without a gateway) is none.
+    let given = text("gateway").filter(|u| !u.trim().is_empty());
+    let gateway = match given.map(gateway::check_public_url) {
+        Some(Ok(url)) => Some(url),
+        Some(Err(_)) if overridden => None,
+        Some(Err(e)) => return Err(e),
         None => None,
     };
     Ok(PushToken {
@@ -219,6 +231,8 @@ struct Inner {
     wake: Notify,
     /// Signaling message ids seen, and until when they are kept.
     seen: Mutex<HashMap<[u8; 16], u64>>,
+    /// Received pushes being handled.
+    in_flight: Arc<tokio::sync::Semaphore>,
 }
 
 impl PushService {
@@ -245,6 +259,7 @@ impl PushService {
             state: Mutex::new(State::default()),
             wake: Notify::new(),
             seen: Mutex::new(HashMap::new()),
+            in_flight: Arc::new(tokio::sync::Semaphore::new(MAX_IN_FLIGHT)),
         })))
     }
 
@@ -264,7 +279,8 @@ impl PushService {
 
     /// `push_token`: keeps the Mac app's registration and binds it if needed.
     pub fn set_token(&self, args: &Value) -> anyhow::Result<()> {
-        let token = parse_token(args)?;
+        let overridden = self.engine().config().push.gateway.is_some();
+        let token = parse_token(args, overridden)?;
         let changed = self.engine().set_push_token(&token)?;
         if changed {
             tracing::info!(
@@ -277,10 +293,18 @@ impl PushService {
         Ok(())
     }
 
-    /// `push`: handles a received push in a task, so the request is answered at once.
-    pub fn received(&self, payload: Value) {
+    /// `push`: handles a received push in a task, so the request is answered at once. At
+    /// most [`MAX_IN_FLIGHT`] at a time: beyond that it is refused, not queued.
+    pub fn received(&self, payload: Value) -> anyhow::Result<()> {
+        let Ok(permit) = self.0.in_flight.clone().try_acquire_owned() else {
+            anyhow::bail!("busy");
+        };
         let this = self.clone();
-        tokio::spawn(async move { this.dispatch(payload).await });
+        tokio::spawn(async move {
+            this.dispatch(payload).await;
+            drop(permit);
+        });
+        Ok(())
     }
 
     pub fn status(&self) -> PushStatus {
@@ -527,14 +551,24 @@ impl PushService {
             }
         }
         for p in due {
-            let discovery_key = self.engine().discovery_key().ok().map(|k| b64(&k));
+            // With the key it was issued with: an acknowledgement covers both. Not sent if
+            // the device was revoked or paired anew, or the address replaced, meanwhile.
             let msg = json!({
                 "t": "host.address", "id": random_id(), "expires": now + PUSH_EXPIRES_IN,
-                "push": p.address, "discovery_key": discovery_key,
+                "push": p.address, "discovery_key": p.discovery_key,
             });
-            let result = self.send_to_device(&p.device, &msg).await;
+            let generation = Some(p.generation);
+            let result = self
+                .send_to_device_if(&p.device, &msg, |e| {
+                    e.host_address_state(&p.device.id).map(|(_, g)| g) == generation
+                })
+                .await;
             let now = self.now();
             let mut st = self.state();
+            if matches!(result, Err(SendFailure::NotPaired)) {
+                st.resends.remove(&p.device.id);
+                continue;
+            }
             let Some(r) = st.resends.get_mut(&p.device.id) else {
                 continue;
             };
@@ -550,6 +584,8 @@ impl PushService {
                 }
                 Err(SendFailure::RateLimited(after)) => r.next_at = now + after.max(RESEND_FIRST),
                 Err(SendFailure::TooLarge) => r.next_at = u64::MAX,
+                // Handled above.
+                Err(SendFailure::NotPaired) => {}
                 Err(SendFailure::Gone | SendFailure::NoRoute) => {
                     r.next_at = now + RESEND_FIRST;
                 }
@@ -570,6 +606,18 @@ impl PushService {
 
     /// Sends `msg` to a device's app as a quiet sealed push (`Kind::Push`).
     async fn send_to_device(&self, device: &DeviceRec, msg: &Value) -> Result<(), SendFailure> {
+        self.send_to_device_if(device, msg, |_| true).await
+    }
+
+    /// As [`Self::send_to_device`], if `still` holds. Right before sending, with the engine
+    /// locked, the device must still be the same active enrollment, and `still` true;
+    /// otherwise nothing is sent.
+    async fn send_to_device_if(
+        &self,
+        device: &DeviceRec,
+        msg: &Value,
+        still: impl FnOnce(&Engine) -> bool,
+    ) -> Result<(), SendFailure> {
         let keys = self.0.keys.clone().ok_or(SendFailure::NoRoute)?;
         let now = self.now();
         {
@@ -581,6 +629,9 @@ impl PushService {
         }
         let (gw, address) = {
             let e = self.engine();
+            if !self.same_enrollment(&e, device) || !still(&e) {
+                return Err(SendFailure::NotPaired);
+            }
             (e.gateway_url(), e.device_address(&device.id, "ios", now))
         };
         let (Some(gw), Some(address)) = (gw, address) else {
@@ -888,7 +939,7 @@ impl PushService {
             if !self.same_enrollment(&e, device) {
                 return;
             }
-            e.accept_device_addresses(&device.id, &addresses, now, false)
+            e.accept_device_addresses(&device.id, &addresses, now)
         };
         for (slot, generation) in acks {
             let ack = json!({

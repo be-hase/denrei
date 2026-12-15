@@ -627,10 +627,11 @@ async fn pair(
         return Ok(());
     };
     let (ticket, mut events) = services.pairing.open();
-    // With a binding, devices can also pair over the internet path.
+    // With a binding, devices can also pair over the internet path (from M6).
     let pa = services
         .push
         .as_ref()
+        .filter(|_| PAIR_OVER_INTERNET)
         .and_then(|p| p.pairing_address(&ticket, crate::pairing::TICKET_TTL));
     let link = crate::pairing::link(
         &keys.id_text(),
@@ -731,7 +732,12 @@ async fn pair_wait(
 const PAIR_DECISION: Duration = Duration::from_secs(300);
 
 /// Requests from the Mac app. Each is answered at once; work they start runs in tasks.
-fn app(engine: &SharedEngine, services: &Services, cmd: &str, args: &Value) -> LocalReply {
+pub(crate) fn app(
+    engine: &SharedEngine,
+    services: &Services,
+    cmd: &str,
+    args: &Value,
+) -> LocalReply {
     let ok = || LocalReply::Result {
         output: Some(json!({"ok": true})),
         message: None,
@@ -762,8 +768,14 @@ fn app(engine: &SharedEngine, services: &Services, cmd: &str, args: &Value) -> L
         },
         ("push", Some(push)) => match args.get("payload") {
             Some(payload @ Value::Object(_)) => {
-                push.received(payload.clone());
-                ok()
+                let size = serde_json::to_vec(payload).map_or(usize::MAX, |b| b.len());
+                if size > crate::push::MAX_PUSH_PAYLOAD {
+                    return failed("payload: too large for a push");
+                }
+                match push.received(payload.clone()) {
+                    Ok(()) => ok(),
+                    Err(e) => failed(format!("{e:#}")),
+                }
             }
             _ => failed("payload: the push's userInfo as a JSON object"),
         },
@@ -844,6 +856,13 @@ pub trait ClientIo: Send {
         &mut self,
         msg: &ServerMessage,
     ) -> impl std::future::Future<Output = anyhow::Result<()>> + Send;
+    /// Sends `msg` and runs `then` once it was written in full. If it never is (the
+    /// connection ends first), `then` is dropped without running.
+    fn send_then(
+        &mut self,
+        msg: &ServerMessage,
+        then: Box<dyn FnOnce() + Send>,
+    ) -> impl std::future::Future<Output = anyhow::Result<()>> + Send;
 }
 
 struct LocalIo {
@@ -858,6 +877,16 @@ impl ClientIo for LocalIo {
 
     async fn send(&mut self, msg: &ServerMessage) -> anyhow::Result<()> {
         Ok(write_json(&mut self.wr, msg).await?)
+    }
+
+    async fn send_then(
+        &mut self,
+        msg: &ServerMessage,
+        then: Box<dyn FnOnce() + Send>,
+    ) -> anyhow::Result<()> {
+        write_json(&mut self.wr, msg).await?;
+        then();
+        Ok(())
     }
 }
 
@@ -931,8 +960,12 @@ pub struct Client {
     checked: Option<u64>,
 }
 
+/// Whether pairing links carry a pairing push address (`pa`), so devices can pair over the
+/// internet path. Off until the daemon answers `pair.offer` (M6).
+const PAIR_OVER_INTERNET: bool = false;
+
 /// How often an open channel offers an unacknowledged host address again.
-const ADDRESS_OFFER_AGAIN: Duration = Duration::from_secs(300);
+pub(crate) const ADDRESS_OFFER_AGAIN: Duration = Duration::from_secs(300);
 
 /// Longest `command_id` (a UUID) or `id` accepted, in characters.
 const MAX_COMMAND_ID: usize = 64;
@@ -976,6 +1009,24 @@ impl Client {
     }
 }
 
+/// The discovery key and the host's push address for a paired device, as `welcome` and
+/// `host` carry them: an address goes with the key it was issued with.
+fn host_details(
+    e: &mut Engine,
+    device_id: &str,
+) -> (Option<String>, Option<rca_proto::push::Signed>) {
+    if let Some((push, key)) = e.host_address_with_key(device_id, crate::util::now_secs()) {
+        return (Some(key), Some(push));
+    }
+    match e.discovery_key() {
+        Ok(k) => (Some(rca_proto::ids::b64(&k)), None),
+        Err(err) => {
+            tracing::warn!(error = %err, "no discovery key");
+            (None, None)
+        }
+    }
+}
+
 fn too_long(id: &str) -> bool {
     id.chars().count() > MAX_COMMAND_ID
 }
@@ -1015,12 +1066,10 @@ pub async fn serve_client<I: ClientIo>(
         host_rx.mark_unchanged();
         let (mut w, r, c) = e.welcome(&hello);
         if let Some(id) = &client.paired_id {
-            match e.discovery_key() {
-                Ok(k) => w.host.discovery_key = Some(rca_proto::ids::b64(&k)),
-                Err(err) => tracing::warn!(error = %err, "no discovery key"),
-            }
+            let (key, push) = host_details(&mut e, id);
+            w.host.discovery_key = key;
             // Sent until the device acknowledges it (address.ack).
-            w.host.push = e.host_address_for(id, crate::util::now_secs());
+            w.host.push = push;
         }
         sent_host = (w.host.discovery_key.clone(), w.host.push.clone());
         let bounds: Vec<(String, i64)> = r
@@ -1046,12 +1095,15 @@ pub async fn serve_client<I: ClientIo>(
     }
     io.send(&ServerMessage::CaughtUp).await?;
     if let Some(id) = &client.paired_id {
-        // Results of commands the device sent as sealed pushes.
+        // Results of commands the device sent as sealed pushes. Each is forgotten once it
+        // was written in full; one the connection loses goes to the next channel.
         let results = lock(&engine).sealed_results(id);
         for r in results {
             let command_id = r.command_id.clone();
-            io.send(&ServerMessage::Result(r)).await?;
-            lock(&engine).sealed_result_sent(&command_id);
+            let engine = engine.clone();
+            let sent = move || lock(&engine).sealed_result_sent(&command_id);
+            io.send_then(&ServerMessage::Result(r), Box::new(sent))
+                .await?;
         }
     }
     // An address the device hasn't acknowledged is offered again now and then.
@@ -1070,14 +1122,15 @@ pub async fn serve_client<I: ClientIo>(
                     let id = client.paired_id.clone().unwrap_or_default();
                     match e.host_address_state(&id) {
                         Some((acked, current)) if acked < current => {
-                            e.host_address_for(&id, crate::util::now_secs())
+                            e.host_address_with_key(&id, crate::util::now_secs())
                         }
                         _ => None,
                     }
                 };
-                if let Some(push) = update {
-                    sent_host.1 = Some(push.clone());
-                    let update = HostUpdate { discovery_key: None, push: Some(push) };
+                if let Some((push, key)) = update {
+                    sent_host = (Some(key.clone()), Some(push.clone()));
+                    // With its key: an acknowledgement of the address covers the key.
+                    let update = HostUpdate { discovery_key: Some(key), push: Some(push) };
                     io.send(&ServerMessage::Host(update)).await?;
                 }
             }
@@ -1088,16 +1141,16 @@ pub async fn serve_client<I: ClientIo>(
                         bail!("the device was revoked");
                     }
                     let id = client.paired_id.clone().unwrap_or_default();
-                    let now = (
-                        e.discovery_key().ok().map(|k| rca_proto::ids::b64(&k)),
-                        e.host_address_for(&id, crate::util::now_secs()),
-                    );
-                    let update = HostUpdate {
-                        discovery_key: now.0.clone().filter(|k| Some(k) != sent_host.0.as_ref()),
-                        push: now.1.clone().filter(|a| Some(a) != sent_host.1.as_ref()),
+                    let now = host_details(&mut e, &id);
+                    let push = now.1.clone().filter(|a| Some(a) != sent_host.1.as_ref());
+                    // A new address always comes with its key, changed or not.
+                    let discovery_key = if push.is_some() {
+                        now.0.clone()
+                    } else {
+                        now.0.clone().filter(|k| Some(k) != sent_host.0.as_ref())
                     };
                     sent_host = now;
-                    update
+                    HostUpdate { discovery_key, push }
                 };
                 if update.discovery_key.is_some() || update.push.is_some() {
                     io.send(&ServerMessage::Host(update)).await?;

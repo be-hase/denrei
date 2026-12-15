@@ -12,7 +12,7 @@ use crate::util::now_ms;
 const DISCOVERY_KEY: &str = "discovery_key";
 const LOCAL_PORT: &str = "local_port";
 /// A pairing whose answer isn't written yet: the device record and the one it replaced.
-const PENDING_ENROLLMENT: &str = "pending_enrollment";
+pub(super) const PENDING_ENROLLMENT: &str = "pending_enrollment";
 
 /// A device name as given, trimmed: 1 to 64 characters, none of them control characters
 /// (names are shown in terminals).
@@ -104,11 +104,21 @@ impl Engine {
         }
     }
 
-    /// The pairing was answered.
-    pub fn confirm_enrollment(&mut self, added: &DeviceRec) {
+    /// The pairing was answered. The push addresses of its request (`push`) are kept in the
+    /// same transaction that makes the enrollment final.
+    pub fn confirm_enrollment(
+        &mut self,
+        added: &DeviceRec,
+        push: &std::collections::BTreeMap<String, serde_json::Value>,
+        now: u64,
+    ) {
         // Remembered here too, in case the record below can't be cleared.
         self.answered_enrollment = Some((added.id.clone(), added.added_at));
-        self.finish_enrollment();
+        if let Err(e) = self.keep_pairing_addresses(&added.id, push, now, PENDING_ENROLLMENT) {
+            // The device sends its addresses again until they are acknowledged.
+            tracing::warn!(error = %e, "cannot keep the push addresses of a pairing");
+            self.finish_enrollment();
+        }
     }
 
     /// The pairing was answered, or taken back.
@@ -243,17 +253,17 @@ impl Engine {
         // After shutdown another daemon may own the database.
         anyhow::ensure!(!self.stopped, "the rca daemon is stopping");
         d.revoked_at = Some(now_ms());
-        // The revoked device knows the discovery key: the others get a new one, in the same
-        // transaction, so neither change is made without the other.
+        // The revoked device knows the discovery key: the others get a new one. Its push
+        // state goes in the same transaction, so nothing issued for it can carry the new
+        // key. The others get new addresses, which carry it.
         let mut key = [0u8; 32];
         OsRng.fill_bytes(&mut key);
         self.store
-            .put_device_and_meta(&d, DISCOVERY_KEY, &b64(&key))
+            .revoke_device(&d, DISCOVERY_KEY, &b64(&key))
             .context("cannot revoke the device")?;
         self.revoked_devices.insert(d.id.clone());
         self.device_epoch += 1;
-        // Its addresses go. The others get new ones, which carry the new key.
-        self.drop_push_state(&d.id);
+        self.push_changed();
         // Connected devices learn the new key at once.
         self.host_changes.send_modify(|g| *g += 1);
         Ok(d)

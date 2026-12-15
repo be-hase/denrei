@@ -85,6 +85,32 @@ pub fn check_url(raw: &str) -> anyhow::Result<String> {
     Ok(url.as_str().trim_end_matches('/').to_owned())
 }
 
+/// Checks a gateway URL the Mac app gives: as [`check_url`], and also `https` to a public
+/// host name. No IP address, no `localhost`, no single-label or local name (`.local`,
+/// `.localhost`, `.internal`, `.home.arpa`, `.lan`). Other gateways, a local one for
+/// development among them, come only from `push.gateway` in the config.
+pub fn check_public_url(raw: &str) -> anyhow::Result<String> {
+    let checked = check_url(raw)?;
+    let url = url::Url::parse(&checked).map_err(|_| anyhow::anyhow!("not a URL"))?;
+    let public = match url.host() {
+        Some(url::Host::Domain(d)) => {
+            let d = d.trim_end_matches('.').to_ascii_lowercase();
+            const LOCAL: &[&str] = &["localhost", "local", "internal", "home.arpa", "lan"];
+            d.contains('.')
+                && !LOCAL
+                    .iter()
+                    .any(|l| d == *l || d.ends_with(&format!(".{l}")))
+        }
+        _ => false,
+    };
+    anyhow::ensure!(
+        url.scheme() == "https" && public,
+        "the Mac app's gateway must be https to a public host name; set push.gateway in the \
+         config for another one"
+    );
+    Ok(checked)
+}
+
 #[derive(Clone)]
 pub struct Gateway {
     http: reqwest::Client,
@@ -207,5 +233,23 @@ mod tests {
         assert!(check_url("https://gw.example/?x=1").is_err());
         assert!(check_url("ftp://gw.example").is_err());
         assert!(check_url("gw.example").is_err());
+
+        // From the Mac app: public https host names only.
+        assert!(check_public_url("https://gw.example.com/").is_ok());
+        for url in [
+            "http://127.0.0.1:8787",
+            "https://127.0.0.1",
+            "https://10.0.0.1",
+            "https://[::1]",
+            "https://localhost",
+            "https://gw.localhost",
+            "https://mac.local",
+            "https://gw.internal",
+            "https://router.home.arpa",
+            "https://intranet",
+            "http://gw.example.com",
+        ] {
+            assert!(check_public_url(url).is_err(), "{url}");
+        }
     }
 }

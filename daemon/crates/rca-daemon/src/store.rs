@@ -410,28 +410,6 @@ impl Store {
         Ok(())
     }
 
-    /// Writes a device record and a meta value together.
-    pub fn put_device_and_meta(
-        &mut self,
-        d: &DeviceRec,
-        key: &str,
-        value: &str,
-    ) -> rusqlite::Result<()> {
-        let tx = self.conn.transaction()?;
-        tx.execute(
-            "INSERT INTO devices (id, name, model, sign_key, box_key, added_at, revoked_at, last_seen_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-             ON CONFLICT(id) DO UPDATE SET name = ?2, model = ?3, sign_key = ?4, box_key = ?5,
-               added_at = ?6, revoked_at = ?7, last_seen_at = ?8",
-            params![d.id, d.name, d.model, d.sign_key, d.box_key, d.added_at, d.revoked_at, d.last_seen_at],
-        )?;
-        tx.execute(
-            "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = ?2",
-            params![key, value],
-        )?;
-        tx.commit()
-    }
-
     pub fn meta(&self, key: &str) -> rusqlite::Result<Option<String>> {
         self.conn
             .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
@@ -527,21 +505,40 @@ impl Store {
     }
 
     pub fn put_device_address(&mut self, a: &DeviceAddressRec) -> rusqlite::Result<()> {
-        self.conn.execute(
-            "INSERT INTO device_addresses (device_id, slot, gen, address, expires, gone)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT(device_id, slot) DO UPDATE SET gen = ?3, address = ?4, expires = ?5,
-               gone = ?6",
-            params![
-                a.device_id,
-                a.slot,
-                a.generation as i64,
-                to_json(&a.address),
-                a.expires as i64,
-                a.gone
-            ],
-        )?;
-        Ok(())
+        self.put_device_addresses(std::slice::from_ref(a), None)
+    }
+
+    /// Writes device addresses together, and clears the meta value `clear` (a pending
+    /// enrollment) in the same transaction.
+    pub fn put_device_addresses(
+        &mut self,
+        list: &[DeviceAddressRec],
+        clear: Option<&str>,
+    ) -> rusqlite::Result<()> {
+        let tx = self.conn.transaction()?;
+        for a in list {
+            tx.execute(
+                "INSERT INTO device_addresses (device_id, slot, gen, address, expires, gone)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT(device_id, slot) DO UPDATE SET gen = ?3, address = ?4,
+                   expires = ?5, gone = ?6",
+                params![
+                    a.device_id,
+                    a.slot,
+                    a.generation as i64,
+                    to_json(&a.address),
+                    a.expires as i64,
+                    a.gone
+                ],
+            )?;
+        }
+        if let Some(key) = clear {
+            tx.execute(
+                "INSERT INTO meta (key, value) VALUES (?1, '') ON CONFLICT(key) DO UPDATE SET value = ''",
+                [key],
+            )?;
+        }
+        tx.commit()
     }
 
     /// Keeps the result of a command from a sealed push for the device's next channel.
@@ -578,31 +575,25 @@ impl Store {
         Ok(())
     }
 
-    /// Forgets every push address of and for a device.
+    /// Forgets the host's addresses for a device and the results kept for it, and marks the
+    /// device's own addresses unusable (their generations stay).
     pub fn drop_addresses(&mut self, device_id: &str) -> rusqlite::Result<()> {
         let tx = self.conn.transaction()?;
-        tx.execute(
-            "DELETE FROM host_addresses WHERE device_id = ?1",
-            [device_id],
-        )?;
-        tx.execute(
-            "DELETE FROM device_addresses WHERE device_id = ?1",
-            [device_id],
-        )?;
-        tx.execute(
-            "DELETE FROM sealed_results WHERE device_id = ?1",
-            [device_id],
-        )?;
+        forget_push_state(&tx, device_id)?;
         tx.commit()
     }
 
-    /// Forgets a device's own addresses (a pairing brings its current ones).
-    pub fn drop_device_addresses(&mut self, device_id: &str) -> rusqlite::Result<()> {
-        self.conn.execute(
-            "DELETE FROM device_addresses WHERE device_id = ?1",
-            [device_id],
+    /// Revokes a device: its record, the meta value replaced with it (the discovery key) and
+    /// the end of its push state, in one transaction.
+    pub fn revoke_device(&mut self, d: &DeviceRec, key: &str, value: &str) -> rusqlite::Result<()> {
+        let tx = self.conn.transaction()?;
+        upsert_device(&tx, d)?;
+        tx.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = ?2",
+            params![key, value],
         )?;
-        Ok(())
+        forget_push_state(&tx, &d.id)?;
+        tx.commit()
     }
 
     pub fn purge_session(&mut self, id: &str) -> rusqlite::Result<()> {
@@ -643,6 +634,33 @@ impl Store {
         tx.commit()?;
         Ok(n)
     }
+}
+
+fn upsert_device(tx: &rusqlite::Transaction<'_>, d: &DeviceRec) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT INTO devices (id, name, model, sign_key, box_key, added_at, revoked_at, last_seen_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+         ON CONFLICT(id) DO UPDATE SET name = ?2, model = ?3, sign_key = ?4, box_key = ?5,
+           added_at = ?6, revoked_at = ?7, last_seen_at = ?8",
+        params![d.id, d.name, d.model, d.sign_key, d.box_key, d.added_at, d.revoked_at, d.last_seen_at],
+    )?;
+    Ok(())
+}
+
+fn forget_push_state(tx: &rusqlite::Transaction<'_>, device_id: &str) -> rusqlite::Result<()> {
+    tx.execute(
+        "DELETE FROM host_addresses WHERE device_id = ?1",
+        [device_id],
+    )?;
+    tx.execute(
+        "UPDATE device_addresses SET gone = 1 WHERE device_id = ?1",
+        [device_id],
+    )?;
+    tx.execute(
+        "DELETE FROM sealed_results WHERE device_id = ?1",
+        [device_id],
+    )?;
+    Ok(())
 }
 
 fn to_json<T: Serialize>(v: &T) -> String {

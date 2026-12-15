@@ -2214,12 +2214,8 @@ impl Engine {
                         "only paired devices have push addresses",
                     );
                 };
-                let acks = self.accept_device_addresses(
-                    device_id,
-                    addresses,
-                    crate::util::now_secs(),
-                    false,
-                );
+                let acks =
+                    self.accept_device_addresses(device_id, addresses, crate::util::now_secs());
                 let mut r = CommandResult::ok(id, None);
                 r.data = Some(json!({"acks": acks
                     .iter()
@@ -2684,8 +2680,8 @@ mod devices;
 pub use devices::check_device_name;
 mod push;
 pub use push::{
-    DEVICE_SLOTS, HOST_ADDRESS_LIFETIME, HOST_SLOT, MAC_APP, PendingAddress, PushToken,
-    StoredBinding,
+    DEVICE_SLOTS, HOST_ADDRESS_LIFETIME, HOST_SLOT, MAC_APP, MAX_SAFE_INTEGER, PendingAddress,
+    PushToken, StoredBinding,
 };
 
 #[cfg(test)]

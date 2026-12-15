@@ -35,6 +35,12 @@ pub const MAC_APP: &str = "mac";
 const MAX_ADDRESSES: usize = 8;
 /// Longest signed address accepted, in bytes of `body`.
 const MAX_ADDRESS_BODY: usize = 6 * 1024;
+/// The largest `gen` and `expires` an address may carry: the gateway reads them as
+/// JavaScript numbers, exact up to 2^53 − 1.
+pub const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
+
+/// Slots and generations to acknowledge.
+pub type Acks = Vec<(String, u64)>;
 
 /// What the Mac app said about its APNs registration (`push_token`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,6 +69,8 @@ pub struct PendingAddress {
     pub address: Signed,
     pub generation: u64,
     pub issued_at: u64,
+    /// The discovery key the address was issued with, which `host.address` carries.
+    pub discovery_key: String,
     /// The device's app address, when it has a usable one.
     pub ios: Option<Signed>,
 }
@@ -103,7 +111,7 @@ impl Engine {
         !self.stopped
     }
 
-    fn push_changed(&self) {
+    pub(super) fn push_changed(&self) {
         self.push_changes.send_modify(|g| *g += 1);
     }
 
@@ -192,11 +200,19 @@ impl Engine {
     /// The Mac app's address for a paired device, issued anew when the binding or the
     /// discovery key changed or it nears its end. `None` without a binding.
     pub fn host_address_for(&mut self, device_id: &str, now: u64) -> Option<Signed> {
-        self.ensure_host_address(device_id, now).map(|(a, _)| a)
+        self.ensure_host_address(device_id, now).map(|(a, _, _)| a)
     }
 
-    /// As [`Self::host_address_for`]; also says whether it was issued now.
-    fn ensure_host_address(&mut self, device_id: &str, now: u64) -> Option<(Signed, bool)> {
+    /// As [`Self::host_address_for`], with the discovery key the address goes with
+    /// (base64url). A message that carries the address carries this key too, so an
+    /// acknowledgement of the address also covers the key.
+    pub fn host_address_with_key(&mut self, device_id: &str, now: u64) -> Option<(Signed, String)> {
+        self.ensure_host_address(device_id, now)
+            .map(|(a, k, _)| (a, k))
+    }
+
+    /// As [`Self::host_address_with_key`]; also says whether it was issued now.
+    fn ensure_host_address(&mut self, device_id: &str, now: u64) -> Option<(Signed, String, bool)> {
         let (binding, body) = self.current_binding(now)?;
         let device = self.active_device(device_id)?;
         let discovery_key = b64(&self.discovery_key().ok()?);
@@ -210,7 +226,7 @@ impl Engine {
         if let Some(rec) = &current
             && !needs_reissue(rec, &binding.sig, &discovery_key, now, body.expires)
         {
-            return Some((rec.address.clone(), false));
+            return Some((rec.address.clone(), rec.discovery_key.clone(), false));
         }
         if !self.push_writable() {
             return None;
@@ -235,7 +251,7 @@ impl Engine {
             issued_at: now,
             expires,
             binding_sig: binding.sig,
-            discovery_key,
+            discovery_key: discovery_key.clone(),
             acked_gen: current.map_or(0, |c| c.acked_gen),
         };
         if let Err(e) = self.store.put_host_address(&rec, PUSH_GEN) {
@@ -246,7 +262,7 @@ impl Engine {
         // Open channels of the device get it at once.
         self.host_changes.send_modify(|g| *g += 1);
         self.push_changed();
-        Some((address, true))
+        Some((address, discovery_key, true))
     }
 
     /// Issues what [`Self::host_address_for`] would, for every paired device. Returns how
@@ -259,7 +275,7 @@ impl Engine {
         devices
             .iter()
             .filter(|d| d.revoked_at.is_none())
-            .filter(|d| matches!(self.ensure_host_address(&d.id, now), Some((_, true))))
+            .filter(|d| matches!(self.ensure_host_address(&d.id, now), Some((_, _, true))))
             .count()
     }
 
@@ -351,44 +367,64 @@ impl Engine {
                     address: r.address,
                     generation: r.generation,
                     issued_at: r.issued_at,
+                    discovery_key: r.discovery_key,
                 })
             })
             .collect()
     }
 
-    /// Keeps a paired device's push addresses, from `pair` or `push.addresses`. Each must be
-    /// the device's own, for this host, and per slot newer than the one held; others are
-    /// ignored. A pairing (`fresh`) replaces what was held. Returns the slots and
-    /// generations to acknowledge: the new ones and those already held.
+    /// Keeps a paired device's push addresses from `push.addresses`. Each must be the
+    /// device's own, for this host, and per slot newer than any held before; others are
+    /// ignored. Returns the slots and generations to acknowledge: the new ones and those
+    /// already held.
     pub fn accept_device_addresses(
         &mut self,
         device_id: &str,
         addresses: &BTreeMap<String, Value>,
         now: u64,
-        fresh: bool,
     ) -> Vec<(String, u64)> {
-        let (Some(device), Some(host)) = (self.active_device(device_id), self.host_key()) else {
+        let Some((writes, acks)) = self.plan_device_addresses(device_id, addresses, now, false)
+        else {
             return Vec::new();
         };
-        let Ok(owner) = parse_pub(&device.sign_key) else {
+        if writes.is_empty() {
+            return acks;
+        }
+        if let Err(e) = self.store.put_device_addresses(&writes, None) {
+            tracing::warn!(error = %e, "cannot keep push addresses");
             return Vec::new();
-        };
+        }
+        self.push_changed();
+        acks
+    }
+
+    /// What keeping `addresses` changes: the records to write, and the acknowledgements.
+    /// A pairing (`fresh`) brings the device's current addresses: a held slot it doesn't
+    /// renew is marked unusable. Either way each slot keeps its highest `gen` and its `410`
+    /// mark, so a pairing can't bring back an address that was replaced or dropped.
+    /// `None` when nothing may be written.
+    pub(super) fn plan_device_addresses(
+        &self,
+        device_id: &str,
+        addresses: &BTreeMap<String, Value>,
+        now: u64,
+        fresh: bool,
+    ) -> Option<(Vec<DeviceAddressRec>, Acks)> {
+        let device = self.active_device(device_id)?;
+        let host = self.host_key()?;
+        let owner = parse_pub(&device.sign_key).ok()?;
         if !self.push_writable() {
-            return Vec::new();
+            return None;
         }
-        if fresh && let Err(e) = self.store.drop_device_addresses(device_id) {
-            tracing::warn!(error = %e, "cannot replace push addresses");
-            return Vec::new();
-        }
-        let held: HashMap<String, DeviceAddressRec> = self
-            .store
-            .device_addresses(device_id)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|a| (a.slot.clone(), a))
-            .collect();
-        let mut acks = Vec::new();
-        let mut changed = false;
+        let held: HashMap<String, DeviceAddressRec> = match self.store.device_addresses(device_id) {
+            Ok(list) => list.into_iter().map(|a| (a.slot.clone(), a)).collect(),
+            Err(e) => {
+                tracing::warn!(error = %e, "cannot read push addresses");
+                return None;
+            }
+        };
+        let mut acks: Acks = Vec::new();
+        let mut writes = Vec::new();
         for (slot, raw) in addresses.iter().take(MAX_ADDRESSES) {
             if !DEVICE_SLOTS.contains(&slot.as_str()) {
                 tracing::debug!("ignored a push address for an unknown slot");
@@ -403,7 +439,10 @@ impl Engine {
                 continue;
             }
             let fits = Address::open(&signed).ok().filter(|a| {
-                a.binding.owner_key().ok() == Some(owner)
+                a.body.v == 1
+                    && a.body.r#gen <= MAX_SAFE_INTEGER
+                    && a.body.expires <= MAX_SAFE_INTEGER
+                    && a.binding.owner_key().ok() == Some(owner)
                     && a.sender_key().ok() == Some(host)
                     && a.body.purpose == Purpose::Peer
                     && a.binding.app == *slot
@@ -413,36 +452,59 @@ impl Engine {
                 tracing::warn!(
                     device = device.name,
                     slot,
-                    "ignored a push address that isn't the device's own for this host"
+                    "ignored a push address that isn't a valid one of the device's for this host"
                 );
                 continue;
             };
             let generation = address.body.r#gen;
             match held.get(slot) {
                 Some(h) if h.generation > generation => continue,
+                // The same one: acknowledged again, and a `410` mark stays.
                 Some(h) if h.generation == generation => {}
-                _ => {
-                    let rec = DeviceAddressRec {
-                        device_id: device_id.to_owned(),
-                        slot: slot.clone(),
-                        generation,
-                        address: signed,
-                        expires: address.body.expires.min(address.binding.expires),
-                        gone: false,
-                    };
-                    if let Err(e) = self.store.put_device_address(&rec) {
-                        tracing::warn!(error = %e, "cannot keep a push address");
-                        continue;
-                    }
-                    changed = true;
-                }
+                _ => writes.push(DeviceAddressRec {
+                    device_id: device_id.to_owned(),
+                    slot: slot.clone(),
+                    generation,
+                    address: signed,
+                    expires: address.body.expires.min(address.binding.expires),
+                    gone: false,
+                }),
             }
             acks.push((slot.clone(), generation));
         }
-        if changed {
+        if fresh {
+            for (slot, h) in &held {
+                if !h.gone && !acks.iter().any(|(s, _)| s == slot) {
+                    writes.push(DeviceAddressRec {
+                        gone: true,
+                        ..h.clone()
+                    });
+                }
+            }
+        }
+        Some((writes, acks))
+    }
+
+    /// Keeps the push addresses of a pairing's request, in the same transaction that
+    /// clears the pending enrollment (`pending_key`): the enrollment becomes final with its
+    /// addresses, or stays pending without them.
+    pub(super) fn keep_pairing_addresses(
+        &mut self,
+        device_id: &str,
+        addresses: &BTreeMap<String, Value>,
+        now: u64,
+        pending_key: &str,
+    ) -> anyhow::Result<()> {
+        let writes = self
+            .plan_device_addresses(device_id, addresses, now, true)
+            .map(|(w, _)| w)
+            .unwrap_or_default();
+        self.store
+            .put_device_addresses(&writes, Some(pending_key))?;
+        if !writes.is_empty() {
             self.push_changed();
         }
-        acks
+        Ok(())
     }
 
     /// A device's address for `slot` that may be used now.
@@ -476,8 +538,10 @@ impl Engine {
         }
     }
 
-    /// Forgets every push address of and for a device (revoked, or its pairing was taken
-    /// back).
+    /// Forgets the host's addresses for a device and the results kept for it, and marks
+    /// the device's own addresses unusable (their generations stay, see
+    /// [`Self::plan_device_addresses`]). For a pairing taken back; a revocation does the same
+    /// in its own transaction.
     pub(super) fn drop_push_state(&mut self, device_id: &str) {
         if !self.push_writable() {
             return;

@@ -69,6 +69,13 @@ pub enum Out {
         then: Box<dyn FnOnce() + Send>,
         done: oneshot::Sender<()>,
     },
+    /// A frame whose writing is followed up: the path runs `then` right after the complete
+    /// write. A frame that is never written (the connection ends first) drops `then`
+    /// without running it.
+    Tracked {
+        frame: Vec<u8>,
+        then: Box<dyn FnOnce() + Send>,
+    },
 }
 
 /// Learns which device a connection belongs to, so a revocation can end it. Called with the
@@ -395,9 +402,8 @@ impl Drop for Enrolled {
     fn drop(&mut self) {
         let mut e = lock(&self.engine);
         if self.confirmed {
-            e.confirm_enrollment(&self.rec);
-            // The pairing brings the device's current push addresses.
-            e.accept_device_addresses(&self.rec.id, &self.push, crate::util::now_secs(), true);
+            // With the device's current push addresses.
+            e.confirm_enrollment(&self.rec, &self.push, crate::util::now_secs());
         } else {
             e.abandon_enrollment(&self.rec, self.previous.take());
         }
@@ -642,6 +648,34 @@ impl ClientIo for ChannelIo {
             },
             r => r,
         }
+    }
+
+    async fn send_then(
+        &mut self,
+        msg: &ServerMessage,
+        then: Box<dyn FnOnce() + Send>,
+    ) -> anyhow::Result<()> {
+        // A result too large for one record goes as its stand-in (see `send`).
+        let fits = serde_json::to_vec(msg)
+            .is_ok_and(|b| b.len() <= rca_proto::handshake::MAX_RECORD_PLAINTEXT);
+        let stand_in;
+        let msg = match msg {
+            ServerMessage::Result(r) if !fits => {
+                tracing::warn!("a command result too large to send was replaced");
+                stand_in = ServerMessage::Result(rca_proto::CommandResult {
+                    id: r.id.clone(),
+                    command_id: r.command_id.clone(),
+                    ok: false,
+                    code: Some("too_large".into()),
+                    message: Some("the result is too large to send".into()),
+                    data: None,
+                });
+                &stand_in
+            }
+            _ => msg,
+        };
+        self.send_sealed(msg, |frame| Out::Tracked { frame, then })
+            .await
     }
 }
 
