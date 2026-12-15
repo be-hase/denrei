@@ -118,6 +118,8 @@ def main(work):
     codex = None
     try:
         client = spawn([RCA, "dev-client", "--raw", "--history", "0"], daemon.env)
+        # Connected before Codex starts, so the session's events reach it live.
+        read_until(client, lambda l: l.startswith("connected to"), "the client to connect", 30)
         env = dict(codex_env, RCA_BIN=RCA, RCA_HOME=daemon.env["RCA_HOME"],
                    RCA_CONTROL_SOCK=daemon.socket)
         log = open(os.path.join(work, "codex.log"), "w")

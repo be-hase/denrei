@@ -994,6 +994,12 @@ impl Engine {
         }
         if self.sessions.contains_key(&sid) {
             self.touch(&sid);
+            // Codex: the sandbox is read from the rollout the latest hook named.
+            if let (Agent::Codex, Some(path)) = (agent, s_str(&input, "transcript_path"))
+                && let Some(s) = self.sessions.get_mut(&sid)
+            {
+                s.rollout = Some(path.to_owned());
+            }
             // Any current hook can be the first to report a switch to an unsafe mode. A late
             // hook from an earlier turn reports an old mode.
             if !self.is_stale_hook(&sid, &input) {
@@ -1130,7 +1136,10 @@ impl Engine {
                         "the rollout shows no sandbox settings; the check passes"
                     );
                 }
-                if let (Some(st), Some(s)) = (stamp, self.sessions.get_mut(sid)) {
+                // An unknown result is read again next time: the file may become readable.
+                if sb != codex::Sandbox::Unknown
+                    && let (Some(st), Some(s)) = (stamp, self.sessions.get_mut(sid))
+                {
                     s.sandbox = Some((st, sb.clone()));
                 }
                 sb

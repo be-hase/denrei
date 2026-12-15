@@ -98,7 +98,11 @@ pub fn skill_link(prompt: &str) -> Option<String> {
     let rest = prompt.trim().strip_prefix('[')?;
     let (label, rest) = rest.split_once("](")?;
     let target = rest.strip_suffix(')')?;
-    if target.contains(')') || !target.starts_with('/') {
+    if target.contains(')')
+        || !target.starts_with('/')
+        || target.starts_with("//")
+        || target.split('/').any(|p| p == ".." || p == ".")
+    {
         return None;
     }
     let mut parts = target.rsplit('/');
@@ -221,6 +225,14 @@ mod tests {
             None
         );
         assert_eq!(skill_link("[on](/Users/u/rca/skills/on/SKILL.md)"), None);
+        assert_eq!(
+            skill_link("[on](//example.org/plugins/rca/skills/on/SKILL.md)"),
+            None
+        );
+        assert_eq!(
+            skill_link("[on](/w/plugins/rca/../other/skills/on/SKILL.md)"),
+            None
+        );
         assert_eq!(
             skill_link(
                 "[$rca:on](/Users/u/.codex/plugins/cache/rca/rca/0.1.0/skills/on/SKILL.md) and more"
