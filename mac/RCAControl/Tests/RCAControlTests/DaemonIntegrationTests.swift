@@ -46,9 +46,12 @@ struct DaemonIntegrationTests {
         let registration = PushRegistration(
             token: nil, environment: .sandbox, topic: "com.example.rca.mac",
             gateway: "https://gateway.example.invalid")
-        // The app's requests: taken, or reported as not supported yet.
-        let tokenError = await pushTokenError(client, registration)
-        #expect(tokenError == nil || tokenError == .unsupported("push_token"))
+        // The app's push registration: taken once per seq, in order.
+        let seq = PushSequence.next(last: 0)
+        #expect(await pushTokenError(client, registration, seq: seq) == nil)
+        #expect(await pushTokenError(client, registration, seq: seq) == .stale(applied: seq))
+        #expect(await pushTokenError(client, registration, seq: seq - 1) == .stale(applied: seq))
+        #expect(await pushTokenError(client, registration, seq: seq + 1) == nil)
 
         let session = try await client.pair()
         var events = session.events.makeAsyncIterator()
@@ -98,9 +101,11 @@ struct DaemonIntegrationTests {
         }
     }
 
-    private func pushTokenError(_ client: ControlClient, _ r: PushRegistration) async -> ControlError? {
+    private func pushTokenError(_ client: ControlClient, _ r: PushRegistration, seq: Int64) async
+        -> ControlError?
+    {
         do {
-            try await client.sendPushToken(r)
+            try await client.sendPushToken(r, seq: seq)
             return nil
         } catch {
             return error

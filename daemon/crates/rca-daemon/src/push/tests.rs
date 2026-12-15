@@ -233,6 +233,7 @@ struct Fixture {
     engine: SharedEngine,
     keys: Arc<HostKeys>,
     clock: Arc<AtomicU64>,
+    seq: AtomicU64,
     gw: FakeGateway,
     _dir: tempfile::TempDir,
 }
@@ -262,6 +263,7 @@ impl Fixture {
             engine,
             keys,
             clock,
+            seq: AtomicU64::new(0),
             gw,
             _dir: dir,
         }
@@ -275,6 +277,11 @@ impl Fixture {
         self.clock.load(Ordering::SeqCst)
     }
 
+    /// The next `push_token` sequence number, as the app would send it.
+    fn next_seq(&self) -> u64 {
+        self.seq.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
     fn advance(&self, secs: u64) {
         self.clock.fetch_add(secs, Ordering::SeqCst);
     }
@@ -282,7 +289,7 @@ impl Fixture {
     fn register(&self) {
         self.push
             .set_token(
-                &json!({"token": TOKEN, "env": "sandbox", "topic": TOPIC, "gateway": self.gw.url}),
+                &json!({"token": TOKEN, "env": "sandbox", "topic": TOPIC, "gateway": self.gw.url, "seq": self.next_seq()}),
             )
             .unwrap();
     }
@@ -431,7 +438,7 @@ async fn binds_the_token_and_renews_the_binding() {
 
     // A new token needs a new binding.
     fx.push
-        .set_token(&json!({"token": "ab".repeat(32), "env": "sandbox", "topic": TOPIC, "gateway": fx.gw.url}))
+        .set_token(&json!({"token": "ab".repeat(32), "env": "sandbox", "topic": TOPIC, "gateway": fx.gw.url, "seq": fx.next_seq()}))
         .unwrap();
     assert_eq!(fx.push.status(), PushStatus::Binding);
     fx.push.tick().await;
@@ -1221,6 +1228,37 @@ async fn a_pairing_address_needs_a_binding() {
         next.body.r#gen > a.body.r#gen,
         "one counter for every address"
     );
+}
+
+#[tokio::test]
+async fn push_token_needs_a_growing_seq() {
+    let fx = Fixture::new().await;
+    let services = crate::control::Services {
+        local: None,
+        keys: Some(fx.keys.clone()),
+        pairing: Pairing::default(),
+        push: Some(fx.push.clone()),
+    };
+    let ask = |seq: Option<u64>| {
+        let mut args = json!({"token": TOKEN, "env": "sandbox", "topic": TOPIC});
+        if let Some(seq) = seq {
+            args["seq"] = json!(seq);
+        }
+        let reply = crate::control::app(&fx.engine, &services, "push_token", &args);
+        serde_json::to_value(reply).unwrap()["output"].clone()
+    };
+    assert!(ask(None)["error"].as_str().unwrap().starts_with("seq:"));
+    assert_eq!(ask(Some(5)), json!({"ok": true}));
+    // Equal or lower: refused, and the daemon says which one it has.
+    assert_eq!(
+        ask(Some(5)),
+        json!({"ok": false, "code": "stale", "applied": 5})
+    );
+    assert_eq!(
+        ask(Some(4)),
+        json!({"ok": false, "code": "stale", "applied": 5})
+    );
+    assert_eq!(ask(Some(6)), json!({"ok": true}));
 }
 
 #[test]

@@ -2681,7 +2681,7 @@ pub use devices::check_device_name;
 mod push;
 pub use push::{
     DEVICE_SLOTS, HOST_ADDRESS_LIFETIME, HOST_SLOT, MAC_APP, MAX_SAFE_INTEGER, PendingAddress,
-    PushToken, StoredBinding,
+    PushToken, StoredBinding, TokenApplied,
 };
 
 #[cfg(test)]

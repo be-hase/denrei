@@ -2,7 +2,11 @@ import Foundation
 
 /// Hands the APNs registration and received pushes to the daemon, one request at a time and
 /// in order. After every (re)start of the daemon its latest `push_token` goes first, then
-/// the pushes that waited, oldest first. A token is never followed by an older one.
+/// the pushes that waited, oldest first.
+///
+/// Every `push_token` carries a `seq` higher than any before it (`PushSequence`), and the
+/// daemon applies only one higher than the last it applied. A request that timed out here
+/// and reaches the daemon late therefore never replaces a newer token.
 public actor PushRelay {
     public enum TokenOutcome: Sendable, Equatable {
         case sent
@@ -18,32 +22,31 @@ public actor PushRelay {
         public var retryDelay: Duration
         /// Before sending a token again that the daemon refused.
         public var refusedTokenDelay: Duration
-        /// After a newer token went out while an older request may still be in the daemon:
-        /// the newer one is sent again then, so that it is the last one the daemon sees.
-        /// Longer than a request may take.
-        public var confirmDelay: Duration
 
         public init(
             maxPushes: Int = 64, maxAge: Duration = .seconds(600), retryDelay: Duration = .seconds(1),
-            refusedTokenDelay: Duration = .seconds(30), confirmDelay: Duration = .seconds(15)
+            refusedTokenDelay: Duration = .seconds(30)
         ) {
             self.maxPushes = maxPushes
             self.maxAge = maxAge
             self.retryDelay = retryDelay
             self.refusedTokenDelay = refusedTokenDelay
-            self.confirmDelay = confirmDelay
         }
     }
 
-    /// Tells which daemon process answered, if one did, and the error, if any.
+    /// Sends the registration with the given `seq`. Tells which daemon process answered,
+    /// if one did, and the error, if any.
     public typealias SendToken =
-        @Sendable (PushRegistration) async -> (peer: ProcessIdentity?, error: ControlError?)
+        @Sendable (PushRegistration, Int64) async -> (peer: ProcessIdentity?, error: ControlError?)
     /// Sends a push to the given daemon process only, failing with
     /// `ControlError.daemonChanged` if another one answers.
-    public typealias SendPush = @Sendable (JSONValue, ProcessIdentity?) async throws(ControlError) -> Void
+    public typealias SendPush = @Sendable (JSONValue, ProcessIdentity) async throws(ControlError) -> Void
+    /// The next `seq`, higher than every one used before and than the given one.
+    public typealias NextSeq = @Sendable (_ above: Int64) -> Int64
 
     private let sendToken: SendToken
     private let sendPush: SendPush
+    private let nextSeq: NextSeq
     private let limits: Limits
     private let onToken: @Sendable (TokenOutcome) async -> Void
     private let note: @Sendable (String) -> Void
@@ -51,15 +54,14 @@ public actor PushRelay {
     private var token: PushRegistration?
     /// The token still has to go to the current daemon.
     private var tokenDue = false
-    /// The daemon process that took the token; pushes go to it only.
+    /// The daemon process that took the token. Pushes go to it only, and only once it is
+    /// known: a token taken by a process the app can't identify is sent again.
     private var tokenPeer: ProcessIdentity?
-    /// The current daemon took the token: pushes may follow.
-    private var tokenTaken = false
-    /// Connections one daemon process closed before answering `push_token`, in a row.
+    /// Connections one daemon process closed before answering `push_token`, in a row:
+    /// any other outcome starts the count again.
     private var tokenClosures: (peer: ProcessIdentity, count: Int)?
-    /// A token request that timed out or was cut short, which the daemon may still act on
-    /// after a newer one.
-    private var unsettled: PushRegistration?
+    /// The `seq` the daemon last said it had applied, when it refused one as stale.
+    private var appliedSeq: Int64 = 0
     private var pushes: [(id: Int, payload: JSONValue, received: ContinuousClock.Instant)] = []
     private var nextID = 0
     /// A daemon answers; requests go out.
@@ -76,12 +78,14 @@ public actor PushRelay {
         limits: Limits = Limits(),
         sendToken: @escaping SendToken,
         sendPush: @escaping SendPush,
+        nextSeq: @escaping NextSeq,
         onToken: @escaping @Sendable (TokenOutcome) async -> Void = { _ in },
         note: @escaping @Sendable (String) -> Void = { _ in }
     ) {
         self.limits = limits
         self.sendToken = sendToken
         self.sendPush = sendPush
+        self.nextSeq = nextSeq
         self.onToken = onToken
         self.note = note
     }
@@ -125,7 +129,6 @@ public actor PushRelay {
     private func newDaemon() {
         supported = nil
         tokenPeer = nil
-        tokenTaken = false
         tokenClosures = nil
         if token != nil { tokenDue = true }
     }
@@ -149,29 +152,13 @@ public actor PushRelay {
         Task { await run() }
     }
 
-    /// A request for an older token may still reach the daemon after `registration` did,
-    /// and win: `registration` is sent once more when that request can no longer be
-    /// pending. (A daemon stalled for longer than that could still act on it late; the
-    /// daemon has no sequence numbers to tell.)
-    private func settle(after registration: PushRegistration) {
-        guard let old = unsettled else { return }
-        unsettled = nil
-        guard old != registration else { return }
-        let delay = limits.confirmDelay
-        Task {
-            try? await Task.sleep(for: delay)
-            self.confirm(registration)
-        }
-    }
-
-    private func confirm(_ registration: PushRegistration) {
-        guard registration == token, ready else { return }
-        tokenDue = true
-        pump()
-    }
-
     private func pause() async {
         try? await Task.sleep(for: limits.retryDelay)
+    }
+
+    /// Sent again, unless a newer one came meanwhile (that one is due already).
+    private func again(_ registration: PushRegistration) {
+        if token == registration { tokenDue = true }
     }
 
     private func run() async {
@@ -179,45 +166,7 @@ public actor PushRelay {
         while ready {
             if tokenDue, let registration = token {
                 tokenDue = false
-                let (peer, error) = await sendToken(registration)
-                switch error {
-                case nil:
-                    tokenPeer = peer
-                    tokenTaken = true
-                    supported = true
-                    tokenClosures = nil
-                    settle(after: registration)
-                    await onToken(.sent)
-                case .unsupported?:
-                    supported = false
-                    await onToken(.unsupported)
-                case .closed?:
-                    // The daemon ended during the request, or it is one that drops the app's
-                    // requests unanswered: only the same process doing it again tells.
-                    unsettled = registration
-                    if let peer {
-                        let count = tokenClosures?.peer == peer ? tokenClosures!.count + 1 : 1
-                        tokenClosures = (peer, count)
-                    }
-                    if let closures = tokenClosures, closures.count >= Self.closuresMeaningUnsupported {
-                        supported = false
-                        await onToken(.unsupported)
-                    } else {
-                        if token == registration { tokenDue = true }
-                        await pause()
-                    }
-                case .timedOut?, .notRunning?, .daemonChanged?:
-                    if error == .timedOut { unsettled = registration }
-                    // Sent again, unless a newer one came meanwhile.
-                    if token == registration { tokenDue = true }
-                    await pause()
-                case let error?:
-                    // Refused: pushes wait until a daemon takes a token, as they would
-                    // mean nothing to it without one.
-                    await onToken(.failed(error.localizedDescription))
-                    try? await Task.sleep(for: limits.refusedTokenDelay)
-                    if token == registration, ready { tokenDue = true }
-                }
+                await deliver(registration)
                 continue
             }
             dropExpired()
@@ -227,11 +176,11 @@ public actor PushRelay {
                 return
             }
             // Pushes follow the registration: until this daemon has taken it, they wait.
-            guard tokenTaken, let first = pushes.first else { return }
+            guard let peer = tokenPeer, let first = pushes.first else { return }
             // The list may change while the request runs: the push is found again by its id.
             let done = first.id
             do {
-                try await sendPush(first.payload, tokenPeer)
+                try await sendPush(first.payload, peer)
                 remove(done)
             } catch .daemonChanged {
                 // Another daemon answers now: it hears the token before this push.
@@ -249,5 +198,64 @@ public actor PushRelay {
                 remove(done)
             }
         }
+    }
+
+    private func deliver(_ registration: PushRegistration) async {
+        let (peer, error) = await sendToken(registration, nextSeq(appliedSeq))
+        if error != .closed { tokenClosures = nil }
+        switch error {
+        case nil:
+            supported = true
+            guard let peer else {
+                // Taken, but by a process that can't be told apart from a later one.
+                note("the daemon that took the push registration can't be identified; sending it again")
+                again(registration)
+                await pause()
+                return
+            }
+            tokenPeer = peer
+            await onToken(.sent)
+        case .stale(let applied)?:
+            // The latest request is refused only if something else numbered its requests
+            // higher (another copy of the app, or a clock set back): continue above it.
+            note("the daemon has push registration \(applied) already; sending this one above it")
+            appliedSeq = max(appliedSeq, applied)
+            again(registration)
+        case .unsupported?:
+            supported = false
+            await onToken(.unsupported)
+        case .closed?:
+            // The daemon ended during the request, or it is one that drops the app's
+            // requests unanswered: only the same process doing it again in a row tells.
+            if let peer {
+                let count = tokenClosures?.peer == peer ? tokenClosures!.count + 1 : 1
+                tokenClosures = (peer, count)
+            }
+            if let closures = tokenClosures, closures.count >= Self.closuresMeaningUnsupported {
+                supported = false
+                await onToken(.unsupported)
+            } else {
+                again(registration)
+                await pause()
+            }
+        case .timedOut?, .notRunning?, .daemonChanged?:
+            again(registration)
+            await pause()
+        case let error?:
+            // Refused: pushes wait until a daemon takes a token, as they would mean nothing
+            // to it without one.
+            await onToken(.failed(error.localizedDescription))
+            try? await Task.sleep(for: limits.refusedTokenDelay)
+            if ready { again(registration) }
+        }
+    }
+}
+
+/// The `seq` of the app's `push_token` requests: higher than every one before, across
+/// restarts of the app too, as the app keeps the last one.
+public enum PushSequence {
+    /// The larger of the current time in milliseconds, `last` + 1 and `above` + 1.
+    public static func next(last: Int64, above: Int64 = 0, now: Date = .now) -> Int64 {
+        max(Int64(now.timeIntervalSince1970 * 1000), last + 1, above + 1)
     }
 }

@@ -118,8 +118,11 @@ import os
     private func launch(_ gen: Int) async {
         // Found by its identity, not by asking it: a stuck one answers nothing but still
         // holds the daemon's lock.
-        if await stopLeftoverIfRunning() {
-            guard gen == generation else { return }
+        let leftover = await stopLeftoverIfRunning()
+        guard gen == generation else { return }
+        if case .stuck(let reason) = leftover {
+            setState(.failed(reason: reason))
+            return
         }
         if let peer = try? await probe.ping() {
             guard gen == generation else { return }
@@ -140,8 +143,21 @@ import os
         spawn(gen)
     }
 
+    /// How a run of `rca init` ended, decided once: a late exit after the app gave up on it
+    /// changes nothing.
+    private final class InitRun {
+        enum End { case exited, notStarted, timedOut }
+        var waiting: CheckedContinuation<End, Never>?
+
+        func finish(_ end: End) {
+            waiting?.resume(returning: end)
+            waiting = nil
+        }
+    }
+
     /// `rca init` on the first start: the host keys. Returns why it failed, if it did. One
-    /// that doesn't finish in time is ended (SIGTERM, then SIGKILL), so a stalled one can't
+    /// that doesn't finish in time is ended (SIGTERM, then SIGKILL), and the start gives up
+    /// on it after that even if it never exits (stuck in the kernel), so a stalled one can't
     /// hold the start up.
     private func createKeysIfNeeded() async -> String? {
         let keys = paths.data.appending(path: "host_sign.pem")
@@ -154,34 +170,44 @@ import os
             p.standardOutput = output
             p.standardError = output
         }
+        let run = InitRun()
         var watchdog: Task<Void, Never>?
-        var timedOut = false
-        let started: Bool = await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
-            p.terminationHandler = { _ in done.resume(returning: true) }
+        let end = await withCheckedContinuation { (waiting: CheckedContinuation<InitRun.End, Never>) in
+            run.waiting = waiting
+            p.terminationHandler = { _ in Task { @MainActor in run.finish(.exited) } }
             do {
                 try p.run()
             } catch {
-                done.resume(returning: false)
+                run.finish(.notStarted)
                 return
             }
             let id = ProcessIdentity.of(p.processIdentifier)
             initProcess = id
             watchdog = Task {
                 try? await Task.sleep(for: Self.initLimit)
-                guard !Task.isCancelled, let id, id.isRunning else { return }
-                timedOut = true
+                guard !Task.isCancelled, run.waiting != nil else { return }
                 log.error("rca init didn't finish; stopping it")
-                await id.terminate(grace: Self.stopGrace)
+                // Decided before the signals: its exit from them is the timeout's.
+                run.finish(.timedOut)
+                await id?.terminate(grace: Self.stopGrace)
             }
         }
-        watchdog?.cancel()
-        initProcess = nil
-        if timedOut { return String(localized: "rca init didn't finish within 30 seconds") }
-        if !started { return String(localized: "Cannot run rca init") }
-        if p.terminationStatus != 0, !FileManager.default.fileExists(atPath: keys.path) {
-            return lastErrorLine() ?? String(localized: "rca init failed")
+        if end != .timedOut { watchdog?.cancel() }
+        switch end {
+        case .timedOut:
+            // The watchdog stops it; the start doesn't wait for that.
+            initProcess = nil
+            return String(localized: "rca init didn't finish within 30 seconds")
+        case .notStarted:
+            initProcess = nil
+            return String(localized: "Cannot run rca init")
+        case .exited:
+            initProcess = nil
+            if p.terminationStatus != 0, !FileManager.default.fileExists(atPath: keys.path) {
+                return lastErrorLine() ?? String(localized: "rca init failed")
+            }
+            return nil
         }
-        return nil
     }
 
     private func spawn(_ gen: Int) {
@@ -258,10 +284,22 @@ import os
                 : lastErrorLine() ?? "exited with status \(status)")
         log.error("rca daemon exited (\(status)): \(reason, privacy: .public)")
         Task {
-            if await stopLeftoverIfRunning() {
-                // A daemon of an earlier run held the lock; the next start has it free.
+            switch await stopLeftoverIfRunning() {
+            case .none:
+                break
+            case .stopped:
+                // A daemon of an earlier run held the lock; the next start has it free. It
+                // counts toward the limit like any restart.
                 guard gen == generation, !stopping else { return }
-                start()
+                if fastFailures >= Self.maxFastFailures {
+                    setState(.failed(reason: reason))
+                } else {
+                    start()
+                }
+                return
+            case .stuck(let why):
+                guard gen == generation, !stopping else { return }
+                setState(.failed(reason: why))
                 return
             }
             // It may have lost the socket to a daemon started meanwhile.
@@ -329,11 +367,19 @@ import os
     }
 
     /// Stops the left-over daemons, if there are any. Returns whether there were.
-    /// Every start looks again, Try Again included: a daemon another instance of the app
-    /// still held at one start may be left over at the next.
-    private func stopLeftoverIfRunning() async -> Bool {
+    enum LeftoverScan: Equatable {
+        case none
+        case stopped
+        /// One didn't end even after SIGKILL, and still holds the daemon's lock.
+        case stuck(String)
+    }
+
+    /// Stops the left-over daemons, if there are any. Every start looks again, Try Again
+    /// included: a daemon another instance of the app still held at one start may be left
+    /// over at the next.
+    private func stopLeftoverIfRunning() async -> LeftoverScan {
         let candidates = recorded.filter { $0 != child }
-        var stopped = false
+        var scan = LeftoverScan.none
         for id in candidates {
             guard isLeftOver(id) else {
                 // Forgotten only once it has ended: a daemon whose app still runs (another
@@ -345,10 +391,15 @@ import os
             stray = id
             await id.terminate(grace: Self.stopGrace)
             stray = nil
-            if !id.isRunning { forget(id) }
-            stopped = true
+            if id.isRunning {
+                log.error("the left-over daemon (pid \(id.pid)) didn't stop")
+                scan = .stuck(String(localized: "A daemon left over from an earlier run (pid \(id.pid)) doesn't stop"))
+            } else {
+                forget(id)
+                if scan == .none { scan = .stopped }
+            }
         }
-        return stopped
+        return scan
     }
 
     /// The daemon processes the app started for this socket and hasn't seen end, kept

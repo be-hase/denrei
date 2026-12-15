@@ -824,3 +824,63 @@ fn binding_fields_that_cannot_be_checked_are_refused() {
     assert_eq!(r.code.as_deref(), Some("unsupported"));
     assert_eq!(turn(&e), TurnState::AwaitingApproval);
 }
+
+#[test]
+fn push_tokens_apply_in_seq_order_and_the_order_survives_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("rca.db");
+    let token = |t: &str| PushToken {
+        token: Some(t.repeat(16)),
+        env: "sandbox".into(),
+        topic: "com.example.rca.mac".into(),
+        gateway: None,
+    };
+    {
+        let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+        assert_eq!(
+            e.set_push_token(&token("a1"), 10).unwrap(),
+            TokenApplied::Applied { changed: true }
+        );
+        // A higher seq is applied, even with the same registration.
+        assert_eq!(
+            e.set_push_token(&token("a1"), 11).unwrap(),
+            TokenApplied::Applied { changed: false }
+        );
+        assert_eq!(
+            e.set_push_token(&token("b2"), 12).unwrap(),
+            TokenApplied::Applied { changed: true }
+        );
+        // An equal or lower one is refused, and changes nothing.
+        for seq in [12, 3] {
+            assert_eq!(
+                e.set_push_token(&token("a1"), seq).unwrap(),
+                TokenApplied::Stale { applied: 12 }
+            );
+        }
+        assert_eq!(e.push_token(), Some(token("b2")));
+    }
+    let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+    assert_eq!(e.push_token(), Some(token("b2")));
+    assert_eq!(
+        e.set_push_token(&token("a1"), 11).unwrap(),
+        TokenApplied::Stale { applied: 12 }
+    );
+    assert_eq!(
+        e.set_push_token(&token("c3"), 13).unwrap(),
+        TokenApplied::Applied { changed: true }
+    );
+}
+
+#[test]
+fn a_push_token_stored_without_seq_reads_as_seq_zero() {
+    let mut e = engine();
+    let old =
+        json!({"token": null, "env": "sandbox", "topic": "com.example.rca.mac", "gateway": null});
+    e.store.set_meta("push_token", &old.to_string()).unwrap();
+    assert_eq!(e.push_token().unwrap().env, "sandbox");
+    let t = e.push_token().unwrap();
+    assert_eq!(
+        e.set_push_token(&t, 1).unwrap(),
+        TokenApplied::Applied { changed: false }
+    );
+}

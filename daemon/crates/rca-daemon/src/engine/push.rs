@@ -55,6 +55,25 @@ pub struct PushToken {
     pub gateway: Option<String>,
 }
 
+/// The registration as stored, with the `seq` of the request that set it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StoredToken {
+    #[serde(flatten)]
+    token: PushToken,
+    /// Stored with the token, in one write, so neither is ever kept without the other.
+    #[serde(default)]
+    seq: u64,
+}
+
+/// What became of a `push_token`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenApplied {
+    /// Kept; `changed` when the registration differs from the one before.
+    Applied { changed: bool },
+    /// Refused: a request with this `seq` or a higher one was applied already.
+    Stale { applied: u64 },
+}
+
 /// The binding as received, and the gateway that issued it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StoredBinding {
@@ -121,19 +140,31 @@ impl Engine {
     }
 
     pub fn push_token(&self) -> Option<PushToken> {
-        self.meta_json(PUSH_TOKEN)
+        self.meta_json::<StoredToken>(PUSH_TOKEN).map(|s| s.token)
     }
 
-    /// Keeps the Mac app's registration. Returns whether it changed.
-    pub fn set_push_token(&mut self, token: &PushToken) -> anyhow::Result<bool> {
-        if self.push_token().as_ref() == Some(token) {
-            return Ok(false);
+    /// Keeps the Mac app's registration, unless a request with this `seq` or a higher one
+    /// was applied already: the app numbers its requests, so one that was delayed (it timed
+    /// out on the app's side, and the app sent a newer one) never replaces a newer token.
+    pub fn set_push_token(&mut self, token: &PushToken, seq: u64) -> anyhow::Result<TokenApplied> {
+        let stored: Option<StoredToken> = self.meta_json(PUSH_TOKEN);
+        if let Some(s) = &stored
+            && seq <= s.seq
+        {
+            return Ok(TokenApplied::Stale { applied: s.seq });
         }
         anyhow::ensure!(self.push_writable(), "the daemon is stopping");
+        let changed = stored.map(|s| s.token).as_ref() != Some(token);
+        let record = StoredToken {
+            token: token.clone(),
+            seq,
+        };
         self.store
-            .set_meta(PUSH_TOKEN, &serde_json::to_string(token)?)?;
-        self.push_changed();
-        Ok(true)
+            .set_meta(PUSH_TOKEN, &serde_json::to_string(&record)?)?;
+        if changed {
+            self.push_changed();
+        }
+        Ok(TokenApplied::Applied { changed })
     }
 
     /// The gateway: `push.gateway` from the config, or the one the Mac app gave.

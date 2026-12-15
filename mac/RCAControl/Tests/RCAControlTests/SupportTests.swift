@@ -139,8 +139,17 @@ actor FakeDaemonCalls {
     var tokenDelay: Duration = .zero
     /// The daemon process that answers now.
     var peer = ProcessIdentity(pid: 100, started: 1)
-    /// Daemon processes that answer the next token requests, used up in order.
-    var peerPlan: [pid_t] = []
+    /// Daemon processes that answer the next token requests, used up in order; `nil` for
+    /// one the app can't identify.
+    var peerPlan: [pid_t?] = []
+    /// What the fake daemon keeps, as the real one does: the token it applied last and its
+    /// `seq`, refusing one that isn't higher.
+    var current: String?
+    var applied: Int64 = 0
+    /// The `seq` of every token request, in order.
+    var seqs: [Int64] = []
+    /// Requests that timed out on the app's side, which the daemon gets to later.
+    var held: [(what: String, seq: Int64)] = []
 
     func record(_ what: String) throws(ControlError) {
         sent.append(what)
@@ -148,20 +157,45 @@ actor FakeDaemonCalls {
     }
 
     /// A token request, answered by the next planned daemon if there is one.
-    func token(_ what: String) -> (peer: ProcessIdentity?, error: ControlError?) {
-        if !peerPlan.isEmpty { peer = ProcessIdentity(pid: peerPlan.removeFirst(), started: 1) }
-        do throws(ControlError) {
-            try record(what)
-            return (peer, nil)
-        } catch {
-            return (peer, error)
+    func token(_ what: String, seq: Int64) -> (peer: ProcessIdentity?, error: ControlError?) {
+        var answering: ProcessIdentity? = peer
+        if !peerPlan.isEmpty {
+            if let pid = peerPlan.removeFirst() {
+                peer = ProcessIdentity(pid: pid, started: 1)
+                answering = peer
+            } else {
+                answering = nil
+            }
         }
+        seqs.append(seq)
+        sent.append(what)
+        if !answers.isEmpty, let error = answers.removeFirst() {
+            if error == .timedOut { held.append((what, seq)) }
+            return (answering, error)
+        }
+        guard apply(what, seq) else { return (answering, .stale(applied: applied)) }
+        return (answering, nil)
     }
 
-    func plan(peers: [pid_t]) { peerPlan = peers }
+    private func apply(_ what: String, _ seq: Int64) -> Bool {
+        guard seq > applied else { return false }
+        applied = seq
+        current = what
+        return true
+    }
+
+    /// The held requests reach the daemon now.
+    func deliverHeld() {
+        for h in held { _ = apply(h.what, h.seq) }
+        held = []
+    }
+
+    func preset(applied: Int64) { self.applied = applied }
+
+    func plan(peers: [pid_t?]) { peerPlan = peers }
 
     /// A push meant for `expected`: another daemon gets nothing.
-    func push(_ n: Int64, to expected: ProcessIdentity?) throws(ControlError) {
+    func push(_ n: Int64, to expected: ProcessIdentity) throws(ControlError) {
         guard expected == peer else {
             sent.append("refused:\(n)")
             throw .daemonChanged
@@ -185,21 +219,33 @@ actor FakeDaemonCalls {
 
     static func relay(
         _ calls: FakeDaemonCalls,
-        limits: PushRelay.Limits = .init(
-            retryDelay: .milliseconds(20), refusedTokenDelay: .milliseconds(60), confirmDelay: .milliseconds(80)),
+        limits: PushRelay.Limits = .init(retryDelay: .milliseconds(20), refusedTokenDelay: .milliseconds(60)),
         notes: Notes = Notes()
     ) -> PushRelay {
-        PushRelay(
+        let seqs = SeqCounter()
+        return PushRelay(
             limits: limits,
-            sendToken: { r in
+            sendToken: { r, seq in
                 let d = await calls.delay()
                 if d > .zero { try? await Task.sleep(for: d) }
-                return await calls.token("token:" + (r.token.map(PushRegistration.hex) ?? "none"))
+                return await calls.token("token:" + (r.token.map(PushRegistration.hex) ?? "none"), seq: seq)
             },
             sendPush: { p, peer throws(ControlError) in
                 try await calls.push(p["n"]?.intValue ?? -1, to: peer)
             },
+            nextSeq: { seqs.next(above: $0) },
             note: { notes.add($0) })
+    }
+
+    /// The app's `seq`, without the clock: 1, 2, 3, ... unless a floor lifts it.
+    final class SeqCounter: Sendable {
+        private let last = Mutex<Int64>(0)
+        func next(above: Int64) -> Int64 {
+            last.withLock {
+                $0 = PushSequence.next(last: $0, above: above, now: Date(timeIntervalSince1970: 0))
+                return $0
+            }
+        }
     }
 
     final class Notes: Sendable {
@@ -403,20 +449,71 @@ actor FakeDaemonCalls {
         #expect(await calls.sent == Array(repeating: "token:01", count: 4) + ["push:1"])
     }
 
-    @Test func aNewerTokenIsSentAgainAfterAnOlderRequestTimedOut() async {
+    @Test func aLateOlderRequestNeverReplacesANewerToken() async {
         let calls = FakeDaemonCalls()
-        await calls.delayTokens(.milliseconds(100))
+        await calls.delayTokens(.milliseconds(60))
         await calls.answer([.timedOut])
         let relay = Self.relay(calls)
         await relay.daemonReady()
+        // A times out (the daemon has it, unanswered); B and C are taken.
+        await relay.setToken(Self.registration(0xA))
+        try? await Task.sleep(for: .milliseconds(20))
+        await relay.setToken(Self.registration(0xB))
+        #expect(await eventually { await calls.current == "token:0b" })
+        await relay.setToken(Self.registration(0xC))
+        #expect(await eventually { await calls.current == "token:0c" })
+        // Then A reaches the daemon: its seq is lower, so it changes nothing.
+        await calls.deliverHeld()
+        #expect(await calls.current == "token:0c")
+        #expect(await calls.sent == ["token:0a", "token:0b", "token:0c"])
+        let seqs = await calls.seqs
+        #expect(seqs == seqs.sorted() && Set(seqs).count == seqs.count)
+    }
+
+    @Test func onlyClosedConnectionsInARowMeanAnOlderDaemon() async {
+        let calls = FakeDaemonCalls()
+        // A timeout between them starts the count again.
+        await calls.answer([.closed, .closed, .timedOut, .closed, .closed])
+        let relay = Self.relay(calls)
         await relay.setToken(Self.registration(1))
-        try? await Task.sleep(for: .milliseconds(30))
-        await relay.setToken(Self.registration(2))
-        // 01 timed out and may still reach the daemon late: 02 goes again after it can't.
+        await relay.received(["n": 1])
+        await relay.daemonReady()
+        #expect(await eventually { await calls.sent.count == 7 })
+        #expect(await calls.sent == Array(repeating: "token:01", count: 6) + ["push:1"])
+    }
+
+    @Test func aRefusedLatestTokenContinuesAboveTheDaemonsSeq() async {
+        let calls = FakeDaemonCalls()
+        // Another copy of the app numbered its requests up to 1000.
+        await calls.preset(applied: 1000)
+        let relay = Self.relay(calls)
+        await relay.setToken(Self.registration(1))
+        await relay.received(["n": 1])
+        await relay.daemonReady()
         #expect(await eventually { await calls.sent.count == 3 })
-        #expect(await calls.sent == ["token:01", "token:02", "token:02"])
-        try? await Task.sleep(for: .milliseconds(250))
-        #expect(await calls.sent.count == 3)
+        #expect(await calls.sent == ["token:01", "token:01", "push:1"])
+        #expect(await calls.seqs == [1, 1001])
+        #expect(await calls.current == "token:01")
+    }
+
+    @Test func aTokenTakenByAnUnidentifiedProcessIsSentAgain() async {
+        let calls = FakeDaemonCalls()
+        await calls.plan(peers: [nil])
+        let relay = Self.relay(calls)
+        await relay.setToken(Self.registration(1))
+        await relay.received(["n": 1])
+        await relay.daemonReady()
+        #expect(await eventually { await calls.sent.count == 3 })
+        // No push to a process nobody knows: the token goes again first.
+        #expect(await calls.sent == ["token:01", "token:01", "push:1"])
+    }
+
+    @Test func theSequenceKeepsGrowing() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        #expect(PushSequence.next(last: 0, now: now) == 1_800_000_000_000)
+        // A clock set back doesn't take it lower.
+        #expect(PushSequence.next(last: 1_800_000_000_000, now: Date(timeIntervalSince1970: 1)) == 1_800_000_000_001)
+        #expect(PushSequence.next(last: 5, above: 1_900_000_000_000, now: now) == 1_900_000_000_001)
     }
 
     @Test func theSameRegistrationIsSentOnce() async {

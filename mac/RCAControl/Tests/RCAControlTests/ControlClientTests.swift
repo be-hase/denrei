@@ -181,22 +181,35 @@ import Testing
         var registration = PushRegistration(
             token: Data([0x00, 0xAB, 0x7F, 0xFF]), environment: .sandbox,
             topic: "com.example.rca.mac", gateway: "https://gateway.example.invalid")
-        #expect(try await daemon.client.sendPushToken(registration) == ProcessIdentity.of(getpid()))
+        #expect(try await daemon.client.sendPushToken(registration, seq: 7) == ProcessIdentity.of(getpid()))
         #expect(
             await requests.next()
                 == [
                     "type": "app", "cmd": "push_token",
                     "args": [
                         "token": "00ab7fff", "env": "sandbox", "topic": "com.example.rca.mac",
-                        "gateway": "https://gateway.example.invalid",
+                        "gateway": "https://gateway.example.invalid", "seq": 7,
                     ],
                 ])
         // A failed registration: no token at all.
         registration.token = nil
-        try await daemon.client.sendPushToken(registration)
+        try await daemon.client.sendPushToken(registration, seq: 8)
         let args = try #require(await requests.next()?["args"]?.objectValue)
         #expect(args["token"] == nil)
         #expect(args["env"] == "sandbox")
+    }
+
+    @Test func aStalePushTokenIsReported() async throws {
+        let daemon = try FakeDaemon { conn in
+            _ = conn.readLine()
+            conn.result(output: ["ok": false, "code": "stale", "applied": 42])
+        }
+        let registration = PushRegistration(
+            token: nil, environment: .sandbox, topic: "com.example.rca.mac",
+            gateway: "https://gateway.example.invalid")
+        await #expect(throws: ControlError.stale(applied: 42)) {
+            try await daemon.client.sendPushToken(registration, seq: 41)
+        }
     }
 
     @Test func pushPassesTheUserInfoAsReceived() async throws {

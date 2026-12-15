@@ -763,7 +763,13 @@ pub(crate) fn app(
             }
         }
         ("push_token", Some(push)) => match push.set_token(args) {
-            Ok(()) => ok(),
+            Ok(crate::engine::TokenApplied::Applied { .. }) => ok(),
+            Ok(crate::engine::TokenApplied::Stale { applied }) => LocalReply::Result {
+                output: Some(json!({"ok": false, "code": "stale", "applied": applied})),
+                message: Some(format!(
+                    "a newer push_token (seq {applied}) was applied already"
+                )),
+            },
             Err(e) => failed(format!("{e:#}")),
         },
         ("push", Some(push)) => match args.get("payload") {

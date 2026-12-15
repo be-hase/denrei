@@ -32,7 +32,7 @@ use serde_json::{Value, json};
 use tokio::sync::Notify;
 
 use crate::control::SharedEngine;
-use crate::engine::{Engine, MAC_APP, PushToken, StoredBinding};
+use crate::engine::{Engine, MAC_APP, PushToken, StoredBinding, TokenApplied};
 use crate::keys::HostKeys;
 use crate::pairing::Pairing;
 use crate::store::DeviceRec;
@@ -277,11 +277,19 @@ impl PushService {
 
     // ------------------------------------------------------------ requests from the Mac app
 
-    /// `push_token`: keeps the Mac app's registration and binds it if needed.
-    pub fn set_token(&self, args: &Value) -> anyhow::Result<()> {
+    /// `push_token`: keeps the Mac app's registration and binds it if needed. A request
+    /// whose `seq` isn't higher than the last applied one is refused as stale.
+    pub fn set_token(&self, args: &Value) -> anyhow::Result<TokenApplied> {
         let overridden = self.engine().config().push.gateway.is_some();
         let token = parse_token(args, overridden)?;
-        let changed = self.engine().set_push_token(&token)?;
+        let seq = args
+            .get("seq")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| anyhow::anyhow!("seq: a number that grows with every push_token"))?;
+        let applied = self.engine().set_push_token(&token, seq)?;
+        let TokenApplied::Applied { changed } = applied else {
+            return Ok(applied);
+        };
         if changed {
             tracing::info!(
                 registered = token.token.is_some(),
@@ -290,7 +298,7 @@ impl PushService {
             );
         }
         self.0.wake.notify_one();
-        Ok(())
+        Ok(applied)
     }
 
     /// `push`: handles a received push in a task, so the request is answered at once. At
