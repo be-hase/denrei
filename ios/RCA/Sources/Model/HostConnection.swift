@@ -164,8 +164,9 @@ final class HostConnection: Identifiable {
         self.session = session
         Log.shared.add("host \(id.prefix(6)): connected")
         unstored = false
-        // Found here: the next search tries this address if no tag answers.
-        if host.update(reachedAt: connected.address), !store() { unstored = true }
+        // Found here: the next search tries this address if no tag answers. Only a cache: if
+        // it can't be stored, that is logged and nothing else changes.
+        if host.update(reachedAt: connected.address) { storeCache() }
         handle(connected.welcome)
         try endIfUnstored(&online)
         if state == .online { online = true }
@@ -288,6 +289,16 @@ final class HostConnection: Identifiable {
         Log.shared.add("host \(id.prefix(6)): cannot store its new details")
         host = storedHost
         return false
+    }
+
+    /// Stores the host after a change to what is only a cache (the last address). A failure
+    /// is logged; the change stays in memory, and nothing waits on it.
+    private func storeCache() {
+        if hostChanged?() ?? true {
+            storedHost = host
+        } else {
+            Log.shared.add("host \(id.prefix(6)): cannot store its last address")
+        }
     }
 
     /// Changes the stored host (from a push), and stores it if `change` says it changed.

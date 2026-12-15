@@ -472,6 +472,31 @@ struct PushServiceTests {
         #expect(stored.last?.discoveryEpoch == 5 && stored.last?.hostPushGen == 2)
     }
 
+    @Test func aLastAddressThatCantBeStoredKeepsTheChannel() async throws {
+        let hosts = FakeHosts()
+        let welcome = Data(#"{"t":"welcome","clock":1,"sessions":[],"host":{"name":"mac","version":"1"}}"#.utf8)
+        let daemon = try await LoopbackDaemon(hostKey: hosts.hostKey, device: hosts.device.signing.publicKey, welcome: welcome)
+        let host = PairedHost(key: hosts.hostKey.publicKey, name: "mac", boxKey: hosts.hostBox.publicKey,
+                              discoveryKey: Self.key(1, 1))
+        let connection = HostConnection(host: host, keys: hosts.device.deviceKeys)
+        var tries = 0
+        connection.hostChanged = {
+            tries += 1
+            return false
+        }
+        let endpoint = daemon.endpoint
+        connection.connect = { host, keys, hello throws(ConnectionError) in
+            try await ChannelSession.connect(to: host, keys: keys, hello: hello, at: endpoint)
+        }
+        connection.start()
+        defer { connection.stop() }
+        // Only a cache: its failure is logged, and the channel stays.
+        #expect(await eventually { connection.state == .online })
+        #expect(tries == 1 && connection.host.lastAddress != nil)
+        try await Task.sleep(for: .milliseconds(1500))
+        #expect(daemon.count == 1 && !daemon.ended(0) && connection.state == .online)
+    }
+
     @Test func aChannelMessageCantRollTheDiscoveryKeyBack() async throws {
         let hosts = FakeHosts()
         let connection = hosts.connection

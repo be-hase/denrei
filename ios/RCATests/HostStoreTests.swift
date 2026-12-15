@@ -103,7 +103,21 @@ struct HostStoreTests {
         secrets.refusingWrites = false
         let other = host(key: 2)
         #expect(!store.save([mac, other]))
-        #expect(secrets.items["host.\(other.id.text).locator"] != nil)
+    }
+
+    @Test func aSaveThatFailsPutsTheKeychainBack() throws {
+        var mac = host(key: 1)
+        #expect(store.save([mac]))
+        let account = "host.\(mac.id.text).locator"
+        let before = secrets.items[account]
+        // A new key, and a new host: their items are written, then the file can't be.
+        _ = mac.update(discoveryKey: DiscoveryKey(key: Data(repeating: 2, count: 32), epoch: 2))
+        let other = host(key: 3)
+        try FileManager.default.removeItem(at: url)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        #expect(!store.save([mac, other]))
+        #expect(secrets.items[account] == before, "back to what it held")
+        #expect(secrets.items["host.\(other.id.text).locator"] == nil, "none before, none now")
     }
 
     @Test func aLocatorTheKeychainRefusedWinsAtTheNextStart() throws {

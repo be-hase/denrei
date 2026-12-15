@@ -96,6 +96,7 @@ When it is on, final replies are read with `AVSpeechSynthesizer` while the sessi
 - (M3 keeps the timeline in memory and asks for recent history with `want.history` on each connection; the cache arrives later.) An event cache per host and session in SQLite, in the App Group container, so the app opens instantly and works offline (read-only). The cache follows the daemon's retention, and is also limited to 200 MB per host.
 - The device outbox (commands not yet sent), in the same database.
 - Settings in `UserDefaults` (App Group suite).
+- When a write fails (a full disk, Keychain trouble): a paired Mac that can't be saved isn't added, and pairing says so; the Mac then keeps a device entry the phone doesn't have, harmless (the phone discarded its keys), which the user removes from the Mac's device list. Host details that gate an acknowledgement (the Mac app's address, the discovery key) are rolled back, not acknowledged, and the channel reconnects so the next `welcome` brings them again. The last address is only a cache: a failure to save it is logged and nothing else. A discovery key that couldn't be saved, followed by an address change of a Mac that can't push, leaves the app unable to find that Mac until it is paired again.
 
 ## Lifecycle
 

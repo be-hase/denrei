@@ -215,7 +215,8 @@ struct HostStore {
     /// host without one (its item couldn't be read) keeps the item it has. Items of hosts no
     /// longer listed go after the file. True only if the file (the list of hosts) was
     /// written and each locator is stored, in the Keychain or in that file: a host whose
-    /// locator reached only the Keychain isn't stored if the file doesn't list it.
+    /// locator reached only the Keychain isn't stored if the file doesn't list it. If the file
+    /// can't be written, the items written go back to what they held (best effort).
     @discardableResult
     func save(_ hosts: [PairedHost]) -> Bool {
         let before = readEntries() ?? []
@@ -225,14 +226,21 @@ struct HostStore {
         }
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys  // the same locator encodes the same: not rewritten
+        // The items written here, with what they held before (`nil`: none), to put back if the
+        // file can't be written.
+        var written: [(account: String, before: Data?)] = []
         let file = hosts.map { host -> Entry in
             var stripped = host
             var locator = Locator(host)
             guard !locator.isEmpty else { return Entry(host: stripped, revision: nil) }
             let newest = Locator.newest(file: inFile[host.id], keychain: try? keychainLocator(host.id))
             locator.revision = newest.map { $0.sameAs(locator) ? $0.revision : $0.revision + 1 } ?? 1
+            let account = Self.account(host.id)
             do {
-                try secrets.write(Self.account(host.id), encoder.encode(locator))
+                // One that can't be read can't be put back: it is written all the same.
+                let before = Result { try secrets.read(account) }
+                try secrets.write(account, encoder.encode(locator))
+                if case .success(let before) = before { written.append((account, before)) }
                 Locator.strip(&stripped)
                 return Entry(host: stripped, revision: nil)
             } catch {
@@ -249,6 +257,17 @@ struct HostStore {
             url.excludeFromBackup()
         } catch {
             Log.shared.add("cannot save the hosts: \(error)")
+            // Not saved: the items go back to what they held, so the next start doesn't pick
+            // up what this save was for (best effort).
+            for (account, before) in written {
+                if let before {
+                    do { try secrets.write(account, before) } catch {
+                        Log.shared.add("cannot put back how to find a host: \(error)")
+                    }
+                } else {
+                    secrets.delete(account)
+                }
+            }
             return false
         }
         let kept = Set(hosts.map(\.id))
