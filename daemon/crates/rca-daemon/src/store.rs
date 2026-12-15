@@ -19,6 +19,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0006_alert_shown.sql"),
     include_str!("../migrations/0007_handoffs.sql"),
     include_str!("../migrations/0008_launches.sql"),
+    include_str!("../migrations/0009_launch_stops.sql"),
 ];
 
 /// `meta` key of [`Store::session_floor`].
@@ -410,6 +411,7 @@ impl Store {
     pub fn prune_launches(&mut self, before: i64) -> rusqlite::Result<usize> {
         self.conn.execute(
             "DELETE FROM launches WHERE state IN ('failed', 'cancelled', 'ended') AND updated_at < ?1
+               AND stop_pending = 0
                AND (session_id IS NULL OR session_id NOT IN (SELECT id FROM sessions))",
             [before],
         )

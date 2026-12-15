@@ -451,8 +451,12 @@ pub enum Action {
         thread: String,
         cwd: String,
     },
-    /// After a restart: terminates `exec` processes these launches left.
-    KillLeftovers { launches: Vec<Leftover> },
+    /// After a restart: terminates `exec` processes these launches left, then carries out
+    /// `then` (the wakes that need the threads free).
+    KillLeftovers {
+        launches: Vec<Leftover>,
+        then: Vec<Action>,
+    },
 }
 
 /// A Codex launch whose `exec` may have outlived the daemon.
@@ -702,11 +706,15 @@ impl Runner {
                         .wake_failed(&id, &wake, format!("codex queue: {e}")),
                 }
             }
-            Action::KillLeftovers { launches } => {
-                if kill_leftovers(&launches).await {
-                    for l in &launches {
+            Action::KillLeftovers { launches, then } => {
+                let left = kill_leftovers(&launches).await;
+                for l in &launches {
+                    if left.as_ref().is_some_and(|ids| !ids.contains(&l.id)) {
                         self.report.stopped(&l.id);
                     }
+                }
+                for a in then {
+                    Box::pin(self.act(a)).await;
                 }
             }
         }
@@ -720,7 +728,12 @@ impl Runner {
         }
         cmd.arg(launch_prompt(id)).current_dir(cwd);
         match run_command(cmd).await {
-            Ok((true, out, _)) => self.report.started(id, short_id(&out), None),
+            Ok((true, out, _)) => match short_id(&out) {
+                Some(short) => self.report.started(id, Some(short), None),
+                None => self
+                    .report
+                    .start_failed(id, "claude --bg didn't name the session it started".into()),
+            },
             Ok((false, out, err)) => {
                 let why = first_line(&err)
                     .or_else(|| first_line(&out))
@@ -807,8 +820,18 @@ impl Runner {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(id);
+        // A process `exec` left behind may hold its error output open: don't wait for it.
         let tail = match stderr {
-            Some(h) => h.await.unwrap_or_default(),
+            Some(h) => {
+                let abort = h.abort_handle();
+                match tokio::time::timeout(Duration::from_secs(2), h).await {
+                    Ok(t) => t.unwrap_or_default(),
+                    Err(_) => {
+                        abort.abort();
+                        Vec::new()
+                    }
+                }
+            }
             None => Vec::new(),
         };
         let ok = status.as_ref().is_ok_and(|s| s.success());
@@ -835,27 +858,28 @@ fn etime_secs(s: &str) -> Option<i64> {
     Some(days * 86_400 + secs)
 }
 
-/// Whether `command` (a `ps` command line) is the `exec` of launch `id`: it runs `exec` and
-/// its last argument is exactly the launch's first prompt.
+/// Whether `command` (a `ps` command line) is the `exec` of launch `id`, as the runner
+/// starts it: `exec --skip-git-repo-check … -C <dir>` and, as its last argument, exactly
+/// the launch's first prompt.
 fn is_leftover_exec(command: &str, id: &str) -> bool {
-    command.contains(" exec ") && command.ends_with(&format!(" {}", launch_prompt(id)))
+    command.contains(" exec --skip-git-repo-check ")
+        && command.contains(" -C ")
+        && command.ends_with(&format!(" {}", launch_prompt(id)))
 }
 
-/// Terminates the `exec` processes `launches` left: processes whose command line is such an
-/// `exec` and that started after their launch was made. Returns whether the processes could
-/// be listed.
-async fn kill_leftovers(launches: &[Leftover]) -> bool {
-    if launches.is_empty() {
-        return true;
-    }
+/// The leftover `exec` processes of `launches`, by launch id: processes whose command line
+/// is such an `exec` and that started after their launch was made. `None` when processes
+/// can't be listed.
+async fn find_leftovers(launches: &[Leftover]) -> Option<Vec<(u32, String)>> {
     let mut ps = tokio::process::Command::new("/bin/ps");
     ps.args(["-axww", "-o", "pid=,etime=,command="]);
     let Ok((true, out, _)) = run_command(ps).await else {
         tracing::warn!("cannot list processes to end leftover launches");
-        return false;
+        return None;
     };
     let me = std::process::id();
     let now = now_ms() / 1000;
+    let mut found = Vec::new();
     for line in out.lines() {
         let mut parts = line.trim_start().splitn(2, ' ');
         let (Some(pid), Some(rest)) = (parts.next(), parts.next()) else {
@@ -873,15 +897,49 @@ async fn kill_leftovers(launches: &[Leftover]) -> bool {
         }
         let started = now - age;
         // A second's leeway for the rounding of both times.
-        if launches
+        if let Some(l) = launches
             .iter()
-            .any(|l| started + 1 >= l.created_at / 1000 && is_leftover_exec(command, &l.id))
+            .find(|l| started + 1 >= l.created_at / 1000 && is_leftover_exec(command, &l.id))
         {
-            tracing::info!(pid, "ending an exec left from before the restart");
-            unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
+            found.push((pid, l.id.clone()));
         }
     }
-    true
+    Some(found)
+}
+
+/// Terminates the `exec` processes `launches` left (`SIGTERM`, then `SIGKILL` after
+/// [`STOP_GRACE`]). Returns the launches whose processes are still there, or `None` when
+/// processes can't be listed.
+async fn kill_leftovers(launches: &[Leftover]) -> Option<Vec<String>> {
+    if launches.is_empty() {
+        return Some(Vec::new());
+    }
+    let found = find_leftovers(launches).await?;
+    for (pid, _) in &found {
+        tracing::info!(pid, "ending an exec left from before the restart");
+        unsafe { libc::kill(*pid as libc::pid_t, libc::SIGTERM) };
+    }
+    if found.is_empty() {
+        return Some(Vec::new());
+    }
+    let deadline = tokio::time::Instant::now() + STOP_GRACE;
+    loop {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        // Listed again, so a pid reused meanwhile isn't taken for one of them.
+        let left = find_leftovers(launches).await?;
+        if left.is_empty() {
+            return Some(Vec::new());
+        }
+        if tokio::time::Instant::now() >= deadline {
+            for (pid, _) in &left {
+                tracing::warn!(pid, "a leftover exec didn't stop; killing it");
+                unsafe { libc::kill(*pid as libc::pid_t, libc::SIGKILL) };
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let left = find_leftovers(launches).await?;
+            return Some(left.into_iter().map(|(_, id)| id).collect());
+        }
+    }
 }
 
 /// Milliseconds since the Unix epoch.
@@ -1043,7 +1101,7 @@ mod tests {
     fn leftover_execs_are_recognized_exactly() {
         let prompt = launch_prompt("abcdefgh");
         assert!(is_leftover_exec(
-            &format!("/opt/codex exec --skip-git-repo-check -C /w {prompt}"),
+            &format!("/opt/codex exec --skip-git-repo-check -s workspace-write -C /w {prompt}"),
             "abcdefgh"
         ));
         assert!(!is_leftover_exec(

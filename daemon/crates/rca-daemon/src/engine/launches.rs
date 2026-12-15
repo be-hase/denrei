@@ -19,6 +19,8 @@ pub(super) struct Launch {
     /// The device's prompt was queued in the bound session. A Claude launch's is queued
     /// once `claude --bg`'s short id shows the bound session is the one it started.
     pub prompt_queued: bool,
+    /// The rc epoch the launch was bound in: its prompt is queued only in that one.
+    pub bind_epoch: i64,
 }
 
 /// The output that lets a marked prompt run ([`LAUNCH_CONFIRMED`]).
@@ -191,6 +193,7 @@ impl Engine {
                     exec_running: false,
                     wake: None,
                     prompt_queued: true,
+                    bind_epoch: 0,
                 },
             );
         }
@@ -199,19 +202,27 @@ impl Engine {
         for id in &ids {
             let l = self.launches.get_mut(id).expect("listed");
             let rec = l.rec.clone();
-            // Codex: an `exec` that may have outlived the daemon.
-            if rec.agent == Agent::Codex
-                && (rec.state == LaunchState::Starting
-                    || rec.exec_pid.is_some()
-                    || rec.stop_pending)
-            {
+            // Codex: any `exec` that may have outlived the daemon (one that exited isn't
+            // found).
+            if rec.agent == Agent::Codex {
                 l.rec.stop_pending = true;
                 leftovers.push(Leftover {
                     id: id.clone(),
                     created_at: rec.created_at,
                 });
             }
+            let orphaned = rec.state == LaunchState::Bound
+                && !rec
+                    .session_id
+                    .as_ref()
+                    .is_some_and(|sid| self.sessions.contains_key(sid));
             match rec.state {
+                // Its session was purged before the launch was ended (a crash between).
+                LaunchState::Bound if orphaned => {
+                    l.rec.state = LaunchState::Ended;
+                    l.rec.reason = Some("its session was closed".into());
+                    self.launch_changed(id);
+                }
                 LaunchState::Starting => {
                     l.rec.state = LaunchState::Failed;
                     l.rec.reason = Some("the rca daemon restarted".into());
@@ -252,20 +263,26 @@ impl Engine {
             let rec = self.launches[id].rec.clone();
             self.ops.push(StoreOp::Launch(Box::new(rec)));
         }
-        if !leftovers.is_empty() {
-            self.act(Action::KillLeftovers {
-                launches: leftovers,
-            });
-        }
-        // Their Stop hooks stopped waiting with the daemon: a wake re-syncs them.
+        // Their Stop hooks stopped waiting with the daemon: a wake re-syncs them, once what
+        // the launches left is gone (an old `exec` may still hold the thread).
         let woken: Vec<String> = self
             .launches
             .values()
             .filter(|l| l.rec.state == LaunchState::Bound && l.rec.agent == Agent::Codex)
             .filter_map(|l| l.rec.session_id.clone())
             .collect();
+        let before = self.launch_actions.len();
         for sid in woken {
             self.maybe_wake(&sid, true);
+        }
+        let then: Vec<Action> = self.launch_actions.drain(before..).collect();
+        if leftovers.is_empty() {
+            self.launch_actions.extend(then);
+        } else {
+            self.act(Action::KillLeftovers {
+                launches: leftovers,
+                then,
+            });
         }
         Ok(())
     }
@@ -472,6 +489,7 @@ impl Engine {
                 exec_running: agent == Agent::Codex,
                 wake: None,
                 prompt_queued: false,
+                bind_epoch: 0,
             },
         );
         self.launch_changed(&launch_id);
@@ -535,6 +553,18 @@ impl Engine {
                     .session_id
                     .clone()
                     .unwrap_or_default();
+                let its_own = self.sessions.get(&sid).is_some_and(|s| {
+                    s.launch.as_ref().map(|l| l.id.as_str()) == Some(launch_id.as_str())
+                });
+                if !its_own {
+                    // Its session is gone (or is another one now): only the launch ends.
+                    let l = self.launches.get_mut(&launch_id).expect("checked");
+                    l.rec.state = LaunchState::Ended;
+                    l.wake = None;
+                    self.stop_launch(&launch_id);
+                    self.launch_changed(&launch_id);
+                    return CommandResult::ok(id, Some("ended".to_owned()));
+                }
                 if self.sessions.get(&sid).is_some_and(|s| s.turn_active()) {
                     let _ = self.stop_turn(device, &sid, id);
                 }
@@ -653,12 +683,16 @@ impl Engine {
         l.rec.session_id = Some(sid.to_owned());
         let rec = l.rec.clone();
         let s = self.sessions.get_mut(sid).expect("connected");
+        let epoch = s.rec.rc_epoch;
         s.check_turn = true;
+        // Claude: until `claude --bg` names this session, devices can't send to it.
+        s.provisional = agent == Agent::Claude && rec.short_id.is_none();
         s.launch = Some(LaunchRef {
             id: id.to_owned(),
             attach_hint: attach_hint(&rec),
         });
         self.dirty.insert(sid.to_owned());
+        self.launches.get_mut(id).expect("checked").bind_epoch = epoch;
         self.launch_changed(id);
         tracing::info!(sid, launch = %id, "launch bound");
         // Claude: the prompt waits until `claude --bg` names this session.
@@ -681,7 +715,8 @@ impl Engine {
         let Some(sid) = rec.session_id.as_deref() else {
             return;
         };
-        if !self.rc_is_on(sid) {
+        let bind_epoch = self.launches[id].bind_epoch;
+        if !self.rc_is_on(sid) || self.sessions[sid].rec.rc_epoch != bind_epoch {
             return;
         }
         if !rec.prompt.trim().is_empty() {
@@ -826,7 +861,12 @@ impl Engine {
             LaunchState::Bound if agent == Agent::Claude && known.is_none() => {
                 let sid = rec.session_id.clone().unwrap_or_default();
                 match &short_id {
-                    Some(short) if claude_matches(&sid, short) => self.queue_launch_prompt(id),
+                    Some(short) if claude_matches(&sid, short) => {
+                        if let Some(s) = self.sessions.get_mut(&sid) {
+                            s.provisional = false;
+                        }
+                        self.queue_launch_prompt(id);
+                    }
                     _ => {
                         tracing::warn!(launch = %id, sid, "a launch was bound to another session");
                         self.rc_off(&sid, Origin::Pc, "not the session the launch started");
@@ -890,9 +930,10 @@ impl Engine {
                 if let Some(sid) = sid {
                     // Exited before its turn's Stop: that turn is over.
                     if let Some(s) = self.sessions.get_mut(&sid)
-                        && s.turn_active()
+                        && (s.turn_active() || s.rec.turn == TurnState::Stopping)
                         && s.waiter.is_none()
                     {
+                        s.rec.stop_requested = false;
                         s.on_turn = false;
                         s.check_turn = false;
                         s.inflight.clear();

@@ -35,6 +35,13 @@ pub fn run(agent: Agent, event: &str) -> i32 {
         return 0;
     }
     let Ok(mut input) = serde_json::from_str::<Value>(&raw) else {
+        // A prompt too large to read whole may be marked: it can't be confirmed.
+        if event == "UserPromptSubmit" && raw.len() as u64 >= MAX_STDIN {
+            print_output(&json!({
+                "decision": "block",
+                "reason": "rca: this prompt is too large for rca to check, so it was not run."
+            }));
+        }
         return 0;
     };
     mark_skill_link(agent, event, &mut input);

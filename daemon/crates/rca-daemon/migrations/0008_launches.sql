@@ -15,7 +15,6 @@ CREATE TABLE launches (
   short_id     TEXT,                      -- claude --bg short id
   session_id   TEXT,                      -- once bound
   exec_pid     INTEGER,                   -- Codex: the exec process while it runs
-  stop_pending INTEGER NOT NULL DEFAULT 0, -- what was started is to be stopped (retried after a restart)
   created_at   INTEGER NOT NULL,
   updated_at   INTEGER NOT NULL
 );

@@ -333,6 +333,9 @@ pub struct Session {
     launch: Option<rca_proto::LaunchRef>,
     /// The current turn checks a launch or a wake: not mirrored, and no tools.
     check_turn: bool,
+    /// A Claude launch bound before `claude --bg` named the session it started: devices
+    /// can't send to it until that confirms it (in memory; a restart fails such a launch).
+    provisional: bool,
 }
 
 impl Session {
@@ -358,6 +361,7 @@ impl Session {
             interrupted: None,
             launch: None,
             check_turn: false,
+            provisional: false,
         }
     }
 
@@ -2253,6 +2257,8 @@ impl Engine {
         surface: Surface,
     ) -> bool {
         let now = now_ms();
+        // A new rc epoch: a wake asked for in an earlier one no longer applies.
+        self.launch_rc_off(sid);
         let cwd = s_str(input, "cwd").unwrap_or("").to_owned();
         let transcript_path = s_str(input, "transcript_path").map(str::to_owned);
         let first = !self.sessions.contains_key(sid);
@@ -3249,6 +3255,7 @@ impl Engine {
             return;
         }
         let was_on = s.rec.rc;
+        self.launch_rc_off(sid);
         self.report_unknown_delivery(sid);
         self.release_waiter(sid);
         self.discard_queue(sid, "the session ended");
@@ -3487,7 +3494,7 @@ impl Engine {
         if s.rec.status != SessionStatus::Active || !s.rec.rc {
             return err("rc_off", "this session is not connected (rc is off)");
         }
-        if !s.rec.synced {
+        if !s.rec.synced || s.provisional {
             return err("unsynced", "checking session state, try again in a moment");
         }
         let now = now_ms();

@@ -762,7 +762,7 @@ fn launches_after_a_restart() {
         agent: Agent::Claude,
         short_id: Some("aaaa1111".into())
     }));
-    let Some(Action::KillLeftovers { launches }) = actions
+    let Some(Action::KillLeftovers { launches, then }) = actions
         .iter()
         .find(|a| matches!(a, Action::KillLeftovers { .. }))
     else {
@@ -770,11 +770,9 @@ fn launches_after_a_restart() {
     };
     let ids: Vec<&String> = launches.iter().map(|l| &l.id).collect();
     assert!(ids.contains(&&starting_codex) && ids.contains(&&bound_codex));
-    assert!(
-        actions
-            .iter()
-            .any(|a| matches!(a, Action::Wake { id, .. } if *id == bound_codex))
-    );
+    // The wake waits until what the launches left is gone.
+    assert!(matches!(&then[..], [Action::Wake { id, .. }] if *id == bound_codex));
+    assert!(!actions.iter().any(|a| matches!(a, Action::Wake { .. })));
     for id in [&starting_claude, &starting_codex] {
         assert_eq!(e.launches[id].rec.state, LaunchState::Failed);
         assert_eq!(
@@ -979,4 +977,59 @@ fn a_stop_not_done_is_done_again_after_a_restart() {
     assert!(!e.launches[&done_id].rec.stop_pending);
     e.launch_stopped(&pending_id);
     assert!(!e.launches[&pending_id].rec.stop_pending);
+}
+
+#[test]
+fn an_unconfirmed_claude_launch_takes_nothing_from_devices() {
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    let id = launch_id(&lab.start(&mut e, Agent::Claude, &lab.repo, "first"));
+    done(claude_hook(
+        &mut e,
+        UUID,
+        "UserPromptSubmit",
+        json!({"prompt": launch_prompt(&id)}),
+    ));
+    let r = lab_send(&mut e, LSID, "follow-up");
+    assert_eq!(r.code.as_deref(), Some("unsynced"));
+    e.launch_started(&id, Some("b3372839".into()), None);
+    assert!(lab_send(&mut e, LSID, "follow-up").ok);
+    let queue: Vec<String> = e.sessions[LSID]
+        .queue
+        .iter()
+        .map(|p| p.text.clone())
+        .collect();
+    assert_eq!(queue, ["first", "follow-up"]);
+
+    // rc off before `--bg` answered: the prompt isn't queued later, in a new epoch.
+    let id = launch_id(&lab.start(&mut e, Agent::Claude, &lab.plain, "old"));
+    let other = "33333333-2222-4333-8444-555555555555";
+    let osid = format!("claude:{other}");
+    done(claude_hook(
+        &mut e,
+        other,
+        "UserPromptSubmit",
+        json!({"prompt": launch_prompt(&id)}),
+    ));
+    let off = cmd(CommandOp::SessionRcOff { s: osid.clone() });
+    assert!(e.command("phone", &off).ok);
+    e.launch_started(&id, Some("33333333".into()), None);
+    assert!(e.sessions[&osid].queue.is_empty());
+}
+
+#[test]
+fn ending_a_launch_whose_session_is_gone_leaves_other_sessions() {
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    let id = bound_claude(&lab, &mut e, "x");
+    // The session now belongs to no launch (as after a purge and a new rc on at the PC).
+    e.sessions.get_mut(LSID).unwrap().launch = None;
+    e.take_launch_actions();
+    let end = cmd(CommandOp::SessionEnd {
+        s: None,
+        launch: Some(id.clone()),
+    });
+    assert!(e.command("phone", &end).ok);
+    assert!(e.session(LSID).unwrap().rc);
+    assert_eq!(e.launches[&id].rec.state, LaunchState::Ended);
 }
