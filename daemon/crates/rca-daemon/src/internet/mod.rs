@@ -181,6 +181,10 @@ struct Attempt {
     task: Option<AbortHandle>,
     /// The device was revoked: nothing more is answered.
     revoked: bool,
+    /// Why the gateway refused an answer, while none was delivered.
+    undelivered: Option<String>,
+    /// The gateway took an answer.
+    delivered: bool,
 }
 
 /// The last attempt's outcome, for `rca doctor` and the status.
@@ -806,6 +810,8 @@ impl Internet {
                 written: None,
                 task: None,
                 revoked: false,
+                undelivered: None,
+                delivered: false,
             },
         );
         Some(id)
@@ -902,8 +908,10 @@ impl Internet {
             }
             // Closed or revoked meanwhile.
             Err(SendFailure::NotPaired) => {}
-            // The ticket's reservation goes with the attempt.
-            Err(e) => self.fail(id, send_failure(&e)),
+            // The attempt lives on to its deadline: a repeated offer may bring a newer
+            // address and get the answer there. An address the gateway dropped is gone
+            // already. The reason is what the attempt reports if it never opens.
+            Err(e) => self.undelivered(id, send_failure(&e)),
         }
     }
 
@@ -947,9 +955,8 @@ impl Internet {
                     tracing::info!(attempt = id, "answered a repeated offer");
                     this.answered(id, &to);
                 }
-                Err(e) => {
-                    tracing::info!(attempt = id, error = ?e, "cannot answer a repeated offer")
-                }
+                Err(SendFailure::NotPaired) => {}
+                Err(e) => this.undelivered(id, send_failure(&e)),
             }
         });
     }
@@ -983,6 +990,16 @@ impl Internet {
     fn answered(&self, id: AttemptId, to: &Recipient) {
         if let Some(a) = self.state().attempts.get_mut(&id) {
             a.to = to.clone();
+            a.delivered = true;
+            a.undelivered = None;
+        }
+    }
+
+    /// The gateway refused an answer: noted, for the attempt's close if it never opens.
+    fn undelivered(&self, id: AttemptId, reason: String) {
+        tracing::info!(attempt = id, reason, "cannot deliver an answer");
+        if let Some(a) = self.state().attempts.get_mut(&id).filter(|a| !a.delivered) {
+            a.undelivered = Some(reason);
         }
     }
 
@@ -1090,6 +1107,7 @@ impl Internet {
             let why = a
                 .failure
                 .clone()
+                .or_else(|| a.undelivered.clone().filter(|_| !a.open))
                 .unwrap_or_else(|| reason.as_str().to_owned());
             self.record(&mut st, a.key.mode, "failed", Some(why));
         }

@@ -541,7 +541,37 @@ async fn an_offer_without_an_address_fails_and_says_why() {
 }
 
 #[tokio::test]
-async fn a_gateway_refusal_closes_the_attempt() {
+async fn a_refused_answer_leaves_the_attempt_to_a_repeat() {
+    let h = Harness::new().await;
+    let d = h.device("phone");
+    let attempt = random16();
+    h.send(&d, &h.offer(attempt, &ice(1), json!({}))).await;
+    let [id] = h.begun()[..] else { panic!() };
+    // The gateway has dropped the address the host has.
+    h.fx.gw
+        .answer(|path, _| (path == "/v1/push").then(|| (410, None, json!({"error": "gone"}))));
+    h.event(id, EventKind::Gathered(ice(200).to_json()));
+    assert_eq!(h.pushes(&d, 1).await.len(), 1);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(h.calls().is_empty(), "the attempt stays");
+    assert_eq!(h.fx.e().device_address(&d.rec.id, "ios", h.fx.now()), None);
+
+    // The device repeats the offer with a newer address: the answer gets there.
+    h.fx.gw.answer(|_, _| None);
+    let reply = d.address(&h.fx.keys, "ios", 3, h.fx.now());
+    h.send(&d, &h.offer(attempt, &ice(1), json!({"reply": reply})))
+        .await;
+    let pushes = h.pushes(&d, 2).await;
+    let answer = pushes.iter().find(|(_, m)| m["t"] == "rtc.answer").unwrap();
+    assert_eq!(answer.0.address_sig, reply.sig);
+    h.event(id, EventKind::Open("host".into()));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!h.calls().contains(&Call::Close(id)));
+    assert_eq!(h.i.status().last.map(|l| l.result), Some("connected"));
+}
+
+#[tokio::test]
+async fn an_attempt_whose_answer_never_got_through_says_why() {
     let h = Harness::new().await;
     let d = h.device("phone");
     h.send(&d, &h.offer(random16(), &ice(1), json!({}))).await;
@@ -550,7 +580,10 @@ async fn a_gateway_refusal_closes_the_attempt() {
         .answer(|path, _| (path == "/v1/push").then(|| (502, None, json!({"error": "apns"}))));
     h.event(id, EventKind::Gathered(ice(200).to_json()));
     tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(h.calls().contains(&Call::Close(id)));
+    assert!(h.calls().is_empty(), "the attempt lives to its deadline");
+    // Its deadline passes.
+    h.rtc.close(id);
+    tokio::time::sleep(Duration::from_millis(50)).await;
     let last = h.i.status().last.unwrap();
     assert_eq!(last.result, "failed");
     assert!(last.reason.unwrap().starts_with("gateway"));
