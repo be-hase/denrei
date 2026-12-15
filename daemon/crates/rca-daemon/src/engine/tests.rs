@@ -1377,6 +1377,20 @@ fn requests_waiting_on_devices_are_bounded() {
 }
 
 #[test]
+fn a_held_request_handed_back_is_still_followed_for_a_stop() {
+    let mut e = engine();
+    let mut w = on_and_wait(&mut e);
+    deliver(&mut e, &mut w, "go");
+    let _a = permission(&mut e, "t1", "ls");
+    let _b = permission(&mut e, "t2", "pwd");
+    assert_eq!(e.sessions[SID].approvals.len(), 2);
+    e.hand_back_approvals(SID);
+    let s = &e.sessions[SID];
+    assert_eq!(s.approvals.len(), 2, "the held one too");
+    assert!(s.approvals.iter().all(|a| !a.device_open));
+}
+
+#[test]
 fn open_approvals_are_read_back_from_the_log() {
     let mut e = engine();
     let mut w = on_and_wait(&mut e);

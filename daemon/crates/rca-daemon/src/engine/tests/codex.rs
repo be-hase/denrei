@@ -1483,3 +1483,35 @@ fn an_end_handled_after_the_session_resumed_ends_nothing() {
     });
     assert!(e.session(&lab.sid).unwrap().rc);
 }
+
+#[test]
+fn an_rca_command_of_an_older_turn_handled_late_does_nothing() {
+    let lab = Lab::new();
+    let mut e = engine();
+    let mut w = lab.on_and_wait(&mut e);
+    lab.deliver(&mut e, &mut w, "go").unwrap();
+    lab.hook_with(
+        &mut e,
+        "user_prompt_submit_on",
+        json!({"prompt": "$rca:off", "turn_id": "01a27870-0000-7000-8000-000000000009"}),
+    );
+    assert!(e.session(&lab.sid).unwrap().rc, "what came after it stands");
+}
+
+#[test]
+fn an_end_that_came_before_its_session_was_known_ends_nothing() {
+    let lab = Lab::new();
+    let mut e = engine();
+    let _w = lab.on_and_wait(&mut e);
+    e.hook(HookCall {
+        agent: Agent::Codex,
+        event: "SessionEnd".into(),
+        input: lab.input("session_end"),
+        diff: None,
+        diff_token: None,
+        sandbox: None,
+        transcript: None,
+        turn_gen: Some(NO_SESSION_GEN),
+    });
+    assert!(e.session(&lab.sid).unwrap().rc);
+}

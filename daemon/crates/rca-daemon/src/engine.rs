@@ -191,6 +191,9 @@ struct InflightTool {
     agent_id: Option<String>,
 }
 
+/// `HookCall::turn_gen` of a `SessionEnd` that arrived before its session was known.
+pub const NO_SESSION_GEN: i64 = i64::MIN;
+
 /// Requests left to the PC kept per session (`Session::make_room`).
 const MAX_HANDED_BACK: usize = 32;
 
@@ -1033,7 +1036,8 @@ impl Engine {
                     resolved.push((n, Self::approval_rec(sid, a, "pending")));
                     true
                 }
-                None => false,
+                // Never shown, but the PC asks it now: a stop waits for that answer.
+                None => true,
             }
         });
         for (n, rec) in resolved {
@@ -1404,6 +1408,13 @@ impl Engine {
     /// `hook` (as `HookCall::transcript`): what `rca on` shows, or the text a connected
     /// session appended since the last read.
     /// The session's turn generation as a hook arrives (`HookCall::turn_gen`).
+    /// The generation a hook arrived in. For a `SessionEnd` of a session not known then,
+    /// `NO_SESSION_GEN`: a session attached meanwhile is not the one it ends.
+    pub fn hook_turn_gen_for(&self, agent: Agent, event: &str, input: &Value) -> Option<i64> {
+        self.hook_turn_gen(agent, input)
+            .or_else(|| (event == "SessionEnd").then_some(NO_SESSION_GEN))
+    }
+
     pub fn hook_turn_gen(&self, agent: Agent, input: &Value) -> Option<i64> {
         let sid = session_key(agent, input)?;
         self.sessions.get(&sid).map(|s| s.rec.turn_gen)
@@ -1830,6 +1841,12 @@ impl Engine {
         } else {
             None
         };
+        // Input of an older Codex turn handled late, an rca command included: what came
+        // after it stands.
+        if self.is_older_codex_turn(sid, input) {
+            tracing::debug!(sid, "ignored input of an earlier turn");
+            return None;
+        }
         if let Some(cmd) = parse_rca_command(agent, event, input) {
             if dedup.is_some() && self.handled_commands.get(sid) == dedup.as_ref() {
                 return None;
@@ -1847,10 +1864,6 @@ impl Engine {
             return None;
         }
         if dedup.is_some() && self.handled_commands.get(sid) == dedup.as_ref() {
-            return None;
-        }
-        if self.is_older_codex_turn(sid, input) {
-            tracing::debug!(sid, "ignored input of an earlier turn");
             return None;
         }
         let turn = self.sessions.get(sid)?.rec.turn;

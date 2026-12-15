@@ -292,6 +292,10 @@ pub async fn write_json<T: Serialize>(wr: &mut OwnedWriteHalf, msg: &T) -> std::
     }
 }
 
+/// Diffs computed at once (`edit_diff`).
+static DIFF_SLOTS: std::sync::LazyLock<Arc<tokio::sync::Semaphore>> =
+    std::sync::LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(2)));
+
 /// Diff of a file edit, masked, computed off the engine lock and bounded in time. Returns
 /// the diff and the session state it was computed for.
 async fn edit_diff(
@@ -313,7 +317,13 @@ async fn edit_diff(
         .unwrap_or_default()
         .to_owned();
     let tool_input = input.get("tool_input").cloned().unwrap_or(Value::Null);
+    // Few diffs are computed at once: one that times out keeps running, and others would
+    // queue behind it (and the reads hooks wait on). Without a slot, there is no diff.
+    let Ok(slot) = DIFF_SLOTS.clone().try_acquire_owned() else {
+        return (None, Some(token));
+    };
     let work = tokio::task::spawn_blocking(move || {
+        let _slot = slot;
         crate::diff::tool_diff(&tool, &tool_input, &|s| redactor.text(s))
     });
     match timeout(DIFF_TIMEOUT, work).await {
@@ -366,7 +376,7 @@ async fn handle(
             input,
         } => {
             // The turn the hook arrived in, before anything is read for it.
-            let turn_gen = lock(&engine).hook_turn_gen(agent, &input);
+            let turn_gen = lock(&engine).hook_turn_gen_for(agent, &event, &input);
             let (diff, diff_token) = edit_diff(&engine, agent, &event, &input).await;
             let (wanted, want_transcript) = {
                 let e = lock(&engine);
