@@ -40,7 +40,10 @@ struct RCAApp: App {
             case .background:
                 lock.didEnterBackground()
                 delegate.model.enteredBackground()
-            default:
+            case .inactive:
+                // Covered (a system alert, Control Center): events aren't seen meanwhile.
+                delegate.model.becameInactive()
+            @unknown default:
                 break
             }
         }

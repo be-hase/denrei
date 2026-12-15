@@ -144,11 +144,14 @@ import Testing
                 .object(["toolName": .string("Read")]),
             ])]),
             .object(["type": .string("addRules"), "rules": .array([.object(["toolName": .string("Bash")])])]),
+            .object(["type": .string("replaceRules"), "behavior": .string("[REDACTED]"), "rules": .array([])]),
+            .object(["type": .string("removeDirectories"), "directories": .array([.string("/work/reports")])]),
         ])
         #expect(SessionRules.lines(rules) == [
             "Bash(npm run *)", "WebFetch", "Access to /work/other", "Mode: acceptEdits", #"{"type":"unknown","x":1}"#,
             "Removes every ask rule", "Removes the deny rule Bash(rm *)", "Deny: Read",
             #"{"rules":[{"toolName":"Bash"}],"type":"addRules"}"#,
+            #"{"behavior":"[REDACTED]","rules":[],"type":"replaceRules"}"#, "Removes the added directory /work/reports",
         ])
         #expect(SessionRules.lines(nil).isEmpty && SessionRules.lines(.array([])).isEmpty)
     }

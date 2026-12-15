@@ -24,6 +24,8 @@ final class AppModel: PushHosts {
 
     private var keys: DeviceKeys?
     private var active = false
+    /// The app's scene is active: events on screen are seen (`app.state`).
+    private var shown = false
     private let store: HostStore
     private let identity: @MainActor () throws -> DeviceKeys
     /// Watches the network while the app is active.
@@ -86,6 +88,7 @@ final class AppModel: PushHosts {
 
     func becameActive() {
         active = true
+        shown = true
         watchNetwork()
         for h in hosts {
             h.start()
@@ -95,8 +98,17 @@ final class AppModel: PushHosts {
         push.becameActive()
     }
 
+    /// The scene is covered but the app still runs: each Mac counts it out of the foreground
+    /// until it is active again.
+    func becameInactive() {
+        guard shown else { return }
+        shown = false
+        for h in hosts { h.tellForeground() }
+    }
+
     func enteredBackground() {
         active = false
+        shown = false
         monitor?.cancel()
         monitor = nil
         network = nil
@@ -203,7 +215,7 @@ final class AppModel: PushHosts {
             guard let self else { return }
             Task { await self.notifier.settled(entry, result) }
         }
-        connection.foreground = { [weak self] in self?.active == true }
+        connection.foreground = { [weak self] in self?.shown == true }
         let id = connection.id
         connection.preferences = { (Settings.shared.prefsToSend(), Settings.shared.prefsSent(to: id)) }
         connection.preferencesStored = { Settings.shared.setPrefsSent($0, to: id) }

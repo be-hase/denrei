@@ -572,7 +572,8 @@ public enum SessionRules {
     /// rule that isn't shown must not be granted unseen.
     private static func lines(suggestion: JSONValue) -> [String] {
         guard case .object(let o) = suggestion else { return [suggestion.compactJSON] }
-        let behavior = o["behavior"].flatMap(\.text)
+        // Only values known exactly (one masked, for example, isn't).
+        let behavior = o["behavior"].flatMap(\.text).flatMap { ["allow", "deny", "ask"].contains($0) ? $0 : nil }
         switch o["type"].flatMap(\.text) {
         case "addRules" where behavior == "allow":
             guard let rules = rules(o) else { return [suggestion.compactJSON] }
@@ -593,9 +594,10 @@ public enum SessionRules {
             return dirs.map { "Access to \($0)" }
         case "removeDirectories":
             guard let dirs = directories(o) else { return [suggestion.compactJSON] }
-            return dirs.map { "No more access to \($0)" }
+            return dirs.map { "Removes the added directory \($0)" }
         case "setMode":
-            guard let mode = o["mode"].flatMap(\.text) else { return [suggestion.compactJSON] }
+            let modes = ["default", "acceptEdits", "plan", "bypassPermissions", "dontAsk"]
+            guard let mode = o["mode"].flatMap(\.text), modes.contains(mode) else { return [suggestion.compactJSON] }
             return ["Mode: \(mode)"]
         default:
             return [suggestion.compactJSON]
