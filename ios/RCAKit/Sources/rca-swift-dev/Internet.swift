@@ -1,6 +1,8 @@
 import CryptoKit
 import Foundation
+import Network
 import RCAKit
+import Synchronization
 
 // The internet path of rca-swift-dev: offers go through the gateway, and the pushes the
 // device receives come in on stdin.
@@ -34,12 +36,20 @@ func internetPath(gateway url: String, config: String?) -> InternetPath {
 }
 
 /// Reads the pushes the device receives from stdin, and hands answers and rejections from the
-/// host whose pinned key is `hostKey` to `path`. Other messages are printed as skipped.
-func readPushes(into path: InternetPath, hostKey: P256.Signing.PublicKey, keys: SoftwareDeviceKeys) {
+/// host whose pinned key is `hostKey` to `path`. Other messages are printed as skipped. Lines
+/// starting with "/" go to `commands`, if given.
+func readPushes(
+    into path: InternetPath, hostKey: P256.Signing.PublicKey, keys: SoftwareDeviceKeys,
+    commands: AsyncStream<String>.Continuation? = nil
+) {
     Task.detached {
         var replay = ReplayGuard()
         do {
             for try await line in FileHandle.standardInput.bytes.lines {
+                if line.hasPrefix("/"), let commands {
+                    commands.yield(line.trimmingCharacters(in: .whitespaces))
+                    continue
+                }
                 guard let data = line.data(using: .utf8),
                       let userInfo = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
                       case .sealed(_, let sealed)? = PushPayload(userInfo)
@@ -73,27 +83,79 @@ func readPushes(into path: InternetPath, hostKey: P256.Signing.PublicKey, keys: 
         } catch {
             warn("stdin: \(error)")
         }
+        commands?.finish()
     }
 }
 
-func connectInternet(dir: String, gateway: String, config: String?) async {
+func connectInternet(dir: String, gateway: String, config: String?, switchTo local: NWEndpoint?) async {
     let identity = Identity.load(dir: dir)
     let (host, keys) = (identity.paired, identity.keys.deviceKeys)
     let path = internetPath(gateway: gateway, config: config)
-    readPushes(into: path, hostKey: host.key, keys: identity.keys)
+    let commands = local == nil ? nil : AsyncStream<String>.makeStream()
+    readPushes(into: path, hostKey: host.key, keys: identity.keys, commands: commands?.continuation)
     // The host may not have this device's latest address for answers yet.
     let reply = identity.push?.pending(for: host.id, owner: keys.signer.publicKey, now: unixNow())?.address
+    let hello = Hello(app: .init(version: "dev"))
+    let progress: @Sendable (InternetProgress) -> Void = { progress in printJSON(["progress": "\(progress)"]) }
+    let connected: ChannelSession.Connected
     do {
-        let connected = try await path.connect(to: host, keys: keys, hello: Hello(app: .init(version: "dev")), reply: reply) {
-            progress in printJSON(["progress": "\(progress)"])
-        }
-        if case .internet(let pair) = connected.path { printJSON(["open": printable(pair)]) }
-        print(printable(String(decoding: connected.welcome, as: UTF8.self)))
-        await connected.session.close()
-        exit(0)
+        connected = try await path.connect(to: host, keys: keys, hello: hello, reply: reply, progress: progress)
     } catch {
         fail("\(error)")
     }
+    if case .internet(let pair) = connected.path { printJSON(["open": printable(pair)]) }
+    print(printable(String(decoding: connected.welcome, as: UTF8.self)))
+    let session = connected.session
+    guard let local, let commands else {
+        await session.close()
+        exit(0)
+    }
+    // --switch: the channel stays, and moves between the paths on /resume.
+    let dropped = Mutex(false)
+    Task.detached {
+        while true {
+            do {
+                for try await json in session.messages { print(printable(String(decoding: json, as: UTF8.self))) }
+                exit(0)
+            } catch {
+                // Unless the channel ended: kept since /drop, or already moved by /resume.
+                // Dropped first: a /resume that ends meanwhile clears it once the channel moved.
+                let wasDropped = dropped.withLock { $0 }
+                let ended = await session.closeReason != nil
+                let kept = await session.kept
+                guard !ended, wasDropped || !kept else { fail("connection closed: \(error)") }
+                while dropped.withLock({ $0 }), await session.kept { try? await Task.sleep(for: .milliseconds(20)) }
+            }
+        }
+    }
+    for await line in commands.stream {
+        do {
+            switch line {
+            case "/quit":
+                await session.close()
+                exit(0)
+            case "/drop":
+                dropped.withLock { $0 = true }
+                await session.detach(.network("dropped"))
+            case "/resume local":
+                guard case .resumed = try await session.resume(at: local) else { fail("the daemon refused the resumption") }
+                dropped.withLock { $0 = false }
+                printJSON(["resumed": "local"])
+            case "/resume internet":
+                let reconnection = try await path.reconnect(
+                    to: host, keys: keys, hello: hello, reply: reply, kept: session, progress: progress)
+                guard case .resumed = reconnection else { fail("a new channel instead of the resumption") }
+                dropped.withLock { $0 = false }
+                printJSON(["resumed": "internet"])
+            default:
+                warn("with --switch: /drop, /resume local, /resume internet or /quit")
+            }
+        } catch {
+            fail("\(line): \(error)")
+        }
+    }
+    await session.close()
+    exit(0)
 }
 
 func pairInternet(link text: String, dir: String, name: String, gateway: String, config: String?) async {

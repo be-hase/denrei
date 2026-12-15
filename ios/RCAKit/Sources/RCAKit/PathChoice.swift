@@ -46,7 +46,13 @@ enum PathChoice {
             }
         }
 
-        func take() -> T? { state.withLock { $0.value.take() } }
+        /// The value, if one was kept; nothing can be kept after this.
+        func take() -> T? {
+            state.withLock { s in
+                s.claimed = true
+                return s.value.take()
+            }
+        }
     }
 
     /// Runs `local` at once and `internet` (if there is one) once `internetAfter` has passed
@@ -121,7 +127,11 @@ enum PathChoice {
             events.finish(.closed)
         }
         if let result { return result }
-        if Task.isCancelled { throw .closed }
+        if Task.isCancelled {
+            // A candidate that finished as the wait was given up: nobody takes it.
+            if let value = winner.take() { await discard(value) }
+            throw .closed
+        }
         throw best(local: localError, internet: internetError)
     }
 
@@ -154,12 +164,31 @@ extension ChannelSession {
         browsing timeout: Duration = browseTimeout, internetAfter: Duration = internetAfter,
         progress: @escaping @Sendable (InternetProgress) -> Void = { _ in }
     ) async throws(ConnectionError) -> Connected {
+        let reconnection = try await reconnect(
+            to: host, keys: keys, hello: hello, internet: internet, reply: reply, kept: nil, browsing: timeout,
+            internetAfter: internetAfter, progress: progress)
+        guard case .connected(let connected) = reconnection else { throw .unexpected("resumed no channel") }
+        return connected
+    }
+
+    /// As `connect(to:keys:hello:internet:...)`, but a candidate transport on either path
+    /// first tries to resume `kept`, a channel whose transport was lost
+    /// (docs/spec/06-security.md#channel-resumption): the first resumption to switch wins,
+    /// and `kept` goes on without `hello`. Once the host refuses it, `kept` has ended, and
+    /// candidates run the device handshake. A kept channel that isn't resumed this time
+    /// stays kept, unless it ended.
+    public static func reconnect(
+        to host: PairedHost, keys: DeviceKeys, hello: Hello, internet: InternetPath?, reply: Signed? = nil,
+        kept: ChannelSession?, browsing timeout: Duration = browseTimeout, internetAfter: Duration = internetAfter,
+        progress: @escaping @Sendable (InternetProgress) -> Void = { _ in }
+    ) async throws(ConnectionError) -> Reconnection {
+        let kept = await Kept(kept)
         let fallback = host.lastAddress.flatMap { NWEndpoint(hostPort: $0) }
         let reachable = internet != nil && host.usableHostPush(device: keys.signer.publicKey) != nil
         let canBrowse = host.discoveryKey != nil || fallback != nil
-        let internetPath: (@Sendable () async throws(ConnectionError) -> Opened)? = if let internet, reachable {
-            { () throws(ConnectionError) -> Opened in
-                try await internet.handshake(to: host, keys: keys, reply: reply, progress: progress)
+        let internetPath: (@Sendable () async throws(ConnectionError) -> Established)? = if let internet, reachable {
+            { () throws(ConnectionError) -> Established in
+                try await internet.establish(to: host, keys: keys, reply: reply, kept: kept, progress: progress)
             }
         } else {
             nil
@@ -167,9 +196,9 @@ extension ChannelSession {
         guard canBrowse || internetPath != nil else {
             throw .unexpected("this Mac can't be found on the local network until it is paired again")
         }
-        let (opened, _) = try await PathChoice.first(
+        let (established, _) = try await PathChoice.first(
             internetAfter: internetAfter,
-            local: { search throws(ConnectionError) -> Opened in
+            local: { search throws(ConnectionError) -> Established in
                 guard canBrowse else { throw .notFound }
                 return try await LocalPath.first(
                     tags: Set(host.discoveryTags), timeout: timeout, fallback: fallback,
@@ -178,7 +207,7 @@ extension ChannelSession {
                     if case .service = endpoint { search.found() }
                     do throws(ConnectionError) {
                         let transport = try await TCPTransport.connect(to: endpoint)
-                        return try await handshake(to: host, keys: keys, over: transport, path: .local)
+                        return try await establish(to: host, keys: keys, over: transport, path: .local, kept: kept)
                     } catch {
                         search.failed()
                         throw error
@@ -186,7 +215,33 @@ extension ChannelSession {
                 }
             },
             internet: internetPath,
-            discard: { await $0.session.close() })
-        return try await welcome(opened, hello: hello)
+            discard: { await $0.discard() })
+        switch established {
+        case .opened(let opened): return .connected(try await welcome(opened, hello: hello))
+        case .resumed(let moved): return .resumed(moved)
+        }
+    }
+
+    /// Moves `session`, on the internet path, to the local network once the host shows up
+    /// there (docs/spec/04-transport.md#connection-lifecycle-device): looks for the host's
+    /// discovery tags for `browsing`, and resumes the channel on the first candidate that
+    /// answers. Until R3 the internet transport carries the channel. Throws `.notFound` when
+    /// no candidate showed up; a refusal ends the channel, as any refused resumption does.
+    public static func moveToLocal(
+        _ session: ChannelSession, host: PairedHost, browsing timeout: Duration = browseTimeout
+    ) async throws(ConnectionError) -> Moved {
+        guard host.discoveryKey != nil else { throw .notFound }
+        guard let kept = await Kept(session, attached: true) else { throw .closed }
+        return try await LocalPath.first(tags: Set(host.discoveryTags), timeout: timeout) {
+            endpoint throws(ConnectionError) in
+            let transport = try await TCPTransport.connect(to: endpoint)
+            switch try await session.move(over: transport, epoch: kept.epoch) {
+            case .moved(let link):
+                return Moved(session: session, address: transport.remoteAddress, path: .local, link: link)
+            case .refused(let why):
+                transport.close(.closed)
+                throw .channel(.aborted(why))
+            }
+        }
     }
 }

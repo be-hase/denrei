@@ -225,15 +225,33 @@ public final class InternetPath: Sendable {
         to host: PairedHost, keys: DeviceKeys, hello: Hello, reply: Signed? = nil,
         progress: @escaping @Sendable (InternetProgress) -> Void = { _ in }
     ) async throws(ConnectionError) -> ChannelSession.Connected {
-        let opened = try await handshake(to: host, keys: keys, reply: reply, progress: progress)
-        return try await ChannelSession.welcome(opened, hello: hello)
+        let reconnection = try await reconnect(to: host, keys: keys, hello: hello, reply: reply, kept: nil, progress: progress)
+        guard case .connected(let connected) = reconnection else { throw .unexpected("resumed no channel") }
+        return connected
     }
 
-    /// The internet path up to the end of the channel handshake, which decides the winner
-    /// in device mode (docs/spec/04-transport.md#signaling).
-    func handshake(
-        to host: PairedHost, keys: DeviceKeys, reply: Signed?, progress: @escaping @Sendable (InternetProgress) -> Void
-    ) async throws(ConnectionError) -> ChannelSession.Opened {
+    /// As `connect`, but the data channel first resumes `kept`, a channel whose transport
+    /// was lost or is to move to this path (docs/spec/06-security.md#channel-resumption),
+    /// which then goes on without `hello`. Once the host refuses it, `kept` has ended, and
+    /// the channel handshake follows on the same data channel.
+    public func reconnect(
+        to host: PairedHost, keys: DeviceKeys, hello: Hello, reply: Signed? = nil, kept: ChannelSession?,
+        progress: @escaping @Sendable (InternetProgress) -> Void = { _ in }
+    ) async throws(ConnectionError) -> ChannelSession.Reconnection {
+        let kept = await ChannelSession.Kept(kept, attached: true)
+        switch try await establish(to: host, keys: keys, reply: reply, kept: kept, progress: progress) {
+        case .opened(let opened): return .connected(try await ChannelSession.welcome(opened, hello: hello))
+        case .resumed(let moved): return .resumed(moved)
+        }
+    }
+
+    /// The internet path up to the end of the channel handshake, or of the resumption of
+    /// `kept` on the data channel, which decides the winner in device mode
+    /// (docs/spec/04-transport.md#signaling).
+    func establish(
+        to host: PairedHost, keys: DeviceKeys, reply: Signed?, kept: ChannelSession.Kept?,
+        progress: @escaping @Sendable (InternetProgress) -> Void
+    ) async throws(ConnectionError) -> ChannelSession.Established {
         guard host.usableHostPush(device: keys.signer.publicKey) != nil else {
             throw .unexpected("the Mac hasn't given this device a push address yet")
         }
@@ -251,9 +269,10 @@ public final class InternetPath: Sendable {
                     throw .unexpected(error.description)
                 }
             } then: { transport, path throws(ConnectionError) in
-                try await ChannelSession.handshake(to: host, keys: keys, over: transport, path: .internet(path))
+                try await ChannelSession.establish(
+                    to: host, keys: keys, over: transport, path: .internet(path), kept: kept)
             }
-            if case .done(let opened) = outcome { return opened }
+            if case .done(let established) = outcome { return established }
         }
     }
 

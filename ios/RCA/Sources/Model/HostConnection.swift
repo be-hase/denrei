@@ -165,11 +165,28 @@ final class HostConnection: Identifiable {
 
     private let keys: DeviceKeys
     private var session: ChannelSession?
+    /// The channel whose transport was lost, kept to be resumed on the next try
+    /// (docs/spec/06-security.md#channel-resumption): after a brief drop, a change of network
+    /// or path, or a return from the background while it is still in memory.
+    private var kept: ChannelSession?
+    /// Messages the reader took off a channel while it drained before the background (they
+    /// are acknowledged), applied first when that channel is resumed.
+    private var held: (session: ChannelSession, messages: [Data])?
+    /// The last `stop`'s drain: a start waits for it, to resume the channel it keeps.
+    private var closing: Task<Void, Never>?
+    /// Counts the stops that don't keep the channel: one after a drain began overrules it.
+    private var discards = 0
+    /// While online over the internet: looks for the Mac on the local network, to move the
+    /// channel there.
+    private var lookingLocal: Task<Void, Never>?
     private var loop: Task<Void, Never>?
     /// Commands waiting for their result, by id; `attempt` tells a retry of the same command
     /// from an earlier try.
     private var pending: [String: (attempt: UInt64, waiter: CheckedContinuation<CommandResult, any Error>)] = [:]
     private var attempts: UInt64 = 0
+    /// The sends of commands waiting for their result, by id: one still waiting for room on
+    /// the channel is cancelled when its command is given up, so it never goes out.
+    private var sends: [String: (attempt: UInt64, task: Task<Void, Never>)] = [:]
     private var hostCursor: Int64?
     /// Between `welcome` and `caught_up`: events are history and don't change state.
     private var replaying = false
@@ -184,6 +201,8 @@ final class HostConnection: Identifiable {
 
     /// How long a command waits for its result.
     private static let resultTimeout: Duration = .seconds(30)
+    /// Over the internet path, the local network is searched for the Mac this often.
+    private static let lookLocalAgain: Duration = .seconds(30)
     /// How long a closing channel may take to tell the host the app left the foreground,
     /// and to send the outbox and read its results.
     private static let drainTime: Duration = .seconds(5)
@@ -249,10 +268,14 @@ final class HostConnection: Identifiable {
 
     /// Closes the connection (the app went to the background, or the host was removed). The
     /// task ends once the host was told and the channel closed. `sendOutbox`: what waits in
-    /// the outbox goes first, and its results are read, within the time left.
+    /// the outbox goes first, and its results are read, within the time left. `keep`: the
+    /// channel lets its transport go instead, and is kept to be resumed on the next start,
+    /// unless one has begun meanwhile.
     @discardableResult
-    func stop(sendOutbox: Bool = false) -> Task<Void, Never>? {
+    func stop(sendOutbox: Bool = false, keep: Bool = false) -> Task<Void, Never>? {
         wanted = false
+        if !keep { discards += 1 }
+        let discards = discards
         lastSend = nil
         prefsRetryTask?.cancel()
         prefsRetry = .seconds(2)
@@ -290,12 +313,46 @@ final class HostConnection: Identifiable {
                         try? await Task.sleep(for: .milliseconds(100))
                     }
                 }
-                reader?.cancel()
-                await session.close()
+                // Kept: the reader sees the transport go, and ends once it has taken what came
+                // before (held for the resumption). A start meanwhile waits for this, and
+                // resumes it; a stop that doesn't keep, since, closes it.
+                // Only once the reader has ended: one still holding a message it took would drop
+                // it, and the resumption wouldn't bring it again.
+                var kept = false
+                if keep {
+                    await session.detach(.closed)
+                    let ended = await withDeadline(Self.drainTime, fallback: false) {
+                        await reader?.value
+                        return true
+                    }
+                    if ended { kept = await session.kept }
+                }
+                if kept, self.discards == discards, self.session == nil, self.kept == nil {
+                    self.kept = session
+                } else {
+                    reader?.cancel()
+                    await session.close()
+                    if self.held?.session === session { self.held = nil }
+                }
                 if self.draining == drained { self.draining = nil }
             }
+            self.closing = closing
         } else {
             reader?.cancel()
+            // A try under way, which may be resuming the kept channel, ends first: one that
+            // resumed it meanwhile lets its transport go again, so the next start finds it
+            // kept. (Its resumption has a deadline, and stops when cancelled.)
+            if keep, kept != nil, let reader {
+                closing = Task { await reader.value }
+                self.closing = closing
+            }
+        }
+        lookingLocal?.cancel()
+        lookingLocal = nil
+        if !keep, let kept {
+            self.kept = nil
+            held = nil
+            Task { await kept.close() }
         }
         generation += 1
         session = nil
@@ -320,7 +377,13 @@ final class HostConnection: Identifiable {
         case .connecting, .online: guard interfaces else { return }
         }
         Log.shared.add("host \(id.prefix(6)): the network changed; connecting again")
-        stop()
+        if let session, state == .online {
+            // The reader sees the transport go, and the next try moves the channel to
+            // whichever path answers first.
+            Task { await session.detach(.network("the network changed")) }
+            return
+        }
+        stop(keep: true)
         start()
     }
 
@@ -355,6 +418,8 @@ final class HostConnection: Identifiable {
     }
 
     private func run(_ generation: Int) async {
+        // The channel the last stop drains is kept, or closed, first.
+        await closing?.value
         guard reachable else {
             // Nothing to look for on the network.
             guard generation == self.generation else { return }
@@ -372,12 +437,18 @@ final class HostConnection: Identifiable {
             do {
                 try await connectOnce(generation, online: &wasOnline, offered: offered)
             } catch let error as ConnectionError {
-                guard current(generation), error != .closed else { break }
+                guard current(generation) else { break }
                 retryAfter = error.retryAfter
-                failPending(error)
                 session = nil
                 path = nil
-                state = .failed(Self.explain(error))
+                if kept != nil, wasOnline {
+                    // The transport went, and the channel is kept: the next try resumes it,
+                    // and commands waiting for their results may still get them.
+                    state = .connecting
+                } else {
+                    if kept == nil { failPending(error) }
+                    state = .failed(Self.explain(error))
+                }
                 Log.shared.add("host \(id.prefix(6)): \(error.description)")
             } catch {
                 guard current(generation) else { break }
@@ -455,28 +526,84 @@ final class HostConnection: Identifiable {
             if progress == .offered { offered.set() }
             Task { @MainActor in self?.progressed(progress, generation) }
         }
-        let connected: ChannelSession.Connected
+        let kept = self.kept
+        let reconnection: ChannelSession.Reconnection
         if let connect {
-            connected = try await connect(host, keys, hello, progress)
+            reconnection = .connected(try await connect(host, keys, hello, progress))
         } else {
-            connected = try await ChannelSession.connect(
-                to: host, keys: keys, hello: hello, internet: internet, reply: pendingAddress?(), progress: progress)
+            do {
+                reconnection = try await ChannelSession.reconnect(
+                    to: host, keys: keys, hello: hello, internet: internet, reply: pendingAddress?(), kept: kept,
+                    progress: progress)
+            } catch {
+                // Refused by the host, or ended otherwise: the next try runs the handshake.
+                if let kept {
+                    let ended = await kept.closeReason != nil
+                    if ended, self.kept === kept { self.kept = nil }
+                }
+                throw error
+            }
         }
-        let session = connected.session
-        defer { Task { await session.close() } }
-        guard current(generation) else { throw ConnectionError.closed }
+        let session: ChannelSession
+        let welcome: Data?
+        let (address, channelPath): (String?, ChannelPath)
+        switch reconnection {
+        case .resumed(let moved):
+            (session, welcome, address, channelPath) = (moved.session, nil, moved.address, moved.path)
+        case .connected(let connected):
+            (session, welcome, address, channelPath) = (connected.session, connected.welcome, connected.address, connected.path)
+            if let kept, current(generation) {
+                // A new channel instead: the kept one has ended, and with it the results
+                // still to come on it.
+                if self.kept === kept { self.kept = nil }
+                held = nil
+                Task { await kept.close() }
+                failPending(ConnectionError.disconnected)
+            }
+        }
+        /// The channel lost its transport and is kept: not closed here.
+        var keepSession = false
+        defer { if !keepSession { Task { await session.close() } } }
+        guard current(generation) else {
+            if case .resumed(let moved) = reconnection {
+                // Resumed after all, but stopped meanwhile: kept again, or closed by `stop`.
+                keepSession = true
+                await moved.detach()
+            }
+            throw ConnectionError.closed
+        }
         self.session = session
-        path = connected.path
+        path = channelPath
         note = nil
-        Log.shared.add("host \(id.prefix(6)): connected (\(connected.path.logged))")
         unstored = false
         // Found here: the next search tries this address if no tag answers. Only a cache: if
         // it can't be stored, that is logged and nothing else changes. The internet path has
         // no such address.
-        if host.update(reachedAt: connected.address) { storeCache() }
-        handle(connected.welcome)
-        try endIfUnstored(&online)
+        if host.update(reachedAt: address) { storeCache() }
+        if let welcome {
+            Log.shared.add("host \(id.prefix(6)): connected (\(channelPath.logged))")
+            handle(welcome)
+            try endIfUnstored(&online)
+        } else {
+            Log.shared.add("host \(id.prefix(6)): resumed (\(channelPath.logged))")
+            self.kept = nil
+            state = .online
+            // What the drain took off this channel before the background, in order.
+            if let held, held.session === session {
+                self.held = nil
+                for data in held.messages {
+                    handle(data)
+                    try endIfUnstored(&online)
+                }
+            }
+            if !replaying { resumed() }
+        }
         if state == .online { online = true }
+        lookForLocal(session, generation)
+        defer {
+            lookingLocal?.cancel()
+            lookingLocal = nil
+        }
         let reoffer = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: Self.offerAgain)
@@ -484,10 +611,97 @@ final class HostConnection: Identifiable {
             }
         }
         defer { reoffer.cancel() }
-        for try await data in session.messages {
+        while true {
+            do {
+                try await read(session, generation, online: &online)
+                break
+            } catch let lost as Lost {
+                // A move to the local network under way ends first: the channel either runs
+                // there, and the messages go on, or is kept for the next try.
+                if let looking = lookingLocal {
+                    lookingLocal = nil
+                    looking.cancel()
+                    await looking.value
+                }
+                guard current(generation) else {
+                    // Stopped meanwhile: `stop` keeps the channel, or closes it.
+                    keepSession = true
+                    throw lost.error
+                }
+                if await session.kept {
+                    keepSession = true
+                    if current(generation) {
+                        self.kept = session
+                        self.session = nil
+                    }
+                } else if await session.closeReason == nil, current(generation) {
+                    // Moved to the local network meanwhile: the messages go on.
+                    continue
+                }
+                throw lost.error
+            }
+        }
+        throw await session.closeReason ?? ConnectionError.closed
+    }
+
+    /// The channel's transport was lost (or it ended) while reading.
+    private struct Lost: Error {
+        let error: ConnectionError
+    }
+
+    /// While the channel runs over the internet path, looks for the Mac on the local
+    /// network now and then, and moves the channel there once it shows up
+    /// (docs/spec/04-transport.md#connection-lifecycle-device).
+    private func lookForLocal(_ session: ChannelSession, _ generation: Int) {
+        lookingLocal?.cancel()
+        lookingLocal = nil
+        guard case .internet? = path else { return }
+        lookingLocal = Task { [weak self] in
+            while !Task.isCancelled {
+                // The host as it is now: its discovery key may have been rotated meanwhile.
+                guard let host = self?.host else { return }
+                if host.discoveryKey != nil {
+                    do {
+                        let moved = try await ChannelSession.moveToLocal(session, host: host)
+                        self?.movedToLocal(moved, generation)
+                        return
+                    } catch {}
+                }
+                do { try await Task.sleep(for: Self.lookLocalAgain) } catch { return }
+            }
+        }
+    }
+
+    private func movedToLocal(_ moved: ChannelSession.Moved, _ generation: Int) {
+        // Even once the look was called off: the channel runs there now.
+        guard generation == self.generation, session === moved.session else { return }
+        path = moved.path
+        if host.update(reachedAt: moved.address) { storeCache() }
+        Log.shared.add("host \(id.prefix(6)): moved to the local network")
+    }
+
+    /// What `caught_up` starts that a resumed channel goes on with: the host is told whether
+    /// the app shows events, and uploads, the outbox and preferences go out again.
+    private func resumed() {
+        tellForeground()
+        for model in sessions.values { model.images.resume(to: self) }
+        launchDraft?.images.resume(to: self)
+        offerAddress()
+        flushOutbox()
+        sendPreferences()
+    }
+
+    /// Reads the channel's messages until it ends or its transport goes.
+    private func read(_ session: ChannelSession, _ generation: Int, online: inout Bool) async throws {
+        var messages = session.messages.makeAsyncIterator()
+        while true {
+            let next: Data?
+            do throws(ConnectionError) { next = try await messages.next() } catch { throw Lost(error: error) }
+            guard let data = next else { return }
             if draining == generation, !Task.isCancelled {
                 // Only results of outbox commands (one sent as a push is confirmed once, here),
-                // and approvals resolved, which notifications must no longer answer.
+                // and approvals resolved, which notifications must no longer answer. The rest
+                // waits for the channel's resumption: it won't come again.
                 switch try? ServerMessage(json: data) {
                 case .result(let r)?:
                     if let command = lateLaunchCommand(r) {
@@ -495,11 +709,14 @@ final class HostConnection: Identifiable {
                     } else if let id = r.id ?? (r.commandID.isEmpty ? nil : r.commandID) {
                         if lateResult?(r) != true { settled(id, r) }
                     }
+                    continue
                 case .event(let e)?:
                     if case .approvalResolved(let n, _, _) = e.body { approvalResolved?(e.s, n) }
                 default:
                     break
                 }
+                if held?.session !== session { held = (session, []) }
+                held?.messages.append(data)
                 continue
             }
             guard current(generation) else { throw ConnectionError.closed }
@@ -507,7 +724,6 @@ final class HostConnection: Identifiable {
             try endIfUnstored(&online)
             if state == .online { online = true }
         }
-        throw await session.closeReason ?? ConnectionError.closed
     }
 
     /// Ends the channel once host details from it couldn't be stored (they were rolled
@@ -1117,10 +1333,10 @@ final class HostConnection: Identifiable {
 
     /// Sends a command and waits for its result; throws when it fails or the connection ends.
     /// A retry with the same `commandID` gets the same result, and isn't run again.
+    /// `allowed` is asked right before the channel seals it (once there is room, and its
+    /// turn has come): without it, nothing is sent (`NotSent`). `handedOff` is called once
+    /// it was: a command that failed without it was never sent.
     @discardableResult
-    /// `handedOff` is called when the command is given to the channel: a command that failed
-    /// without it was never sent. `allowed` is asked right before that: without it, nothing
-    /// is sent (`NotSent`).
     func send(
         _ op: Command.Op, commandID: String = UUIDv7.make(), sentAt: Date = .now,
         handedOff: @escaping @MainActor () -> Void = {}, allowed: @escaping @MainActor () -> Bool = { true }
@@ -1132,12 +1348,12 @@ final class HostConnection: Identifiable {
         }
         let result: CommandResult
         do {
-            result = try await send(json: {
-                guard allowed() else { return nil }
+            result = try await send(json: { json }, id: command.id ?? command.commandID, claim: {
+                guard allowed() else { return false }
                 handedOff()
                 if case .launchStart = op { self.sentLaunch(commandID) }
-                return json
-            }, id: command.id ?? command.commandID)
+                return true
+            })
         } catch is Skipped {
             throw NotSent()
         }
@@ -1146,9 +1362,11 @@ final class HostConnection: Identifiable {
     }
 
     /// Sends a command as JSON, whose `id` is `id`, and waits for its result, ok or not. The
-    /// JSON is taken when the command's turn comes; without it, nothing is sent (`Skipped`).
+    /// JSON is taken when the command's turn comes, and is to be the same when the channel
+    /// is about to seal it, with `claim` true; otherwise nothing is sent (`Skipped`).
     private func send(
-        json: @escaping @MainActor () -> Data?, id: String, written: @escaping @MainActor () -> Void = {}
+        json: @escaping @MainActor () -> Data?, id: String, claim: @escaping @MainActor () -> Bool = { true },
+        written: @escaping @MainActor () -> Void = {}
     ) async throws -> CommandResult {
         guard let session, state == .online else { throw ConnectionError.notConnected }
         return try await withCheckedThrowingContinuation { (c: CheckedContinuation<CommandResult, any Error>) in
@@ -1157,32 +1375,51 @@ final class HostConnection: Identifiable {
             pending[id] = (attempt, c)
             // After the previous command, so a Stop never overtakes an instruction sent before it.
             let previous = lastSend
-            lastSend = Task {
+            let sending = Task {
+                defer { if self.sends[id]?.attempt == attempt { self.sends[id] = nil } }
                 await previous?.value
                 // Given up meanwhile (timed out, or the connection stopped): not sent.
                 guard self.pending[id]?.attempt == attempt else { return }
-                guard let json = json() else {
+                guard let data = json() else {
                     self.pending.removeValue(forKey: id)?.waiter.resume(throwing: Skipped())
                     return
                 }
                 do {
-                    try await session.send(json: json)
+                    // Asked again once the channel can take it: waiting for room, or for a
+                    // move to another transport, may take a while.
+                    let sent = try await session.send(json: data, if: { @MainActor [weak self] in
+                        guard let self, self.pending[id]?.attempt == attempt, json() == data else { return false }
+                        return claim()
+                    })
+                    guard sent else {
+                        guard self.pending[id]?.attempt == attempt else { return }
+                        self.pending.removeValue(forKey: id)?.waiter.resume(throwing: Skipped())
+                        return
+                    }
                     written()
                 } catch {
                     guard self.pending[id]?.attempt == attempt else { return }
                     self.pending.removeValue(forKey: id)?.waiter.resume(throwing: error)
                 }
             }
+            lastSend = sending
+            sends[id] = (attempt, sending)
             Task {
                 try? await Task.sleep(for: Self.resultTimeout)
                 // This try's, not a later one's of the same command.
                 guard self.pending[id]?.attempt == attempt else { return }
                 self.pending.removeValue(forKey: id)?.waiter.resume(throwing: ConnectionError.timeout("the result"))
+                // Still waiting for room on the channel: it doesn't go out after all.
+                sending.cancel()
+                if self.sends[id]?.attempt == attempt { self.sends[id] = nil }
             }
         }
     }
 
     private func failPending(_ error: any Error) {
+        // A send still waiting for room doesn't go out after its caller was told it failed.
+        for (_, send) in sends { send.task.cancel() }
+        sends.removeAll()
         let waiters = pending
         pending.removeAll()
         for (_, w) in waiters { w.waiter.resume(throwing: error) }

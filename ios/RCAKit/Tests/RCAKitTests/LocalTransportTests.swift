@@ -112,12 +112,12 @@ final class LoopbackListener: @unchecked Sendable {
         let hello = try #require(try channel.open(try await server.receive()))
         #expect(String(decoding: hello, as: UTF8.self).contains(#""t":"hello""#))
         try server.send(try channel.seal(SessionTests.welcome))
-        try server.send(try channel.seal(Data(#"{"t":"event"}"#.utf8)))
+        try server.send(try channel.seal(Data(#"{"t":"note"}"#.utf8)))
         let c = try await connected
         #expect(c.welcome == SessionTests.welcome)
         #expect(c.address == "127.0.0.1:\(listener.port)")
         var messages = c.session.messages.makeAsyncIterator()
-        #expect(try await messages.next() == Data(#"{"t":"event"}"#.utf8))
+        #expect(try await messages.next() == Data(#"{"t":"note"}"#.utf8))
         server.close(.closed)
         await #expect(throws: ConnectionError.disconnected) { _ = try await messages.next() }
     }

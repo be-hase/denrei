@@ -232,6 +232,9 @@ final class Inbox<Element: Sendable>: Sendable {
 
     var ended: ConnectionError? { state.withLock { $0.end } }
 
+    /// The size of the items waiting, by `size`.
+    var bytes: Int { state.withLock { $0.bytes } }
+
     /// The next item, or the reason the source ended. A cancelled wait throws `.closed`.
     func next() async throws(ConnectionError) -> Element {
         let result = await withTaskCancellationHandler {

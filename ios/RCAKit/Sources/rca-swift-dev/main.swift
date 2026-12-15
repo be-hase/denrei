@@ -18,7 +18,7 @@
 //       internet path only, as the app does when the pairing tag isn't on the network: it
 //       sends a pair.offer with the link's pairing address through the gateway, and reads the
 //       pushes the device receives, one APNs payload as a JSON line each, from stdin.
-//   rca-swift-dev connect --dir <dir> [--addr <host:port>] [--session <id>]
+//   rca-swift-dev connect --dir <dir> [--addr <host:port>] [--session <id>] [--raw]
 //       Connects as the paired device and sends hello. Every message from the daemon is
 //       printed as one JSON line. Each line read from stdin is sent as prompt.send to the
 //       session given with --session, except for these, which launch sessions:
@@ -56,18 +56,29 @@
 //                                   (from the paired host, at most an hour old) and prints
 //                                   "opened <json>" with its t, id, s and at, or "open
 //                                   failed: <why>"
+//       and these, for channel resumption:
+//         /drop                     lets the connection go without a word, as a broken one
+//                                   does; the channel is kept
+//         /resume                   resumes the channel on a new connection (to --addr, or
+//                                   where the Mac was reached), without a handshake, and
+//                                   prints {"resumed": "local"}; exits non-zero if refused
 //       (a path, query, file or id has no spaces)
 //       "/quit" or the end of stdin exits. Exits non-zero
 //       when the connection ends otherwise (the daemon closes it, the device is revoked).
 //       The Mac app's push address for the device (welcome and host updates) is kept and
 //       acknowledged.
 //   rca-swift-dev connect --internet --dir <dir> --gateway <url> [--rtc-config <json>]
+//                 [--switch --addr <host:port>]
 //       Connects as the paired device over the internet path only: sends an rtc.offer through
 //       the gateway with the Mac app's address for the device, and reads the pushes the
 //       device receives, one APNs payload as a JSON line each, from stdin. Prints
 //       {"open": <candidate pair>} when the data channel opens, then the welcome, and exits.
 //       --rtc-config is the rca-rtc configuration as JSON ({"stun": [...], "interfaces":
-//       [...]}, and the switches of a test build of rca-rtc).
+//       [...]}, and the switches of a test build of rca-rtc). With --switch, it stays,
+//       printing every message, and takes these lines from stdin as well: /drop (lets the
+//       transport go without a word), /resume local (to --addr) and /resume internet (on a
+//       new data channel), which move the channel without a handshake and print
+//       {"resumed": "local"} or {"resumed": "internet"}, and /quit.
 //   rca-swift-dev push <message-json> --dir <dir> [--gateway <url>] [--urgent true|false]
 //                 [--address <body.sig>]
 //       Seals a message to the paired host as the device and wraps it as a sealed push
@@ -106,6 +117,7 @@ import Foundation
 import Network
 import os
 import RCAKit
+import Synchronization
 
 setvbuf(stdout, nil, _IOLBF, 0)
 
@@ -133,8 +145,9 @@ let usage = """
                          [--topic <bundle id>]
            rca-swift-dev pair <link> --dir <dir> [--addr <host:port>] [--name <name>]
                          [--internet --gateway <url> [--rtc-config <json>]]
-           rca-swift-dev connect --dir <dir> [--addr <host:port>] [--session <id>]
+           rca-swift-dev connect --dir <dir> [--addr <host:port>] [--session <id>] [--raw]
            rca-swift-dev connect --internet --dir <dir> --gateway <url> [--rtc-config <json>]
+                                 [--switch --addr <host:port>]
            rca-swift-dev push <message-json> --dir <dir> [--gateway <url>] [--urgent true|false]
                          [--address <body.sig>]
            rca-swift-dev receive <push-json> --dir <dir>
@@ -202,8 +215,9 @@ func parse(_ args: ArraySlice<String>) -> (positional: [String], options: [Strin
     var options: [String: String] = [:]
     var rest = args
     while let arg = rest.popFirst() {
-        if arg == "--internet" {
-            options["internet"] = "true"
+        if arg == "--internet" || arg == "--raw" || arg == "--switch" {
+            // --raw: messages are printed as they come in any case.
+            options[String(arg.dropFirst(2))] = "true"
         } else if arg.hasPrefix("--") {
             guard let value = rest.popFirst() else { fail("\(arg) needs a value\n\(usage)") }
             options[String(arg.dropFirst(2))] = value
@@ -348,6 +362,8 @@ func connect(dir: String, at endpoint: NWEndpoint?, session target: String?) asy
 
     let (paired, deviceKeys) = (identity.paired, identity.keys)
     let waiting = Waiting()
+    /// The connection was let go with /drop: the channel waits for /resume.
+    let dropped = Mutex(false)
     /// Sends `op` and waits for its result (the message loop hands it over).
     let request: AttachmentTransfer.Send = { op in
         let command = Command(op)
@@ -362,6 +378,24 @@ func connect(dir: String, at endpoint: NWEndpoint?, session target: String?) asy
                 let text = line.trimmingCharacters(in: .whitespaces)
                 if text.isEmpty { continue }
                 if text == "/quit" { break }
+                if text == "/drop" {
+                    dropped.withLock { $0 = true }
+                    await session.detach(.network("dropped"))
+                    continue
+                }
+                if text == "/resume" {
+                    guard let at = endpoint ?? connected.address.flatMap({ NWEndpoint(hostPort: $0) }) else {
+                        warn("/resume needs --addr")
+                        continue
+                    }
+                    switch try await session.resume(at: at) {
+                    case .resumed:
+                        dropped.withLock { $0 = false }
+                        printJSON(["resumed": "local"])
+                    case .refused(let why): fail("the daemon refused the resumption: \(why)")
+                    }
+                    continue
+                }
                 let words = text.split(separator: " ").map(String.init)
                 if let name = words.first, liveActivityCommands.contains(name) {
                     if let op = liveActivityOp(words, host: paired, keys: deviceKeys) {
@@ -470,20 +504,31 @@ func connect(dir: String, at endpoint: NWEndpoint?, session target: String?) asy
         exit(0)
     }
 
-    do {
-        for try await json in session.messages {
-            let message: ServerMessage
-            do { message = try ServerMessage(json: json) } catch { fail("bad message from the daemon: \(error)") }
-            if case .host(let update) = message {
-                // A device was revoked at the Mac (the tags change), or the Mac app has a new
-                // push address for this device.
-                await take(discoveryKey: update.discoveryKey, push: update.push)
+    while true {
+        do {
+            for try await json in session.messages {
+                let message: ServerMessage
+                do { message = try ServerMessage(json: json) } catch { fail("bad message from the daemon: \(error)") }
+                if case .host(let update) = message {
+                    // A device was revoked at the Mac (the tags change), or the Mac app has a new
+                    // push address for this device.
+                    await take(discoveryKey: update.discoveryKey, push: update.push)
+                }
+                print(printable(String(decoding: json, as: UTF8.self)))
+                if case .result(let r) = message, let id = r.id { await waiting.resolve(id, r) }
             }
-            print(printable(String(decoding: json, as: UTF8.self)))
-            if case .result(let r) = message, let id = r.id { await waiting.resolve(id, r) }
+            break
+        } catch {
+            // Let go with /drop, and the channel is kept: the messages go on once /resume has
+            // moved it. A connection lost otherwise ends the client.
+            // Unless the channel ended: kept since /drop, or already moved by /resume.
+            // Dropped first: a /resume that ends meanwhile clears it once the channel moved.
+            let wasDropped = dropped.withLock { $0 }
+            let ended = await session.closeReason != nil
+            let kept = await session.kept
+            guard !ended, wasDropped || !kept else { fail("connection closed: \(error)") }
+            while dropped.withLock({ $0 }), await session.kept { try? await Task.sleep(for: .milliseconds(20)) }
         }
-    } catch {
-        fail("connection closed: \(error)")
     }
     exit(0)
 }
@@ -778,7 +823,9 @@ case "pair" where positional.count == 2:
     await pair(link: positional[1], dir: dir, at: endpoint, name: options["name"] ?? "rca-swift-dev")
 case "connect" where positional.count == 1 && options["internet"] != nil:
     guard let gateway = options["gateway"] else { fail("--internet needs --gateway\n\(usage)") }
-    await connectInternet(dir: dir, gateway: gateway, config: options["rtc-config"])
+    if options["switch"] != nil, endpoint == nil { fail("--switch needs --addr\n\(usage)") }
+    await connectInternet(
+        dir: dir, gateway: gateway, config: options["rtc-config"], switchTo: options["switch"] != nil ? endpoint : nil)
 case "connect" where positional.count == 1:
     await connect(dir: dir, at: endpoint, session: options["session"])
 case "push" where positional.count == 2:

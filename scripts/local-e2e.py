@@ -167,7 +167,7 @@ def resume_mid_stream(daemon, device):
     read_until(client, device.welcomed, "the welcome")
     hook(daemon, "UserPromptExpansion", {"command_name": "rca:on", "prompt": "/rca:on", "prompt_id": "p0"})
     hook(daemon, "UserPromptSubmit", {"prompt": "/rca:on", "prompt_id": "p0"})
-    seqs, tools, seen = [], [], {"resumed": False}
+    seqs, tools, seen = [], [], {"resumed": False, "last": False}
 
     def session_event(line):
         if line.startswith("{"):
@@ -206,8 +206,9 @@ def resume_mid_stream(daemon, device):
             seqs.append(msg["seq"])
             if msg.get("kind") == "tool.finished":
                 tools.append(msg.get("tool_use_id"))
-            return seen["resumed"] and msg.get("tool_use_id") == "t-last"
-        return False
+            seen["last"] = seen["last"] or msg.get("tool_use_id") == "t-last"
+        # A client may print what it reads and what it did in either order.
+        return seen["resumed"] and seen["last"]
 
     read_until(client, until_last, "the events after the resumption")
     assert seqs == list(range(seqs[0], seqs[0] + len(seqs))), seqs

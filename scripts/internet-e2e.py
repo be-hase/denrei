@@ -28,8 +28,8 @@ gateway checks).
 It pairs the device over the local path, then checks that the device's `rtc.offer`, sent
 through the gateway, gets an `rtc.answer` back the same way, that the data channel opens and
 carries the channel handshake to a `welcome`, and that the daemon's status and `rca doctor`
-report the internet path's last attempt. With the Rust device it then moves a channel between
-the paths while events stream: from the internet path to the local one, and after a broken
+report the internet path's last attempt. It then moves a channel between the paths while
+events stream: from the internet path to the local one, and after a broken
 connection back to a new data channel, each time without a handshake, and checks that every
 event arrives once, in order.
 
@@ -179,16 +179,25 @@ def write_line(proc, line):
 
 
 def feed(proc, gateway, token):
-    """Plays the device's APNs: every push for `token` goes to `proc`'s stdin while it runs."""
+    """Plays the device's APNs: every push for `token` goes to `proc`'s stdin while it runs.
+    Returns a function that stops the feeder and waits until it has."""
+    stopped = threading.Event()
+
     def run():
-        while proc.poll() is None:
+        while proc.poll() is None and not stopped.is_set():
             payload = gateway.take(token, 0.5)
             if payload is not None:
                 try:
                     write_line(proc, json.dumps(payload))
                 except (BrokenPipeError, ValueError):
                     return
-    threading.Thread(target=run, daemon=True).start()
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+
+    def stop():
+        stopped.set()
+        thread.join()
+    return stop
 
 
 def confirm_pairing(pair, dev, prefix):
@@ -238,6 +247,13 @@ def switch_paths(daemon, gateway, dev_env, token):
     post(gateway.url, json.loads(read_until(client, lambda l: l.startswith('{"push"'), "the offer"))["push"])
     feed(client, gateway, token)
     read_until(client, lambda l: l.startswith('{"welcome"'), "the welcome", seconds=40)
+    move_mid_stream(daemon, gateway, client, handshakes, posts_offers=True)
+
+
+def move_mid_stream(daemon, gateway, client, handshakes, posts_offers):
+    """Moves the channel of `client`, open on the internet path, to the local path and back
+    while events stream. `posts_offers`: the client prints its offers for the script to post
+    (the Swift client posts its own)."""
     hook(daemon, "UserPromptExpansion", {"command_name": "rca:on", "prompt": "/rca:on", "prompt_id": "p0"})
     hook(daemon, "UserPromptSubmit", {"prompt": "/rca:on", "prompt_id": "p0"})
     seqs, finished = [], []
@@ -270,8 +286,9 @@ def switch_paths(daemon, gateway, dev_env, token):
     time.sleep(0.5)
     tools(range(20, 25))
     write_line(client, "/resume internet")
-    offer = read_until(client, collect(lambda m: "push" in m), "the second offer")
-    post(gateway.url, json.loads(offer)["push"])
+    if posts_offers:
+        offer = read_until(client, collect(lambda m: "push" in m), "the second offer")
+        post(gateway.url, json.loads(offer)["push"])
     read_until(client, collect(lambda m: m.get("resumed") == "internet"), "the move back to the internet path",
                seconds=40)
     tools(range(25, 30))
@@ -310,8 +327,9 @@ def swift_device(work, daemon, gateway):
         assert "pa=" in link, f"the link has no pairing address: {link}"
         dev = spawn([SWIFT, "pair", link, "--internet", "--gateway", gateway.url, "--rtc-config", RTC_CONFIG,
                      "--dir", d, "--name", "e2e-swift"], env)
-        feed(dev, gateway, token)
+        stop_pair_feeding = feed(dev, gateway, token)
         confirm_pairing(pair, dev, "Words:")
+        stop_pair_feeding()
         print("paired over the internet path: pair.offer, its answer, and the pairing handshake on the data channel")
         status = daemon.control({"type": "app", "cmd": "status"})["output"]["internet"]
         assert status["last"]["mode"] == "pairing" and status["last"]["result"] == "connected", status
@@ -322,7 +340,7 @@ def swift_device(work, daemon, gateway):
 
     client = spawn([SWIFT, "connect", "--internet", "--dir", d, "--gateway", gateway.url,
                     "--rtc-config", RTC_CONFIG], env)
-    feed(client, gateway, token)
+    stop_feeding = feed(client, gateway, token)
     read_until(client, lambda l: '"offer.sent"' in l, "the offer")
     print("the device's rtc.offer went through the gateway to the Mac app")
     opened = read_until(client, lambda l: l.startswith('{"open"'), "the data channel", seconds=30)
@@ -331,6 +349,15 @@ def swift_device(work, daemon, gateway):
     assert welcome["t"] == "welcome", welcome
     assert client.wait(timeout=10) == 0, client.stdout.read()
     print("the channel handshake ran on the data channel, and the device got its welcome")
+
+    # The first client's feeder takes no push meant for the next one.
+    stop_feeding()
+    handshakes = daemon.log_text().count("device connected")
+    client = spawn([SWIFT, "connect", "--internet", "--dir", d, "--gateway", gateway.url,
+                    "--rtc-config", RTC_CONFIG, "--switch", "--addr", daemon.addr], env)
+    feed(client, gateway, token)
+    read_until(client, lambda l: '"t":"welcome"' in l, "the welcome", seconds=40)
+    move_mid_stream(daemon, gateway, client, handshakes, posts_offers=False)
 
 
 def main(work):

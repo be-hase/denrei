@@ -20,6 +20,37 @@ struct Vectors: Decodable {
         let record: Data
     }
 
+    struct Resumption: Decodable {
+        struct Lost: Decodable {
+            let dir: String
+            let plaintext: Data
+            let record: Data
+        }
+
+        struct Expect: Decodable {
+            let record: Data
+            let expect: String
+        }
+
+        let lost: [Lost]
+        let nD: Data
+        let nH: Data
+        let next_h: UInt64
+        let next_d: UInt64
+        let r1: Data
+        let r2: Data
+        let r3: Data
+        let r4: Data
+        let tr2: Data
+        let macH: Data
+        let macD: Data
+        let macA: Data
+        let resent_d2h: [Data]
+        let resent_h2d: [Data]
+        let gap_d2h: Expect
+        let forged_gap_d2h: Expect
+    }
+
     struct Handshake: Decodable {
         let mode: UInt8
         let name: String
@@ -42,6 +73,7 @@ struct Vectors: Decodable {
         let ticket: Data?
         let pairing_tag: String?
         let pairing_proof: Data?
+        let resumption: Resumption?
     }
 
     struct Sealed: Decodable {

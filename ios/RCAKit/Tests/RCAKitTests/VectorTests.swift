@@ -100,6 +100,12 @@ import Testing
         #expect(dc.peerAck == 2)
         #expect(hc.peerAck == 1)
 
+        if mode == .device {
+            try resumption(try #require(hs.resumption), dc: dc, hc: hc, deviceID: deviceID)
+        } else {
+            #expect(hs.resumption == nil)
+        }
+
         if mode == .pairing {
             let ticket = try #require(hs.ticket)
             #expect(LocalTags.pairing(ticket: ticket) == hs.pairing_tag)
@@ -111,6 +117,80 @@ import Testing
                 try PairingProof.verify(proof, deviceID: hostID, deviceKey: host.publicKey, th3: hc.th3)
             }
         }
+    }
+
+    /// A record in each direction is lost with the transport, and the channel resumes on
+    /// another: R1 to R4, the records each side sends again, and a gap after it.
+    func resumption(_ r: Vectors.Resumption, dc: Channel, hc: Channel, deviceID: KeyID) throws {
+        #expect(r.lost.map(\.dir) == ["d2h", "h2d"])
+        #expect(try dc.seal(r.lost[0].plaintext) == r.lost[0].record)
+        #expect(try hc.seal(r.lost[1].plaintext) == r.lost[1].record)
+
+        let d = DeviceResume.start(dc, deviceID: deviceID, nD: r.nD)
+        #expect(d.r1 == r.r1)
+        let peeked = try HostResume.peek(r1: d.r1)
+        #expect(peeked.deviceID == deviceID && peeked.channelID == dc.channelID)
+        let h = try HostResume.respond(hc, r1: d.r1, nH: r.nH)
+        #expect(h.r2 == r.r2)
+        let (r3, nextH, confirm) = try d.finish(dc, r2: r.r2)
+        #expect(r3 == r.r3 && nextH == r.next_h)
+        let (nextD, r4) = try h.finish(hc, r3: r.r3)
+        #expect(r4 == r.r4 && nextD == r.next_d)
+        try confirm.check(dc, r4: r.r4)
+
+        // The transcript and the MACs, recomputed independently of the resumption code.
+        let tr2 = Data(SHA256.hash(data: Data("rca-resume/1".utf8) + deviceID.bytes + dc.channelID + r.nD + r.nH
+            + withUnsafeBytes(of: r.next_h.bigEndian) { Data($0) }))
+        #expect(tr2 == r.tr2)
+        func mac(_ label: String, _ parts: Data...) -> Data {
+            Data(HMAC<SHA256>.authenticationCode(
+                for: Data(label.utf8) + parts.reduce(Data(), +), using: SymmetricKey(data: dc.resume)))
+        }
+        let nextDBytes = withUnsafeBytes(of: r.next_d.bigEndian) { Data($0) }
+        #expect(mac("rca/1 resume host", tr2) == r.macH && r.r2.suffix(32) == r.macH)
+        #expect(mac("rca/1 resume device", tr2, nextDBytes) == r.macD && r.r3.suffix(32) == r.macD)
+        #expect(mac("rca/1 resume done", tr2, nextDBytes) == r.macA && r.r4.suffix(32) == r.macA)
+
+        // Each side sends again, byte for byte, what the other is missing.
+        let againD = try dc.resend(from: nextH)
+        let againH = try hc.resend(from: nextD)
+        #expect(againD == r.resent_d2h && againH == r.resent_h2d)
+        #expect(try hc.open(againD[0]) == r.lost[0].plaintext)
+        #expect(try dc.open(againH[0]) == r.lost[1].plaintext)
+        // A duplicate is dropped unread.
+        #expect(try hc.open(againD[0]) == nil)
+
+        // A record after a gap: authenticated, it ends the channel; changed, it can't be
+        // authenticated, and closes only the transport.
+        _ = try dc.seal(Data("skipped".utf8))
+        #expect(try dc.seal(Data("after a gap".utf8)) == r.gap_d2h.record)
+        #expect(r.gap_d2h.expect == "gap" && r.forged_gap_d2h.expect == "unauthenticated")
+        #expect(throws: RCAError.crypto) { try hc.open(r.forged_gap_d2h.record) }
+        #expect(Channel.isUnauthenticated(.crypto))
+        #expect(throws: RCAError.outOfOrder) { try hc.open(r.gap_d2h.record) }
+        #expect(!Channel.isUnauthenticated(.outOfOrder))
+
+        // A wrong macH keeps the channel; an R2 asking for records never sent ends it; a
+        // changed R4 isn't the host's.
+        var badR2 = r.r2
+        badR2[badR2.index(before: badR2.endIndex)] ^= 1
+        #expect(throws: RCAError.badSignature) {
+            try DeviceResume.start(dc, deviceID: deviceID, nD: r.nD).finish(dc, r2: badR2)
+        }
+        let ahead = dc.nextSeq + 1
+        let aheadTR2 = Resumption.tr2(deviceID: deviceID, channelID: dc.channelID, nD: r.nD, nH: r.nH, nextH: ahead)
+        let aheadR2 = Data([Resumption.typeR2]) + r.nH + withUnsafeBytes(of: ahead.bigEndian) { Data($0) }
+            + mac("rca/1 resume host", aheadTR2)
+        #expect(throws: RCAError.resumePoint) {
+            try DeviceResume.start(dc, deviceID: deviceID, nD: r.nD).finish(dc, r2: aheadR2)
+        }
+        #expect(throws: RCAError.aborted("unknown channel")) {
+            try DeviceResume.start(dc, deviceID: deviceID, nD: r.nD).finish(dc, r2: Handshake.abort(reason: "unknown channel"))
+        }
+        var badR4 = r.r4
+        badR4[badR4.index(before: badR4.endIndex)] ^= 1
+        #expect(throws: RCAError.badSignature) { try confirm.check(dc, r4: badR4) }
+        #expect(throws: RCAError.resumePoint) { try dc.resend(from: dc.nextSeq + 1) }
     }
 
     @Test func sealedVectorsOpen() throws {

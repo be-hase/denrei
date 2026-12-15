@@ -434,7 +434,11 @@ final class Offers: Sendable {
         let path = InternetPath(rtc: rtc, timing: timing(), post: offers.post)
         let host = try pairedHost()
         let keys = deviceKeys.deviceKeys
-        let opened = Task { try await path.handshake(to: host, keys: keys, reply: nil) { _ in } }
+        let opened = Task { () async throws -> ChannelSession.Opened in
+            guard case .opened(let opened) = try await path.establish(to: host, keys: keys, reply: nil, kept: nil, progress: { _ in })
+            else { throw ConnectionError.closed }
+            return opened
+        }
         let attempt = try Base64URL.decode(try open(try await offers.bodies.next())["attempt"] as! String)
         #expect(path.answers.deliver(.rtcAnswer(attempt: attempt, ice: ice), from: host.id))
         let fake = try await rtc.begun.next()

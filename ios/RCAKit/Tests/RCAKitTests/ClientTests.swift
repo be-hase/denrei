@@ -503,8 +503,8 @@ final class MemoryTransport: FrameTransport {
 
         var messages = session.messages.makeAsyncIterator()
         for i in 0..<32 {
-            t.push(try host.seal(Data(#"{"t":"event","i":\#(i)}"#.utf8)))
-            #expect(try await messages.next() == Data(#"{"t":"event","i":\#(i)}"#.utf8))
+            t.push(try host.seal(Data(#"{"t":"note","i":\#(i)}"#.utf8)))
+            #expect(try await messages.next() == Data(#"{"t":"note","i":\#(i)}"#.utf8))
         }
         // The 32nd record is acknowledged at once, with an ack-only record.
         #expect(try host.open(try await t.next()) == Data())
@@ -517,7 +517,7 @@ final class MemoryTransport: FrameTransport {
     @Test func acknowledgesAfterTheDelay() async throws {
         let (session, host, t) = try await open(ack: AckState(delay: .milliseconds(50)))
         let start = ContinuousClock.now
-        t.push(try host.seal(Data("{}".utf8)))
+        t.push(try host.seal(Data(#"{"t":"note"}"#.utf8)))
         #expect(try host.open(try await t.next()) == Data())
         #expect(ContinuousClock.now - start >= .milliseconds(50))
         #expect(host.peerAck == 1)
@@ -527,7 +527,7 @@ final class MemoryTransport: FrameTransport {
     @Test func aSentMessageCarriesTheAck() async throws {
         let (session, host, t) = try await open(ack: AckState(delay: .milliseconds(50)))
         var messages = session.messages.makeAsyncIterator()
-        t.push(try host.seal(Data("{}".utf8)))
+        t.push(try host.seal(Data(#"{"t":"note"}"#.utf8)))
         _ = try await messages.next()
         try await session.send(json: Data("{}".utf8))
         let record = try await t.next()
@@ -578,16 +578,21 @@ final class MemoryTransport: FrameTransport {
         await #expect(throws: ConnectionError.disconnected) { for try await _ in session.messages {} }
         await #expect(throws: ConnectionError.disconnected) { try await session.send(json: Data("{}".utf8)) }
 
+        // The channel is kept without a transport.
+        #expect(await session.closeReason == nil)
+        #expect(await session.kept)
+
         let (session2, host2, t2) = try await open()
-        var forged = try host2.seal(Data("{}".utf8))
-        forged[forged.count - 1] ^= 1
-        t2.push(forged)
+        t2.push(try host2.seal(Data(#"{"t":"note"}"#.utf8)))
         var messages2 = session2.messages.makeAsyncIterator()
+        try await Task.sleep(for: .milliseconds(100))  // taken off the transport
+        await session2.end(.channel(.outOfOrder))
+        #expect(try await messages2.next() == Data(#"{"t":"note"}"#.utf8), "what was received comes first")
         do throws(ConnectionError) {
             _ = try await messages2.next()
             Issue.record("expected an error")
         } catch {
-            #expect(error == .channel(.crypto))
+            #expect(error == .channel(.outOfOrder))
         }
         #expect(try await messages2.next() == nil, "an ended iterator returns nil")
     }
@@ -643,13 +648,359 @@ final class MemoryTransport: FrameTransport {
         #expect(!progress.ticketMayBeUsed, "the link can be used again")
     }
 
-    @Test func aRejectedWriteEndsTheChannel() async throws {
+    @Test func aRejectedWriteLetsTheTransportGo() async throws {
         let (session, host, t) = try await open()
         t.rejecting.withLock { $0 = true }
-        await #expect(throws: ConnectionError.network("full")) { try await session.send(json: Data("{}".utf8)) }
-        #expect(await session.closeReason == .network("full"))
+        // Sealed, so kept: it goes again after a resumption.
+        try await session.send(json: Data("{}".utf8))
+        #expect(await session.closeReason == nil)
+        #expect(await session.transportLost == .network("full"))
+        #expect(await session.kept)
         await #expect(throws: ConnectionError.network("full")) { try await session.send(json: Data("{}".utf8)) }
         #expect(host.recvNext == 0)
+    }
+
+    @Test func aPairingChannelEndsWithItsTransport() async throws {
+        let t = MemoryTransport()
+        async let opening = ChannelSession.open(
+            over: t, mode: .pairing, hostKey: hostSigner.publicKey, deviceID: device.deviceKeys.id,
+            auth: .ticket(Data(repeating: 7, count: 32)))
+        _ = try await answerHandshake(t, check: .ticket(Data(repeating: 7, count: 32)))
+        let session = try await opening
+        t.close(.disconnected)
+        await #expect(throws: ConnectionError.disconnected) { for try await _ in session.messages {} }
+        #expect(await session.closeReason == .disconnected)
+        #expect(await !session.kept)
+    }
+
+    /// The daemon's side of a resumption on `t`: R2 for `host`'s state, then R4 once R3
+    /// checks. Returns R3's `next_d`.
+    func answerResumption(_ t: MemoryTransport, _ host: Channel) async throws -> UInt64 {
+        let r1 = try await t.next()
+        #expect(r1.first == Resumption.typeR1)
+        let r = try HostResume.respond(host, r1: r1)
+        t.push(r.r2)
+        let (nextD, r4) = try r.finish(host, r3: try await t.next())
+        t.push(r4)
+        return nextD
+    }
+
+    @Test func theChannelMovesToANewTransport() async throws {
+        let (session, host, t) = try await open(ack: AckState(delay: .seconds(60)))
+        try await session.send(json: Data(#"{"n":1}"#.utf8))
+        try await session.send(json: Data(#"{"n":2}"#.utf8))
+        #expect(try host.open(try await t.next()) == Data(#"{"n":1}"#.utf8))
+        let lost = try await t.next()  // written, but never reaches the daemon
+        t.push(try host.seal(Data(#"{"t":"note","e":1}"#.utf8)))
+        var messages = session.messages.makeAsyncIterator()
+        #expect(try await messages.next() == Data(#"{"t":"note","e":1}"#.utf8))
+        t.close(.disconnected)
+        await #expect(throws: ConnectionError.disconnected) { _ = try await messages.next() }
+        #expect(await session.kept)
+        await #expect(throws: ConnectionError.disconnected, "nothing is sealed without a transport") {
+            try await session.send(json: Data("{}".utf8))
+        }
+
+        let t2 = MemoryTransport()
+        let resumed = Task { try await session.resume(over: t2) }
+        #expect(try await answerResumption(t2, host) == 1, "R3 acknowledges the message received")
+        #expect(try await resumed.value == .resumed)
+        // What the daemon missed comes again, byte for byte, before anything new.
+        #expect(try await t2.next() == lost)
+        #expect(try host.open(lost) == Data(#"{"n":2}"#.utf8))
+        try await session.send(json: Data(#"{"n":3}"#.utf8))
+        #expect(try host.open(try await t2.next()) == Data(#"{"n":3}"#.utf8))
+        t2.push(try host.seal(Data(#"{"t":"note","e":2}"#.utf8)))
+        var again = session.messages.makeAsyncIterator()
+        #expect(try await again.next() == Data(#"{"t":"note","e":2}"#.utf8))
+        #expect(await session.closeReason == nil)
+        #expect(await session.transportLost == nil)
+        #expect(t.toDevice.ended != nil)
+        await session.close()
+    }
+
+    @Test func aSwitchLetsTheOldTransportGo() async throws {
+        let (session, host, t) = try await open()
+        let t2 = MemoryTransport()
+        let resumed = Task { try await session.resume(over: t2) }
+        _ = try await answerResumption(t2, host)
+        #expect(try await resumed.value == .resumed)
+        #expect(t.toDevice.ended == .closed)
+        // A record arriving late on the old transport isn't read.
+        try await session.send(json: Data("{}".utf8))
+        #expect(try host.open(try await t2.next()) == Data("{}".utf8))
+        await session.close()
+    }
+
+    @Test func aRefusedResumptionEndsTheChannelAndLeavesTheTransport() async throws {
+        let (session, _, t) = try await open()
+        t.close(.disconnected)
+        await #expect(throws: ConnectionError.disconnected) { for try await _ in session.messages {} }
+        let t2 = MemoryTransport()
+        let resumed = Task { try await session.resume(over: t2) }
+        _ = try await t2.next()
+        t2.push(Handshake.abort(reason: "unknown channel"))
+        #expect(try await resumed.value == .refused("unknown channel"))
+        #expect(await session.closeReason == .channel(.aborted("unknown channel")))
+        #expect(t2.toDevice.ended == nil, "open for M1")
+    }
+
+    @Test func aRefusedResumptionFallsBackToTheHandshake() async throws {
+        let (session, _, t) = try await open()
+        t.close(.disconnected)
+        await #expect(throws: ConnectionError.disconnected) { for try await _ in session.messages {} }
+        let kept = try #require(await ChannelSession.Kept(session))
+        let t2 = MemoryTransport()
+        let (host, keys) = (host, device.deviceKeys)
+        let established = Task {
+            try await ChannelSession.establish(to: host, keys: keys, over: t2, path: .local, kept: kept)
+        }
+        #expect(try await t2.next().first == Resumption.typeR1)
+        t2.push(Handshake.abort(reason: "unknown channel"))
+        _ = try await answerHandshake(t2, check: .key(device.signing.publicKey))
+        guard case .opened(let opened) = try await established.value else {
+            Issue.record("expected a new channel")
+            return
+        }
+        #expect(opened.session !== session)
+        #expect(await session.closeReason == .channel(.aborted("unknown channel")))
+        await opened.session.close()
+    }
+
+    @Test func noR4KeepsTheChannelForAnotherTry() async throws {
+        let (session, host, t) = try await open(timers: ChannelTimers(handshake: .milliseconds(100)))
+        t.close(.disconnected)
+        let t2 = MemoryTransport()
+        let first = Task { try await session.resume(over: t2) }
+        let r = try HostResume.respond(host, r1: try await t2.next())
+        t2.push(r.r2)
+        _ = try await t2.next()  // R3, and no R4
+        await #expect(throws: ConnectionError.timeout("the daemon's resumption")) { try await first.value }
+        #expect(t2.toDevice.ended != nil)
+        #expect(await session.kept)
+
+        let t3 = MemoryTransport()
+        let second = Task { try await session.resume(over: t3) }
+        _ = try await answerResumption(t3, host)
+        #expect(try await second.value == .resumed)
+        await session.close()
+    }
+
+    @Test func aForgedR2KeepsTheChannel() async throws {
+        let (session, host, t) = try await open()
+        t.close(.disconnected)
+        let t2 = MemoryTransport()
+        let resumed = Task { try await session.resume(over: t2) }
+        var r2 = try HostResume.respond(host, r1: try await t2.next()).r2
+        r2[r2.count - 1] ^= 1
+        t2.push(r2)
+        await #expect(throws: ConnectionError.channel(.badSignature)) { try await resumed.value }
+        #expect(await session.kept)
+    }
+
+    @Test func resumptionsRunOneAtATime() async throws {
+        let (session, host, t) = try await open()
+        t.close(.disconnected)
+        let epoch = await session.resumptions
+        let (a, b, c) = (MemoryTransport(), MemoryTransport(), MemoryTransport())
+        let first = Task { try await session.resume(over: a, epoch: epoch) }
+        let r1 = try await a.next()
+        let second = Task { try await session.resume(over: b, epoch: epoch) }
+        try await Task.sleep(for: .milliseconds(30))  // waiting, before the third
+        let third = Task { try await session.resume(over: c, epoch: epoch) }
+        let sent = Mutex(0)
+        let watch = Task {
+            _ = try? await b.next()
+            sent.withLock { $0 += 1 }
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(sent.withLock { $0 } == 0, "no R1 while another resumption is under way")
+        // The first fails before R3: only its transport closes, and the next one tries.
+        a.push(Data([Resumption.typeR2]))
+        await #expect(throws: ConnectionError.channel(.malformed("r2"))) { try await first.value }
+        _ = r1
+        await watch.value
+        #expect(sent.withLock { $0 } == 1)
+        // That one is lost (its R1 was taken above), so answer the next on `c` once `b` fails.
+        b.close(.disconnected)
+        await #expect(throws: ConnectionError.disconnected) { try await second.value }
+        _ = try await answerResumption(c, host)
+        #expect(try await third.value == .resumed)
+        // One started before that resumption sends nothing.
+        let d = MemoryTransport()
+        await #expect(throws: ConnectionError.closed) { try await session.resume(over: d, epoch: epoch) }
+        #expect(d.fromDevice.ended != nil)
+        await session.close()
+    }
+
+    @Test func aRefusalAnswersTheResumptionsWaiting() async throws {
+        let (session, _, t) = try await open()
+        t.close(.disconnected)
+        let (a, b) = (MemoryTransport(), MemoryTransport())
+        let first = Task { try await session.resume(over: a) }
+        _ = try await a.next()
+        let second = Task { try await session.resume(over: b) }
+        try await Task.sleep(for: .milliseconds(50))
+        a.push(Handshake.abort(reason: "unknown channel"))
+        #expect(try await first.value == .refused("unknown channel"))
+        #expect(try await second.value == .refused("unknown channel"))
+        #expect(b.toDevice.ended == nil, "open for M1, with nothing sent")
+    }
+
+    @Test func aMissingR4LetsTheNextCandidateTry() async throws {
+        let (session, host, t) = try await open(timers: ChannelTimers(handshake: .milliseconds(400)))
+        t.close(.disconnected)
+        let epoch = await session.resumptions
+        let (a, b) = (MemoryTransport(), MemoryTransport())
+        let first = Task { try await session.resume(over: a, epoch: epoch) }
+        let r = try HostResume.respond(host, r1: try await a.next())
+        a.push(r.r2)
+        _ = try await a.next()  // R3, and no R4
+        try await Task.sleep(for: .milliseconds(250))
+        let second = Task { try await session.resume(over: b, epoch: epoch) }
+        await #expect(throws: ConnectionError.timeout("the daemon's resumption")) { try await first.value }
+        _ = try await answerResumption(b, host)
+        #expect(try await second.value == .resumed)
+        await session.close()
+    }
+
+    @Test func recordsAcknowledgedMeanwhileAreNotSentAgain() async throws {
+        let (session, host, t) = try await open()
+        try await session.send(json: Data(#"{"n":0}"#.utf8))
+        try await session.send(json: Data(#"{"n":1}"#.utf8))
+        _ = try host.open(try await t.next())
+        let t2 = MemoryTransport()
+        let resumed = Task { try await session.resume(over: t2) }
+        // R2 says 1, but the old transport, still carrying the channel, then delivers and
+        // acknowledges record 1.
+        let r = try HostResume.respond(host, r1: try await t2.next())
+        #expect(try host.open(try await t.next()) == Data(#"{"n":1}"#.utf8))
+        t.push(try host.seal(Data()))
+        try await Task.sleep(for: .milliseconds(100))
+        t2.push(r.r2)
+        let (_, r4) = try r.finish(host, r3: try await t2.next())
+        t2.push(r4)
+        #expect(try await resumed.value == .resumed)
+        try await session.send(json: Data(#"{"n":2}"#.utf8))
+        #expect(try host.open(try await t2.next()) == Data(#"{"n":2}"#.utf8), "nothing sent again")
+        await session.close()
+    }
+
+    @Test func aSendGivenUpWhileWaitingSendsNothing() async throws {
+        let (session, host, t) = try await open()
+        let big = Data(repeating: UInt8(ascii: "a"), count: Channel.maxPlaintext)
+        for _ in 0..<31 { try await session.send(json: big) }
+        let waiting = Task { try await session.send(json: big) }
+        try await Task.sleep(for: .milliseconds(50))
+        waiting.cancel()
+        await #expect(throws: ConnectionError.closed) { try await waiting.value }
+        for _ in 0..<31 { _ = try host.open(try await t.next()) }
+        t.push(try host.seal(Data()))
+        try await Task.sleep(for: .milliseconds(50))
+        try await session.send(json: Data("{}".utf8))
+        #expect(try host.open(try await t.next()) == Data("{}".utf8))
+        await session.close()
+    }
+
+    @Test func aClaimIsAskedOnlyOnceTheMessageCanGo() async throws {
+        let (session, host, t) = try await open()
+        let big = Data(repeating: UInt8(ascii: "a"), count: Channel.maxPlaintext)
+        for _ in 0..<31 { try await session.send(json: big) }
+        let asked = Mutex(0)
+        let waiting = Task {
+            try await session.send(json: big, if: {
+                asked.withLock { $0 += 1 }
+                return false
+            })
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(asked.withLock { $0 } == 0, "not while the window is full")
+        for _ in 0..<31 { _ = try host.open(try await t.next()) }
+        t.push(try host.seal(Data()))
+        #expect(try await waiting.value == false)
+        #expect(asked.withLock { $0 } == 1)
+        try await session.send(json: Data("{}".utf8))
+        #expect(try host.open(try await t.next()) == Data("{}".utf8), "nothing sealed for the refused claim")
+        await session.close()
+    }
+
+    @Test func aClaimedMessageGoesAfterAResumption() async throws {
+        let (session, host, t) = try await open()
+        // The transport goes while the claim is asked: the message is sealed all the same,
+        // and goes once the channel has moved.
+        let sent = try await session.send(json: Data(#"{"n":1}"#.utf8), if: {
+            t.close(.disconnected)
+            try? await Task.sleep(for: .milliseconds(50))
+            return true
+        })
+        #expect(sent)
+        #expect(await session.kept)
+        let t2 = MemoryTransport()
+        let resumed = Task { try await session.resume(over: t2) }
+        _ = try await answerResumption(t2, host)
+        #expect(try await resumed.value == .resumed)
+        #expect(try host.open(try await t2.next()) == Data(#"{"n":1}"#.utf8))
+        await session.close()
+    }
+
+    @Test func endingTheChannelClosesTheResumptionUnderWay() async throws {
+        let (session, _, t) = try await open()
+        t.close(.disconnected)
+        let t2 = MemoryTransport()
+        let resumed = Task { try await session.resume(over: t2) }
+        _ = try await t2.next()  // R1, and no R2
+        await session.close()
+        await #expect(throws: ConnectionError.closed) { try await resumed.value }
+        #expect(t2.toDevice.ended != nil)
+    }
+
+    @Test func aMessageThatIsNotValidEndsTheChannel() async throws {
+        let (session, host, t) = try await open()
+        t.push(try host.seal(Data(#"{"t":"result"}"#.utf8)))
+        await #expect(throws: ConnectionError.unexpected("a message that is not valid")) {
+            for try await _ in session.messages {}
+        }
+        #expect(await !session.kept)
+    }
+
+    @Test func aGapEndsTheChannelAndAForgedOneOnlyTheTransport() async throws {
+        let (session, host, t) = try await open()
+        _ = try host.seal(Data(#"{"t":"note","lost":1}"#.utf8))
+        var forged = try host.seal(Data(#"{"t":"note","after":1}"#.utf8))
+        let gap = forged
+        forged[forged.count - 1] ^= 1
+        t.push(forged)
+        await #expect(throws: ConnectionError.channel(.crypto)) { for try await _ in session.messages {} }
+        #expect(await session.kept)
+        let t2 = MemoryTransport()
+        let resumed = Task { try await session.resume(over: t2) }
+        _ = try await answerResumption(t2, host)
+        #expect(try await resumed.value == .resumed)
+        t2.push(gap)
+        await #expect(throws: ConnectionError.channel(.outOfOrder)) { for try await _ in session.messages {} }
+        #expect(await session.closeReason == .channel(.outOfOrder))
+    }
+
+    @Test func messagesWaitForRoomInTheWindow() async throws {
+        let (session, host, t) = try await open()
+        let big = Data(repeating: UInt8(ascii: "a"), count: Channel.maxPlaintext)
+        // 31 such records fit 8 MiB; the 32nd waits for an acknowledgement.
+        for _ in 0..<31 { try await session.send(json: big) }
+        let waiting = Task { try await session.send(json: big) }
+        try await Task.sleep(for: .milliseconds(100))
+        for _ in 0..<31 { _ = try host.open(try await t.next()) }
+        let early = Mutex(false)
+        let next = Task {
+            let frame = try await t.next()
+            early.withLock { $0 = true }
+            return frame
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(!early.withLock { $0 }, "nothing goes beyond the window")
+        t.push(try host.seal(Data()))  // acknowledges all 31
+        try await waiting.value
+        #expect(try host.open(try await next.value) == big)
+        await session.close()
     }
 
     @Test func anAbortedHandshakeSaysWhy() async throws {
@@ -680,7 +1031,7 @@ final class MemoryTransport: FrameTransport {
         #expect(try await reader.value == [nil, nil])
         #expect(await session.closeReason == .closed)
         #expect(t.toDevice.ended == .closed)
-        t.push(try host.seal(Data("{}".utf8)))
+        t.push(try host.seal(Data(#"{"t":"note"}"#.utf8)))
         var again = session.messages.makeAsyncIterator()
         #expect(try await again.next() == nil)
     }
@@ -688,11 +1039,11 @@ final class MemoryTransport: FrameTransport {
     @Test func aStaleAckTimerDoesNothing() async throws {
         let (session, host, t) = try await open(ack: AckState(delay: .seconds(60)))
         var messages = session.messages.makeAsyncIterator()
-        t.push(try host.seal(Data("{}".utf8)))  // starts the timer of batch 0
+        t.push(try host.seal(Data(#"{"t":"note"}"#.utf8)))  // starts the timer of batch 0
         _ = try await messages.next()
         try await session.send(json: Data("{}".utf8))  // carries the ack: batch 1 begins
         _ = try host.open(try await t.next())
-        t.push(try host.seal(Data("{}".utf8)))  // starts the timer of batch 1
+        t.push(try host.seal(Data(#"{"t":"note"}"#.utf8)))  // starts the timer of batch 1
         _ = try await messages.next()
         // Batch 0's timer waking late must not acknowledge batch 1 early.
         await session.ackTimerFired(0)

@@ -204,3 +204,150 @@ public enum PairingProof {
         try deviceKey.verify(proof, over: Data("rca-pair/1".utf8) + th3)
     }
 }
+
+// Channel resumption (docs/spec/06-security.md#channel-resumption).
+//
+//   R1  05 | version(1) | device_id(16) | channel_id(16) | nD(32)
+//   R2  06 | nH(32) | next_h(u64 BE) | macH(32)
+//   R3  07 | next_d(u64 BE) | macD(32)
+//   R4  08 | macA(32)
+//
+//   TR2  = SHA-256("rca-resume/1" || device_id || channel_id || nD || nH || u64(next_h))
+//   macH = HMAC-SHA-256(resume, "rca/1 resume host" || TR2)
+//   macD = HMAC-SHA-256(resume, "rca/1 resume device" || TR2 || u64(next_d))
+//   macA = HMAC-SHA-256(resume, "rca/1 resume done" || TR2 || u64(next_d))
+
+public enum Resumption {
+    public static let typeR1: UInt8 = 0x05
+    public static let typeR2: UInt8 = 0x06
+    public static let typeR3: UInt8 = 0x07
+    public static let typeR4: UInt8 = 0x08
+
+    static let r1Length = 1 + 1 + 16 + 16 + 32
+    static let r2Length = 1 + 32 + 8 + 32
+    static let r3Length = 1 + 8 + 32
+    static let r4Length = 1 + 32
+
+    static func tr2(deviceID: KeyID, channelID: Data, nD: Data, nH: Data, nextH: UInt64) -> Data {
+        sha256(Data("rca-resume/1".utf8), deviceID.bytes, channelID, nD, nH, nextH.bigEndianBytes)
+    }
+
+    static func mac(_ channel: Channel, _ label: String, _ parts: Data...) -> Data {
+        var h = HMAC<SHA256>(key: SymmetricKey(data: channel.resume))
+        h.update(data: Data(label.utf8))
+        for p in parts { h.update(data: p) }
+        return Data(h.finalize())
+    }
+
+    /// Checks a MAC in constant time.
+    static func check(_ channel: Channel, _ label: String, _ parts: Data..., mac: Data) -> Bool {
+        return HMAC<SHA256>.isValidAuthenticationCode(
+            mac, authenticating: Data(label.utf8) + parts.reduce(Data(), +),
+            using: SymmetricKey(data: channel.resume))
+    }
+
+    /// Answers that end a resumption with the channel given up: an `abort` answering R1.
+    static func aborted(_ message: Data) -> String? {
+        message.first == Handshake.typeAbort ? String(decoding: message.dropFirst(), as: UTF8.self) : nil
+    }
+}
+
+/// Device side of a channel resumption, after sending R1. `finish` consumes it: each R1 is
+/// answered once.
+public struct DeviceResume: ~Copyable, Sendable {
+    let deviceID: KeyID
+    let nD: Data
+    /// The message to send, in place of M1.
+    public let r1: Data
+
+    /// Starts resuming `channel` on a new transport, with a fresh nonce. Send `r1`.
+    public static func start(_ channel: Channel, deviceID: KeyID) -> Self {
+        var rng = SystemRandomNumberGenerator()
+        return start(channel, deviceID: deviceID, nD: Data((0..<32).map { _ in UInt8.random(in: .min ... .max, using: &rng) }))
+    }
+
+    static func start(_ channel: Channel, deviceID: KeyID, nD: Data) -> Self {
+        precondition(nD.count == 32, "resumption nonces are 32 bytes")
+        let r1 = Data([Resumption.typeR1, Handshake.version]) + deviceID.bytes + channel.channelID + nD
+        return Self(deviceID: deviceID, nD: nD, r1: r1)
+    }
+
+    /// Checks R2 (`macH`, then that `next_h` is at most what was sent) and returns R3,
+    /// `next_h` (the records to send again start there, `Channel.resend(from:)`) and what to
+    /// check R4 against. An `abort` throws `.aborted`: the host doesn't keep the channel. A
+    /// wrong `macH` throws `.badSignature` (the channel is kept); a `next_h` above what was
+    /// sent throws `.resumePoint` (the channel ends). R3's `next_d` is the channel's next
+    /// expected seq when this runs: call it as R3 is sent.
+    public consuming func finish(_ channel: Channel, r2: Data) throws(RCAError) -> (r3: Data, nextH: UInt64, confirm: ResumeConfirm) {
+        if let why = Resumption.aborted(r2) { throw .aborted(why) }
+        let r2 = [UInt8](r2)
+        guard r2.count == Resumption.r2Length, r2[0] == Resumption.typeR2 else { throw .malformed("r2") }
+        let nH = Data(r2[1..<33])
+        let nextH = UInt64(bigEndianBytes: r2[33..<41])
+        let tr2 = Resumption.tr2(deviceID: deviceID, channelID: channel.channelID, nD: nD, nH: nH, nextH: nextH)
+        guard Resumption.check(channel, "rca/1 resume host", tr2, mac: Data(r2[41..<73])) else { throw .badSignature }
+        // Authenticated, but asks for records never sent: the channel can't go on.
+        guard nextH <= channel.nextSeq else { throw .resumePoint }
+        let nextD = channel.nextExpected
+        let r3 = Data([Resumption.typeR3]) + nextD.bigEndianBytes
+            + Resumption.mac(channel, "rca/1 resume device", tr2, nextD.bigEndianBytes)
+        return (r3, nextH, ResumeConfirm(tr2: tr2, nextD: nextD))
+    }
+}
+
+/// What the device checks the host's R4 against.
+public struct ResumeConfirm: Sendable {
+    let tr2: Data
+    let nextD: UInt64
+
+    /// Checks R4: the host moved the channel to this transport.
+    public func check(_ channel: Channel, r4: Data) throws(RCAError) {
+        if let why = Resumption.aborted(r4) { throw .aborted(why) }
+        guard r4.count == Resumption.r4Length, r4.first == Resumption.typeR4 else { throw .malformed("r4") }
+        guard Resumption.check(channel, "rca/1 resume done", tr2, nextD.bigEndianBytes, mac: Data(r4.dropFirst()))
+        else { throw .badSignature }
+    }
+}
+
+/// Host side of a channel resumption, after sending R2: the tests' host, and a check of the
+/// device side.
+public struct HostResume: ~Copyable, Sendable {
+    let tr2: Data
+    /// The message to send.
+    public let r2: Data
+
+    /// Peeks at R1: the device and the channel it names.
+    public static func peek(r1: Data) throws(RCAError) -> (deviceID: KeyID, channelID: Data) {
+        let r1 = [UInt8](r1)
+        guard r1.count == Resumption.r1Length, r1[0] == Resumption.typeR1 else { throw .malformed("r1") }
+        guard r1[1] == Handshake.version else { throw .unsupportedVersion(r1[1]) }
+        return (try KeyID(bytes: r1[2..<18]), Data(r1[18..<34]))
+    }
+
+    /// Answers R1 for `channel`, the one it names, with a fresh `nH`.
+    public static func respond(_ channel: Channel, r1: Data, nH: Data? = nil) throws(RCAError) -> Self {
+        let (deviceID, channelID) = try peek(r1: r1)
+        guard channelID == channel.channelID else { throw .malformed("r1 channel") }
+        var rng = SystemRandomNumberGenerator()
+        let nH = nH ?? Data((0..<32).map { _ in UInt8.random(in: .min ... .max, using: &rng) })
+        let nextH = channel.nextExpected
+        let tr2 = Resumption.tr2(
+            deviceID: deviceID, channelID: channelID, nD: Data([UInt8](r1)[34..<66]), nH: nH, nextH: nextH)
+        let r2 = Data([Resumption.typeR2]) + nH + nextH.bigEndianBytes + Resumption.mac(channel, "rca/1 resume host", tr2)
+        return Self(tr2: tr2, r2: r2)
+    }
+
+    /// Checks R3 and returns `next_d` (the records to send again start there) and R4, to
+    /// send once the channel has moved to this transport.
+    public consuming func finish(_ channel: Channel, r3: Data) throws(RCAError) -> (nextD: UInt64, r4: Data) {
+        let r3 = [UInt8](r3)
+        guard r3.count == Resumption.r3Length, r3[0] == Resumption.typeR3 else { throw .malformed("r3") }
+        let nextD = Data(r3[1..<9])
+        guard Resumption.check(channel, "rca/1 resume device", tr2, nextD, mac: Data(r3[9..<41])) else {
+            throw .badSignature
+        }
+        let next = UInt64(bigEndianBytes: r3[1..<9])
+        guard next <= channel.nextSeq else { throw .resumePoint }
+        return (next, Data([Resumption.typeR4]) + Resumption.mac(channel, "rca/1 resume done", tr2, nextD))
+    }
+}

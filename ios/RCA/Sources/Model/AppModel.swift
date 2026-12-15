@@ -139,8 +139,9 @@ final class AppModel: PushHosts {
         monitor = nil
         network = nil
         // Each Mac is told the app left the foreground, so alerts reach it again, and the
-        // channel closes: in the time iOS gives a suspending app.
-        let closing = hosts.compactMap { $0.stop(sendOutbox: true) }
+        // channel lets its transport go, kept to be resumed when the app comes back: in the
+        // time iOS gives a suspending app.
+        let closing = hosts.compactMap { $0.stop(sendOutbox: true, keep: true) }
         if !closing.isEmpty {
             let task = BackgroundTask(name: "rca.close")
             Task {
