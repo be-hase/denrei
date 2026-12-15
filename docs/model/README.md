@@ -66,12 +66,12 @@ Results: `quint test lifecycle_test.qnt` passes its 26 scenarios. 50,000 random 
 ## Findings
 
 - **`noQueuedAfterStop` fails with sealed pushes.** 03 decides "sent before a stop" by channel order, but sealed pushes have no order: a reply and a stop sent from notifications or Live Activity buttons can arrive the other way round, and the reply, sent first, is queued after the stop (`sealedStopOvertakesReplyTest`). Nothing in 03 or 05 rejects it: the reply's `epoch` and `after_seq` still match, since a stop starts no turn.
-- **A literal reading of restart step 2 contradicts two invariants.** "Keep sessions that were stopping or had `stop_requested` in that state": a session that keeps `stop_requested` (and `AwaitingApproval`) while its approval expires breaks `unsyncedInert` and `awaitingIffPending` (`restartKeepingStopRequestedTest`). The model turns such a session's stop into `Stopping`.
+- **Restart step 2 (now settled in 03).** It said to keep sessions that "had `stop_requested` in that state". Read literally, a session that keeps `stop_requested` (and `AwaitingApproval`) while its approval expires breaks `unsyncedInert` and `awaitingIffPending` (`restartKeepingStopRequestedTest`). 03 now says such a session becomes Stopping, as the model does.
 - **Revocation and work already accepted.** An instruction accepted from a device, or a launch it started, is still delivered or bound after the device is revoked (`revokedDeviceInstructionTest`, `reachDeliveredFromRevoked`). `onlyPairedDevices` is checked at the time a command is handled; 06 doesn't say whether revoking a device drops what it queued.
 
 ## Modeling decisions
 
-- `rcOn` comes from the session's own hook, so the session is synced at once, and its one-line turn runs (`Running`) until its `Stop`. 03 calls a session "unsynced ... after rc on from off", but its transition table syncs it in the same transaction; the model follows the table.
+- `rcOn` comes from the session's own hook, so the session is synced at once, and its one-line turn runs (`Running`) until its `Stop`. (03 once also called a session unsynced after rc on from off; it now says the same as its transition table.)
 - A stop that waited for the PC (`stop_requested`) takes effect at the next `PreToolUse` after the PC allows, not at the allow itself: the allowed tool runs first.
 - After a restart the daemon doesn't know the turn: the model keeps `Stopping` for a stop in flight and `Idle` otherwise, with `synced` false, until a hook re-syncs it. A stopping session stays unsynced until its stop is confirmed, or a Codex hook names a newer turn.
 - A delivered instruction is `Delivered` when the hook process takes it; a later hook of its turn marks it seen, and one no hook has shown becomes `Unknown` at the next PC input, rc on, restart or session end. It is never delivered again.

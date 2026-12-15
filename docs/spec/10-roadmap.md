@@ -16,6 +16,6 @@ Each milestone ends with something usable end to end, and with the hook behavior
 | M9 | Launching | Candidates, `claude --bg` and `codex exec` launches with binding, worktrees, limits, End | New sessions started from the phone |
 | M10 | Images and voice | Attachments (upload, file references, auto-allowed reads), images from the agent, voice input with vocabulary, reading replies aloud, hands-free mode | — |
 | M11 | Live Activities and share extension | Live Activities with push updates and buttons, a widget, the share extension | — |
-| M12 | Hardening and release | Quint model written and checked, crypto review ([Q11](../open-questions.md)), channel resumption, port mapping for the internet path ([Q15](../open-questions.md)), fuzzing of the hook input parsing, release packaging (notarized Mac app, App Store build, the project's gateway) | 1.0 |
+| M12 | Hardening and release | Quint model written and checked ([docs/model/lifecycle.qnt](../model/lifecycle.qnt)), crypto review ([Q11](../open-questions.md)), channel resumption, port mapping for the internet path ([Q15](../open-questions.md)), fuzzing of the hook input parsing, release packaging (notarized Mac app, App Store build, the project's gateway) | 1.0 |
 
 The order puts the riskiest parts first: hook behavior (M1), then the crypto (M2), then the app and the paths that reach it (M3 to M6). Notifications come before launching, because approvals away from the app are the most valuable remote feature.

@@ -299,7 +299,7 @@ ios/                     Xcode project (generated from project.yml with XcodeGen
   RCANotificationService/, RCANotificationContent/, RCAShare/, RCAWidgets/
   RCAKit/                Swift package shared by the app and extensions: protocol, crypto, transport
 protocol/                schemas and test vectors used by both Rust and Swift tests
-formal/                  Quint model of the session lifecycle
+docs/model/              Quint model of the session lifecycle
 docs/spec/, docs/adr/
 .claude-plugin/marketplace.json, .agents/plugins/marketplace.json
 ```
