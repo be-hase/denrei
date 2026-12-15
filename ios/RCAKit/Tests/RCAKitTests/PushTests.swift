@@ -477,6 +477,29 @@ func binding(owner: P256.Signing.PublicKey, token: String = String(repeating: "a
         #expect(check20)
     }
 
+    @Test func aHostAddressNeedsItsDiscoveryKey() throws {
+        let push = try #require(try pairedHost().hostPush)
+        for key: JSONText? in [nil, .string("short"), .uint(5)] {
+            var replay = ReplayGuard()
+            var fields: [(String, JSONText)] = [
+                ("t", .string("host.address")), ("id", .string(PushBody.randomID())), ("expires", .uint(t0 + 480)),
+                ("push", push.json),
+            ]
+            if let key { fields.append(("discovery_key", key)) }
+            let json = Data(JSONText.object(fields).serialized.utf8)
+            let refused = Signal.parse(json, now: t0, replay: &replay) == nil
+            #expect(refused, "\(String(describing: key))")
+        }
+        // Nor without the address.
+        var replay = ReplayGuard()
+        let json = Data(JSONText.object([
+            ("t", .string("host.address")), ("id", .string(PushBody.randomID())), ("expires", .uint(t0 + 480)),
+            ("discovery_key", .string(Base64URL.encode(Data(repeating: 2, count: 32)))),
+        ]).serialized.utf8)
+        let refused = Signal.parse(json, now: t0, replay: &replay) == nil
+        #expect(refused)
+    }
+
     @Test func readsTheRcaContentOfAPush() {
         let c = Data(repeating: 9, count: 32)
         let bind: [AnyHashable: Any] = ["aps": ["content-available": 1], "rca": ["v": 1, "bind": ["c": Base64URL.encode(c), "t": 1_765_700_000]]]

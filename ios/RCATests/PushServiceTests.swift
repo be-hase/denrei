@@ -325,6 +325,87 @@ struct PushServiceTests {
         #expect(service.registration.binding == nil)
     }
 
+    /// Puts a directory where `name` is written, so writing it fails.
+    func blockWrites(_ name: String) throws {
+        let path = directory.appending(path: name)
+        try? FileManager.default.removeItem(at: path)
+        try FileManager.default.createDirectory(at: path, withIntermediateDirectories: true)
+    }
+
+    @Test func aGenerationThatCantBeStoredIsntSent() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let hosts = FakeHosts()
+        let (service, fake) = await bound(hosts)
+        try blockWrites("push.json")
+        let before = fake.paths.count
+        #expect(await service.received(try hosts.hostAddressPush(gen: 1, discoveryKey: Data(repeating: 2, count: 32)))
+            == .newData)
+        // The acknowledgement goes; this device's new address doesn't, nor is it kept.
+        #expect(fake.paths.count == before + 1)
+        #expect(try hosts.opened(fake.sent.withLock { $0.last! })["t"] == .string("address.ack"))
+        #expect(service.registration.issued.isEmpty && service.registration.generation == 0)
+        #expect(service.pairingAddresses(hostKey: hosts.hostKey.publicKey, keys: hosts.device.deviceKeys).isEmpty)
+        #expect(service.registration.generation == 0)
+    }
+
+    @Test func aMessageWhoseIdCantBeStoredIsntActedOn() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let hosts = FakeHosts()
+        let (service, fake) = await bound(hosts)
+        try blockWrites("push-seen.json")
+        let push = try hosts.hostAddressPush(gen: 1, discoveryKey: Data(repeating: 2, count: 32))
+        let before = fake.paths.count
+        #expect(await service.received(push) == .failed)
+        #expect(hosts.connection.host.hostPush == nil && fake.paths.count == before, "not kept, not acknowledged")
+        // Once it can be stored, the same message (sent again by the host) is taken.
+        try FileManager.default.removeItem(at: directory.appending(path: "push-seen.json"))
+        #expect(await service.received(push) == .newData)
+        #expect(hosts.connection.host.hostPushGen == 1)
+    }
+
+    @Test func aChannelMessageCantRollTheDiscoveryKeyBack() async throws {
+        let hosts = FakeHosts()
+        let connection = hosts.connection
+        let key1 = Data(repeating: 1, count: 32), key2 = Data(repeating: 2, count: 32), key3 = Data(repeating: 3, count: 32)
+        // A newer address and its key came by push.
+        connection.updateHost { $0.update(hostAddress: try! hosts.macAddress(gen: 2), discoveryKey: key2,
+                                          device: hosts.device.signing.publicKey) != .ignored }
+        // A welcome written before it, with the older address and key.
+        let older = connection.applyHostDetails(discoveryKey: key1, push: try hosts.macAddress(gen: 1))
+        #expect(older.0 == .ignored && !older.changed)
+        #expect(connection.host.discoveryKey == key2)
+        // Without an address, the key is the host's current one.
+        let current = connection.applyHostDetails(discoveryKey: key3, push: nil)
+        #expect(current.changed && connection.host.discoveryKey == key3)
+        // A newer address brings its key.
+        let newer = connection.applyHostDetails(discoveryKey: key1, push: try hosts.macAddress(gen: 3))
+        #expect(newer.0 == .new(gen: 3) && newer.changed && connection.host.discoveryKey == key1)
+    }
+
+    @Test func storedFilesLeaveBackupsAtStart() throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let file = directory.appending(path: "push.json")
+        try JSONEncoder().encode(PushRegistration(env: "sandbox", topic: "com.example.rca")).write(to: file)
+        #expect(try file.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == false)
+        _ = PushService(config: config, directory: directory)
+        var reread = file
+        reread.removeAllCachedResourceValues()
+        #expect(try reread.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
+    }
+
+    @Test func theDeadlineDoesntWaitForWorkThatIgnoresCancellation() async {
+        let clock = ContinuousClock()
+        let start = clock.now
+        let result = await withDeadline(.milliseconds(100), fallback: 0) {
+            // Blocks a thread off the main actor, and can't be cancelled.
+            await Task.detached { usleep(2_000_000) }.value
+            return 1
+        }
+        #expect(result == 0)
+        #expect(clock.now - start < .seconds(1))
+    }
+
     @Test func backgroundWorkHasADeadline() async {
         let clock = ContinuousClock()
         let start = clock.now

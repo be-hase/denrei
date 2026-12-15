@@ -231,6 +231,12 @@ class FakeGateway:
         if not p256_verify(bind["owner"], b"rca-push-address/1" + address["body"].encode(), address["sig"]):
             raise Refused(403, "the address's signature does not check out")
         r = json.loads(unb64(request["body"]))
+        try:
+            id_ok = isinstance(r.get("id"), str) and len(unb64(r["id"])) == 16
+        except ValueError:
+            id_ok = False
+        if not id_ok:
+            raise Refused(400, "request.id: not 16 bytes")
         if r["address_sig"] != address["sig"]:
             raise Refused(403, "the request names another address")
         if not p256_verify(a["sender"], b"rca-push-request/1" + request["body"].encode(), request["sig"]):
@@ -365,6 +371,19 @@ def held_addresses(work, slot):
         db.close()
 
 
+def acked_generation(work, address_sig):
+    """The generation the daemon has recorded as acknowledged for its address with this
+    signature, from its database (read-only)."""
+    db = sqlite3.connect(f"file:{os.path.join(work, 'host', 'rca.db')}?mode=ro", uri=True)
+    try:
+        for acked, address in db.execute("SELECT acked_gen, address FROM host_addresses"):
+            if json.loads(address)["sig"] == address_sig:
+                return acked
+        return None
+    finally:
+        db.close()
+
+
 def post(url, body):
     req = urllib.request.Request(url + "/v1/push", data=body.encode(), headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=10) as r:
@@ -429,8 +448,12 @@ def main(work):
               "and acknowledged the device's address with a sealed push back")
 
         # The device acknowledges the Mac app's address the same way.
+        assert acked_generation(work, host["host_push"]["sig"]) == 0, "acknowledged before the device did"
         device.send({"t": "address.ack", "slot": "mac", "gen": mac_address["gen"]})
-        print("the device acknowledged the Mac app's address by push")
+        with deadline(10, "the daemon to record the acknowledgement"):
+            while acked_generation(work, host["host_push"]["sig"]) != mac_address["gen"]:
+                time.sleep(0.1)
+        print("the device acknowledged the Mac app's address by push, and the daemon recorded it")
 
         # A gateway (or anyone on its path) that alters the sealed message: ignored.
         body = device.sealed({"t": "push.addresses"})

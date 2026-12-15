@@ -186,9 +186,8 @@ final class HostConnection: Identifiable {
             state = .online
             replaying = true
             hostName = w.host.name
-            var changed = host.update(discoveryKey: w.host.discoveryKey)
-            let push = host.update(hostPush: w.host.push, device: keys.signer.publicKey)
-            if case .new = push { changed = true }
+            let (push, keyChanged) = applyHostDetails(discoveryKey: w.host.discoveryKey, push: w.host.push)
+            var changed = keyChanged
             if host.name != w.host.name {
                 host.name = w.host.name
                 changed = true
@@ -227,9 +226,7 @@ final class HostConnection: Identifiable {
         case .host(let update):
             // A device was revoked at the Mac (its tags change), or the Mac app has a new
             // address for this device.
-            var changed = host.update(discoveryKey: update.discoveryKey)
-            let push = host.update(hostPush: update.push, device: keys.signer.publicKey)
-            if case .new = push { changed = true }
+            let (push, changed) = applyHostDetails(discoveryKey: update.discoveryKey, push: update.push)
             if changed { hostChanged?() }
             acknowledge(push)
         case .result(let r):
@@ -242,6 +239,18 @@ final class HostConnection: Identifiable {
     }
 
     // MARK: Push addresses
+
+    /// Applies a discovery key and push address from the channel. With an address, the key
+    /// goes only with one that wins the generation check: a message written before a newer
+    /// `host.address` push arrived can't roll the key back. Without one (the Mac app has no
+    /// binding, or the device acknowledged the address), the key is the host's current one.
+    /// True in `changed` if the host changed.
+    func applyHostDetails(discoveryKey: Data?, push: Signed?) -> (AddressUpdate, changed: Bool) {
+        guard let push else { return (.ignored, host.update(discoveryKey: discoveryKey)) }
+        let update = host.update(hostAddress: push, discoveryKey: discoveryKey, device: keys.signer.publicKey)
+        if case .new = update { return (update, true) }
+        return (update, false)
+    }
 
     /// Changes the stored host (from a push), and stores it if `change` says it changed.
     func updateHost(_ change: (inout PairedHost) -> Bool) {

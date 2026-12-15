@@ -161,6 +161,8 @@ struct HostStore {
     /// in the file is moved to the Keychain, and leaves the file once that write succeeded.
     func load() -> [PairedHost] {
         guard FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) else { return [] }
+        // A file from a version that didn't exclude it leaves the backups now.
+        url.excludeFromBackup()
         guard let entries = readEntries() else {
             Log.shared.add("cannot read the stored hosts; pair again")
             return []

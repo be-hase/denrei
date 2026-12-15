@@ -75,20 +75,39 @@ protocol PushHosts: AnyObject {
     func boxKey() throws -> P256.KeyAgreement.PrivateKey?
 }
 
-/// Runs `work`, but returns `fallback` once `limit` has passed (and cancels `work`).
+/// Runs `work`, but returns `fallback` once `limit` has passed, and cancels `work`. It
+/// doesn't wait for a cancelled `work` to wind down (a request that ignores cancellation, say).
+/// It can't cut into a stretch of `work` that runs without suspending on the main actor:
+/// nothing else runs there meanwhile, the timer included. Those stretches are short here
+/// (sealing, JSON, small file writes); the waits are on the network, and they suspend.
 @MainActor
 func withDeadline<T: Sendable>(
     _ limit: Duration, fallback: T, _ work: @escaping @MainActor @Sendable () async -> T
 ) async -> T {
-    await withTaskGroup(of: T?.self) { group in
-        group.addTask { await work() }
-        group.addTask {
+    let race = DeadlineRace<T>()
+    return await withCheckedContinuation { continuation in
+        race.continuation = continuation
+        race.worker = Task { race.finish(await work()) }
+        race.timer = Task {
             try? await Task.sleep(for: limit)
-            return nil
+            race.finish(fallback)
         }
-        let first = await group.next() ?? nil
-        group.cancelAll()
-        return first ?? fallback
+    }
+}
+
+/// The first of `withDeadline`'s work and timer to finish.
+@MainActor
+private final class DeadlineRace<T: Sendable> {
+    var continuation: CheckedContinuation<T, Never>?
+    var worker: Task<Void, Never>?
+    var timer: Task<Void, Never>?
+
+    func finish(_ value: T) {
+        guard let continuation else { return }
+        self.continuation = nil
+        continuation.resume(returning: value)
+        worker?.cancel()
+        timer?.cancel()
     }
 }
 
@@ -178,21 +197,32 @@ final class PushService {
         replay = (try? Data(contentsOf: seenURL)).flatMap { try? JSONDecoder().decode(ReplayGuard.self, from: $0) }
             ?? ReplayGuard()
         status = gateway == nil ? .unconfigured : .waitingForToken
+        // Files from a version that didn't exclude them leave the backups now, not at the
+        // next write.
+        for file in [url, seenURL] where FileManager.default.fileExists(atPath: file.path(percentEncoded: false)) {
+            file.excludeFromBackup()
+        }
     }
 
-    private func save() {
+    /// Stores the registration. False if it couldn't: what depends on it being stored (a
+    /// new address generation) must then not go out.
+    @discardableResult
+    private func save() -> Bool {
         write(registration, to: url)
     }
 
-    private func write(_ value: some Encodable, to url: URL) {
+    @discardableResult
+    private func write(_ value: some Encodable, to url: URL) -> Bool {
         do {
             let data = try JSONEncoder().encode(value)
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             // Read by pushes that arrive in the background, after the first unlock.
             try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             url.excludeFromBackup()
+            return true
         } catch {
             Log.shared.add("cannot save \(url.lastPathComponent): \(error)")
+            return false
         }
     }
 
@@ -373,13 +403,18 @@ final class PushService {
     }
 
     /// This device's current address for a host, issued anew where needed. A new one is
-    /// stored before it goes anywhere, so its generation is never handed out twice.
+    /// stored before it goes anywhere, so its generation is never handed out twice; one that
+    /// can't be stored is taken back and not used.
     private func issue(for connection: HostConnection, keys: DeviceKeys) -> PushRegistration.Issued? {
+        let before = registration
         do {
             guard let (rec, fresh) = try registration.address(for: connection.host.key, signer: keys.signer, now: unixNow())
             else { return nil }
             if fresh {
-                save()
+                guard save() else {
+                    registration = before
+                    return nil
+                }
                 resends[connection.id] = nil
             }
             return rec
@@ -416,10 +451,19 @@ final class PushService {
         let id = KeyID(publicKey: hostKey)
         registration.forget(host: id)
         resends[id.text] = nil
-        defer { save() }
-        guard gateway != nil else { return [:] }
+        guard gateway != nil else {
+            save()
+            return [:]
+        }
         do {
+            let before = registration
             guard let (rec, _) = try registration.address(for: hostKey, signer: keys.signer, now: unixNow()) else {
+                save()
+                return [:]
+            }
+            // Not stored: not sent (the pairing then goes on without it).
+            guard save() else {
+                registration = before
                 return [:]
             }
             return [PushRegistration.app: rec.address]
@@ -533,10 +577,15 @@ final class PushService {
             return .failed
         }
         let now = unixNow()
+        let seen = replay
         replay.prune(now: now)
         let signal = Signal.parse(json, now: now, replay: &replay)
-        // Kept before acting on it, so a replay is refused also after the app restarts.
-        if signal != nil { write(replay, to: seenURL) }
+        // Kept before acting on it, so a replay is refused also after the app restarts. If it
+        // can't be kept, the message isn't acted on (nor acknowledged): the host sends it again.
+        if signal != nil, !write(replay, to: seenURL) {
+            replay = seen
+            return .failed
+        }
         switch signal {
         case .hostAddress(let push, let discoveryKey)?:
             var update = AddressUpdate.ignored

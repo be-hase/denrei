@@ -93,8 +93,9 @@ public enum SealedPush {
 /// Signaling messages: each has `id` (16 random bytes) and `expires` (at most 10 minutes
 /// ahead).
 public enum Signal: Sendable, Equatable {
-    /// `host.address`: the Mac app's new address for this device, and the current discovery key.
-    case hostAddress(push: Signed?, discoveryKey: Data?)
+    /// `host.address`: the Mac app's new address for this device, and the discovery key it
+    /// was issued with.
+    case hostAddress(push: Signed, discoveryKey: Data)
     /// `address.ack`: the host acknowledges this device's address in `slot`.
     case addressAck(slot: String, gen: UInt64)
     /// A message this version doesn't act on.
@@ -109,7 +110,9 @@ public enum Signal: Sendable, Equatable {
         else { return nil }
         switch message.t {
         case "host.address":
-            return .hostAddress(push: message.push, discoveryKey: DiscoveryKey.lenient(message.discoveryKey))
+            // Both always come together: the address, and the key it was issued with.
+            guard let push = message.push, let key = DiscoveryKey.lenient(message.discoveryKey) else { return nil }
+            return .hostAddress(push: push, discoveryKey: key)
         case "address.ack":
             guard let slot = message.slot, let gen = message.gen else { return nil }
             return .addressAck(slot: slot, gen: gen)
