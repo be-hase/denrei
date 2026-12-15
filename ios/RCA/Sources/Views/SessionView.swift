@@ -90,7 +90,15 @@ struct SessionView: View {
             // For example: allowed once, because no session-wide rule could be made.
             if let message = result.message { session.localNotice(message) }
         } catch let failed as HostConnection.CommandFailed where failed.code == "changed" {
-            self.error = String(localized: "The request changed since it was shown. Review it again.")
+            // Usually the Mac hands the request back at once (a file to edit no longer as
+            // shown): it is answered there. Otherwise the card shows the request as it is now.
+            // Nothing is sent again either way.
+            for _ in 0..<10 where session.approval?.n == approval.n {
+                try? await Task.sleep(for: .milliseconds(150))
+            }
+            self.error = session.approval?.n == approval.n
+                ? String(localized: "This request changed; look at it again.")
+                : String(localized: "This request went back to the Mac. Answer it at the Mac.")
         } catch {
             self.error = String(describing: error)
         }

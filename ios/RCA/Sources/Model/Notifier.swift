@@ -148,15 +148,17 @@ final class Notifier {
     }
 
     /// The Mac answered a command sent from a notification with a refusal, or with a
-    /// message (a stop with nothing to stop): the user is told. A request that changed is
-    /// left for the user to review again, never retried.
+    /// message (a stop with nothing to stop): the user is told. The entry is gone by then, so
+    /// nothing offers to send it again; a request that changed is never retried.
     func settled(_ entry: OutboxEntry, _ result: CommandResult) async {
         let text: String
         if result.ok {
             guard let message = result.message else { return }
             text = "\(entry.summary): \(message)"
         } else if result.code == "changed" {
-            text = String(localized: "Not done: \(entry.summary). The request changed — open rca to review it again")
+            // Not a failure to send: the Mac got it and didn't apply it. Usually the request
+            // went back to the Mac at the same time; otherwise it is open in rca as it is now.
+            text = String(localized: "Not applied: \(entry.summary). The request changed: answer it at the Mac, or look at it again in rca")
         } else {
             let why = result.message ?? result.code ?? String(localized: "refused")
             text = String(localized: "Not done: \(entry.summary) (\(why))") + Self.replyText(entry)

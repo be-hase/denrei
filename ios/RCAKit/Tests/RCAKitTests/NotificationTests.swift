@@ -103,6 +103,30 @@ import Testing
         #expect(offered == (openApp || p.record == nil ? [.open] : [.deny, .open]))
     }
 
+    @Test func anApprovalAlertedAgainReplacesTheFirstQuietly() throws {
+        // Sent again after an unknown delivery: another id, the same request.
+        let r = try receiver()
+        guard case .alert(let first, _) = r.receive(try push(alert(event: approvalEvent())), now: now),
+              case .alert(let again, let key) = r.receive(
+                  try push(alert(event: approvalEvent(), id: Data(repeating: 9, count: 16))), now: now + 5)
+        else {
+            Issue.record("not shown as alerts")
+            return
+        }
+        #expect(first.sound && first.level == .timeSensitive)
+        #expect(!again.sound && again.level == .passive && again.category == AlertCategory.approval)
+        #expect(r.records.get(key)?.approval?.n == 4)
+        // Another request alerts as usual.
+        let other = approvalEvent().replacingOccurrences(of: #""n":4"#, with: #""n":5"#)
+        guard case .alert(let next, _) = r.receive(
+            try push(alert(event: other, id: Data(repeating: 10, count: 16))), now: now + 6)
+        else {
+            Issue.record("not shown as an alert")
+            return
+        }
+        #expect(next.sound && next.level == .timeSensitive)
+    }
+
     @Test func aPartialDiffWithholdsAllow() throws {
         let event = approvalEvent(diffPartial: true)
         guard case .alert(let p, _) = try receiver().receive(try push(alert(event: event)), now: now) else {

@@ -310,6 +310,20 @@ public struct AlertRecords: Sendable {
 
     private func url(_ key: String) -> URL { directory.appending(path: "\(key).json") }
 
+    /// Whether this is the first alert for approval `n` of `session` on `host`: the daemon
+    /// sends one again (another id, the same collapse id) when it can't tell whether the
+    /// first was delivered. Remembered for as long as records are kept.
+    public func firstAlert(host: String, session: String, n: Int64) throws -> Bool {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let name = Self.key(sealed: Data("\(host)\n\(session)\n\(n)".utf8))
+        let path = directory.appending(path: "\(name).seen").path(percentEncoded: false)
+        let fd = open(path, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0o600)
+        if fd < 0, errno == EEXIST { return false }
+        guard fd >= 0 else { throw CocoaError(.fileWriteUnknown) }
+        close(fd)
+        return true
+    }
+
     /// Stores `record` under `key`, unless one is there already (the same payload again).
     public func put(_ record: AlertRecord, key: String) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -347,7 +361,7 @@ public struct AlertRecords: Sendable {
         guard let urls = try? files.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.contentModificationDateKey])
         else { return }
         let cutoff = Date(timeIntervalSince1970: TimeInterval(now) - TimeInterval(Self.lifetime))
-        for url in urls where url.pathExtension == "json" {
+        for url in urls where url.pathExtension == "json" || url.pathExtension == "seen" {
             let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
             if let date, date < cutoff { try? files.removeItem(at: url) }
         }
@@ -452,6 +466,13 @@ public struct AlertReceiver {
         let key = AlertRecords.key(sealed: sealed)
         if let record = presentation.record {
             do {
+                // The same approval again: it replaces the first quietly (same collapse id).
+                // A marker that can't be kept only costs the quiet.
+                if let a = record.approval,
+                   (try? records.firstAlert(host: record.host, session: record.session, n: a.n)) == false {
+                    presentation.sound = false
+                    presentation.level = .passive
+                }
                 try records.put(record, key: key)
             } catch {
                 // Without its record, nothing can be acted on: no actions (an approval can

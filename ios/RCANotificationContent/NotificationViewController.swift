@@ -18,7 +18,12 @@ final class NotificationViewController: UIViewController, UNNotificationContentE
         let record = AlertRecords.key(userInfo: content.userInfo)
             .flatMap { AlertRecords(directory: SharedPaths.alerts).get($0) }
             .flatMap { $0.isShown(title: content.title, subtitle: content.subtitle, body: content.body) ? $0 : nil }
-        let actions = AlertAction.offered(
+        // Answered from this device already (from this alert, or one sent again for the
+        // same request): Open only.
+        let answered = record.flatMap { r in
+            r.approval.map { Outbox(url: SharedPaths.outbox).answered(host: r.host, session: r.session, n: $0.n) }
+        } ?? false
+        let actions = answered ? [AlertAction.open] : AlertAction.offered(
             for: record, approvalsOpenApp: SharedPaths.defaults.bool(forKey: SharedPaths.faceIDForApprovals),
             nowMS: Date.now.unixMilliseconds)
         extensionContext?.notificationActions = actions.map(\.notificationAction)
