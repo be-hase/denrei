@@ -38,6 +38,7 @@ struct NewSessionView: View {
     @State private var error: String?
     /// The images of the first prompt.
     @State private var images = ImageDraft()
+    @State private var voice = VoiceInput()
     /// What the alert shows: the kept refusal or a send error, one at a time.
     @State private var shownAlert: ShownAlert?
 
@@ -94,8 +95,11 @@ struct NewSessionView: View {
                     TextField("What should it do?", text: $prompt, axis: .vertical)
                         .lineLimit(3...10)
                     ImageChipsView(draft: images, locked: locked)
+                    VoiceDraftView(voice: voice)
                     HStack(spacing: 20) {
                         ImageSourceButtons(draft: images)
+                        // Dictation goes into the prompt, to look at before Launch.
+                        MicButton(voice: voice) { prompt = prompt.appending(dictation: $0) }
                     }
                     .buttonStyle(.borderless)
                     .font(.title3)
@@ -181,6 +185,12 @@ struct NewSessionView: View {
                 guard let settled = now.settled, !launching, settled.launch == nil || now.openable else { return }
                 show(settled)
             }
+            .task(id: selected?.path) {
+                // Words of the chosen directory, for dictation.
+                guard let path = selected?.path, host.state == .online else { return }
+                if let vocabulary = try? await host.vocabulary(.path(path)) { voice.vocabulary = vocabulary.terms }
+            }
+            .onDisappear { voice.cancel() }
             .onChange(of: selected) { _, c in
                 if let c, let restored, c.path == restored.candidate.path {
                     worktree = restored.worktree && c.git
@@ -313,7 +323,7 @@ struct NewSessionView: View {
             Task {
                 do {
                     var withImages = request
-                    withImages.attachments = try await images.upload(to: host)
+                    withImages.attachments = try await images.upload(to: host).ids
                     launching = false
                     launch(withImages)
                 } catch {
@@ -440,6 +450,8 @@ struct NewSessionView: View {
         restored = attempt.request
         agent = attempt.request.agent
         if prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { prompt = attempt.request.prompt }
+        // Its images, as uploaded: sent unchanged, the request is still the same one.
+        images.keep(attempt.request.attachments, from: host.host.id)
     }
 }
 

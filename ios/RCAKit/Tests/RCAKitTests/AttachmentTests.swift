@@ -26,12 +26,24 @@ private actor FakeStore {
     /// Served by `attach.get`.
     var stored: [String: Data] = [:]
     var corrupt = false
+    /// `attach.end`s answered `busy` before one is checked.
+    var busyEnds = 0
+    /// The first `attach.end` answers `storage`: what the daemon had is gone.
+    var storageOnce = false
+    /// `attach.begin` answers this `received` instead.
+    var beginAt: Int?
 
-    func set(loseNextChunk: Bool = false, incompleteOnce: Bool = false, refuseBegin: String? = nil, corrupt: Bool = false) {
+    func set(
+        loseNextChunk: Bool = false, incompleteOnce: Bool = false, refuseBegin: String? = nil, corrupt: Bool = false,
+        busyEnds: Int = 0, storageOnce: Bool = false, beginAt: Int? = nil
+    ) {
         self.loseNextChunk = loseNextChunk
         self.incompleteOnce = incompleteOnce
         self.refuseBegin = refuseBegin
         self.corrupt = corrupt
+        self.busyEnds = busyEnds
+        self.storageOnce = storageOnce
+        self.beginAt = beginAt
     }
 
     func handle(_ op: Command.Op) -> CommandResult {
@@ -41,6 +53,7 @@ private actor FakeStore {
         switch op {
         case let .attachBegin(mime, bytes, sha):
             if let code = refuseBegin { return fail(code) }
+            if let at = beginAt { return ok(["attachment_id": .string("a000000000000009"), "received": .integer(Int64(at))]) }
             if let (id, u) = uploads.first(where: { $0.value.mime == mime && $0.value.bytes == bytes && $0.value.sha == sha }) {
                 return ok(["attachment_id": .string(id), "received": .integer(Int64(u.data.count))])
             }
@@ -62,6 +75,16 @@ private actor FakeStore {
             return ok(["received": .integer(Int64(u.data.count))])
         case .attachEnd(let id):
             guard var u = uploads[id] else { return fail("not_found") }
+            if busyEnds > 0 {
+                busyEnds -= 1
+                return fail("busy")
+            }
+            if storageOnce {
+                storageOnce = false
+                u.data = Data()
+                uploads[id] = u
+                return fail("storage")
+            }
             if incompleteOnce {
                 incompleteOnce = false
                 u.data = u.data.prefix(u.data.count / 2)
@@ -169,6 +192,43 @@ struct AttachmentTests {
         await store.set(incompleteOnce: true)
         let second = try await AttachmentTransfer.upload(other, mime: "image/png", send: { await store.handle($0) })
         #expect(await store.stored[second.id] == other)
+    }
+
+    @Test func aBusyMacIsWaitedForAndLostBytesSentAgain() async throws {
+        let store = FakeStore()
+        let data = Self.bytes(AttachmentTransfer.chunkSize + 10)
+        let pauses = Counter()
+        await store.set(busyEnds: 2)
+        let first = try await AttachmentTransfer.upload(
+            data, mime: "image/png", send: { await store.handle($0) }, pause: { _ in _ = pauses.next() })
+        #expect(await store.stored[first.id] == data)
+        #expect(pauses.next() == 3, "a pause before each attach.end after busy")
+        // Busy for too long: the upload stops, and is kept for later.
+        let other = Self.bytes(10)
+        await store.set(busyEnds: 100)
+        await #expect(throws: AttachmentTransfer.Failure.refused(code: "busy", message: nil)) {
+            _ = try await AttachmentTransfer.upload(other, mime: "image/png", send: { await store.handle($0) }, pause: { _ in })
+        }
+        // storage: received went back to 0, so all is sent again.
+        let third = Self.bytes(AttachmentTransfer.chunkSize + 20)
+        await store.set(storageOnce: true)
+        let before = await store.ops.count
+        let attachment = try await AttachmentTransfer.upload(third, mime: "image/png", send: { await store.handle($0) })
+        #expect(await store.stored[attachment.id] == third)
+        #expect(Array(await store.ops.dropFirst(before)) == [
+            "attach.begin", "attach.chunk", "attach.chunk", "attach.end",
+            "attach.begin", "attach.chunk", "attach.chunk", "attach.end",
+        ])
+    }
+
+    @Test func offsetsOutsideTheFileAreRefused() async throws {
+        let store = FakeStore()
+        for at in [-1, 11] {
+            await store.set(beginAt: at)
+            await #expect(throws: AttachmentTransfer.Failure.badAnswer("attach.begin")) {
+                _ = try await AttachmentTransfer.upload(Self.bytes(10), mime: "image/png", send: { await store.handle($0) })
+            }
+        }
     }
 
     @Test func refusalsStopTheUpload() async throws {

@@ -11,15 +11,22 @@ nonisolated private final class Uploads: @unchecked Sendable {
     private let lock = NSLock()
     private var received: [String: Int] = [:]
     private var bytes: [String: Int] = [:]
+    /// Uploads not used yet, by SHA-256: `attach.begin` resumes them.
+    private var unused: [String: String] = [:]
 
     func answer(_ message: [String: JSONValue]) -> [String: JSONValue]? {
         lock.withLock {
             switch message["op"] {
             case .string("attach.begin"):
-                guard case .integer(let n)? = message["bytes"] else { return ["ok": .bool(false), "code": .string("bad_request")] }
+                guard case .integer(let n)? = message["bytes"], case .string(let sha)? = message["sha256"]
+                else { return ["ok": .bool(false), "code": .string("bad_request")] }
+                if let id = unused[sha] {
+                    return ["data": .object(["attachment_id": .string(id), "received": .integer(Int64(received[id] ?? 0))])]
+                }
                 let id = String(format: "img%013d", bytes.count)
                 bytes[id] = Int(n)
                 received[id] = 0
+                unused[sha] = id
                 return ["data": .object(["attachment_id": .string(id), "received": .integer(0)])]
             case .string("attach.chunk"):
                 guard case .string(let id)? = message["attachment_id"], case .string(let b64)? = message["data"],
@@ -33,8 +40,12 @@ nonisolated private final class Uploads: @unchecked Sendable {
                     "id": .string(id), "mime": .string("image/jpeg"), "bytes": .integer(Int64(bytes[id] ?? 0)),
                     "width": .integer(8), "height": .integer(8),
                 ])])]
-            case .string("prompt.send") where message["text"] == .string("used"):
-                return ["ok": .bool(false), "code": .string("bad_attachment")]
+            case .string("prompt.send"):
+                // Used (here or, refused, elsewhere): no longer resumed.
+                if case .array(let ids)? = message["attachments"] {
+                    unused = unused.filter { !ids.contains(.string($0.value)) }
+                }
+                return message["text"] == .string("used") ? ["ok": .bool(false), "code": .string("bad_attachment")] : nil
             default:
                 return nil
             }
@@ -93,12 +104,12 @@ struct ImagesTests {
         draft.remove(try #require(draft.chips.last))
         #expect(draft.sendable && draft.remaining == 5)
 
-        let ids = try await draft.upload(to: host)
+        let ids = try await draft.upload(to: host).ids
         #expect(ids == ["img0000000000000"])
         #expect(daemon.commands(on: 0, op: "attach.begin").count == 1)
         #expect(daemon.commands(on: 0, op: "attach.end").count == 1)
         // Uploaded already: not again.
-        #expect(try await draft.upload(to: host) == ids)
+        #expect(try await draft.upload(to: host).ids == ids)
         #expect(daemon.commands(on: 0, op: "attach.begin").count == 1)
         // This device shows its own copy: no attach.get.
         let copy = try await host.image(ids[0])
@@ -110,11 +121,37 @@ struct ImagesTests {
             try await host.send(.promptSend(session: "claude:s", text: "used", attachments: ids))
         }
         draft.forgetUploads()
-        #expect(try await draft.upload(to: host) == ["img0000000000001"])
+        #expect(try await draft.upload(to: host).ids == ["img0000000000001"])
         // The instruction with images went only over the channel.
         let sent = try await host.send(.promptSend(session: "claude:s", text: "", attachments: ["img0000000000001"]))
         #expect(sent.ok)
         #expect(daemon.commands(on: 0, op: "prompt.send").last?["attachments"] == .array([.string("img0000000000001")]))
+
+        // The same image twice is one upload, sent once.
+        draft.clear()
+        draft.add(Self.png())
+        draft.add(Self.png())
+        #expect(await eventually { !draft.busy })
+        let twice = try await draft.upload(to: host)
+        #expect(twice.ids == ["img0000000000002"] && draft.chips.count == 2)
+        // One added while sending stays for the next instruction.
+        let later = try #require(draft.reserve())
+        draft.clear(twice)
+        #expect(draft.chips.map(\.id) == [later.id] && !draft.sendable)
+        draft.unreadable(later)
+        #expect(!draft.busy && !draft.sendable)
+        draft.remove(later)
+
+        // An unanswered request's uploads come back by id, and go as they are.
+        draft.keep(["img0000000000002"], from: host.host.id)
+        #expect(draft.sendable)
+        let begun = daemon.commands(on: 0, op: "attach.begin").count
+        #expect(try await draft.upload(to: host).ids == ["img0000000000002"])
+        #expect(daemon.commands(on: 0, op: "attach.begin").count == begun)
+        #expect(await eventually { draft.chips.first?.preview != nil }, "the cached copy shows")
+        // No longer on the Mac: it can't be uploaded again from here.
+        draft.forgetUploads()
+        #expect(!draft.sendable)
     }
 
     @Test func theTimelineShowsImagesAndKeepsTheLatestLiveReply() throws {
@@ -159,19 +196,27 @@ struct ImagesTests {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("rca-cache-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
         let cache = ImageCache(directory: dir, limit: 25)
-        await cache.store(Data(repeating: 1, count: 10), for: "a")
+        let mac = try KeyID(bytes: Data(repeating: 1, count: 16))
+        let other = try KeyID(bytes: Data(repeating: 2, count: 16))
+        await cache.store(Data(repeating: 1, count: 10), for: "a", host: mac)
         try await Task.sleep(for: .milliseconds(20))
-        await cache.store(Data(repeating: 2, count: 10), for: "b")
+        await cache.store(Data(repeating: 2, count: 10), for: "b", host: mac)
         try await Task.sleep(for: .milliseconds(20))
         // "a" used: newer than "b".
-        #expect(await cache.data(for: "a") != nil)
+        #expect(await cache.data(for: "a", host: mac) != nil)
+        // An id names an image on its own Mac only.
+        #expect(await cache.data(for: "a", host: other) == nil)
         try await Task.sleep(for: .milliseconds(20))
-        await cache.store(Data(repeating: 3, count: 10), for: "c")
-        #expect(await cache.data(for: "b") == nil)
-        let a = await cache.data(for: "a"), c = await cache.data(for: "c")
+        await cache.store(Data(repeating: 3, count: 10), for: "c", host: other)
+        #expect(await cache.data(for: "b", host: mac) == nil)
+        let a = await cache.data(for: "a", host: mac), c = await cache.data(for: "c", host: other)
         #expect(a != nil && c != nil)
         // Only ids name files.
-        await cache.store(Data([1]), for: "../x")
-        #expect(await cache.data(for: "../x") == nil)
+        await cache.store(Data([1]), for: "../x", host: mac)
+        #expect(await cache.data(for: "../x", host: mac) == nil)
+        // A forgotten host's images go.
+        await cache.forget(host: other)
+        #expect(await cache.data(for: "c", host: other) == nil)
+        #expect(await cache.data(for: "a", host: mac) != nil)
     }
 }

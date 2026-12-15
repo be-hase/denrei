@@ -28,8 +28,11 @@
 //         /end launch <id>   or   /end session <id>           session.end
 //         /vocab session <id>   or   /vocab path <path>       vocab.get
 //       and these, for images:
-//         /attach <file> <mime>     uploads the file (attach.begin, attach.chunk, attach.end),
-//                                   then prints "attached <id>"
+//         /attach <file>            prepares the image as the app does (oriented, at most
+//                                   2048 px, JPEG or PNG, without metadata such as its
+//                                   location), uploads it (attach.begin, attach.chunk,
+//                                   attach.end) and prints "attached <id>"
+//         /attach --raw <file> <mime>   uploads the file's bytes as they are
 //         /get <id> <file>          downloads attachment <id> (attach.get), checks its
 //                                   SHA-256, writes it to <file> and prints "got <id> <bytes>"
 //         /send --attach <id,...> [<text>]   prompt.send with attachments to --session
@@ -339,12 +342,20 @@ func connect(dir: String, at endpoint: NWEndpoint?, session target: String?) asy
                 if text == "/quit" { break }
                 let words = text.split(separator: " ").map(String.init)
                 if words.first == "/attach" {
-                    guard words.count == 3, let data = FileManager.default.contents(atPath: words[1]) else {
-                        warn("usage: /attach <file> <mime>")
+                    let raw = words.count == 4 && words[1] == "--raw"
+                    guard words.count == 2 || raw, let file = FileManager.default.contents(atPath: words[raw ? 2 : 1]) else {
+                        warn("usage: /attach <file>   or   /attach --raw <file> <mime>")
                         continue
                     }
                     do {
-                        let attachment = try await AttachmentTransfer.upload(data, mime: words[2], send: request)
+                        var data = file
+                        var mime = raw ? words[3] : ""
+                        if !raw {
+                            let prepared = try ImagePreparation.prepare(file)
+                            data = prepared.data
+                            mime = prepared.mime
+                        }
+                        let attachment = try await AttachmentTransfer.upload(data, mime: mime, send: request)
                         print("attached \(attachment.id)")
                     } catch {
                         print("attach failed: \(error)")

@@ -207,6 +207,7 @@ final class AppModel: PushHosts {
         hosts.removeAll { $0 === connection }
         save()
         push.forget(host: connection.host.id)
+        Task { [id = connection.host.id] in await ImageCache.shared.forget(host: id) }
         // What it held for a launch goes with it.
         connection.unansweredLaunch = nil
         connection.settledLaunch = nil

@@ -29,10 +29,16 @@ struct ImageSourceButtons: View {
         .onChange(of: picked) { _, items in
             guard !items.isEmpty else { return }
             picked = []
-            for item in items.prefix(draft.remaining) {
+            for item in items {
+                // Counted at once, so that nothing is sent without it while it loads.
+                guard let chip = draft.reserve() else { break }
                 Task {
                     // The original file: its orientation and type are read when it is prepared.
-                    if let data = try? await item.loadTransferable(type: Data.self) { draft.add(data) }
+                    if let data = try? await item.loadTransferable(type: Data.self) {
+                        draft.prepare(data, into: chip)
+                    } else {
+                        draft.unreadable(chip)
+                    }
                 }
             }
         }
@@ -170,15 +176,18 @@ struct AttachmentThumbnails: View {
     @State private var viewing: Attachment?
 
     var body: some View {
-        HStack(spacing: 6) {
-            ForEach(attachments) { attachment in
-                Button { viewing = attachment } label: {
-                    AttachmentThumbnail(attachment: attachment)
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(attachments) { attachment in
+                    Button { viewing = attachment } label: {
+                        AttachmentThumbnail(attachment: attachment)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Image, \(attachment.width) by \(attachment.height)")
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Image, \(attachment.width) by \(attachment.height)")
             }
         }
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
         .fullScreenCover(item: $viewing) { attachment in
             ImageViewer(attachment: attachment)
         }

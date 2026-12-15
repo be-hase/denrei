@@ -82,18 +82,22 @@ public enum AttachmentTransfer {
     /// Uploads `data` and ends the upload: its attachment object. It starts with
     /// `attach.begin`, so after a reconnect the same call resumes from what the daemon has
     /// (or, for one that ended, just ends it again). `progress` gets the bytes the daemon has.
+    /// `busy` at the end is waited out a few times; `incomplete` and `storage` (the daemon lost
+    /// what it had) begin again from where the daemon says.
     public static func upload(
-        _ data: Data, mime: String, send: Send, progress: @Sendable (Int) -> Void = { _ in }
+        _ data: Data, mime: String, send: Send, progress: @Sendable (Int) -> Void = { _ in },
+        pause: @Sendable (Int) async throws -> Void = { try await Task.sleep(for: .milliseconds(250 << $0)) }
     ) async throws -> Attachment {
         let sha = sha256(data)
-        // An upload the daemon found incomplete at its end is resumed once from what it has.
-        for _ in 0..<2 {
+        let span = 0...data.count
+        var restarts = 0
+        upload: while true {
             let begun = try await send(.attachBegin(mime: mime, bytes: data.count, sha256: sha))
             let begin = try answer(begun)
-            guard case .string(let id)? = begin["attachment_id"], var received = int(begin["received"]) else {
-                throw Failure.badAnswer("attach.begin")
-            }
-            progress(min(received, data.count))
+            guard case .string(let id)? = begin["attachment_id"], var received = int(begin["received"]),
+                  span.contains(received)
+            else { throw Failure.badAnswer("attach.begin") }
+            progress(received)
             // Each chunk moves on, or the daemon says where it is: one that doesn't move twice
             // in a row stops.
             var stalled = 0
@@ -103,22 +107,38 @@ public enum AttachmentTransfer {
                 let next: Int
                 if !r.ok, r.code == "bad_offset", case .object(let d)? = r.data, let at = int(d["received"]) {
                     next = at
+                } else if !r.ok, r.code == "storage", restarts < 2 {
+                    restarts += 1
+                    continue upload
                 } else {
                     next = int(try answer(r)["received"]) ?? end
                 }
                 stalled = next > received ? 0 : stalled + 1
-                guard stalled < 2, next <= data.count else { throw Failure.badAnswer("attach.chunk") }
+                guard stalled < 2, span.contains(next) else { throw Failure.badAnswer("attach.chunk") }
                 received = next
                 progress(received)
             }
-            let ended = try await send(.attachEnd(id: id))
-            if !ended.ok, ended.code == "incomplete" { continue }
-            guard case .object(let object)? = try answer(ended)["attachment"],
-                  let attachment = try? JSONDecoder().decode(Attachment.self, from: JSONEncoder().encode(JSONValue.object(object)))
-            else { throw Failure.badAnswer("attach.end") }
-            return attachment
+            var waits = 0
+            while true {
+                let ended = try await send(.attachEnd(id: id))
+                if !ended.ok {
+                    switch ended.code {
+                    case "busy" where waits < 5:
+                        try await pause(waits)
+                        waits += 1
+                        continue
+                    case "incomplete" where restarts < 2, "storage" where restarts < 2:
+                        restarts += 1
+                        continue upload
+                    default: break
+                    }
+                }
+                guard case .object(let object)? = try answer(ended)["attachment"],
+                      let attachment = try? JSONDecoder().decode(Attachment.self, from: JSONEncoder().encode(JSONValue.object(object)))
+                else { throw Failure.badAnswer("attach.end") }
+                return attachment
+            }
         }
-        throw Failure.refused(code: "incomplete", message: nil)
     }
 
     /// Downloads attachment `id` whole, and checks it against the SHA-256 the daemon gives.

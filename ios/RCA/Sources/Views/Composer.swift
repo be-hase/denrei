@@ -8,6 +8,9 @@ struct Composer: View {
     @Bindable var session: SessionModel
     let host: HostConnection
     let online: Bool
+    let voice: VoiceInput
+    /// Counts the times hands-free mode asked to listen (after a reply was read).
+    var handsFree = 0
     /// Sends the text with the ids of the images uploaded.
     let send: (String, [String]) async throws -> Void
 
@@ -23,6 +26,7 @@ struct Composer: View {
                 Text(error).font(.caption).foregroundStyle(.red)
             }
             ImageChipsView(draft: images, locked: sending)
+            VoiceDraftView(voice: voice)
             TextField(online ? "Instruction" : "Not connected", text: $session.draft, axis: .vertical)
                 .lineLimit(1...8)
                 .focused($focused)
@@ -32,6 +36,8 @@ struct Composer: View {
                 .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 18))
             HStack(spacing: 16) {
                 ImageSourceButtons(draft: images)
+                    .disabled(sending)
+                MicButton(voice: voice) { take($0, send: Settings.shared.sendAfterDictation) }
                     .disabled(sending)
                 Spacer()
                 Button {
@@ -53,9 +59,29 @@ struct Composer: View {
         .padding(.horizontal)
         .padding(.vertical, 8)
         .dropDestination(for: ImageData.self) { dropped, _ in
+            guard !sending else { return false }
             for image in dropped.prefix(images.remaining) { images.add(image.data) }
             return !dropped.isEmpty
         }
+        .onChange(of: handsFree) { _, _ in listenHandsFree() }
+    }
+
+    /// Dictation done: into the composer to review, or sent at once.
+    private func take(_ text: String, send now: Bool) {
+        session.draft = session.draft.appending(dictation: text)
+        if now { submit() }
+    }
+
+    /// After a reply was read: listen, and send what is said once the speaker pauses.
+    private func listenHandsFree() {
+        guard online, !sending, !voice.active else { return }
+        voice.onSilence = { [voice] in
+            Task {
+                let text = await voice.stop()
+                if !text.isEmpty { take(text, send: true) }
+            }
+        }
+        Task { await voice.start(language: Settings.shared.voiceLanguage, watchSilence: true) }
     }
 
     private var queues: Bool {
@@ -77,11 +103,11 @@ struct Composer: View {
         Task {
             defer { sending = false }
             do {
-                let ids = images.isEmpty ? [] : try await images.upload(to: host)
-                try await send(text, ids)
+                let uploaded = images.isEmpty ? nil : try await images.upload(to: host)
+                try await send(text, uploaded?.ids ?? [])
                 // The field is locked while sending, so the draft is what was sent.
                 if session.draft == raw { session.draft = "" }
-                images.clear()
+                if let uploaded { images.clear(uploaded) }
             } catch let failed as HostConnection.CommandFailed where failed.code == "bad_attachment" {
                 // Used elsewhere, or expired: uploaded again when sent again.
                 images.forgetUploads()

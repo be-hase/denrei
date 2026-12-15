@@ -9,6 +9,10 @@ struct SessionView: View {
     @Environment(AppLock.self) private var lock
     @State private var openOnMac = false
     @State private var confirmingEnd = false
+    @State private var voice = VoiceInput()
+    @State private var reader = ReplyReader()
+    @State private var handsFree = 0
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -38,7 +42,8 @@ struct SessionView: View {
                     .padding(.horizontal)
                     .padding(.bottom, 8)
                 }
-                Composer(session: session, host: host, online: host.state == .online && session.summary.rc) { text, ids in
+                Composer(session: session, host: host, online: host.state == .online && session.summary.rc, voice: voice,
+                         handsFree: handsFree) { text, ids in
                     try await host.send(.promptSend(session: session.id, text: text, attachments: ids))
                 }
             }
@@ -87,7 +92,26 @@ struct SessionView: View {
             if locked {
                 openOnMac = false
                 confirmingEnd = false
+                quiet()
             }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { quiet() }
+        }
+        .onDisappear { quiet() }
+        .task(id: host.state == .online) {
+            // Words of the session's project, for dictation (once per opening).
+            guard host.state == .online, voice.vocabulary.isEmpty else { return }
+            if let vocabulary = try? await host.vocabulary(.session(session.id)) { voice.vocabulary = vocabulary.terms }
+        }
+        .onChange(of: session.latestReply) { _, reply in
+            guard let reply, Settings.shared.readRepliesAloud, scenePhase == .active, !lock.locked, !voice.active else { return }
+            reader.finished = {
+                // Hands-free: with headphones, listen again for the next instruction.
+                guard Settings.shared.handsFree, AudioRoute.headphones, scenePhase == .active, !lock.locked else { return }
+                handsFree += 1
+            }
+            reader.read(reply.markdown)
         }
         .confirmationDialog("End this session?", isPresented: $confirmingEnd, titleVisibility: .visible) {
             Button("End", role: .destructive) { run(host.endCommand(session: session.id)) }
@@ -99,6 +123,12 @@ struct SessionView: View {
         } message: {
             Text(error ?? "")
         }
+    }
+
+    /// Nothing is read or heard once the session isn't shown.
+    private func quiet() {
+        reader.stop()
+        voice.cancel()
     }
 
     private func decide(_ approval: Event.ApprovalRequest, _ decision: Decision, _ reason: String?) async {
