@@ -255,6 +255,43 @@ fn images_are_not_masked() {
 }
 
 #[test]
+fn a_long_message_keeps_its_images() {
+    // Masking makes the text longer than a message holds.
+    let config = Config {
+        redact_extra_patterns: vec!["x".into()],
+        ..Config::default()
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = attach::ensure_dir(&tmp.path().join("attachments")).unwrap();
+    let mut e = Engine::new(config, Store::open_in_memory().unwrap()).unwrap();
+    e.set_attachments_dir(dir);
+    let w = on_and_wait(&mut e);
+    let aid = upload(&mut e, "dev1", &png(64, 48, false)).unwrap();
+    let mut events = e.subscribe();
+    let text = "x".repeat(100_000);
+    assert!(send_with(&mut e, "dev1", &text, std::slice::from_ref(&aid)).ok);
+    let StopPoll::Deliver(d) = e.stop_poll(&w.sid, w.waiter) else {
+        panic!("expected a delivery")
+    };
+    // The agent gets all of it.
+    assert!(d.text.contains(&text));
+    e.confirm_delivery(&d).unwrap();
+    let ev = drain(&mut events)
+        .into_iter()
+        .find(|b| matches!(b, EventBody::MessageUser { .. }))
+        .unwrap();
+    assert!(serde_json::to_string(&ev).unwrap().len() < 200 * 1024);
+    let EventBody::MessageUser { attachments, .. } = ev else {
+        unreachable!()
+    };
+    assert_eq!(attachments.len(), 1);
+    assert_eq!(
+        (attachments[0].id.as_str(), &attachments[0].thumb),
+        (aid.as_str(), &None)
+    );
+}
+
+#[test]
 fn only_a_device_s_own_unused_uploads_are_sent() {
     let (mut e, _tmp, _dir) = with_dir();
     on_and_wait(&mut e);

@@ -3179,15 +3179,28 @@ impl Engine {
             },
         );
         let mut attachments = self.show_attachments(&p.attachments);
-        // A long instruction keeps its images' ids but not their previews, so the event
-        // still fits in a message.
+        // The event must fit in a message: a long instruction keeps its images' ids but not
+        // their previews, and one too long even alone is shown shortened (masked first, so
+        // a cut never hides the start of a secret). The agent gets all of it.
+        let size = |t: &str| serde_json::to_string(t).map_or(usize::MAX, |j| j.len());
+        let masked = self.redactor.text(&p.text);
+        let shortened = size(&masked) > MESSAGE_WITH_PREVIEWS;
+        let text = if shortened {
+            let mut keep = masked.chars().count();
+            let mut short = masked.clone();
+            while keep > 0 && size(&short) > MESSAGE_WITH_PREVIEWS {
+                keep /= 2;
+                short = truncate_chars(&masked, keep);
+            }
+            short
+        } else {
+            p.text.clone()
+        };
         let previews: usize = attachments
             .iter()
             .filter_map(|a| a.thumb.as_ref().map(String::len))
             .sum();
-        let text_size =
-            serde_json::to_string(&self.redactor.text(&p.text)).map_or(usize::MAX, |t| t.len());
-        if text_size.saturating_add(previews) > MESSAGE_WITH_PREVIEWS {
+        if shortened || size(&masked).saturating_add(previews) > MESSAGE_WITH_PREVIEWS {
             for a in &mut attachments {
                 a.thumb = None;
             }
@@ -3197,7 +3210,7 @@ impl Engine {
             EventBody::MessageUser {
                 origin: Origin::Device,
                 device: Some(p.device_id.clone()),
-                text: p.text.clone(),
+                text,
                 attachments,
             },
         );
