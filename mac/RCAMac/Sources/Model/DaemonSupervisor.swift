@@ -56,6 +56,8 @@ import os
     /// Helpers the app gave up on that may still run: an `rca init` past its limit while
     /// its signals take effect, and anything that outlived SIGKILL. Quitting kills them.
     private var abandoned: Set<ProcessIdentity> = []
+    /// Of those, the ones that outlived SIGKILL, with what the menu says about them.
+    private var unkillable: [ProcessIdentity: String] = [:]
     /// A left-over daemon being stopped.
     private var stray: ProcessIdentity?
     /// Why the app ended its own daemon, for the menu.
@@ -119,6 +121,17 @@ import os
     }
 
     private func launch(_ gen: Int) async {
+        // One of the app's own that outlived SIGKILL still holds its lock: a new one would
+        // only lose it. Once it has exited, starting goes on as usual.
+        for (id, _) in unkillable where !id.isRunning {
+            unkillable[id] = nil
+            abandoned.remove(id)
+        }
+        if let (_, reason) = unkillable.first {
+            fastFailures += 1
+            setState(.failed(reason: reason))
+            return
+        }
         // Found by its identity, not by asking it: a stuck one answers nothing but still
         // holds the daemon's lock.
         let leftover = await stopLeftoverIfRunning()
@@ -196,7 +209,13 @@ import os
                 if let id { abandoned.insert(id) }
                 run.finish(.timedOut)
                 await id?.terminate(grace: Self.stopGrace)
-                if let id, !id.isRunning { abandoned.remove(id) }
+                if let id {
+                    if id.isRunning {
+                        unkillable[id] = String(localized: "rca init (pid \(id.pid)) doesn't stop")
+                    } else {
+                        abandoned.remove(id)
+                    }
+                }
             }
         }
         if end != .timedOut { watchdog?.cancel() }
@@ -278,12 +297,14 @@ import os
         guard gen == generation, process === p, id.isRunning else { return }
         log.error("rca daemon (pid \(id.pid)) didn't stop")
         abandoned.insert(id)
+        let reason = String(localized: "The daemon (pid \(id.pid)) didn't answer within 20 seconds, and doesn't stop")
+        unkillable[id] = reason
         generation += 1
         process = nil
         child = nil
         answeringPID = nil
         fastFailures += 1
-        setState(.failed(reason: String(localized: "The daemon didn't answer within 20 seconds, and doesn't stop")))
+        setState(.failed(reason: reason))
     }
 
     private func exited(_ gen: Int, status: Int32, signaled: Bool) {

@@ -884,3 +884,20 @@ fn a_push_token_stored_without_seq_reads_as_seq_zero() {
         TokenApplied::Applied { changed: false }
     );
 }
+
+#[test]
+fn a_stored_push_token_seq_out_of_range_is_replaced_by_the_next_valid_one() {
+    let mut e = engine();
+    let stored = json!({"token": null, "env": "sandbox", "topic": "com.example.rca.mac", "gateway": null, "seq": u64::MAX});
+    e.store.set_meta("push_token", &stored.to_string()).unwrap();
+    let t = e.push_token().unwrap();
+    assert_eq!(
+        e.set_push_token(&t, 5).unwrap(),
+        TokenApplied::Applied { changed: false }
+    );
+    // From then on the order holds again.
+    assert_eq!(
+        e.set_push_token(&t, 4).unwrap(),
+        TokenApplied::Stale { applied: 5 }
+    );
+}

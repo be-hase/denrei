@@ -41,9 +41,9 @@ public actor PushRelay {
     /// Sends a push to the given daemon process only, failing with
     /// `ControlError.daemonChanged` if another one answers.
     public typealias SendPush = @Sendable (JSONValue, ProcessIdentity) async throws(ControlError) -> Void
-    /// The next `seq`, higher than every one used before and than the given one; `nil` when
-    /// there is none left (`PushSequence.next`).
-    public typealias NextSeq = @Sendable (_ above: Int64) -> Int64?
+    /// The app's own next `seq`, higher than every one it took before; `nil` when there is
+    /// none left (`PushSequence.next`). A daemon's higher floor isn't part of it.
+    public typealias NextSeq = @Sendable () -> Int64?
 
     private let sendToken: SendToken
     private let sendPush: SendPush
@@ -61,8 +61,13 @@ public actor PushRelay {
     /// Connections one daemon process closed before answering `push_token`, in a row:
     /// any other outcome starts the count again.
     private var tokenClosures: (peer: ProcessIdentity, count: Int)?
-    /// The `seq` the daemon last said it had applied, when it refused one as stale.
-    private var appliedSeq: Int64 = 0
+    /// The `seq` a daemon said it had applied when it refused one as stale, and which
+    /// daemon process said so. It lifts only the requests that go to that daemon: another
+    /// one starts from the app's own sequence again.
+    private var floor: (peer: ProcessIdentity?, seq: Int64)?
+    /// The daemon process that answered the last `push_token`, which the next one most
+    /// likely reaches too.
+    private var lastTokenPeer: ProcessIdentity?
     private var pushes: [(id: Int, payload: JSONValue, received: ContinuousClock.Instant)] = []
     private var nextID = 0
     /// A daemon answers; requests go out.
@@ -131,6 +136,8 @@ public actor PushRelay {
         supported = nil
         tokenPeer = nil
         tokenClosures = nil
+        floor = nil
+        lastTokenPeer = nil
         if token != nil { tokenDue = true }
     }
 
@@ -202,14 +209,21 @@ public actor PushRelay {
     }
 
     private func deliver(_ registration: PushRegistration) async {
-        guard let seq = nextSeq(appliedSeq) else {
+        // A floor counts only for the daemon that reported it.
+        let lift = floor.flatMap { $0.peer == lastTokenPeer ? $0.seq : nil }
+        guard lift != .max, let own = nextSeq() else {
             // Not sent again by itself: only a newer registration or daemon tries again.
-            note("no push_token seq is left above \(appliedSeq)")
+            note("no push_token seq is left for this daemon")
             await onToken(.failed("The push registration's sequence number can't go higher."))
             return
         }
+        let seq = max(own, lift.map { $0 + 1 } ?? own)
         let (peer, error) = await sendToken(registration, seq)
         if error != .closed { tokenClosures = nil }
+        if error != .notRunning {
+            if peer != lastTokenPeer { floor = nil }
+            lastTokenPeer = peer
+        }
         switch error {
         case nil:
             supported = true
@@ -226,7 +240,7 @@ public actor PushRelay {
             // The latest request is refused only if something else numbered its requests
             // higher (another copy of the app, or a clock set back): continue above it.
             note("the daemon has push registration \(applied) already; sending this one above it")
-            appliedSeq = max(appliedSeq, applied)
+            floor = (peer, max(applied, floor?.seq ?? 0))
             again(registration)
         case .unsupported?:
             supported = false

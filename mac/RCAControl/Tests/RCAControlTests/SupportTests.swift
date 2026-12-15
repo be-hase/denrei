@@ -233,16 +233,16 @@ actor FakeDaemonCalls {
             sendPush: { p, peer throws(ControlError) in
                 try await calls.push(p["n"]?.intValue ?? -1, to: peer)
             },
-            nextSeq: { seqs.next(above: $0) },
+            nextSeq: { seqs.next() },
             note: { notes.add($0) })
     }
 
     /// The app's `seq`, without the clock: 1, 2, 3, ... unless a floor lifts it.
     final class SeqCounter: Sendable {
         private let last = Mutex<Int64>(0)
-        func next(above: Int64) -> Int64? {
+        func next() -> Int64? {
             last.withLock {
-                let next = PushSequence.next(last: $0, above: above, now: Date(timeIntervalSince1970: 0))
+                let next = PushSequence.next(last: $0, now: Date(timeIntervalSince1970: 0))
                 if let next { $0 = next }
                 return next
             }
@@ -536,6 +536,44 @@ actor FakeDaemonCalls {
         #expect(await eventually { notes.all.contains { $0.contains("no push_token seq is left") } })
         try? await Task.sleep(for: .milliseconds(100))
         #expect(await calls.sent == ["token:01"])
+    }
+
+    @Test func aDaemonsFloorDoesntFollowTheAppToAnotherDaemon() async {
+        let calls = FakeDaemonCalls()
+        // Daemon A has applied the highest seq there is: nothing can go to it.
+        await calls.preset(applied: .max)
+        let notes = Notes()
+        let relay = Self.relay(calls, notes: notes)
+        await relay.setToken(Self.registration(1))
+        await relay.received(["n": 1])
+        await relay.daemonReady()
+        #expect(await eventually { notes.all.contains { $0.contains("no push_token seq is left") } })
+        #expect(await calls.sent == ["token:01"])
+        // Daemon B, with fresh state, takes the registration from the app's own sequence.
+        await calls.replace(peer: 200)
+        await calls.preset(applied: 0)
+        await relay.daemonLost()
+        await relay.daemonReady()
+        #expect(await eventually { await calls.sent.count == 3 })
+        #expect(await calls.sent == ["token:01", "token:01", "push:1"])
+        #expect(await calls.seqs == [1, 2])
+        #expect(await calls.current == "token:01")
+    }
+
+    @Test func aFloorFromOneDaemonIsDroppedWhenAnotherAnswers() async {
+        let calls = FakeDaemonCalls()
+        await calls.preset(applied: 1000)
+        // A refuses (applied 1000) and then goes; B answers the next request without the
+        // supervisor noticing, and times out; its reply drops A's floor.
+        await calls.answer([nil, .timedOut, nil])
+        await calls.plan(peers: [100, 200, 200])
+        let relay = Self.relay(calls)
+        await relay.setToken(Self.registration(1))
+        await relay.daemonReady()
+        #expect(await eventually { await calls.seqs.count >= 3 })
+        // 1 (refused by A), 1001 (lifted for A, but it reached B), then the app's own
+        // sequence again, as B answered.
+        #expect(await calls.seqs.prefix(3) == [1, 1001, 3])
     }
 
     @Test func aClosureByAnUnidentifiedProcessEndsTheStreak() async {

@@ -159,10 +159,22 @@ impl Engine {
     /// out on the app's side, and the app sent a newer one) never replaces a newer token.
     pub fn set_push_token(&mut self, token: &PushToken, seq: u64) -> anyhow::Result<TokenApplied> {
         let stored: Option<StoredToken> = self.meta_json(PUSH_TOKEN);
-        if let Some(s) = &stored
-            && seq <= s.seq
-        {
-            return Ok(TokenApplied::Stale { applied: s.seq });
+        // One outside the range requests may carry can't have come from a valid request
+        // (an earlier build stored it, or it is corrupt): it reads as 0, so the next valid
+        // request replaces it instead of every one being refused.
+        let applied = match stored.as_ref().map(|s| s.seq) {
+            Some(q) if q > crate::push::MAX_TOKEN_SEQ => {
+                tracing::warn!(
+                    seq = q,
+                    "the stored push_token seq is out of range; the next one replaces it"
+                );
+                0
+            }
+            Some(q) => q,
+            None => 0,
+        };
+        if stored.is_some() && seq <= applied {
+            return Ok(TokenApplied::Stale { applied });
         }
         anyhow::ensure!(self.push_writable(), "the daemon is stopping");
         let changed = stored.map(|s| s.token).as_ref() != Some(token);

@@ -73,7 +73,7 @@ import os
         relay = PushRelay(
             sendToken: { r, seq in await client.attemptPushToken(r, seq: seq) },
             sendPush: { p, peer throws(ControlError) in try await client.sendPush(p, to: peer) },
-            nextSeq: { above in AppModel.nextPushSeq(above: above) },
+            nextSeq: { AppModel.nextPushSeq() },
             onToken: { outcome in await MainActor.run { weakSelf?.tokenSent(outcome) } },
             note: { log.notice("\($0, privacy: .public)") })
         weakSelf = self
@@ -99,10 +99,10 @@ import os
 
     /// The next `push_token` seq, kept so that it keeps growing across launches. Only the
     /// relay calls it, one request at a time.
-    nonisolated static func nextPushSeq(above: Int64) -> Int64? {
+    nonisolated static func nextPushSeq() -> Int64? {
         let defaults = UserDefaults.standard
         let last = Int64(defaults.integer(forKey: pushSeqKey))
-        guard let seq = PushSequence.next(last: last, above: above) else { return nil }
+        guard let seq = PushSequence.next(last: last) else { return nil }
         defaults.set(Int(seq), forKey: pushSeqKey)
         return seq
     }
