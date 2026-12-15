@@ -1,6 +1,10 @@
 // Copy to Local.xcconfig (ignored by git) and fill in your own values.
 
-// The bundle ID of the app; extensions append to it (for example .Share).
+// The bundle ID of the app, with Push Notifications enabled for its App ID; extensions
+// append to it (for example .Share).
 RCA_BUNDLE_PREFIX = com.example.rca
 // Your Apple Developer team ID.
 DEVELOPMENT_TEAM = ABCDE12345
+// Your gateways ("$()" keeps "//" from starting a comment).
+RCA_GATEWAY_URL_SANDBOX = https:/$()/rca-gateway-sandbox.example.workers.dev
+RCA_GATEWAY_URL_PRODUCTION = https:/$()/rca-gateway.example.workers.dev

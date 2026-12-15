@@ -1,0 +1,8 @@
+// Release builds: APNs production and the production gateway.
+
+RCA_PUSH_ENVIRONMENT = production
+RCA_APS_ENVIRONMENT = production
+
+#include "Base.xcconfig"
+
+RCA_GATEWAY_URL = $(RCA_GATEWAY_URL_PRODUCTION)

@@ -168,8 +168,9 @@ struct PairView: View {
         task = Task {
             do {
                 let keys = try model.deviceKeys()
+                let push = model.push.pairingAddresses(hostKey: link.hostKey, keys: keys)
                 let pairing = try await Pairing.start(
-                    link, keys: keys, name: name, model: AppModel.model, progress: progress)
+                    link, keys: keys, name: name, model: AppModel.model, push: push, progress: progress)
                 step = .compare(words: pairing.words, pairing: pairing)
                 let host = try await pairing.outcome()
                 // The sheet closed meanwhile (for example, the app locked): not added.

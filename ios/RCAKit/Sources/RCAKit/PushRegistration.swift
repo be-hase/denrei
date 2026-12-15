@@ -1,0 +1,163 @@
+import CryptoKit
+import Foundation
+
+/// This device's side of push: its APNs registration and binding, and the push addresses it
+/// issues to its hosts (docs/spec/04-transport.md#bindings, #push-addresses). A value type
+/// the app keeps and stores; the decisions are here so they can be tested.
+public struct PushRegistration: Codable, Sendable, Equatable {
+    /// The binding `app`, and the slot the device's addresses fill at a host.
+    public static let app = "ios"
+
+    /// The APNs token, lowercase hex; `nil` until the app has one.
+    public private(set) var token: String?
+    /// `sandbox` or `production`.
+    public private(set) var env: String
+    /// The app's bundle ID, the binding's topic.
+    public private(set) var topic: String
+    /// The binding for `token`, as the gateway issued it.
+    public private(set) var binding: Signed?
+    /// The device-wide counter of issued addresses: the last `gen` used.
+    public private(set) var generation: UInt64 = 0
+    /// The address issued to each host, by host id.
+    public private(set) var issued: [String: Issued] = [:]
+
+    /// An address issued to one host.
+    public struct Issued: Codable, Sendable, Equatable {
+        public let address: Signed
+        public let gen: UInt64
+        public let issuedAt: UInt64
+        public let expires: UInt64
+        /// The `sig` of the binding it was issued with.
+        public let bindingSig: String
+        /// The newest generation the host has acknowledged.
+        public var acked: UInt64
+
+        /// The host hasn't acknowledged it yet.
+        public var pending: Bool { acked < gen }
+
+        enum CodingKeys: String, CodingKey {
+            case address, gen, expires, acked
+            case issuedAt = "issued_at"
+            case bindingSig = "binding_sig"
+        }
+    }
+
+    public init(env: String, topic: String) {
+        self.env = env
+        self.topic = topic
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case token, env, topic, binding, generation, issued
+    }
+
+    // MARK: Token and binding
+
+    /// Keeps the app's APNs registration. True if it changed; a new token needs a new
+    /// binding, and new addresses.
+    public mutating func set(token: String?, env: String, topic: String) -> Bool {
+        guard token != self.token || env != self.env || topic != self.topic else { return false }
+        self.token = token
+        self.env = env
+        self.topic = topic
+        return true
+    }
+
+    /// The binding in use: one for the current token, this app and `owner`, not yet expired.
+    public func currentBinding(owner: P256.Signing.PublicKey, now: UInt64) -> (signed: Signed, body: BindingBody)? {
+        guard let binding, let body = try? binding.decode(BindingBody.self), fits(body, owner: owner), now < body.expires
+        else { return nil }
+        return (binding, body)
+    }
+
+    private func fits(_ body: BindingBody, owner: P256.Signing.PublicKey) -> Bool {
+        token != nil && body.token == token && body.app == Self.app && body.env == env && body.topic == topic
+            && body.owner == Base64URL.encode(owner.sec1)
+    }
+
+    /// Whether to ask for a binding: there is a token, and no binding for it, or one with
+    /// fewer than 30 days left.
+    public func needsBinding(owner: P256.Signing.PublicKey, now: UInt64) -> Bool {
+        guard token != nil else { return false }
+        guard let (_, body) = currentBinding(owner: owner, now: now) else { return true }
+        return body.expires - now < PushLifetime.renewBefore
+    }
+
+    /// Keeps a binding from the gateway if it is one for the current token and this device,
+    /// issued for a recent challenge.
+    public mutating func accept(binding: Signed, owner: P256.Signing.PublicKey, now: UInt64) throws(RCAError) {
+        let body = try binding.decode(BindingBody.self)
+        let plausible = body.issued <= now + ReplayGuard.clockSkew
+            && body.expires <= body.issued + PushLifetime.binding && now < body.expires
+        guard fits(body, owner: owner), plausible else { throw .malformed("a binding for another token or app") }
+        self.binding = binding
+    }
+
+    // MARK: Addresses
+
+    /// This device's address for a host, issued anew when there is none, its binding changed,
+    /// it expired, or less than a third of its lifetime is left and a new one would last
+    /// longer. `nil` without a binding. `fresh` is true when it was issued now.
+    public mutating func address(
+        for hostKey: P256.Signing.PublicKey, signer: some MessageSigner, now: UInt64
+    ) throws(RCAError) -> (issued: Issued, fresh: Bool)? {
+        guard let (binding, body) = currentBinding(owner: signer.publicKey, now: now) else { return nil }
+        let hostID = KeyID(publicKey: hostKey).text
+        let current = issued[hostID]
+        if let rec = current, !Self.needsReissue(rec, bindingSig: binding.sig, bindingExpires: body.expires, now: now) {
+            return (rec, false)
+        }
+        let gen = generation + 1
+        let expires = min(now + PushLifetime.binding, body.expires)
+        let address = try Address.issue(
+            owner: signer, binding: binding, sender: hostKey, purpose: .peer, gen: gen, expires: expires)
+        let rec = Issued(
+            address: address, gen: gen, issuedAt: now, expires: expires, bindingSig: binding.sig,
+            acked: current?.acked ?? 0)
+        generation = gen
+        issued[hostID] = rec
+        return (rec, true)
+    }
+
+    static func needsReissue(_ rec: Issued, bindingSig: String, bindingExpires: UInt64, now: UInt64) -> Bool {
+        if rec.bindingSig != bindingSig || now >= rec.expires { return true }
+        let life = rec.expires - min(rec.issuedAt, rec.expires)
+        let left = rec.expires - now
+        return left * 3 < life && min(now + PushLifetime.binding, bindingExpires) > rec.expires
+    }
+
+    /// The address for a host that it hasn't acknowledged, if it is still current.
+    public func pending(for hostID: KeyID, owner: P256.Signing.PublicKey, now: UInt64) -> Issued? {
+        guard let rec = issued[hostID.text], rec.pending, now < rec.expires,
+              currentBinding(owner: owner, now: now)?.signed.sig == rec.bindingSig
+        else { return nil }
+        return rec
+    }
+
+    /// The host acknowledged generation `gen` of this device's address in `slot`. True if
+    /// that changed anything. A generation never issued acknowledges nothing.
+    public mutating func acknowledged(host hostID: KeyID, slot: String, gen: UInt64) -> Bool {
+        guard slot == Self.app, var rec = issued[hostID.text], gen <= rec.gen, gen > rec.acked else { return false }
+        rec.acked = gen
+        issued[hostID.text] = rec
+        return true
+    }
+
+    /// Forgets the address issued to a host that is no longer paired.
+    public mutating func forget(host hostID: KeyID) {
+        issued[hostID.text] = nil
+    }
+}
+
+extension CommandResult {
+    /// The acknowledgements in a `push.addresses` result: `data.acks`, slot and generation.
+    public var addressAcks: [(slot: String, gen: UInt64)] {
+        guard case .object(let data)? = data, case .array(let acks)? = data["acks"] else { return [] }
+        return acks.compactMap { ack in
+            guard case .object(let o) = ack, case .string(let slot)? = o["slot"], case .integer(let gen)? = o["gen"],
+                  gen >= 0
+            else { return nil }
+            return (slot, UInt64(gen))
+        }
+    }
+}

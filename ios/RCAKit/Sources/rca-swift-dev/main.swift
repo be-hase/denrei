@@ -1,5 +1,5 @@
 // rca-swift-dev: a terminal device client built on RCAKit, for checking the Swift client
-// against the daemon over the local path.
+// against the daemon over the local path and through the push gateway.
 //
 //   rca-swift-dev pair <link> --dir <dir> [--addr <host:port>] [--name <name>]
 //       Pairs a new device. Prints the fingerprint words as "Words: ...", then the outcome,
@@ -9,6 +9,17 @@
 //       printed as one JSON line. Each line read from stdin is sent as prompt.send to the
 //       session given with --session; "/quit" or the end of stdin exits. Exits non-zero
 //       when the connection ends otherwise (the daemon closes it, the device is revoked).
+//       The Mac app's push address for the device (welcome and host updates) is kept and
+//       acknowledged.
+//   rca-swift-dev push <message-json> --dir <dir> [--gateway <url>] [--urgent true|false]
+//                 [--address <body.sig>]
+//       Seals a message to the paired host as the device and wraps it as a sealed push
+//       request, with the Mac app's address kept by connect (or the one given). A signaling
+//       message ({"t": "address.ack", ...}) gets "id" and "expires" if it has none; a
+//       command ({"t": "cmd", "op": ...}) gets "command_id" and "sent_at". Without
+//       --gateway, prints the request body for POST /v1/push as one JSON line; with it,
+//       sends it and prints {"ok": true} or {"ok": false, "error": ..., "status": ...},
+//       exiting non-zero on failure. Not urgent unless --urgent true.
 //
 // Without --addr, the daemon is found with Bonjour, as the app finds it.
 
@@ -40,6 +51,8 @@ func fail(_ message: String) -> Never {
 let usage = """
     usage: rca-swift-dev pair <link> --dir <dir> [--addr <host:port>] [--name <name>]
            rca-swift-dev connect --dir <dir> [--addr <host:port>] [--session <id>]
+           rca-swift-dev push <message-json> --dir <dir> [--gateway <url>] [--urgent true|false]
+                         [--address <body.sig>]
     """
 
 /// The paired device, as kept in <dir>/device.json.
@@ -139,10 +152,25 @@ func connect(dir: String, at endpoint: NWEndpoint?, session target: String?) asy
         guard changed else { return }
         do { try identity.save(dir: dir) } catch { warn("cannot save \(dir): \(error)") }
     }
+    /// Keeps the Mac app's push address for this device, and acknowledges it.
+    func keepPush(_ push: Signed?) async -> Bool {
+        let update = identity.host.update(hostPush: push, device: identity.keys.signing.publicKey)
+        switch update {
+        case .new(let gen), .same(let gen):
+            do { try await session.send(Command(.addressAck(slot: PairedHost.hostSlot, gen: gen))) } catch {
+                warn("cannot acknowledge the push address: \(error)")
+            }
+            if case .new = update { return true }
+            return false
+        case .ignored:
+            return false
+        }
+    }
     guard case .welcome(let welcome) = try? ServerMessage(json: connected.welcome) else { fail("expected welcome first") }
     let newKey = identity.host.update(discoveryKey: welcome.host.discoveryKey)
     let newAddress = identity.host.update(reachedAt: connected.address)
-    keep(newKey || newAddress)
+    let newPush = await keepPush(welcome.host.push)
+    keep(newKey || newAddress || newPush)
     print(printable(String(decoding: connected.welcome, as: UTF8.self)))
 
     Task.detached {
@@ -171,8 +199,11 @@ func connect(dir: String, at endpoint: NWEndpoint?, session target: String?) asy
             let message: ServerMessage
             do { message = try ServerMessage(json: json) } catch { fail("bad message from the daemon: \(error)") }
             if case .host(let update) = message {
-                // A device was revoked at the Mac: the tags change.
-                keep(identity.host.update(discoveryKey: update.discoveryKey))
+                // A device was revoked at the Mac (the tags change), or the Mac app has a new
+                // push address for this device.
+                let newKey = identity.host.update(discoveryKey: update.discoveryKey)
+                let newPush = await keepPush(update.push)
+                keep(newKey || newPush)
             }
             print(printable(String(decoding: json, as: UTF8.self)))
         }
@@ -180,6 +211,69 @@ func connect(dir: String, at endpoint: NWEndpoint?, session target: String?) asy
         fail("connection closed: \(error)")
     }
     exit(0)
+}
+
+/// The message with what makes it fresh, where absent: `id` and `expires` for signaling,
+/// `command_id` and `sent_at` for a command.
+func completed(_ text: String) -> Data {
+    guard let data = text.data(using: .utf8),
+          var message = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    else { fail("the message must be a JSON object") }
+    guard let t = message["t"] as? String else { fail("the message needs \"t\"") }
+    let now = Date.now
+    if t == "cmd" {
+        if message["command_id"] == nil { message["command_id"] = UUIDv7.make(at: now) }
+        if message["sent_at"] == nil { message["sent_at"] = Int64(now.timeIntervalSince1970 * 1000) }
+    } else {
+        if message["id"] == nil { message["id"] = PushBody.randomID() }
+        if message["expires"] == nil { message["expires"] = unixNow(now) + PushLifetime.request }
+    }
+    do {
+        return try JSONSerialization.data(withJSONObject: message, options: [.sortedKeys, .withoutEscapingSlashes])
+    } catch {
+        fail("cannot encode the message: \(error)")
+    }
+}
+
+/// One JSON line on stdout.
+func printJSON(_ object: [String: Any]) {
+    let data = (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])) ?? Data()
+    print(String(decoding: data, as: UTF8.self))
+}
+
+func push(_ text: String, dir: String, gateway url: String?, urgent: Bool, address: String?) async {
+    let identity = Identity.load(dir: dir)
+    var host = identity.host
+    if let address {
+        do { host.restore(hostPush: try Signed(dotted: address), gone: false) } catch { fail("--address: \(error)") }
+    }
+    let message = completed(text)
+    let body: PushBody
+    do {
+        body = try SealedPush.toHost(message, host: host, keys: identity.keys.deviceKeys, urgent: urgent)
+    } catch {
+        fail("\(error)")
+    }
+    guard let url else {
+        print(String(decoding: body.jsonData, as: UTF8.self))
+        exit(0)
+    }
+    do {
+        try await GatewayClient(base: url).push(body)
+        printJSON(["ok": true])
+        exit(0)
+    } catch {
+        var answer: [String: Any] = ["ok": false, "error": printable(error.description)]
+        switch error {
+        case .unregistered: answer["status"] = 410
+        case .rateLimited(let after): answer["status"] = 429; answer["retry_after"] = after
+        case .tooLarge: answer["status"] = 413
+        case .refused(let status, _): answer["status"] = status
+        case .badURL, .network, .malformed: break
+        }
+        printJSON(answer)
+        exit(1)
+    }
 }
 
 let (positional, options) = parse(CommandLine.arguments.dropFirst())
@@ -193,6 +287,13 @@ case "pair" where positional.count == 2:
     await pair(link: positional[1], dir: dir, at: endpoint, name: options["name"] ?? "rca-swift-dev")
 case "connect" where positional.count == 1:
     await connect(dir: dir, at: endpoint, session: options["session"])
+case "push" where positional.count == 2:
+    let urgent: Bool = switch options["urgent"] {
+    case nil, "false": false
+    case "true": true
+    default: fail("--urgent takes true or false")
+    }
+    await push(positional[1], dir: dir, gateway: options["gateway"], urgent: urgent, address: options["address"])
 default:
     fail(usage)
 }

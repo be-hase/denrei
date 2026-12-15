@@ -225,6 +225,11 @@ public struct Command: Encodable, Sendable {
         case turnStop(session: String)
         case sessionRcOff(session: String)
         case sessionRename(session: String, label: String)
+        /// The device's current push addresses, by slot. The result's `data.acks`
+        /// acknowledges them (`CommandResult.addressAcks`).
+        case pushAddresses([String: Signed])
+        /// Acknowledges the host's push address of generation `gen` in `slot` (`mac`).
+        case addressAck(slot: String, gen: UInt64)
     }
 
     public init(_ op: Op, id: String? = UUIDv7.make(), commandID: String = UUIDv7.make(), sentAt: Date = .now) {
@@ -262,6 +267,13 @@ public struct Command: Encodable, Sendable {
             try c.put("session.rename", "op")
             try c.put(s, "s")
             try c.put(label, "label")
+        case .pushAddresses(let addresses):
+            try c.put("push.addresses", "op")
+            try c.put(addresses, "addresses")
+        case .addressAck(let slot, let gen):
+            try c.put("address.ack", "op")
+            try c.put(slot, "slot")
+            try c.put(gen, "gen")
         }
     }
 }
@@ -302,10 +314,14 @@ public enum ServerMessage: Decodable, Sendable {
 public struct HostUpdate: Decodable, Sendable {
     /// The new discovery key (32 bytes). `nil` when absent or invalid.
     public var discoveryKey: Data?
+    /// The Mac app's new push address for this device (`PairedHost.update(hostPush:)`
+    /// checks it). `nil` when absent or malformed.
+    public var push: Signed?
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: JSONKey.self)
         discoveryKey = DiscoveryKey.lenient(c.opt("discovery_key"))
+        push = c.opt("push")
     }
 }
 
@@ -326,6 +342,9 @@ public struct Welcome: Decodable, Sendable {
         /// The host's current discovery key (32 bytes), which the device keeps
         /// (`PairedHost.update(from:)`). `nil` when absent or invalid.
         public var discoveryKey: Data?
+        /// The Mac app's current push address for this device, sent until the device
+        /// acknowledges it. `nil` when absent or malformed.
+        public var push: Signed?
 
         public init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: JSONKey.self)
@@ -333,6 +352,7 @@ public struct Welcome: Decodable, Sendable {
             version = c.get("version", "")
             agents = c.get("agents", [:])
             discoveryKey = DiscoveryKey.lenient(c.opt("discovery_key"))
+            push = c.opt("push")
         }
     }
 
@@ -535,6 +555,8 @@ struct PairRequest: Encodable, Sendable {
     var boxKey: String
     /// `Sign(sign_key, "rca-pair/1" || TH3)`, base64url.
     var proof: String
+    /// The device's push addresses for the host, by slot (`ios`); left out when empty.
+    var push: [String: Signed] = [:]
 
     func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: JSONKey.self)
@@ -544,6 +566,8 @@ struct PairRequest: Encodable, Sendable {
         try c.put(signKey, "sign_key")
         try c.put(boxKey, "box_key")
         try c.put(proof, "proof")
+        // Absent while the app has no APNs token.
+        if !push.isEmpty { try c.put(push, "push") }
     }
 }
 
@@ -554,6 +578,8 @@ struct PairResponse: Decodable, Sendable {
         var name: String
         var boxKey: String
         var discoveryKey: String?
+        /// The Mac app's push address for the device; one that can't be read is left out.
+        var push: Signed?
 
         init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: JSONKey.self)
@@ -562,6 +588,7 @@ struct PairResponse: Decodable, Sendable {
             boxKey = try c.req("box_key")
             // A value of the wrong type fails the answer rather than reading as absent.
             discoveryKey = try c.decodeIfPresent(String.self, forKey: JSONKey("discovery_key"))
+            push = c.opt("push")
         }
     }
 

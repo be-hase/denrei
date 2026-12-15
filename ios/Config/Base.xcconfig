@@ -5,4 +5,9 @@ RCA_BUNDLE_PREFIX = com.example.rca
 DEVELOPMENT_TEAM =
 CODE_SIGN_STYLE = Automatic
 
+// The push gateway of each APNs environment (docs/spec/04-transport.md#push-gateway). A
+// host under .invalid means none: the app then works on the local network only.
+RCA_GATEWAY_URL_SANDBOX = https:/$()/gateway-sandbox.example.invalid
+RCA_GATEWAY_URL_PRODUCTION = https:/$()/gateway.example.invalid
+
 #include? "Local.xcconfig"

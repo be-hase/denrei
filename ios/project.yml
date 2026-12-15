@@ -5,8 +5,8 @@ options:
     iOS: "26.0"
   createIntermediateGroups: true
 configFiles:
-  Debug: Config/Base.xcconfig
-  Release: Config/Base.xcconfig
+  Debug: Config/Debug.xcconfig
+  Release: Config/Release.xcconfig
 packages:
   RCAKit:
     path: RCAKit
@@ -45,6 +45,7 @@ targets:
         INFOPLIST_KEY_NSFaceIDUsageDescription: "Face ID unlocks the app and confirms approvals when you turn that on."
         INFOPLIST_KEY_NSLocalNetworkUsageDescription: "rca finds and connects to your Mac on the local network, such as your Wi-Fi or Personal Hotspot."
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGN_ENTITLEMENTS: RCA/RCA.entitlements
     info:
       path: RCA/Info.plist
       properties:
@@ -53,6 +54,11 @@ targets:
         CFBundleURLTypes:
           - CFBundleURLName: rca
             CFBundleURLSchemes: [rca]
+        # Quiet pushes: gateway challenges and sealed messages from the Mac.
+        UIBackgroundModes: [remote-notification]
+        # Set by Config/Debug.xcconfig and Config/Release.xcconfig.
+        RCAPushEnvironment: $(RCA_PUSH_ENVIRONMENT)
+        RCAGatewayURL: $(RCA_GATEWAY_URL)
   RCATests:
     type: bundle.unit-test
     platform: iOS

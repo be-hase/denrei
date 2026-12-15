@@ -1,0 +1,529 @@
+import CryptoKit
+import Foundation
+import Synchronization
+import Testing
+
+@testable import RCAKit
+
+/// The `push` section of the shared vectors.
+struct PushVectors: Decodable {
+    struct Challenge: Decodable {
+        let app, env, owner, token, topic: String
+        let t: UInt64
+        let c, input, confirm_message: String
+        let confirm_sig: String
+    }
+
+    struct Renew: Decodable {
+        let message, sig: String
+        let t: UInt64
+    }
+
+    struct PairPush: Decodable {
+        let ticket, secret, `public`: String
+    }
+
+    struct Push: Decodable {
+        let address: Signed
+        let request: Signed
+    }
+
+    let binding: Signed
+    let binding_json: String
+    let address: Signed
+    let address_json: String
+    let pair_address: Signed
+    let challenge: Challenge
+    let renew: Renew
+    let pair_push: PairPush
+    let push: Push
+    let request_json: String
+
+    static let shared: PushVectors = {
+        let url = Vectors.repoRoot.appending(path: "protocol/vectors/rca-1.json")
+        struct File: Decodable { let push: PushVectors }
+        return try! JSONDecoder().decode(File.self, from: Data(contentsOf: url)).push
+    }()
+}
+
+@Suite struct PushVectorTests {
+    let v = PushVectors.shared
+    let host = Vectors.shared.signingKey("host")
+    let device = Vectors.shared.signingKey("device")
+
+    func text(_ signed: Signed) throws -> String {
+        String(decoding: try Base64URL.decode(signed.body), as: UTF8.self)
+    }
+
+    @Test func theBindingReadsAsTheGatewayWroteIt() throws {
+        #expect(try text(v.binding) == v.binding_json)
+        let b = try v.binding.decode(BindingBody.self)
+        #expect(b.app == "mac" && b.env == "sandbox" && b.topic == "example.rca.mac")
+        #expect(b.expires == b.issued + PushLifetime.binding)
+        #expect(try b.ownerKey().sec1 == host.publicKey.sec1)
+    }
+
+    @Test func addressesOpenWithTheirOwnersKey() throws {
+        #expect(try text(v.address) == v.address_json)
+        let a = try Address(v.address)
+        #expect(a.body.gen == 7 && a.body.purpose == .peer && a.binding.app == "mac")
+        #expect(a.signed == v.address && a.body.binding == v.binding)
+        #expect(try a.senderKey().sec1 == device.publicKey.sec1)
+        #expect(a.fits(owner: host.publicKey, sender: device.publicKey, app: "mac", now: a.binding.issued))
+        #expect(!a.fits(owner: device.publicKey, sender: device.publicKey, app: "mac", now: a.binding.issued))
+        #expect(!a.valid(at: a.body.expires))
+
+        // Signed by anyone else, it doesn't open.
+        let forged = Signed(
+            body: v.address.body,
+            sig: Base64URL.encode(try device.sign(v.address.signedBytes(PushContext.address))))
+        #expect(throws: RCAError.badSignature) { try Address(forged) }
+    }
+
+    @Test func thePairingAddressNamesThePairPushKey() throws {
+        let ticket = try #require(Data(hex: v.pair_push.ticket))
+        let key = PushBytes.pairPushKey(ticket: ticket)
+        #expect(key.rawRepresentation == Data(hex: v.pair_push.secret))
+        #expect(key.publicKey.sec1 == Data(hex: v.pair_push.public))
+        let a = try Address(v.pair_address)
+        #expect(a.body.purpose == .pair && a.body.gen == 8)
+        #expect(try a.senderKey().sec1 == key.publicKey.sec1)
+        // A pairing link carries it as body.sig.
+        #expect(try Signed(dotted: v.pair_address.dotted) == v.pair_address)
+    }
+
+    @Test func requestsAreSignedBySender() throws {
+        #expect(try text(v.push.request) == v.request_json)
+        let r = try v.push.request.open(RequestBody.self, key: device.publicKey, context: PushContext.request)
+        #expect(r.addressSig == v.address.sig && r.kind == "sealed" && r.urgent == true)
+        #expect(v.push.address == v.address)
+
+        // Signed here, the same request reads the same, byte for byte, and verifies.
+        var mine = RequestBody(
+            id: r.id, kind: r.kind, urgent: r.urgent, from: r.from, expires: r.expires, payload: r.payload)
+        let body = try PushBody(sender: device, address: v.address, request: mine)
+        #expect(body.request.body == v.push.request.body)
+        mine.addressSig = v.address.sig
+        #expect(try body.request.open(RequestBody.self, key: device.publicKey, context: PushContext.request) == mine)
+        let outer = try JSONSerialization.jsonObject(with: body.jsonData) as? [String: [String: String]]
+        #expect(outer?["address"]?["sig"] == v.address.sig && outer?["request"]?["body"] == body.request.body)
+    }
+
+    @Test func anAddressIssuedHereReadsLikeTheDaemons() throws {
+        let issued = try Address.issue(
+            owner: host, binding: v.binding, sender: device.publicKey, purpose: .peer, gen: 7, expires: 1_768_292_000)
+        #expect(issued.body == v.address.body)
+        #expect(try Address(issued).body.gen == 7)
+        // Capped by the binding, and only with the owner's own binding.
+        let late = try Address(try Address.issue(
+            owner: host, binding: v.binding, sender: device.publicKey, purpose: .peer, gen: 8, expires: .max))
+        #expect(late.body.expires == late.binding.expires)
+        #expect(throws: RCAError.malformed("binding of another owner")) {
+            try Address.issue(owner: device, binding: v.binding, sender: host.publicKey, purpose: .peer, gen: 1, expires: 1)
+        }
+    }
+
+    @Test func bindMessages() throws {
+        let ch = v.challenge
+        var input = Data("rca-bind/1".utf8)
+        for x in [ch.env, ch.topic, ch.token, ch.app, ch.owner] { input += try PushBytes.lp(x) }
+        input += PushBytes.u64(ch.t)
+        #expect(input == Data(hex: ch.input))
+
+        let c = try #require(Data(hex: ch.c))
+        let confirm = PushBytes.confirmMessage(c)
+        #expect(confirm == Data(hex: ch.confirm_message))
+        try host.publicKey.verify(Base64URL.decode(ch.confirm_sig), over: confirm)
+
+        let renew = try PushBytes.renewMessage(bindingSig: v.binding.sig, t: v.renew.t)
+        #expect(renew == Data(hex: v.renew.message))
+        try host.publicKey.verify(Base64URL.decode(v.renew.sig), over: renew)
+        let mine = try GatewayClient.renewal(of: v.binding, t: v.renew.t, signer: host)
+        try host.publicKey.verify(Base64URL.decode(mine.sig), over: renew)
+    }
+
+    @Test func jsonTextEscapesAsSerdeDoes() {
+        let text = JSONText.object([("a", .string("q\"\\/\n\u{01}é")), ("b", .uint(.max)), ("c", .bool(false))])
+        #expect(text.serialized == #"{"a":"q\"\\/\n\u0001é","b":18446744073709551615,"c":false}"#)
+    }
+}
+
+// MARK: - The device's side
+
+/// A binding the gateway would issue for this device's token (its signature isn't checked).
+func binding(owner: P256.Signing.PublicKey, token: String = String(repeating: "ab", count: 32), app: String = "ios",
+             env: String = "sandbox", topic: String = "com.example.rca", issued: UInt64, expires: UInt64? = nil) -> Signed {
+    let body = JSONText.object([
+        ("v", .int(1)), ("token", .string(token)), ("app", .string(app)), ("env", .string(env)),
+        ("topic", .string(topic)), ("owner", .string(Base64URL.encode(owner.sec1))), ("issued", .uint(issued)),
+        ("expires", .uint(expires ?? issued + PushLifetime.binding)),
+    ])
+    return Signed(body: Base64URL.encode(Data(body.serialized.utf8)), sig: Base64URL.encode(Data(count: 64)))
+}
+
+@Suite struct PushRegistrationTests {
+    let device = P256.Signing.PrivateKey()
+    let host = P256.Signing.PrivateKey()
+    let token = String(repeating: "ab", count: 32)
+    let t0: UInt64 = 1_765_700_000
+
+    func registered() -> PushRegistration {
+        var r = PushRegistration(env: "sandbox", topic: "com.example.rca")
+        _ = r.set(token: token, env: "sandbox", topic: "com.example.rca")
+        return r
+    }
+
+    @Test func bindsANewTokenAndRenewsNearTheEnd() throws {
+        var r = PushRegistration(env: "sandbox", topic: "com.example.rca")
+        #expect(!r.needsBinding(owner: device.publicKey, now: t0), "no token yet")
+        let check1 = r.set(token: token, env: "sandbox", topic: "com.example.rca")
+        #expect(check1)
+        let check2 = !r.set(token: token, env: "sandbox", topic: "com.example.rca")
+        #expect(check2)
+        #expect(r.needsBinding(owner: device.publicKey, now: t0))
+        try r.accept(binding: binding(owner: device.publicKey, issued: t0), owner: device.publicKey, now: t0)
+        #expect(!r.needsBinding(owner: device.publicKey, now: t0))
+        let end = t0 + PushLifetime.binding
+        #expect(!r.needsBinding(owner: device.publicKey, now: end - PushLifetime.renewBefore))
+        #expect(r.needsBinding(owner: device.publicKey, now: end - PushLifetime.renewBefore + 1))
+        // A new token makes the binding useless.
+        _ = r.set(token: String(repeating: "cd", count: 32), env: "sandbox", topic: "com.example.rca")
+        #expect(r.currentBinding(owner: device.publicKey, now: t0) == nil)
+        #expect(r.needsBinding(owner: device.publicKey, now: t0))
+    }
+
+    @Test func refusesBindingsForAnotherTokenAppOrOwner() {
+        var r = registered()
+        for bad in [
+            binding(owner: device.publicKey, token: String(repeating: "cd", count: 32), issued: t0),
+            binding(owner: device.publicKey, app: "mac", issued: t0),
+            binding(owner: host.publicKey, issued: t0),
+            binding(owner: device.publicKey, env: "production", issued: t0),
+            binding(owner: device.publicKey, issued: t0 + 3600),
+            binding(owner: device.publicKey, issued: t0, expires: t0 + PushLifetime.binding + 1),
+        ] {
+            #expect(throws: RCAError.self) { try r.accept(binding: bad, owner: device.publicKey, now: t0) }
+        }
+        #expect(r.binding == nil)
+    }
+
+    @Test func issuesAddressesForTheHostAndReissuesThem() throws {
+        var r = registered()
+        #expect(try r.address(for: host.publicKey, signer: device, now: t0) == nil, "no binding")
+        try r.accept(binding: binding(owner: device.publicKey, issued: t0), owner: device.publicKey, now: t0)
+        let first = try #require(try r.address(for: host.publicKey, signer: device, now: t0))
+        #expect(first.fresh && first.issued.gen == 1 && first.issued.pending)
+        let a = try Address(first.issued.address)
+        #expect(a.fits(owner: device.publicKey, sender: host.publicKey, app: "ios", now: t0))
+        #expect(a.body.expires == t0 + PushLifetime.binding, "400 days, capped by the binding")
+
+        // The same one while it lasts; a new one when the binding has been renewed.
+        let again = try #require(try r.address(for: host.publicKey, signer: device, now: t0 + 86_400))
+        #expect(!again.fresh && again.issued == first.issued)
+        let hostID = KeyID(publicKey: host.publicKey)
+        #expect(r.pending(for: hostID, owner: device.publicKey, now: t0)?.gen == 1)
+        let check3 = !r.acknowledged(host: hostID, slot: "ios", gen: 2)
+        #expect(check3, "never issued")
+        let check4 = !r.acknowledged(host: hostID, slot: "mac", gen: 1)
+        #expect(check4, "another slot")
+        let check5 = r.acknowledged(host: hostID, slot: "ios", gen: 1)
+        #expect(check5)
+        #expect(r.pending(for: hostID, owner: device.publicKey, now: t0) == nil)
+
+        let later = t0 + 300 * 86_400
+        try r.accept(binding: binding(owner: device.publicKey, issued: later), owner: device.publicKey, now: later)
+        let renewed = try #require(try r.address(for: host.publicKey, signer: device, now: later))
+        #expect(renewed.fresh && renewed.issued.gen == 2 && renewed.issued.acked == 1)
+        #expect(r.pending(for: hostID, owner: device.publicKey, now: later)?.gen == 2)
+    }
+
+    @Test func reissuesWhenAThirdOfTheLifetimeIsLeft() throws {
+        var r = registered()
+        // A binding that will be renewed: the address lasts as long as it.
+        try r.accept(binding: binding(owner: device.publicKey, issued: t0), owner: device.publicKey, now: t0)
+        _ = try r.address(for: host.publicKey, signer: device, now: t0)
+        let life = PushLifetime.binding
+        let late = t0 + life - life / 3 + 86_400
+        // The binding ends first: a new one wouldn't last longer.
+        #expect(try r.address(for: host.publicKey, signer: device, now: late)?.fresh == false)
+        try r.accept(binding: binding(owner: device.publicKey, issued: late), owner: device.publicKey, now: late)
+        #expect(try r.address(for: host.publicKey, signer: device, now: late)?.fresh == true)
+    }
+
+    @Test func readsTheAcknowledgementsOfAResult() throws {
+        let json = #"{"t":"result","id":"1","ok":true,"data":{"acks":[{"slot":"ios","gen":3},{"slot":"x"}]}}"#
+        guard case .result(let r) = try ServerMessage(json: Data(json.utf8)) else { Issue.record("result"); return }
+        #expect(r.addressAcks.map(\.slot) == ["ios"] && r.addressAcks.map(\.gen) == [3])
+    }
+}
+
+@Suite struct HostPushTests {
+    let device = P256.Signing.PrivateKey()
+    let hostKey = P256.Signing.PrivateKey()
+    let t0: UInt64 = 1_765_700_000
+
+    func pairedHost() -> PairedHost {
+        PairedHost(key: hostKey.publicKey, name: "mac", boxKey: P256.KeyAgreement.PrivateKey().publicKey,
+                   discoveryKey: Data(repeating: 1, count: 32))
+    }
+
+    func hostAddress(gen: UInt64, sender: P256.Signing.PublicKey? = nil, app: String = "mac") throws -> Signed {
+        let b = binding(owner: hostKey.publicKey, app: app, topic: "com.example.rca.mac", issued: t0)
+        return try Address.issue(
+            owner: hostKey, binding: b, sender: sender ?? device.publicKey, purpose: .peer, gen: gen, expires: t0 + 30 * 86_400)
+    }
+
+    @Test func keepsTheHighestGeneration() throws {
+        var host = pairedHost()
+        let check6 = host.update(hostPush: try hostAddress(gen: 5), device: device.publicKey, now: t0) == .new(gen: 5)
+        #expect(check6)
+        let check7 = host.update(hostPush: try hostAddress(gen: 5), device: device.publicKey, now: t0) == .same(gen: 5)
+        #expect(check7)
+        let check8 = host.update(hostPush: try hostAddress(gen: 4), device: device.publicKey, now: t0) == .ignored
+        #expect(check8)
+        #expect(host.hostPushGen == 5)
+        let check9 = host.update(hostPush: try hostAddress(gen: 6), device: device.publicKey, now: t0) == .new(gen: 6)
+        #expect(check9)
+        #expect(host.usableHostPush(device: device.publicKey, now: t0)?.body.gen == 6)
+    }
+
+    @Test func thePairRequestCarriesTheDevicesAddresses() throws {
+        let address = Signed(body: "e30", sig: "AAAA")
+        var request = PairRequest(name: "phone", model: "test", signKey: "k", boxKey: "b", proof: "p")
+        let without = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as? [String: Any])
+        #expect(without["push"] == nil)
+        request.push = ["ios": address]
+        let with = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as? [String: Any])
+        let push = try #require(with["push"] as? [String: [String: String]])
+        #expect(push == ["ios": ["body": "e30", "sig": "AAAA"]])
+    }
+
+    @Test func thePairAnswerCarriesTheMacsAddress() throws {
+        let answer = #"{"t":"paired","ok":true,"host":{"id":"x","name":"mac","box_key":"b","push":{"body":"e30","sig":"AAAA"}}}"#
+        let decoded = try JSONDecoder().decode(PairResponse.self, from: Data(answer.utf8))
+        #expect(decoded.host?.push == Signed(body: "e30", sig: "AAAA"))
+        // One that can't be read is left out, and the pairing goes on.
+        let odd = #"{"t":"paired","ok":true,"host":{"id":"x","name":"mac","box_key":"b","push":"?"}}"#
+        #expect(try JSONDecoder().decode(PairResponse.self, from: Data(odd.utf8)).host?.push == nil)
+    }
+
+    @Test func ignoresAddressesThatArentTheHostsOwnForThisDevice() throws {
+        var host = pairedHost()
+        let other = P256.Signing.PrivateKey()
+        let check10 = host.update(hostPush: try hostAddress(gen: 1, sender: other.publicKey), device: device.publicKey, now: t0) == .ignored
+        #expect(check10)
+        let check11 = host.update(hostPush: try hostAddress(gen: 1, app: "ios"), device: device.publicKey, now: t0) == .ignored
+        #expect(check11)
+        let stranger = try Address.issue(
+            owner: other, binding: binding(owner: other.publicKey, app: "mac", issued: t0), sender: device.publicKey,
+            purpose: .peer, gen: 9, expires: t0 + 10)
+        let check12 = host.update(hostPush: stranger, device: device.publicKey, now: t0) == .ignored
+        #expect(check12)
+        let check13 = host.update(hostPush: try hostAddress(gen: 1), device: device.publicKey, now: t0 + 31 * 86_400) == .ignored
+        #expect(check13)
+        #expect(host.hostPush == nil)
+    }
+
+    @Test func aDroppedAddressStaysDroppedUntilANewerOne() throws {
+        var host = pairedHost()
+        let a = try hostAddress(gen: 3)
+        _ = host.update(hostPush: a, device: device.publicKey, now: t0)
+        let check14 = host.hostPushGone(sig: a.sig)
+        #expect(check14)
+        #expect(host.usableHostPush(device: device.publicKey, now: t0) == nil)
+        let check15 = host.update(hostPush: a, device: device.publicKey, now: t0) == .same(gen: 3)
+        #expect(check15)
+        #expect(host.usableHostPush(device: device.publicKey, now: t0) == nil, "the same address doesn't revive")
+        // Stored and read back, it stays dropped.
+        let back = try JSONDecoder().decode(PairedHost.self, from: JSONEncoder().encode(host))
+        #expect(back.hostPushGone && back.hostPush == a)
+        _ = host.update(hostPush: try hostAddress(gen: 4), device: device.publicKey, now: t0)
+        #expect(host.usableHostPush(device: device.publicKey, now: t0)?.body.gen == 4)
+    }
+}
+
+@Suite struct SealedPushTests {
+    let deviceKeys = SoftwareDeviceKeys()
+    let hostSign = P256.Signing.PrivateKey()
+    let hostBox = P256.KeyAgreement.PrivateKey()
+    let t0: UInt64 = 1_765_700_000
+
+    func pairedHost(app: String = "mac") throws -> PairedHost {
+        var host = PairedHost(key: hostSign.publicKey, name: "mac", boxKey: hostBox.publicKey,
+                              discoveryKey: Data(repeating: 1, count: 32))
+        let b = binding(owner: hostSign.publicKey, app: "mac", topic: "com.example.rca.mac", issued: t0)
+        let a = try Address.issue(owner: hostSign, binding: b, sender: deviceKeys.signing.publicKey, purpose: .peer,
+                                  gen: 2, expires: t0 + 30 * 86_400)
+        _ = host.update(hostPush: a, device: deviceKeys.signing.publicKey, now: t0)
+        return host
+    }
+
+    @Test func aSealedPushOpensAtTheHost() throws {
+        let host = try pairedHost()
+        let message = SignalMessage.pushAddresses(["ios": Signed(body: "e30", sig: "AA")], now: t0)
+        let body = try SealedPush.toHost(message, host: host, keys: deviceKeys.deviceKeys, urgent: false, now: t0)
+        #expect(body.address == host.hostPush)
+        let r = try body.request.open(RequestBody.self, key: deviceKeys.signing.publicKey, context: PushContext.request)
+        #expect(r.kind == "sealed" && r.urgent == false && r.from == deviceKeys.deviceKeys.id.text)
+        #expect(r.expires == t0 + PushLifetime.request)
+        guard case .string(let text)? = r.payload else { Issue.record("payload"); return }
+        let opened = try Sealed.open(
+            .command, hostID: host.id, deviceID: deviceKeys.deviceKeys.id, sender: deviceKeys.signing.publicKey,
+            recipient: hostBox, sealed: Base64URL.decode(text))
+        #expect(opened == message)
+        let fields = try JSONSerialization.jsonObject(with: opened) as? [String: Any]
+        #expect(fields?["t"] as? String == "push.addresses" && (fields?["expires"] as? Int).map(UInt64.init) == t0 + 480)
+    }
+
+    @Test func noAddressNoPush() throws {
+        var host = try pairedHost()
+        _ = host.hostPushGone(sig: host.hostPush!.sig)
+        #expect(throws: SealedPush.Failure.noAddress) {
+            try SealedPush.toHost(Data("{}".utf8), host: host, keys: deviceKeys.deviceKeys, urgent: true, now: t0)
+        }
+    }
+
+    @Test func aMessageTooLargeForAPushWaitsForAChannel() throws {
+        let host = try pairedHost()
+        let big = Data(#"{"t":"cmd","text":""#.utf8) + Data(repeating: 0x61, count: 3000) + Data(#""}"#.utf8)
+        #expect(throws: SealedPush.Failure.tooLarge) {
+            try SealedPush.toHost(big, host: host, keys: deviceKeys.deviceKeys, urgent: true, now: t0)
+        }
+        // The budget is the APNs payload's, as the gateway builds it.
+        let payload = PushBudget.sealedPayload(app: "mac", urgent: true, from: "f", sealed: "s").serialized
+        #expect(payload == #"{"aps":{"alert":{"title":"rca","body":"A device is connecting"},"content-available":1},"rca":{"v":1,"f":"f","s":"s"}}"#)
+    }
+
+    @Test func signalsFromTheHostAreReadOnce() throws {
+        var replay = ReplayGuard()
+        let push = try #require(try pairedHost().hostPush)
+        let id = Base64URL.encode(Data(repeating: 7, count: 16))
+        let json = Data(JSONText.object([
+            ("t", .string("host.address")), ("id", .string(id)), ("expires", .uint(t0 + 480)),
+            ("push", push.json), ("discovery_key", .string(Base64URL.encode(Data(repeating: 2, count: 32)))),
+        ]).serialized.utf8)
+        let check16 = Signal.parse(json, now: t0, replay: &replay) == .hostAddress(push: push, discoveryKey: Data(repeating: 2, count: 32))
+        #expect(check16)
+        let check17 = Signal.parse(json, now: t0 + 1, replay: &replay) == nil
+        #expect(check17, "replayed")
+        var fresh = ReplayGuard()
+        let check18 = Signal.parse(json, now: t0 + 480, replay: &fresh) == nil
+        #expect(check18, "expired")
+        let check19 = Signal.parse(json, now: t0 - 200, replay: &fresh) == nil
+        #expect(check19, "expires too late")
+        let ack = Data(#"{"t":"address.ack","id":"\#(Base64URL.encode(Data(repeating: 8, count: 16)))","expires":\#(t0 + 60),"slot":"ios","gen":4}"#.utf8)
+        let check20 = Signal.parse(ack, now: t0, replay: &replay) == .addressAck(slot: "ios", gen: 4)
+        #expect(check20)
+    }
+
+    @Test func readsTheRcaContentOfAPush() {
+        let c = Data(repeating: 9, count: 32)
+        let bind: [AnyHashable: Any] = ["aps": ["content-available": 1], "rca": ["v": 1, "bind": ["c": Base64URL.encode(c), "t": 1_765_700_000]]]
+        #expect(PushPayload(bind) == .bindChallenge(c: c, t: 1_765_700_000))
+        let sealed: [AnyHashable: Any] = ["rca": ["v": 1, "f": "abc", "s": "AAEC"]]
+        #expect(PushPayload(sealed) == .sealed(from: "abc", sealed: Data([0, 1, 2])))
+        #expect(PushPayload(["rca": ["v": 2, "f": "abc", "s": "AAEC"]]) == nil)
+        #expect(PushPayload(["aps": [:]]) == nil)
+    }
+}
+
+// MARK: - The gateway client
+
+final class FakeGateway: Sendable {
+    struct Answer: Sendable {
+        var status: Int
+        var body: String
+        var headers: [String: String] = [:]
+    }
+
+    let requests = Mutex<[URLRequest]>([])
+    let answer: Mutex<Answer>
+
+    init(_ answer: Answer) { self.answer = Mutex(answer) }
+
+    var send: GatewayClient.Send {
+        { request in
+            self.requests.withLock { $0.append(request) }
+            let a = self.answer.withLock { $0 }
+            let response = HTTPURLResponse(url: request.url!, statusCode: a.status, httpVersion: "HTTP/1.1", headerFields: a.headers)!
+            return (Data(a.body.utf8), response)
+        }
+    }
+
+    func lastBody() throws -> [String: Any] {
+        let body = try #require(requests.withLock { $0.last?.httpBody })
+        return try #require(try JSONSerialization.jsonObject(with: body) as? [String: Any])
+    }
+}
+
+@Suite struct GatewayClientTests {
+    let owner = P256.Signing.PrivateKey()
+
+    @Test func checksTheURL() throws {
+        #expect(try GatewayClient(base: "https://gw.example/").base.absoluteString == "https://gw.example")
+        #expect(try GatewayClient(base: "https://gw.example/base/").base.absoluteString == "https://gw.example/base")
+        #expect(throws: Never.self) { try GatewayClient(base: "http://127.0.0.1:8787") }
+        for bad in ["http://gw.example", "https://u:p@gw.example", "https://gw.example/?x=1", "ftp://gw.example", "gw.example"] {
+            #expect(throws: GatewayError.badURL, "\(bad)") { try GatewayClient(base: bad) }
+        }
+    }
+
+    @Test func bindsAndConfirms() async throws {
+        let fake = FakeGateway(.init(status: 202, body: #"{"ok":true}"#))
+        let gw = try GatewayClient(base: "https://gw.example", send: fake.send)
+        let ownerText = Base64URL.encode(owner.publicKey.sec1)
+        try await gw.bind(token: "ab", app: "ios", owner: ownerText)
+        #expect(fake.requests.withLock { $0.last?.url?.absoluteString } == "https://gw.example/v1/bind")
+        var body = try fake.lastBody()
+        #expect(body["token"] as? String == "ab" && body["app"] as? String == "ios" && body["renew"] == nil)
+
+        let current = binding(owner: owner.publicKey, issued: 1)
+        try await gw.bind(token: "ab", app: "ios", owner: ownerText, renew: try GatewayClient.renewal(of: current, t: 5, signer: owner))
+        body = try fake.lastBody()
+        let renew = try #require(body["renew"] as? [String: Any])
+        #expect(renew["t"] as? Int == 5)
+        try owner.publicKey.verify(Base64URL.decode(renew["sig"] as! String), over: PushBytes.renewMessage(bindingSig: current.sig, t: 5))
+
+        fake.answer.withLock { $0 = .init(status: 200, body: #"{"binding":{"body":"e30","sig":"AA"}}"#) }
+        let c = Data(repeating: 3, count: 32)
+        let got = try await gw.confirm(token: "ab", app: "ios", owner: owner, t: 9, c: c)
+        #expect(got == Signed(body: "e30", sig: "AA"))
+        body = try fake.lastBody()
+        #expect(body["c"] as? String == Base64URL.encode(c) && body["t"] as? Int == 9 && body["owner"] as? String == ownerText)
+        try owner.publicKey.verify(Base64URL.decode(body["sig"] as! String), over: PushBytes.confirmMessage(c))
+    }
+
+    @Test(arguments: [
+        (410, #"{"error":"Unregistered"}"#, [:], GatewayError.unregistered),
+        (413, "{}", [:], .tooLarge),
+        (429, "{}", ["Retry-After": "17"], .rateLimited(retryAfter: 17)),
+        (429, "{}", [:], .rateLimited(retryAfter: 60)),
+        (403, #"{"error":"address signature"}"#, [:], .refused(status: 403, message: "address signature")),
+        (502, "not json", [:], .refused(status: 502, message: "")),
+    ] as [(Int, String, [String: String], GatewayError)])
+    func mapsErrors(status: Int, body: String, headers: [String: String], expected: GatewayError) async throws {
+        let fake = FakeGateway(.init(status: status, body: body, headers: headers))
+        let gw = try GatewayClient(base: "https://gw.example", send: fake.send)
+        await #expect(throws: expected) { try await gw.bind(token: "ab", app: "ios", owner: "x") }
+    }
+
+    @Test func aMalformedBindingIsAnError() async throws {
+        let fake = FakeGateway(.init(status: 200, body: #"{"ok":true}"#))
+        let gw = try GatewayClient(base: "https://gw.example", send: fake.send)
+        await #expect(throws: GatewayError.malformed) {
+            try await gw.confirm(token: "ab", app: "ios", owner: owner, t: 1, c: Data(count: 32))
+        }
+    }
+
+    @Test func pushesTheBody() async throws {
+        let fake = FakeGateway(.init(status: 200, body: #"{"ok":true}"#))
+        let gw = try GatewayClient(base: "https://gw.example", send: fake.send)
+        let v = PushVectors.shared
+        let body = try PushBody(
+            sender: Vectors.shared.signingKey("device"), address: v.address,
+            request: RequestBody(kind: "sealed", urgent: true, from: "x", expires: 1, payload: .string("AA")))
+        try await gw.push(body)
+        #expect(fake.requests.withLock { $0.last?.httpBody } == body.jsonData)
+        #expect(fake.requests.withLock { $0.last?.url?.path() } == "/v1/push")
+    }
+}

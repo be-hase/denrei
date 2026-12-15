@@ -11,6 +11,13 @@ Network only and is checked against the shared test vectors in `protocol/vectors
   encrypted channels with the acknowledgement, keepalive and silence rules (`ChannelSession`),
   and the application messages (`Hello`, `Command`, `ServerMessage`). `DeviceKeys` takes any
   `MessageSigner`, so the signing key can live in the Secure Enclave.
+- Push: the gateway's signed objects (`Signed`, bindings, push addresses with `Address`, push
+  requests with `RequestBody` and `PushBody`), the bind messages, the pairing push key and the
+  payload budgets (`PushBudget`); a gateway client on URLSession (`GatewayClient`: `/v1/bind`,
+  `/v1/bind/confirm`, `/v1/push`); the device's binding and the addresses it issues to its
+  hosts (`PushRegistration`); and the sealed pushes exchanged with a host, with their signaling
+  messages (`SealedPush`, `Signal`, `SignalMessage`, `PushPayload`). The app keeps the Mac
+  app's address for the device in `PairedHost.hostPush`, highest `gen` first.
 
 ```swift
 let pairing = try await Pairing.start(PairingLink(link), keys: keys, name: "My iPhone", model: model)
@@ -40,10 +47,13 @@ address is tried (the daemon keeps its port). Both also take an explicit address
 (`at: NWEndpoint(hostPort: "127.0.0.1:7400")`).
 
 `rca-swift-dev` is a macOS terminal client built on the package. `scripts/local-e2e.py --swift`
-uses it to check the client against the daemon over the local path:
+uses it to check the client against the daemon over the local path. Its `push` command seals a
+message to the paired host and prints the push request, or sends it to a gateway given with
+`--gateway` (see the comment at the top of its `main.swift`):
 
 ```sh
 swift test
 swift build && .build/debug/rca-swift-dev
 python3 ../../scripts/local-e2e.py ../../daemon/target/debug/rca --swift .build/debug/rca-swift-dev
+.build/debug/rca-swift-dev push '{"t": "address.ack", "slot": "mac", "gen": 1}' --dir <dir>
 ```

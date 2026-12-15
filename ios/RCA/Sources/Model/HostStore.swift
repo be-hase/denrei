@@ -16,10 +16,11 @@ struct KeychainStore: SecretStore {
 }
 
 /// The paired hosts. The file in Application Support holds what isn't sensitive (ids,
-/// public keys, names). What finds a host on the network, its discovery key and last
-/// address, stays in a Keychain item per host that never leaves this device: not synced, and
-/// not restored onto another device from a backup. (The file moves to the App Group
-/// container with the extensions.)
+/// public keys, names). What finds and reaches a host, its discovery key, last address and
+/// the Mac app's push address for this device, stays in a Keychain item per host that never
+/// leaves this device: not synced, and not restored onto another device from a backup. Both
+/// are readable after the first unlock, so a background push can use them. (The file moves
+/// to the App Group container with the extensions.)
 ///
 /// The file holds a host's locator only when it couldn't be written to the Keychain (or
 /// from before locators moved there). Each copy carries a revision, raised whenever the
@@ -34,22 +35,29 @@ struct HostStore {
 
     private static func account(_ id: KeyID) -> String { "host.\(id.text).locator" }
 
-    /// What finds a host on the network, and its revision.
+    /// What finds and reaches a host: its discovery key and last address, and the Mac app's
+    /// push address for this device. With its revision.
     private struct Locator: Codable {
         var discoveryKey: Data?
         var lastAddress: String?
+        var hostPush: Signed?
+        var hostPushGone: Bool
         /// Raised with every change. Copies from before revisions count as 0.
         var revision: UInt64
 
         enum CodingKeys: String, CodingKey {
             case discoveryKey = "discovery_key"
             case lastAddress = "last_address"
+            case hostPush = "host_push"
+            case hostPushGone = "host_push_gone"
             case revision
         }
 
         init(_ host: PairedHost, revision: UInt64 = 0) {
             discoveryKey = host.discoveryKey
             lastAddress = host.lastAddress
+            hostPush = host.hostPush
+            hostPushGone = host.hostPushGone
             self.revision = revision
         }
 
@@ -57,13 +65,43 @@ struct HostStore {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             discoveryKey = try c.decodeIfPresent(Data.self, forKey: .discoveryKey)
             lastAddress = try c.decodeIfPresent(String.self, forKey: .lastAddress)
+            hostPush = try c.decodeIfPresent(Signed.self, forKey: .hostPush)
+            hostPushGone = try c.decodeIfPresent(Bool.self, forKey: .hostPushGone) ?? false
             revision = try c.decodeIfPresent(UInt64.self, forKey: .revision) ?? 0
         }
 
-        var isEmpty: Bool { discoveryKey == nil && lastAddress == nil }
+        func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encodeIfPresent(discoveryKey, forKey: .discoveryKey)
+            try c.encodeIfPresent(lastAddress, forKey: .lastAddress)
+            try c.encodeIfPresent(hostPush, forKey: .hostPush)
+            if hostPushGone { try c.encode(true, forKey: .hostPushGone) }
+            try c.encode(revision, forKey: .revision)
+        }
+
+        var isEmpty: Bool { discoveryKey == nil && lastAddress == nil && hostPush == nil }
 
         func sameAs(_ other: Locator) -> Bool {
-            discoveryKey == other.discoveryKey && lastAddress == other.lastAddress
+            discoveryKey == other.discoveryKey && lastAddress == other.lastAddress && hostPush == other.hostPush
+                && hostPushGone == other.hostPushGone
+        }
+
+        func apply(to host: inout PairedHost) {
+            host.discoveryKey = discoveryKey
+            host.lastAddress = lastAddress
+            host.restore(hostPush: hostPush, gone: hostPushGone)
+        }
+
+        static func strip(_ host: inout PairedHost) {
+            Locator(discoveryKey: nil, lastAddress: nil, hostPush: nil, hostPushGone: false, revision: 0).apply(to: &host)
+        }
+
+        init(discoveryKey: Data?, lastAddress: String?, hostPush: Signed?, hostPushGone: Bool, revision: UInt64) {
+            self.discoveryKey = discoveryKey
+            self.lastAddress = lastAddress
+            self.hostPush = hostPush
+            self.hostPushGone = hostPushGone
+            self.revision = revision
         }
 
         /// The newer of two copies. On a tie the file's wins: only copies from before
@@ -140,8 +178,7 @@ struct HostStore {
                 Log.shared.add("cannot read how to find host \(host.id.text.prefix(6)): \(error)")
             }
             let newest = Locator.newest(file: fromFile, keychain: fromKeychain)
-            host.discoveryKey = newest?.discoveryKey
-            host.lastAddress = newest?.lastAddress
+            if let newest { newest.apply(to: &host) } else { Locator.strip(&host) }
             hosts.append(host)
         }
         if hosts.count < entries.count {
@@ -173,8 +210,7 @@ struct HostStore {
             locator.revision = newest.map { $0.sameAs(locator) ? $0.revision : $0.revision + 1 } ?? 1
             do {
                 try secrets.write(Self.account(host.id), encoder.encode(locator))
-                stripped.discoveryKey = nil
-                stripped.lastAddress = nil
+                Locator.strip(&stripped)
                 return Entry(host: stripped, revision: nil)
             } catch {
                 // Kept in the file rather than lost; moved again at the next start.
@@ -185,7 +221,7 @@ struct HostStore {
         do {
             try FileManager.default.createDirectory(
                 at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try JSONEncoder().encode(file).write(to: url, options: [.atomic, .completeFileProtection])
+            try JSONEncoder().encode(file).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         } catch {
             Log.shared.add("cannot save the hosts: \(error)")
             return

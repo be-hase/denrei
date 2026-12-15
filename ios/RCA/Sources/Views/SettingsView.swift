@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(AppModel.self) private var model
     @State private var appLock = Settings.shared.appLock
     @State private var lockAfter = Settings.shared.appLockAfterMinutes
     @State private var faceIDForApprovals = Settings.shared.faceIDForApprovals
@@ -24,6 +25,11 @@ struct SettingsView: View {
                     Toggle("Face ID for approvals",
                            isOn: guarded($faceIDForApprovals, \.faceIDForApprovals, weakens: { $0 && !$1 },
                                          needsPasscode: { $0 }))
+                }
+                Section {
+                    LabeledContent("Push", value: model.push.summary)
+                } footer: {
+                    Text("Lets your Mac reach this device when it isn't on the same network.")
                 }
                 Section {
                     NavigationLink("Debug log") { DebugLogView() }

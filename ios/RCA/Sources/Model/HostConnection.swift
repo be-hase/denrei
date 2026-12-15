@@ -19,8 +19,13 @@ final class HostConnection: Identifiable {
     private(set) var state: State = .offline
     private(set) var sessions: [String: SessionModel] = [:]
     private(set) var hostName: String
-    /// Called when `host` changed in a way worth storing (a new discovery key).
+    /// Called when `host` changed in a way worth storing (a new discovery key or push
+    /// address).
     var hostChanged: (() -> Void)?
+    /// This device's push address for the host, while the host hasn't acknowledged it.
+    var pendingAddress: (() -> Signed?)?
+    /// The host acknowledged this device's addresses (the result of `push.addresses`).
+    var addressesAcked: (([(slot: String, gen: UInt64)]) -> Void)?
 
     private let keys: DeviceKeys
     private var session: ChannelSession?
@@ -38,6 +43,9 @@ final class HostConnection: Identifiable {
 
     /// How long a command waits for its result.
     private static let resultTimeout: Duration = .seconds(30)
+    /// An address the host hasn't acknowledged is offered again this often over a channel.
+    private static let offerAgain: Duration = .seconds(300)
+    private var offering = false
 
     init(host: PairedHost, keys: DeviceKeys) {
         id = host.id.text
@@ -150,6 +158,13 @@ final class HostConnection: Identifiable {
         if host.update(reachedAt: connected.address) { hostChanged?() }
         handle(connected.welcome)
         if state == .online { online = true }
+        let reoffer = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: Self.offerAgain)
+                self?.offerAddress()
+            }
+        }
+        defer { reoffer.cancel() }
         for try await data in session.messages {
             guard current(generation) else { throw ConnectionError.closed }
             handle(data)
@@ -172,11 +187,14 @@ final class HostConnection: Identifiable {
             replaying = true
             hostName = w.host.name
             var changed = host.update(discoveryKey: w.host.discoveryKey)
+            let push = host.update(hostPush: w.host.push, device: keys.signer.publicKey)
+            if case .new = push { changed = true }
             if host.name != w.host.name {
                 host.name = w.host.name
                 changed = true
             }
             if changed { hostChanged?() }
+            acknowledge(push)
             let listed = Set(w.sessions.map(\.id))
             for s in w.sessions {
                 let model = sessions[s.id] ?? SessionModel(summary: s)
@@ -205,15 +223,61 @@ final class HostConnection: Identifiable {
         case .caughtUp:
             replaying = false
             for model in sessions.values { model.caughtUp() }
+            offerAddress()
         case .host(let update):
-            // A device was revoked at the Mac: its tags change.
-            if host.update(discoveryKey: update.discoveryKey) { hostChanged?() }
+            // A device was revoked at the Mac (its tags change), or the Mac app has a new
+            // address for this device.
+            var changed = host.update(discoveryKey: update.discoveryKey)
+            let push = host.update(hostPush: update.push, device: keys.signer.publicKey)
+            if case .new = push { changed = true }
+            if changed { hostChanged?() }
+            acknowledge(push)
         case .result(let r):
             if let id = r.id, let waiter = pending.removeValue(forKey: id) {
                 waiter.resume(returning: r)
             }
         case .unknown:
             break
+        }
+    }
+
+    // MARK: Push addresses
+
+    /// Changes the stored host (from a push), and stores it if `change` says it changed.
+    func updateHost(_ change: (inout PairedHost) -> Bool) {
+        if change(&host) { hostChanged?() }
+    }
+
+    /// Acknowledges the Mac app's address over the channel: a new one, and again one already
+    /// held, so a lost acknowledgement doesn't stall renewal.
+    private func acknowledge(_ update: AddressUpdate) {
+        let gen: UInt64
+        switch update {
+        case .new(let g), .same(let g): gen = g
+        case .ignored: return
+        }
+        Task { [weak self] in
+            do {
+                try await self?.send(.addressAck(slot: PairedHost.hostSlot, gen: gen))
+            } catch {
+                Log.shared.add("cannot acknowledge the Mac's push address: \(error)")
+            }
+        }
+    }
+
+    /// Offers this device's address to the host over the channel, if the host hasn't
+    /// acknowledged it: after the replay, and again now and then.
+    func offerAddress() {
+        guard state == .online, !replaying, !offering, let address = pendingAddress?() else { return }
+        offering = true
+        Task { [weak self] in
+            defer { self?.offering = false }
+            do {
+                guard let result = try await self?.send(.pushAddresses([PushRegistration.app: address])) else { return }
+                self?.addressesAcked?(result.addressAcks)
+            } catch {
+                Log.shared.add("cannot give the Mac this device's push address: \(error)")
+            }
         }
     }
 

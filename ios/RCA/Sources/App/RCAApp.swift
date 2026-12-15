@@ -2,7 +2,7 @@ import SwiftUI
 
 @main
 struct RCAApp: App {
-    @State private var model = AppModel()
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var lock = AppLock()
     @Environment(\.scenePhase) private var scenePhase
 
@@ -16,19 +16,19 @@ struct RCAApp: App {
                         .background(.background)
                 }
             }
-            .environment(model)
+            .environment(delegate.model)
             .environment(lock)
             .onAppear {
                 #if DEBUG
                 // For trying pairing in the simulator: a link from the launch environment.
                 if let link = ProcessInfo.processInfo.environment["RCA_PAIR_LINK"] {
-                    model.pendingLink = link
+                    delegate.model.pendingLink = link
                 }
                 #endif
             }
             .onOpenURL { url in
                 if url.scheme == "rca", url.host() == "pair" {
-                    model.pendingLink = url.absoluteString
+                    delegate.model.pendingLink = url.absoluteString
                 }
             }
         }
@@ -36,10 +36,10 @@ struct RCAApp: App {
             switch phase {
             case .active:
                 lock.willEnterForeground()
-                model.becameActive()
+                delegate.model.becameActive()
             case .background:
                 lock.didEnterBackground()
-                model.enteredBackground()
+                delegate.model.enteredBackground()
             default:
                 break
             }

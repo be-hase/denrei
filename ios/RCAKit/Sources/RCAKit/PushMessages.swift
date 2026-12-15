@@ -1,0 +1,247 @@
+import CryptoKit
+import Foundation
+
+// What the device sends and receives as pushes: sealed messages to and from the host, the
+// signaling messages that carry push addresses (docs/spec/05-protocol.md#signaling-messages),
+// and the gateway's bind challenge.
+
+/// What a received push carries, read from its `rca` content. Everything in it is untrusted
+/// until a seal and signature check out.
+public enum PushPayload: Sendable, Equatable {
+    /// The gateway's bind challenge: `c` (32 bytes) and its time `t`.
+    case bindChallenge(c: Data, t: UInt64)
+    /// A sealed message from the peer whose id is `from`.
+    case sealed(from: String, sealed: Data)
+
+    /// Longest sealed text taken from a push.
+    static let maxSealedText = 8 * 1024
+
+    /// Reads the `rca` content of a push (`userInfo` of a remote notification). `nil` for
+    /// anything else.
+    public init?(_ userInfo: [AnyHashable: Any]) {
+        guard let rca = userInfo["rca"] as? [String: Any], (rca["v"] as? NSNumber)?.intValue == 1 else { return nil }
+        if let bind = rca["bind"] as? [String: Any] {
+            guard let text = bind["c"] as? String, let c = try? Base64URL.decode(text), c.count == 32,
+                  let t = (bind["t"] as? NSNumber)?.int64Value, t >= 0
+            else { return nil }
+            self = .bindChallenge(c: c, t: UInt64(t))
+            return
+        }
+        guard let from = rca["f"] as? String, from.count <= 64, let text = rca["s"] as? String,
+              text.utf8.count <= Self.maxSealedText, let sealed = try? Base64URL.decode(text)
+        else { return nil }
+        self = .sealed(from: from, sealed: sealed)
+    }
+}
+
+/// Sealed one-shot messages between the device and a paired host, as pushes.
+public enum SealedPush {
+    public enum Failure: Error, Equatable, Sendable, CustomStringConvertible {
+        /// No usable address of the host's for this device.
+        case noAddress
+        /// The push wouldn't fit the gateway's budgets; send it over a channel instead.
+        case tooLarge
+        case crypto(RCAError)
+
+        public var description: String {
+            switch self {
+            case .noAddress: "the Mac has given this device no usable push address"
+            case .tooLarge: "too large for a push"
+            case .crypto(let e): "cannot seal the message: \(e)"
+            }
+        }
+    }
+
+    /// Seals `message` (a JSON object: a command or a signaling message) to `host`, and wraps
+    /// it as a `sealed` push request with the host's address for this device, signed with the
+    /// device key. Checks both budgets.
+    public static func toHost(
+        _ message: Data, host: PairedHost, keys: DeviceKeys, urgent: Bool, now: UInt64 = unixNow()
+    ) throws(Failure) -> PushBody {
+        guard let address = host.usableHostPush(device: keys.signer.publicKey, now: now) else { throw .noAddress }
+        let sealed: Data
+        do {
+            sealed = try Sealed.seal(
+                .command, hostID: host.id, deviceID: keys.id, signer: keys.signer, recipient: host.boxKey,
+                payload: message)
+        } catch {
+            throw .crypto(error)
+        }
+        let text = Base64URL.encode(sealed)
+        let from = keys.id.text
+        let request = RequestBody(
+            kind: "sealed", urgent: urgent, from: from, expires: min(now + PushLifetime.request, address.expires),
+            payload: .string(text))
+        let body: PushBody
+        do { body = try PushBody(sender: keys.signer, address: address.signed, request: request) } catch {
+            throw .crypto(error)
+        }
+        guard PushBudget.fits(body, app: address.binding.app, urgent: urgent, from: from, sealed: text) else {
+            throw .tooLarge
+        }
+        return body
+    }
+
+    /// Opens a sealed push from `host`, and checks the host's signature inside.
+    public static func fromHost(
+        _ sealed: Data, host: PairedHost, deviceID: KeyID, box: P256.KeyAgreement.PrivateKey
+    ) throws(RCAError) -> Data {
+        try Sealed.open(.push, hostID: host.id, deviceID: deviceID, sender: host.key, recipient: box, sealed: sealed)
+    }
+}
+
+/// Signaling messages: each has `id` (16 random bytes) and `expires` (at most 10 minutes
+/// ahead).
+public enum Signal: Sendable, Equatable {
+    /// `host.address`: the Mac app's new address for this device, and the current discovery key.
+    case hostAddress(push: Signed?, discoveryKey: Data?)
+    /// `address.ack`: the host acknowledges this device's address in `slot`.
+    case addressAck(slot: String, gen: UInt64)
+    /// A message this version doesn't act on.
+    case other(String)
+
+    /// Reads a signaling message from the host, if it is fresh: not expired, not expiring too
+    /// late, and with an id `guard` hasn't seen.
+    public static func parse(_ json: Data, now: UInt64, replay guard_: inout ReplayGuard) -> Signal? {
+        guard let message = try? JSONDecoder().decode(Message.self, from: json) else { return nil }
+        guard let id = message.id.flatMap({ try? Base64URL.decode($0) }), id.count == 16, let expires = message.expires,
+              guard_.accept(id: id, expires: expires, now: now)
+        else { return nil }
+        switch message.t {
+        case "host.address":
+            return .hostAddress(push: message.push, discoveryKey: DiscoveryKey.lenient(message.discoveryKey))
+        case "address.ack":
+            guard let slot = message.slot, let gen = message.gen else { return nil }
+            return .addressAck(slot: slot, gen: gen)
+        default:
+            return .other(message.t)
+        }
+    }
+
+    private struct Message: Decodable {
+        let t: String
+        let id: String?
+        let expires: UInt64?
+        let push: Signed?
+        let discoveryKey: String?
+        let slot: String?
+        let gen: UInt64?
+
+        enum CodingKeys: String, CodingKey {
+            case t, id, expires, push, slot, gen
+            case discoveryKey = "discovery_key"
+        }
+
+        init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            t = try c.decode(String.self, forKey: .t)
+            id = try? c.decodeIfPresent(String.self, forKey: .id)
+            expires = try? c.decodeIfPresent(UInt64.self, forKey: .expires)
+            push = try? c.decodeIfPresent(Signed.self, forKey: .push)
+            discoveryKey = try? c.decodeIfPresent(String.self, forKey: .discoveryKey)
+            slot = try? c.decodeIfPresent(String.self, forKey: .slot)
+            gen = try? c.decodeIfPresent(UInt64.self, forKey: .gen)
+        }
+    }
+}
+
+/// The signaling messages the device sends, as JSON: each with a fresh `id`, and `expires`
+/// 8 minutes ahead.
+public enum SignalMessage {
+    /// `push.addresses`: the device's new push addresses, by slot.
+    public static func pushAddresses(_ addresses: [String: Signed], now: UInt64 = unixNow()) -> Data {
+        message("push.addresses", now: now, [
+            ("addresses", .object(addresses.keys.sorted().map { ($0, addresses[$0]!.json) })),
+        ])
+    }
+
+    /// `address.ack`: acknowledges the host's address in `slot` (`mac`).
+    public static func addressAck(slot: String, gen: UInt64, now: UInt64 = unixNow()) -> Data {
+        message("address.ack", now: now, [("slot", .string(slot)), ("gen", .uint(gen))])
+    }
+
+    private static func message(_ t: String, now: UInt64, _ fields: [(String, JSONText)]) -> Data {
+        let head: [(String, JSONText)] = [
+            ("t", .string(t)), ("id", .string(PushBody.randomID())), ("expires", .uint(now + PushLifetime.request)),
+        ]
+        return Data(JSONText.object(head + fields).serialized.utf8)
+    }
+}
+
+/// The ids of signaling messages seen, kept until they would be dropped anyway.
+public struct ReplayGuard: Sendable {
+    /// Ids are remembered this long; messages expire at most this far ahead.
+    static let window: UInt64 = 600
+    /// Allowed difference between the host's clock and the device's.
+    static let clockSkew: UInt64 = 60
+    static let maxSeen = 4096
+
+    private var seen: [Data: UInt64] = [:]
+
+    public init() {}
+
+    /// Whether a message with `id` and `expires` is new and not expired; remembers its id.
+    public mutating func accept(id: Data, expires: UInt64, now: UInt64) -> Bool {
+        guard expires > now, expires <= now + Self.window + Self.clockSkew else { return false }
+        seen = seen.filter { $0.value > now }
+        guard seen[id] == nil, seen.count < Self.maxSeen else { return false }
+        seen[id] = max(expires, now + Self.window)
+        return true
+    }
+}
+
+// MARK: - The host's address for this device
+
+/// What became of an address received for a slot.
+public enum AddressUpdate: Sendable, Equatable {
+    /// Newer than the one held, and kept: acknowledge `gen`.
+    case new(gen: UInt64)
+    /// The generation held already: acknowledge it again, so a lost acknowledgement doesn't
+    /// stall renewal.
+    case same(gen: UInt64)
+    /// Older, invalid, or not for this device: ignored.
+    case ignored
+}
+
+extension PairedHost {
+    /// The slot of the Mac app's address, as `address.ack` names it.
+    public static let hostSlot = "mac"
+
+    /// The generation of the Mac app's address held, also after it was dropped.
+    public var hostPushGen: UInt64? {
+        hostPush.flatMap { try? $0.decode(AddressBody.self) }?.gen
+    }
+
+    /// Keeps the Mac app's address for this device (from the pairing answer, `welcome`,
+    /// `host` or a `host.address` push), if it is the host's own for `device`, valid, and
+    /// not older than the one held (per slot, the highest `gen` wins).
+    public mutating func update(hostPush signed: Signed?, device: P256.Signing.PublicKey, now: UInt64 = unixNow()) -> AddressUpdate {
+        guard let signed, let address = try? Address(signed),
+              address.fits(owner: key, sender: device, app: Self.hostSlot, now: now)
+        else { return .ignored }
+        let gen = address.body.gen
+        if let held = hostPushGen {
+            if gen < held { return .ignored }
+            if gen == held { return .same(gen: gen) }
+        }
+        hostPush = signed
+        hostPushGone = false
+        return .new(gen: gen)
+    }
+
+    /// The Mac app's address for this device, if it can be used now.
+    public func usableHostPush(device: P256.Signing.PublicKey, now: UInt64 = unixNow()) -> Address? {
+        guard !hostPushGone, let signed = hostPush, let address = try? Address(signed),
+              address.fits(owner: key, sender: device, app: Self.hostSlot, now: now)
+        else { return nil }
+        return address
+    }
+
+    /// The gateway answered `410` for the address with this `sig`: it isn't used again, and
+    /// only a newer one replaces it. True if that was the address held.
+    public mutating func hostPushGone(sig: String) -> Bool {
+        guard hostPush?.sig == sig, !hostPushGone else { return false }
+        hostPushGone = true
+        return true
+    }
+}

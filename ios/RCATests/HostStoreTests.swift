@@ -46,7 +46,7 @@ struct HostStoreTests {
     var fileHoldsALocator: Bool {
         get throws {
             let text = try String(contentsOf: url, encoding: .utf8)
-            return text.contains("discovery_key") || text.contains("last_address")
+            return text.contains("discovery_key") || text.contains("last_address") || text.contains("host_push")
         }
     }
 

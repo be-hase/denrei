@@ -35,6 +35,12 @@ enum DeviceIdentity {
         }
         return DeviceKeys(signer: signer, boxKey: box.publicKey)
     }
+
+    /// The box private key, which opens the pushes hosts seal to this device. `nil` before
+    /// `load()` has created it.
+    static func boxKey() throws -> P256.KeyAgreement.PrivateKey? {
+        try Keychain.read(boxTag).map { try P256.KeyAgreement.PrivateKey(rawRepresentation: $0) }
+    }
 }
 
 /// Generic-password items, readable after the first unlock, never leaving this device (not

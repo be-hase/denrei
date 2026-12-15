@@ -19,7 +19,9 @@ import Testing
     }
 
     @Test func parsesALink() throws {
-        let l = try PairingLink(" " + link() + "&pa=later\n")
+        let l = try PairingLink(" " + link() + "&pa=e30.AAAA\n")
+        #expect(l.pairingAddress == Signed(body: "e30", sig: "AAAA"))
+        #expect(try PairingLink(link()).pairingAddress == nil)
         #expect(l.hostID == KeyID(publicKey: hostKey))
         #expect(l.hostKey.sec1 == hostKey.sec1)
         #expect(l.boxKey.x963Representation == boxKey.x963Representation)
@@ -38,6 +40,7 @@ import Testing
             (link(v: "3"), .unsupportedVersion),
             (link().replacingOccurrences(of: "&t=", with: "&x="), .missing("t")),
             (link().replacingOccurrences(of: "&bk=", with: "&x="), .missing("bk")),
+            (link() + "&pa=later", .invalid("pa")),
             (link(host: KeyID(publicKey: other).text), .hostMismatch),
             (link(host: "nope"), .invalid("host")),
             (link(hk: "AAAA"), .invalid("hk")),
