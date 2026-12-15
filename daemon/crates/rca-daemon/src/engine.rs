@@ -334,9 +334,11 @@ pub struct Session {
     /// A Claude launch bound before `claude --bg` named the session it started: devices
     /// can't send to it until that confirms it (in memory; a restart fails such a launch).
     provisional: bool,
-    /// The latest stop each sender sent, by its own clock: an instruction it sent before
-    /// that arrives after it (a sealed push can overtake another) is refused.
-    stops: HashMap<String, i64>,
+    /// The latest stop each sender sent, by its own clock, and when it was taken (the
+    /// daemon's clock; a restart's time after one): an instruction it sent before that
+    /// arrives after it (a sealed push can overtake another) is refused, for as long as
+    /// such an instruction could still be accepted (`stop_window`).
+    stops: HashMap<String, (i64, i64)>,
 }
 
 impl Session {
@@ -857,9 +859,10 @@ impl Engine {
             }
             self.sessions.insert(s.rec.id.clone(), s);
         }
+        let now = now_ms();
         for (sid, owner, sent_at) in self.store.stops()? {
             if let Some(s) = self.sessions.get_mut(&sid) {
-                s.stops.insert(owner, sent_at);
+                s.stops.insert(owner, (sent_at, now));
             }
         }
         let ids: Vec<String> = self.sessions.keys().cloned().collect();
@@ -3921,10 +3924,11 @@ impl Engine {
                 }
                 // Sent before a stop from the same sender, and overtaken by it.
                 let owner = Self::owner_of(device, device_id);
+                let window = self.stop_window();
                 if self.sessions[sid]
                     .stops
                     .get(&owner)
-                    .is_some_and(|at| cmd.sent_at < *at)
+                    .is_some_and(|(at, taken)| cmd.sent_at < *at && now_ms() - taken <= window)
                 {
                     let r = CommandResult::err(
                         id,
@@ -4171,18 +4175,33 @@ impl Engine {
         }
     }
 
+    /// How long after a stop was taken an instruction sent before it can still arrive and
+    /// pass the freshness checks: the longer of `staleThreshold` and a sealed message's
+    /// 10 minutes, with its minute for clocks. Past that, the stop's time is no longer
+    /// compared, so a device clock that ran ahead and was set back refuses nothing for
+    /// long.
+    fn stop_window(&self) -> i64 {
+        const SEALED_WINDOW_MS: i64 = 11 * 60 * 1000;
+        (self.cfg.stale_threshold.as_millis() as i64).max(SEALED_WINDOW_MS)
+    }
+
     /// A stop from `owner` sent at `sent_at` (its clock) was taken: what it sent before
     /// is refused from now on.
     fn note_stop(&mut self, sid: &str, owner: &str, sent_at: i64) {
+        let window = self.stop_window();
         let Some(s) = self.sessions.get_mut(sid) else {
             return;
         };
-        let at = s.stops.entry(owner.to_owned()).or_insert(sent_at);
-        *at = (*at).max(sent_at);
+        let now = now_ms();
+        let at = match s.stops.get(owner) {
+            Some((at, taken)) if now - taken <= window => (*at).max(sent_at),
+            _ => sent_at,
+        };
+        s.stops.insert(owner.to_owned(), (at, now));
         self.ops.push(StoreOp::Stop {
             session_id: sid.to_owned(),
             owner: owner.to_owned(),
-            sent_at,
+            sent_at: at,
         });
     }
 

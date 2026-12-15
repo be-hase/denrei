@@ -216,3 +216,21 @@ fn an_instruction_being_handed_over_from_a_revoked_device_isnt_delivered() {
     assert_eq!(turn(&e), TurnState::Idle);
     assert_eq!(e.session(SID).unwrap().queue, 0);
 }
+
+#[test]
+fn a_stop_is_compared_only_while_an_earlier_instruction_could_still_arrive() {
+    let mut e = engine();
+    let (d, _w) = running(&mut e);
+    // A clock that ran a day ahead when the stop was sent, and was set back since.
+    let ahead = now_ms() + 24 * 60 * 60 * 1000;
+    let r = e.device_command(&d.rec.name, &d.rec.id, &stop(&e, ahead));
+    assert!(r.ok, "{r:?}");
+    let r = e.device_command(&d.rec.name, &d.rec.id, &reply(&e, "now", now_ms()));
+    assert_eq!(r.code.as_deref(), Some("stopped"));
+    // Once nothing sent before the stop could pass the freshness checks any more.
+    let window = e.stop_window();
+    let s = e.sessions.get_mut(SID).unwrap();
+    s.stops.get_mut(&d.rec.id).unwrap().1 -= window + 1;
+    let r = e.device_command(&d.rec.name, &d.rec.id, &reply(&e, "now", now_ms()));
+    assert!(r.ok, "{r:?}");
+}

@@ -2125,19 +2125,7 @@ fn revoking_a_device_cancels_its_starting_launches_and_leaves_its_sessions() {
     let mut e = lab.engine(Config::default());
     let d = crate::push::tests::Device::new("phone");
     e.add_device(d.rec.clone()).unwrap();
-    let start = |e: &mut Engine, path: &str| {
-        let c = cmd(CommandOp::LaunchStart {
-            agent: Agent::Claude,
-            path: path.to_owned(),
-            worktree: false,
-            prompt: Some("go".into()),
-            attachments: vec![],
-        });
-        let reads = Engine::launch_reads_wanted(&c)
-            .map(|(agent, path)| crate::launch::read(agent, path.as_deref(), &lab.locations()));
-        e.set_launch_reads(reads);
-        launch_id(&e.device_command(&d.rec.name, &d.rec.id, &c))
-    };
+    let start = |e: &mut Engine, path: &str| device_start(&lab, e, &d, path);
     // One bound and confirmed, one still starting, and one from another sender.
     let bound = start(&mut e, &lab.repo);
     assert_eq!(
@@ -2170,4 +2158,54 @@ fn revoking_a_device_cancels_its_starting_launches_and_leaves_its_sessions() {
     assert_eq!(e.launches[&others].rec.state, LaunchState::Starting);
     // Its launch prompt, queued in the bound session, went with the device's instructions.
     assert_eq!(e.session(LSID).unwrap().queue, 0);
+}
+
+/// A Claude launch from paired device `d`.
+fn device_start(lab: &Lab, e: &mut Engine, d: &crate::push::tests::Device, path: &str) -> String {
+    let c = cmd(CommandOp::LaunchStart {
+        agent: Agent::Claude,
+        path: path.to_owned(),
+        worktree: false,
+        prompt: Some("go".into()),
+        attachments: vec![],
+    });
+    let reads = Engine::launch_reads_wanted(&c)
+        .map(|(agent, path)| crate::launch::read(agent, path.as_deref(), &lab.locations()));
+    e.set_launch_reads(reads);
+    launch_id(&e.device_command(&d.rec.name, &d.rec.id, &c))
+}
+
+#[test]
+fn a_revoked_devices_launch_bound_before_confirming_never_gets_its_prompt() {
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    let d = crate::push::tests::Device::new("phone");
+    e.add_device(d.rec.clone()).unwrap();
+    let id = device_start(&lab, &mut e, &d, &lab.repo);
+    // Bound by its first prompt before `claude --bg` named the session: the prompt waits.
+    assert_eq!(
+        done(claude_hook(
+            &mut e,
+            UUID,
+            "UserPromptSubmit",
+            json!({"prompt": launch_prompt(&id)})
+        )),
+        confirmed()
+    );
+    assert_eq!(e.launches[&id].rec.state, LaunchState::Bound);
+    let mut events = e.subscribe();
+    e.revoke_device("phone").unwrap();
+    assert!(drain(&mut events).iter().any(|b| matches!(
+        b,
+        EventBody::PromptState {
+            command_id,
+            state: PromptState::Discarded,
+            ..
+        } if *command_id == e.launches[&id].rec.command_id
+    )));
+    // Confirmed afterwards: the session is the user's, with nothing queued from the device.
+    e.launch_started(&id, Some("b3372839".into()), None);
+    assert_eq!(e.launches[&id].rec.state, LaunchState::Bound);
+    assert_eq!(e.session(LSID).unwrap().queue, 0);
+    assert!(e.session(LSID).unwrap().rc);
 }

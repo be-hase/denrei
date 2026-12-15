@@ -1048,22 +1048,47 @@ impl Engine {
         }
     }
 
-    /// Cancels the launches `owner` started that haven't bound a session yet: its device was
-    /// revoked (docs/spec/06-security.md#revocation). Bound ones are left to their sessions.
+    /// Takes back what `owner`'s launches haven't done yet: its device was revoked
+    /// (docs/spec/06-security.md#revocation). Those still starting are cancelled; a bound
+    /// one whose first prompt isn't queued yet (a Claude launch not yet confirmed) loses
+    /// that prompt. Bound ones are otherwise left to their sessions.
     pub(super) fn cancel_launches_of(&mut self, owner: &str, reason: &str) {
         let ids: Vec<String> = self
             .launches
             .iter()
-            .filter(|(_, l)| l.rec.device_id == owner && l.rec.state == LaunchState::Starting)
+            .filter(|(_, l)| l.rec.device_id == owner)
             .map(|(id, _)| id.clone())
             .collect();
         for id in ids {
             let l = self.launches.get_mut(&id).expect("listed");
-            l.end_asked = true;
-            l.rec.state = LaunchState::Cancelled;
-            l.rec.reason = Some(reason.to_owned());
-            self.stop_launch(&id);
-            self.launch_changed(&id);
+            match l.rec.state {
+                LaunchState::Starting => {
+                    l.end_asked = true;
+                    l.rec.state = LaunchState::Cancelled;
+                    l.rec.reason = Some(reason.to_owned());
+                    self.stop_launch(&id);
+                    self.launch_changed(&id);
+                }
+                LaunchState::Bound if !l.prompt_queued => {
+                    // Nothing left to queue once it confirms; its images aren't handed on.
+                    l.rec.prompt.clear();
+                    l.rec.attachments.clear();
+                    let (command_id, sid) = (l.rec.command_id.clone(), l.rec.session_id.clone());
+                    self.ops.push(StoreOp::Launch(Box::new(l.rec.clone())));
+                    if let Some(sid) = sid.filter(|sid| self.sessions.contains_key(sid)) {
+                        self.emit(
+                            &sid,
+                            EventBody::PromptState {
+                                command_id,
+                                state: PromptState::Discarded,
+                                reason: Some(reason.to_owned()),
+                                position: None,
+                            },
+                        );
+                    }
+                }
+                _ => {}
+            }
         }
     }
 

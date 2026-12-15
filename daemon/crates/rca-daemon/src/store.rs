@@ -314,6 +314,12 @@ pub enum StoreOp {
         owner: String,
         result_json: String,
     },
+    /// A device revoked: its record, the metadata that changes with it (the discovery key),
+    /// and its push state dropped.
+    RevokeDevice {
+        device: Box<DeviceRec>,
+        meta: Vec<(String, String)>,
+    },
     /// The latest stop `owner` sent to a session, by the device's clock (`sent_at`).
     Stop {
         session_id: String,
@@ -482,6 +488,13 @@ impl Store {
                         ],
                     )?;
                 }
+                StoreOp::RevokeDevice { device, meta } => {
+                    upsert_device(&tx, device)?;
+                    let meta: Vec<(&str, &str)> =
+                        meta.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+                    put_metas(&tx, &meta)?;
+                    forget_push_state(&tx, &device.id)?;
+                }
                 StoreOp::Stop {
                     session_id,
                     owner,
@@ -489,8 +502,7 @@ impl Store {
                 } => {
                     tx.execute(
                         "INSERT INTO stops (session_id, owner, sent_at) VALUES (?1, ?2, ?3)
-                         ON CONFLICT (session_id, owner) DO UPDATE
-                           SET sent_at = MAX(sent_at, excluded.sent_at)",
+                         ON CONFLICT (session_id, owner) DO UPDATE SET sent_at = excluded.sent_at",
                         params![session_id, owner, sent_at],
                     )?;
                 }
@@ -1447,14 +1459,6 @@ impl Store {
     /// the end of its push state, in one transaction.
     /// Writes a revoked device with the `meta` values that change with it, and forgets its
     /// push state, in one transaction.
-    pub fn revoke_device(&mut self, d: &DeviceRec, meta: &[(&str, &str)]) -> rusqlite::Result<()> {
-        let tx = self.conn.transaction()?;
-        upsert_device(&tx, d)?;
-        put_metas(&tx, meta)?;
-        forget_push_state(&tx, &d.id)?;
-        tx.commit()
-    }
-
     /// Where a new session's rc epoch, turn generation and approval numbers start: the
     /// highest any purged session reached (0 before any was purged).
     pub fn session_floor(&self) -> rusqlite::Result<i64> {

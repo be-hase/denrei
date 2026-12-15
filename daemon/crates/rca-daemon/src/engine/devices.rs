@@ -6,7 +6,7 @@ use rand_core::{OsRng, RngCore};
 use rca_proto::ids::{b64, unb64};
 
 use super::Engine;
-use crate::store::DeviceRec;
+use crate::store::{DeviceRec, StoreOp};
 use crate::util::now_ms;
 
 const DISCOVERY_KEY: &str = "discovery_key";
@@ -263,6 +263,10 @@ impl Engine {
     pub(crate) fn revoke(&mut self, mut d: DeviceRec) -> anyhow::Result<DeviceRec> {
         // After shutdown another daemon may own the database.
         anyhow::ensure!(!self.stopped, "the rca daemon is stopping");
+        anyhow::ensure!(
+            !self.store_failed,
+            "cannot revoke the device: the database failed"
+        );
         d.revoked_at = Some(now_ms());
         // The revoked device knows the discovery key: the others get a new one. Its push
         // state goes in the same transaction, so nothing issued for it can carry the new
@@ -271,18 +275,25 @@ impl Engine {
         OsRng.fill_bytes(&mut key);
         let epoch = next_discovery_epoch(self.stored_discovery_epoch()?).to_string();
         let live = self.withdraw_live(&d.id);
-        self.store
-            .revoke_device(
-                &d,
-                &[(DISCOVERY_KEY, &b64(&key)), (DISCOVERY_EPOCH, &epoch)],
-            )
-            .context("cannot revoke the device")?;
-        self.revoked_devices.insert(d.id.clone());
         // What it asked for and that hasn't run yet doesn't run: its queued instructions,
-        // and its launches still starting. Sessions it launched are the user's now. Its
-        // sealed results went with its push state.
+        // its launches still starting, and the first prompt of one bound but not yet
+        // confirmed. Sessions it launched are the user's now. Its sealed results go with its
+        // push state. All of it is stored with the revocation, in one transaction.
         self.discard_queued_from(&d.id, REVOKED);
         self.cancel_launches_of(&d.id, REVOKED);
+        self.ops.push(StoreOp::RevokeDevice {
+            device: Box::new(d.clone()),
+            meta: vec![
+                (DISCOVERY_KEY.to_owned(), b64(&key)),
+                (DISCOVERY_EPOCH.to_owned(), epoch),
+            ],
+        });
+        self.commit();
+        anyhow::ensure!(
+            !self.store_failed,
+            "cannot revoke the device: the database failed"
+        );
+        self.revoked_devices.insert(d.id.clone());
         self.forget_foreground(&d.id);
         self.live_withdrawals.extend(live);
         self.live_changed();
@@ -290,7 +301,6 @@ impl Engine {
         self.push_changed();
         // Connected devices learn the new key at once.
         self.host_changes.send_modify(|g| *g += 1);
-        self.commit();
         Ok(d)
     }
 
