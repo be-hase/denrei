@@ -165,6 +165,10 @@ struct LaunchTests {
         let settled = SettledLaunch(commandID: "c1", refusal: "no", request: request)
         SettledLaunch.store(settled, SettledLaunch.key(host: "h1"), in: defaults)
         #expect(SettledLaunch.stored(SettledLaunch.key(host: "h1"), in: defaults)?.request?.prompt == "go")
+        let failed = Launch(id: "k1", agent: .claude, path: "/w/r", worktree: true, state: .failed, device: "phone",
+                            reason: "Workspace not trusted.")
+        [UnseenFailure].store([UnseenFailure(failed)], UnseenFailure.key(host: "h1"), in: defaults)
+        #expect([UnseenFailure].stored(UnseenFailure.key(host: "h1"), in: defaults)?.first?.launch == failed)
         #expect(request.same(as: LaunchRequest(
             agent: .codex, candidate: LaunchCandidate(name: "other", path: "/w/r", lastUsed: 9, git: false),
             worktree: false, prompt: "go")))

@@ -264,13 +264,12 @@ struct NewSessionView: View {
         // Kept until the Mac answers, also if the sheet closes or the app ends meanwhile.
         let previous = host.unansweredLaunch
         host.unansweredLaunch = attempt
-        let wrote = Flag()
+
         launching = true
         defer { launching = false }
         do {
             let id = try await host.launch(
-                attempt.request, commandID: attempt.commandID, sentAt: attempt.sentAt, resent: resent,
-                written: { wrote.value = true })
+                attempt.request, commandID: attempt.commandID, sentAt: attempt.sentAt, resent: resent)
             if host.settledLaunch?.commandID == attempt.commandID { host.settledLaunch = nil }
             if host.unansweredLaunch == attempt { host.unansweredLaunch = nil }
             dismiss()
@@ -289,9 +288,9 @@ struct NewSessionView: View {
                 generation += 1
             }
         } catch {
-            // Never written to the channel: a request it replaced is still the one the Mac may
-            // have.
-            if !wrote.value, previous != attempt, host.unansweredLaunch == attempt {
+            // Not sent at all (no channel to send on): a request it replaced is still the one
+            // the Mac may have. Any other failure may come after it went out.
+            if error as? ConnectionError == .notConnected, previous != attempt, host.unansweredLaunch == attempt {
                 host.unansweredLaunch = previous
             }
             // An earlier send's answer may have come meanwhile: it is this one's.
@@ -330,11 +329,6 @@ struct NewSessionView: View {
         agent = attempt.request.agent
         if prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { prompt = attempt.request.prompt }
     }
-}
-
-/// Set once, from a callback.
-private final class Flag {
-    var value = false
 }
 
 private struct CandidateRow: View {
@@ -406,8 +400,9 @@ struct LaunchView: View {
         .onChange(of: lock.locked) { _, locked in
             if locked { confirming = false }
         }
-        .onChange(of: launch?.state, initial: true) { _, state in
-            if state == .failed { host.sawFailure(launchID) }
+        .onChange(of: FailureShown(state: launch?.state, locked: lock.locked), initial: true) { _, shown in
+            // Seen only once it shows, not behind the lock screen.
+            if shown.state == .failed, !shown.locked { host.sawFailure(launchID) }
         }
         // Here, so it stays if the launch binds while it is shown: End by launch id then ends
         // its session.
@@ -473,6 +468,11 @@ struct LaunchView: View {
             self.error = LaunchRefusal.text(error)
         }
     }
+}
+
+private struct FailureShown: Equatable {
+    var state: LaunchState?
+    var locked: Bool
 }
 
 /// The command that continues a launched session at the Mac.

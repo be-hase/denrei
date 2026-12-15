@@ -68,6 +68,34 @@ extension KeptForHost {
 
 extension UnansweredLaunch: @MainActor KeptForHost {}
 
+/// A failed launch of this device's whose reason wasn't seen yet.
+struct UnseenFailure: Codable, Equatable {
+    var id: String
+    var agent: String
+    var path: String
+    var worktree: Bool
+    var device: String
+    var reason: String?
+
+    init(_ launch: Launch) {
+        id = launch.id
+        agent = launch.agent.rawValue
+        path = launch.path
+        worktree = launch.worktree
+        device = launch.device
+        reason = launch.reason
+    }
+
+    var launch: Launch {
+        Launch(id: id, agent: Agent(rawValue: agent), path: path, worktree: worktree, state: .failed, device: device,
+               reason: reason)
+    }
+
+    static func key(host: String) -> String { "unseenLaunchFailures." + host }
+}
+
+extension Array: @MainActor KeptForHost where Element == UnseenFailure {}
+
 extension SettledLaunch: @MainActor KeptForHost {
     static func key(host: String) -> String { "settledLaunch." + host }
 }
@@ -127,10 +155,9 @@ extension HostConnection {
     /// events (`launches`). Sent again with the same `commandID` (`resent`, after a timeout
     /// say), it starts nothing more and gets the same id.
     func launch(
-        _ request: LaunchRequest, commandID: String = UUIDv7.make(), sentAt: Date = .now, resent: Bool = false,
-        written: @escaping @MainActor () -> Void = {}
+        _ request: LaunchRequest, commandID: String = UUIDv7.make(), sentAt: Date = .now, resent: Bool = false
     ) async throws -> String {
-        let result = try await send(Self.command(request), commandID: commandID, sentAt: sentAt, written: written)
+        let result = try await send(Self.command(request), commandID: commandID, sentAt: sentAt)
         guard let id = Self.launchID(result) else {
             throw CommandFailed(code: "bad_response", message: String(localized: "The Mac didn't say which launch it started."))
         }

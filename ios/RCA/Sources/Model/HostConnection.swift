@@ -33,8 +33,10 @@ final class HostConnection: Identifiable {
     private var welcomedLaunches: Set<String> = []
     private var startedSinceWelcome: Set<String> = []
     /// Launches this device started that failed, until their reason was seen (`LaunchView`).
-    private(set) var unseenFailures: Set<String> = [] {
-        didSet { UserDefaults.standard.set(Array(unseenFailures), forKey: "unseenLaunchFailures." + id) }
+    var unseenFailures: Set<String> { Set(unseenFailureRecords.keys) }
+    /// What they showed, kept across restarts of the app (also one offline).
+    private var unseenFailureRecords: [String: UnseenFailure] = [:] {
+        didSet { [UnseenFailure].store(Array(unseenFailureRecords.values), UnseenFailure.key(host: id)) }
     }
     /// The launches this device started (the latest 100), across restarts of the app.
     private var startedHere: [String] = [] {
@@ -134,7 +136,10 @@ final class HostConnection: Identifiable {
         hostName = host.name
         unansweredLaunch = UnansweredLaunch.stored(UnansweredLaunch.key(host: id))
         startedHere = UserDefaults.standard.stringArray(forKey: "launchesStartedHere." + id) ?? []
-        unseenFailures = Set(UserDefaults.standard.stringArray(forKey: "unseenLaunchFailures." + id) ?? [])
+        for failure in [UnseenFailure].stored(UnseenFailure.key(host: id)) ?? [] {
+            unseenFailureRecords[failure.id] = failure
+            launches[failure.id] = failure.launch
+        }
         settledLaunch = SettledLaunch.stored(SettledLaunch.key(host: id))
     }
 
@@ -510,8 +515,8 @@ final class HostConnection: Identifiable {
             where launch.active && !welcomedLaunches.contains(id) && !startedSinceWelcome.contains(id) {
                 launches[id]?.state = launch.state == .starting ? .failed : .ended
                 if launch.state == .starting {
-                    if startedHere.contains(id) { unseenFailures.insert(id) }
                     launches[id]?.reason = String(localized: "It ended while this device wasn't connected.")
+                    if startedHere.contains(id), let failed = launches[id] { unseenFailureRecords[id] = UnseenFailure(failed) }
                 }
             }
             offerAddress()
@@ -788,12 +793,12 @@ final class HostConnection: Identifiable {
     /// What was kept about launches, when the host is forgotten.
     func forgetLaunches() {
         startedHere = []
-        unseenFailures = []
+        unseenFailureRecords = [:]
     }
 
     /// The reason of a failed launch was shown, or dismissed.
     func sawFailure(_ id: String) {
-        unseenFailures.remove(id)
+        unseenFailureRecords[id] = nil
         // Seen: a replay of its failure (a cold start) doesn't bring it back.
         startedHere.removeAll { $0 == id }
     }
@@ -819,7 +824,7 @@ final class HostConnection: Identifiable {
         if replaying, launch.active, !startedSinceWelcome.contains(launch.id) { return }
         inferredEnded.remove(launch.id)
         if launch.state == .failed, startedHere.contains(launch.id), launches[launch.id]?.state != .failed {
-            unseenFailures.insert(launch.id)
+            unseenFailureRecords[launch.id] = UnseenFailure(launch)
         }
         launches[launch.id] = launch
     }
@@ -835,14 +840,10 @@ final class HostConnection: Identifiable {
     /// Sends a command and waits for its result; throws when it fails or the connection ends.
     /// A retry with the same `commandID` gets the same result, and isn't run again.
     @discardableResult
-    /// `written` is called once the command went out on the channel.
-    func send(
-        _ op: Command.Op, commandID: String = UUIDv7.make(), sentAt: Date = .now,
-        written: @escaping @MainActor () -> Void = {}
-    ) async throws -> CommandResult {
+    func send(_ op: Command.Op, commandID: String = UUIDv7.make(), sentAt: Date = .now) async throws -> CommandResult {
         let command = Command(op, commandID: commandID, sentAt: sentAt)
         let json = try JSONEncoder().encode(command)
-        let result = try await send(json: { json }, id: command.id ?? command.commandID, written: written)
+        let result = try await send(json: { json }, id: command.id ?? command.commandID)
         guard result.ok else { throw CommandFailed(code: result.code, message: result.message) }
         return result
     }
