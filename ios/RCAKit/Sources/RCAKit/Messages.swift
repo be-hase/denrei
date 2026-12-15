@@ -446,6 +446,9 @@ public struct Event: Decodable, Sendable {
         public var waitUntil: Int64
         /// False if the input couldn't be shown in full: then it must be answered at the PC.
         public var displayable: Bool
+        /// SHA-256 of the canonical JSON of the full, masked input: with `n`, which request
+        /// this is.
+        public var digest: String?
     }
 
     public init(from decoder: any Decoder) throws {
@@ -484,7 +487,7 @@ public struct Event: Decodable, Sendable {
                 n: try c.req("n"), tool: c.get("tool", ""), summary: c.get("summary", ""),
                 input: c.get("input", .null), diff: c.opt("diff"), command: c.opt("command"),
                 options: c.get("options", []), waitUntil: c.get("wait_until", 0),
-                displayable: c.get("displayable", false)))
+                displayable: c.get("displayable", false), digest: c.opt("digest")))
         case "approval.resolved":
             return .approvalResolved(n: try c.req("n"), decision: c.get("decision", ""), by: c.opt("by"))
         case "turn.updated":

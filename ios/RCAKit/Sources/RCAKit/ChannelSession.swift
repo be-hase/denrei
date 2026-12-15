@@ -154,11 +154,13 @@ public actor ChannelSession {
 
     /// Runs the handshake over a new connection and starts reading. The whole handshake,
     /// up to M3 being written, has one deadline. A cancelled task stops before M1 and before
-    /// M3, so a pairing given up after M2 doesn't use up the ticket.
+    /// M3, so a pairing given up after M2 doesn't use up the ticket. `sendingM3` runs just
+    /// before the last cancellation check, so whoever cancels and then finds it hasn't run
+    /// knows M3 never left.
     static func open(
         over transport: any FrameTransport, mode: HandshakeMode, hostKey: P256.Signing.PublicKey,
         deviceID: KeyID, auth: DeviceAuth, ack: AckState = AckState(), timers: ChannelTimers = ChannelTimers(),
-        sentM3: (@Sendable () -> Void)? = nil
+        sendingM3: (@Sendable () -> Void)? = nil
     ) async throws(ConnectionError) -> ChannelSession {
         do throws(ConnectionError) {
             let channel = try await withDeadline(transport, timers.handshake, "the daemon's handshake") {
@@ -177,9 +179,9 @@ public actor ChannelSession {
                 // Checked and sent in one synchronous step: nothing can run in between, so a
                 // pairing cancelled before this point sends no M3. (One cancelled after it
                 // has already handed M3 to the network.)
+                sendingM3?()
                 try transport.checkCancellation()
                 try transport.send(m3)
-                sentM3?()
                 // A connection that failed meanwhile shows here, not after this candidate won.
                 try await transport.flush()
                 return channel

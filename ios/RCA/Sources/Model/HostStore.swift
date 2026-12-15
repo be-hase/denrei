@@ -22,7 +22,9 @@ struct KeychainStore: SecretStore {
 /// container with the extensions.)
 ///
 /// The file holds a host's locator only when it couldn't be written to the Keychain (or
-/// from before locators moved there), so a locator in the file is always the newer one.
+/// from before locators moved there). Each copy carries a revision, raised whenever the
+/// locator changes, and the higher one wins: which copy is newer never depends on where it
+/// is, since a save can fail halfway (the Keychain written, the file not).
 struct HostStore {
     static let standard = HostStore(
         url: URL.applicationSupportDirectory.appending(path: "hosts.json"), secrets: KeychainStore())
@@ -32,86 +34,153 @@ struct HostStore {
 
     private static func account(_ id: KeyID) -> String { "host.\(id.text).locator" }
 
-    /// What finds a host on the network.
+    /// What finds a host on the network, and its revision.
     private struct Locator: Codable {
         var discoveryKey: Data?
         var lastAddress: String?
+        /// Raised with every change. Copies from before revisions count as 0.
+        var revision: UInt64
 
         enum CodingKeys: String, CodingKey {
             case discoveryKey = "discovery_key"
             case lastAddress = "last_address"
+            case revision
         }
 
-        init(discoveryKey: Data?, lastAddress: String?) {
-            self.discoveryKey = discoveryKey
-            self.lastAddress = lastAddress
+        init(_ host: PairedHost, revision: UInt64 = 0) {
+            discoveryKey = host.discoveryKey
+            lastAddress = host.lastAddress
+            self.revision = revision
         }
 
-        init(_ host: PairedHost) { self.init(discoveryKey: host.discoveryKey, lastAddress: host.lastAddress) }
+        init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            discoveryKey = try c.decodeIfPresent(Data.self, forKey: .discoveryKey)
+            lastAddress = try c.decodeIfPresent(String.self, forKey: .lastAddress)
+            revision = try c.decodeIfPresent(UInt64.self, forKey: .revision) ?? 0
+        }
 
         var isEmpty: Bool { discoveryKey == nil && lastAddress == nil }
+
+        func sameAs(_ other: Locator) -> Bool {
+            discoveryKey == other.discoveryKey && lastAddress == other.lastAddress
+        }
+
+        /// The newer of two copies. On a tie the file's wins: only copies from before
+        /// revisions tie, and then the file held one only when the Keychain had refused it.
+        static func newest(file: Locator?, keychain: Locator?) -> Locator? {
+            guard let file else { return keychain }
+            guard let keychain else { return file }
+            return file.revision >= keychain.revision ? file : keychain
+        }
+    }
+
+    /// One host in the file: the host (with its locator only if the Keychain refused it), and
+    /// that locator's revision.
+    private struct Entry: Codable {
+        /// `nil` if it can't be decoded.
+        var host: PairedHost?
+        var revision: UInt64?
+
+        private enum Key: String, CodingKey { case revision = "locator_revision" }
+
+        init(host: PairedHost, revision: UInt64?) {
+            self.host = host
+            self.revision = revision
+        }
+
+        init(from decoder: any Decoder) throws {
+            host = try? PairedHost(from: decoder)
+            revision = try? decoder.container(keyedBy: Key.self).decodeIfPresent(UInt64.self, forKey: .revision)
+        }
+
+        func encode(to encoder: any Encoder) throws {
+            try host?.encode(to: encoder)
+            var c = encoder.container(keyedBy: Key.self)
+            try c.encodeIfPresent(revision, forKey: .revision)
+        }
+
+        /// The locator in the file, if any.
+        var locator: Locator? {
+            guard let host else { return nil }
+            let locator = Locator(host, revision: revision ?? 0)
+            return locator.isEmpty ? nil : locator
+        }
+    }
+
+    private func readEntries() -> [Entry]? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode([Entry].self, from: data)
+    }
+
+    /// The Keychain's copy of a host's locator. Throws if it can't be read.
+    private func keychainLocator(_ id: KeyID) throws -> Locator? {
+        try secrets.read(Self.account(id)).map { try JSONDecoder().decode(Locator.self, from: $0) }
     }
 
     /// The stored hosts. An entry that can't be read is skipped (and logged), not fatal:
-    /// the user pairs that Mac again. A locator found in the file wins over the Keychain's
-    /// (it is the newer one), and is moved to the Keychain; it leaves the file only once
-    /// that write succeeded.
+    /// the user pairs that Mac again. Of a locator's two copies the newer is used; one found
+    /// in the file is moved to the Keychain, and leaves the file once that write succeeded.
     func load() -> [PairedHost] {
-        guard let data = try? Data(contentsOf: url) else { return [] }
-        guard let entries = try? JSONDecoder().decode([Entry].self, from: data) else {
+        guard FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) else { return [] }
+        guard let entries = readEntries() else {
             Log.shared.add("cannot read the stored hosts; pair again")
             return []
         }
-        var hosts = entries.compactMap(\.host)
+        var hosts: [PairedHost] = []
+        var inFile = false
+        for entry in entries {
+            guard var host = entry.host else { continue }
+            let fromFile = entry.locator
+            if fromFile != nil { inFile = true }
+            var fromKeychain: Locator?
+            do {
+                fromKeychain = try keychainLocator(host.id)
+            } catch {
+                Log.shared.add("cannot read how to find host \(host.id.text.prefix(6)): \(error)")
+            }
+            let newest = Locator.newest(file: fromFile, keychain: fromKeychain)
+            host.discoveryKey = newest?.discoveryKey
+            host.lastAddress = newest?.lastAddress
+            hosts.append(host)
+        }
         if hosts.count < entries.count {
             Log.shared.add("skipped \(entries.count - hosts.count) stored host(s) that can't be read; pair again")
-        }
-        var inFile = false
-        for i in hosts.indices {
-            let fromFile = Locator(hosts[i])
-            if !fromFile.isEmpty { inFile = true }
-            do {
-                if let item = try secrets.read(Self.account(hosts[i].id)) {
-                    let stored = try JSONDecoder().decode(Locator.self, from: item)
-                    hosts[i].discoveryKey = fromFile.discoveryKey ?? stored.discoveryKey
-                    hosts[i].lastAddress = fromFile.lastAddress ?? stored.lastAddress
-                }
-            } catch {
-                Log.shared.add("cannot read how to find host \(hosts[i].id.text.prefix(6)): \(error)")
-            }
         }
         if inFile { save(hosts) }
         return hosts
     }
 
-    /// One stored host, or `nil` if it can't be decoded.
-    private struct Entry: Decodable {
-        let host: PairedHost?
-        init(from decoder: any Decoder) throws { host = try? PairedHost(from: decoder) }
-    }
-
-    /// Saves `hosts`. Each locator is updated in place in the Keychain (never deleted and
-    /// added again), and the file is written only once those are stored, so at every moment
-    /// one copy of each exists. A locator the Keychain refuses stays in the file. A host
-    /// without one (its item couldn't be read) keeps the item it has. Items of hosts no
+    /// Saves `hosts`. A locator that differs from the newest stored copy gets the next
+    /// revision. Each is updated in place in the Keychain (never deleted and added again),
+    /// and the file is written only once those are stored, so at every moment one copy of
+    /// each exists. A locator the Keychain refuses stays in the file, with its revision. A
+    /// host without one (its item couldn't be read) keeps the item it has. Items of hosts no
     /// longer listed go after the file.
     func save(_ hosts: [PairedHost]) {
-        let before = (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode([Entry].self, from: $0) } ?? []
+        let before = readEntries() ?? []
+        var inFile: [KeyID: Locator] = [:]
+        for entry in before {
+            if let id = entry.host?.id, let locator = entry.locator { inFile[id] = locator }
+        }
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys  // the same locator encodes the same: not rewritten
-        let file = hosts.map { host -> PairedHost in
+        let file = hosts.map { host -> Entry in
             var stripped = host
-            let locator = Locator(host)
-            guard !locator.isEmpty else { return stripped }
+            var locator = Locator(host)
+            guard !locator.isEmpty else { return Entry(host: stripped, revision: nil) }
+            let newest = Locator.newest(file: inFile[host.id], keychain: try? keychainLocator(host.id))
+            locator.revision = newest.map { $0.sameAs(locator) ? $0.revision : $0.revision + 1 } ?? 1
             do {
                 try secrets.write(Self.account(host.id), encoder.encode(locator))
                 stripped.discoveryKey = nil
                 stripped.lastAddress = nil
+                return Entry(host: stripped, revision: nil)
             } catch {
                 // Kept in the file rather than lost; moved again at the next start.
                 Log.shared.add("cannot keep how to find host \(host.id.text.prefix(6)) in the Keychain: \(error)")
+                return Entry(host: stripped, revision: locator.revision)
             }
-            return stripped
         }
         do {
             try FileManager.default.createDirectory(

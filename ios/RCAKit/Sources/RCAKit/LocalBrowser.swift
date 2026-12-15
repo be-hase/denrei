@@ -309,6 +309,9 @@ enum LocalPath {
                     failure = error
                 }
             case .fallback(let endpoint):
+                // Whether access was pending is noted before the try: the user may allow it
+                // while the try is still failing.
+                let pending = window.current.denied
                 do throws(ConnectionError) {
                     return try await attempt(endpoint)
                 } catch {
@@ -316,7 +319,7 @@ enum LocalPath {
                     failure = error
                     // Tried while the user had yet to allow local network access: again once
                     // they have, or when browsing ends.
-                    if window.current.denied { retry = endpoint }
+                    if pending || window.current.denied { retry = endpoint }
                 }
             case .wait:
                 // Ends early only when the task is cancelled.

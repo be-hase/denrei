@@ -81,6 +81,21 @@ struct SessionModelTests {
         #expect(model.approvalActionable)
     }
 
+    @Test func onlyTheCurrentApprovalCanBeAnswered() throws {
+        let model = SessionModel(summary: try summary(lastSeq: 10))
+        try model.apply(event(11, at: 100, request), live: true)
+        let tapped = try #require(model.approval)
+        #expect(model.canAnswer(tapped))
+        // Reconnected while the user authenticated: not until caught up.
+        model.welcomed(try summary(turn: "awaiting_approval", lastSeq: 30))
+        #expect(!model.canAnswer(tapped))
+        model.caughtUp()
+        #expect(model.canAnswer(tapped))
+        // Replaced by another request.
+        try model.apply(event(31, at: 100, #""kind":"approval.requested","n":31,"tool":"Bash","summary":"rm","input":{},"options":["allow","deny"]"#), live: true)
+        #expect(!model.canAnswer(tapped))
+    }
+
     @Test func aClosedSessionReopensOnlyWithALiveUpdate() throws {
         let model = SessionModel(summary: try summary(lastSeq: 10))
         model.markClosed()

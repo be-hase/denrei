@@ -81,6 +81,42 @@ struct HostStoreTests {
         #expect(loaded.discoveryKey == mac.discoveryKey && loaded.lastAddress == mac.lastAddress)
     }
 
+    @Test func aNewerKeychainCopyBeatsAnOlderOneLeftInTheFile() throws {
+        var mac = host(key: 1)
+        store.save([mac])
+        // The Keychain refuses a change: the file keeps it.
+        mac.discoveryKey = Data(repeating: 2, count: 32)
+        secrets.refusingWrites = true
+        store.save([mac])
+        // The next change reaches the Keychain, but the file isn't rewritten (the app is
+        // killed in between, say): it still holds the older locator.
+        secrets.refusingWrites = false
+        let older = try Data(contentsOf: url)
+        mac.discoveryKey = Data(repeating: 3, count: 32)
+        mac.lastAddress = "192.0.2.9:7400"
+        store.save([mac])
+        try older.write(to: url)
+        #expect(try fileHoldsALocator)
+        // The newer copy wins, and the older one leaves the file.
+        let loaded = try #require(store.load().first)
+        #expect(loaded.discoveryKey == mac.discoveryKey && loaded.lastAddress == mac.lastAddress)
+        #expect(try !fileHoldsALocator)
+        #expect(try #require(store.load().first).discoveryKey == mac.discoveryKey)
+    }
+
+    @Test func copiesFromBeforeRevisionsPreferTheFile() throws {
+        var mac = host(key: 1)
+        // Written by an earlier version: no revisions, and the file's copy is the newer one.
+        secrets.items["host.\(mac.id.text).locator"] = Data(#"{"last_address":"192.0.2.1:7400"}"#.utf8)
+        mac.lastAddress = "192.0.2.9:7400"
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode([mac]).write(to: url)
+        let loaded = try #require(store.load().first)
+        #expect(loaded.lastAddress == "192.0.2.9:7400" && loaded.discoveryKey == mac.discoveryKey)
+        #expect(try !fileHoldsALocator)
+        #expect(try #require(store.load().first).lastAddress == "192.0.2.9:7400")
+    }
+
     @Test func anUnreadableItemIsNotErased() throws {
         let mac = host(key: 1)
         store.save([mac])

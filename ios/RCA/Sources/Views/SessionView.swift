@@ -77,6 +77,10 @@ struct SessionView: View {
 
     private func decide(_ approval: Event.ApprovalRequest, _ decision: Decision, _ reason: String?) async {
         guard await AppLock.confirmApproval() else { return }
+        // Authentication takes a while: the connection may have dropped and come back, with
+        // the replay still under way, or the request been answered meanwhile. Then nothing is
+        // sent, and the card shows what is current.
+        guard host.state == .online, session.canAnswer(approval) else { return }
         do {
             let result = try await host.send(
                 .approvalDecide(session: session.id, n: approval.n, decision: decision, reason: reason))

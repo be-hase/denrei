@@ -252,10 +252,11 @@ import Testing
         else { Issue.record("session.updated"); return }
         guard case .approvalRequested(let a) = try event(#"""
             "kind":"approval.requested","n":4,"tool":"Bash","summary":"ls","input":{"command":"ls","n":[1,null]},
-            "command":"ls","options":["allow","deny","maybe"],"wait_until":99,"displayable":true
+            "command":"ls","options":["allow","deny","maybe"],"wait_until":99,"displayable":true,"digest":"d1"
             """#).body
         else { Issue.record("approval.requested"); return }
         #expect(a.n == 4 && a.options == [.allow, .deny, "maybe"] && a.command == "ls" && a.displayable)
+        #expect(a.digest == "d1")
         #expect(a.input == .object(["command": .string("ls"), "n": .array([.integer(1), .null])]))
         guard case .promptState("c1", .queued, nil, 2) = try event(#""kind":"prompt.state","command_id":"c1","state":"queued","position":2"#).body
         else { Issue.record("prompt.state"); return }
@@ -548,7 +549,7 @@ final class MemoryTransport: FrameTransport {
         pairing.cancel()
         await #expect(throws: ConnectionError.closed) { try await pairing.value }
         await #expect(throws: ConnectionError.closed, "nothing after M1") { try await t.next() }
-        #expect(!progress.ticketSent, "the link can be used again")
+        #expect(!progress.ticketMayBeUsed, "the link can be used again")
     }
 
     @Test func aRejectedWriteEndsTheChannel() async throws {
@@ -715,7 +716,7 @@ final class MemoryTransport: FrameTransport {
         async let started = Pairing.start(link, keys: keys, name: "phone", model: "test", over: t, progress: progress)
         let channel = try await answerHandshake(t, check: .ticket(ticket))
         let pairing = try await started
-        #expect(progress.ticketSent)
+        #expect(progress.ticketMayBeUsed)
         #expect(pairing.words == channel.fingerprint)
 
         let request = try #require(try channel.open(try await t.next()))

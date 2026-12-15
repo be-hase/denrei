@@ -74,6 +74,13 @@ final class SessionModel: Identifiable {
     /// The open approval can be answered from here.
     var approvalActionable: Bool { approval != nil && !catchingUp }
 
+    /// `request` is still the open approval, and can be answered: the same request (`n` and
+    /// digest) as now, and caught up with the Mac since.
+    func canAnswer(_ request: Event.ApprovalRequest) -> Bool {
+        guard approvalActionable, let approval else { return false }
+        return approval.n == request.n && approval.digest == request.digest
+    }
+
     var title: String {
         if let label = summary.label, !label.isEmpty { return label }
         return URL(fileURLWithPath: summary.cwd).lastPathComponent

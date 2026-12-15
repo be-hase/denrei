@@ -230,7 +230,7 @@ public struct Pairing: Sendable {
     /// Pairs with the daemon announcing the link's pairing tag on the local network. A
     /// candidate that fails (another service under the same name, a stale announcement) is
     /// skipped: only the handshake with the pinned host key counts.
-    /// `progress` tells whether the ticket went out, which makes the link useless after
+    /// `progress` tells whether the ticket may have gone out, which would make the link useless
     /// whatever happens next.
     public static func start(
         _ link: PairingLink, keys: DeviceKeys, name: String, model: String, browsing timeout: Duration = browseTimeout,
@@ -243,15 +243,16 @@ public struct Pairing: Sendable {
 
     /// How far a pairing attempt got.
     public final class Progress: Sendable {
-        private let sent = Mutex(false)
+        private let sending = Mutex(false)
 
         public init() {}
 
-        /// The handshake's M3, which carries the single-use ticket, was handed to the network:
-        /// the link can't pair again, whatever the outcome.
-        public var ticketSent: Bool { sent.withLock { $0 } }
+        /// The handshake's M3, which carries the single-use ticket, may have been handed to
+        /// the network: then the link may not pair again. Set before the attempt's last
+        /// cancellation check, so false after cancelling means M3 never left.
+        public var ticketMayBeUsed: Bool { sending.withLock { $0 } }
 
-        func markTicketSent() { sent.withLock { $0 = true } }
+        func markSendingTicket() { sending.withLock { $0 = true } }
     }
 
     /// Pairs with the daemon at a known address, such as `127.0.0.1:port` during development.
@@ -272,7 +273,7 @@ public struct Pairing: Sendable {
         do throws(ConnectionError) {
             let session = try await ChannelSession.open(
                 over: transport, mode: .pairing, hostKey: link.hostKey, deviceID: keys.id, auth: .ticket(link.ticket),
-                timers: timers, sentM3: { progress?.markTicketSent() })
+                timers: timers, sendingM3: { progress?.markSendingTicket() })
             let proof: Data
             do throws(RCAError) { proof = try PairingProof.make(signer: keys.signer, th3: session.th3) } catch { throw .channel(error) }
             try transport.checkCancellation()
