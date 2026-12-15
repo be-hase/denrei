@@ -68,7 +68,18 @@ commands:
   /discard <id>       discard an uploaded image not sent yet
   /image <id> <file>  save an image (an attachment or one the agent read) to a file
   /vocab              words of the selected session's project, for speech recognition
-  /help, /quit";
+  /help, /quit
+as a paired device (--device), what the app does with pushes and Live Activities:
+  /prefs <json>       set the notification preferences (push.prefs)
+  /bg, /fg            tell the host the app went to the background or the foreground
+  /owner              the device's key, as the gateway names a binding's owner
+  /address <slot> <gen> <binding>
+                      sign an address over a binding (JSON) and send it (push.addresses)
+  /la <activity> <gen> <binding> [ref]
+                      sign the address of a Live Activity's token for the selected session
+                      and send it (liveactivity.token); ref: from a remote start
+  /la-end <activity>  the activity ended on the device
+  /open <sealed>      open something the host sealed to this device, such as a reference";
 
 struct State {
     sessions: BTreeMap<String, SessionSummary>,
@@ -83,6 +94,8 @@ struct State {
     /// Uploads that go with the next instruction or launch.
     staged: Vec<String>,
     raw: bool,
+    /// The paired device's identity, over the local path.
+    device: Option<Box<crate::devdevice::Identity>>,
 }
 
 impl State {
@@ -367,14 +380,18 @@ fn indent(s: &str) -> String {
         .join("\n")
 }
 
-async fn connect(paths: &Paths, device: Option<std::net::SocketAddr>) -> anyhow::Result<Conn> {
+/// The connection, and the device's identity when it connects as the paired device.
+async fn connect(
+    paths: &Paths,
+    device: Option<std::net::SocketAddr>,
+) -> anyhow::Result<(Conn, Option<Box<crate::devdevice::Identity>>)> {
     if let Some(addr) = device {
         let (conn, id) = crate::devdevice::connect(&paths.data, addr).await?;
         println!(
             "connected to {} over the local path as {}",
             id.host_name, id.name
         );
-        return Ok(Conn::Device(Box::new(conn)));
+        return Ok((Conn::Device(Box::new(conn)), Some(Box::new(id))));
     }
     let stream = UnixStream::connect(&paths.socket).await.with_context(|| {
         format!(
@@ -393,7 +410,7 @@ async fn connect(paths: &Paths, device: Option<std::net::SocketAddr>) -> anyhow:
         },
     )
     .await?;
-    Ok(Conn::Local(Lines::new(rd), wr))
+    Ok((Conn::Local(Lines::new(rd), wr), None))
 }
 
 async fn hello(conn: &mut Conn, history: i64) -> anyhow::Result<rca_proto::Welcome> {
@@ -419,7 +436,7 @@ async fn hello(conn: &mut Conn, history: i64) -> anyhow::Result<rca_proto::Welco
 
 pub async fn run(opts: Options) -> anyhow::Result<()> {
     let paths = Paths::from_env();
-    let mut conn = connect(&paths, opts.device).await?;
+    let (mut conn, device) = connect(&paths, opts.device).await?;
     let welcome = hello(&mut conn, opts.history).await?;
     let mut st = State {
         sessions: welcome
@@ -438,6 +455,7 @@ pub async fn run(opts: Options) -> anyhow::Result<()> {
             .collect(),
         staged: Vec::new(),
         raw: opts.raw,
+        device,
     };
     println!(
         "connected to {} (rca {}). /help for commands.",
@@ -665,6 +683,12 @@ fn show_data(st: &mut State, data: Option<&serde_json::Value>) {
             println!("  (more; narrow it down with a query)");
         }
     }
+    if let (Some(a), Some(g)) = (
+        data.get("activity").and_then(|a| a.as_str()),
+        data.get("gen").and_then(|g| g.as_u64()),
+    ) {
+        println!("  live activity {a} at generation {g}");
+    }
     if let Some(id) = data.get("launch").and_then(|l| l.as_str()) {
         println!("  launch {id} is starting");
     }
@@ -696,6 +720,59 @@ enum Op {
     Attach(std::path::PathBuf),
     Image(String, std::path::PathBuf),
     Quit,
+}
+
+/// The commands that act as the paired device: its keys sign and open.
+fn device_input(st: &State, word: &str, rest: &str) -> Option<Op> {
+    let Some(id) = st.device.as_deref() else {
+        println!("{word} works only as a paired device (--device)");
+        return None;
+    };
+    let args: Vec<&str> = rest.split_whitespace().collect();
+    let address = |generation: &str, binding: &str| -> anyhow::Result<serde_json::Value> {
+        let binding = serde_json::from_str(binding).context("the binding is not JSON")?;
+        let generation = generation
+            .parse()
+            .context("the generation is not a number")?;
+        Ok(serde_json::to_value(id.address(binding, generation)?)?)
+    };
+    let result = match (word, args.as_slice()) {
+        ("/owner", []) => id.owner().map(|o| {
+            println!("owner {o}");
+            None
+        }),
+        ("/address", [slot, generation, binding]) => address(generation, binding).map(|a| {
+            Some(Op::Cmd(CommandOp::PushAddresses {
+                addresses: BTreeMap::from([((*slot).to_owned(), a)]),
+            }))
+        }),
+        ("/la", [activity, generation, binding, more @ ..]) if more.len() <= 1 => {
+            let Some(s) = st.current.clone() else {
+                println!("no session selected; /ls then /use <n>");
+                return None;
+            };
+            address(generation, binding).map(|a| {
+                Some(Op::Cmd(CommandOp::LiveActivityToken {
+                    activity: (*activity).to_owned(),
+                    s,
+                    address: a,
+                    reference: more.first().map(|r| (*r).to_owned()),
+                }))
+            })
+        }
+        ("/open", [sealed]) => id.open_sealed(sealed).map(|plain| {
+            println!("opened {}", String::from_utf8_lossy(&plain));
+            None
+        }),
+        _ => {
+            println!("usage: see /help");
+            return None;
+        }
+    };
+    result.unwrap_or_else(|e| {
+        println!("  {word} failed: {e:#}");
+        None
+    })
 }
 
 fn parse_input(st: &mut State, input: &str) -> Option<Op> {
@@ -862,6 +939,20 @@ fn parse_input(st: &mut State, input: &str) -> Option<Op> {
                 label: rest.to_owned(),
             })
         }),
+        "/prefs" => match serde_json::from_str(rest) {
+            Ok(prefs) => Some(Op::Cmd(CommandOp::PushPrefs { prefs })),
+            Err(e) => {
+                println!("usage: /prefs <json> ({e})");
+                None
+            }
+        },
+        "/bg" | "/fg" => Some(Op::Cmd(CommandOp::AppState {
+            foreground: word == "/fg",
+        })),
+        "/owner" | "/address" | "/la" | "/open" => device_input(st, word, rest),
+        "/la-end" if !rest.is_empty() => Some(Op::Cmd(CommandOp::LiveActivityEnd {
+            activity: rest.to_owned(),
+        })),
         w if w.starts_with('/') && !w.starts_with("//") => {
             println!("unknown command {w}; /help for commands (start with // to send a slash)");
             None

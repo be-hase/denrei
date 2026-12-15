@@ -1,0 +1,443 @@
+#!/usr/bin/env python3
+"""End-to-end check of Live Activities: what the daemon pushes for them, through the gateway.
+
+Runs a daemon whose gateway is a fake on this machine, which plays the push gateway and
+APNs: it checks every request as the gateway does and turns it into the APNs request the
+gateway would make, which the script compares in full. The device is `rca dev-client
+--device`, which signs the addresses of made-up Live Activity tokens (over bindings the fake
+issues to its key), as the app does for the tokens iOS gives it. Sessions are driven through
+their hooks, as Claude Code would.
+
+    cargo build --manifest-path daemon/Cargo.toml
+    python3 scripts/liveactivity-e2e.py daemon/target/debug/rca
+
+It checks that an activity's token gets the session's state at once, that a state change
+goes at once (needing you at priority 10) while a new tool waits for the 15-second
+coalescing, that rc off ends the activity and dismisses it, that a session that needs you
+starts an activity on a device that wants it and is in the background, with a reference
+only the device can open, that the started activity's token is taken with it, and that
+revoking the device ends its activities.
+
+Everything lives in a temporary directory; nothing touches your own rca setup. It takes
+about a minute, most of it the coalescing wait.
+"""
+
+import argparse
+import hashlib
+import http.server
+import json
+import os
+import secrets
+import sys
+import tempfile
+import threading
+import time
+
+sys.dont_write_bytecode = True  # no __pycache__ next to the scripts
+from e2e_support import (Daemon, Hook, b64, canonical_b64, hook, p256_verify, pair_dev_client,
+                         read_until, spawn, unb64)
+
+parser = argparse.ArgumentParser(description="End-to-end check of Live Activity pushes through the gateway.")
+parser.add_argument("rca", help="the rca binary")
+ARGS = parser.parse_args()
+RCA = os.path.abspath(ARGS.rca)
+
+ENV = "sandbox"
+TOPIC = "com.example.rca"
+BINDING_LIFETIME = 400 * 86_400
+# How long the daemon gets to push before its silence counts as not pushing.
+QUIET = 3
+
+
+class Refused(Exception):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
+
+def only_for(p, key, allowed, event):
+    if key in p and not allowed:
+        raise Refused(400, f"request.payload.{key}: not for {event}")
+
+
+class FakeGateway:
+    """The gateway and APNs in one, for Live Activity tokens: it issues the bindings itself
+    (with a made-up signature) and takes `liveactivity` push requests, checking what a real
+    gateway checks. Each accepted push is kept as the APNs request it would make."""
+
+    def __init__(self):
+        self.lock = threading.Condition()
+        self.bindings = {}  # sig -> body text
+        self.inbox = []  # (app, token, APNs request)
+        self.refused = []  # every refusal, which the daemon should never cause
+        fake = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                    if length > 8 * 1024:
+                        raise Refused(413, "too large")
+                    body = json.loads(self.rfile.read(length))
+                    if self.path != "/v1/push":
+                        raise Refused(404, "not found")
+                    status, answer = fake.push(body)
+                except Refused as e:
+                    status, answer = e.status, {"error": str(e)}
+                except (ValueError, KeyError, TypeError) as e:
+                    status, answer = 400, {"error": f"malformed: {e}"}
+                if status != 200:
+                    with fake.lock:
+                        fake.refused.append(answer)
+                data = json.dumps(answer).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *_):
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+    def issue(self, token, app, owner):
+        """A binding of `token` for `app` to `owner`, as the gateway issues a child binding."""
+        t = int(time.time())
+        body = json.dumps({"v": 1, "token": token, "app": app, "env": ENV, "topic": TOPIC, "owner": owner,
+                           "issued": t, "expires": t + BINDING_LIFETIME}, separators=(",", ":"))
+        binding = {"body": b64(body.encode()), "sig": b64(hashlib.sha512(body.encode()).digest())}
+        with self.lock:
+            self.bindings[binding["sig"]] = binding["body"]
+        return json.dumps(binding, separators=(",", ":"))
+
+    def push(self, req):
+        address, request = req["address"], req["request"]
+        a = json.loads(unb64(address["body"]))
+        binding = a["binding"]
+        with self.lock:
+            known = self.bindings.get(binding["sig"]) == binding["body"]
+        if not known:
+            raise Refused(403, "unknown binding")
+        bind = json.loads(unb64(binding["body"]))
+        if not p256_verify(bind["owner"], b"rca-push-address/1" + address["body"].encode(), address["sig"]):
+            raise Refused(403, "the address's signature does not check out")
+        r = json.loads(unb64(request["body"]))
+        if canonical_b64(r.get("id"), 16) is None:
+            raise Refused(400, "request.id: not 16 bytes")
+        if r["address_sig"] != address["sig"]:
+            raise Refused(403, "the request names another address")
+        if not p256_verify(a["sender"], b"rca-push-request/1" + request["body"].encode(), request["sig"]):
+            raise Refused(403, "the request's signature does not check out")
+        now = time.time()
+        if not (now < r["expires"] <= now + 600 + 60) or now >= min(a["expires"], bind["expires"]):
+            raise Refused(403, "expired")
+        if r["kind"] != "liveactivity":
+            raise Refused(403, f"a binding for {bind['app']} doesn't take {r['kind']} pushes")
+        for key in ("from", "urgent", "alert"):
+            if key in r:
+                raise Refused(400, f"request.{key}: not for liveactivity")
+        p = r["payload"]
+        event = p["event"]
+        if event not in ("start", "update", "end"):
+            raise Refused(400, "request.payload.event: unknown")
+        app = bind["app"]
+        if app == "ios-start" and event != "start" or app == "ios-liveactivity" and event == "start" \
+                or app not in ("ios-start", "ios-liveactivity"):
+            raise Refused(403, f"a binding for {app} doesn't take {event} events")
+        known_keys = {"event", "timestamp", "content-state", "priority", "stale", "dismiss", "relevance",
+                      "attributes-type", "attributes", "alert", "input-push-token"}
+        if set(p) - known_keys:
+            raise Refused(400, f"request.payload: unknown {sorted(set(p) - known_keys)}")
+        only_for(p, "stale", event != "end", event)
+        only_for(p, "dismiss", event == "end", event)
+        only_for(p, "relevance", event != "end", event)
+        only_for(p, "alert", event != "end", event)
+        for key in ("attributes-type", "attributes", "input-push-token"):
+            only_for(p, key, event == "start", event)
+        if event == "start" and not ("attributes-type" in p and "attributes" in p and "alert" in p):
+            raise Refused(400, "request.payload: start needs attributes-type, attributes and alert")
+        if "relevance" in p and not (isinstance(p["relevance"], int) and 0 <= p["relevance"] <= 100):
+            raise Refused(400, "request.payload.relevance: not an integer from 0 to 100")
+        priority = p.get("priority", 5)
+        if priority not in (5, 10):
+            raise Refused(400, "request.payload.priority: 5 or 10")
+        aps = {"timestamp": p["timestamp"], "event": event, "content-state": p["content-state"]}
+        for ours, theirs in (("stale", "stale-date"), ("relevance", "relevance-score"),
+                             ("dismiss", "dismissal-date"), ("attributes-type", "attributes-type"),
+                             ("attributes", "attributes"), ("alert", "alert")):
+            if ours in p:
+                aps[theirs] = p[ours]
+        if p.get("input-push-token"):
+            aps["input-push-token"] = 1
+        payload = {"aps": aps}
+        if len(json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode()) > 4096:
+            raise Refused(413, "the APNs payload is larger than 4 KB")
+        apns = {"push-type": "liveactivity", "priority": priority, "topic": f"{TOPIC}.push-type.liveactivity",
+                "expires": r["expires"], "payload": payload}
+        with self.lock:
+            self.inbox.append((app, bind["token"], apns))
+            self.lock.notify_all()
+        return 200, {"ok": True}
+
+    def take(self, seconds):
+        """The next APNs request within `seconds`: (app, token, request), or None."""
+        end = time.time() + seconds
+        with self.lock:
+            while not self.inbox:
+                left = end - time.time()
+                if left <= 0:
+                    return None
+                self.lock.wait(left)
+            return self.inbox.pop(0)
+
+    def expect(self, token, what, seconds=10):
+        got = self.take(seconds)
+        assert got is not None, f"no push for {what}"
+        assert got[1] == token, (what, got)
+        return got[2]
+
+    def expect_none(self, what, seconds=QUIET):
+        got = self.take(seconds)
+        assert got is None, f"an unexpected push ({what}): {got}"
+
+
+def check_times(apns, before, after):
+    """The push's times: its timestamp is now, and the stale date an hour on."""
+    aps = apns["payload"]["aps"]
+    assert before <= aps["timestamp"] <= after, (aps, before, after)
+    assert before < apns["expires"] <= after + 600, apns
+    if "stale-date" in aps:
+        assert aps["stale-date"] == aps["timestamp"] + 3600, aps
+    if "dismissal-date" in aps:
+        assert aps["dismissal-date"] == aps["timestamp"], aps
+    return aps["timestamp"]
+
+
+def content(agent="claude", state="idle", since=None, **more):
+    c = {"v": 1, "agent": agent, "state": state, "since": since}
+    c.update(more)
+    return c
+
+
+class Client:
+    """`rca dev-client --device`, typed into."""
+
+    def __init__(self, daemon, env):
+        self.proc = spawn([RCA, "dev-client", "--device", "--addr", daemon.addr, "--history", "0"], env)
+        read_until(self.proc, lambda l: "/help for commands" in l, "the client")
+
+    def say(self, line):
+        self.proc.stdin.write(line + "\n")
+        self.proc.stdin.flush()
+
+    def expect(self, pred, what):
+        return read_until(self.proc, pred, what, seconds=20)
+
+    def close(self):
+        self.proc.stdin.close()
+        self.proc.wait(timeout=10)
+
+
+def rc_on(daemon, session):
+    """rc on for a session, through its hooks; its Stop hook is left waiting."""
+    ids = {"session_id": session, "prompt_id": "p0"}
+    hook(daemon, "UserPromptExpansion", {**ids, "command_name": "rca:on", "prompt": "/rca:on"})
+    hook(daemon, "UserPromptSubmit", {**ids, "prompt": "/rca:on"})
+    stop = Hook(daemon, "Stop", {**ids, "last_assistant_message": "Remote control is on."})
+    return stop
+
+
+def main(work):
+    gateway = FakeGateway()
+    daemon = None
+    client = None
+    hooks = []
+    try:
+        daemon = Daemon(RCA, work, config=f'[push]\ngateway = "{gateway.url}"\n')
+        print(f"daemon listening on {daemon.addr}, gateway at {gateway.url}")
+        env = pair_dev_client(RCA, daemon, work, "e2e-phone")
+        with open(os.path.join(env["RCA_HOME"], "dev-device.json")) as f:
+            host_id = json.load(f)["host_id"]
+        client = Client(daemon, env)
+        client.say("/owner")
+        owner = client.expect(lambda l: l.startswith("owner "), "the device's key").split()[1].strip()
+        client.say('/prefs {"live_activity": "standard"}')
+        sid = "claude:e2e-one"
+        stop = rc_on(daemon, "e2e-one")
+        hooks.append(stop)
+        client.expect(lambda l: l.startswith("using "), "the session")
+
+        # The token of an activity the device started: the state at once.
+        token_a = secrets.token_hex(32)
+        before = int(time.time())
+        client.say(f"/la A 1 {gateway.issue(token_a, 'ios-liveactivity', owner)}")
+        client.expect(lambda l: "live activity A at generation 1" in l, "the token's result")
+        apns = gateway.expect(token_a, "the new token")
+        t = check_times(apns, before, int(time.time()))
+        idle_since = apns["payload"]["aps"]["content-state"]["since"]
+        assert before - 30 <= idle_since <= t, apns
+        assert apns == {
+            "push-type": "liveactivity", "priority": 5, "topic": f"{TOPIC}.push-type.liveactivity",
+            "expires": apns["expires"],
+            "payload": {"aps": {"timestamp": t, "event": "update",
+                                "content-state": content(since=idle_since, dir="project"),
+                                "stale-date": t + 3600, "relevance-score": 25}},
+        }, apns
+        gateway.expect_none("nothing changed")
+        print("ok: a new token gets the session's state at once")
+
+        # An instruction from the device: running, at once. (The turn goes on from the Stop
+        # hook, without a UserPromptSubmit.)
+        client.say("build it")
+        delivered = stop.reply()
+        assert delivered["type"] == "deliver" and delivered["text"] == "[rca] build it", delivered
+        stop.ack(delivered["promptId"])
+        out = stop.reply()
+        assert out["type"] == "result" and out["output"]["decision"] == "block", out
+        stop.close()
+        apns = gateway.expect(token_a, "the running turn")
+        aps = apns["payload"]["aps"]
+        t = check_times(apns, before, int(time.time()))
+        cs = aps["content-state"]
+        assert isinstance(cs.get("gen"), int) and cs["started"] == cs["since"] <= t, cs
+        assert apns["priority"] == 5 and aps == {
+            "timestamp": t, "event": "update",
+            "content-state": content(state="running", since=cs["since"], started=cs["since"], gen=cs["gen"],
+                                     dir="project"),
+            "stale-date": t + 3600, "relevance-score": 75,
+        }, apns
+        running_since, turn_gen = cs["since"], cs["gen"]
+
+        # A tool: the same state, so it waits for the coalescing (15 s after the last push).
+        pushed_at = time.time()
+        tool = {"tool_name": "Bash", "tool_input": {"command": "make deploy"}}
+        hook(daemon, "PreToolUse", {"session_id": "e2e-one", "prompt_id": "p1", **tool, "tool_use_id": "t1"})
+        gateway.expect_none("a new tool within 15 seconds", seconds=10)
+        apns = gateway.expect(token_a, "the tool", seconds=15)
+        waited = time.time() - pushed_at
+        assert 14 <= waited <= 20, waited
+        aps = apns["payload"]["aps"]
+        assert apns["priority"] == 5 and aps["content-state"] == content(
+            state="running", since=running_since, started=running_since, gen=turn_gen, dir="project",
+            tool="Bash"), aps
+        print(f"ok: a new tool waits for the coalescing ({waited:.0f} s)")
+
+        # An approval: needs you, at once and at priority 10, though within 15 seconds.
+        approval = Hook(daemon, "PermissionRequest", {"session_id": "e2e-one", "prompt_id": "p1", **tool})
+        hooks.append(approval)
+        apns = gateway.expect(token_a, "the approval")
+        aps = apns["payload"]["aps"]
+        t = check_times(apns, before, int(time.time()))
+        cs = aps["content-state"]
+        assert apns["priority"] == 10 and aps == {
+            "timestamp": t, "event": "update",
+            "content-state": content(state="needs_you", since=cs["since"], started=running_since, gen=turn_gen,
+                                     dir="project"),
+            "stale-date": t + 3600, "relevance-score": 100,
+        }, apns
+        assert running_since <= cs["since"] <= t, cs
+        client.expect(lambda l: "answer with" in l, "the approval on the device")
+        client.say("/allow")
+        decided = approval.reply()
+        assert decided["output"]["hookSpecificOutput"]["decision"]["behavior"] == "allow", decided
+        apns = gateway.expect(token_a, "the decision")
+        cs = apns["payload"]["aps"]["content-state"]
+        assert apns["priority"] == 5 and cs["state"] == "running" and cs["tool"] == "Bash", apns
+        print("ok: needing you goes at once at priority 10, and its end at once")
+
+        # rc off: the end, dismissed at once.
+        hook(daemon, "PostToolUse", {"session_id": "e2e-one", "prompt_id": "p1", **tool, "tool_use_id": "t1",
+                                     "tool_response": {}})
+        client.say("/off")
+        while True:
+            apns = gateway.expect(token_a, "the end")
+            if apns["payload"]["aps"]["event"] == "end":
+                break
+            # The tool's end may be pushed first, if its coalescing wait ran out.
+            assert apns["payload"]["aps"]["content-state"]["state"] == "running", apns
+        aps = apns["payload"]["aps"]
+        t = check_times(apns, before, int(time.time()))
+        assert apns["priority"] == 5 and aps == {
+            "timestamp": t, "event": "end",
+            "content-state": content(state="ended", since=t, dir="project"),
+            "dismissal-date": t,
+        }, apns
+        gateway.expect_none("an ended activity")
+        print("ok: rc off ends the activity and dismisses it")
+
+        # A remote start: wanted, a push-to-start token, and the app in the background.
+        token_start = secrets.token_hex(32)
+        client.say('/prefs {"live_activity": "minimal", "live_activity_start": true}')
+        client.say(f"/address ios-start 1 {gateway.issue(token_start, 'ios-start', owner)}")
+        client.say("/bg")
+        time.sleep(1)
+        stop2 = rc_on(daemon, "e2e-two")
+        hooks.append(stop2)
+        client.expect(lambda l: "using claude:e2e-two" in l, "the second session")
+        ask = Hook(daemon, "PermissionRequest", {"session_id": "e2e-two", "prompt_id": "p0", **tool})
+        hooks.append(ask)
+        apns = gateway.expect(token_start, "the remote start")
+        aps = apns["payload"]["aps"]
+        t = check_times(apns, before, int(time.time()))
+        reference = aps["attributes"]["ref"]
+        cs = aps["content-state"]
+        assert isinstance(cs.get("gen"), int) and cs["started"] <= cs["since"] <= t, cs
+        assert apns["priority"] == 10 and aps == {
+            "timestamp": t, "event": "start",
+            "content-state": content(state="needs_you", since=cs["since"], started=cs["started"], gen=cs["gen"]),
+            "stale-date": t + 3600, "relevance-score": 100,
+            "attributes-type": "RCAActivityAttributes", "attributes": {"host": host_id, "ref": reference},
+            "alert": {"title": "Claude", "body": "A session needs you"}, "input-push-token": 1,
+        }, apns
+        client.say(f"/open {reference}")
+        opened = json.loads(client.expect(lambda l: l.startswith("opened "), "the reference").split(" ", 1)[1])
+        assert opened["t"] == "liveactivity.start" and opened["s"] == "claude:e2e-two", opened
+        assert canonical_b64(opened["id"], 16) and t - 5 <= opened["at"] <= t, opened
+        print("ok: a session that needs you starts an activity, with a sealed reference")
+
+        # The started activity's token comes with the reference; the content follows.
+        token_b = secrets.token_hex(32)
+        client.say(f"/la B 1 {gateway.issue(token_b, 'ios-liveactivity', owner)} {opened['id']}")
+        client.expect(lambda l: "live activity B at generation 1" in l, "the started token's result")
+        apns = gateway.expect(token_b, "the started activity's token")
+        cs = apns["payload"]["aps"]["content-state"]
+        assert apns["payload"]["aps"]["event"] == "update" and cs["state"] == "needs_you", apns
+        gateway.expect_none("a second start for the session")
+        print("ok: the started activity's token is taken")
+
+        # Revoking the device ends its activities.
+        r = daemon.run(["devices", "revoke", "e2e-phone"])
+        assert r.returncode == 0, r.stderr
+        apns = gateway.expect(token_b, "the revocation")
+        aps = apns["payload"]["aps"]
+        t = check_times(apns, before, int(time.time()))
+        assert aps["event"] == "end" and aps["dismissal-date"] == t, apns
+        assert aps["content-state"]["state"] == "ended", aps
+        gateway.expect_none("a revoked device")
+        print("ok: revoking the device ends its activities")
+
+        assert not gateway.refused, gateway.refused
+        print("liveactivity e2e: all checks passed")
+    except BaseException:
+        if daemon is not None:
+            print("---- daemon log ----\n" + daemon.log_text()[-6000:], file=sys.stderr)
+        raise
+    finally:
+        for h in hooks:
+            h.close()
+        if client is not None:
+            client.proc.kill()
+        if daemon is not None:
+            daemon.stop()
+        gateway.close()
+
+
+with tempfile.TemporaryDirectory(prefix="rca-liveactivity-e2e-") as work:
+    main(work)

@@ -259,6 +259,14 @@ python3 scripts/push-e2e.py daemon/target/debug/rca ios/RCAKit/.build/debug/rca-
 
 It runs the daemon with `[push] gateway` set to a fake on this machine, which plays the gateway and APNs and checks the signatures a real gateway checks. The script plays the Mac app (it hands the daemon an APNs token and delivers its pushes over the control socket), and `rca-swift-dev` plays the device with a token of its own. Both tokens are bound through challenge pushes; the device pairs, then, with no channel open, sends `push.addresses` as a sealed push, which the daemon opens and acknowledges with a sealed push back. It also checks that a tampered push, a replayed one and one from a revoked device are ignored, and that the device still paired gets the discovery key that replaced the revoked device's, with a higher epoch, as a `host.address` push (about a minute after the revocation).
 
+`scripts/liveactivity-e2e.py` checks Live Activity pushes the same way, with `rca dev-client --device` as the device:
+
+```sh
+python3 scripts/liveactivity-e2e.py daemon/target/debug/rca
+```
+
+The fake issues bindings for made-up Live Activity tokens to the device's key, and the dev client signs their addresses (`/la`, `/address`) as the app does for the tokens iOS gives it. The fake checks each `liveactivity` request as the gateway does and turns it into the APNs request the gateway would make, which the script compares in full: a new token gets the session's state at once, a change of state goes at once (into "needs you" at priority 10) while a new tool waits for the coalescing, rc off ends the activity and dismisses it, a session that needs you starts an activity on a device in the background that wants it, with a reference only that device can open, and revoking the device ends its activities. It takes about a minute.
+
 `scripts/internet-e2e.py` checks the internet path on one machine, through a fake gateway: the device's `rtc.offer` goes out as a sealed push, the daemon's `rtc.answer` comes back the same way, and the data channel opens over loopback and carries the channel handshake. Loopback candidates are refused outside test builds, so the daemon and the device's library are built with the `e2e-unsignaled-classes` feature, apart from the usual outputs:
 
 ```sh

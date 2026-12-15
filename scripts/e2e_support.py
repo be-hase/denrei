@@ -1,7 +1,9 @@
 """Helpers shared by the end-to-end scripts: processes with deadlines, and a daemon in a
 temporary directory."""
 
+import base64
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -136,3 +138,125 @@ def pair_dev_client(rca, daemon, work, name):
     assert p.wait(timeout=30) == 0, p.stdout.read()
     assert dev.wait(timeout=30) == 0, dev.stdout.read()
     return env
+
+
+def b64(data):
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+def unb64(text):
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+def canonical_b64(text, size):
+    """The bytes of `text` if it is canonical base64url of `size` bytes, as the gateway reads
+    it: no padding, only [A-Za-z0-9_-], and encoding the bytes again gives the same text (so
+    no stray bits in the last character). None otherwise."""
+    if not isinstance(text, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", text):
+        return None
+    try:
+        data = unb64(text)
+    except ValueError:
+        return None
+    return data if len(data) == size and b64(data) == text else None
+
+
+# ---------------------------------------------------------------- P-256 signatures
+
+P = 2**256 - 2**224 + 2**192 + 2**96 - 1
+N = 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551
+B = 0x5AC635D8AA3A93E7B3EBBD55769886BC651D06B0CC53B0F63BCE3C3E27D2604B
+G = (0x6B17D1F2E12C4247F8BCE6E563A440F277037D812DEB33A0F4A13945D898C296,
+     0x4FE342E2FE1A7F9B8EE7EB4A7C0F9E162BCE33576B315ECECBB6406837BF51F5)
+
+
+def _add(p1, p2):
+    if p1 is None:
+        return p2
+    if p2 is None:
+        return p1
+    (x1, y1), (x2, y2) = p1, p2
+    if x1 == x2 and (y1 + y2) % P == 0:
+        return None
+    if p1 == p2:
+        m = (3 * x1 * x1 - 3) * pow(2 * y1, -1, P) % P
+    else:
+        m = (y2 - y1) * pow(x2 - x1, -1, P) % P
+    x3 = (m * m - x1 - x2) % P
+    return x3, (m * (x1 - x3) - y1) % P
+
+
+def _mul(k, point):
+    result = None
+    while k:
+        if k & 1:
+            result = _add(result, point)
+        point = _add(point, point)
+        k >>= 1
+    return result
+
+
+def p256_verify(public_b64, message, sig_b64):
+    """ECDSA P-256 with SHA-256: `public_b64` a base64url SEC1 uncompressed point, the
+    signature 64 bytes r || s."""
+    try:
+        pub, sig = unb64(public_b64), unb64(sig_b64)
+    except ValueError:
+        return False
+    if len(pub) != 65 or pub[0] != 4 or len(sig) != 64:
+        return False
+    q = (int.from_bytes(pub[1:33], "big"), int.from_bytes(pub[33:], "big"))
+    if not all(0 <= c < P for c in q) or (q[1] ** 2 - q[0] ** 3 + 3 * q[0] - B) % P:
+        return False
+    r, s = int.from_bytes(sig[:32], "big"), int.from_bytes(sig[32:], "big")
+    if not (0 < r < N and 0 < s < N):
+        return False
+    e = int.from_bytes(hashlib.sha256(message).digest(), "big")
+    w = pow(s, -1, N)
+    point = _add(_mul(e * w % N, G), _mul(r * w % N, q))
+    return point is not None and point[0] % N == r
+
+
+# ---------------------------------------------------------------- hooks
+
+
+class Hook:
+    """One hook call on the control socket, as the hook client makes it for Claude Code."""
+
+    def __init__(self, daemon, event, fields):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.connect(daemon.socket)
+        hook_input = {"session_id": "e2e-session", "cwd": "/Users/u/project", "prompt_id": "p1",
+                      "permission_mode": "default", **fields}
+        line = {"type": "hook", "agent": "claude", "event": event, "input": hook_input}
+        self.sock.sendall((json.dumps(line) + "\n").encode())
+        self.data = b""
+
+    def reply(self, seconds=10):
+        """The next line from the daemon."""
+        self.sock.settimeout(seconds)
+        while b"\n" not in self.data:
+            chunk = self.sock.recv(65536)
+            if not chunk:
+                raise SystemExit("the daemon closed a hook connection without an answer")
+            self.data += chunk
+        line, self.data = self.data.split(b"\n", 1)
+        return json.loads(line)
+
+    def ack(self, prompt_id):
+        """Confirms a delivered instruction, as the hook client does."""
+        self.sock.sendall((json.dumps({"type": "ack", "promptId": prompt_id}) + "\n").encode())
+
+    def close(self):
+        self.sock.close()
+
+
+def hook(daemon, event, fields):
+    """A hook that is answered at once: its output."""
+    h = Hook(daemon, event, fields)
+    try:
+        r = h.reply()
+        assert r["type"] == "result", r
+        return r.get("output")
+    finally:
+        h.close()

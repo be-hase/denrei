@@ -15,6 +15,7 @@
 
 pub(crate) mod alerts;
 pub mod gateway;
+pub(crate) mod live;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -127,8 +128,8 @@ struct State {
     for_token: Option<PushToken>,
     /// Per device, the resending of its pending address.
     resends: HashMap<String, Resend>,
-    /// Per device, no push before this time: the gateway answered `429`.
-    limited: HashMap<String, u64>,
+    /// Per device and slot, no push before this time: the gateway answered `429`.
+    limited: HashMap<(String, String), u64>,
 }
 
 struct Resend {
@@ -146,9 +147,11 @@ pub(crate) struct Recipient {
     pub name: String,
     /// The device's box key (65-byte SEC1).
     pub box_key: Vec<u8>,
-    /// The device's app address.
+    /// The address used: the device's app address, unless `slot` says otherwise.
     pub address: Signed,
-    /// A paired device, whose address a `410` drops.
+    /// The address's slot (docs/spec/05-protocol.md#signaling-messages).
+    pub slot: String,
+    /// A paired device, whose `ios` or `ios-start` address a `410` drops.
     pub paired: bool,
 }
 
@@ -277,6 +280,31 @@ fn apns_payload(from: &str, sealed_text: &str, urgent: bool) -> String {
         text(from),
         text(sealed_text)
     )
+}
+
+/// The length of the APNs payload the gateway builds for a `liveactivity` push
+/// (gateway/src/payloads.ts): its fields, renamed, in `aps`.
+fn liveactivity_apns_len(payload: &Value) -> usize {
+    let mut aps = serde_json::Map::new();
+    for (from, to) in [
+        ("timestamp", "timestamp"),
+        ("event", "event"),
+        ("content-state", "content-state"),
+        ("stale", "stale-date"),
+        ("relevance", "relevance-score"),
+        ("dismiss", "dismissal-date"),
+        ("attributes-type", "attributes-type"),
+        ("attributes", "attributes"),
+        ("alert", "alert"),
+    ] {
+        if let Some(v) = payload.get(from) {
+            aps.insert(to.into(), v.clone());
+        }
+    }
+    if payload.get("input-push-token") == Some(&Value::Bool(true)) {
+        aps.insert("input-push-token".into(), json!(1));
+    }
+    json!({ "aps": aps }).to_string().len()
 }
 
 fn apns_payload_len(from: &str, sealed_text: &str, urgent: bool) -> usize {
@@ -809,8 +837,43 @@ impl PushService {
             name: device.name.clone(),
             box_key: device.box_key.clone(),
             address,
+            slot: "ios".into(),
             paired: true,
         })
+    }
+
+    /// A `liveactivity` push (docs/spec/04-transport.md#requests) with `payload` as the
+    /// gateway takes it, within both budgets. Not sealed: Live Activity content is
+    /// plaintext by design.
+    pub(crate) fn prepare_liveactivity(
+        &self,
+        to: &Recipient,
+        payload: &Value,
+        expires: u64,
+    ) -> Result<Prepared, SendFailure> {
+        let keys = self.0.keys.clone().ok_or(SendFailure::NoRoute)?;
+        let now = self.now();
+        if liveactivity_apns_len(payload) > MAX_APNS_PAYLOAD {
+            return Err(SendFailure::TooLarge);
+        }
+        let request = RequestBody {
+            address_sig: String::new(),
+            id: random_id(),
+            kind: "liveactivity".into(),
+            urgent: None,
+            from: None,
+            expires: expires.clamp(now + 1, now + PUSH_EXPIRES_IN),
+            collapse: None,
+            alert: None,
+            payload: Some(payload.clone()),
+        };
+        let body = PushBody::new(&keys.sign, &to.address, request)
+            .map_err(|e| SendFailure::Failed(e.to_string()))?;
+        let bytes = serde_json::to_vec(&body).map_err(|_| SendFailure::TooLarge)?;
+        if bytes.len() > MAX_REQUEST {
+            return Err(SendFailure::TooLarge);
+        }
+        Ok(Prepared(bytes))
     }
 
     /// Seals `msg` to the recipient and builds the gateway request, checking both budgets
@@ -912,10 +975,11 @@ impl PushService {
         still: impl FnOnce(&Engine) -> bool,
     ) -> Result<(), SendFailure> {
         let now = self.now();
+        let limit_key = (to.id.clone(), to.slot.clone());
         {
             let mut st = self.state();
             st.limited.retain(|_, until| *until > now);
-            if let Some(until) = st.limited.get(&to.id) {
+            if let Some(until) = st.limited.get(&limit_key) {
                 return Err(SendFailure::RateLimited(until - now));
             }
         }
@@ -929,10 +993,14 @@ impl PushService {
         match self.0.gateway.push(&gw, prepared.0).await {
             Ok(()) => Ok(()),
             Err(e) if e.status() == Some(410) => {
-                tracing::info!(device = to.name, "the gateway dropped a device's address");
-                if to.paired {
+                tracing::info!(
+                    device = to.name,
+                    slot = to.slot,
+                    "the gateway dropped a device's address"
+                );
+                if to.paired && crate::engine::DEVICE_SLOTS.contains(&to.slot.as_str()) {
                     self.engine()
-                        .device_address_gone(&to.id, "ios", &to.address.sig);
+                        .device_address_gone(&to.id, &to.slot, &to.address.sig);
                 }
                 Err(SendFailure::Gone)
             }
@@ -941,9 +1009,9 @@ impl PushService {
             Err(GatewayError::Unreachable(reason)) => Err(SendFailure::Unreachable(reason)),
             Err(e) => match e.retry_after() {
                 Some(after) => {
-                    // The limit is the recipient's: every push to the device waits.
+                    // The limit is the token's: every push to that address waits.
                     let until = self.now() + after;
-                    self.state().limited.insert(to.id.clone(), until);
+                    self.state().limited.insert(limit_key, until);
                     Err(SendFailure::RateLimited(after))
                 }
                 // A 4xx refused the push; a 5xx (the gateway's 502 when APNs didn't answer
@@ -1127,34 +1195,32 @@ impl PushService {
             }
             _ => None,
         };
-        let mut e = self.engine();
-        // Revoked or paired anew meanwhile: nothing runs.
-        if !self.same_enrollment(&e, device) {
-            return;
-        }
-        let result = match parsed {
-            Ok(ClientMessage::Cmd(mut cmd)) => {
-                cmd.id = None;
-                e.set_base_check(check);
-                e.sealed_command(device, &cmd, received)
+        let result = {
+            let mut e = self.engine();
+            // Revoked or paired anew meanwhile: nothing runs.
+            if !self.same_enrollment(&e, device) {
+                return;
             }
-            _ => {
-                let refusal = match op.as_str() {
-                    "liveactivity.token" => CommandResult::err(
-                        command_id,
-                        "unsupported",
-                        "Live Activity tokens are not supported yet",
-                    ),
-                    "prompt.send" | "approval.decide" | "turn.stop" => {
-                        CommandResult::err(command_id, "bad_request", "malformed command")
-                    }
-                    _ => CommandResult::err(
-                        command_id,
-                        "not_allowed",
-                        "this command can't be sent as a push",
-                    ),
-                };
-                e.refuse_command(device, command_id, refusal)
+            match parsed {
+                Ok(ClientMessage::Cmd(mut cmd)) => {
+                    cmd.id = None;
+                    e.set_base_check(check);
+                    e.sealed_command(device, &cmd, received)
+                }
+                _ => {
+                    let refusal = match op.as_str() {
+                        "prompt.send" | "approval.decide" | "turn.stop" | "liveactivity.token"
+                        | "liveactivity.end" => {
+                            CommandResult::err(command_id, "bad_request", "malformed command")
+                        }
+                        _ => CommandResult::err(
+                            command_id,
+                            "not_allowed",
+                            "this command can't be sent as a push",
+                        ),
+                    };
+                    e.refuse_command(device, command_id, refusal)
+                }
             }
         };
         tracing::info!(
@@ -1164,6 +1230,19 @@ impl PushService {
             code = result.code.as_deref().unwrap_or(""),
             "ran a command from a push"
         );
+        // A Live Activity's address is acknowledged as a push too, also when the command
+        // came again (docs/spec/05-protocol.md#live-activities).
+        if op == "liveactivity.token"
+            && result.ok
+            && let Some(data) = &result.data
+            && let (Some(activity), Some(generation)) = (
+                data.get("activity").and_then(Value::as_str),
+                data.get("gen").and_then(Value::as_u64),
+            )
+        {
+            let slot = format!("{}{activity}", crate::engine::LIVE_SLOT);
+            self.acknowledge(device, vec![(slot, generation)]).await;
+        }
     }
 
     /// Whether a signaling message is new and not expired; remembers its id. `device` names

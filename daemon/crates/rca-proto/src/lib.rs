@@ -615,6 +615,20 @@ pub enum CommandOp {
     /// Whether the app showing this channel is in the foreground.
     #[serde(rename = "app.state")]
     AppState { foreground: bool },
+    /// The push address of one Live Activity's update token
+    /// (docs/spec/05-protocol.md#live-activities).
+    #[serde(rename = "liveactivity.token")]
+    LiveActivityToken {
+        activity: String,
+        s: String,
+        address: Value,
+        /// For an activity the daemon started: the id of its reference.
+        #[serde(rename = "ref", default, skip_serializing_if = "Option::is_none")]
+        reference: Option<String>,
+    },
+    /// A Live Activity ended on the device.
+    #[serde(rename = "liveactivity.end")]
+    LiveActivityEnd { activity: String },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

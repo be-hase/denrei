@@ -268,6 +268,7 @@ impl Engine {
         let mut key = [0u8; 32];
         OsRng.fill_bytes(&mut key);
         let epoch = next_discovery_epoch(self.stored_discovery_epoch()?).to_string();
+        let live = self.withdraw_live(&d.id);
         self.store
             .revoke_device(
                 &d,
@@ -276,6 +277,8 @@ impl Engine {
             .context("cannot revoke the device")?;
         self.revoked_devices.insert(d.id.clone());
         self.forget_foreground(&d.id);
+        self.live_withdrawals.extend(live);
+        self.live_changed();
         self.device_epoch += 1;
         self.push_changed();
         // Connected devices learn the new key at once.

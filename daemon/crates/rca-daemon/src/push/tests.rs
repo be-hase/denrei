@@ -155,6 +155,11 @@ impl FakeGateway {
     ) {
         *self.respond.lock().unwrap() = Some(Arc::new(f));
     }
+
+    /// Back to the default answers.
+    pub(crate) fn answer_normally(&self) {
+        *self.respond.lock().unwrap() = None;
+    }
 }
 
 pub(crate) struct Device {
@@ -847,7 +852,7 @@ async fn sealed_pushes_are_opened_and_dispatched() {
         ),
         (
             json!({"op": "liveactivity.token", "activity": "a", "s": "claude:x"}),
-            "unsupported",
+            "bad_request",
         ),
         (
             json!({"op": "session.rc_off", "s": "claude:x"}),

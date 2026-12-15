@@ -34,7 +34,7 @@ pub const MAC_APP: &str = "mac";
 /// Most addresses taken from one message.
 const MAX_ADDRESSES: usize = 8;
 /// Longest signed address accepted, in bytes of `body`.
-const MAX_ADDRESS_BODY: usize = 6 * 1024;
+pub(super) const MAX_ADDRESS_BODY: usize = 6 * 1024;
 /// The largest `gen` and `expires` an address may carry: the gateway reads them as
 /// JavaScript numbers, exact up to 2^53 − 1.
 pub const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
@@ -129,7 +129,7 @@ impl Engine {
     }
 
     /// Nothing is written after shutdown: another daemon may own the database by then.
-    fn push_writable(&self) -> bool {
+    pub(super) fn push_writable(&self) -> bool {
         !self.stopped
     }
 
@@ -192,7 +192,7 @@ impl Engine {
         Ok(())
     }
 
-    fn host_key(&self) -> Option<VerifyingKey> {
+    pub(super) fn host_key(&self) -> Option<VerifyingKey> {
         self.host_keys.as_ref().map(|k| *k.sign.verifying_key())
     }
 

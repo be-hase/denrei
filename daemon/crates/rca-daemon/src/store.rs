@@ -24,6 +24,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0011_attachments.sql"),
     include_str!("../migrations/0012_attachments_shown.sql"),
     include_str!("../migrations/0013_command_owner.sql"),
+    include_str!("../migrations/0014_live_activities.sql"),
 ];
 
 /// The last diffs of a session's tools; its terms are those of the index `events_diffs`.
@@ -62,6 +63,36 @@ fn has_column(conn: &rusqlite::Connection, table: &str, column: &str) -> rusqlit
         }
     }
     Ok(false)
+}
+
+/// A Live Activity the daemon updates (docs/spec/08-notifications.md#live-activities).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveRec {
+    pub device_id: String,
+    pub activity: String,
+    pub session_id: String,
+    /// The push address of its update token; `None` after a `410`.
+    pub address: Option<Signed>,
+    pub generation: u64,
+    /// When the address (or its binding) ends, Unix seconds.
+    pub expires: u64,
+    /// Another activity of the device shows the session now: this one is ended.
+    pub replaced: bool,
+    /// What was pushed last, as the sender keeps it.
+    pub sent: Option<String>,
+    /// When the daemon learned of it, Unix seconds.
+    pub created_at: u64,
+}
+
+/// A Live Activity the daemon started by push-to-start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveStartRec {
+    pub device_id: String,
+    pub ref_id: String,
+    pub session_id: String,
+    pub created_at: u64,
+    /// Its token arrived.
+    pub used: bool,
 }
 
 /// `meta` key of [`Store::session_floor`].
@@ -1099,6 +1130,163 @@ impl Store {
         tx.commit()
     }
 
+    /// Every Live Activity kept.
+    pub fn live_activities(&self) -> rusqlite::Result<Vec<LiveRec>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT device_id, activity, session_id, address, gen, expires, replaced, sent_json,
+                    created_at
+             FROM live_activities ORDER BY created_at, device_id, activity",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let address: Option<String> = r.get(3)?;
+            Ok(LiveRec {
+                device_id: r.get(0)?,
+                activity: r.get(1)?,
+                session_id: r.get(2)?,
+                address: address.and_then(|a| serde_json::from_str(&a).ok()),
+                generation: r.get::<_, i64>(4)? as u64,
+                expires: r.get::<_, i64>(5)? as u64,
+                replaced: r.get(6)?,
+                sent: r.get(7)?,
+                created_at: r.get::<_, i64>(8)? as u64,
+            })
+        })?;
+        rows.collect()
+    }
+
+    /// Keeps a Live Activity, and marks the device's other activities for the same session
+    /// replaced, in one transaction.
+    pub fn put_live_activity(&mut self, a: &LiveRec) -> rusqlite::Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO live_activities
+               (device_id, activity, session_id, address, gen, expires, replaced, sent_json,
+                created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT(device_id, activity) DO UPDATE SET session_id = ?3, address = ?4,
+               gen = ?5, expires = ?6, replaced = ?7, sent_json = ?8",
+            params![
+                a.device_id,
+                a.activity,
+                a.session_id,
+                a.address.as_ref().map(to_json),
+                a.generation as i64,
+                a.expires as i64,
+                a.replaced,
+                a.sent,
+                a.created_at as i64
+            ],
+        )?;
+        if !a.replaced {
+            tx.execute(
+                "UPDATE live_activities SET replaced = 1
+                 WHERE device_id = ?1 AND session_id = ?2 AND activity != ?3",
+                params![a.device_id, a.session_id, a.activity],
+            )?;
+        }
+        tx.commit()
+    }
+
+    /// What was pushed to a Live Activity last, through its address `sig`: kept only
+    /// while that is still its address.
+    pub fn set_live_sent(
+        &mut self,
+        device_id: &str,
+        activity: &str,
+        sig: &str,
+        sent: &str,
+    ) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE live_activities SET sent_json = ?4
+             WHERE device_id = ?1 AND activity = ?2 AND json_extract(address, '$.sig') = ?3",
+            params![device_id, activity, sig, sent],
+        )?;
+        Ok(())
+    }
+
+    /// The gateway answered `410` for the activity's address `sig`: it isn't used again.
+    pub fn live_address_gone(
+        &mut self,
+        device_id: &str,
+        activity: &str,
+        sig: &str,
+    ) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE live_activities SET address = NULL
+             WHERE device_id = ?1 AND activity = ?2 AND json_extract(address, '$.sig') = ?3",
+            params![device_id, activity, sig],
+        )?;
+        Ok(())
+    }
+
+    pub fn drop_live_activity(&mut self, device_id: &str, activity: &str) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "DELETE FROM live_activities WHERE device_id = ?1 AND activity = ?2",
+            params![device_id, activity],
+        )?;
+        Ok(())
+    }
+
+    /// The push-to-start references kept.
+    pub fn live_starts(&self) -> rusqlite::Result<Vec<LiveStartRec>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT device_id, ref_id, session_id, created_at, used FROM live_activity_starts
+             ORDER BY created_at",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(LiveStartRec {
+                device_id: r.get(0)?,
+                ref_id: r.get(1)?,
+                session_id: r.get(2)?,
+                created_at: r.get::<_, i64>(3)? as u64,
+                used: r.get(4)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    pub fn put_live_start(&mut self, s: &LiveStartRec) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT INTO live_activity_starts (device_id, ref_id, session_id, created_at, used)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(device_id, ref_id) DO UPDATE SET used = ?5",
+            params![
+                s.device_id,
+                s.ref_id,
+                s.session_id,
+                s.created_at as i64,
+                s.used
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn drop_live_start(&mut self, device_id: &str, ref_id: &str) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "DELETE FROM live_activity_starts WHERE device_id = ?1 AND ref_id = ?2",
+            params![device_id, ref_id],
+        )?;
+        Ok(())
+    }
+
+    /// Forgets Live Activities learned of before `activities_before`, and push-to-start
+    /// references made before `starts_before` (Unix seconds).
+    pub fn prune_live(
+        &mut self,
+        activities_before: u64,
+        starts_before: u64,
+    ) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "DELETE FROM live_activities WHERE created_at < ?1",
+            [activities_before as i64],
+        )?;
+        self.conn.execute(
+            "DELETE FROM live_activity_starts WHERE created_at < ?1",
+            [starts_before as i64],
+        )?;
+        Ok(())
+    }
+
     /// Revokes a device: its record, the meta value replaced with it (the discovery key) and
     /// the end of its push state, in one transaction.
     /// Writes a revoked device with the `meta` values that change with it, and forgets its
@@ -1203,6 +1391,14 @@ fn forget_push_state(tx: &rusqlite::Transaction<'_>, device_id: &str) -> rusqlit
         [device_id],
     )?;
     tx.execute("DELETE FROM alert_shown WHERE device_id = ?1", [device_id])?;
+    tx.execute(
+        "DELETE FROM live_activities WHERE device_id = ?1",
+        [device_id],
+    )?;
+    tx.execute(
+        "DELETE FROM live_activity_starts WHERE device_id = ?1",
+        [device_id],
+    )?;
     Ok(())
 }
 

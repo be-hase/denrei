@@ -479,6 +479,11 @@ pub struct Engine {
     host_keys: Option<std::sync::Arc<crate::keys::HostKeys>>,
     /// Bumped when the push state changed (see `push.rs`).
     push_changes: tokio::sync::watch::Sender<u64>,
+    /// Bumped when Live Activities, or what decides their content outside the sessions,
+    /// changed (see `live.rs`).
+    live_changes: tokio::sync::watch::Sender<u64>,
+    /// The activities of devices revoked, to end once (`take_live_withdrawals`).
+    live_withdrawals: Vec<crate::store::LiveRec>,
     /// Launches from devices, by id (`launches.rs`).
     launches: HashMap<String, launches::Launch>,
     /// What the launch runner is to do once the state behind it is stored.
@@ -784,6 +789,8 @@ impl Engine {
             stopped: false,
             host_keys: None,
             push_changes: tokio::sync::watch::Sender::new(0),
+            live_changes: tokio::sync::watch::Sender::new(0),
+            live_withdrawals: Vec::new(),
             launches: HashMap::new(),
             launch_actions: Vec::new(),
             launch_tx: None,
@@ -4052,6 +4059,39 @@ impl Engine {
                     Err(e) => CommandResult::err(id, "bad_request", e),
                 }
             }
+            CommandOp::LiveActivityToken {
+                activity,
+                s,
+                address,
+                reference,
+            } => {
+                let Some(device_id) = device_id else {
+                    return CommandResult::err(
+                        id,
+                        "not_paired",
+                        "only paired devices have Live Activities",
+                    );
+                };
+                self.live_token(
+                    id,
+                    device_id,
+                    activity,
+                    s,
+                    address,
+                    reference.as_deref(),
+                    crate::util::now_secs(),
+                )
+            }
+            CommandOp::LiveActivityEnd { activity } => {
+                let Some(device_id) = device_id else {
+                    return CommandResult::err(
+                        id,
+                        "not_paired",
+                        "only paired devices have Live Activities",
+                    );
+                };
+                self.live_end(id, device_id, activity)
+            }
             // Handled by the channel it is about (control.rs).
             CommandOp::AppState { .. } => {
                 CommandResult::err(id, "not_allowed", "app.state is sent on a channel")
@@ -4606,6 +4646,7 @@ fn sealed_refusal(cmd: &Command, now_ms: i64) -> Option<CommandResult> {
             }
             None
         }
+        CommandOp::LiveActivityToken { .. } | CommandOp::LiveActivityEnd { .. } => None,
         _ => refuse("not_allowed", "this command can't be sent as a push"),
     }
 }
@@ -4616,6 +4657,11 @@ mod attachments;
 pub use attachments::{ChunkPlan, EndPlan, GetPlan, ImageRead, ImageSource, VocabPlan};
 mod launches;
 pub use launches::Reporter;
+mod live;
+pub use live::{
+    LIVE_APP, LIVE_LIFETIME, LIVE_REF_LIFETIME, LIVE_SLOT, LiveSession, MAX_LIVE_PER_DEVICE,
+    valid_activity,
+};
 mod notify;
 pub use notify::{AlertDevice, AlertSession, PushPrefs, Quiet, SEEN_AFTER_MS, Seen, TurnPref};
 mod push;

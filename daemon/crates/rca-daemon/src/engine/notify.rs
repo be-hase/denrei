@@ -54,7 +54,11 @@ pub struct PushPrefs {
     pub connection: bool,
     pub problem: bool,
     pub quiet: Option<Quiet>,
+    /// `off`, `minimal` or `standard`.
     pub live_activity: String,
+    /// Whether the daemon may start a Live Activity for a session that needs the user.
+    #[serde(default)]
+    pub live_activity_start: bool,
 }
 
 impl Default for PushPrefs {
@@ -67,6 +71,7 @@ impl Default for PushPrefs {
             problem: true,
             quiet: None,
             live_activity: "minimal".into(),
+            live_activity_start: false,
         }
     }
 }
@@ -91,6 +96,7 @@ impl PushPrefs {
         flag("question", &mut p.question)?;
         flag("connection", &mut p.connection)?;
         flag("problem", &mut p.problem)?;
+        flag("live_activity_start", &mut p.live_activity_start)?;
         if let Some(t) = o.get("turn") {
             p.turn = serde_json::from_value(t.clone())
                 .map_err(|_| "prefs.turn: off, device or all".to_owned())?;
@@ -119,8 +125,8 @@ impl PushPrefs {
         }
         if let Some(la) = o.get("live_activity") {
             match la.as_str() {
-                Some(d @ ("minimal" | "standard")) => p.live_activity = d.to_owned(),
-                _ => return Err("prefs.live_activity: minimal or standard".into()),
+                Some(d @ ("off" | "minimal" | "standard")) => p.live_activity = d.to_owned(),
+                _ => return Err("prefs.live_activity: off, minimal or standard".into()),
             }
         }
         Ok(p)
@@ -320,6 +326,7 @@ impl Engine {
         self.store
             .put_push_prefs(device, &text)
             .map_err(|e| format!("cannot store the preferences: {e}"))?;
+        self.live_changed();
         Ok(p)
     }
 

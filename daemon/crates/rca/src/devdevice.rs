@@ -55,9 +55,48 @@ impl Identity {
         )?)?))
     }
 
-    #[cfg_attr(not(feature = "e2e-unsignaled-classes"), allow(dead_code))]
     pub(crate) fn box_secret(&self) -> anyhow::Result<SecretKey> {
         Ok(SecretKey::from_slice(&unb64(&self.box_secret)?)?)
+    }
+
+    /// The device's public signing key, as a binding names its owner.
+    pub(crate) fn owner(&self) -> anyhow::Result<String> {
+        Ok(b64(&pub_bytes(self.sign_key()?.verifying_key())))
+    }
+
+    /// Signs an address for the host over `binding` (a binding the gateway issued to this
+    /// device's key), as the app does for its push tokens.
+    pub(crate) fn address(
+        &self,
+        binding: rca_proto::push::Signed,
+        generation: u64,
+    ) -> anyhow::Result<rca_proto::push::Signed> {
+        let host_key = parse_pub(&unb64(&self.host_key)?)?;
+        let now = rca_daemon::util::now_secs();
+        Ok(rca_proto::push::Address::issue(
+            &self.sign_key()?,
+            binding,
+            &host_key,
+            rca_proto::push::Purpose::Peer,
+            generation,
+            now + 400 * 86_400,
+        )?)
+    }
+
+    /// Opens something the host sealed to this device (a push, or a Live Activity's
+    /// reference).
+    pub(crate) fn open_sealed(&self, sealed: &str) -> anyhow::Result<Vec<u8>> {
+        let host_key = parse_pub(&unb64(&self.host_key)?)?;
+        let host_id = rca_proto::ids::decode_id(&self.host_id)?;
+        let sign = self.sign_key()?;
+        Ok(rca_proto::sealed::open(
+            rca_proto::sealed::Kind::Push,
+            &host_id,
+            &id_of(sign.verifying_key()),
+            &host_key,
+            &self.box_secret()?.to_bytes(),
+            &unb64(sealed)?,
+        )?)
     }
 
     pub fn load(dir: &Path) -> anyhow::Result<Self> {

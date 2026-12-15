@@ -1,0 +1,1039 @@
+//! Live Activities (docs/spec/08-notifications.md#live-activities): what each one shows,
+//! and sending it as `liveactivity` pushes.
+//!
+//! A task follows the engine's events. For each session it keeps a few [`Facts`] (when the
+//! turn started, when the approval came, the tool running), from the events or, when it
+//! starts following a session, from the event log. Whenever something changes, or a timer
+//! is due, it works out what each activity should show ([`desired`]) from the session as
+//! the engine has it, compares that with what it pushed last, and pushes what [`plan`]
+//! says. Sends run on their own tasks; one per activity at a time.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::time::Duration;
+
+use rand_core::{OsRng, RngCore};
+use rca_proto::ids::{b64, decode_id};
+use rca_proto::push::Signed;
+use rca_proto::sealed::{self, Kind};
+use rca_proto::{Agent, Event, EventBody, TurnState};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::sync::broadcast::error::{RecvError, TryRecvError};
+
+use super::{PUSH_EXPIRES_IN, PushService, Recipient, SendFailure};
+use crate::engine::{Engine, LiveSession, PushPrefs};
+use crate::store::{DeviceRec, LiveRec, LiveStartRec};
+use crate::util::truncate_chars;
+
+/// Changes other than of the state go at most this often per activity.
+const UPDATE_EVERY: u64 = 15;
+/// An activity in `running` or `needs_you` gets its content again after this long.
+const KEEPALIVE: u64 = 40 * 60;
+/// The content goes stale this long after the push.
+const STALE_AFTER: u64 = 3600;
+/// An activity `idle` this long, with nothing pending, ends.
+const IDLE_END: u64 = 30 * 60;
+const HOUR: u64 = 3600;
+/// Priority-10 updates per activity an hour.
+const URGENT_PER_HOUR: usize = 6;
+/// Push-to-starts per device an hour (one per session).
+const STARTS_PER_HOUR: usize = 4;
+/// Longest label, directory and tool name shown.
+const MAX_TEXT: usize = 40;
+/// The activity type's name.
+pub(crate) const ATTRIBUTES_TYPE: &str = "RCAActivityAttributes";
+/// Events read back from the log for a session's facts.
+const FACTS_FROM_LOG: i64 = 2000;
+/// Tries of a push the gateway couldn't be reached for.
+const UNREACHABLE_TRIES: u8 = 5;
+/// How often what has passed is forgotten.
+const PRUNE_EVERY: u64 = 60;
+
+/// What a session's events say about the times a Live Activity shows. Unix seconds.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Facts {
+    /// The last event folded in.
+    seq: i64,
+    turn_gen: Option<i64>,
+    turn_started: u64,
+    idle: bool,
+    idle_since: u64,
+    approval_at: u64,
+    resolved_at: u64,
+    connected_at: u64,
+    /// The tool started last and not finished: its id and name.
+    tool: Option<(Option<String>, String)>,
+}
+
+impl Facts {
+    /// Takes in an event of the session, once.
+    pub(crate) fn fold(&mut self, ev: &Event) {
+        if ev.seq <= self.seq {
+            return;
+        }
+        self.seq = ev.seq;
+        let at = (ev.at.max(0) as u64) / 1000;
+        match &ev.body {
+            EventBody::TurnUpdated {
+                state, generation, ..
+            } => {
+                if *state == TurnState::Idle {
+                    if !self.idle {
+                        self.idle = true;
+                        self.idle_since = at;
+                    }
+                    self.tool = None;
+                } else {
+                    if self.turn_gen != Some(*generation) {
+                        self.turn_gen = Some(*generation);
+                        self.turn_started = at;
+                        self.tool = None;
+                    } else {
+                        // Assumed when it was first seen running (`sync`): the event says.
+                        self.turn_started = self.turn_started.min(at);
+                    }
+                    self.idle = false;
+                }
+            }
+            EventBody::ApprovalRequested { .. } => self.approval_at = at,
+            EventBody::ApprovalResolved { .. } => self.resolved_at = at,
+            EventBody::SessionConnected { .. } => self.connected_at = at,
+            EventBody::ToolStarted {
+                tool_use_id, name, ..
+            } => self.tool = Some((tool_use_id.clone(), name.clone())),
+            EventBody::ToolFinished { tool_use_id, .. }
+                if self
+                    .tool
+                    .as_ref()
+                    .is_some_and(|(id, _)| id.is_none() || id == tool_use_id) =>
+            {
+                self.tool = None;
+            }
+            _ => {}
+        }
+    }
+
+    /// Fills in what the events didn't say (they were read too late, or are gone from the
+    /// log) from the session as the engine has it, as of `now`.
+    pub(crate) fn sync(&mut self, s: &LiveSession, now: u64) {
+        if s.turn == TurnState::Idle {
+            if !self.idle {
+                self.idle = true;
+                self.idle_since = now;
+                self.tool = None;
+            }
+        } else if self.turn_gen != Some(s.turn_gen) || self.idle {
+            if self.turn_gen != Some(s.turn_gen) {
+                self.turn_gen = Some(s.turn_gen);
+                self.turn_started = now;
+                self.tool = None;
+            }
+            self.idle = false;
+        }
+        if s.approval.is_some() && self.approval_at == 0 {
+            self.approval_at = now;
+        }
+    }
+}
+
+/// A Live Activity's state (docs/spec/08-notifications.md#lifecycle).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum LiveState {
+    Running,
+    NeedsYou,
+    Idle,
+    Ended,
+}
+
+/// The content state of `RCAActivityAttributes` (docs/spec/08-notifications.md#content).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Content {
+    pub v: u8,
+    pub agent: Agent,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub state: LiveState,
+    pub since: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started: Option<u64>,
+    #[serde(rename = "gen", default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+}
+
+impl Content {
+    /// The content an `end` carries: the state `ended` since `now`, without the turn.
+    fn ended(&self, now: u64) -> Self {
+        Self {
+            state: LiveState::Ended,
+            since: now,
+            started: None,
+            generation: None,
+            tool: None,
+            ..self.clone()
+        }
+    }
+}
+
+/// What an activity should show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Desired {
+    Show(Content),
+    /// It ends. With the content it had, if known.
+    End,
+}
+
+fn short(text: &str) -> Option<String> {
+    let t = text.trim();
+    (!t.is_empty()).then(|| truncate_chars(t, MAX_TEXT))
+}
+
+/// What an activity of a device whose detail level is `level` shows for the session `s`
+/// (`None`: gone). `tool` is the masked name of the tool running.
+pub(crate) fn desired(
+    s: Option<&LiveSession>,
+    facts: &Facts,
+    tool: Option<String>,
+    level: &str,
+    now: u64,
+) -> Desired {
+    let Some(s) = s.filter(|s| s.rc) else {
+        return Desired::End;
+    };
+    if level == "off" {
+        return Desired::End;
+    }
+    let running = s.turn != TurnState::Idle;
+    let (state, since) = if s.approval.is_some() {
+        (LiveState::NeedsYou, facts.approval_at)
+    } else if running {
+        (
+            LiveState::Running,
+            facts.turn_started.max(facts.resolved_at),
+        )
+    } else {
+        let since = if facts.idle {
+            facts.idle_since
+        } else {
+            facts.connected_at
+        };
+        (LiveState::Idle, since)
+    };
+    let since = since.min(now);
+    if state == LiveState::Idle && now >= since + IDLE_END && !s.approvals_pending && s.queued == 0
+    {
+        return Desired::End;
+    }
+    let standard = level == "standard";
+    Desired::Show(Content {
+        v: 1,
+        agent: s.agent,
+        label: s.label.as_deref().and_then(short),
+        state,
+        since,
+        started: running.then_some(facts.turn_started.min(now)),
+        generation: running.then_some(s.turn_gen),
+        dir: if standard { short(&s.dir) } else { None },
+        tool: if standard && state == LiveState::Running {
+            tool.as_deref().and_then(short)
+        } else {
+            None
+        },
+    })
+}
+
+/// What was pushed to an activity last, kept with it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Sent {
+    pub content: Content,
+    pub at: u64,
+    /// When priority-10 updates went, in the last hour.
+    #[serde(default)]
+    pub urgent: VecDeque<u64>,
+}
+
+/// A push to an activity.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Push {
+    Update { content: Content, priority: u8 },
+    End { content: Content },
+}
+
+/// What to do for an activity now: a push, or nothing until a time (if any).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Step {
+    Push(Push),
+    Wait(Option<u64>),
+}
+
+/// When an activity showing `content` has to be looked at again, whatever happens.
+fn timer(content: &Content, sent_at: u64) -> Option<u64> {
+    match content.state {
+        LiveState::Running | LiveState::NeedsYou => Some(sent_at + KEEPALIVE),
+        LiveState::Idle => Some(content.since + IDLE_END),
+        LiveState::Ended => None,
+    }
+}
+
+/// The content of an `end` for an activity nothing was pushed to yet.
+fn bare_end(agent: Agent, now: u64) -> Content {
+    Content {
+        v: 1,
+        agent,
+        label: None,
+        state: LiveState::Ended,
+        since: now,
+        started: None,
+        generation: None,
+        dir: None,
+        tool: None,
+    }
+}
+
+/// What an activity whose last push was `last` does about `desired` at `now`. `agent` is
+/// the session's, for an `end` of an activity nothing was pushed to.
+pub(crate) fn plan(desired: &Desired, last: Option<&Sent>, agent: Agent, now: u64) -> Step {
+    let content = match desired {
+        Desired::End => {
+            let content = last.map_or_else(|| bare_end(agent, now), |l| l.content.ended(now));
+            return Step::Push(Push::End { content });
+        }
+        Desired::Show(c) => c,
+    };
+    let urgent_left = last.map_or(URGENT_PER_HOUR, |l| {
+        URGENT_PER_HOUR.saturating_sub(l.urgent.iter().filter(|t| **t + HOUR > now).count())
+    });
+    let priority = |state_changed: bool| {
+        if state_changed && content.state == LiveState::NeedsYou && urgent_left > 0 {
+            10
+        } else {
+            5
+        }
+    };
+    let Some(last) = last else {
+        return Step::Push(Push::Update {
+            content: content.clone(),
+            priority: priority(true),
+        });
+    };
+    if last.content == *content {
+        return match timer(content, last.at) {
+            Some(at) if content.state != LiveState::Idle && now >= at => Step::Push(Push::Update {
+                content: content.clone(),
+                priority: 5,
+            }),
+            t => Step::Wait(t),
+        };
+    }
+    if last.content.state != content.state {
+        return Step::Push(Push::Update {
+            content: content.clone(),
+            priority: priority(true),
+        });
+    }
+    let due = last.at + UPDATE_EVERY;
+    if now >= due {
+        Step::Push(Push::Update {
+            content: content.clone(),
+            priority: 5,
+        })
+    } else {
+        Step::Wait(Some(due))
+    }
+}
+
+fn relevance(state: LiveState) -> u8 {
+    match state {
+        LiveState::NeedsYou => 100,
+        LiveState::Running => 75,
+        LiveState::Idle | LiveState::Ended => 25,
+    }
+}
+
+/// The `liveactivity` payload of a push (docs/spec/04-transport.md#requests).
+pub(crate) fn payload(push: &Push, now: u64) -> Value {
+    match push {
+        Push::Update { content, priority } => json!({
+            "event": "update",
+            "timestamp": now,
+            "content-state": content,
+            "priority": priority,
+            "stale": now + STALE_AFTER,
+            "relevance": relevance(content.state),
+        }),
+        Push::End { content } => json!({
+            "event": "end",
+            "timestamp": now,
+            "content-state": content,
+            "priority": 5,
+            "dismiss": now,
+        }),
+    }
+}
+
+fn agent_name(a: Agent) -> &'static str {
+    match a {
+        Agent::Claude => "Claude",
+        Agent::Codex => "Codex",
+    }
+}
+
+/// The payload of a push-to-start: `content` (in `needs_you`) with the attributes.
+pub(crate) fn start_payload(content: &Content, host_id: &str, reference: &str, now: u64) -> Value {
+    let body = match &content.label {
+        Some(label) => format!("{label} needs you"),
+        None => "A session needs you".to_owned(),
+    };
+    json!({
+        "event": "start",
+        "timestamp": now,
+        "content-state": content,
+        "priority": 10,
+        "stale": now + STALE_AFTER,
+        "relevance": 100,
+        "attributes-type": ATTRIBUTES_TYPE,
+        "attributes": {"host": host_id, "ref": reference},
+        "alert": {"title": agent_name(content.agent), "body": body},
+        "input-push-token": true,
+    })
+}
+
+/// Whether a device may get a push-to-start for `sid` at `now` (docs/spec/08-notifications.md#lifecycle),
+/// given the activities and starts kept. Preferences and the foreground are checked by the
+/// caller.
+pub(crate) fn may_start(
+    device_id: &str,
+    sid: &str,
+    activities: &[LiveRec],
+    starts: &[LiveStartRec],
+    now: u64,
+) -> bool {
+    let tracked = activities.iter().any(|a| {
+        a.device_id == device_id && a.session_id == sid && a.address.is_some() && !a.replaced
+    });
+    let recent: Vec<&LiveStartRec> = starts
+        .iter()
+        .filter(|s| s.device_id == device_id && s.created_at + HOUR > now)
+        .collect();
+    !tracked && !recent.iter().any(|s| s.session_id == sid) && recent.len() < STARTS_PER_HOUR
+}
+
+/// Key of an activity: device, activity id.
+type Key = (String, String);
+
+/// What the task keeps per activity.
+#[derive(Debug)]
+struct Runtime {
+    /// The address its pushes go to now.
+    sig: String,
+    last: Option<Sent>,
+    in_flight: bool,
+    /// No push before this time (`Retry-After`, or a retry's wait).
+    not_before: u64,
+    /// Tries of the content being retried, and that content.
+    retrying: Option<(Push, u8)>,
+    /// A push that won't go: the gateway refused it, or couldn't be reached often enough.
+    /// Tried again only once the content changes.
+    given_up: Option<Push>,
+}
+
+impl Runtime {
+    fn new(rec: &LiveRec, sig: String) -> Self {
+        Self {
+            sig,
+            last: rec
+                .sent
+                .as_deref()
+                .and_then(|s| serde_json::from_str(s).ok()),
+            in_flight: false,
+            not_before: 0,
+            retrying: None,
+            given_up: None,
+        }
+    }
+}
+
+/// A send, finished.
+struct Done {
+    key: Key,
+    sig: String,
+    push: Push,
+    at: u64,
+    result: Result<(), SendFailure>,
+}
+
+/// A push-to-start, finished.
+struct Started {
+    device_id: String,
+    ref_id: String,
+    result: Result<(), SendFailure>,
+}
+
+enum Finished {
+    Push(Done),
+    Start(Started),
+}
+
+#[derive(Default)]
+struct Live {
+    rows: Vec<LiveRec>,
+    runtime: HashMap<Key, Runtime>,
+    facts: HashMap<String, Facts>,
+    /// Something changed since the last step.
+    dirty: bool,
+    /// When the next step is due anyway.
+    next_due: Option<u64>,
+    pruned: u64,
+}
+
+fn key(rec: &LiveRec) -> Key {
+    (rec.device_id.clone(), rec.activity.clone())
+}
+
+/// Follows the engine's events and keeps each Live Activity current, until the engine
+/// stops.
+pub(crate) async fn run(push: PushService) {
+    let (mut events, mut changes) = {
+        let e = push.engine();
+        (e.subscribe(), e.watch_live())
+    };
+    let mut live = Live::default();
+    live.reload(&push);
+    let (done_tx, mut done) = tokio::sync::mpsc::unbounded_channel::<Finished>();
+    loop {
+        let now = push.now();
+        let next = live
+            .next_due
+            .unwrap_or(u64::MAX)
+            .min(live.pruned + PRUNE_EVERY);
+        let wait =
+            Duration::from_secs(next.saturating_sub(now).max(if live.dirty { 0 } else { 1 }));
+        let first = tokio::select! {
+            r = events.recv() => Some(r),
+            r = changes.changed() => {
+                if r.is_err() {
+                    return;
+                }
+                live.reload(&push);
+                None
+            }
+            Some(f) = done.recv() => {
+                live.finished(&push, f);
+                None
+            }
+            () = tokio::time::sleep(wait) => None,
+        };
+        let mut next_event = first;
+        while let Some(r) = next_event {
+            match r {
+                Ok(ev) => live.event(&push, &ev, &done_tx),
+                Err(RecvError::Lagged(n)) => {
+                    tracing::warn!(missed = n, "Live Activities missed events; reading the log");
+                    live.facts.clear();
+                    live.dirty = true;
+                }
+                Err(RecvError::Closed) => return,
+            }
+            next_event = match events.try_recv() {
+                Ok(ev) => Some(Ok(ev)),
+                Err(TryRecvError::Lagged(n)) => Some(Err(RecvError::Lagged(n))),
+                Err(TryRecvError::Closed) => Some(Err(RecvError::Closed)),
+                Err(TryRecvError::Empty) => None,
+            };
+        }
+        while let Ok(f) = done.try_recv() {
+            live.finished(&push, f);
+        }
+        live.step(&push, &done_tx);
+    }
+}
+
+impl Live {
+    /// Reads the activities kept again, and ends those of revoked devices.
+    fn reload(&mut self, push: &PushService) {
+        let (rows, withdrawals) = {
+            let mut e = push.engine();
+            (e.live_activities(), e.take_live_withdrawals())
+        };
+        let mut keep = HashSet::new();
+        for rec in &rows {
+            let Some(address) = &rec.address else {
+                continue;
+            };
+            let k = key(rec);
+            keep.insert(k.clone());
+            match self.runtime.get(&k) {
+                Some(r) if r.sig == address.sig => {}
+                // A new address: its content goes at once.
+                _ => {
+                    self.runtime
+                        .insert(k, Runtime::new(rec, address.sig.clone()));
+                }
+            }
+        }
+        self.runtime.retain(|k, r| keep.contains(k) || r.in_flight);
+        self.rows = rows;
+        self.dirty = true;
+        for rec in withdrawals {
+            withdraw(push, rec);
+        }
+    }
+
+    /// A session event: its facts, and the activities that show it.
+    fn event(
+        &mut self,
+        push: &PushService,
+        ev: &Event,
+        done: &tokio::sync::mpsc::UnboundedSender<Finished>,
+    ) {
+        if ev.s.is_empty() {
+            return;
+        }
+        if let Some(f) = self.facts.get_mut(&ev.s) {
+            f.fold(ev);
+        }
+        let relevant = matches!(
+            ev.body,
+            EventBody::TurnUpdated { .. }
+                | EventBody::ApprovalRequested { .. }
+                | EventBody::ApprovalResolved { .. }
+                | EventBody::ToolStarted { .. }
+                | EventBody::ToolFinished { .. }
+                | EventBody::SessionUpdated { .. }
+                | EventBody::SessionConnected { .. }
+                | EventBody::SessionDisconnected { .. }
+                | EventBody::PromptState { .. }
+        );
+        if relevant && self.rows.iter().any(|r| r.session_id == ev.s) {
+            self.dirty = true;
+        }
+        if let EventBody::ApprovalRequested { n, .. } = &ev.body {
+            self.remote_start(push, &ev.s, *n, done);
+        }
+    }
+
+    /// The session's facts, read from the log the first time.
+    fn facts(&mut self, push: &PushService, sid: &str) -> &mut Facts {
+        if !self.facts.contains_key(sid) {
+            let mut f = Facts::default();
+            let e = push.engine();
+            let mut after = (e.last_seq(sid) - FACTS_FROM_LOG).max(0);
+            loop {
+                let page = e.events_page(sid, after);
+                let Some(last) = page.last().map(|ev| ev.seq) else {
+                    break;
+                };
+                for ev in &page {
+                    f.fold(ev);
+                }
+                if last <= after {
+                    break;
+                }
+                after = last;
+            }
+            self.facts.insert(sid.to_owned(), f);
+        }
+        self.facts.get_mut(sid).expect("just inserted")
+    }
+
+    /// Works out what each activity shows, and sends what is due.
+    fn step(&mut self, push: &PushService, done: &tokio::sync::mpsc::UnboundedSender<Finished>) {
+        let now = push.now();
+        if now >= self.pruned + PRUNE_EVERY {
+            self.pruned = now;
+            push.engine().prune_live(now);
+            let sids: HashSet<String> = self.rows.iter().map(|r| r.session_id.clone()).collect();
+            self.facts.retain(|s, _| sids.contains(s));
+            self.reload(push);
+        }
+        if !self.dirty && self.next_due.is_none_or(|due| now < due) {
+            return;
+        }
+        self.dirty = false;
+        self.next_due = None;
+        let mut prefs: HashMap<String, PushPrefs> = HashMap::new();
+        let rows = self.rows.clone();
+        for rec in rows {
+            let Some(address) = rec.address.clone() else {
+                continue;
+            };
+            let k = key(&rec);
+            let Some(rt) = self.runtime.get(&k) else {
+                continue;
+            };
+            if rt.in_flight || rt.sig != address.sig {
+                continue;
+            }
+            let not_before = rt.not_before;
+            if not_before > now {
+                self.due(not_before);
+                continue;
+            }
+            let (session, level, device) = {
+                let e = push.engine();
+                let session = e.live_session(&rec.session_id);
+                let level = prefs
+                    .entry(rec.device_id.clone())
+                    .or_insert_with(|| e.push_prefs(&rec.device_id))
+                    .live_activity
+                    .clone();
+                (session, level, e.active_device(&rec.device_id))
+            };
+            let Some(device) = device else {
+                continue;
+            };
+            let desired = if rec.replaced {
+                Desired::End
+            } else {
+                let facts = self.facts(push, &rec.session_id);
+                if let Some(s) = &session {
+                    facts.sync(s, now);
+                }
+                let facts = facts.clone();
+                let tool = facts
+                    .tool
+                    .as_ref()
+                    .map(|(_, name)| push.engine().mask(name));
+                desired(session.as_ref(), &facts, tool, &level, now)
+            };
+            let agent = session.as_ref().map_or(Agent::Claude, |s| s.agent);
+            let rt = self.runtime.get_mut(&k).expect("checked");
+            let step = plan(&desired, rt.last.as_ref(), agent, now);
+            let p = match step {
+                Step::Wait(at) => {
+                    if let Some(at) = at {
+                        self.due(at);
+                    }
+                    continue;
+                }
+                Step::Push(p) => p,
+            };
+            if rt.given_up.as_ref() == Some(&p) {
+                continue;
+            }
+            rt.in_flight = true;
+            let attempt = match &rt.retrying {
+                Some((r, n)) if *r == p => *n,
+                _ => 0,
+            };
+            rt.retrying = Some((p.clone(), attempt));
+            let push = push.clone();
+            let done = done.clone();
+            let sig = address.sig.clone();
+            tokio::spawn(async move {
+                let at = push.now();
+                let result = push.send_live(&device, &k.1, &address, &p, at).await;
+                let _ = done.send(Finished::Push(Done {
+                    key: k,
+                    sig,
+                    push: p,
+                    at,
+                    result,
+                }));
+            });
+        }
+    }
+
+    fn due(&mut self, at: u64) {
+        self.next_due = Some(self.next_due.map_or(at, |d| d.min(at)));
+    }
+
+    fn finished(&mut self, push: &PushService, f: Finished) {
+        match f {
+            Finished::Push(d) => self.pushed(push, d),
+            Finished::Start(s) => {
+                if !matches!(s.result, Ok(()) | Err(SendFailure::Failed(_))) {
+                    tracing::info!(error = ?s.result.err(), "a Live Activity start wasn't sent");
+                    push.engine().drop_live_start(&s.device_id, &s.ref_id);
+                }
+            }
+        }
+    }
+
+    /// Applies the outcome of a push.
+    fn pushed(&mut self, push: &PushService, d: Done) {
+        self.dirty = true;
+        let now = push.now();
+        let Some(rt) = self.runtime.get_mut(&d.key) else {
+            return;
+        };
+        rt.in_flight = false;
+        // Sent to an address that has been replaced since: the new one gets its own.
+        if rt.sig != d.sig {
+            return;
+        }
+        let sent = |rt: &mut Runtime| {
+            rt.retrying = None;
+            rt.given_up = None;
+            if let Push::Update { content, priority } = &d.push {
+                let mut urgent = rt.last.take().map(|l| l.urgent).unwrap_or_default();
+                urgent.retain(|t| *t + HOUR > d.at);
+                if *priority == 10 {
+                    urgent.push_back(d.at);
+                }
+                rt.last = Some(Sent {
+                    content: content.clone(),
+                    at: d.at,
+                    urgent,
+                });
+            }
+        };
+        match d.result {
+            // A 5xx may have come after APNs took it.
+            Ok(()) | Err(SendFailure::Failed(_)) => {
+                sent(rt);
+                match &d.push {
+                    Push::End { .. } => self.forget(push, &d.key),
+                    Push::Update { .. } => {
+                        let text = serde_json::to_string(&rt.last).unwrap_or_default();
+                        push.engine()
+                            .set_live_sent(&d.key.0, &d.key.1, &d.sig, &text);
+                    }
+                }
+            }
+            Err(SendFailure::Gone) => {
+                tracing::info!("the gateway dropped a Live Activity's address");
+                push.engine().live_address_gone(&d.key.0, &d.key.1, &d.sig);
+                self.runtime.remove(&d.key);
+                if let Some(row) = self
+                    .rows
+                    .iter_mut()
+                    .find(|r| r.device_id == d.key.0 && r.activity == d.key.1)
+                {
+                    row.address = None;
+                }
+            }
+            Err(SendFailure::RateLimited(after)) => rt.not_before = now + after,
+            Err(SendFailure::NotPaired) => {}
+            Err(SendFailure::Unreachable(_) | SendFailure::NoRoute) => {
+                let tries = rt.retrying.as_ref().map_or(0, |(_, n)| *n) + 1;
+                if tries >= UNREACHABLE_TRIES {
+                    tracing::info!("gave up a Live Activity push: the gateway can't be reached");
+                    rt.retrying = None;
+                    if matches!(d.push, Push::End { .. }) {
+                        self.forget(push, &d.key);
+                    } else {
+                        rt.given_up = Some(d.push);
+                    }
+                } else {
+                    rt.retrying = Some((d.push, tries));
+                    rt.not_before = now + (5u64 << (tries - 1)).min(60);
+                }
+            }
+            Err(e @ (SendFailure::Refused(_) | SendFailure::TooLarge)) => {
+                tracing::warn!(error = ?e, "a Live Activity push was refused");
+                rt.retrying = None;
+                if matches!(d.push, Push::End { .. }) {
+                    self.forget(push, &d.key);
+                } else {
+                    rt.given_up = Some(d.push);
+                }
+            }
+        }
+    }
+
+    fn forget(&mut self, push: &PushService, k: &Key) {
+        push.engine().forget_live_activity(&k.0, &k.1);
+        self.runtime.remove(k);
+        self.rows
+            .retain(|r| !(r.device_id == k.0 && r.activity == k.1));
+    }
+
+    /// A push-to-start for each device that wants one, when approval `n` of `sid` opens
+    /// (docs/spec/08-notifications.md#lifecycle).
+    fn remote_start(
+        &mut self,
+        push: &PushService,
+        sid: &str,
+        n: i64,
+        done: &tokio::sync::mpsc::UnboundedSender<Finished>,
+    ) {
+        let now = push.now();
+        let Some(host_id) = push.0.keys.as_ref().map(|k| k.id_text()) else {
+            return;
+        };
+        let (session, devices, activities, starts) = {
+            let e = push.engine();
+            let Some(s) = e
+                .live_session(sid)
+                .filter(|s| s.rc && s.approval == Some(n))
+            else {
+                return;
+            };
+            (s, e.alert_devices(), e.live_activities(), e.live_starts())
+        };
+        let mut starts = starts;
+        for d in devices {
+            let prefs = &d.prefs;
+            if !prefs.live_activity_start
+                || prefs.live_activity == "off"
+                || prefs.quiet.is_some_and(|q| q.contains(now))
+                || !may_start(&d.device.id, sid, &activities, &starts, now)
+            {
+                continue;
+            }
+            let to = {
+                let e = push.engine();
+                if e.device_in_foreground(&d.device.id) || !push.same_enrollment(&e, &d.device) {
+                    continue;
+                }
+                match e.device_address(&d.device.id, "ios-start", now) {
+                    Some(address) => Recipient {
+                        id: d.device.id.clone(),
+                        name: d.device.name.clone(),
+                        box_key: d.device.box_key.clone(),
+                        address,
+                        slot: "ios-start".into(),
+                        paired: true,
+                    },
+                    None => continue,
+                }
+            };
+            let facts = {
+                let f = self.facts(push, sid);
+                f.sync(&session, now);
+                f.clone()
+            };
+            let Desired::Show(content) =
+                desired(Some(&session), &facts, None, &prefs.live_activity, now)
+            else {
+                continue;
+            };
+            let mut id = [0u8; 16];
+            OsRng.fill_bytes(&mut id);
+            let ref_id = b64(&id);
+            let Some(reference) = seal_reference(push, &d.device, &ref_id, sid, now) else {
+                continue;
+            };
+            let rec = LiveStartRec {
+                device_id: d.device.id.clone(),
+                ref_id: ref_id.clone(),
+                session_id: sid.to_owned(),
+                created_at: now,
+                used: false,
+            };
+            if !push.engine().put_live_start(&rec) {
+                continue;
+            }
+            starts.push(rec);
+            let payload = start_payload(&content, &host_id, &reference, now);
+            let push = push.clone();
+            let done = done.clone();
+            let device = d.device.clone();
+            tokio::spawn(async move {
+                let result = match push.prepare_liveactivity(&to, &payload, now + PUSH_EXPIRES_IN) {
+                    Ok(prepared) => {
+                        push.post_if(&to, prepared, |e| push.same_enrollment(e, &device))
+                            .await
+                    }
+                    Err(e) => Err(e),
+                };
+                if result.is_ok() {
+                    tracing::info!(device = device.name, "started a Live Activity");
+                }
+                let _ = done.send(Finished::Start(Started {
+                    device_id: device.id,
+                    ref_id,
+                    result,
+                }));
+            });
+        }
+    }
+}
+
+/// The sealed reference of a push-to-start: `{"t": "liveactivity.start", "id", "s", "at"}`,
+/// from the host to the device, base64url.
+fn seal_reference(
+    push: &PushService,
+    device: &DeviceRec,
+    ref_id: &str,
+    sid: &str,
+    now: u64,
+) -> Option<String> {
+    let keys = push.0.keys.clone()?;
+    let device_id = decode_id(&device.id).ok()?;
+    let plaintext = json!({"t": "liveactivity.start", "id": ref_id, "s": sid, "at": now});
+    let sealed = sealed::seal(
+        Kind::Push,
+        &keys.id,
+        &device_id,
+        &keys.sign,
+        &device.box_key,
+        plaintext.to_string().as_bytes(),
+        &mut OsRng,
+    )
+    .ok()?;
+    Some(b64(&sealed))
+}
+
+/// Ends an activity of a revoked device, once, with the address it had.
+fn withdraw(push: &PushService, rec: LiveRec) {
+    let Some(address) = rec.address.clone() else {
+        return;
+    };
+    let now = push.now();
+    let agent = push
+        .engine()
+        .live_session(&rec.session_id)
+        .map_or(Agent::Claude, |s| s.agent);
+    let content = rec
+        .sent
+        .as_deref()
+        .and_then(|s| serde_json::from_str::<Sent>(s).ok())
+        .map(|s| s.content.ended(now))
+        .unwrap_or_else(|| bare_end(agent, now));
+    let to = Recipient {
+        id: rec.device_id.clone(),
+        name: rec.device_id.clone(),
+        box_key: Vec::new(),
+        address,
+        slot: format!("{}{}", crate::engine::LIVE_SLOT, rec.activity),
+        paired: false,
+    };
+    let push = push.clone();
+    tokio::spawn(async move {
+        let p = Push::End { content };
+        let result = match push.prepare_liveactivity(&to, &payload(&p, now), now + PUSH_EXPIRES_IN)
+        {
+            Ok(prepared) => push.post(&to, prepared).await,
+            Err(e) => Err(e),
+        };
+        tracing::info!(
+            ok = result.is_ok(),
+            "ended a Live Activity of a revoked device"
+        );
+    });
+}
+
+impl PushService {
+    /// Sends one push to an activity of `device`, if the device is still paired.
+    async fn send_live(
+        &self,
+        device: &DeviceRec,
+        activity: &str,
+        address: &Signed,
+        p: &Push,
+        now: u64,
+    ) -> Result<(), SendFailure> {
+        let to = Recipient {
+            id: device.id.clone(),
+            name: device.name.clone(),
+            box_key: device.box_key.clone(),
+            address: address.clone(),
+            slot: format!("{}{activity}", crate::engine::LIVE_SLOT),
+            paired: false,
+        };
+        let prepared = self.prepare_liveactivity(&to, &payload(p, now), now + PUSH_EXPIRES_IN)?;
+        self.post_if(&to, prepared, |e: &Engine| {
+            e.active_device(&device.id).is_some()
+        })
+        .await
+    }
+}
+
+#[cfg(test)]
+mod tests;

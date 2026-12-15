@@ -476,6 +476,7 @@ impl Internet {
             name: name.into(),
             box_key: box_key.clone(),
             address: reply,
+            slot: "ios".into(),
             paired: false,
         };
         let key = Key {
