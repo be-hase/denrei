@@ -16,6 +16,7 @@ use str0m::{Candidate, CandidateKind, IceConnectionState, IceCreds, Input, Outpu
 
 use crate::guard::{Budget, Guard, Verdict};
 use crate::net::{SendError, classify};
+use crate::portmap::{self, Mapping};
 use crate::stun::{self, TxId};
 use crate::worker::AttemptFlags;
 use crate::{AttemptId, Event, EventKind, Reason, Role};
@@ -84,6 +85,8 @@ pub(crate) struct Sock {
     srflx: Option<SocketAddr>,
     /// The server whose answer gave the mapping (the keepalive's destination).
     srflx_server: Option<SocketAddr>,
+    /// The external address the router mapped for this socket, if signaled.
+    mapped: Option<SocketAddr>,
     answered: bool,
     /// Server addresses of this socket's family, once resolved.
     servers: Vec<SocketAddr>,
@@ -106,6 +109,7 @@ impl Sock {
             index,
             srflx: None,
             srflx_server: None,
+            mapped: None,
             answered: false,
             servers: Vec::new(),
             dns_pending: 0,
@@ -154,6 +158,8 @@ pub(crate) struct Attempt {
     /// gathering be complete.
     gather_started: bool,
     gather_tx: HashMap<TxId, GatherTx>,
+    /// The router's port mapping for one IPv4 socket, while asked for or held.
+    mapping: Option<Mapping>,
     keepalive_at: Option<Instant>,
     disconnected_at: Option<Instant>,
     reasm: Reassembler,
@@ -176,6 +182,7 @@ pub(crate) struct Setup {
     pub socks: Vec<Sock>,
     pub allow_any_class: bool,
     pub ice_controlling: bool,
+    pub mapping: Option<Mapping>,
 }
 
 impl Attempt {
@@ -229,6 +236,7 @@ impl Attempt {
             gather_until: Some(now + GATHER_LIMIT),
             gather_started: false,
             gather_tx: HashMap::new(),
+            mapping: s.mapping,
             keepalive_at: None,
             disconnected_at: None,
             reasm: Reassembler::default(),
@@ -264,6 +272,7 @@ impl Attempt {
             self.drain(ctx);
         }
         self.rtc.disconnect();
+        self.unmap();
         for s in &mut self.socks {
             if !s.dead {
                 let _ = ctx.registry.deregister(&mut s.io);
@@ -287,6 +296,7 @@ impl Attempt {
             self.add_servers(ctx, sock, addrs);
         }
         self.gather_started = true;
+        self.map_step(ctx);
         self.gather_step(ctx);
     }
 
@@ -341,7 +351,10 @@ impl Attempt {
         let Some(until) = self.gather_until.filter(|_| !self.closed) else {
             return;
         };
-        if now >= until || (self.gather_started && self.socks.iter().all(Sock::gathered)) {
+        let mapping_pending = self.mapping.as_ref().is_some_and(Mapping::pending);
+        if now >= until
+            || (self.gather_started && !mapping_pending && self.socks.iter().all(Sock::gathered))
+        {
             self.finish_gathering(ctx);
         }
     }
@@ -376,12 +389,17 @@ impl Attempt {
             {
                 all.push(c);
             }
-            if let Some(m) = s.srflx
-                && let Some(c) = Candidate::server_reflexive(m, s.local, "udp")
+            // The router's mapping before the STUN server's: it holds for any peer.
+            for m in [s.mapped, s.srflx.filter(|m| Some(*m) != s.mapped)]
+                .into_iter()
+                .flatten()
+            {
+                if let Some(c) = Candidate::server_reflexive(m, s.local, "udp")
                     .ok()
                     .and_then(|c| compact(&c))
-            {
-                all.push(c);
+                {
+                    all.push(c);
+                }
             }
         }
         all.sort_by_key(|c| std::cmp::Reverse(c.priority));
@@ -460,6 +478,64 @@ impl Attempt {
         }
         self.gather_step(ctx);
         true
+    }
+
+    // Port mapping.
+
+    /// Sends the mapping's requests that are due; a mapping that gave up lets gathering end.
+    fn map_step(&mut self, ctx: &mut Ctx) {
+        let Some(m) = self.mapping.as_mut() else {
+            return;
+        };
+        let (sock, gateway) = (m.sock, m.gateway);
+        for d in m.poll(ctx.now) {
+            self.send_stun(ctx, sock, gateway, &d);
+        }
+    }
+
+    /// A datagram from the router about the mapping. Returns false if it isn't one.
+    fn mapping_input(&mut self, ctx: &mut Ctx, sock: usize, from: SocketAddr, data: &[u8]) -> bool {
+        let Some(m) = self.mapping.as_mut() else {
+            return false;
+        };
+        let now = ctx.now.max(Instant::now());
+        match m.input(sock, from, data, now) {
+            portmap::Outcome::Ignored => return false,
+            portmap::Outcome::Mapped(external) => {
+                let external = SocketAddr::V4(external);
+                let s = &mut self.socks[sock];
+                // Signaled only while gathering lasts, and only once; a renewal keeps it.
+                if self.gather_until.is_some_and(|until| now < until)
+                    && s.mapped.is_none()
+                    && external != s.local
+                    && (self.allow_any_class || wire::is_signaled_ip(external.ip()))
+                {
+                    s.mapped = Some(external);
+                    if let Ok(c) = Candidate::server_reflexive(external, s.local, "udp") {
+                        self.rtc.add_local_candidate(c);
+                    }
+                }
+            }
+            portmap::Outcome::Partial | portmap::Outcome::Failed => {}
+        }
+        // A switch to NAT-PMP asks again at once.
+        self.map_step(ctx);
+        if self.gather_until.is_some() {
+            self.gather_step(ctx);
+        }
+        true
+    }
+
+    /// Deletes the mapping, best effort, while its socket can still send.
+    fn unmap(&mut self) {
+        let Some(m) = self.mapping.take() else {
+            return;
+        };
+        if let Some(s) = self.socks.get(m.sock).filter(|s| !s.dead) {
+            for d in m.delete() {
+                let _ = s.io.send_to(&d, m.gateway);
+            }
+        }
     }
 
     fn send_keepalives(&mut self, ctx: &mut Ctx) {
@@ -543,7 +619,10 @@ impl Attempt {
 
     /// One datagram received on socket `sock`.
     pub fn input(&mut self, ctx: &mut Ctx, sock: usize, from: SocketAddr, data: &[u8]) {
-        if self.closed || self.gatherer_input(ctx, sock, from, data) {
+        if self.closed
+            || self.mapping_input(ctx, sock, from, data)
+            || self.gatherer_input(ctx, sock, from, data)
+        {
             return;
         }
         let local = self.socks[sock].local;
@@ -740,15 +819,19 @@ impl Attempt {
         s.dead = true;
         let _ = ctx.registry.deregister(&mut s.io);
         let local = s.local;
-        let srflx = s.srflx;
+        let reflexive = [s.srflx, s.mapped];
+        if self.mapping.as_ref().is_some_and(|m| m.sock == i) {
+            // Its socket can't renew it, nor delete it: it lapses at the end of its lifetime.
+            self.mapping = None;
+        }
         let mut api = self.rtc.direct_api();
         if let Ok(c) = Candidate::host(local, "udp") {
             api.invalidate_candidate(&c);
         }
-        if let Some(m) = srflx
-            && let Ok(c) = Candidate::server_reflexive(m, local, "udp")
-        {
-            api.invalidate_candidate(&c);
+        for m in reflexive.into_iter().flatten() {
+            if let Ok(c) = Candidate::server_reflexive(m, local, "udp") {
+                api.invalidate_candidate(&c);
+            }
         }
         // The sockets left may now have failed some destination between them.
         let remotes: Vec<SocketAddr> = self.str0m_dests.iter().copied().collect();
@@ -824,13 +907,18 @@ impl Attempt {
             return String::new();
         };
         let mut local = format!("host {l}");
-        if let Some(m) = self
-            .socks
-            .iter()
-            .find(|s| s.local == l)
-            .and_then(|s| s.srflx)
-        {
-            local.push_str(&format!(" (srflx {m})"));
+        if let Some(s) = self.socks.iter().find(|s| s.local == l) {
+            if let Some(m) = s.srflx {
+                local.push_str(&format!(" (srflx {m})"));
+            }
+            let held = self
+                .mapping
+                .as_ref()
+                .filter(|m| self.socks.get(m.sock).is_some_and(|m| m.local == l))
+                .and_then(Mapping::external);
+            if let Some(m) = held {
+                local.push_str(&format!(" (mapped {m})"));
+            }
         }
         let kind = self
             .remote
@@ -941,6 +1029,7 @@ impl Attempt {
         at((!self.open).then_some(self.open_by));
         at(self.gather_until);
         at(self.gather_tx.values().filter_map(|t| t.next).min());
+        at(self.mapping.as_ref().and_then(Mapping::deadline));
         at(self.keepalive_at);
         at(self.disconnected_at.map(|t| t + RECONNECT_LIMIT));
         at(self.reasm.deadline());
@@ -981,6 +1070,7 @@ impl Attempt {
         if self.expire(ctx) {
             return;
         }
+        self.map_step(ctx);
         if self.gather_until.is_some() || self.gather_tx.values().any(|t| t.next.is_some()) {
             self.gather_step(ctx);
         }

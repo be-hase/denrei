@@ -12,6 +12,9 @@ pub struct Config {
     pub stun: Vec<StunServer>,
     /// Interfaces to use instead of the default selection, by name, in order.
     pub interfaces: Option<Vec<String>>,
+    /// Ask the router for a port mapping (PCP, else NAT-PMP) for the IPv4 socket on the
+    /// default route, and signal the mapped address (docs/spec/04-transport.md#port-mapping).
+    pub port_mapping: bool,
     /// End-to-end tests only: accept, signal and pair candidates of every class, and use
     /// loopback interfaces. Exists only with the `e2e-unsignaled-classes` feature.
     #[cfg(feature = "e2e-unsignaled-classes")]
@@ -28,6 +31,9 @@ pub(crate) struct TestOptions {
     pub allow_unsignaled_classes_for_tests: bool,
     /// Override the ICE role the attempt starts with.
     pub ice_controlling: Option<bool>,
+    /// Ask this address for a port mapping, for the attempt's first IPv4 socket, instead of
+    /// the default gateway for the one on the default route.
+    pub port_mapping_gateway: Option<std::net::SocketAddr>,
 }
 
 impl Default for Config {
@@ -35,6 +41,7 @@ impl Default for Config {
         Self {
             stun: vec![StunServer::parse(DEFAULT_STUN).expect("valid default")],
             interfaces: None,
+            port_mapping: false,
             #[cfg(feature = "e2e-unsignaled-classes")]
             e2e_allow_unsignaled_classes: false,
             #[cfg(test)]
@@ -80,6 +87,8 @@ struct Wire {
     stun: Option<Vec<String>>,
     #[serde(default)]
     interfaces: Option<Vec<String>>,
+    #[serde(default)]
+    port_mapping: bool,
     /// Only with the `e2e-unsignaled-classes` feature; without it the key is unknown, and
     /// refused like any other.
     #[cfg(feature = "e2e-unsignaled-classes")]
@@ -97,7 +106,8 @@ impl Config {
         false
     }
 
-    /// `{"stun": ["stun:host:port", ...], "interfaces": ["en0", ...]}`, both optional. A build
+    /// `{"stun": ["stun:host:port", ...], "interfaces": ["en0", ...], "port_mapping": true}`,
+    /// each optional (`port_mapping` is off unless set). A build
     /// with the `e2e-unsignaled-classes` feature also takes `"e2e_allow_unsignaled_classes":
     /// true`.
     pub fn from_json(json: &[u8]) -> Result<Config, String> {
@@ -110,6 +120,7 @@ impl Config {
                 .collect::<Result<_, _>>()?;
         }
         c.interfaces = w.interfaces;
+        c.port_mapping = w.port_mapping;
         #[cfg(feature = "e2e-unsignaled-classes")]
         {
             c.e2e_allow_unsignaled_classes = w.e2e_allow_unsignaled_classes;
@@ -145,6 +156,12 @@ mod tests {
         let c = Config::from_json(br#"{"stun": [], "interfaces": ["en0"]}"#).unwrap();
         assert!(c.stun.is_empty());
         assert_eq!(c.interfaces, Some(vec!["en0".into()]));
+        assert!(!c.port_mapping);
+        assert!(
+            Config::from_json(br#"{"port_mapping": true}"#)
+                .unwrap()
+                .port_mapping
+        );
         assert!(Config::from_json(br#"{"allow_unsignaled_classes_for_tests": true}"#).is_err());
         assert!(Config::from_json(br#"{"stun": ["x"]}"#).is_err());
     }

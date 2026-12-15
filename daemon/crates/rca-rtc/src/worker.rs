@@ -28,6 +28,7 @@ use rca_proto::local::MAX_FRAME;
 use crate::attempt::{Attempt, Ctx, Setup, Sock};
 use crate::config::Config;
 use crate::guard::Budget;
+use crate::portmap::{self, Mapping};
 use crate::{AttemptId, Error, Event, EventKind, Ice, Reason, Role, dns, iface, net};
 
 /// Commands waiting for the thread.
@@ -713,6 +714,7 @@ impl Worker {
             return;
         }
         let now = Instant::now();
+        let mapping = self.mapping_for(&socks, &default_route, now);
         let mut a = Attempt::new(
             Setup {
                 id,
@@ -722,6 +724,7 @@ impl Worker {
                 socks,
                 allow_any_class: allow_any,
                 ice_controlling: controlling.unwrap_or(role == Role::Device),
+                mapping,
             },
             now,
         );
@@ -774,6 +777,37 @@ impl Worker {
         }
         self.attempts.insert(id, a);
         self.with_attempt(id, |a, ctx| a.start(ctx, immediate));
+    }
+
+    /// A port mapping for the IPv4 socket on the default route, when that is a private
+    /// address and the default gateway is too (docs/spec/04-transport.md#port-mapping).
+    fn mapping_for(
+        &self,
+        socks: &[Sock],
+        default_route: &[std::net::IpAddr],
+        now: Instant,
+    ) -> Option<Mapping> {
+        #[cfg(test)]
+        if let Some(gateway) = self.config.test.port_mapping_gateway {
+            return socks.iter().enumerate().find_map(|(i, s)| match s.local {
+                SocketAddr::V4(local) => Some(Mapping::new(i, local, gateway, now)),
+                SocketAddr::V6(_) => None,
+            });
+        }
+        if !self.config.port_mapping {
+            return None;
+        }
+        let gateway = portmap::default_gateway().filter(|g| g.is_private())?;
+        socks.iter().enumerate().find_map(|(i, s)| match s.local {
+            SocketAddr::V4(local)
+                if local.ip().is_private()
+                    && default_route.contains(&std::net::IpAddr::V4(*local.ip())) =>
+            {
+                let to = SocketAddr::new(gateway.into(), portmap::SERVER_PORT);
+                Some(Mapping::new(i, local, to, now))
+            }
+            _ => None,
+        })
     }
 
     fn internal(&mut self, i: Internal) {

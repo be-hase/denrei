@@ -21,9 +21,11 @@ pub(crate) fn test_config() -> Config {
     Config {
         stun: Vec::new(),
         interfaces: Some(vec!["lo0".into()]),
+        port_mapping: false,
         test: TestOptions {
             allow_unsignaled_classes_for_tests: true,
             ice_controlling: None,
+            port_mapping_gateway: None,
         },
         #[cfg(feature = "e2e-unsignaled-classes")]
         e2e_allow_unsignaled_classes: false,
@@ -1419,4 +1421,120 @@ fn a_frame_finished_after_its_10_s_is_refused() {
         ),
         "{seen:?}"
     );
+}
+
+/// A router on loopback that maps every request: by PCP, or (`pmp_only`) by NAT-PMP alone,
+/// as a router that doesn't know PCP answers. Returns its address and the requests it got.
+fn fake_router(
+    pmp_only: bool,
+    external: std::net::SocketAddrV4,
+) -> (SocketAddr, Receiver<Vec<u8>>) {
+    use crate::portmap::tests::{pcp_answer, pmp_answer};
+    let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+    sock.set_read_timeout(Some(Duration::from_millis(200)))
+        .unwrap();
+    let addr = sock.local_addr().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 1500];
+        loop {
+            let Ok((n, from)) = sock.recv_from(&mut buf) else {
+                // Until the test is over.
+                if tx.send(Vec::new()).is_err() {
+                    return;
+                }
+                continue;
+            };
+            let req = buf[..n].to_vec();
+            let answers = if pmp_only {
+                vec![pmp_answer(&req, external, 3600)]
+            } else if req[0] == 2 {
+                let lifetime = u32::from_be_bytes(req[4..8].try_into().unwrap());
+                vec![pcp_answer(&req, 0, external, lifetime)]
+            } else {
+                Vec::new()
+            };
+            for a in answers {
+                let _ = sock.send_to(&a, from);
+            }
+            if tx.send(req).is_err() {
+                return;
+            }
+        }
+    });
+    (addr, rx)
+}
+
+/// The requests the router got within `within` (the empty ones mark its quiet moments).
+fn requests(rx: &Receiver<Vec<u8>>, within: Duration) -> Vec<Vec<u8>> {
+    let until = Instant::now() + within;
+    let mut out = Vec::new();
+    while let Ok(r) = rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
+        if !r.is_empty() {
+            out.push(r);
+        }
+    }
+    out
+}
+
+#[test]
+fn a_port_mapping_is_signaled_and_deleted_on_close() {
+    for pmp_only in [false, true] {
+        let external = "203.0.113.7:41000".parse().unwrap();
+        let (router, rx) = fake_router(pmp_only, external);
+        let mut cfg = test_config();
+        cfg.test.port_mapping_gateway = Some(router);
+        let (mut dev, mut host) = pair(test_config(), cfg);
+        let d = dev.rtc.begin(Role::Device, WAIT).unwrap();
+        let offer = dev.gathered(d);
+        let h = host.rtc.begin(Role::Host, WAIT).unwrap();
+        host.rtc.apply_remote(h, &offer, WAIT).unwrap();
+        let answer = host.gathered(h);
+        assert!(
+            answer
+                .candidates
+                .iter()
+                .any(|c| c.ends_with(" 203.0.113.7 41000 srflx")),
+            "{:?}",
+            answer.candidates
+        );
+        // The mapped address isn't reachable here; the host candidates are.
+        dev.rtc.apply_remote(d, &answer, WAIT).unwrap();
+        dev.open(d);
+        let path = host.open(h);
+        assert!(
+            path.contains("(mapped 203.0.113.7:41000)") || path.contains("::1"),
+            "{path}"
+        );
+        let asked = requests(&rx, Duration::from_millis(300));
+        assert!(!asked.is_empty());
+        host.rtc.close(h).unwrap();
+        host.closed(h);
+        let deleted = requests(&rx, Duration::from_secs(2));
+        let delete = deleted.last().unwrap_or_else(|| panic!("no delete"));
+        if pmp_only {
+            assert_eq!(&delete[..2], &[0, 1], "a NAT-PMP UDP mapping");
+            assert_eq!(&delete[6..12], &[0, 0, 0, 0, 0, 0], "port and lifetime 0");
+        } else {
+            assert_eq!(&delete[..2], &[2, 1], "a PCP MAP");
+            assert_eq!(&delete[4..8], &[0, 0, 0, 0], "lifetime 0");
+        }
+        assert_eq!(dev.closed(d).0, Reason::PeerClosed);
+    }
+}
+
+#[test]
+fn a_silent_router_delays_gathering_only_briefly() {
+    // Nothing listens there.
+    let gone = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let silent = gone.local_addr().unwrap();
+    let mut cfg = test_config();
+    cfg.test.port_mapping_gateway = Some(silent);
+    let mut host = Side::new(cfg);
+    let started = Instant::now();
+    let h = host.rtc.begin(Role::Host, WAIT).unwrap();
+    let ice = host.gathered(h);
+    assert!(started.elapsed() < crate::attempt::GATHER_LIMIT + Duration::from_millis(500));
+    assert!(!ice.candidates.iter().any(|c| c.ends_with(" srflx")));
+    host.rtc.close(h).unwrap();
 }

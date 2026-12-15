@@ -155,6 +155,7 @@ async fn open_attempt(
         rca_rtc::Config {
             stun: Vec::new(),
             interfaces: Some(vec!["lo0".into(), "lo".into()]),
+            port_mapping: false,
             e2e_allow_unsignaled_classes: true,
         },
         move |e| {

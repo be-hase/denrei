@@ -1,0 +1,698 @@
+//! Port mapping on the router: PCP (RFC 6887), falling back to NAT-PMP (RFC 6886), for an
+//! attempt's IPv4 socket behind a NAT (docs/spec/04-transport.md#port-mapping).
+//!
+//! The requests go from the attempt's own socket to the default gateway's port 5351, so the
+//! answers come back on it and the mapping is for exactly that socket. A mapping that
+//! succeeds while the attempt gathers is signaled as a server-reflexive candidate. It is
+//! renewed at half its lifetime and deleted when the attempt closes.
+
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::time::{Duration, Instant};
+
+/// The port PCP and NAT-PMP servers listen on.
+pub const SERVER_PORT: u16 = 5351;
+/// The lifetime asked for, in seconds.
+pub const LIFETIME: u32 = 7200;
+/// Waits before each retransmission; after the last, the router counts as not mapping.
+const RETRANSMITS: [Duration; 3] = [
+    Duration::from_millis(250),
+    Duration::from_millis(500),
+    Duration::from_millis(1000),
+];
+/// A renewal that fails is tried again this often, until the mapping's lifetime is over.
+const RENEW_RETRY: Duration = Duration::from_secs(30);
+/// Lifetimes the router grants are kept between these, in seconds.
+const MIN_LIFETIME: u32 = 120;
+
+const PCP_VERSION: u8 = 2;
+const PCP_MAP: u8 = 1;
+const PCP_RESPONSE: u8 = 0x80;
+const PCP_UNSUPP_VERSION: u8 = 1;
+const PCP_LEN: usize = 60;
+const PMP_EXTERNAL: u8 = 0;
+const PMP_MAP_UDP: u8 = 1;
+const PMP_RESPONSE: u8 = 128;
+const UDP: u8 = 17;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Proto {
+    Pcp,
+    NatPmp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum State {
+    /// Waiting for an answer: requests sent so far, and when the next goes.
+    Asking { sent: usize, next: Instant },
+    /// Mapped: the external address, renewed at `renew_at`, gone at `expires`.
+    Mapped {
+        external: SocketAddrV4,
+        renew_at: Instant,
+        expires: Instant,
+    },
+    /// The router doesn't map (no answer, or an error).
+    Failed,
+}
+
+/// What an answer changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    /// Not an answer to this mapping.
+    Ignored,
+    /// An answer, but the mapping isn't complete yet (NAT-PMP needs two).
+    Partial,
+    /// The mapping holds, at this external address.
+    Mapped(SocketAddrV4),
+    /// The router refused it.
+    Failed,
+}
+
+/// One socket's mapping.
+#[derive(Debug)]
+pub struct Mapping {
+    pub sock: usize,
+    pub gateway: SocketAddr,
+    internal: SocketAddrV4,
+    proto: Proto,
+    nonce: [u8; 12],
+    state: State,
+    /// NAT-PMP: the router's external address and the mapped port, as their answers come.
+    pmp_ip: Option<Ipv4Addr>,
+    pmp_port: Option<(u16, u32)>,
+}
+
+impl Mapping {
+    /// A mapping for socket `sock` (bound to `internal`), asked of `gateway`.
+    pub fn new(sock: usize, internal: SocketAddrV4, gateway: SocketAddr, now: Instant) -> Self {
+        let mut nonce = [0u8; 12];
+        getrandom::fill(&mut nonce).expect("the OS random source is available");
+        Self {
+            sock,
+            gateway,
+            internal,
+            proto: Proto::Pcp,
+            nonce,
+            state: State::Asking { sent: 0, next: now },
+            pmp_ip: None,
+            pmp_port: None,
+        }
+    }
+
+    /// Still waiting for the first answer (gathering waits for it).
+    pub fn pending(&self) -> bool {
+        matches!(self.state, State::Asking { .. })
+    }
+
+    /// The external address, while mapped.
+    pub fn external(&self) -> Option<SocketAddrV4> {
+        match self.state {
+            State::Mapped { external, .. } => Some(external),
+            _ => None,
+        }
+    }
+
+    /// When something is due.
+    pub fn deadline(&self) -> Option<Instant> {
+        match self.state {
+            State::Asking { next, .. } => Some(next),
+            State::Mapped { renew_at, .. } => Some(renew_at),
+            State::Failed => None,
+        }
+    }
+
+    /// The datagrams due at `now`, if any: a request, a retransmission or a renewal. Gives up
+    /// after the last retransmission, or when a mapping's lifetime ran out.
+    pub fn poll(&mut self, now: Instant) -> Vec<Vec<u8>> {
+        match self.state.clone() {
+            State::Asking { sent, next } if now >= next => {
+                // Sent at 0, 250 and 750 ms; no answer 1 s after the last is a router that
+                // doesn't map.
+                let Some(wait) = RETRANSMITS.get(sent) else {
+                    self.state = State::Failed;
+                    return Vec::new();
+                };
+                self.state = State::Asking {
+                    sent: sent + 1,
+                    next: now + *wait,
+                };
+                self.requests(LIFETIME)
+            }
+            State::Mapped {
+                external,
+                renew_at,
+                expires,
+            } if now >= renew_at => {
+                if now >= expires {
+                    self.state = State::Failed;
+                    return Vec::new();
+                }
+                self.state = State::Mapped {
+                    external,
+                    renew_at: (now + RENEW_RETRY).min(expires),
+                    expires,
+                };
+                self.pmp_ip = None;
+                self.pmp_port = None;
+                self.requests(LIFETIME)
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The datagrams that delete the mapping (lifetime 0), if it may exist.
+    pub fn delete(&self) -> Vec<Vec<u8>> {
+        match self.state {
+            State::Failed | State::Asking { sent: 0, .. } => Vec::new(),
+            _ => match self.proto {
+                Proto::Pcp => vec![self.pcp_request(0)],
+                Proto::NatPmp => vec![pmp_map(self.internal.port(), 0, 0)],
+            },
+        }
+    }
+
+    fn requests(&self, lifetime: u32) -> Vec<Vec<u8>> {
+        match self.proto {
+            Proto::Pcp => vec![self.pcp_request(lifetime)],
+            Proto::NatPmp => vec![
+                vec![0, PMP_EXTERNAL],
+                pmp_map(self.internal.port(), self.internal.port(), lifetime),
+            ],
+        }
+    }
+
+    fn pcp_request(&self, lifetime: u32) -> Vec<u8> {
+        let mut m = Vec::with_capacity(PCP_LEN);
+        m.extend_from_slice(&[PCP_VERSION, PCP_MAP, 0, 0]);
+        m.extend_from_slice(&lifetime.to_be_bytes());
+        m.extend_from_slice(&self.internal.ip().to_ipv6_mapped().octets());
+        m.extend_from_slice(&self.nonce);
+        m.extend_from_slice(&[UDP, 0, 0, 0]);
+        m.extend_from_slice(&self.internal.port().to_be_bytes());
+        // The suggested external port and address: the same port, any address.
+        m.extend_from_slice(&self.internal.port().to_be_bytes());
+        m.extend_from_slice(&Ipv4Addr::UNSPECIFIED.to_ipv6_mapped().octets());
+        m
+    }
+
+    /// An answer from `from` on socket `sock`, at `now`.
+    pub fn input(&mut self, sock: usize, from: SocketAddr, data: &[u8], now: Instant) -> Outcome {
+        if sock != self.sock || from != self.gateway || matches!(self.state, State::Failed) {
+            return Outcome::Ignored;
+        }
+        let answer = match data.first() {
+            Some(&PCP_VERSION) => self.pcp_answer(data),
+            Some(0) => self.pmp_answer(data),
+            _ => Answer::Ignored,
+        };
+        match answer {
+            Answer::Ignored => Outcome::Ignored,
+            Answer::Partial => Outcome::Partial,
+            Answer::Refused => {
+                // A renewal refused: the mapping holds until it expires.
+                if !matches!(self.state, State::Mapped { .. }) {
+                    self.state = State::Failed;
+                }
+                Outcome::Failed
+            }
+            Answer::UseNatPmp => {
+                if self.proto == Proto::Pcp && self.pending() {
+                    self.proto = Proto::NatPmp;
+                    self.state = State::Asking { sent: 0, next: now };
+                }
+                Outcome::Partial
+            }
+            Answer::Mapped(external, lifetime) => {
+                let lifetime = Duration::from_secs(u64::from(lifetime.max(MIN_LIFETIME)));
+                self.state = State::Mapped {
+                    external,
+                    renew_at: now + lifetime / 2,
+                    expires: now + lifetime,
+                };
+                Outcome::Mapped(external)
+            }
+        }
+    }
+
+    fn pcp_answer(&self, d: &[u8]) -> Answer {
+        if d.len() < 4 || d[1] != PCP_RESPONSE | PCP_MAP {
+            // A PCP server that speaks only an older version answers in it.
+            return Answer::Ignored;
+        }
+        let result = d[3];
+        if result == PCP_UNSUPP_VERSION {
+            return Answer::UseNatPmp;
+        }
+        if d.len() < PCP_LEN || d[24..36] != self.nonce || d[36] != UDP {
+            return Answer::Ignored;
+        }
+        if u16::from_be_bytes([d[40], d[41]]) != self.internal.port() {
+            return Answer::Ignored;
+        }
+        if result != 0 {
+            return Answer::Refused;
+        }
+        let lifetime = u32::from_be_bytes(d[4..8].try_into().expect("4 bytes"));
+        let port = u16::from_be_bytes([d[42], d[43]]);
+        let ip = std::net::Ipv6Addr::from(<[u8; 16]>::try_from(&d[44..60]).expect("16 bytes"));
+        match ip.to_ipv4_mapped() {
+            Some(v4) if port != 0 && lifetime != 0 => {
+                Answer::Mapped(SocketAddrV4::new(v4, port), lifetime)
+            }
+            _ => Answer::Refused,
+        }
+    }
+
+    fn pmp_answer(&mut self, d: &[u8]) -> Answer {
+        if d.len() < 4 {
+            return Answer::Ignored;
+        }
+        let result = u16::from_be_bytes([d[2], d[3]]);
+        match d[1] {
+            // A NAT-PMP router's answer to a PCP request: version not supported.
+            op if self.proto == Proto::Pcp => {
+                if op & 0x80 != 0 && result == 1 {
+                    Answer::UseNatPmp
+                } else {
+                    Answer::Ignored
+                }
+            }
+            o if o == PMP_RESPONSE + PMP_EXTERNAL && d.len() >= 12 => {
+                if result != 0 {
+                    return Answer::Refused;
+                }
+                self.pmp_ip = Some(Ipv4Addr::new(d[8], d[9], d[10], d[11]));
+                self.pmp_done()
+            }
+            o if o == PMP_RESPONSE + PMP_MAP_UDP && d.len() >= 16 => {
+                if u16::from_be_bytes([d[8], d[9]]) != self.internal.port() {
+                    return Answer::Ignored;
+                }
+                if result != 0 {
+                    return Answer::Refused;
+                }
+                let port = u16::from_be_bytes([d[10], d[11]]);
+                let lifetime = u32::from_be_bytes(d[12..16].try_into().expect("4 bytes"));
+                if port == 0 || lifetime == 0 {
+                    return Answer::Refused;
+                }
+                self.pmp_port = Some((port, lifetime));
+                self.pmp_done()
+            }
+            _ => Answer::Ignored,
+        }
+    }
+
+    fn pmp_done(&self) -> Answer {
+        match (self.pmp_ip, self.pmp_port) {
+            (Some(ip), Some((port, lifetime))) if !ip.is_unspecified() => {
+                Answer::Mapped(SocketAddrV4::new(ip, port), lifetime)
+            }
+            (Some(ip), Some(_)) if ip.is_unspecified() => Answer::Refused,
+            _ => Answer::Partial,
+        }
+    }
+}
+
+enum Answer {
+    Ignored,
+    Partial,
+    Refused,
+    UseNatPmp,
+    Mapped(SocketAddrV4, u32),
+}
+
+fn pmp_map(internal: u16, external: u16, lifetime: u32) -> Vec<u8> {
+    let mut m = vec![0, PMP_MAP_UDP, 0, 0];
+    m.extend_from_slice(&internal.to_be_bytes());
+    m.extend_from_slice(&external.to_be_bytes());
+    m.extend_from_slice(&lifetime.to_be_bytes());
+    m
+}
+
+/// The IPv4 default gateway, from the routing table.
+pub fn default_gateway() -> Option<Ipv4Addr> {
+    sys::default_gateway()
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+mod sys {
+    use std::net::Ipv4Addr;
+
+    // From <net/route.h>, which the libc crate doesn't carry for these targets.
+    const RTM_VERSION: u8 = 5;
+    const RTM_GET: u8 = 0x4;
+    const RTF_UP: i32 = 0x1;
+    const RTF_GATEWAY: i32 = 0x2;
+    const RTA_DST: i32 = 0x1;
+    const RTA_GATEWAY: i32 = 0x2;
+    const RTA_NETMASK: i32 = 0x4;
+
+    #[repr(C)]
+    #[derive(Default, Clone, Copy)]
+    struct RtMetrics {
+        rmx_locks: u32,
+        rmx_mtu: u32,
+        rmx_hopcount: u32,
+        rmx_expire: i32,
+        rmx_recvpipe: u32,
+        rmx_sendpipe: u32,
+        rmx_ssthresh: u32,
+        rmx_rtt: u32,
+        rmx_rttvar: u32,
+        rmx_pksent: u32,
+        rmx_state: u32,
+        rmx_filler: [u32; 3],
+    }
+
+    #[repr(C)]
+    #[derive(Default, Clone, Copy)]
+    struct RtMsghdr {
+        rtm_msglen: u16,
+        rtm_version: u8,
+        rtm_type: u8,
+        rtm_index: u16,
+        rtm_flags: i32,
+        rtm_addrs: i32,
+        rtm_pid: i32,
+        rtm_seq: i32,
+        rtm_errno: i32,
+        rtm_use: i32,
+        rtm_inits: u32,
+        rtm_rmx: RtMetrics,
+    }
+
+    fn sockaddr_in(ip: [u8; 4]) -> libc::sockaddr_in {
+        // SAFETY: sockaddr_in is plain data; all zeros is a valid value.
+        let mut a: libc::sockaddr_in = unsafe { std::mem::zeroed() };
+        a.sin_len = std::mem::size_of::<libc::sockaddr_in>() as u8;
+        a.sin_family = libc::AF_INET as u8;
+        a.sin_addr.s_addr = u32::from_ne_bytes(ip);
+        a
+    }
+
+    /// Asks the routing socket for the route to 0.0.0.0/0 (RTM_GET).
+    pub fn default_gateway() -> Option<Ipv4Addr> {
+        let hdr = std::mem::size_of::<RtMsghdr>();
+        let sin = std::mem::size_of::<libc::sockaddr_in>();
+        let seq = 1;
+        let mut msg = RtMsghdr {
+            rtm_msglen: (hdr + 2 * sin) as u16,
+            rtm_version: RTM_VERSION,
+            rtm_type: RTM_GET,
+            rtm_flags: RTF_UP | RTF_GATEWAY,
+            rtm_addrs: RTA_DST | RTA_NETMASK,
+            rtm_seq: seq,
+            // SAFETY: getpid has no preconditions.
+            rtm_pid: unsafe { libc::getpid() },
+            ..Default::default()
+        };
+        msg.rtm_msglen = (hdr + 2 * sin) as u16;
+        let mut buf = vec![0u8; 2048];
+        let dst = sockaddr_in([0; 4]);
+        let mask = sockaddr_in([0; 4]);
+        // SAFETY: copying plain-data structs into a byte buffer large enough for them.
+        unsafe {
+            std::ptr::copy_nonoverlapping((&raw const msg).cast::<u8>(), buf.as_mut_ptr(), hdr);
+            std::ptr::copy_nonoverlapping(
+                (&raw const dst).cast::<u8>(),
+                buf.as_mut_ptr().add(hdr),
+                sin,
+            );
+            std::ptr::copy_nonoverlapping(
+                (&raw const mask).cast::<u8>(),
+                buf.as_mut_ptr().add(hdr + sin),
+                sin,
+            );
+        }
+        // SAFETY: a routing socket; closed below on every path.
+        let fd = unsafe { libc::socket(libc::PF_ROUTE, libc::SOCK_RAW, libc::AF_INET) };
+        if fd < 0 {
+            return None;
+        }
+        let result = (|| {
+            // The kernel answers at once; a second is plenty, and the worker never hangs here.
+            let wait = libc::timeval {
+                tv_sec: 1,
+                tv_usec: 0,
+            };
+            // SAFETY: `wait` is a timeval, as SO_RCVTIMEO takes.
+            let set = unsafe {
+                libc::setsockopt(
+                    fd,
+                    libc::SOL_SOCKET,
+                    libc::SO_RCVTIMEO,
+                    (&raw const wait).cast(),
+                    std::mem::size_of::<libc::timeval>() as libc::socklen_t,
+                )
+            };
+            if set != 0 {
+                return None;
+            }
+            let len = hdr + 2 * sin;
+            // SAFETY: `buf` holds `len` initialized bytes.
+            if unsafe { libc::write(fd, buf.as_ptr().cast(), len) } != len as isize {
+                return None;
+            }
+            // SAFETY: the pid has no preconditions.
+            let me = unsafe { libc::getpid() };
+            for _ in 0..16 {
+                // SAFETY: `buf` has room for `buf.len()` bytes.
+                let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
+                if n < hdr as isize {
+                    return None;
+                }
+                // SAFETY: at least `hdr` bytes were read; read_unaligned copes with alignment.
+                let reply: RtMsghdr = unsafe { std::ptr::read_unaligned(buf.as_ptr().cast()) };
+                if reply.rtm_pid != me || reply.rtm_seq != seq || reply.rtm_type != RTM_GET {
+                    continue;
+                }
+                if reply.rtm_errno != 0 || reply.rtm_addrs & RTA_GATEWAY == 0 {
+                    return None;
+                }
+                return gateway_of(&buf[..n as usize], hdr, reply.rtm_addrs);
+            }
+            None
+        })();
+        // SAFETY: `fd` is ours.
+        unsafe { libc::close(fd) };
+        result
+    }
+
+    /// The RTA_GATEWAY sockaddr among the ones after the header, in RTA bit order, each
+    /// padded to 4 bytes.
+    fn gateway_of(msg: &[u8], mut at: usize, addrs: i32) -> Option<Ipv4Addr> {
+        for bit in 0..8 {
+            let flag = 1 << bit;
+            if addrs & flag == 0 {
+                continue;
+            }
+            let len = *msg.get(at)? as usize;
+            let family = *msg.get(at + 1)?;
+            if flag == RTA_GATEWAY {
+                if i32::from(family) != libc::AF_INET || len < 8 {
+                    return None;
+                }
+                let ip = msg.get(at + 4..at + 8)?;
+                return Some(Ipv4Addr::new(ip[0], ip[1], ip[2], ip[3]));
+            }
+            at += if len == 0 { 4 } else { len.div_ceil(4) * 4 };
+        }
+        None
+    }
+
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        fn the_gateway_is_found_or_absent_without_failing() {
+            // Whatever the machine's network: an answer is an IPv4 address that isn't
+            // unspecified, and no answer is fine (no default route).
+            if let Some(g) = super::default_gateway() {
+                assert!(!g.is_unspecified(), "{g}");
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod sys {
+    use std::net::Ipv4Addr;
+
+    /// The default route in /proc/net/route: destination 0, the gateway in host order hex.
+    pub fn default_gateway() -> Option<Ipv4Addr> {
+        let table = std::fs::read_to_string("/proc/net/route").ok()?;
+        table.lines().skip(1).find_map(|line| {
+            let f: Vec<&str> = line.split_whitespace().collect();
+            if f.len() < 3 || f[1] != "00000000" {
+                return None;
+            }
+            let g = u32::from_str_radix(f[2], 16).ok()?;
+            let ip = Ipv4Addr::from(g.to_le_bytes());
+            (!ip.is_unspecified()).then_some(ip)
+        })
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))]
+mod sys {
+    pub fn default_gateway() -> Option<std::net::Ipv4Addr> {
+        None
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    pub(crate) const INTERNAL: SocketAddrV4 =
+        SocketAddrV4::new(Ipv4Addr::new(192, 168, 1, 20), 50000);
+
+    fn gateway() -> SocketAddr {
+        "192.168.1.1:5351".parse().unwrap()
+    }
+
+    /// A PCP server's answer to `req`.
+    pub(crate) fn pcp_answer(
+        req: &[u8],
+        result: u8,
+        external: SocketAddrV4,
+        lifetime: u32,
+    ) -> Vec<u8> {
+        let mut a = vec![PCP_VERSION, PCP_RESPONSE | PCP_MAP, 0, result];
+        a.extend_from_slice(&lifetime.to_be_bytes());
+        a.extend_from_slice(&7u32.to_be_bytes()); // epoch
+        a.extend_from_slice(&[0; 12]);
+        a.extend_from_slice(&req[24..36]); // nonce
+        a.extend_from_slice(&[UDP, 0, 0, 0]);
+        a.extend_from_slice(&req[40..42]); // internal port
+        a.extend_from_slice(&external.port().to_be_bytes());
+        a.extend_from_slice(&external.ip().to_ipv6_mapped().octets());
+        a
+    }
+
+    /// A NAT-PMP server's answers to `req`.
+    pub(crate) fn pmp_answer(req: &[u8], external: SocketAddrV4, lifetime: u32) -> Vec<u8> {
+        if req[0] != 0 {
+            // A NAT-PMP-only router: PCP's version isn't supported.
+            return vec![0, 0x80 | req[1], 0, 1, 0, 0, 0, 7];
+        }
+        match req[1] {
+            PMP_EXTERNAL => {
+                let mut a = vec![0, PMP_RESPONSE, 0, 0];
+                a.extend_from_slice(&7u32.to_be_bytes());
+                a.extend_from_slice(&external.ip().octets());
+                a
+            }
+            PMP_MAP_UDP => {
+                let mut a = vec![0, PMP_RESPONSE + PMP_MAP_UDP, 0, 0];
+                a.extend_from_slice(&7u32.to_be_bytes());
+                a.extend_from_slice(&req[4..6]);
+                a.extend_from_slice(&external.port().to_be_bytes());
+                a.extend_from_slice(&lifetime.to_be_bytes());
+                a
+            }
+            _ => unreachable!("not a NAT-PMP request"),
+        }
+    }
+
+    #[test]
+    fn pcp_maps_renews_and_deletes() {
+        let t0 = Instant::now();
+        let mut m = Mapping::new(0, INTERNAL, gateway(), t0);
+        let reqs = m.poll(t0);
+        assert_eq!(reqs.len(), 1);
+        let req = &reqs[0];
+        assert_eq!(req.len(), PCP_LEN);
+        assert_eq!(&req[..2], &[2, 1]);
+        assert_eq!(u32::from_be_bytes(req[4..8].try_into().unwrap()), LIFETIME);
+        assert_eq!(&req[8..24], &INTERNAL.ip().to_ipv6_mapped().octets());
+        let ext = SocketAddrV4::new(Ipv4Addr::new(198, 51, 100, 7), 61000);
+        // Not from the gateway, another socket, another nonce: ignored.
+        let ans = pcp_answer(req, 0, ext, 600);
+        assert_eq!(
+            m.input(0, "192.168.1.2:5351".parse().unwrap(), &ans, t0),
+            Outcome::Ignored
+        );
+        assert_eq!(m.input(1, gateway(), &ans, t0), Outcome::Ignored);
+        let mut other = ans.clone();
+        other[30] ^= 1;
+        assert_eq!(m.input(0, gateway(), &other, t0), Outcome::Ignored);
+        assert!(m.pending());
+        assert_eq!(m.input(0, gateway(), &ans, t0), Outcome::Mapped(ext));
+        assert_eq!(m.external(), Some(ext));
+        assert_eq!(m.deadline(), Some(t0 + Duration::from_secs(300)));
+        // Renewed at half the lifetime, with the same nonce.
+        assert!(m.poll(t0 + Duration::from_secs(299)).is_empty());
+        let renew = m.poll(t0 + Duration::from_secs(300));
+        assert_eq!(renew, reqs);
+        let del = m.delete();
+        assert_eq!(u32::from_be_bytes(del[0][4..8].try_into().unwrap()), 0);
+        assert_eq!(&del[0][24..36], &req[24..36]);
+    }
+
+    #[test]
+    fn a_nat_pmp_router_is_asked_again_in_its_protocol() {
+        let t0 = Instant::now();
+        let mut m = Mapping::new(0, INTERNAL, gateway(), t0);
+        let req = m.poll(t0).remove(0);
+        assert_eq!(
+            m.input(0, gateway(), &pmp_answer(&req, INTERNAL, 0), t0),
+            Outcome::Partial
+        );
+        let reqs = m.poll(t0);
+        assert_eq!(reqs.len(), 2);
+        let ext = SocketAddrV4::new(Ipv4Addr::new(198, 51, 100, 7), 61001);
+        assert_eq!(
+            m.input(0, gateway(), &pmp_answer(&reqs[0], ext, 3600), t0),
+            Outcome::Partial
+        );
+        assert_eq!(
+            m.input(0, gateway(), &pmp_answer(&reqs[1], ext, 3600), t0),
+            Outcome::Mapped(ext)
+        );
+        let del = m.delete();
+        assert_eq!(del, vec![pmp_map(INTERNAL.port(), 0, 0)]);
+    }
+
+    #[test]
+    fn a_silent_router_doesnt_map() {
+        let t0 = Instant::now();
+        let mut m = Mapping::new(0, INTERNAL, gateway(), t0);
+        let mut sent = 0;
+        let mut now = t0;
+        while m.pending() {
+            sent += m.poll(now).len();
+            now = m.deadline().unwrap_or(now);
+        }
+        assert_eq!(sent, RETRANSMITS.len());
+        assert!(now - t0 <= Duration::from_secs(3));
+        assert!(m.delete().is_empty() || m.external().is_none());
+        assert_eq!(m.deadline(), None);
+    }
+
+    #[test]
+    fn refusals_and_bad_answers() {
+        let t0 = Instant::now();
+        let mut m = Mapping::new(0, INTERNAL, gateway(), t0);
+        let req = m.poll(t0).remove(0);
+        let ext = SocketAddrV4::new(Ipv4Addr::new(198, 51, 100, 7), 61000);
+        // Truncated, or an unspecified address: not a mapping.
+        assert_eq!(
+            m.input(0, gateway(), &pcp_answer(&req, 0, ext, 600)[..40], t0),
+            Outcome::Ignored
+        );
+        let none = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0);
+        assert_eq!(
+            m.input(0, gateway(), &pcp_answer(&req, 0, none, 600), t0),
+            Outcome::Failed
+        );
+        assert!(!m.pending());
+        let mut m = Mapping::new(0, INTERNAL, gateway(), t0);
+        let req = m.poll(t0).remove(0);
+        // NOT_AUTHORIZED.
+        assert_eq!(
+            m.input(0, gateway(), &pcp_answer(&req, 2, ext, 0), t0),
+            Outcome::Failed
+        );
+        assert_eq!(m.deadline(), None);
+    }
+}

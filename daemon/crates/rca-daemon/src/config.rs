@@ -17,6 +17,7 @@ pub const DEFAULT_FILE: &str = r##"# rca configuration (docs/spec/09-setup-and-o
 # local = true                    # the local path (Bonjour and TCP)
 # listen_port = 0                 # 0: a port the system chooses
 # stun = ["stun:stun.cloudflare.com:3478"]   # an empty list leaves only host candidates
+# port_mapping = true             # ask the router for a port mapping (PCP or NAT-PMP)
 
 # [push]
 # alerts_per_hour = 60
@@ -122,6 +123,8 @@ pub struct Transport {
     /// The internet path's STUN servers (`stun:host[:port]`); empty leaves only host
     /// candidates.
     pub stun: Vec<String>,
+    /// The internet path asks the router for a port mapping (PCP, else NAT-PMP).
+    pub port_mapping: bool,
     /// End-to-end tests only: the internet path may use loopback and private candidates.
     #[cfg(feature = "e2e-unsignaled-classes")]
     pub e2e_allow_unsignaled_classes: bool,
@@ -136,6 +139,7 @@ impl Transport {
                 .iter()
                 .filter_map(|s| rca_rtc::StunServer::parse(s))
                 .collect(),
+            port_mapping: self.port_mapping,
             // The end-to-end switch: both sides on this machine's loopback interface.
             interfaces: self
                 .allows_any_class()
@@ -161,6 +165,7 @@ impl Default for Transport {
             local: true,
             listen_port: 0,
             stun: vec![rca_rtc::DEFAULT_STUN.to_owned()],
+            port_mapping: true,
             #[cfg(feature = "e2e-unsignaled-classes")]
             e2e_allow_unsignaled_classes: false,
         }
@@ -218,6 +223,7 @@ struct RawTransport {
     local: Option<bool>,
     listen_port: Option<u16>,
     stun: Option<Vec<String>>,
+    port_mapping: Option<bool>,
     /// Only a build with the `e2e-unsignaled-classes` feature knows it; others refuse it as
     /// an unknown key.
     #[cfg(feature = "e2e-unsignaled-classes")]
@@ -382,6 +388,10 @@ impl Config {
                 local: raw.transport.local.unwrap_or(d.transport.local),
                 listen_port: raw.transport.listen_port.unwrap_or(d.transport.listen_port),
                 stun,
+                port_mapping: raw
+                    .transport
+                    .port_mapping
+                    .unwrap_or(d.transport.port_mapping),
                 #[cfg(feature = "e2e-unsignaled-classes")]
                 e2e_allow_unsignaled_classes: raw
                     .transport
@@ -472,6 +482,11 @@ mod tests {
             .unwrap()
             .transport;
         assert!(!t.local && t.listen_port == 4567 && t.stun.is_empty());
+        assert!(t.port_mapping && t.rtc_config().port_mapping);
+        let t = Config::parse("[transport]\nport_mapping = false\n")
+            .unwrap()
+            .transport;
+        assert!(!t.port_mapping && !t.rtc_config().port_mapping);
         assert!(Config::parse("[relay]\nurl = \"https://x\"\n").is_err());
     }
 

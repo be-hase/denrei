@@ -13,6 +13,7 @@ pub mod ffi;
 mod guard;
 mod iface;
 mod net;
+mod portmap;
 mod stun;
 mod worker;
 

@@ -69,7 +69,24 @@ Each frame is `u32 length (big-endian) || payload`, with a payload of at most 51
   - A sender sends the messages of one frame before starting the next.
   - The receiver reassembles one frame at a time and rejects frames above 512 KiB. Any of the following closes the attempt with `protocol`: a message without bit 1 while no frame is under way, a message with bit 1 while one is (another frame interleaved into it), a set reserved bit, or a frame left unfinished for 10 s.
   - The data channel's send buffer is bounded like the local connection's ([Sending](#rca-rtc)).
-- Port mapping on the Mac's router (NAT-PMP, PCP, UPnP) is a later improvement ([Q15](../open-questions.md)).
+- The daemon asks the Mac's router for a port mapping, and signals the mapped address ([Port mapping](#port-mapping)).
+
+### Port mapping
+
+A Mac behind a home router's NAT is reachable from the internet only through a mapping the router keeps open. A STUN server's answer shows the mapping the router made for one destination, and a router whose mappings depend on the destination doesn't let the device's packets in through it. So the daemon also asks the router itself for a mapping, with PCP (RFC 6887), or NAT-PMP (RFC 6886) for a router that only knows that ([Q15](../open-questions.md)).
+
+- **When.** It is on by default on the daemon, and `[transport] port_mapping = false` turns it off. The device's `rca-rtc` doesn't ask (its configuration leaves it off). An attempt asks for one socket: its IPv4 socket whose address is the default route's and private (10/8, 172.16/12, 192.168/16), when the default gateway's address is private too. Nothing is asked otherwise, so a Mac with a global address, or on a network whose gateway isn't a private address, sends nothing.
+- **Requests.** They go from that socket to the gateway's port 5351, so the answers come back on it and the mapping is for that socket's own address and port. Each request but the final delete counts against the outbound budget ([Bounds](#ice)).
+  - PCP: a `MAP` request for UDP from the socket's address and port, suggesting the same external port and any external address, for 7200 s, with a 12-byte nonce from the operating system's random source.
+  - A router that answers PCP with `UNSUPP_VERSION`, or with a NAT-PMP-format answer, is asked again at once with NAT-PMP: the external address request and the UDP mapping request. The mapping holds once both are answered.
+  - An answer counts only if it comes from the gateway's port 5351 on that socket, and (PCP) carries the request's nonce, protocol and internal port, or (NAT-PMP) the request's internal port. A refusal, a zero port or lifetime, or a PCP address that isn't IPv4 means no mapping. Other datagrams from the gateway go on as any other datagram would.
+  - A request is sent again after 250 ms and 500 ms; with no answer 1 s after the third, the router counts as not mapping.
+- **Signaling.** Gathering waits for a mapping still being asked for, within its 2 s limit. The mapped address is signaled as a server-reflexive candidate whose base is the socket, ahead of the STUN server's mapping when the two differ, since it holds for any peer. It goes through the [candidate classes](#ice) like any other: a router that is itself behind a carrier's NAT maps to a shared address (100.64/10), which isn't signaled. A mapping that only comes after gathering ended isn't signaled.
+- **Renewal.** A mapping is renewed at half the lifetime the router granted (taken as at least 120 s). A renewal that isn't answered is tried again every 30 s until the mapping expires. A refused renewal leaves the mapping as it is until then.
+- **Deletion.** When the attempt closes, the instance's shutdown included, the mapping is deleted with a request for lifetime 0. A socket dropped after errors can't send that request, so its mapping lapses at the end of its lifetime.
+- **Status.** An open attempt's path shows the mapping: `host 192.168.1.20:50000 (mapped 203.0.113.7:50000) -> srflx ...`.
+- **UPnP IGD** isn't used. It takes SSDP multicast discovery, then HTTP and SOAP toward a URL the answering device chooses, which is a larger surface than the two fixed-format UDP exchanges, for routers that mostly also speak NAT-PMP or PCP.
+- **Tests** never ask the real router: a fake PCP and NAT-PMP server on loopback stands in for it, and the end-to-end scripts turn port mapping off.
 
 ### Signaling
 
@@ -192,7 +209,7 @@ The channel's handshake deadline, keepalive and silence limit run on top, as on 
 - An IPv6-only path on one side and an IPv4-only peer: no address family in common, since the peer's IPv4 candidates aren't synthesized. `not_connected` with that detail, reported the same way.
 - Local Network access denied on the iPhone: checks to addresses on the iPhone's own network fail, and the other pairs carry on. When none opens, the app adds that Local Network access is off, since it knows the permission's state.
 
-**C ABI.** The ABI has `rca_rtc_new(config, callback, context)`, `rca_rtc_begin`, `rca_rtc_apply_remote`, `rca_rtc_send`, `rca_rtc_consumed`, `rca_rtc_close`, `rca_rtc_set_interfaces` and `rca_rtc_free`, with the API above. `config` is JSON: the STUN servers and the interface settings.
+**C ABI.** The ABI has `rca_rtc_new(config, callback, context)`, `rca_rtc_begin`, `rca_rtc_apply_remote`, `rca_rtc_send`, `rca_rtc_consumed`, `rca_rtc_close`, `rca_rtc_set_interfaces` and `rca_rtc_free`, with the API above. `config` is JSON: the STUN servers, the interface settings and whether to ask for a [port mapping](#port-mapping) (`port_mapping`, off unless set).
 - **Time.** Deadlines are relative milliseconds (`uint32_t`), converted to the monotonic clock once, during the call.
 - **Handles.** Instances and attempts are `uint64_t` ids, never pointers, and never reused within the process. `rca_rtc_new` returns an instance id. `rca_rtc_begin` returns the attempt's id synchronously, before any event for it.
 - **Buffers.** Every input buffer (`config`, `ice`, frames, interface names) is copied before the call returns. An event passed to the callback has the attempt, the kind, a reason code, and bytes that are valid only during the call.

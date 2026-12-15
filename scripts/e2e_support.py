@@ -59,7 +59,8 @@ def plain(text):
 
 class Daemon:
     """`rca daemon` with its own RCA_HOME and control socket under `work`. `config` is
-    appended to the config file that `rca init` writes."""
+    appended to the config file that `rca init` writes. Port mapping is off: no test asks
+    this machine's router for anything."""
 
     def __init__(self, rca, work, config=""):
         self.rca = rca
@@ -68,9 +69,12 @@ class Daemon:
                         RCA_LOG="info", NO_COLOR="1", NO_PROXY="127.0.0.1,localhost")
         r = self.run(["init"])
         assert r.returncode == 0, r.stderr
-        if config:
-            with open(os.path.join(work, "host", "config.toml"), "a") as f:
-                f.write("\n" + config)
+        if "[transport]" in config:
+            config = config.replace("[transport]", "[transport]\nport_mapping = false", 1)
+        else:
+            config = "[transport]\nport_mapping = false\n" + config
+        with open(os.path.join(work, "host", "config.toml"), "a") as f:
+            f.write("\n" + config)
         self.log_path = os.path.join(work, "daemon.log")
         self.log = open(self.log_path, "w")
         self.proc = subprocess.Popen([rca, "daemon"], env=self.env, stdout=self.log, stderr=self.log)
