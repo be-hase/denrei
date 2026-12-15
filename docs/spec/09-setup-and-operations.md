@@ -81,6 +81,7 @@ CLI:
 local = true                    # the local path (Bonjour and TCP)
 listen_port = 0                 # 0: a port the system chooses
 stun = ["stun:stun.cloudflare.com:3478"]   # an empty list leaves only host candidates
+port_mapping = true             # ask the router for a mapping (PCP, then NAT-PMP) on the internet path
 
 [push]
 alerts_per_hour = 60
