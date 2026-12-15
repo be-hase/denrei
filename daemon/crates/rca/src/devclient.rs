@@ -8,8 +8,8 @@ use rca_daemon::control::{Lines, LocalRequest, write_json};
 use rca_daemon::paths::Paths;
 use rca_daemon::util::now_ms;
 use rca_proto::{
-    AppInfo, ClientMessage, Command, CommandOp, Decision, Event, EventBody, Hello, Resume,
-    ServerMessage, SessionSummary,
+    AppInfo, AttachmentRef, ClientMessage, Command, CommandOp, CommandResult, Decision, Event,
+    EventBody, Hello, Resume, ServerMessage, SessionSummary,
 };
 use tokio::io::AsyncBufReadExt;
 use tokio::net::UnixStream;
@@ -63,6 +63,10 @@ commands:
                       launch a session there (n from /candidates; -w: in a worktree)
   /launches           list launches
   /end [launch id]    end the selected launched session, or a launch
+  /attach <file>      upload a JPEG or PNG; it goes with the next instruction or launch
+  /send               send the uploaded images without text
+  /image <id> <file>  save an image (an attachment or one the agent read) to a file
+  /vocab              words of the selected session's project, for speech recognition
   /help, /quit";
 
 struct State {
@@ -75,6 +79,8 @@ struct State {
     /// The agent the candidates were asked for.
     candidates_of: Option<rca_proto::Agent>,
     launches: BTreeMap<String, rca_proto::LaunchInfo>,
+    /// Uploads that go with the next instruction or launch.
+    staged: Vec<String>,
     raw: bool,
 }
 
@@ -191,8 +197,17 @@ impl State {
                 }
             }
             EventBody::SessionDisconnected { reason, .. } => p(format!("○ disconnected: {reason}")),
-            EventBody::MessageUser { origin, text, .. } => {
-                p(format!("you ({origin:?}): {}", first_lines(text, 10)))
+            EventBody::MessageUser {
+                origin,
+                text,
+                attachments,
+                ..
+            } => {
+                let mut line = format!("you ({origin:?}): {}", first_lines(text, 10));
+                for a in attachments {
+                    line.push_str(&format!("\n  {}", image_line(a)));
+                }
+                p(line)
             }
             EventBody::MessageAssistant { is_final, markdown } => {
                 p(format!(
@@ -215,11 +230,16 @@ impl State {
                     p(indent(&first_lines(d, 30)));
                 }
             }
-            EventBody::ToolFinished { ok, excerpt, .. } => {
+            EventBody::ToolFinished {
+                ok, excerpt, image, ..
+            } => {
                 let mark = if *ok { "✓" } else { "✗" };
                 match excerpt {
                     Some(x) => p(format!("  {mark}\n{}", indent(&first_lines(x, 8)))),
                     None => p(format!("  {mark}")),
+                }
+                if let Some(a) = image {
+                    p(format!("  {}", image_line(a)));
                 }
             }
             EventBody::ApprovalRequested {
@@ -297,6 +317,13 @@ impl State {
             }
         }
     }
+}
+
+fn image_line(a: &AttachmentRef) -> String {
+    format!(
+        "image {} ({}, {}x{}, {} bytes); /image {} <file> saves it",
+        a.id, a.mime, a.width, a.height, a.bytes, a.id
+    )
 }
 
 fn launch_line(l: &rca_proto::LaunchInfo) -> String {
@@ -408,6 +435,7 @@ pub async fn run(opts: Options) -> anyhow::Result<()> {
             .iter()
             .map(|l| (l.launch.clone(), l.clone()))
             .collect(),
+        staged: Vec::new(),
         raw: opts.raw,
     };
     println!(
@@ -425,22 +453,7 @@ pub async fn run(opts: Options) -> anyhow::Result<()> {
                     println!("the daemon closed the connection");
                     return Ok(());
                 };
-                match serde_json::from_str::<ServerMessage>(&line) {
-                    Ok(ServerMessage::Event(ev)) => st.show(&ev),
-                    Ok(ServerMessage::Result(r)) => {
-                        if opts.raw {
-                            println!("{}", serde_json::to_string(&r).unwrap_or_default());
-                        } else if r.ok {
-                            if let Some(m) = r.message { println!("  ok: {m}"); }
-                            show_data(&mut st, r.data.as_ref());
-                        } else {
-                            println!("  error ({}): {}", r.code.unwrap_or_default(), r.message.unwrap_or_default());
-                        }
-                    }
-                    Ok(ServerMessage::Welcome(_)) | Ok(ServerMessage::CaughtUp) => {}
-                    Ok(ServerMessage::Host(_)) => println!("(the host's details changed)"),
-                    Err(e) => println!("bad message from the daemon: {e}"),
-                }
+                handle_line(&mut st, &line);
             }
             input = stdin.next_line() => {
                 let Some(input) = input? else { return Ok(()) };
@@ -449,19 +462,180 @@ pub async fn run(opts: Options) -> anyhow::Result<()> {
                     continue;
                 }
                 let Some(op) = parse_input(&mut st, input) else { continue };
-                if matches!(op, Op::Quit) {
-                    return Ok(());
-                }
-                if let Op::Cmd(op) = op {
-                    let cmd = Command {
-                        id: Some(uuid::Uuid::now_v7().to_string()),
-                        command_id: uuid::Uuid::now_v7().to_string(),
-                        sent_at: now_ms(),
-                        op,
-                    };
-                    conn.send(&ClientMessage::Cmd(cmd)).await?;
+                match op {
+                    Op::Quit => return Ok(()),
+                    Op::Cmd(op) => conn.send(&ClientMessage::Cmd(command(op))).await?,
+                    Op::Attach(file) => match upload(&mut conn, &mut st, &file).await {
+                        Ok(a) => {
+                            println!("  attached {}; it goes with the next instruction or launch", image_line(&a));
+                            st.staged.push(a.id);
+                        }
+                        Err(e) => println!("  upload failed: {e:#}"),
+                    },
+                    Op::Image(id, file) => match download(&mut conn, &mut st, &id, &file).await {
+                        Ok((mime, bytes)) => {
+                            println!("  saved {} ({mime}, {bytes} bytes, checksum ok)", file.display());
+                        }
+                        Err(e) => println!("  fetching {id} failed: {e:#}"),
+                    },
                 }
             }
+        }
+    }
+}
+
+fn command(op: CommandOp) -> Command {
+    Command {
+        id: Some(uuid::Uuid::now_v7().to_string()),
+        command_id: uuid::Uuid::now_v7().to_string(),
+        sent_at: now_ms(),
+        op,
+    }
+}
+
+/// Handles a line from the daemon: shows an event or a result.
+fn handle_line(st: &mut State, line: &str) {
+    match serde_json::from_str::<ServerMessage>(line) {
+        Ok(ServerMessage::Event(ev)) => st.show(&ev),
+        Ok(ServerMessage::Result(r)) => {
+            if st.raw {
+                println!("{}", serde_json::to_string(&r).unwrap_or_default());
+            } else if r.ok {
+                if let Some(m) = r.message {
+                    println!("  ok: {m}");
+                }
+                show_data(st, r.data.as_ref());
+            } else {
+                println!(
+                    "  error ({}): {}",
+                    r.code.unwrap_or_default(),
+                    r.message.unwrap_or_default()
+                );
+            }
+        }
+        Ok(ServerMessage::Welcome(_)) | Ok(ServerMessage::CaughtUp) => {}
+        Ok(ServerMessage::Host(_)) => println!("(the host's details changed)"),
+        Err(e) => println!("bad message from the daemon: {e}"),
+    }
+}
+
+/// Sends a command and waits for its result, showing what else arrives meanwhile. A
+/// failed result is an error.
+async fn request(conn: &mut Conn, st: &mut State, op: CommandOp) -> anyhow::Result<CommandResult> {
+    let cmd = command(op);
+    let id = cmd.id.clone();
+    conn.send(&ClientMessage::Cmd(cmd)).await?;
+    loop {
+        let line = conn
+            .next()
+            .await?
+            .context("the daemon closed the connection")?;
+        if let Ok(ServerMessage::Result(r)) = serde_json::from_str::<ServerMessage>(&line)
+            && r.id == id
+        {
+            if !r.ok {
+                bail!(
+                    "{} ({})",
+                    r.message.unwrap_or_default(),
+                    r.code.unwrap_or_default()
+                );
+            }
+            return Ok(r);
+        }
+        handle_line(st, &line);
+    }
+}
+
+/// Uploads an image (docs/spec/05-protocol.md#attachments).
+async fn upload(
+    conn: &mut Conn,
+    st: &mut State,
+    file: &std::path::Path,
+) -> anyhow::Result<AttachmentRef> {
+    let bytes = std::fs::read(file).with_context(|| format!("reading {}", file.display()))?;
+    let mime = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        "image/png"
+    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        "image/jpeg"
+    } else {
+        bail!("{} is not a JPEG or PNG", file.display());
+    };
+    let begun = request(
+        conn,
+        st,
+        CommandOp::AttachBegin {
+            mime: mime.into(),
+            bytes: bytes.len() as u64,
+            sha256: rca_daemon::attach::sha256_hex(&bytes),
+        },
+    )
+    .await?;
+    let data = begun.data.unwrap_or_default();
+    let id = data["attachment_id"]
+        .as_str()
+        .context("no attachment id")?
+        .to_owned();
+    let mut offset = data["received"].as_u64().unwrap_or(0) as usize;
+    while offset < bytes.len() {
+        let end = (offset + rca_daemon::attach::MAX_CHUNK).min(bytes.len());
+        request(
+            conn,
+            st,
+            CommandOp::AttachChunk {
+                attachment_id: id.clone(),
+                offset: offset as u64,
+                data: data_encoding::BASE64.encode(&bytes[offset..end]),
+            },
+        )
+        .await?;
+        offset = end;
+    }
+    let done = request(
+        conn,
+        st,
+        CommandOp::AttachEnd {
+            attachment_id: id.clone(),
+        },
+    )
+    .await?;
+    let data = done.data.unwrap_or_default();
+    Ok(serde_json::from_value(data["attachment"].clone())?)
+}
+
+/// Fetches an image into `file`, checking it against its checksum.
+async fn download(
+    conn: &mut Conn,
+    st: &mut State,
+    id: &str,
+    file: &std::path::Path,
+) -> anyhow::Result<(String, u64)> {
+    let mut bytes = Vec::new();
+    loop {
+        let r = request(
+            conn,
+            st,
+            CommandOp::AttachGet {
+                attachment_id: id.to_owned(),
+                offset: bytes.len() as u64,
+            },
+        )
+        .await?;
+        let data = r.data.unwrap_or_default();
+        let part = data_encoding::BASE64.decode(data["data"].as_str().unwrap_or("").as_bytes())?;
+        if part.is_empty() {
+            bail!("the daemon sent no data");
+        }
+        bytes.extend_from_slice(&part);
+        let total = data["bytes"].as_u64().context("no size")?;
+        if bytes.len() as u64 >= total {
+            if bytes.len() as u64 != total
+                || data["sha256"].as_str() != Some(&rca_daemon::attach::sha256_hex(&bytes))
+            {
+                bail!("the image doesn't match its checksum");
+            }
+            std::fs::write(file, &bytes).with_context(|| format!("writing {}", file.display()))?;
+            let mime = data["mime"].as_str().unwrap_or("").to_owned();
+            return Ok((mime, total));
         }
     }
 }
@@ -491,6 +665,16 @@ fn show_data(st: &mut State, data: Option<&serde_json::Value>) {
     if let Some(id) = data.get("launch").and_then(|l| l.as_str()) {
         println!("  launch {id} is starting");
     }
+    if let Some(terms) = data.get("terms").and_then(|t| t.as_array()) {
+        let words: Vec<&str> = terms.iter().filter_map(|t| t.as_str()).collect();
+        let partial = data.get("partial").and_then(|p| p.as_bool()) == Some(true);
+        println!(
+            "  {} terms{}: {}",
+            words.len(),
+            if partial { " (cut short)" } else { "" },
+            words.join(", ")
+        );
+    }
 }
 
 fn agent_arg(word: &str) -> Option<rca_proto::Agent> {
@@ -506,6 +690,8 @@ fn agent_arg(word: &str) -> Option<rca_proto::Agent> {
 
 enum Op {
     Cmd(CommandOp),
+    Attach(std::path::PathBuf),
+    Image(String, std::path::PathBuf),
     Quit,
 }
 
@@ -610,7 +796,7 @@ fn parse_input(st: &mut State, input: &str) -> Option<Op> {
                 path,
                 worktree,
                 prompt: (!prompt.is_empty()).then(|| prompt.to_owned()),
-                attachments: Vec::new(),
+                attachments: std::mem::take(&mut st.staged),
             }))
         }
         "/launches" => {
@@ -636,6 +822,31 @@ fn parse_input(st: &mut State, input: &str) -> Option<Op> {
                 })
             })
         }
+        "/attach" if !rest.is_empty() => Some(Op::Attach(rest.into())),
+        "/image" => match rest.split_once(' ') {
+            Some((id, file)) if !file.trim().is_empty() => {
+                Some(Op::Image(id.to_owned(), file.trim().into()))
+            }
+            _ => {
+                println!("usage: /image <id> <file>");
+                None
+            }
+        },
+        "/send" if !st.staged.is_empty() => need_session(st).map(|s| {
+            Op::Cmd(CommandOp::PromptSend {
+                s,
+                text: String::new(),
+                attachments: std::mem::take(&mut st.staged),
+                epoch: None,
+                after_seq: None,
+            })
+        }),
+        "/vocab" => need_session(st).map(|s| {
+            Op::Cmd(CommandOp::VocabGet {
+                s: Some(s),
+                path: None,
+            })
+        }),
         "/rename" => need_session(st).map(|s| {
             Op::Cmd(CommandOp::SessionRename {
                 s,
@@ -656,7 +867,7 @@ fn parse_input(st: &mut State, input: &str) -> Option<Op> {
                 Op::Cmd(CommandOp::PromptSend {
                     s,
                     text,
-                    attachments: Vec::new(),
+                    attachments: std::mem::take(&mut st.staged),
                     epoch: None,
                     after_seq: None,
                 })

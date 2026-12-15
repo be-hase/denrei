@@ -2,6 +2,7 @@
 //!
 //! See docs/spec/01-architecture.md for how the parts fit together.
 
+pub mod attach;
 pub mod bonjour;
 pub mod codex;
 pub mod config;
@@ -20,6 +21,7 @@ pub mod redact;
 pub mod store;
 pub mod transcript;
 pub mod util;
+pub mod vocab;
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -52,7 +54,19 @@ pub async fn run(
         codex: cfg.codex_bin.clone(),
         home: launch::Locations::from_env().home,
     };
-    let engine: SharedEngine = Arc::new(Mutex::new(Engine::new(cfg, store)?));
+    let mut engine = Engine::new(cfg, store)?;
+    // Attachments: a private directory inside the data directory; files no attachment names
+    // (an upload a crash cut short, one the purge missed) go now.
+    match attach::ensure_dir(&paths.attachments()) {
+        Ok(dir) => {
+            attach::sweep(&dir, &engine.attachment_files());
+            engine.set_attachments_dir(dir);
+        }
+        Err(e) => {
+            tracing::error!(error = %e, "the attachments directory can't be used; attachments are off");
+        }
+    }
+    let engine: SharedEngine = Arc::new(Mutex::new(engine));
     // The agents' commands for launches run off the engine lock.
     let (launch_tx, launch_rx) = tokio::sync::mpsc::unbounded_channel();
     let runner = launch::Runner::new(bins, Arc::new(engine::Reporter(engine.clone())));
@@ -127,10 +141,16 @@ pub async fn run(
         let mut tick = tokio::time::interval(Duration::from_secs(3600));
         loop {
             tick.tick().await;
-            maint
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .maintenance();
+            let (files, dir) = {
+                let mut e = maint.lock().unwrap_or_else(|e| e.into_inner());
+                (e.maintenance(), e.attachments_dir())
+            };
+            if let Some(dir) = dir
+                && !files.is_empty()
+            {
+                let _ =
+                    tokio::task::spawn_blocking(move || attach::remove_files(&dir, &files)).await;
+            }
         }
     });
 

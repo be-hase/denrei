@@ -1,0 +1,267 @@
+//! Words for speech recognition (docs/spec/05-protocol.md#vocabulary): Git branch names,
+//! identifiers from a session's mirrored diffs, and the names of the files Git tracks. Runs
+//! off the engine lock.
+
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::process::Stdio;
+use std::time::Duration;
+
+use tokio::io::AsyncReadExt;
+
+/// Terms in all, branches and identifiers.
+pub const MAX_TERMS: usize = 500;
+const MAX_BRANCHES: usize = 50;
+const MAX_IDENTIFIERS: usize = 200;
+/// The diffs read for identifiers, and how much of them.
+pub const DIFFS: usize = 50;
+pub const DIFF_BYTES: usize = 2 * 1024 * 1024;
+/// Each Git command: its time and the output read.
+const GIT_TIME: Duration = Duration::from_secs(3);
+const GIT_OUTPUT: usize = 8 * 1024 * 1024;
+
+/// The terms for `dir` (a Git work tree or not) and `diffs`, most useful first, and whether
+/// a limit cut them short.
+pub async fn terms(dir: Option<&Path>, diffs: &[String]) -> (Vec<String>, bool) {
+    let mut out = Terms::default();
+    let mut partial = false;
+    let tracked = match dir {
+        Some(dir) => {
+            let current = git(dir, &["rev-parse", "--abbrev-ref", "HEAD"]).await;
+            if let Some((text, _)) = &current {
+                out.push(text.trim());
+            }
+            let branches = git(
+                dir,
+                &[
+                    "for-each-ref",
+                    "--sort=-committerdate",
+                    "--count=50",
+                    "--format=%(refname:short)",
+                    "refs/heads/",
+                ],
+            )
+            .await;
+            if let Some((text, _)) = &branches {
+                for b in text.lines().take(MAX_BRANCHES) {
+                    out.push(b);
+                }
+            }
+            if current.is_some() {
+                let files = git(dir, &["ls-files", "-z"]).await;
+                partial |= files.as_ref().is_none_or(|(_, cut)| *cut);
+                files.map(|(text, _)| text)
+            } else {
+                None
+            }
+        }
+        None => None,
+    };
+    for id in identifiers(diffs) {
+        out.push(&id);
+    }
+    if let Some(text) = tracked {
+        for name in file_names(&text) {
+            if out.full() {
+                partial = true;
+                break;
+            }
+            out.push(&name);
+        }
+    }
+    (out.list, partial)
+}
+
+#[derive(Default)]
+struct Terms {
+    list: Vec<String>,
+    seen: HashSet<String>,
+}
+
+impl Terms {
+    fn full(&self) -> bool {
+        self.list.len() >= MAX_TERMS
+    }
+
+    fn push(&mut self, term: &str) {
+        let n = term.chars().count();
+        if self.full()
+            || !(2..=64).contains(&n)
+            || term.chars().any(char::is_control)
+            || term == "HEAD"
+            || !self.seen.insert(term.to_owned())
+        {
+            return;
+        }
+        self.list.push(term.to_owned());
+    }
+}
+
+/// Runs `git args` in `dir`, without running anything the repository configures: the text
+/// of its output (at most `GIT_OUTPUT` bytes) and whether it was cut there. `None`: it failed
+/// or took too long.
+async fn git(dir: &Path, args: &[&str]) -> Option<(String, bool)> {
+    let mut child = tokio::process::Command::new("git")
+        .args([
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.untrackedCache=false",
+        ])
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    let run = async {
+        let mut buf = Vec::new();
+        (&mut stdout)
+            .take(GIT_OUTPUT as u64 + 1)
+            .read_to_end(&mut buf)
+            .await
+            .ok()?;
+        let cut = buf.len() > GIT_OUTPUT;
+        buf.truncate(GIT_OUTPUT);
+        if cut {
+            let _ = child.start_kill();
+        }
+        let status = child.wait().await.ok()?;
+        (cut || status.success()).then(|| (String::from_utf8_lossy(&buf).into_owned(), cut))
+    };
+    tokio::time::timeout(GIT_TIME, run).await.ok()?
+}
+
+/// Identifier-like words of the changed lines of `diffs` (with an underscore, or both cases),
+/// most frequent first.
+pub fn identifiers(diffs: &[String]) -> Vec<String> {
+    let mut count: HashMap<&str, (usize, usize)> = HashMap::new();
+    let mut order = 0;
+    for diff in diffs {
+        for line in diff.lines() {
+            let changed = (line.starts_with('+') && !line.starts_with("+++"))
+                || (line.starts_with('-') && !line.starts_with("---"));
+            if !changed {
+                continue;
+            }
+            for word in words(&line[1..]) {
+                let e = count.entry(word).or_insert_with(|| {
+                    order += 1;
+                    (0, order)
+                });
+                e.0 += 1;
+            }
+        }
+    }
+    let mut list: Vec<(&str, (usize, usize))> = count.into_iter().collect();
+    list.sort_by(|a, b| b.1.0.cmp(&a.1.0).then(a.1.1.cmp(&b.1.1)));
+    list.into_iter()
+        .take(MAX_IDENTIFIERS)
+        .map(|(w, _)| w.to_owned())
+        .collect()
+}
+
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .filter(|w| {
+            w.len() >= 4
+                && w.len() <= 64
+                && !w.starts_with(|c: char| c.is_ascii_digit())
+                && (w.contains('_')
+                    || (w.contains(|c: char| c.is_ascii_uppercase())
+                        && w.contains(|c: char| c.is_ascii_lowercase())))
+        })
+}
+
+/// Names in `git ls-files -z` output: directory names, file names and file names without
+/// their extension, shallow paths first.
+pub fn file_names(listing: &str) -> Vec<String> {
+    let mut paths: Vec<&str> = listing.split('\0').filter(|p| !p.is_empty()).collect();
+    paths.sort_by_key(|p| p.matches('/').count());
+    let mut out = Vec::new();
+    for p in paths {
+        let parts: Vec<&str> = p.split('/').collect();
+        for (i, part) in parts.iter().enumerate() {
+            out.push((*part).to_owned());
+            if i + 1 == parts.len()
+                && let Some((stem, _)) = part.rsplit_once('.')
+                && !stem.is_empty()
+            {
+                out.push(stem.to_owned());
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn identifiers_from_diffs() {
+        let diff = "--- a/x.rs\n+++ b/x.rs\n@@ -1 +1 @@\n-let old_name = HostConnection::new();\n+let new_name = HostConnection::new([REDACTED]);\n context_word stays out\n".to_owned();
+        let ids = identifiers(&[diff]);
+        assert_eq!(ids[0], "HostConnection");
+        assert!(ids.contains(&"old_name".to_owned()) && ids.contains(&"new_name".to_owned()));
+        assert!(
+            !ids.iter()
+                .any(|w| w == "REDACTED" || w == "context_word" || w == "let")
+        );
+    }
+
+    #[test]
+    fn names_shallow_first() {
+        let names = file_names("src/deep/Engine.swift\0README.md\0src/main.rs\0");
+        assert_eq!(&names[..2], ["README.md", "README"]);
+        assert!(names.contains(&"Engine".to_owned()) && names.contains(&"deep".to_owned()));
+    }
+
+    #[tokio::test]
+    async fn terms_of_a_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        let run = |args: &[&str]| {
+            assert!(
+                std::process::Command::new("git")
+                    .args(args)
+                    .current_dir(dir.path())
+                    .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                    .env("GIT_CONFIG_NOSYSTEM", "1")
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            )
+        };
+        run(&["init", "-q", "-b", "feature/voice-input"]);
+        std::fs::create_dir(dir.path().join("Sources")).unwrap();
+        std::fs::write(dir.path().join("Sources/SpeechView.swift"), "x").unwrap();
+        run(&["add", "."]);
+        run(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "i",
+        ]);
+        let diffs = vec!["+let recognizer_task = 1\n".to_owned()];
+        let (list, partial) = terms(Some(dir.path()), &diffs).await;
+        assert!(!partial);
+        assert_eq!(list[0], "feature/voice-input");
+        let pos = |t: &str| list.iter().position(|x| x == t).unwrap();
+        assert!(pos("recognizer_task") < pos("SpeechView"));
+        assert!(list.contains(&"Sources".to_owned()));
+        // Not a repository: only identifiers.
+        let plain = tempfile::tempdir().unwrap();
+        let (list, _) = terms(Some(plain.path()), &diffs).await;
+        assert_eq!(list, ["recognizer_task"]);
+    }
+}

@@ -74,7 +74,13 @@ pub fn run(agent: Agent, event: &str) -> i32 {
             return 0;
         }
     };
-    let input = if event == "PostToolUse" {
+    // An image in a tool's result goes over whole, beside the cut-down input.
+    let image = (event == "PostToolUse")
+        .then(|| input.get("tool_response"))
+        .flatten()
+        .and_then(rca_daemon::attach::image_block_data)
+        .map(str::to_owned);
+    let mut input = if event == "PostToolUse" {
         // Mask before cutting output down, so a cut never splits a secret.
         let mask = Config::load_redact_patterns(&paths.config_file)
             .ok()
@@ -86,6 +92,9 @@ pub fn run(agent: Agent, event: &str) -> i32 {
     } else {
         slim(event, input, &|s| s.to_owned())
     };
+    if let (Some(data), Some(obj)) = (image, input.as_object_mut()) {
+        obj.insert("rca_image".into(), Value::String(data));
+    }
     match exchange(stream, agent, event, input) {
         Ok(Some(output)) if marked => match confirmed(output) {
             Ok(Some(rest)) => print_output(&rest),

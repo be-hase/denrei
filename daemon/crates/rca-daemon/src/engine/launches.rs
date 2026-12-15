@@ -584,8 +584,9 @@ impl Engine {
         if worktree && !candidate.git {
             return err(id, "bad_request", "a worktree needs a Git directory");
         }
-        if !attachments.is_empty() {
-            return err(id, "unsupported", "attachments are not supported yet");
+        let owner = Self::owner_of(device, device_id);
+        if let Err(r) = self.check_attachments(id, &owner, attachments, None) {
+            return r;
         }
         if self.sent_too_long_ago(cmd.sent_at) {
             return err(id, "stale", "this command was sent too long ago");
@@ -626,6 +627,7 @@ impl Engine {
             exec_path: None,
             stop_pending: false,
             secret: launch::new_secret(),
+            attachments: attachments.to_vec(),
             created_at: now,
             updated_at: now,
         };
@@ -647,6 +649,7 @@ impl Engine {
                 git_dir: reads.git_dir.clone(),
             },
         );
+        self.bind_attachments(attachments, None, Some(&launch_id));
         self.launch_changed(&launch_id);
         let secret = launch::Secret(self.launches[&launch_id].rec.secret.clone());
         self.act(Action::Start {
@@ -1011,13 +1014,15 @@ impl Engine {
         if !self.rc_is_on(sid) || self.sessions[sid].rec.rc_epoch != bind_epoch {
             return;
         }
-        if !rec.prompt.trim().is_empty() {
+        if !rec.prompt.trim().is_empty() || !rec.attachments.is_empty() {
+            // Its images now belong to the session too: its `Read` of them is allowed.
+            self.bind_attachments(&rec.attachments, Some(sid), None);
             let p = PromptRec {
                 command_id: rec.command_id.clone(),
                 session_id: sid.to_owned(),
                 device_id: rec.device_name.clone(),
                 text: rec.prompt.clone(),
-                attachments: Vec::new(),
+                attachments: rec.attachments.clone(),
                 sent_at: rec.sent_at,
                 received_at: now_ms(),
                 state: PromptRowState::Queued,

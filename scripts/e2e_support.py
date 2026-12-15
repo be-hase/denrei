@@ -35,14 +35,19 @@ def spawn(args, env):
 def read_until(proc, pred, what, seconds=30):
     """Reads lines of `proc` until one satisfies `pred`, and returns it."""
     seen = []
-    with deadline(seconds, what, proc):
-        while True:
-            line = proc.stdout.readline()
-            if not line:
-                raise SystemExit(f"ended before {what}:\n" + "".join(seen))
-            seen.append(line)
-            if pred(line):
-                return line
+    try:
+        with deadline(seconds, what, proc):
+            while True:
+                line = proc.stdout.readline()
+                if not line:
+                    raise SystemExit(f"ended before {what}:\n" + "".join(seen))
+                seen.append(line)
+                if pred(line):
+                    return line
+    except SystemExit as e:
+        if seen and not str(e).startswith("ended before"):
+            raise SystemExit(f"{e}; seen:\n" + "".join(seen)) from None
+        raise
 
 
 def plain(text):
@@ -115,3 +120,19 @@ class Daemon:
                 self.proc.kill()
                 self.proc.wait()
         self.log.close()
+
+
+def pair_dev_client(rca, daemon, work, name):
+    """Pairs an `rca dev-client` device named `name` with `daemon`; returns its environment."""
+    env = dict(os.environ, RCA_HOME=os.path.join(work, f"dev-{name}"),
+               RCA_CONTROL_SOCK=os.path.join(work, f"dev-{name}.sock"))
+    p = spawn([rca, "pair"], daemon.env)
+    link = read_until(p, lambda l: l.startswith("rca://pair"), "the link").strip()
+    dev = spawn([rca, "dev-client", "--pair", link, "--addr", daemon.addr, "--name", name], env)
+    read_until(p, lambda l: l.startswith("Words:"), "the words")
+    read_until(dev, lambda l: l.startswith("    "), "the device words")
+    p.stdin.write("y\n")
+    p.stdin.flush()
+    assert p.wait(timeout=30) == 0, p.stdout.read()
+    assert dev.wait(timeout=30) == 0, dev.stdout.read()
+    return env

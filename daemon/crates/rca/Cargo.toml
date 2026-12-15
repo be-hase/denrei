@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
+data-encoding.workspace = true
 qrcode.workspace = true
 p256.workspace = true
 rand_core.workspace = true

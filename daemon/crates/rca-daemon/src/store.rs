@@ -21,6 +21,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0008_launches.sql"),
     include_str!("../migrations/0009_launch_stops.sql"),
     include_str!("../migrations/0010_launch_secrets.sql"),
+    include_str!("../migrations/0011_attachments.sql"),
 ];
 
 /// `meta` key of [`Store::session_floor`].
@@ -171,14 +172,43 @@ pub struct LaunchRec {
     pub stop_pending: bool,
     /// The secret of the launch's marker. Never sent to devices.
     pub secret: String,
+    /// The attachments of its prompt, by id.
+    pub attachments: Vec<String>,
     pub created_at: i64,
     pub updated_at: i64,
+}
+
+/// An image the daemon stores (docs/spec/05-protocol.md#attachments).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AttachmentRec {
+    pub id: String,
+    /// `upload` (from a device) or `agent` (an image the agent read).
+    pub kind: String,
+    pub device_id: Option<String>,
+    pub session_id: Option<String>,
+    pub launch_id: Option<String>,
+    /// Its file's name in the attachments directory.
+    pub file: String,
+    pub mime: String,
+    pub bytes: u64,
+    pub sha256: String,
+    pub received: u64,
+    /// `uploading` or `ready`.
+    pub state: String,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub thumb: Option<String>,
+    pub source_sha256: Option<String>,
+    pub created_at: i64,
+    pub touched_at: i64,
 }
 
 #[derive(Debug, Clone)]
 pub enum StoreOp {
     Session(Box<SessionRec>),
     Launch(Box<LaunchRec>),
+    Attachment(Box<AttachmentRec>),
+    DeleteAttachment(String),
     Prompt(PromptRec),
     Approval(ApprovalRec),
     Event(Event),
@@ -256,9 +286,9 @@ impl Store {
                     tx.execute(
                         "INSERT INTO launches (id, device_id, device_name, command_id, agent, path, cwd, worktree,
                            prompt, sent_at, state, reason, short_id, session_id, exec_pid, created_at, updated_at,
-                           stop_pending, secret, exec_start, exec_path)
+                           stop_pending, secret, exec_start, exec_path, attachments)
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-                           ?19, ?20, ?21)
+                           ?19, ?20, ?21, ?22)
                          ON CONFLICT (id) DO UPDATE SET state = excluded.state, reason = excluded.reason,
                            short_id = excluded.short_id, session_id = excluded.session_id,
                            exec_pid = excluded.exec_pid, updated_at = excluded.updated_at,
@@ -285,9 +315,43 @@ impl Store {
                             l.stop_pending,
                             l.secret,
                             l.exec_start,
-                            l.exec_path
+                            l.exec_path,
+                            serde_json::to_string(&l.attachments).unwrap_or_else(|_| "[]".into())
                         ],
                     )?;
+                }
+                StoreOp::Attachment(a) => {
+                    tx.execute(
+                        "INSERT INTO attachments (id, kind, device_id, session_id, launch_id, file, mime, bytes,
+                           sha256, received, state, width, height, thumb, source_sha256, created_at, touched_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+                         ON CONFLICT (id) DO UPDATE SET session_id = excluded.session_id,
+                           launch_id = excluded.launch_id, received = excluded.received,
+                           state = excluded.state, width = excluded.width, height = excluded.height,
+                           thumb = excluded.thumb, touched_at = excluded.touched_at",
+                        params![
+                            a.id,
+                            a.kind,
+                            a.device_id,
+                            a.session_id,
+                            a.launch_id,
+                            a.file,
+                            a.mime,
+                            a.bytes as i64,
+                            a.sha256,
+                            a.received as i64,
+                            a.state,
+                            a.width,
+                            a.height,
+                            a.thumb,
+                            a.source_sha256,
+                            a.created_at,
+                            a.touched_at
+                        ],
+                    )?;
+                }
+                StoreOp::DeleteAttachment(id) => {
+                    tx.execute("DELETE FROM attachments WHERE id = ?1", [id])?;
                 }
                 StoreOp::Prompt(p) => {
                     tx.execute(
@@ -390,7 +454,7 @@ impl Store {
         let mut stmt = self.conn.prepare(
             "SELECT id, device_id, device_name, command_id, agent, path, cwd, worktree, prompt, sent_at,
                     state, reason, short_id, session_id, exec_pid, created_at, updated_at, stop_pending,
-                    secret, exec_start, exec_path
+                    secret, exec_start, exec_path, attachments
              FROM launches ORDER BY created_at",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -419,6 +483,37 @@ impl Store {
                 secret: r.get(18)?,
                 exec_start: r.get(19)?,
                 exec_path: r.get(20)?,
+                attachments: serde_json::from_str(&r.get::<_, String>(21)?).unwrap_or_default(),
+            })
+        })?;
+        rows.collect()
+    }
+
+    pub fn load_attachments(&self) -> rusqlite::Result<Vec<AttachmentRec>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, kind, device_id, session_id, launch_id, file, mime, bytes, sha256, received,
+                    state, width, height, thumb, source_sha256, created_at, touched_at
+             FROM attachments ORDER BY created_at, rowid",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(AttachmentRec {
+                id: r.get(0)?,
+                kind: r.get(1)?,
+                device_id: r.get(2)?,
+                session_id: r.get(3)?,
+                launch_id: r.get(4)?,
+                file: r.get(5)?,
+                mime: r.get(6)?,
+                bytes: r.get::<_, i64>(7)?.max(0) as u64,
+                sha256: r.get(8)?,
+                received: r.get::<_, i64>(9)?.max(0) as u64,
+                state: r.get(10)?,
+                width: r.get(11)?,
+                height: r.get(12)?,
+                thumb: r.get(13)?,
+                source_sha256: r.get(14)?,
+                created_at: r.get(15)?,
+                touched_at: r.get(16)?,
             })
         })?;
         rows.collect()
@@ -531,6 +626,36 @@ impl Store {
 
     /// Events of `session` with `seq > after`, oldest first, and whether older events the
     /// caller hasn't seen were already pruned.
+    /// The diffs of session `session`'s last `limit` mirrored edits, newest first, at most
+    /// `max_bytes` in all.
+    pub fn recent_diffs(&self, session: &str, limit: usize, max_bytes: usize) -> Vec<String> {
+        let Ok(mut stmt) = self.conn.prepare(
+            "SELECT body_json FROM events WHERE session_id = ?1 AND kind = 'tool.started'
+             AND body_json LIKE '%\"diff\"%' ORDER BY seq DESC LIMIT ?2",
+        ) else {
+            return Vec::new();
+        };
+        let Ok(rows) = stmt.query_map(params![session, limit as i64], |r| r.get::<_, String>(0))
+        else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        let mut total = 0;
+        for body in rows.flatten() {
+            let diff = serde_json::from_str::<serde_json::Value>(&body)
+                .ok()
+                .and_then(|v| v.get("diff").and_then(|d| d.as_str()).map(str::to_owned));
+            if let Some(d) = diff {
+                total += d.len();
+                if total > max_bytes {
+                    break;
+                }
+                out.push(d);
+            }
+        }
+        out
+    }
+
     pub fn events_after(
         &self,
         session: &str,

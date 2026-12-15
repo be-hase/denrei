@@ -22,6 +22,8 @@ qrcode = { version = "0.15", default-features = false }
 url = "2"
 clap = { version = "4", features = ["derive"] }
 humantime = "2"
+# Decoding and downscaling images (attachments, the agents' images): pure Rust, a few formats.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
 libc = "0.2"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"] }

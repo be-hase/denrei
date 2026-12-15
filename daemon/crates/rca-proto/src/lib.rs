@@ -278,6 +278,20 @@ pub struct LaunchInfo {
     pub command_id: Option<String>,
 }
 
+/// An image the daemon stores: a device's upload or the agent's image
+/// (docs/spec/05-protocol.md#attachments).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AttachmentRef {
+    pub id: String,
+    pub mime: String,
+    pub bytes: u64,
+    pub width: u32,
+    pub height: u32,
+    /// A JPEG preview, base64.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumb: Option<String>,
+}
+
 /// One entry of a session's event log.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Event {
@@ -311,6 +325,9 @@ pub enum EventBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         device: Option<String>,
         text: String,
+        /// Images sent with a device's instruction.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<AttachmentRef>,
     },
     #[serde(rename = "message.assistant")]
     MessageAssistant {
@@ -337,6 +354,9 @@ pub enum EventBody {
         ok: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         excerpt: Option<String>,
+        /// An image the tool read or returned.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        image: Option<AttachmentRef>,
     },
     #[serde(rename = "approval.requested")]
     ApprovalRequested {
@@ -544,6 +564,37 @@ pub enum CommandOp {
         prompt: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<String>,
+    },
+    /// Starts or resumes an upload.
+    #[serde(rename = "attach.begin")]
+    AttachBegin {
+        mime: String,
+        bytes: u64,
+        sha256: String,
+    },
+    /// Part of an upload: `data` (base64) from `offset`.
+    #[serde(rename = "attach.chunk")]
+    AttachChunk {
+        attachment_id: String,
+        offset: u64,
+        data: String,
+    },
+    #[serde(rename = "attach.end")]
+    AttachEnd { attachment_id: String },
+    /// Part of an attachment, from `offset`.
+    #[serde(rename = "attach.get")]
+    AttachGet {
+        attachment_id: String,
+        #[serde(default)]
+        offset: u64,
+    },
+    /// Words for speech recognition, for a session or a launch candidate.
+    #[serde(rename = "vocab.get")]
+    VocabGet {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        s: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
     },
     /// The device's current push addresses, by slot (the binding's `app`).
     #[serde(rename = "push.addresses")]

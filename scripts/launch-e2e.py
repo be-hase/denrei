@@ -25,7 +25,7 @@ import tempfile
 import time
 
 sys.dont_write_bytecode = True  # no __pycache__ next to the scripts
-from e2e_support import Daemon, deadline, read_until, spawn
+from e2e_support import Daemon, deadline, pair_dev_client, read_until, spawn
 
 RCA = None  # the rca binary, set by the command line
 ROLLOUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "daemon", "crates",
@@ -188,21 +188,6 @@ def wait_for(log, pred, what, seconds=30):
             time.sleep(0.1)
 
 
-def pair(daemon, work, name):
-    env = dict(os.environ, RCA_HOME=os.path.join(work, f"dev-{name}"),
-               RCA_CONTROL_SOCK=os.path.join(work, f"dev-{name}.sock"))
-    p = spawn([RCA, "pair"], daemon.env)
-    link = read_until(p, lambda l: l.startswith("rca://pair"), "the link").strip()
-    dev = spawn([RCA, "dev-client", "--pair", link, "--addr", daemon.addr, "--name", name], env)
-    read_until(p, lambda l: l.startswith("Words:"), "the words")
-    read_until(dev, lambda l: l.startswith("    "), "the device words")
-    p.stdin.write("y\n")
-    p.stdin.flush()
-    assert p.wait(timeout=30) == 0, p.stdout.read()
-    assert dev.wait(timeout=30) == 0, dev.stdout.read()
-    return env
-
-
 def is_marker(prompt, launch_id):
     """Whether prompt starts with a launch marker: a 32-character secret, not the launch id."""
     m = re.match(r"\[rca ([a-z2-7]{32})\] ", prompt)
@@ -225,7 +210,7 @@ def main(work):
     client = None
     try:
         print(f"daemon listening on {daemon.addr}")
-        env = pair(daemon, work, "e2e-device")
+        env = pair_dev_client(RCA, daemon, work, "e2e-device")
         print("paired")
         client = spawn([RCA, "dev-client", "--device", "--addr", daemon.addr, "--history", "0"], env)
         read_until(client, lambda l: "/help for commands" in l, "the welcome")

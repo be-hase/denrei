@@ -38,7 +38,9 @@ use crate::pairing::{PairEvent, Pairing};
 use crate::paths::Paths;
 use crate::push::PushService;
 
-pub const MAX_REQUEST: u64 = 1024 * 1024;
+/// A hook's input is cut down to 1 MiB by the hook client, but for an image of a tool's
+/// result (`attach::INLINE_MAX`).
+pub const MAX_REQUEST: u64 = 8 * 1024 * 1024;
 const FIRST_LINE_TIMEOUT: Duration = Duration::from_secs(5);
 const ACK_TIMEOUT: Duration = Duration::from_secs(10);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -403,6 +405,84 @@ async fn launch_reads(
     .await
 }
 
+/// Image work at once (decoding is heavy): uploads checked, agent images made.
+static IMAGE_SLOTS: std::sync::LazyLock<Arc<tokio::sync::Semaphore>> =
+    std::sync::LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(2)));
+
+/// Runs blocking image work, waiting at most `limit` for a slot; with `bounded`, the work
+/// too must end within `limit` (it then keeps its slot until it ends, so it never piles
+/// up). `None`: it didn't.
+async fn image_work<T: Send + 'static>(
+    limit: Duration,
+    bounded: bool,
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let deadline = tokio::time::Instant::now() + limit;
+    let permit = tokio::time::timeout_at(deadline, IMAGE_SLOTS.clone().acquire_owned())
+        .await
+        .ok()?
+        .ok()?;
+    let task = tokio::task::spawn_blocking(move || {
+        let out = f();
+        drop(permit);
+        out
+    });
+    if bounded {
+        tokio::time::timeout_at(deadline, task).await.ok()?.ok()
+    } else {
+        task.await.ok()
+    }
+}
+
+/// The image of a `PostToolUse` (`Engine::image_wanted`): the file it read, resolved, and a
+/// copy made and written to `dir` under a new id, unless it is one of rca's own files.
+async fn agent_image(source: crate::engine::ImageSource, dir: PathBuf) -> crate::engine::ImageRead {
+    use crate::engine::{ImageRead, ImageSource};
+    let dir2 = dir.clone();
+    let read = image_work(crate::attach::AGENT_TIME, true, move || {
+        let dir = dir2;
+        match source {
+            ImageSource::File { path, cwd } => {
+                let resolved = crate::attach::resolve(&path, cwd.as_deref());
+                let made = resolved
+                    .as_ref()
+                    .filter(|r| !r.starts_with(&dir))
+                    .and_then(|r| crate::attach::agent_image_from_file(r));
+                (resolved, made)
+            }
+            ImageSource::Inline(data) => (
+                None,
+                crate::attach::decode_inline(&data)
+                    .and_then(|b| crate::attach::agent_image_from_bytes(&b)),
+            ),
+        }
+    })
+    .await;
+    let Some((resolved, made)) = read else {
+        return ImageRead::default();
+    };
+    // Written only once made in time, so no file is left without its record for long.
+    let made = match made {
+        Some(img) => {
+            let id = crate::attach::new_id();
+            let path = dir.join(format!("{id}.jpg"));
+            let jpeg = img.jpeg.clone();
+            let written =
+                tokio::task::spawn_blocking(move || crate::attach::write_new(&path, &jpeg)).await;
+            match written {
+                Ok(Ok(())) => Some((id, img)),
+                Ok(Err(e)) => {
+                    tracing::warn!(error = %e, "storing an agent image failed");
+                    None
+                }
+                Err(_) => None,
+            }
+        }
+        None => None,
+    };
+    ImageRead { resolved, made }
+}
+
 /// How long reading where a binding session runs may take.
 const BIND_DIR_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -506,12 +586,14 @@ async fn handle(
                 diff_token,
                 base,
             } = edit_reads(&engine, agent, &event, &input).await;
-            let (wanted, want_transcript, want_last_prompt) = {
+            let (wanted, want_transcript, want_last_prompt, want_image, attachments) = {
                 let e = lock(&engine);
                 (
                     e.sandbox_wanted(agent, &event, &input),
                     e.transcript_wanted(agent, &event, &input),
                     e.last_prompt_wanted(agent, &event, &input),
+                    e.image_wanted(agent, &event, &input),
+                    e.attachments_dir(),
                 )
             };
             let (sandbox, transcript) =
@@ -545,10 +627,31 @@ async fn handle(
                 }
                 None => None,
             };
-            let reply = {
+            // A tool that reads a file: where it leads (rca's attachments are its session's).
+            let read_path = match Engine::read_check_wanted(&event, &input) {
+                Some((given, cwd)) => {
+                    let path = given.clone();
+                    let resolved =
+                        bounded_read(format!("resolve:{given}"), BIND_DIR_TIMEOUT, move || {
+                            crate::attach::resolve(&path, cwd.as_deref())
+                        })
+                        .await
+                        .flatten();
+                    Some(crate::engine::ReadPath { given, resolved })
+                }
+                None => None,
+            };
+            // An image the tool read or returned: a copy made and written off the lock.
+            let image = match (want_image, attachments) {
+                (Some(source), Some(dir)) => Some(agent_image(source, dir).await),
+                _ => None,
+            };
+            let (reply, unused) = {
                 let mut e = lock(&engine);
                 e.set_hook_bind_dir(bind_dir);
                 e.set_hook_last_prompt(last_prompt);
+                e.set_hook_read(read_path);
+                e.set_hook_image(image);
                 let reply = e.hook(HookCall {
                     agent,
                     event,
@@ -563,8 +666,16 @@ async fn handle(
                 });
                 e.set_hook_bind_dir(None);
                 e.set_hook_last_prompt(None);
-                reply
+                e.set_hook_read(None);
+                let unused = e.take_unused_image().zip(e.attachments_dir());
+                (reply, unused)
             };
+            if let Some((file, dir)) = unused {
+                let _ = tokio::task::spawn_blocking(move || {
+                    crate::attach::remove_files(&dir, &[file]);
+                })
+                .await;
+            }
             handle_hook(reply, &engine, &mut lines, &mut wr).await
         }
         LocalRequest::Cli { cmd, args } => {
@@ -1382,6 +1493,143 @@ fn host_update(key: Option<DiscoveryKey>, push: Option<rca_proto::push::Signed>)
 }
 
 /// Commands that launch or end launched sessions.
+/// Commands whose file or process work runs off the engine lock (`offlock_command`). Their
+/// results aren't stored: they change nothing when run again.
+fn is_offlock_command(op: &rca_proto::CommandOp) -> bool {
+    matches!(
+        op,
+        rca_proto::CommandOp::AttachChunk { .. }
+            | rca_proto::CommandOp::AttachEnd { .. }
+            | rca_proto::CommandOp::AttachGet { .. }
+            | rca_proto::CommandOp::VocabGet { .. }
+    )
+}
+
+/// Runs an `is_offlock_command` for `owner` (a paired device's id, or `local:<name>`).
+async fn offlock_command(
+    engine: &SharedEngine,
+    owner: &str,
+    cmd: &rca_proto::Command,
+) -> rca_proto::CommandResult {
+    use rca_proto::CommandOp;
+    let id = cmd.command_id.as_str();
+    match &cmd.op {
+        CommandOp::AttachChunk { .. } => {
+            let plan = match lock(engine).attach_chunk_plan(owner, cmd) {
+                Ok(p) => p,
+                Err(r) => return r,
+            };
+            let (path, offset, data, fresh) = (
+                plan.path.clone(),
+                plan.offset,
+                plan.data.clone(),
+                plan.fresh,
+            );
+            let written = tokio::task::spawn_blocking(move || {
+                crate::attach::write_chunk(&path, offset, &data, fresh)
+            })
+            .await
+            .unwrap_or_else(|e| Err(std::io::Error::other(e)));
+            lock(engine).attach_chunk_done(id, &plan, written)
+        }
+        CommandOp::AttachEnd { .. } => {
+            let plan = match lock(engine).attach_end_plan(owner, cmd) {
+                Ok(p) => p,
+                Err(r) => return r,
+            };
+            let (part, done, bytes, sha256, mime) = (
+                plan.part.clone(),
+                plan.done.clone(),
+                plan.bytes,
+                plan.sha256.clone(),
+                plan.mime.clone(),
+            );
+            let checked = image_work(crate::attach::UPLOAD_TIME, false, move || {
+                crate::attach::finish_upload(&part, &done, bytes, &sha256, &mime)
+            })
+            .await
+            .unwrap_or(Err(crate::attach::EndError::NotRun));
+            lock(engine).attach_end_done(id, &plan, checked)
+        }
+        CommandOp::AttachGet { .. } => {
+            let plan = match lock(engine).attach_get_plan(owner, cmd) {
+                Ok(p) => p,
+                Err(r) => return r,
+            };
+            let (path, offset) = (plan.path.clone(), plan.offset);
+            let read = tokio::task::spawn_blocking(move || {
+                crate::attach::read_chunk(&path, offset, crate::attach::MAX_CHUNK)
+            })
+            .await
+            .unwrap_or_else(|e| Err(std::io::Error::other(e)));
+            match read {
+                Ok(bytes) if !bytes.is_empty() => {
+                    let mut r = plan.result;
+                    if let Some(serde_json::Value::Object(m)) = r.data.as_mut() {
+                        m.insert("data".into(), json!(data_encoding::BASE64.encode(&bytes)));
+                    }
+                    r
+                }
+                Ok(_) => rca_proto::CommandResult::err(id, "not_found", "unknown attachment"),
+                Err(e) => {
+                    tracing::warn!(error = %e, "reading an attachment failed");
+                    rca_proto::CommandResult::err(id, "not_found", "unknown attachment")
+                }
+            }
+        }
+        CommandOp::VocabGet { .. } => {
+            let plan = match lock(engine).vocab_plan(cmd) {
+                Ok(p) => p,
+                Err(r) => return r,
+            };
+            let dir = match &plan.candidate {
+                None => plan.dir.clone(),
+                Some(path) => match vocab_candidate(path.clone(), plan.locations.clone()).await {
+                    Some(dir) => Some(dir),
+                    None => {
+                        return rca_proto::CommandResult::err(
+                            id,
+                            "not_found",
+                            "not a directory an agent was used in",
+                        );
+                    }
+                },
+            };
+            let (terms, partial) =
+                crate::vocab::terms(dir.as_deref().map(Path::new), &plan.diffs).await;
+            let mut r = rca_proto::CommandResult::ok(id, None);
+            r.data = Some(if partial {
+                json!({"terms": terms, "partial": true})
+            } else {
+                json!({"terms": terms})
+            });
+            r
+        }
+        _ => rca_proto::CommandResult::err(id, "bad_request", "not run here"),
+    }
+}
+
+/// `path`, resolved, if it is a launch candidate of either agent.
+async fn vocab_candidate(path: String, loc: crate::launch::Locations) -> Option<String> {
+    for agent in [rca_proto::Agent::Claude, rca_proto::Agent::Codex] {
+        let (path, loc) = (path.clone(), loc.clone());
+        let reads = bounded_read(
+            format!("history:{}", agent.as_str()),
+            crate::launch::HISTORY_TIMEOUT,
+            move || crate::launch::read(agent, Some(&path), &loc),
+        )
+        .await;
+        let found = reads.and_then(|r| {
+            let real = r.resolved.and_then(Result::ok)?;
+            r.candidates?.iter().any(|c| c.path == real).then_some(real)
+        });
+        if found.is_some() {
+            return found;
+        }
+    }
+    None
+}
+
 fn is_launch_command(op: &rca_proto::CommandOp) -> bool {
     matches!(
         op,
@@ -1548,6 +1796,22 @@ pub async fn serve_client<I: ClientIo>(
                 }
                 let received = crate::launch::now_ms();
                 let reply = match serde_json::from_str::<ClientMessage>(&line) {
+                    Ok(ClientMessage::Cmd(cmd))
+                        if is_offlock_command(&cmd.op)
+                            && !too_long(&cmd.command_id)
+                            && !cmd.id.as_deref().is_some_and(too_long) =>
+                    {
+                        if !client.authorized(&lock(&engine)) {
+                            bail!("the device was revoked");
+                        }
+                        let owner = client
+                            .paired_id
+                            .clone()
+                            .unwrap_or_else(|| format!("local:{device}"));
+                        let mut r = offlock_command(&engine, &owner, &cmd).await;
+                        r.id = cmd.id.clone();
+                        r
+                    }
                     Ok(ClientMessage::Cmd(cmd)) => {
                         let check = base_check(&engine, &cmd).await;
                         // A local client's launch command that will be refused reads nothing.

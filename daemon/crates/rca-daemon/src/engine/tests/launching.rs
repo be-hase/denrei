@@ -406,7 +406,7 @@ fn launch_start_checks() {
         prompt: None,
         attachments: vec!["a1".into()],
     });
-    assert_eq!(code(lab.command(&mut e, &with_files)), "unsupported");
+    assert_eq!(code(lab.command(&mut e, &with_files)), "bad_attachment");
     assert!(lab.command(&mut e, &worktree(&lab.repo)).ok);
     // One is starting: the limit is reached.
     assert_eq!(
@@ -2044,4 +2044,72 @@ fn launch_updates_name_their_command() {
     assert_eq!(first.state, LaunchState::Starting);
     assert_eq!(first.command_id.as_deref(), Some(r.command_id.as_str()));
     assert_eq!(first.device, "phone");
+}
+
+#[test]
+fn a_launch_s_images_go_with_its_first_instruction() {
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    let dir = crate::attach::ensure_dir(&lab.root.join("attachments")).unwrap();
+    e.set_attachments_dir(dir.clone());
+    let png = crate::attach::tests::png(8, 8, false);
+    let aid = super::attachments::upload(&mut e, "dev1", &png).unwrap();
+    let start = |e: &mut Engine, owner: &str| {
+        let c = cmd(CommandOp::LaunchStart {
+            agent: Agent::Claude,
+            path: lab.repo.clone(),
+            worktree: false,
+            prompt: Some("what is this?".into()),
+            attachments: vec![aid.clone()],
+        });
+        let reads = Engine::launch_reads_wanted(&c)
+            .map(|(agent, path)| crate::launch::read(agent, path.as_deref(), &lab.locations()));
+        e.set_launch_reads(reads);
+        e.device_command("phone", owner, &c)
+    };
+    // Another device's upload can't go with a launch.
+    assert_eq!(
+        start(&mut e, "dev2").code.as_deref(),
+        Some("bad_attachment")
+    );
+    let id = launch_id(&start(&mut e, "dev1"));
+    e.launch_started(&id, Some("b3372839".into()), None);
+    assert_eq!(
+        done(claude_hook(
+            &mut e,
+            UUID,
+            "UserPromptSubmit",
+            json!({"prompt": launch_prompt(&id)})
+        )),
+        confirmed()
+    );
+    let file = dir.join(format!("{aid}.png"));
+    match claude_hook(
+        &mut e,
+        UUID,
+        "Stop",
+        json!({"last_assistant_message": "ready"}),
+    ) {
+        HookReply::Deliver(d) => {
+            assert_eq!(
+                d.text,
+                format!(
+                    "[rca] what is this?\n\n[rca] Attached images (view them before answering):\n- {}",
+                    file.display()
+                )
+            );
+            e.confirm_delivery(&d).unwrap();
+        }
+        _ => panic!("expected the prompt"),
+    }
+    // The launched session reads it without asking.
+    let out = done(claude_hook(
+        &mut e,
+        UUID,
+        "PreToolUse",
+        json!({"tool_name": "Read", "tool_input": {"file_path": file.to_str().unwrap()}, "tool_use_id": "t9"}),
+    ))
+    .unwrap();
+    assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "allow");
+    assert_eq!(e.attachments[&aid].rec.session_id.as_deref(), Some(LSID));
 }

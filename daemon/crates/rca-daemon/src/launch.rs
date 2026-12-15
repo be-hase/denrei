@@ -33,7 +33,7 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
 const ID_CHARS: &[u8] = b"abcdefghijklmnopqrstuvwxyz234567";
 
 /// `n` random characters of lowercase base32, from the OS's random source.
-fn random_chars(n: usize) -> String {
+pub(crate) fn random_chars(n: usize) -> String {
     use rand_core::RngCore;
     let mut bytes = vec![0u8; n];
     rand_core::OsRng.fill_bytes(&mut bytes);

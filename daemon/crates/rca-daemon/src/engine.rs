@@ -491,6 +491,13 @@ pub struct Engine {
     command_clock: Option<(i64, i64)>,
     /// Where the agents keep their history.
     locations: crate::launch::Locations,
+    /// Uploads and the agents' images, by id (`attachments.rs`), and where their files are.
+    attachments: HashMap<String, attachments::Attachment>,
+    attachments_dir: Option<std::path::PathBuf>,
+    /// The file the `PreToolUse` being handled reads, resolved off the lock.
+    hook_read: Option<attachments::ReadPath>,
+    /// The image of the `PostToolUse` being handled, read off the lock.
+    hook_image: Option<attachments::ImageRead>,
 }
 
 fn s_str<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
@@ -499,6 +506,19 @@ fn s_str<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
 
 fn block(reason: impl Into<String>) -> Option<Value> {
     Some(json!({"decision": "block", "reason": reason.into()}))
+}
+
+/// A `Read` of an attachment of the session, and of any other file in the attachments
+/// directory.
+const READ_ALLOWED: &str = "rca: an image attached to this session";
+const READ_DENIED: &str = "rca: this file isn't an attachment of this session";
+
+fn allow_tool(reason: &str) -> Option<Value> {
+    Some(json!({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "allow",
+        "permissionDecisionReason": reason,
+    }}))
 }
 
 fn deny_tool(reason: &str) -> Option<Value> {
@@ -710,6 +730,10 @@ impl Engine {
             hook_sandbox: None,
             hook_bind_dir: None,
             hook_last_prompt: None,
+            attachments: HashMap::new(),
+            attachments_dir: None,
+            hook_read: None,
+            hook_image: None,
             hook_transcript: None,
             hook_turn_gen: None,
             hook_arrival: 0,
@@ -863,6 +887,7 @@ impl Engine {
             }
         }
         self.recover_launches()?;
+        self.recover_attachments()?;
         self.recovered = self.pending_events.clone();
         self.commit();
         if self.store_failed {
@@ -907,6 +932,12 @@ impl Engine {
             EventBody::ApprovalRequested { session_rules, .. } => session_rules.clone(),
             _ => None,
         };
+        // Images aren't masked: a pattern could match inside a preview's base64.
+        let images = match &mut ev.body {
+            EventBody::MessageUser { attachments, .. } => (std::mem::take(attachments), None),
+            EventBody::ToolFinished { image, .. } => (Vec::new(), image.take()),
+            _ => (Vec::new(), None),
+        };
         let masked = serde_json::to_value(&ev.body).ok().and_then(|mut v| {
             self.redactor.value_keeping(&mut v, &keep);
             serde_json::from_value::<EventBody>(v).ok()
@@ -928,6 +959,11 @@ impl Engine {
                         session_rules.as_ref(),
                         self.approval_base.take().as_ref(),
                     ));
+                }
+                match &mut m {
+                    EventBody::MessageUser { attachments, .. } => *attachments = images.0,
+                    EventBody::ToolFinished { image, .. } => *image = images.1,
+                    _ => {}
                 }
                 ev.body = m
             }
@@ -1525,7 +1561,18 @@ impl Engine {
             "UserPromptExpansion" | "UserPromptSubmit" => {
                 HookReply::Done(self.on_prompt(agent, &sid, &event, &input))
             }
-            "PreToolUse" => HookReply::Done(self.on_pre_tool(&sid, &input, diff)),
+            "PreToolUse" => {
+                // Reads of rca's attachment files: only a session's own.
+                match self.attachment_read(agent, &sid, &input) {
+                    Some(false) => HookReply::Done(deny_tool(READ_DENIED)),
+                    allowed => {
+                        let out = self.on_pre_tool(&sid, &input, diff);
+                        HookReply::Done(out.or_else(|| {
+                            (allowed == Some(true)).then(|| allow_tool(READ_ALLOWED))?
+                        }))
+                    }
+                }
+            }
             "PostToolUse" => HookReply::Done(self.on_post_tool(&sid, &input)),
             "PermissionRequest" => self.on_permission_request(&sid, &input, diff, base),
             "Stop" => self.on_stop(&sid, &input),
@@ -2250,6 +2297,7 @@ impl Engine {
                     origin: Origin::Pc,
                     device: None,
                     text,
+                    attachments: Vec::new(),
                 },
             );
         }
@@ -2561,12 +2609,14 @@ impl Engine {
             return None;
         }
         self.pull_transcript(sid, None);
+        let image = self.hook_image_ref(sid);
         self.emit(
             sid,
             EventBody::ToolFinished {
                 tool_use_id,
                 ok: diff::tool_ok(&name, &response),
                 excerpt: diff::tool_excerpt(&name, &response),
+                image,
             },
         );
         None
@@ -3010,18 +3060,14 @@ impl Engine {
         }
         let p = s.queue.front()?;
         w.delivering = Some(p.command_id.clone());
-        let mut text = format!("{PREFIX}{}", p.text);
-        if !p.attachments.is_empty() {
-            text.push_str("\n\n[rca] Attached images (view them before answering):");
-            for a in &p.attachments {
-                text.push_str("\n- ");
-                text.push_str(a);
-            }
-        }
+        let (waiter, command_id, mut text) =
+            (w.id, p.command_id.clone(), format!("{PREFIX}{}", p.text));
+        let ids = p.attachments.clone();
+        text.push_str(&self.attachment_block(&ids));
         Some(Delivery {
             sid: sid.to_owned(),
-            waiter: w.id,
-            command_id: p.command_id.clone(),
+            waiter,
+            command_id,
             text,
         })
     }
@@ -3123,6 +3169,7 @@ impl Engine {
                 origin: Origin::Device,
                 device: Some(p.device_id.clone()),
                 text: p.text.clone(),
+                attachments: self.attachment_refs(&p.attachments),
             },
         );
         self.set_turn(sid, TurnState::Running, Some(Origin::Device));
@@ -3636,6 +3683,21 @@ impl Engine {
             CommandOp::LaunchCandidates { .. }
             | CommandOp::LaunchStart { .. }
             | CommandOp::SessionEnd { .. } => self.launch_command(device, device_id, cmd),
+            CommandOp::AttachBegin {
+                mime,
+                bytes,
+                sha256,
+            } => {
+                let owner = Self::owner_of(device, device_id);
+                self.attach_begin(&owner, id, mime, *bytes, sha256)
+            }
+            // Run with work off the lock (`control.rs`).
+            CommandOp::AttachChunk { .. }
+            | CommandOp::AttachEnd { .. }
+            | CommandOp::AttachGet { .. }
+            | CommandOp::VocabGet { .. } => {
+                CommandResult::err(id, "not_allowed", "this command is for channels only")
+            }
             CommandOp::PromptSend {
                 s: sid,
                 text,
@@ -3684,15 +3746,13 @@ impl Engine {
                     self.reject_prompt(sid, id, &r);
                     return r;
                 }
-                if text.trim().is_empty() {
+                if text.trim().is_empty() && attachments.is_empty() {
                     return CommandResult::err(id, "empty", "the instruction is empty");
                 }
-                if !attachments.is_empty() {
-                    return CommandResult::err(
-                        id,
-                        "unsupported",
-                        "attachments are not supported yet",
-                    );
+                let owner = Self::owner_of(device, device_id);
+                if let Err(r) = self.check_attachments(id, &owner, attachments, Some(sid)) {
+                    self.reject_prompt(sid, id, &r);
+                    return r;
                 }
                 let s = self.sessions.get_mut(sid).expect("checked");
                 if s.queue.len() >= self.cfg.queue_limit {
@@ -3734,6 +3794,7 @@ impl Engine {
                 if let Some(w) = &s.waiter {
                     let _ = w.tx.send(WaitSignal::Wake);
                 }
+                self.bind_attachments(attachments, Some(sid), None);
                 self.dirty.insert(sid.clone());
                 self.ops.push(StoreOp::Prompt(p));
                 self.emit(
@@ -4292,10 +4353,10 @@ impl Engine {
     // ---------------------------------------------------------------- maintenance
 
     /// Hourly: closes sessions idle and off for too long, purges old closed sessions and
-    /// prunes the event log.
-    pub fn maintenance(&mut self) {
+    /// prunes the event log. Returns the attachment files to remove (off the lock).
+    pub fn maintenance(&mut self) -> Vec<String> {
         if self.stopped || self.store_failed {
-            return;
+            return Vec::new();
         }
         let now = now_ms();
         let close_after = self.cfg.off_session_close_after.as_millis() as i64;
@@ -4355,6 +4416,9 @@ impl Engine {
         {
             tracing::warn!(error = %e, "pruning the event log failed");
         }
+        let files = self.purge_attachments(now);
+        self.commit();
+        files
     }
 }
 
@@ -4433,6 +4497,8 @@ fn sealed_refusal(cmd: &Command, now_ms: i64) -> Option<CommandResult> {
 
 mod devices;
 pub use devices::check_device_name;
+mod attachments;
+pub use attachments::{ChunkPlan, EndPlan, GetPlan, ImageRead, ImageSource, ReadPath, VocabPlan};
 mod launches;
 pub use launches::Reporter;
 mod notify;
