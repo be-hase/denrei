@@ -157,6 +157,12 @@ struct Slot {
     /// The withdrawal of `shown`, while a newer approval waits in its place: it goes
     /// instead if that approval is resolved before it leaves.
     displaced: Option<Trigger>,
+    /// The approval whose withdrawal, saying a device decided it, was sent last (while
+    /// nothing newer was): a correction (the decision never reached the agent) replaces it.
+    withdrawn: Option<i64>,
+    /// An approval alert that may have been delivered, to send again once the withdrawal
+    /// it displaced (which replaces it on the device) has left (`maybe_sent`).
+    resend: Option<Trigger>,
 }
 
 #[derive(Debug, Default)]
@@ -285,6 +291,8 @@ impl Planner {
                 return;
             };
             let n = t.n();
+            // Resolved: not sent again.
+            slot.resend.take_if(|r| r.n() == n);
             match slot.pending.as_ref().map(|p| (p.kind, p.n())) {
                 // Resolved before its alert left: neither is sent. The withdrawal it
                 // displaced, of the one shown before, goes instead.
@@ -307,11 +315,16 @@ impl Planner {
                 }
                 _ => {}
             }
-            if slot.shown != n {
+            // Not shown on the device, unless as its last withdrawal (corrected now).
+            if slot.shown != n && !(slot.shown.is_none() && slot.withdrawn == n) {
                 return;
             }
         }
         let slot = q.slots.entry(key).or_default();
+        if t.kind == AlertKind::Approval {
+            // A newer approval takes its place.
+            slot.resend = None;
+        }
         if t.kind == AlertKind::Approval
             && let Some(p) = slot.pending.take_if(|p| p.kind == AlertKind::Resolved)
         {
@@ -375,15 +388,64 @@ impl Planner {
             AlertKind::Approval => {
                 slot.displaced = None;
                 slot.shown = t.n();
+                slot.withdrawn = None;
                 Some(slot.shown)
             }
             AlertKind::Resolved => {
                 slot.displaced = None;
                 slot.shown = None;
+                slot.withdrawn = matches!(
+                    t.event.body,
+                    EventBody::ApprovalResolved {
+                        decision: ApprovalResolution::Allow
+                            | ApprovalResolution::AllowSession
+                            | ApprovalResolution::Deny,
+                        ..
+                    }
+                )
+                .then(|| t.n())
+                .flatten();
+                // The approval the withdrawal replaced on the device, if it may still be
+                // open (`maybe_sent`).
+                if let Some(r) = slot.resend.take()
+                    && slot.pending.is_none()
+                {
+                    slot.due = now + COALESCE;
+                    slot.pending = Some(r);
+                }
                 Some(None)
             }
             _ => None,
         }
+    }
+
+    /// An approval alert the gateway may or may not have delivered (it failed, or didn't
+    /// answer): it counts as shown, so its withdrawal follows. A withdrawal it displaced
+    /// is still sent, as the earlier approval may still be shown; the approval alert is
+    /// then sent again, since the withdrawal replaces it on the device.
+    pub fn maybe_sent(&mut self, device: &str, t: &Trigger, now: u64) -> Option<i64> {
+        let displaced = self
+            .devices
+            .get_mut(device)
+            .and_then(|q| q.slots.get_mut(&(t.sid().to_owned(), t.kind.collapse())))
+            .and_then(|slot| slot.displaced.take());
+        let shown = self.sent(device, t, now).flatten();
+        if let Some(w) = displaced {
+            let slot = self
+                .devices
+                .get_mut(device)
+                .and_then(|q| q.slots.get_mut(&(t.sid().to_owned(), t.kind.collapse())))
+                .expect("just sent");
+            if slot.pending.is_none() {
+                slot.due = now;
+                slot.pending = Some(w);
+                slot.resend = Some(t.clone());
+            } else {
+                // Something newer waits: if it doesn't leave, the withdrawal goes instead.
+                slot.displaced = Some(w);
+            }
+        }
+        shown
     }
 
     /// The approval alert a device was sent before (kept across restarts), for its
@@ -923,9 +985,10 @@ pub(crate) async fn run(push: PushService) {
                 Outcome::Unsent | Outcome::Unknown if t.kind == AlertKind::Resolved => {
                     planner.retry(&device_id, t.clone(), now + RETRY_AFTER);
                 }
-                // The approval may have reached the device: it is withdrawn when resolved.
+                // The approval may have reached the device: it is withdrawn when resolved,
+                // and a withdrawal it displaced still goes.
                 Outcome::Unknown if t.kind == AlertKind::Approval => {
-                    planner.sent(&device_id, &t, now);
+                    planner.maybe_sent(&device_id, &t, now);
                     continue;
                 }
                 Outcome::Unsent | Outcome::Unknown | Outcome::Dropped => {

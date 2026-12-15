@@ -28,8 +28,9 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::time::{sleep_until, timeout};
 
 use crate::engine::{
-    AllowCheck, CloseReason, Delivery, DiffToken, DiscoveryKey, Engine, HookCall, HookReply,
-    PermOutcome, PermWait, SandboxReading, StopPoll, StopWait, WaitSignal, permission_output,
+    AllowCheck, BaseCheck, CloseReason, Delivery, DiffToken, DiscoveryKey, Engine, HookCall,
+    HookReply, PermOutcome, PermWait, SandboxReading, StopPoll, StopWait, WaitSignal,
+    permission_output,
 };
 use crate::keys::HostKeys;
 use crate::local::LocalHandle;
@@ -292,66 +293,163 @@ pub async fn write_json<T: Serialize>(wr: &mut OwnedWriteHalf, msg: &T) -> std::
     }
 }
 
-/// Diffs computed at once (`edit_diff`).
+/// File reads for edits done at once (`edit_reads`).
 static DIFF_SLOTS: std::sync::LazyLock<Arc<tokio::sync::Semaphore>> =
-    std::sync::LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(2)));
+    std::sync::LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(4)));
 
-/// Diff of a file edit, masked, computed off the engine lock and bounded in time. Returns
-/// the diff and the session state it was computed for.
-async fn edit_diff(
-    engine: &SharedEngine,
-    agent: Agent,
-    event: &str,
-    input: &Value,
-) -> (Option<String>, Option<DiffToken>) {
-    let (token, redactor) = {
+/// What a file edit's hook reads, outside the engine lock and bounded in time.
+#[derive(Default)]
+struct EditReads {
+    /// The diff, masked.
+    diff: Option<String>,
+    /// The session state it was computed for.
+    diff_token: Option<DiffToken>,
+    /// A permission request: the state of the files it would change (from the bytes the
+    /// diff was computed from).
+    base: Option<crate::diff::Base>,
+}
+
+async fn edit_reads(engine: &SharedEngine, agent: Agent, event: &str, input: &Value) -> EditReads {
+    let (token, want_base, redactor) = {
         let e = lock(engine);
-        match e.diff_gate(agent, event, input) {
-            Some(t) => (t, e.redactor().clone()),
-            None => return (None, None),
-        }
+        (
+            e.diff_gate(agent, event, input),
+            e.base_wanted(agent, event, input),
+            e.redactor().clone(),
+        )
     };
+    if token.is_none() && !want_base {
+        return EditReads::default();
+    }
     let tool = input
         .get("tool_name")
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned();
     let tool_input = input.get("tool_input").cloned().unwrap_or(Value::Null);
-    // Few diffs are computed at once: one that times out keeps running, and others would
-    // queue behind it (and the reads hooks wait on). Without a slot, there is no diff.
-    let Ok(slot) = DIFF_SLOTS.clone().try_acquire_owned() else {
-        return (None, Some(token));
+    let cwd = input.get("cwd").and_then(Value::as_str).map(str::to_owned);
+    // Few reads run at once: one that times out keeps running, and others would queue
+    // behind it (and the reads hooks wait on). Without a slot in time, nothing is read:
+    // no diff, and an allow of the request fails.
+    let deadline = tokio::time::Instant::now() + DIFF_TIMEOUT;
+    let Ok(Ok(slot)) = tokio::time::timeout_at(deadline, DIFF_SLOTS.clone().acquire_owned()).await
+    else {
+        return EditReads {
+            diff_token: token,
+            ..EditReads::default()
+        };
     };
+    let diff_wanted = token.is_some();
     let work = tokio::task::spawn_blocking(move || {
         let _slot = slot;
-        crate::diff::tool_diff(&tool, &tool_input, &|s| redactor.text(s))
+        let (diff, base) = if diff_wanted {
+            crate::diff::tool_diff_based(&tool, &tool_input, &|s| redactor.text(s))
+        } else {
+            (None, None)
+        };
+        let base = want_base.then(|| {
+            base.unwrap_or_else(|| crate::diff::edit_base(&tool, &tool_input, cwd.as_deref()))
+        });
+        (diff, base)
     });
-    match timeout(DIFF_TIMEOUT, work).await {
-        Ok(Ok(diff)) => (diff, Some(token)),
-        _ => (None, None),
+    match tokio::time::timeout_at(deadline, work).await {
+        Ok(Ok((diff, base))) => EditReads {
+            diff,
+            diff_token: token,
+            base,
+        },
+        _ => EditReads::default(),
     }
 }
 
+/// An allow's check of the files its request was shown for, outside the engine lock and
+/// bounded in time (one that doesn't finish fails the allow). Handed to the engine right
+/// before the command (`Engine::set_base_check`).
+pub(crate) async fn base_check(
+    engine: &SharedEngine,
+    cmd: &rca_proto::Command,
+) -> Option<BaseCheck> {
+    let mut check = lock(engine).base_to_check(cmd)?;
+    let mut work = check.clone();
+    let done = tokio::task::spawn_blocking(move || {
+        work.run();
+        work
+    });
+    if let Ok(Ok(done)) = timeout(DIFF_TIMEOUT, done).await {
+        check = done;
+    }
+    Some(check)
+}
+
+/// Blocking reads of rollouts and transcripts at once, overall.
+const MAX_READS: usize = 8;
+static READ_SLOTS: std::sync::LazyLock<Arc<tokio::sync::Semaphore>> =
+    std::sync::LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(MAX_READS)));
+/// One read at a time of each file, for each kind of read.
+type ReadKeys = Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>;
+static READ_KEYS: std::sync::LazyLock<ReadKeys> = std::sync::LazyLock::new(Default::default);
+
+/// Runs blocking read `f` off the engine lock within `limit`: one at a time per `key`, and
+/// at most `MAX_READS` overall. A read that times out keeps running and holds its slots,
+/// so the reads after it wait for them (within their own limit) rather than piling up in
+/// the blocking pool. `None` when it didn't finish in time.
+async fn bounded_read<T: Send + 'static>(
+    key: String,
+    limit: Duration,
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let deadline = tokio::time::Instant::now() + limit;
+    let one = {
+        let mut keys = READ_KEYS.lock().unwrap_or_else(|e| e.into_inner());
+        // Keys no read holds or waits for.
+        keys.retain(|_, m| Arc::strong_count(m) > 1);
+        keys.entry(key).or_default().clone()
+    };
+    let held = tokio::time::timeout_at(deadline, one.lock_owned())
+        .await
+        .ok()?;
+    let slot = tokio::time::timeout_at(deadline, READ_SLOTS.clone().acquire_owned())
+        .await
+        .ok()?
+        .ok()?;
+    let work = tokio::task::spawn_blocking(move || {
+        let _held = held;
+        let _slot = slot;
+        f()
+    });
+    tokio::time::timeout_at(deadline, work).await.ok()?.ok()
+}
+
 /// Codex: reads the sandbox from the rollout at `path`, off the engine lock and bounded in
-/// time (a read that doesn't finish counts as unverified).
+/// time (a read that doesn't finish, or can't start, counts as unverified).
 async fn read_sandbox(path: Option<String>) -> Option<SandboxReading> {
     let path = path?;
     let at = path.clone();
-    let work = tokio::task::spawn_blocking(move || crate::codex::sandbox(&at));
-    let sandbox = match timeout(SANDBOX_TIMEOUT, work).await {
-        Ok(Ok(sandbox)) => sandbox,
-        _ => crate::codex::Sandbox::Unknown("reading the rollout took too long".into()),
-    };
+    let sandbox = bounded_read(format!("sandbox:{path}"), SANDBOX_TIMEOUT, move || {
+        crate::codex::sandbox(&at)
+    })
+    .await
+    .unwrap_or_else(|| crate::codex::Sandbox::Unknown("reading the rollout took too long".into()));
     Some((path, sandbox))
 }
 
 /// Reads the transcript a hook needs, off the engine lock and bounded in time (a read
-/// that doesn't finish mirrors nothing this time).
+/// that doesn't finish, or can't start, mirrors nothing this time).
 async fn read_transcript(
     want: Option<crate::transcript::Want>,
 ) -> Option<crate::transcript::Reading> {
-    let work = tokio::task::spawn_blocking(move || want.map(crate::transcript::Want::read));
-    timeout(TRANSCRIPT_TIMEOUT, work).await.ok()?.ok()?
+    let want = want?;
+    let path = match &want {
+        crate::transcript::Want::New { path, .. } | crate::transcript::Want::Start { path } => {
+            path.clone()
+        }
+    };
+    bounded_read(
+        format!("transcript:{path}"),
+        TRANSCRIPT_TIMEOUT,
+        move || want.read(),
+    )
+    .await
 }
 
 async fn handle(
@@ -375,9 +473,14 @@ async fn handle(
             event,
             input,
         } => {
-            // The turn the hook arrived in, before anything is read for it.
+            // When and in which turn the hook arrived, before anything is read for it.
+            let arrival = crate::engine::next_arrival();
             let turn_gen = lock(&engine).hook_turn_gen_for(agent, &event, &input);
-            let (diff, diff_token) = edit_diff(&engine, agent, &event, &input).await;
+            let EditReads {
+                diff,
+                diff_token,
+                base,
+            } = edit_reads(&engine, agent, &event, &input).await;
             let (wanted, want_transcript) = {
                 let e = lock(&engine);
                 (
@@ -396,6 +499,8 @@ async fn handle(
                 sandbox,
                 transcript,
                 turn_gen,
+                base,
+                arrival: Some(arrival),
             });
             handle_hook(reply, &engine, &mut lines, &mut wr).await
         }
@@ -615,7 +720,25 @@ async fn perm_wait(
         }
         _ => output,
     };
-    result(wr, output).await
+    // A hook that went away as a device's decision came (its agent asks at the PC, or was
+    // answered there) never takes it: what was shown as decided is corrected.
+    let gone = tokio::select! {
+        biased;
+        line = lines.next() => !matches!(line, Ok(Some(_))),
+        () = std::future::ready(()) => false,
+    };
+    if gone {
+        lock(engine).approval_wait_ended(&sid, key, CloseReason::HookLost);
+        return Ok(());
+    }
+    let written = result(wr, output).await;
+    let mut e = lock(engine);
+    if written.is_ok() {
+        e.decision_delivered(key);
+    } else {
+        e.decision_undelivered(&sid, key);
+    }
+    written
 }
 
 fn is_allow(output: &Value) -> bool {
@@ -1357,10 +1480,12 @@ pub async fn serve_client<I: ClientIo>(
                 }
                 let reply = match serde_json::from_str::<ClientMessage>(&line) {
                     Ok(ClientMessage::Cmd(cmd)) => {
+                        let check = base_check(&engine, &cmd).await;
                         let mut e = lock(&engine);
                         if !client.authorized(&e) {
                             bail!("the device was revoked");
                         }
+                        e.set_base_check(check);
                         if cmd.id.as_deref().is_some_and(too_long) {
                             // Too long to echo back in a result that must fit one record.
                             CommandResult::err("", "bad_request", "command ids are at most 64 characters")
@@ -1391,5 +1516,37 @@ pub async fn serve_client<I: ClientIo>(
                 io.send(&ServerMessage::Result(reply)).await?;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_read_that_hangs_holds_back_reads_of_its_file_but_not_others() {
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let hung = tokio::spawn(bounded_read(
+            "test:a".into(),
+            Duration::from_millis(50),
+            move || rx.recv().is_ok(),
+        ));
+        assert_eq!(hung.await.unwrap(), None, "timed out, still running");
+        // The next read of that file doesn't start while it runs.
+        let next = bounded_read("test:a".into(), Duration::from_millis(50), || true).await;
+        assert_eq!(next, None);
+        // Another file's does.
+        let other = bounded_read("test:b".into(), Duration::from_millis(500), || true).await;
+        assert_eq!(other, Some(true));
+        // Once the hung read ends, its file can be read again.
+        tx.send(()).unwrap();
+        let mut again = None;
+        for _ in 0..50 {
+            again = bounded_read("test:a".into(), Duration::from_millis(100), || true).await;
+            if again.is_some() {
+                break;
+            }
+        }
+        assert_eq!(again, Some(true));
     }
 }

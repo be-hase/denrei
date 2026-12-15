@@ -49,6 +49,7 @@ impl Lab {
         let transcript = e
             .transcript_wanted(Agent::Codex, &event, &input)
             .map(crate::transcript::Want::read);
+        let base = read_base(e, Agent::Codex, &event, &input);
         e.hook(HookCall {
             agent: Agent::Codex,
             event,
@@ -58,6 +59,8 @@ impl Lab {
             sandbox,
             transcript,
             turn_gen: None,
+            base,
+            arrival: None,
         })
     }
 
@@ -69,6 +72,7 @@ impl Lab {
         }
         let event = input["hook_event_name"].as_str().unwrap().to_owned();
         let turn_gen = e.hook_turn_gen(Agent::Codex, &input);
+        let base = read_base(e, Agent::Codex, &event, &input);
         let transcript = e
             .transcript_wanted(Agent::Codex, &event, &input)
             .map(crate::transcript::Want::read);
@@ -81,6 +85,8 @@ impl Lab {
             sandbox: None,
             transcript,
             turn_gen,
+            base,
+            arrival: None,
         })
     }
 
@@ -1286,6 +1292,8 @@ fn a_hook_of_the_current_turn_read_from_an_earlier_generation_still_meets_its_st
         sandbox: None,
         transcript: None,
         turn_gen: Some(arrived),
+        base: None,
+        arrival: None,
     }))
     .expect("denied");
     assert_eq!(
@@ -1410,6 +1418,8 @@ fn an_interrupt_of_a_newer_turn_counts_whatever_generation_it_came_in() {
         sandbox: None,
         transcript: None,
         turn_gen: Some(arrived),
+        base: None,
+        arrival: None,
     });
     let s = &e.sessions[&lab.sid].rec;
     assert_eq!(s.turn_prompt_id.as_deref(), Some(newer));
@@ -1480,6 +1490,8 @@ fn an_end_handled_after_the_session_resumed_ends_nothing() {
         sandbox: None,
         transcript: None,
         turn_gen: Some(arrived),
+        base: None,
+        arrival: None,
     });
     assert!(e.session(&lab.sid).unwrap().rc);
 }
@@ -1512,6 +1524,60 @@ fn an_end_that_came_before_its_session_was_known_ends_nothing() {
         sandbox: None,
         transcript: None,
         turn_gen: Some(NO_SESSION_GEN),
+        base: None,
+        arrival: None,
     });
     assert!(e.session(&lab.sid).unwrap().rc);
+}
+
+#[test]
+fn an_rc_on_typed_before_an_rc_off_but_handled_after_it_leaves_rc_off() {
+    let lab = Lab::new();
+    let mut e = engine();
+    let mut w = lab.on_and_wait(&mut e);
+    lab.deliver(&mut e, &mut w, "go").unwrap();
+    let typed = |prompt: &str, turn: &str, arrival: u64| {
+        let mut input = lab.input("user_prompt_submit_on");
+        input["prompt"] = json!(prompt);
+        input["turn_id"] = json!(turn);
+        HookCall {
+            agent: Agent::Codex,
+            event: "UserPromptSubmit".into(),
+            input,
+            diff: None,
+            diff_token: None,
+            sandbox: None,
+            transcript: None,
+            turn_gen: None,
+            base: None,
+            arrival: Some(arrival),
+        }
+    };
+    let first = next_arrival();
+    let second = next_arrival();
+    // Later turns than the current one: `$rca:on`, then `$rca:off`, handled the other way.
+    let on = typed("$rca:on", "01a27877-0000-7000-8000-000000000001", first);
+    let off = typed("$rca:off", "01a27877-0000-7000-8000-000000000002", second);
+    e.hook(off);
+    assert!(!e.session(&lab.sid).unwrap().rc);
+    let out = done(e.hook(on)).unwrap();
+    assert_eq!(out["decision"], "block");
+    assert!(
+        out["reason"].as_str().unwrap().contains("still off"),
+        "{out}"
+    );
+    assert!(!e.session(&lab.sid).unwrap().rc, "rc stays off");
+
+    // Within one turn, the order they arrived in tells.
+    for prompt in ["$rca:off", "$rca:on"] {
+        lab.hook_with(
+            &mut e,
+            "user_prompt_submit_on",
+            json!({"prompt": prompt, "turn_id": "01a27877-0000-7000-8000-000000000003"}),
+        );
+    }
+    assert!(
+        e.session(&lab.sid).unwrap().rc,
+        "an rc on typed after it applies"
+    );
 }

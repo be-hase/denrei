@@ -264,6 +264,7 @@ mod tests {
 
     /// A taken name is reported, not renamed.
     #[tokio::test]
+    #[ignore = "relies on the system mDNS responder probing within fixed times, which fails under load; run with --ignored"]
     async fn a_taken_tag_fails() {
         let name = format!("rca-test-{}", std::process::id());
         let mut first = Registration::new(&name, "_rca-test._tcp", 9, ()).unwrap();

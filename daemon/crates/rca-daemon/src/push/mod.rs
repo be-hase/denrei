@@ -997,7 +997,7 @@ impl PushService {
         };
         let t = msg.get("t").and_then(Value::as_str).unwrap_or_default();
         match t {
-            "cmd" => self.sealed_command(&device, &msg),
+            "cmd" => self.sealed_command(&device, &msg).await,
             "push.addresses" | "address.ack" => {
                 if self.fresh_signal(&device.name, &msg) {
                     self.signal(&device, t, &msg).await;
@@ -1095,7 +1095,7 @@ impl PushService {
     }
 
     /// Runs a command from a sealed push through the device command path.
-    fn sealed_command(&self, device: &DeviceRec, msg: &Value) {
+    async fn sealed_command(&self, device: &DeviceRec, msg: &Value) {
         let Some(command_id) = msg
             .get("command_id")
             .and_then(Value::as_str)
@@ -1112,15 +1112,25 @@ impl PushService {
             .and_then(Value::as_str)
             .map(|o| crate::util::truncate_chars(o, 40))
             .unwrap_or_default();
+        let received = now_ms();
+        let parsed = serde_json::from_value::<ClientMessage>(msg.clone());
+        // An allow is checked against the files its request was shown for, outside the lock.
+        let check = match &parsed {
+            Ok(ClientMessage::Cmd(cmd)) if self.same_enrollment(&self.engine(), device) => {
+                crate::control::base_check(&self.0.engine, cmd).await
+            }
+            _ => None,
+        };
         let mut e = self.engine();
         // Revoked or paired anew meanwhile: nothing runs.
         if !self.same_enrollment(&e, device) {
             return;
         }
-        let result = match serde_json::from_value::<ClientMessage>(msg.clone()) {
+        let result = match parsed {
             Ok(ClientMessage::Cmd(mut cmd)) => {
                 cmd.id = None;
-                e.sealed_command(device, &cmd, now_ms())
+                e.set_base_check(check);
+                e.sealed_command(device, &cmd, received)
             }
             _ => {
                 let refusal = match op.as_str() {

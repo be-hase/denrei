@@ -461,6 +461,93 @@ fn a_dropped_approval_gives_back_the_withdrawal_it_displaced() {
 }
 
 #[test]
+fn an_approval_that_may_have_been_delivered_still_lets_the_withdrawal_it_displaced_go() {
+    let mut p = Planner::default();
+    let a = p.observe(&approval(1, 1), true).unwrap();
+    p.enqueue("d", &a, 100);
+    let sent = p.take_due(100).remove(0).1;
+    p.sent("d", &sent, 100);
+    let wa = p.observe(&resolved(2, 1), true).unwrap();
+    p.enqueue("d", &wa, 101);
+    let b = p.observe(&approval(3, 2), true).unwrap();
+    p.enqueue("d", &b, 102);
+    let due = p.take_due(110);
+    assert_eq!(due[0].1.n(), Some(2));
+    // The gateway failed or didn't answer: B may be on the device, or A still is.
+    assert_eq!(p.maybe_sent("d", &due[0].1, 110), Some(2));
+    assert_eq!(p.shown_in("d", S), Some(2), "B is withdrawn when resolved");
+    let due = p.take_due(110);
+    assert_eq!(
+        (due[0].1.kind, due[0].1.n()),
+        (AlertKind::Resolved, Some(1)),
+        "A's withdrawal goes"
+    );
+    p.sent("d", &due[0].1, 110);
+    // It replaced B, if B was there: B is sent again.
+    assert_eq!(p.next_due(), Some(110 + COALESCE));
+    let due = p.take_due(110 + COALESCE);
+    assert_eq!(
+        (due[0].1.kind, due[0].1.n()),
+        (AlertKind::Approval, Some(2))
+    );
+
+    // Resolved before it is sent again: nothing more goes (A's withdrawal replaced it).
+    let mut p = Planner::default();
+    p.shown("d", S, 1);
+    let wa = p.observe(&resolved(2, 1), true).unwrap();
+    p.enqueue("d", &wa, 100);
+    let b = p.observe(&approval(3, 2), true).unwrap();
+    p.enqueue("d", &b, 100);
+    let t = p.take_due(100).remove(0).1;
+    p.maybe_sent("d", &t, 100);
+    let w = p.take_due(100).remove(0).1;
+    p.sent("d", &w, 100);
+    let wb = p.observe(&resolved(4, 2), true).unwrap();
+    p.enqueue("d", &wb, 101);
+    assert!(p.take_due(200).is_empty());
+    assert!(p.shown_approvals().is_empty());
+}
+
+#[test]
+fn a_decision_that_never_reached_the_agent_corrects_its_withdrawal_once() {
+    let mut p = Planner::default();
+    p.shown("d", S, 1);
+    let w = p.observe(&resolved(2, 1), true).unwrap();
+    p.enqueue("d", &w, 100);
+    let t = p.take_due(100).remove(0).1;
+    p.sent("d", &t, 100);
+    // "Allowed from iPhone" was sent; the hook was gone.
+    let expired = ev(
+        3,
+        EventBody::ApprovalResolved {
+            n: 1,
+            decision: ApprovalResolution::Expired,
+            by: None,
+        },
+    );
+    let c = p.observe(&expired, true).unwrap();
+    p.enqueue("d", &c, 101);
+    let due = p.take_due(200);
+    assert_eq!(due.len(), 1, "the correction goes");
+    p.sent("d", &due[0].1, 200);
+    // Nothing more for it.
+    p.enqueue("d", &c, 201);
+    assert!(p.take_due(300).is_empty());
+    // Nor after a newer approval was shown.
+    let mut p = Planner::default();
+    p.shown("d", S, 1);
+    p.enqueue("d", &w, 100);
+    let t = p.take_due(100).remove(0).1;
+    p.sent("d", &t, 100);
+    let b = p.observe(&approval(4, 2), true).unwrap();
+    p.enqueue("d", &b, 120);
+    let t = p.take_due(120).remove(0).1;
+    p.sent("d", &t, 120);
+    p.enqueue("d", &c, 121);
+    assert!(p.take_due(300).is_empty());
+}
+
+#[test]
 fn a_withdrawal_that_failed_is_tried_again_unless_replaced() {
     let mut p = Planner::default();
     p.shown("d", S, 1);

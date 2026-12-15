@@ -17,13 +17,14 @@ fn input(extra: Value) -> Value {
     v
 }
 
-/// Runs a hook as the control socket does, reading the transcript first if the engine
-/// wants it.
+/// Runs a hook as the control socket does, reading the transcript and the files a
+/// permission request would edit first if the engine wants them.
 fn hook(e: &mut Engine, event: &str, extra: Value) -> HookReply {
     let input = input(extra);
     let transcript = e
         .transcript_wanted(Agent::Claude, event, &input)
         .map(transcript::Want::read);
+    let base = read_base(e, Agent::Claude, event, &input);
     e.hook(HookCall {
         agent: Agent::Claude,
         event: event.into(),
@@ -33,7 +34,31 @@ fn hook(e: &mut Engine, event: &str, extra: Value) -> HookReply {
         sandbox: None,
         transcript,
         turn_gen: None,
+        base,
+        arrival: None,
     })
+}
+
+/// The state of the files a permission request would edit, read as the control socket
+/// reads it.
+fn read_base(e: &Engine, agent: Agent, event: &str, input: &Value) -> Option<crate::diff::Base> {
+    e.base_wanted(agent, event, input).then(|| {
+        crate::diff::edit_base(
+            input["tool_name"].as_str().unwrap_or_default(),
+            &input["tool_input"],
+            input["cwd"].as_str(),
+        )
+    })
+}
+
+/// Runs a device command as the control socket does, checking an allow's files first.
+fn command(e: &mut Engine, device: &str, cmd: &Command) -> CommandResult {
+    let check = e.base_to_check(cmd).map(|mut c| {
+        c.run();
+        c
+    });
+    e.set_base_check(check);
+    e.command(device, cmd)
 }
 
 fn done(r: HookReply) -> Option<Value> {
@@ -990,6 +1015,8 @@ fn an_idle_prompt_read_during_a_newer_turn_is_dropped() {
         sandbox: None,
         transcript: None,
         turn_gen,
+        base: None,
+        arrival: None,
     };
     e.hook(call(Some(arrived)));
     assert!(!idle_notice(&drain(&mut events)));
@@ -1088,6 +1115,8 @@ fn a_stop_from_before_a_newer_turn_is_ignored() {
         sandbox: None,
         transcript: None,
         turn_gen: Some(arrived),
+        base: None,
+        arrival: None,
     });
     assert!(matches!(reply, HookReply::Done(None)));
     assert_eq!(turn(&e), TurnState::Running);
@@ -1126,6 +1155,8 @@ fn a_stop_from_before_a_newer_turn_leaves_its_stop_after_rc_off() {
         sandbox: None,
         transcript: None,
         turn_gen: Some(arrived),
+        base: None,
+        arrival: None,
     });
     assert!(matches!(reply, HookReply::Done(None)));
     assert_eq!(turn(&e), TurnState::Stopping);
@@ -1179,6 +1210,8 @@ fn a_permission_request_read_while_a_newer_turn_began_is_left_to_the_pc() {
         sandbox: None,
         transcript: None,
         turn_gen: Some(arrived),
+        base: None,
+        arrival: None,
     });
     assert!(matches!(reply, HookReply::Done(None)));
     assert!(e.sessions[SID].approvals.is_empty());
@@ -1237,6 +1270,8 @@ fn a_stop_denies_a_tool_hook_whose_turn_is_unclear() {
             sandbox: None,
             transcript: None,
             turn_gen: Some(arrived),
+            base: None,
+            arrival: None,
         });
         let out = done(reply).expect("denied");
         assert!(out.to_string().contains("deny"), "{event}: {out}");
@@ -1451,7 +1486,7 @@ fn a_decision_bound_to_a_digest_applies_only_to_that_input() {
                 assert_ne!(digest.as_deref(), Some(input_digest(&input).as_str()));
                 assert_eq!(
                     digest.as_deref(),
-                    Some(approval_digest(&input, Some(&rules)).as_str())
+                    Some(approval_digest(&input, Some(&rules), None).as_str())
                 );
                 digest
             }
@@ -1474,6 +1509,184 @@ fn a_decision_bound_to_a_digest_applies_only_to_that_input() {
     assert_eq!(turn(&e), TurnState::AwaitingApproval);
     assert!(decide(&mut e, &digest).ok);
     assert_eq!(turn(&e), TurnState::Running);
+}
+
+/// A permission request to edit `path`, and its digest.
+fn edit_request(
+    e: &mut Engine,
+    events: &mut broadcast::Receiver<Event>,
+    path: &str,
+) -> (PermWait, String) {
+    let p = match hook(
+        e,
+        "PermissionRequest",
+        json!({"tool_name": "Edit", "tool_input": {"file_path": path, "old_string": "a", "new_string": "b"}}),
+    ) {
+        HookReply::PermWait(p) => p,
+        _ => panic!("expected an approval wait"),
+    };
+    let digest = drain(events)
+        .into_iter()
+        .find_map(|b| match b {
+            EventBody::ApprovalRequested { digest, input, .. } => {
+                // The files' state is bound too, but not shown.
+                assert_ne!(digest.as_deref(), Some(input_digest(&input).as_str()));
+                digest
+            }
+            _ => None,
+        })
+        .expect("a digest");
+    (p, digest)
+}
+
+fn allow(e: &mut Engine, n: i64, digest: &str) -> CommandResult {
+    command(
+        e,
+        "dev",
+        &cmd(CommandOp::ApprovalDecide {
+            s: SID.into(),
+            n,
+            decision: Decision::Allow,
+            reason: None,
+            digest: Some(digest.into()),
+        }),
+    )
+}
+
+#[test]
+fn an_allow_of_an_edit_holds_only_for_the_file_as_it_was_shown() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.txt");
+    let file = path.to_str().unwrap();
+    std::fs::write(&path, "a\n").unwrap();
+    let mut e = engine();
+    let mut events = e.subscribe();
+    let mut w = on_and_wait(&mut e);
+    deliver(&mut e, &mut w, "go");
+
+    // Unchanged: the allow goes through.
+    let (mut p, digest) = edit_request(&mut e, &mut events, file);
+    assert!(allow(&mut e, 1, &digest).ok);
+    e.commit();
+    assert!(matches!(p.rx.try_recv(), Ok(PermOutcome::Allow { .. })));
+
+    // Changed after it was shown: refused, and handed to the PC.
+    let (mut p, digest) = edit_request(&mut e, &mut events, file);
+    std::fs::write(&path, "a\nc\n").unwrap();
+    let r = allow(&mut e, 2, &digest);
+    assert_eq!(r.code.as_deref(), Some("changed"), "{r:?}");
+    assert!(drain(&mut events).iter().any(|b| matches!(
+        b,
+        EventBody::ApprovalResolved {
+            n: 2,
+            decision: ApprovalResolution::HandedBack,
+            ..
+        }
+    )));
+    e.commit();
+    assert!(p.rx.try_recv().is_err(), "no decision reaches the hook");
+    // A deny still applies to a request open on devices.
+    let (mut p, _) = edit_request(&mut e, &mut events, file);
+    std::fs::remove_file(&path).unwrap();
+    let r = command(
+        &mut e,
+        "dev",
+        &cmd(CommandOp::ApprovalDecide {
+            s: SID.into(),
+            n: 3,
+            decision: Decision::Deny,
+            reason: None,
+            digest: None,
+        }),
+    );
+    assert!(r.ok, "{r:?}");
+    e.commit();
+    assert!(matches!(p.rx.try_recv(), Ok(PermOutcome::Deny { .. })));
+
+    // A file created after a request to write a new one was shown: refused too.
+    let (_p, digest) = edit_request(&mut e, &mut events, file);
+    std::fs::write(&path, "x").unwrap();
+    assert_eq!(allow(&mut e, 4, &digest).code.as_deref(), Some("changed"));
+}
+
+#[test]
+fn a_decision_whose_hook_went_away_is_shown_as_no_longer_waiting() {
+    let mut e = engine();
+    let mut events = e.subscribe();
+    let mut w = on_and_wait(&mut e);
+    deliver(&mut e, &mut w, "go");
+    let p = permission(&mut e, "t1", "make");
+    let decide = |e: &mut Engine, n| {
+        command(
+            e,
+            "dev",
+            &cmd(CommandOp::ApprovalDecide {
+                s: SID.into(),
+                n,
+                decision: Decision::Allow,
+                reason: None,
+                digest: None,
+            }),
+        )
+    };
+    assert!(decide(&mut e, 1).ok);
+    drain(&mut events);
+    // The hook's end handled after the decision.
+    e.approval_wait_ended(SID, p.key, CloseReason::HookLost);
+    let evs = drain(&mut events);
+    assert!(
+        evs.iter().any(|b| matches!(
+            b,
+            EventBody::ApprovalResolved {
+                n: 1,
+                decision: ApprovalResolution::Expired,
+                by: None
+            }
+        )),
+        "{evs:?}"
+    );
+    // Once only.
+    e.decision_undelivered(SID, p.key);
+    assert!(drain(&mut events).is_empty());
+    // One the hook took stays as decided.
+    let p = permission(&mut e, "t2", "make test");
+    assert!(decide(&mut e, 2).ok);
+    e.decision_delivered(p.key);
+    drain(&mut events);
+    e.decision_undelivered(SID, p.key);
+    assert!(drain(&mut events).is_empty());
+}
+
+#[test]
+fn an_allow_of_an_edit_whose_file_was_not_read_fails() {
+    let mut e = engine();
+    let mut events = e.subscribe();
+    let mut w = on_and_wait(&mut e);
+    deliver(&mut e, &mut w, "go");
+    // As when no read finished in time.
+    let reply = e.hook(HookCall {
+        agent: Agent::Claude,
+        event: "PermissionRequest".into(),
+        input: input(
+            json!({"tool_name": "Write", "tool_input": {"file_path": "/w/a.txt", "content": "x"}}),
+        ),
+        diff: None,
+        diff_token: None,
+        sandbox: None,
+        transcript: None,
+        turn_gen: None,
+        base: None,
+        arrival: None,
+    });
+    assert!(matches!(reply, HookReply::PermWait(_)));
+    let digest = drain(&mut events)
+        .into_iter()
+        .find_map(|b| match b {
+            EventBody::ApprovalRequested { digest, .. } => digest,
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(allow(&mut e, 1, &digest).code.as_deref(), Some("changed"));
 }
 
 #[test]
@@ -1691,6 +1904,8 @@ fn the_transcript_is_read_outside_the_engine() {
         sandbox: None,
         transcript: Some(stale),
         turn_gen: None,
+        base: None,
+        arrival: None,
     });
     assert!(texts(&drain(&mut events)).is_empty());
 
@@ -1706,6 +1921,8 @@ fn the_transcript_is_read_outside_the_engine() {
         sandbox: None,
         transcript: None,
         turn_gen: None,
+        base: None,
+        arrival: None,
     });
     hook(&mut e, "Stop", json!({"last_assistant_message": "on"}));
     hook(

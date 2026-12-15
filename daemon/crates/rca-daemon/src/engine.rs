@@ -50,6 +50,79 @@ pub struct HookCall {
     /// The session's turn generation when the hook arrived, before those reads
     /// (`hook_turn_gen`); `None` when not known.
     pub turn_gen: Option<i64>,
+    /// A permission request for a file edit: the files it would change, as read (with the
+    /// diff, from the same bytes) outside the lock. `None` when not read (in time).
+    pub base: Option<crate::diff::Base>,
+    /// When the hook arrived (`next_arrival`), before anything was read for it; `None`:
+    /// as it is handled.
+    pub arrival: Option<u64>,
+}
+
+/// A stamp in the order hooks arrive at the daemon.
+pub fn next_arrival() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// An rca command's place: the turn it was typed in, and when its hook arrived.
+type CmdStamp = (Option<String>, u64);
+
+/// Whether rca command `b` was typed after `a`: by Codex turn ids where both are known and
+/// differ, else in the order their hooks arrived.
+fn typed_after(a: &CmdStamp, b: &CmdStamp) -> bool {
+    if let (Some(x), Some(y)) = (&a.0, &b.0)
+        && x != y
+        && let Some(newer) = turn_newer(x, y)
+    {
+        return newer;
+    }
+    b.1 > a.1
+}
+
+/// The files an approved edit would change, as they were when the request was shown. An
+/// allow is refused if they no longer are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileBase {
+    Files(crate::diff::Base),
+    /// Not read (in time): no allow can be bound to them.
+    Unknown,
+}
+
+impl FileBase {
+    fn digest_value(&self) -> Value {
+        match self {
+            FileBase::Files(b) => json!(b),
+            FileBase::Unknown => json!("unknown"),
+        }
+    }
+
+    /// Whether every file is still as it was. Reads them: done outside the engine lock
+    /// (`Engine::base_to_check`).
+    pub fn holds(&self) -> bool {
+        match self {
+            FileBase::Files(b) => b
+                .iter()
+                .all(|(path, state)| crate::diff::file_state(path) == *state),
+            FileBase::Unknown => false,
+        }
+    }
+}
+
+/// An allow's check of its approval's files, made outside the lock right before the
+/// command runs (`Engine::base_to_check`, `Engine::set_base_check`).
+#[derive(Debug, Clone)]
+pub struct BaseCheck {
+    sid: String,
+    n: i64,
+    base: FileBase,
+    holds: bool,
+}
+
+impl BaseCheck {
+    /// Reads the files (blocking).
+    pub fn run(&mut self) {
+        self.holds = self.base.holds();
+    }
 }
 
 /// A rollout path and the sandbox read from it.
@@ -159,6 +232,8 @@ struct Approval {
     tx: Option<oneshot::Sender<PermOutcome>>,
     /// The digest of the masked input devices were shown (`approval.requested`).
     digest: Option<String>,
+    /// A file edit: its files when the request was shown.
+    base: Option<FileBase>,
 }
 
 /// Codex: what becomes of a device's allow after its final check (`finish_allow`).
@@ -229,6 +304,9 @@ pub struct Session {
     conn_seq: i64,
     /// Codex: the turn an `Interrupt` ended (in memory), whose late `Stop` ends nothing.
     interrupted: Option<String>,
+    /// The latest rc off typed at the PC (in memory): an rc on typed before it, handled
+    /// late, doesn't undo it.
+    rc_off_typed: Option<CmdStamp>,
 }
 
 impl Session {
@@ -252,6 +330,7 @@ impl Session {
             bound: HashSet::new(),
             conn_seq: 0,
             interrupted: None,
+            rc_off_typed: None,
         }
     }
 
@@ -337,8 +416,17 @@ pub struct Engine {
     hook_transcript: Option<transcript::Reading>,
     /// The turn generation when the current hook arrived (`HookCall::turn_gen`).
     hook_turn_gen: Option<i64>,
+    /// When the current hook arrived (`HookCall::arrival`).
+    hook_arrival: u64,
     /// Codex: the current `Stop` ended the turn without the instruction handed to it.
     hook_discarded: bool,
+    /// The base of the approval being shown, for its digest (`emit`).
+    approval_base: Option<Value>,
+    /// The current command's check of an approval's files (`set_base_check`).
+    base_checked: Option<BaseCheck>,
+    /// Device decisions on their way to their hooks, by approval key: what was recorded,
+    /// until the hook took it (`decision_delivered`, `decision_undelivered`).
+    handed_over: VecDeque<(u64, i64, ApprovalRec)>,
     /// Events made while recovering from a restart, before anything could follow them.
     recovered: Vec<Event>,
     channels: notify::Channels,
@@ -568,7 +656,11 @@ impl Engine {
             hook_sandbox: None,
             hook_transcript: None,
             hook_turn_gen: None,
+            hook_arrival: 0,
             hook_discarded: false,
+            approval_base: None,
+            base_checked: None,
+            handed_over: VecDeque::new(),
             recovered: Vec::new(),
             channels: notify::Channels::default(),
             store_failed: false,
@@ -740,7 +832,11 @@ impl Engine {
                     ..
                 } = &mut m
                 {
-                    *digest = Some(approval_digest(input, session_rules.as_ref()));
+                    *digest = Some(approval_digest(
+                        input,
+                        session_rules.as_ref(),
+                        self.approval_base.take().as_ref(),
+                    ));
                 }
                 ev.body = m
             }
@@ -1126,9 +1222,11 @@ impl Engine {
             digest: None,
         };
         let rec = Self::approval_rec(sid, a, "pending");
+        self.approval_base = a.base.as_ref().map(FileBase::digest_value);
         self.dirty.insert(sid.to_owned());
         self.ops.push(StoreOp::Approval(rec));
         self.emit(sid, body);
+        self.approval_base = None;
         // The digest of the input as devices see it, masked (computed in `emit`).
         let digest = match self.pending_events.last().map(|e| &e.body) {
             Some(EventBody::ApprovalRequested { digest, .. }) => digest.clone(),
@@ -1241,7 +1339,10 @@ impl Engine {
             sandbox,
             transcript,
             turn_gen,
+            base,
+            arrival,
         } = call;
+        self.hook_arrival = arrival.unwrap_or_else(next_arrival);
         self.hook_transcript = transcript;
         self.hook_turn_gen = turn_gen;
         self.hook_discarded = false;
@@ -1312,7 +1413,7 @@ impl Engine {
             }
             "PreToolUse" => HookReply::Done(self.on_pre_tool(&sid, &input, diff)),
             "PostToolUse" => HookReply::Done(self.on_post_tool(&sid, &input)),
-            "PermissionRequest" => self.on_permission_request(&sid, &input, diff),
+            "PermissionRequest" => self.on_permission_request(&sid, &input, diff, base),
             "Stop" => self.on_stop(&sid, &input),
             "Interrupt" => {
                 self.on_interrupt(&sid, &input);
@@ -1353,6 +1454,14 @@ impl Engine {
             return None;
         }
         self.diff_token(&sid)
+    }
+
+    /// Whether a hook is a permission request for a file edit of a session under remote
+    /// control, so the state of its files is read for it (`HookCall::base`).
+    pub fn base_wanted(&self, agent: Agent, event: &str, input: &Value) -> bool {
+        event == "PermissionRequest"
+            && crate::diff::edits_files(s_str(input, "tool_name").unwrap_or_default())
+            && session_key(agent, input).is_some_and(|sid| self.rc_is_on(&sid))
     }
 
     fn rc_is_on(&self, sid: &str) -> bool {
@@ -1580,7 +1689,8 @@ impl Engine {
         };
         match &check {
             AllowCheck::Allow => {
-                self.ops.push(StoreOp::Approval(a.rec));
+                self.ops.push(StoreOp::Approval(a.rec.clone()));
+                self.handing_over(key, a.n, a.rec);
                 self.emit(
                     sid,
                     EventBody::ApprovalResolved {
@@ -1599,7 +1709,8 @@ impl Engine {
                     reason: None,
                     ..a.rec
                 };
-                self.ops.push(StoreOp::Approval(rec));
+                self.ops.push(StoreOp::Approval(rec.clone()));
+                self.handing_over(key, a.n, rec);
                 self.emit(
                     sid,
                     EventBody::ApprovalResolved {
@@ -1853,6 +1964,35 @@ impl Engine {
             }
             if let Some(p) = &dedup {
                 self.handled_commands.insert(sid.to_owned(), p.clone());
+            }
+            // Hooks of commands typed one after the other can be handled out of order (an
+            // rc on reads the sandbox first): an rc on typed before the latest rc off, or
+            // that can't be told to be after it, leaves rc off.
+            let stamp = (pid.clone(), self.hook_arrival);
+            if let Some(s) = self.sessions.get_mut(sid) {
+                match cmd {
+                    RcaCommand::Off => {
+                        if s.rc_off_typed
+                            .as_ref()
+                            .is_none_or(|o| typed_after(o, &stamp))
+                        {
+                            s.rc_off_typed = Some(stamp);
+                        }
+                    }
+                    RcaCommand::On => {
+                        if s.rc_off_typed
+                            .as_ref()
+                            .is_some_and(|o| !typed_after(o, &stamp))
+                        {
+                            tracing::info!(sid, "ignored an rc on typed before an rc off");
+                            return block(format!(
+                                "rca: still off: {} was typed after this.",
+                                spelled(agent, "off")
+                            ));
+                        }
+                    }
+                    RcaCommand::Status => {}
+                }
             }
             return match cmd {
                 RcaCommand::On => self.cmd_on(agent, sid, event, input),
@@ -2223,6 +2363,7 @@ impl Engine {
         sid: &str,
         input: &Value,
         diff: Option<String>,
+        base: Option<crate::diff::Base>,
     ) -> HookReply {
         let Some(s) = self.sessions.get(sid) else {
             return HookReply::Done(None);
@@ -2334,6 +2475,7 @@ impl Engine {
                 device_open: false,
                 tx: None,
                 digest: None,
+                base: None,
             });
             let why = if crowded {
                 "too many requests waiting on devices"
@@ -2368,6 +2510,9 @@ impl Engine {
         if let Some(rec) = s.make_room() {
             self.ops.push(StoreOp::Approval(rec));
         }
+        // An allow is bound to the files as they were read, or fails if they weren't.
+        let base = crate::diff::edits_files(&tool)
+            .then(|| base.map_or(FileBase::Unknown, FileBase::Files));
         s.approvals.push(Approval {
             key,
             n: None,
@@ -2385,6 +2530,7 @@ impl Engine {
             device_open: true,
             tx: Some(tx),
             digest: None,
+            base,
         });
         self.show_next_approval(sid);
         HookReply::PermWait(PermWait {
@@ -2397,7 +2543,57 @@ impl Engine {
     }
 
     /// The device-side wait of an approval ended without a decision.
+    /// A device's decision of approval `n` (its hook waiting with `key`) is on its way.
+    fn handing_over(&mut self, key: u64, n: i64, rec: ApprovalRec) {
+        // Hooks are handed theirs within moments; few can be under way at once.
+        if self.handed_over.len() >= 64 {
+            self.handed_over.pop_front();
+        }
+        self.handed_over.push_back((key, n, rec));
+    }
+
+    /// The hook waiting with `key` took the device's decision.
+    pub fn decision_delivered(&mut self, key: u64) {
+        self.handed_over.retain(|(k, _, _)| *k != key);
+    }
+
+    /// The hook waiting with `key` went away as the device's decision was handed to it:
+    /// the agent asks at the PC, or has its answer from there. What was recorded and
+    /// shown as the device's decision is corrected.
+    pub fn decision_undelivered(&mut self, sid: &str, key: u64) {
+        let Some(pos) = self.handed_over.iter().position(|(k, _, _)| *k == key) else {
+            return;
+        };
+        let (_, n, rec) = self.handed_over.remove(pos).expect("found");
+        if rec.session_id != sid {
+            return;
+        }
+        tracing::info!(sid, n, "a device's decision didn't reach its hook");
+        let rec = ApprovalRec {
+            status: "expired",
+            device_open: false,
+            decided_by: None,
+            decision: None,
+            reason: None,
+            ..rec
+        };
+        self.ops.push(StoreOp::Approval(rec));
+        self.emit(
+            sid,
+            EventBody::ApprovalResolved {
+                n,
+                decision: ApprovalResolution::Expired,
+                by: None,
+            },
+        );
+        self.commit();
+    }
+
     pub fn approval_wait_ended(&mut self, sid: &str, key: u64, reason: CloseReason) {
+        if reason == CloseReason::HookLost {
+            // A device's decision may have come just before.
+            self.decision_undelivered(sid, key);
+        }
         let Some(s) = self.sessions.get_mut(sid) else {
             return;
         };
@@ -3003,6 +3199,53 @@ impl Engine {
         cmd: &Command,
         refusal: Option<CommandResult>,
     ) -> CommandResult {
+        let result = self.run_command_checked(device, device_id, cmd, refusal);
+        // Only ever for the command it was made for.
+        self.base_checked = None;
+        result
+    }
+
+    /// The files an allow in `cmd` is bound to, if it is one: read them (`BaseCheck::run`)
+    /// outside the lock, then hand the check to `set_base_check` right before the command.
+    pub fn base_to_check(&self, cmd: &Command) -> Option<BaseCheck> {
+        let CommandOp::ApprovalDecide {
+            s: sid,
+            n,
+            decision,
+            ..
+        } = &cmd.op
+        else {
+            return None;
+        };
+        if *decision == Decision::Deny {
+            return None;
+        }
+        let a = self
+            .sessions
+            .get(sid)?
+            .approvals
+            .iter()
+            .find(|a| a.n == Some(*n) && a.device_open)?;
+        Some(BaseCheck {
+            sid: sid.clone(),
+            n: *n,
+            base: a.base.clone()?,
+            holds: false,
+        })
+    }
+
+    /// The check `base_to_check` asked for, made; for the next command only.
+    pub fn set_base_check(&mut self, check: Option<BaseCheck>) {
+        self.base_checked = check;
+    }
+
+    fn run_command_checked(
+        &mut self,
+        device: &str,
+        device_id: Option<&str>,
+        cmd: &Command,
+        refusal: Option<CommandResult>,
+    ) -> CommandResult {
         let storage_error = |cmd: &Command| {
             let mut r = CommandResult::err(
                 &cmd.command_id,
@@ -3394,7 +3637,32 @@ impl Engine {
                 "the session now runs without a sandbox, so rc was turned off; answer it at the PC",
             );
         }
+        // An allow of a file edit holds only for the files as they were shown: the diff of
+        // one changed since is not what the user saw. Checked outside the lock right before
+        // this command (`base_to_check`); read here only if it wasn't.
+        let checked = self.base_checked.take();
         let s = self.sessions.get_mut(sid).expect("checked");
+        if decision != Decision::Deny
+            && let Some(pos) = s.approvals.iter().position(|a| a.n == Some(n))
+            && let Some(base) = s.approvals[pos].base.clone()
+        {
+            let holds = match checked {
+                Some(c) if c.sid == sid && c.n == n && c.base == base => c.holds,
+                _ => base.holds(),
+            };
+            if !holds {
+                self.hand_back_approvals(sid);
+                return CommandResult::err(
+                    id,
+                    "changed",
+                    "the file changed since this request was shown; answer it at the PC",
+                );
+            }
+        }
+        let s = self.sessions.get_mut(sid).expect("checked");
+        let Some(pos) = s.approvals.iter().position(|a| a.n == Some(n)) else {
+            return CommandResult::err(id, "closed", "this request is no longer open");
+        };
         let mut a = s.approvals.remove(pos);
         let mut message = None;
         let outcome = match decision {
@@ -3473,7 +3741,8 @@ impl Engine {
                 by: device.to_owned(),
             });
         } else {
-            self.ops.push(StoreOp::Approval(rec));
+            self.ops.push(StoreOp::Approval(rec.clone()));
+            self.handing_over(a.key, n, rec);
             self.emit(
                 sid,
                 EventBody::ApprovalResolved {
@@ -3764,12 +4033,24 @@ pub fn input_digest(input: &Value) -> String {
 }
 
 /// The digest of what an approval shows: its masked input, and with the session rules an
-/// allow for the session grants, `{"input": …, "session_rules": …}`.
-pub fn approval_digest(input: &Value, session_rules: Option<&Value>) -> String {
-    match session_rules {
-        None => input_digest(input),
-        Some(rules) => input_digest(&json!({"input": input, "session_rules": rules})),
+/// allow for the session grants and, for a file edit, the state of its files (kept in the
+/// daemon), `{"input": …, "session_rules": …, "base": …}`.
+pub fn approval_digest(
+    input: &Value,
+    session_rules: Option<&Value>,
+    base: Option<&Value>,
+) -> String {
+    if session_rules.is_none() && base.is_none() {
+        return input_digest(input);
     }
+    let mut v = json!({"input": input});
+    if let Some(rules) = session_rules {
+        v["session_rules"] = rules.clone();
+    }
+    if let Some(base) = base {
+        v["base"] = base.clone();
+    }
+    input_digest(&v)
 }
 
 /// Why a command from a sealed push is refused before it runs, if it is: only the commands
