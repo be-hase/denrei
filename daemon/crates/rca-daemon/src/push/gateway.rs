@@ -69,6 +69,14 @@ impl GatewayError {
         }
     }
 
+    /// The gateway's `error`, for an error status.
+    pub fn message(&self) -> Option<&str> {
+        match self {
+            Self::Status { message, .. } => Some(message),
+            _ => None,
+        }
+    }
+
     pub fn status(&self) -> Option<u16> {
         match self {
             Self::Status { status, .. } => Some(*status),

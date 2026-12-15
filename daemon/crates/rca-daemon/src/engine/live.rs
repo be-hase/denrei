@@ -230,24 +230,38 @@ impl Engine {
                 "activity: 1 to 64 letters, digits and dashes",
             );
         }
+        let known = self.live_activity(device_id, activity);
+        // A reference for this device and session, made in the last hour, that no other
+        // activity took.
+        let fresh_ref = |e: &Self, r: &str| {
+            e.live_starts().into_iter().any(|st| {
+                st.device_id == device_id
+                    && st.ref_id == r
+                    && st.session_id == sid
+                    && st.created_at + LIVE_REF_LIFETIME > now
+                    && st.activity.as_deref().is_none_or(|a| a == activity)
+            })
+        };
         // Ended: no token brings it back, whatever its generation or the session's state.
         // A reference it brings is taken all the same, so it holds no room.
-        if self
-            .live_activity(device_id, activity)
-            .is_some_and(|a| a.ended)
-        {
+        if known.as_ref().is_some_and(|a| a.ended) {
             if let Some(r) = reference
+                && fresh_ref(self, r)
                 && let Err(e) = self.store.claim_live_start(device_id, r, activity)
             {
                 tracing::warn!(error = %e, "cannot keep a Live Activity start");
             }
             return err("ended", "this Live Activity has ended");
         }
-        let Some(s) = self.sessions.get(sid) else {
-            return err("no_session", "unknown session");
-        };
-        if !(s.rec.rc && s.rec.status == SessionStatus::Active) {
-            return err("rc_off", "this session is not connected (rc is off)");
+        // A new activity needs its session rc on; a known one takes new tokens whatever the
+        // session does, so that its end can go to them.
+        if !known.as_ref().is_some_and(|a| a.session_id == sid) {
+            let Some(s) = self.sessions.get(sid) else {
+                return err("no_session", "unknown session");
+            };
+            if !(s.rec.rc && s.rec.status == SessionStatus::Active) {
+                return err("rc_off", "this session is not connected (rc is off)");
+            }
         }
         let (Some(device), Some(host)) = (self.active_device(device_id), self.host_key()) else {
             return err("not_paired", "only paired devices have Live Activities");
@@ -299,20 +313,13 @@ impl Engine {
             return err("bad_request", "this activity shows another session");
         }
         // A reference is taken by one activity, which may send its token again.
-        if let Some(r) = reference {
-            let known = self.live_starts().into_iter().any(|st| {
-                st.device_id == device_id
-                    && st.ref_id == r
-                    && st.session_id == sid
-                    && st.created_at + LIVE_REF_LIFETIME > now
-                    && st.activity.as_deref().is_none_or(|a| a == activity)
-            });
-            if !known {
-                return err(
-                    "bad_ref",
-                    "this Live Activity's reference isn't known (any more)",
-                );
-            }
+        if let Some(r) = reference
+            && !fresh_ref(self, r)
+        {
+            return err(
+                "bad_ref",
+                "this Live Activity's reference isn't known (any more)",
+            );
         }
         // Room: its activities, and those started for it whose tokens haven't come (but
         // this one's).

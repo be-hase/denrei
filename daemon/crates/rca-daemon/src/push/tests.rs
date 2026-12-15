@@ -1662,4 +1662,12 @@ async fn a_4xx_refuses_a_push_and_a_5xx_may_have_sent_it() {
             (_, false) => assert!(matches!(r, Err(SendFailure::Refused(_))), "{r:?}"),
         }
     }
+    // A gateway that can't send yet sent nothing.
+    fx.gw.answer(|path, _| {
+        (path == "/v1/push").then(|| (500, None, json!({"error": "misconfigured"})))
+    });
+    assert!(matches!(
+        fx.push.send_to_device(&d.rec, &msg).await,
+        Err(SendFailure::Unreachable(_))
+    ));
 }

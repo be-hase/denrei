@@ -854,6 +854,8 @@ impl Live {
                 Some((r, _, _)) if r.same(&p) => {}
                 _ => rt.retry = None,
             }
+            // Something else goes now: what was given up before is obsolete.
+            rt.given_up = None;
             rt.in_flight = true;
             let push = push.clone();
             let done = done.clone();
@@ -1243,7 +1245,9 @@ impl PushService {
                     usable
                         && match p {
                             Push::Update { .. } => {
-                                !r.replaced && e.push_prefs(&device.id).live_activity == level
+                                !r.replaced
+                                    && e.push_prefs(&device.id).live_activity == level
+                                    && e.live_session(&r.session_id).is_some_and(|s| s.rc)
                             }
                             Push::End { .. } => r.replaced || end_due(e, &device.id, &r.session_id),
                         }

@@ -1029,6 +1029,10 @@ impl PushService {
                     Err(SendFailure::Refused(e.to_string()))
                 }
                 None if e.apns_refused() == Some(false) => Err(SendFailure::Refused(e.to_string())),
+                // The gateway can't send at all yet: nothing left, so it may go later.
+                None if e.status() == Some(500) && e.message() == Some("misconfigured") => {
+                    Err(SendFailure::Unreachable(e.to_string()))
+                }
                 None if e.apns_refused() == Some(true) => {
                     Err(SendFailure::Unreachable(e.to_string()))
                 }

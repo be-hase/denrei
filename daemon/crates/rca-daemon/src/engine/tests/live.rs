@@ -235,11 +235,15 @@ fn a_remotely_started_activity_needs_its_reference() {
 #[test]
 fn a_token_for_a_session_rc_off_is_refused() {
     let mut s = setup();
+    assert!(s.token("K", 1, None).ok);
     assert!(
         s.e.command("dev", &cmd(CommandOp::SessionRcOff { s: SID.into() }))
             .ok
     );
     assert_eq!(code(&s.token("A", 1, None)), "rc_off");
+    // A known activity still takes a new token: its end may have to go there.
+    let r = s.token("K", 2, None);
+    assert_eq!(r.data, Some(json!({"activity": "K", "gen": 2})));
 }
 
 #[test]
