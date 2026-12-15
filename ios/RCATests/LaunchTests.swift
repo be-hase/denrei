@@ -109,8 +109,10 @@ struct LaunchTests {
 
         // Worktree only for a Git candidate.
         let plain = LaunchCandidate(name: "p", path: "/w/p", lastUsed: 0, git: false)
-        let id = try await host.launch(LaunchRequest(agent: .claude, candidate: plain, worktree: true, prompt: "go"))
-        #expect(id == "k7")
+        var handed = false
+        let id = try await host.launch(
+            LaunchRequest(agent: .claude, candidate: plain, worktree: true, prompt: "go"), handedOff: { handed = true })
+        #expect(id == "k7" && handed)
         #expect(host.launches["k7"]?.state == .starting && host.launches["k7"]?.path == "/w/r")
         let started = try #require(daemon.commands(on: 0, op: "launch.start").first)
         #expect(started["path"] == .string("/w/p") && started["worktree"] == nil && started["prompt"] == .string("go"))
@@ -141,6 +143,13 @@ struct LaunchTests {
         #expect(host.unseenFailures.isEmpty)
         try await host.end(session: "claude:n")
         #expect(daemon.commands(on: 0, op: "session.end").last?["s"] == .string("claude:n"))
+        // No channel: never handed off, so never sent.
+        await host.stop()?.value
+        var handedOffline = false
+        await #expect(throws: ConnectionError.notConnected) {
+            try await host.launch(again, commandID: "offline", handedOff: { handedOffline = true })
+        }
+        #expect(!handedOffline)
     }
 
     @Test func anUnansweredLaunchIsKeptPerHost() throws {

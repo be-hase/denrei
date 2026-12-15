@@ -42,6 +42,11 @@ final class HostConnection: Identifiable {
     private var startedHere: [String] = [] {
         didSet { UserDefaults.standard.set(startedHere, forKey: "launchesStartedHere." + id) }
     }
+    /// Failures of those whose reason was seen or dismissed (the latest 100).
+    private var seenFailures: [String] = [] {
+        didSet { UserDefaults.standard.set(seenFailures, forKey: "launchFailuresSeen." + id) }
+    }
+    private func unseenHere(_ id: String) -> Bool { startedHere.contains(id) && !seenFailures.contains(id) }
     /// Launches shown ended only because nothing said otherwise (`acceptedLaunch`).
     private var inferredEnded: Set<String> = []
     /// The launch New session sent last, while its answer is unknown: kept here, beyond the
@@ -136,6 +141,7 @@ final class HostConnection: Identifiable {
         hostName = host.name
         unansweredLaunch = UnansweredLaunch.stored(UnansweredLaunch.key(host: id))
         startedHere = UserDefaults.standard.stringArray(forKey: "launchesStartedHere." + id) ?? []
+        seenFailures = UserDefaults.standard.stringArray(forKey: "launchFailuresSeen." + id) ?? []
         for failure in [UnseenFailure].stored(UnseenFailure.key(host: id)) ?? [] {
             unseenFailureRecords[failure.id] = failure
             launches[failure.id] = failure.launch
@@ -516,7 +522,7 @@ final class HostConnection: Identifiable {
                 launches[id]?.state = launch.state == .starting ? .failed : .ended
                 if launch.state == .starting {
                     launches[id]?.reason = String(localized: "It ended while this device wasn't connected.")
-                    if startedHere.contains(id), let failed = launches[id] { unseenFailureRecords[id] = UnseenFailure(failed) }
+                    if unseenHere(id), let failed = launches[id] { unseenFailureRecords[id] = UnseenFailure(failed) }
                 }
             }
             offerAddress()
@@ -774,7 +780,11 @@ final class HostConnection: Identifiable {
     func acceptedLaunch(_ launch: Launch, resent: Bool = false) {
         startedSinceWelcome.insert(launch.id)
         if !startedHere.contains(launch.id) { startedHere = Array((startedHere + [launch.id]).suffix(100)) }
-        guard launches[launch.id] == nil else { return }
+        if let known = launches[launch.id] {
+            // Its failure came first (a replay before a retry's stored answer).
+            if known.state == .failed, unseenHere(launch.id) { unseenFailureRecords[launch.id] = UnseenFailure(known) }
+            return
+        }
         var launch = launch
         if let s = sessions.values.first(where: { $0.summary.launchID == launch.id && $0.summary.status != .closed }) {
             // Bound already, and its session listed (rc off, so not in welcome.launches).
@@ -793,6 +803,7 @@ final class HostConnection: Identifiable {
     /// What was kept about launches, when the host is forgotten.
     func forgetLaunches() {
         startedHere = []
+        seenFailures = []
         unseenFailureRecords = [:]
     }
 
@@ -800,7 +811,7 @@ final class HostConnection: Identifiable {
     func sawFailure(_ id: String) {
         unseenFailureRecords[id] = nil
         // Seen: a replay of its failure (a cold start) doesn't bring it back.
-        startedHere.removeAll { $0 == id }
+        if !seenFailures.contains(id) { seenFailures = Array((seenFailures + [id]).suffix(100)) }
     }
 
     private func lateLaunchResult(_ r: CommandResult) {
@@ -823,7 +834,7 @@ final class HostConnection: Identifiable {
         // one it lists, and one it doesn't list has ended since.
         if replaying, launch.active, !startedSinceWelcome.contains(launch.id) { return }
         inferredEnded.remove(launch.id)
-        if launch.state == .failed, startedHere.contains(launch.id), launches[launch.id]?.state != .failed {
+        if launch.state == .failed, unseenHere(launch.id), launches[launch.id]?.state != .failed {
             unseenFailureRecords[launch.id] = UnseenFailure(launch)
         }
         launches[launch.id] = launch
@@ -840,10 +851,18 @@ final class HostConnection: Identifiable {
     /// Sends a command and waits for its result; throws when it fails or the connection ends.
     /// A retry with the same `commandID` gets the same result, and isn't run again.
     @discardableResult
-    func send(_ op: Command.Op, commandID: String = UUIDv7.make(), sentAt: Date = .now) async throws -> CommandResult {
+    /// `handedOff` is called when the command is given to the channel: a command that failed
+    /// without it was never sent.
+    func send(
+        _ op: Command.Op, commandID: String = UUIDv7.make(), sentAt: Date = .now,
+        handedOff: @escaping @MainActor () -> Void = {}
+    ) async throws -> CommandResult {
         let command = Command(op, commandID: commandID, sentAt: sentAt)
         let json = try JSONEncoder().encode(command)
-        let result = try await send(json: { json }, id: command.id ?? command.commandID)
+        let result = try await send(json: {
+            handedOff()
+            return json
+        }, id: command.id ?? command.commandID)
         guard result.ok else { throw CommandFailed(code: result.code, message: result.message) }
         return result
     }
