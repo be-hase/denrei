@@ -18,6 +18,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0005_push_prefs.sql"),
     include_str!("../migrations/0006_alert_shown.sql"),
     include_str!("../migrations/0007_handoffs.sql"),
+    include_str!("../migrations/0008_launches.sql"),
 ];
 
 /// `meta` key of [`Store::session_floor`].
@@ -141,9 +142,32 @@ pub struct ApprovalRec {
     pub expires_at: i64,
 }
 
+/// A launch from a device (docs/spec/02-agent-adapters.md#launching-sessions-from-a-device).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LaunchRec {
+    pub id: String,
+    pub device_id: String,
+    pub device_name: String,
+    pub command_id: String,
+    pub agent: Agent,
+    pub path: String,
+    pub cwd: String,
+    pub worktree: bool,
+    pub prompt: String,
+    pub sent_at: i64,
+    pub state: rca_proto::LaunchState,
+    pub reason: Option<String>,
+    pub short_id: Option<String>,
+    pub session_id: Option<String>,
+    pub exec_pid: Option<i64>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
 #[derive(Debug, Clone)]
 pub enum StoreOp {
     Session(Box<SessionRec>),
+    Launch(Box<LaunchRec>),
     Prompt(PromptRec),
     Approval(ApprovalRec),
     Event(Event),
@@ -217,6 +241,35 @@ impl Store {
         for op in ops {
             match op {
                 StoreOp::Session(s) => upsert_session(&tx, s)?,
+                StoreOp::Launch(l) => {
+                    tx.execute(
+                        "INSERT INTO launches (id, device_id, device_name, command_id, agent, path, cwd, worktree,
+                           prompt, sent_at, state, reason, short_id, session_id, exec_pid, created_at, updated_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+                         ON CONFLICT (id) DO UPDATE SET state = excluded.state, reason = excluded.reason,
+                           short_id = excluded.short_id, session_id = excluded.session_id,
+                           exec_pid = excluded.exec_pid, updated_at = excluded.updated_at",
+                        params![
+                            l.id,
+                            l.device_id,
+                            l.device_name,
+                            l.command_id,
+                            l.agent.as_str(),
+                            l.path,
+                            l.cwd,
+                            l.worktree,
+                            l.prompt,
+                            l.sent_at,
+                            l.state.as_str(),
+                            l.reason,
+                            l.short_id,
+                            l.session_id,
+                            l.exec_pid,
+                            l.created_at,
+                            l.updated_at
+                        ],
+                    )?;
+                }
                 StoreOp::Prompt(p) => {
                     tx.execute(
                         "INSERT INTO prompts (command_id, session_id, device_id, text, attachments, sent_at, received_at, state)
@@ -312,6 +365,48 @@ impl Store {
         )?;
         let rows = stmt.query_map([], session_from_row)?;
         rows.collect()
+    }
+
+    pub fn load_launches(&self) -> rusqlite::Result<Vec<LaunchRec>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, device_id, device_name, command_id, agent, path, cwd, worktree, prompt, sent_at,
+                    state, reason, short_id, session_id, exec_pid, created_at, updated_at
+             FROM launches ORDER BY created_at",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let agent: String = r.get(4)?;
+            let state: String = r.get(10)?;
+            Ok(LaunchRec {
+                id: r.get(0)?,
+                device_id: r.get(1)?,
+                device_name: r.get(2)?,
+                command_id: r.get(3)?,
+                agent: enum_from(&agent)?,
+                path: r.get(5)?,
+                cwd: r.get(6)?,
+                worktree: r.get(7)?,
+                prompt: r.get(8)?,
+                sent_at: r.get(9)?,
+                state: rca_proto::LaunchState::parse(&state)
+                    .unwrap_or(rca_proto::LaunchState::Failed),
+                reason: r.get(11)?,
+                short_id: r.get(12)?,
+                session_id: r.get(13)?,
+                exec_pid: r.get(14)?,
+                created_at: r.get(15)?,
+                updated_at: r.get(16)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    /// Forgets launches that ended before `before` and whose session (if any) is gone.
+    pub fn prune_launches(&mut self, before: i64) -> rusqlite::Result<usize> {
+        self.conn.execute(
+            "DELETE FROM launches WHERE state IN ('failed', 'cancelled', 'ended') AND updated_at < ?1
+               AND (session_id IS NULL OR session_id NOT IN (SELECT id FROM sessions))",
+            [before],
+        )
     }
 
     pub fn queued_prompts(&self) -> rusqlite::Result<Vec<PromptRec>> {

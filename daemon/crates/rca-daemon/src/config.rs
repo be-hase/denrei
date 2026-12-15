@@ -34,6 +34,10 @@ pub const DEFAULT_FILE: &str = r##"# rca configuration (docs/spec/09-setup-and-o
 # stale_threshold = "10m"
 # max_launched = 5
 
+# [launch]
+# claude = "/path/to/claude"    # the agent commands launches run; by default the first found in
+# codex = "/path/to/codex"      # ~/.local/bin, /opt/homebrew/bin, /usr/local/bin, then PATH
+
 # [events]
 # retain_per_session = 5000
 # retain_days = 30
@@ -55,6 +59,11 @@ pub struct Config {
     pub allow_unsafe_modes: bool,
     pub queue_limit: usize,
     pub stale_threshold: Duration,
+    /// Launches that may count at once (`maxLaunched`).
+    pub max_launched: usize,
+    /// `[launch]`: the agent commands launches run, when set.
+    pub claude_bin: Option<std::path::PathBuf>,
+    pub codex_bin: Option<std::path::PathBuf>,
     pub retain_per_session: i64,
     pub redact_extra_patterns: Vec<String>,
     pub host_name: String,
@@ -90,6 +99,9 @@ impl Default for Config {
             allow_unsafe_modes: false,
             queue_limit: 5,
             stale_threshold: Duration::from_secs(10 * 60),
+            max_launched: 5,
+            claude_bin: None,
+            codex_bin: None,
             retain_per_session: 5000,
             redact_extra_patterns: Vec::new(),
             host_name: default_host_name(),
@@ -183,7 +195,16 @@ struct RawConfig {
     #[serde(default)]
     push: RawPush,
     #[serde(default)]
+    launch: RawLaunch,
+    #[serde(default)]
     log: toml::Table,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawLaunch {
+    claude: Option<String>,
+    codex: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -330,7 +351,16 @@ impl Config {
         for p in &raw.redact.extra_patterns {
             regex::Regex::new(p).context("redact.extra_patterns: invalid regular expression")?;
         }
-        let _ = (raw.limits.max_launched, raw.events.retain_days, raw.log);
+        let _ = (raw.events.retain_days, raw.log);
+        let bin = |field: &str, v: Option<String>| -> anyhow::Result<Option<std::path::PathBuf>> {
+            match v {
+                Some(p) if !p.starts_with('/') => bail!("{field}: an absolute path"),
+                Some(p) => Ok(Some(p.into())),
+                None => Ok(None),
+            }
+        };
+        let claude_bin = bin("launch.claude", raw.launch.claude)?;
+        let codex_bin = bin("launch.codex", raw.launch.codex)?;
         let gateway = match raw.push.gateway {
             Some(url) => Some(
                 crate::push::gateway::check_url(&url)
@@ -390,6 +420,13 @@ impl Config {
                 Duration::from_secs(10),
                 MAX_WAIT,
             )?,
+            max_launched: raw
+                .limits
+                .max_launched
+                .unwrap_or(d.max_launched)
+                .clamp(1, 50),
+            claude_bin,
+            codex_bin,
             retain_per_session: raw
                 .events
                 .retain_per_session
@@ -488,7 +525,12 @@ mod tests {
         let item = regex::Regex::new(r"^# (\[[a-z]+\]|[a-z_]+ = )").unwrap();
         let uncommented: String = DEFAULT_FILE
             .lines()
-            .filter(|l| !l.starts_with("# gateway"))
+            // Examples, not defaults.
+            .filter(|l| {
+                !["# gateway", "# claude", "# codex"]
+                    .iter()
+                    .any(|p| l.starts_with(p))
+            })
             .map(|l| {
                 if item.is_match(l) {
                     l.trim_start_matches("# ")

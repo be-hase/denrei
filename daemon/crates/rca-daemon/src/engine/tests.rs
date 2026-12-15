@@ -1955,6 +1955,7 @@ fn a_push_token_stored_with_a_seq_reads_the_same() {
 }
 
 mod codex;
+mod launching;
 
 #[test]
 fn the_transcript_is_read_outside_the_engine() {

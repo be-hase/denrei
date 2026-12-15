@@ -20,13 +20,15 @@ use crate::codex;
 use crate::config::Config;
 use crate::diff;
 use crate::redact::Redactor;
-use crate::store::{ApprovalRec, PromptRec, PromptRowState, SessionRec, Store, StoreOp};
+use crate::store::{ApprovalRec, LaunchRec, PromptRec, PromptRowState, SessionRec, Store, StoreOp};
 use crate::transcript;
 use crate::util::{now_ms, truncate_chars};
 
 pub const STOP_REASON: &str =
     "Stopped from rca. Do not use more tools; report the current state and finish.";
 pub const PREFIX: &str = "[rca] ";
+/// Tool calls in a launch's or a wake's check turn are denied with this.
+pub const CHECK_REASON: &str = "rca launch check: no tools. Reply only 'ready'.";
 const MAX_EVENT_TEXT: usize = 64 * 1024;
 const MAX_CONTEXT_TEXT: usize = 2000;
 const BACKLOG_PAGE: usize = 1000;
@@ -323,6 +325,10 @@ pub struct Session {
     conn_seq: i64,
     /// Codex: the turn an `Interrupt` ended (in memory), whose late `Stop` ends nothing.
     interrupted: Option<String>,
+    /// Launched sessions: the launch (`launches.rs`).
+    launch: Option<rca_proto::LaunchRef>,
+    /// The current turn checks a launch or a wake: not mirrored, and no tools.
+    check_turn: bool,
 }
 
 impl Session {
@@ -346,6 +352,8 @@ impl Session {
             bound: HashSet::new(),
             conn_seq: 0,
             interrupted: None,
+            launch: None,
+            check_turn: false,
         }
     }
 
@@ -362,6 +370,7 @@ impl Session {
             synced: self.rec.synced,
             queue: self.queue.len(),
             last_seq: self.rec.last_seq,
+            launch: self.launch.clone(),
         }
     }
 
@@ -457,6 +466,15 @@ pub struct Engine {
     host_keys: Option<std::sync::Arc<crate::keys::HostKeys>>,
     /// Bumped when the push state changed (see `push.rs`).
     push_changes: tokio::sync::watch::Sender<u64>,
+    /// Launches from devices, by id (`launches.rs`).
+    launches: HashMap<String, launches::Launch>,
+    /// What the launch runner is to do once the state behind it is stored.
+    launch_actions: Vec<crate::launch::Action>,
+    launch_tx: Option<mpsc::UnboundedSender<crate::launch::Action>>,
+    /// What the current launch command read off the lock (`set_launch_reads`).
+    launch_reads: Option<crate::launch::Reads>,
+    /// Where the agents keep their history.
+    locations: crate::launch::Locations,
 }
 
 fn s_str<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
@@ -577,6 +595,8 @@ const ROUTING_KEYS: &[&str] = &[
     "status",
     "turn",
     "digest",
+    "launch",
+    "session",
 ];
 
 fn session_key(agent: Agent, input: &Value) -> Option<String> {
@@ -686,6 +706,11 @@ impl Engine {
             stopped: false,
             host_keys: None,
             push_changes: tokio::sync::watch::Sender::new(0),
+            launches: HashMap::new(),
+            launch_actions: Vec::new(),
+            launch_tx: None,
+            launch_reads: None,
+            locations: crate::launch::Locations::from_env(),
         };
         engine.recover()?;
         engine.recover_enrollment()?;
@@ -818,6 +843,7 @@ impl Engine {
                 s.rec.turn = TurnState::Running;
             }
         }
+        self.recover_launches()?;
         self.recovered = self.pending_events.clone();
         self.commit();
         if self.store_failed {
@@ -936,6 +962,7 @@ impl Engine {
             self.ops.clear();
             self.pending_events.clear();
             self.outbox.clear();
+            self.launch_actions.clear();
             return;
         }
         let dirty: Vec<String> = self.dirty.drain().collect();
@@ -967,11 +994,13 @@ impl Engine {
             self.store_failed = true;
             self.pending_events.clear();
             self.outbox.clear();
+            self.launch_actions.clear();
             return;
         }
         for ev in self.pending_events.drain(..) {
             let _ = self.events.send(ev);
         }
+        self.send_launch_actions();
         for (tx, outcome) in self.outbox.drain(..) {
             let _ = tx.send(outcome);
         }
@@ -1957,6 +1986,7 @@ impl Engine {
         };
         s.inflight.clear();
         s.on_turn = false;
+        s.check_turn = false;
         s.rec.stop_requested = false;
         s.rec.turn_prompt_id = prompt_id(input);
         self.set_turn(sid, TurnState::Running, Some(Origin::Pc));
@@ -1993,6 +2023,12 @@ impl Engine {
     }
 
     fn on_prompt(&mut self, agent: Agent, sid: &str, event: &str, input: &Value) -> Option<Value> {
+        // rca's own prompts: a launch's first prompt, or a Codex wake.
+        if event == "UserPromptSubmit"
+            && let Some(marker) = crate::launch::marker(s_str(input, "prompt").unwrap_or(""))
+        {
+            return self.on_marked(agent, sid, input, marker);
+        }
         let pid = prompt_id(input);
         // Claude sends a command twice (`UserPromptExpansion`, then `UserPromptSubmit`) with
         // one `prompt_id`. Codex has one hook per input, and more input for a running turn
@@ -2112,6 +2148,7 @@ impl Engine {
             let s = self.sessions.get_mut(sid).expect("checked");
             s.inflight.clear();
             s.on_turn = false;
+            s.check_turn = false;
             s.rec.stop_requested = false;
             s.rec.synced = true;
             s.rec.turn_prompt_id = pid;
@@ -2164,6 +2201,39 @@ impl Engine {
                 );
             }
         }
+        let was_on = self.connect(agent, sid, input, reading, Origin::Pc, Surface::Terminal);
+        let devices = match self.channel_count() {
+            0 => "No device is connected right now; instructions sent later will still reach this session.".to_owned(),
+            1 => "1 device is connected.".to_owned(),
+            n => format!("{n} devices are connected."),
+        };
+        let again = if was_on {
+            " (it was already on; reconnected)"
+        } else {
+            ""
+        };
+        let off = spelled(agent, "off");
+        let context = format!(
+            "rca: remote control is now ON for this session{again}. {devices} \
+             For this reply only: answer with exactly one short line confirming that remote control is on, \
+             followed by \"To disconnect, press Esc to leave the wait, then {off}.\" Do not use any tools. \
+             Do not mention remote control in later replies."
+        );
+        Some(json!({"hookSpecificOutput": {"hookEventName": event, "additionalContext": context}}))
+    }
+
+    /// Connects session `sid` from its current hook, as `on` at the PC (`by: Pc`) or a
+    /// launch's binding (`by: Device`): a new epoch, synced, a turn running from `by` that
+    /// isn't mirrored. Creates the session if it is new. Returns whether rc was already on.
+    fn connect(
+        &mut self,
+        agent: Agent,
+        sid: &str,
+        input: &Value,
+        reading: Option<SandboxReading>,
+        by: Origin,
+        surface: Surface,
+    ) -> bool {
         let now = now_ms();
         let cwd = s_str(input, "cwd").unwrap_or("").to_owned();
         let transcript_path = s_str(input, "transcript_path").map(str::to_owned);
@@ -2185,7 +2255,7 @@ impl Engine {
                 agent_session_id,
                 cwd: cwd.clone(),
                 label: None,
-                surface: Surface::Terminal,
+                surface,
                 status: SessionStatus::Active,
                 rc: false,
                 rc_epoch: floor,
@@ -2198,7 +2268,7 @@ impl Engine {
                 delivery_command_id: None,
                 stop_requested: false,
                 approval_seq: floor,
-                created_by: Origin::Pc,
+                created_by: by,
                 created_at: now,
                 last_active_at: now,
                 closed_at: None,
@@ -2229,6 +2299,7 @@ impl Engine {
         s.rec.last_active_at = now;
         s.inflight.clear();
         s.on_turn = true;
+        s.check_turn = false;
         // Read outside the lock before the hook. Without that read, mirroring starts from
         // the end of the transcript as the next hook finds it.
         let (last_prompt, last_reply, offset) = match self.hook_transcript.take() {
@@ -2249,30 +2320,13 @@ impl Engine {
         self.emit(
             sid,
             EventBody::SessionConnected {
-                by: Origin::Pc,
+                by,
                 last_prompt: last_prompt.map(|t| self.clip(&t, MAX_CONTEXT_TEXT)),
                 last_reply: last_reply.map(|t| self.clip(&t, MAX_CONTEXT_TEXT)),
             },
         );
-        self.set_turn(sid, TurnState::Running, Some(Origin::Pc));
-        let devices = match self.channel_count() {
-            0 => "No device is connected right now; instructions sent later will still reach this session.".to_owned(),
-            1 => "1 device is connected.".to_owned(),
-            n => format!("{n} devices are connected."),
-        };
-        let again = if was_on {
-            " (it was already on; reconnected)"
-        } else {
-            ""
-        };
-        let off = spelled(agent, "off");
-        let context = format!(
-            "rca: remote control is now ON for this session{again}. {devices} \
-             For this reply only: answer with exactly one short line confirming that remote control is on, \
-             followed by \"To disconnect, press Esc to leave the wait, then {off}.\" Do not use any tools. \
-             Do not mention remote control in later replies."
-        );
-        Some(json!({"hookSpecificOutput": {"hookEventName": event, "additionalContext": context}}))
+        self.set_turn(sid, TurnState::Running, Some(by));
+        was_on
     }
 
     fn cmd_off(&mut self, sid: &str) -> Option<Value> {
@@ -2324,6 +2378,10 @@ impl Engine {
         }
         if !self.rc_is_on(sid) {
             return None;
+        }
+        if s.check_turn {
+            self.hook_seen(sid);
+            return deny_tool(CHECK_REASON);
         }
         self.hook_seen(sid);
         self.resync_running(sid, input);
@@ -2775,6 +2833,7 @@ impl Engine {
         let s = self.sessions.get_mut(sid).expect("rc on");
         s.inflight.clear();
         s.on_turn = false;
+        s.check_turn = false;
         s.rec.stop_requested = false;
         s.rec.synced = true;
         if s.rec.agent == Agent::Codex {
@@ -2795,6 +2854,11 @@ impl Engine {
         self.set_turn(sid, TurnState::Idle, None);
 
         if self.drop_unsafe_codex(sid) {
+            return HookReply::Done(None);
+        }
+        // Codex: the bind turn's Stop returns at once, so that `exec` exits; the thread is
+        // woken on its local app-server for what is queued.
+        if self.exec_phase(sid) {
             return HookReply::Done(None);
         }
 
@@ -3428,6 +3492,9 @@ impl Engine {
     ) -> CommandResult {
         let id = &cmd.command_id;
         match &cmd.op {
+            CommandOp::LaunchCandidates { .. }
+            | CommandOp::LaunchStart { .. }
+            | CommandOp::SessionEnd { .. } => self.launch_command(device, device_id, cmd),
             CommandOp::PromptSend {
                 s: sid,
                 text,
@@ -3522,8 +3589,11 @@ impl Engine {
                         position: Some(position),
                     },
                 );
+                let woken = !waiting && !busy && self.maybe_wake(sid, false);
                 let message = if waiting {
                     "delivering".to_owned()
+                } else if woken {
+                    "queued; resuming the Codex session to deliver it".to_owned()
                 } else if busy {
                     format!(
                         "queued; will be delivered when the current turn ends ({position} in queue)"
@@ -4002,6 +4072,7 @@ impl Engine {
             },
             clock: now_ms(),
             sessions,
+            launches: self.welcome_launches(),
             gaps,
         };
         (welcome, replay, cursors)
@@ -4112,6 +4183,7 @@ impl Engine {
         }
         let thirty_days = Duration::from_secs(30 * 24 * 3600).as_millis() as i64;
         let week = Duration::from_secs(7 * 24 * 3600).as_millis() as i64;
+        self.prune_launches(now - retention);
         if let Err(e) = self
             .store
             .prune(self.cfg.retain_per_session, thirty_days, week)
@@ -4196,6 +4268,8 @@ fn sealed_refusal(cmd: &Command, now_ms: i64) -> Option<CommandResult> {
 
 mod devices;
 pub use devices::check_device_name;
+mod launches;
+pub use launches::Reporter;
 mod notify;
 pub use notify::{AlertDevice, AlertSession, PushPrefs, Quiet, SEEN_AFTER_MS, Seen, TurnPref};
 mod push;

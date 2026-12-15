@@ -1,0 +1,785 @@
+//! Launches from devices: candidates, start, binding by the marker of the first prompt,
+//! Codex wakes, End, limits and restart recovery. The agents' commands are not run: the
+//! tests read the actions the engine hands its runner and report back as the runner would.
+
+use super::*;
+use crate::launch::{Action, Locations, launch_prompt, wake_prompt};
+use rca_proto::{LaunchInfo, LaunchState};
+
+struct Lab {
+    _dir: tempfile::TempDir,
+    root: std::path::PathBuf,
+    repo: String,
+    plain: String,
+}
+
+impl Lab {
+    /// A Claude and a Codex history that name a Git directory and a plain one.
+    fn new() -> Lab {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let repo = root.join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let plain = root.join("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        let write = |p: std::path::PathBuf, text: String| {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        };
+        for (i, d) in [&repo, &plain].iter().enumerate() {
+            write(
+                root.join(format!("claude/projects/p{i}/{i}.jsonl")),
+                format!("{}\n", json!({"type": "user", "cwd": d})),
+            );
+            write(
+                root.join(format!("codex/sessions/2026/12/15/rollout-{i}.jsonl")),
+                format!(
+                    "{}\n",
+                    json!({"type": "session_meta", "payload": {"cwd": d}})
+                ),
+            );
+        }
+        std::fs::create_dir_all(root.join("home")).unwrap();
+        Lab {
+            repo: repo.to_str().unwrap().to_owned(),
+            plain: plain.to_str().unwrap().to_owned(),
+            root,
+            _dir: dir,
+        }
+    }
+
+    fn locations(&self) -> Locations {
+        Locations {
+            home: self.root.join("home"),
+            claude: self.root.join("claude"),
+            codex: self.root.join("codex"),
+        }
+    }
+
+    fn engine(&self, cfg: Config) -> Engine {
+        let mut e = Engine::new(cfg, Store::open_in_memory().unwrap()).unwrap();
+        e.set_launch_locations(self.locations());
+        e
+    }
+
+    /// Runs a launch command as the control socket does, reading the history first.
+    fn command(&self, e: &mut Engine, c: &Command) -> CommandResult {
+        let reads = Engine::launch_reads_wanted(c)
+            .map(|(agent, path)| crate::launch::read(agent, path.as_deref(), &self.locations()));
+        e.set_launch_reads(reads);
+        e.command("phone", c)
+    }
+
+    fn start(&self, e: &mut Engine, agent: Agent, path: &str, prompt: &str) -> CommandResult {
+        self.command(
+            e,
+            &cmd(CommandOp::LaunchStart {
+                agent,
+                path: path.to_owned(),
+                worktree: false,
+                prompt: Some(prompt.to_owned()),
+                attachments: vec![],
+            }),
+        )
+    }
+}
+
+fn launch_id(r: &CommandResult) -> String {
+    assert!(r.ok, "{r:?}");
+    r.data.as_ref().unwrap()["launch"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+fn launches(evs: &[EventBody]) -> Vec<LaunchInfo> {
+    evs.iter()
+        .filter_map(|b| match b {
+            EventBody::LaunchUpdated(l) => Some(l.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A Claude hook of the launched session `uuid`.
+fn claude_hook(e: &mut Engine, uuid: &str, event: &str, extra: Value) -> HookReply {
+    let mut input =
+        json!({"session_id": uuid, "cwd": "/tmp", "prompt_id": "b1", "permission_mode": "auto"});
+    for (k, x) in extra.as_object().unwrap() {
+        input[k] = x.clone();
+    }
+    e.hook(HookCall {
+        agent: Agent::Claude,
+        event: event.into(),
+        input,
+        diff: None,
+        diff_token: None,
+        sandbox: None,
+        transcript: None,
+        turn_gen: None,
+        base: None,
+        arrival: None,
+    })
+}
+
+const UUID: &str = "b3372839-fda9-47d8-b7f2-3e6aa5b5761c";
+const LSID: &str = "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c";
+
+/// Starts a Claude launch and binds it; returns its id.
+fn bound_claude(lab: &Lab, e: &mut Engine, prompt: &str) -> String {
+    let id = launch_id(&lab.start(e, Agent::Claude, &lab.repo, prompt));
+    e.launch_started(&id, Some("b3372839".into()), None);
+    assert_eq!(
+        done(claude_hook(
+            e,
+            UUID,
+            "UserPromptSubmit",
+            json!({"prompt": launch_prompt(&id)})
+        )),
+        None
+    );
+    id
+}
+
+#[test]
+fn candidates_newest_first_with_git() {
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    let r = lab.command(
+        &mut e,
+        &cmd(CommandOp::LaunchCandidates {
+            agent: Agent::Claude,
+            query: None,
+            cursor: None,
+        }),
+    );
+    assert!(r.ok, "{r:?}");
+    let list = r.data.unwrap()["candidates"].as_array().unwrap().clone();
+    assert_eq!(list.len(), 2);
+    let repo = list
+        .iter()
+        .find(|c| c["path"] == lab.repo.as_str())
+        .unwrap();
+    assert_eq!(
+        (repo["name"].as_str(), repo["git"].as_bool()),
+        (Some("repo"), Some(true))
+    );
+    // Reads that didn't finish in time.
+    e.set_launch_reads(None);
+    let r = e.command(
+        "phone",
+        &cmd(CommandOp::LaunchCandidates {
+            agent: Agent::Codex,
+            query: Some("plain".into()),
+            cursor: None,
+        }),
+    );
+    assert_eq!(r.code.as_deref(), Some("unavailable"));
+}
+
+#[test]
+fn a_claude_launch_binds_and_gets_its_prompt() {
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    let mut events = e.subscribe();
+    let r = lab.start(&mut e, Agent::Claude, &lab.repo, "fix the build");
+    let id = launch_id(&r);
+    let l = launches(&drain(&mut events));
+    assert_eq!(l.len(), 1);
+    assert_eq!(
+        (l[0].state, l[0].device.as_str()),
+        (LaunchState::Starting, "phone")
+    );
+    assert_eq!(
+        e.take_launch_actions(),
+        vec![Action::Start {
+            id: id.clone(),
+            agent: Agent::Claude,
+            cwd: lab.repo.clone(),
+            worktree: false,
+            sandbox_flag: false,
+        }]
+    );
+    // The prompt waits with the launch: nothing is queued before it is bound.
+    assert!(e.sessions.is_empty());
+    e.launch_started(&id, Some("b3372839".into()), None);
+
+    // Its first prompt binds it; the prompt runs (it isn't blocked) but isn't mirrored.
+    assert_eq!(
+        done(claude_hook(
+            &mut e,
+            UUID,
+            "UserPromptSubmit",
+            json!({"prompt": launch_prompt(&id)})
+        )),
+        None
+    );
+    let s = e.session(LSID).unwrap();
+    assert!(s.rc && s.synced);
+    assert_eq!(s.surface, Surface::Launched);
+    assert_eq!(s.queue, 1);
+    assert_eq!(
+        s.launch.unwrap().attach_hint.as_deref(),
+        Some("claude attach b3372839")
+    );
+    let evs = drain(&mut events);
+    assert!(evs.iter().any(|b| matches!(
+        b,
+        EventBody::SessionConnected {
+            by: Origin::Device,
+            ..
+        }
+    )));
+    assert!(
+        !evs.iter()
+            .any(|b| matches!(b, EventBody::MessageUser { .. }))
+    );
+    let bound = launches(&evs);
+    assert_eq!(bound[0].state, LaunchState::Bound);
+    assert_eq!(bound[0].session.as_deref(), Some(LSID));
+    assert!(evs.iter().any(|b| matches!(
+        b,
+        EventBody::PromptState {
+            state: PromptState::Queued,
+            ..
+        }
+    )));
+    assert_eq!(e.welcome_launches().len(), 1);
+
+    // No tools in the bind turn.
+    let out = done(claude_hook(
+        &mut e,
+        UUID,
+        "PreToolUse",
+        json!({"tool_name": "Bash", "tool_input": {"command": "ls"}, "tool_use_id": "t1"}),
+    ))
+    .unwrap();
+    assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "deny");
+
+    // Its Stop gets the real prompt; the bind reply isn't mirrored.
+    match claude_hook(
+        &mut e,
+        UUID,
+        "Stop",
+        json!({"last_assistant_message": "ready"}),
+    ) {
+        HookReply::Deliver(d) => {
+            assert_eq!(d.text, "[rca] fix the build");
+            assert_eq!(d.command_id, r.command_id);
+            e.confirm_delivery(&d).unwrap();
+        }
+        _ => panic!("expected the prompt"),
+    }
+    let evs = drain(&mut events);
+    assert!(
+        !evs.iter()
+            .any(|b| matches!(b, EventBody::MessageAssistant { .. }))
+    );
+    assert!(evs.iter().any(|b| matches!(b, EventBody::MessageUser { origin: Origin::Device, text, .. } if text == "fix the build")));
+    // The real turn uses tools as usual.
+    assert_eq!(
+        done(claude_hook(
+            &mut e,
+            UUID,
+            "PreToolUse",
+            json!({"tool_name": "Bash", "tool_input": {"command": "make"}, "tool_use_id": "t2"}),
+        )),
+        None
+    );
+}
+
+#[test]
+fn marked_prompts_that_dont_match_are_blocked() {
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    let blocked = |r: HookReply| done(r).is_some_and(|v| v["decision"] == "block");
+    // Unknown id, malformed marker, a wake of a session that isn't waking.
+    assert!(blocked(claude_hook(
+        &mut e,
+        UUID,
+        "UserPromptSubmit",
+        json!({"prompt": launch_prompt("abcdefgh")})
+    )));
+    assert!(blocked(claude_hook(
+        &mut e,
+        UUID,
+        "UserPromptSubmit",
+        json!({"prompt": "[rca x] hi"})
+    )));
+    assert!(blocked(claude_hook(
+        &mut e,
+        UUID,
+        "UserPromptSubmit",
+        json!({"prompt": wake_prompt("abcdefgh")})
+    )));
+    assert!(e.sessions.is_empty());
+    // The right id, but for another agent.
+    let id = launch_id(&lab.start(&mut e, Agent::Codex, &lab.repo, "x"));
+    assert!(blocked(claude_hook(
+        &mut e,
+        UUID,
+        "UserPromptSubmit",
+        json!({"prompt": launch_prompt(&id)})
+    )));
+    // Bound once: the marker isn't accepted again, from another session either.
+    let id = bound_claude(&lab, &mut e, "go");
+    let other = "11111111-2222-4333-8444-555555555555";
+    assert!(blocked(claude_hook(
+        &mut e,
+        other,
+        "UserPromptSubmit",
+        json!({"prompt": launch_prompt(&id)})
+    )));
+    assert!(e.session(&format!("claude:{other}")).is_none());
+}
+
+#[test]
+fn launch_start_checks() {
+    let lab = Lab::new();
+    let cfg = Config {
+        max_launched: 1,
+        ..Config::default()
+    };
+    let mut e = lab.engine(cfg);
+    let code = |r: CommandResult| r.code.unwrap_or_default();
+    assert_eq!(
+        code(lab.start(&mut e, Agent::Claude, "/etc", "x")),
+        "not_found"
+    );
+    let worktree = |path: &str| {
+        cmd(CommandOp::LaunchStart {
+            agent: Agent::Claude,
+            path: path.to_owned(),
+            worktree: true,
+            prompt: None,
+            attachments: vec![],
+        })
+    };
+    assert_eq!(
+        code(lab.command(&mut e, &worktree(&lab.plain))),
+        "bad_request"
+    );
+    let mut old = worktree(&lab.repo);
+    old.sent_at -= 11 * 60 * 1000;
+    assert_eq!(code(lab.command(&mut e, &old)), "stale");
+    let with_files = cmd(CommandOp::LaunchStart {
+        agent: Agent::Claude,
+        path: lab.repo.clone(),
+        worktree: false,
+        prompt: None,
+        attachments: vec!["a1".into()],
+    });
+    assert_eq!(code(lab.command(&mut e, &with_files)), "unsupported");
+    assert!(lab.command(&mut e, &worktree(&lab.repo)).ok);
+    // One is starting: the limit is reached.
+    assert_eq!(
+        code(lab.start(&mut e, Agent::Codex, &lab.plain, "x")),
+        "limit"
+    );
+    assert!(e.take_launch_actions().len() == 1);
+}
+
+#[test]
+fn an_unbound_launch_fails_and_is_stopped() {
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    let mut events = e.subscribe();
+    let id = launch_id(&lab.start(&mut e, Agent::Claude, &lab.repo, "go"));
+    e.launch_started(&id, Some("b3372839".into()), None);
+    e.take_launch_actions();
+    e.launch_bind_timeout(&id);
+    let l = launches(&drain(&mut events));
+    let last = l.last().unwrap();
+    assert_eq!(last.state, LaunchState::Failed);
+    assert_eq!(last.reason.as_deref(), Some("not confirmed in time"));
+    assert_eq!(
+        e.take_launch_actions(),
+        vec![Action::Stop {
+            id: id.clone(),
+            agent: Agent::Claude,
+            short_id: Some("b3372839".into())
+        }]
+    );
+    // A late first prompt is blocked.
+    let out = done(claude_hook(
+        &mut e,
+        UUID,
+        "UserPromptSubmit",
+        json!({"prompt": launch_prompt(&id)}),
+    ));
+    assert_eq!(out.unwrap()["decision"], "block");
+    // The command failing reports its reason, and stops nothing it didn't start.
+    let id = launch_id(&lab.start(&mut e, Agent::Claude, &lab.plain, "go"));
+    e.take_launch_actions();
+    e.launch_start_failed(&id, "Workspace not trusted.".into());
+    assert!(e.take_launch_actions().is_empty());
+    assert_eq!(
+        launches(&drain(&mut events))
+            .last()
+            .unwrap()
+            .reason
+            .as_deref(),
+        Some("Workspace not trusted.")
+    );
+    // Ended while `claude --bg` ran: what it started is stopped once its id is known.
+    let id = launch_id(&lab.start(&mut e, Agent::Claude, &lab.plain, "go"));
+    let end = cmd(CommandOp::SessionEnd {
+        s: None,
+        launch: Some(id.clone()),
+    });
+    assert!(e.command("phone", &end).ok);
+    e.take_launch_actions();
+    e.launch_started(&id, Some("abcd1234".into()), None);
+    assert_eq!(
+        e.take_launch_actions(),
+        vec![Action::Stop {
+            id,
+            agent: Agent::Claude,
+            short_id: Some("abcd1234".into())
+        }]
+    );
+}
+
+#[test]
+fn unsafe_modes_are_refused_at_binding() {
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    let id = launch_id(&lab.start(&mut e, Agent::Claude, &lab.repo, "go"));
+    e.launch_started(&id, Some("b3372839".into()), None);
+    e.take_launch_actions();
+    let out = done(claude_hook(
+        &mut e,
+        UUID,
+        "UserPromptSubmit",
+        json!({"prompt": launch_prompt(&id), "permission_mode": "bypassPermissions"}),
+    ));
+    assert_eq!(out.unwrap()["decision"], "block");
+    assert!(e.session(LSID).is_none());
+    assert_eq!(e.launches[&id].rec.state, LaunchState::Failed);
+    assert_eq!(e.take_launch_actions().len(), 1);
+}
+
+#[test]
+fn end_stops_the_session_and_the_agent() {
+    let lab = Lab::new();
+    let cfg = Config {
+        max_launched: 1,
+        ..Config::default()
+    };
+    let mut e = lab.engine(cfg);
+    let id = bound_claude(&lab, &mut e, "");
+    // Nothing was queued: the bind turn's Stop waits.
+    let HookReply::StopWait(_w) = claude_hook(
+        &mut e,
+        UUID,
+        "Stop",
+        json!({"last_assistant_message": "ready"}),
+    ) else {
+        panic!("expected a wait")
+    };
+    assert_eq!(
+        lab.start(&mut e, Agent::Claude, &lab.plain, "x")
+            .code
+            .as_deref(),
+        Some("limit")
+    );
+    e.take_launch_actions();
+    let mut events = e.subscribe();
+    let r = e.command(
+        "phone",
+        &cmd(CommandOp::SessionEnd {
+            s: Some(LSID.into()),
+            launch: None,
+        }),
+    );
+    assert!(r.ok, "{r:?}");
+    assert!(!e.session(LSID).unwrap().rc);
+    let evs = drain(&mut events);
+    assert!(evs.iter().any(|b| matches!(
+        b,
+        EventBody::SessionDisconnected {
+            by: Origin::Device,
+            ..
+        }
+    )));
+    assert_eq!(launches(&evs).last().unwrap().state, LaunchState::Ended);
+    assert_eq!(
+        e.take_launch_actions(),
+        vec![Action::Stop {
+            id,
+            agent: Agent::Claude,
+            short_id: Some("b3372839".into())
+        }]
+    );
+    // Ended again: nothing more happens.
+    let again = cmd(CommandOp::SessionEnd {
+        s: Some(LSID.into()),
+        launch: None,
+    });
+    assert!(e.command("phone", &again).ok);
+    assert!(e.take_launch_actions().is_empty());
+    // The limit counts only launches still connected.
+    assert!(lab.start(&mut e, Agent::Claude, &lab.plain, "x").ok);
+    // Sessions rc on at the PC can't be ended from a device.
+    let mut w = on_and_wait(&mut e);
+    let _ = &mut w;
+    let r = e.command(
+        "phone",
+        &cmd(CommandOp::SessionEnd {
+            s: Some(SID.into()),
+            launch: None,
+        }),
+    );
+    assert_eq!(r.code.as_deref(), Some("not_launched"));
+}
+
+/// A Codex hook of thread `THREAD`, with the rollout `rollout` (a sandboxed one).
+fn codex_hook(e: &mut Engine, rollout: &str, event: &str, extra: Value) -> HookReply {
+    let mut input = json!({"session_id": THREAD, "turn_id": "01a27876-ce8e-7e90-9f2d-c0beee775766",
+        "transcript_path": rollout, "cwd": "/tmp", "hook_event_name": event, "permission_mode": "default"});
+    for (k, x) in extra.as_object().unwrap() {
+        input[k] = x.clone();
+    }
+    let sandbox = e
+        .sandbox_wanted(Agent::Codex, event, &input)
+        .map(|p| (p.clone(), crate::codex::sandbox(&p)));
+    e.hook(HookCall {
+        agent: Agent::Codex,
+        event: event.into(),
+        input,
+        diff: None,
+        diff_token: None,
+        sandbox,
+        transcript: None,
+        turn_gen: None,
+        base: None,
+        arrival: None,
+    })
+}
+
+const THREAD: &str = "01a27876-ba84-7133-bdc9-e83b6569ac35";
+const CSID: &str = "codex:01a27876-ba84-7133-bdc9-e83b6569ac35";
+
+#[test]
+fn a_codex_launch_is_woken_for_its_prompt() {
+    let lab = Lab::new();
+    let rollout = lab.root.join("rollout.jsonl");
+    std::fs::copy(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/codex/rollout.jsonl"),
+        &rollout,
+    )
+    .unwrap();
+    let rollout = rollout.to_str().unwrap().to_owned();
+    let mut e = lab.engine(Config::default());
+    let mut events = e.subscribe();
+    let id = launch_id(&lab.start(&mut e, Agent::Codex, &lab.repo, "add a test"));
+    assert!(matches!(
+        &e.take_launch_actions()[..],
+        [Action::Start {
+            sandbox_flag: true,
+            ..
+        }]
+    ));
+    e.launch_started(&id, None, Some(4242));
+    assert_eq!(
+        done(codex_hook(
+            &mut e,
+            &rollout,
+            "UserPromptSubmit",
+            json!({"prompt": launch_prompt(&id)})
+        )),
+        None
+    );
+    assert!(e.session(CSID).unwrap().rc);
+    // The bind turn's Stop returns at once, so that exec exits.
+    assert_eq!(
+        done(codex_hook(
+            &mut e,
+            &rollout,
+            "Stop",
+            json!({"last_assistant_message": "ready", "stop_hook_active": false})
+        )),
+        None
+    );
+    assert!(e.take_launch_actions().is_empty());
+    e.launch_exec_exited(&id, None);
+    let wake = match &e.take_launch_actions()[..] {
+        [
+            Action::Wake {
+                id: l,
+                wake,
+                thread,
+                ..
+            },
+        ] => {
+            assert_eq!((l, thread.as_str()), (&id, THREAD));
+            wake.clone()
+        }
+        other => panic!("expected a wake, got {other:?}"),
+    };
+    // One wake at a time.
+    assert!(lab_send(&mut e, CSID, "more").ok);
+    assert!(e.take_launch_actions().is_empty());
+    // The wake's turn: not mirrored, and its Stop gets the queued prompt.
+    let turn2 =
+        json!({"prompt": wake_prompt(&wake), "turn_id": "01a27877-0000-7000-8000-000000000001"});
+    assert_eq!(
+        done(codex_hook(&mut e, &rollout, "UserPromptSubmit", turn2)),
+        None
+    );
+    drain(&mut events);
+    match codex_hook(
+        &mut e,
+        &rollout,
+        "Stop",
+        json!({"last_assistant_message": "ready", "turn_id": "01a27877-0000-7000-8000-000000000001", "stop_hook_active": false}),
+    ) {
+        HookReply::Deliver(d) => assert_eq!(d.text, "[rca] add a test"),
+        _ => panic!("expected the prompt"),
+    }
+    assert!(
+        !drain(&mut events)
+            .iter()
+            .any(|b| matches!(b, EventBody::MessageAssistant { .. }))
+    );
+    // The wake's marker is used up.
+    let out = done(codex_hook(
+        &mut e,
+        &rollout,
+        "UserPromptSubmit",
+        json!({"prompt": wake_prompt(&wake), "turn_id": "01a27878-0000-7000-8000-000000000001"}),
+    ));
+    assert_eq!(out.unwrap()["decision"], "block");
+}
+
+fn lab_send(e: &mut Engine, sid: &str, text: &str) -> CommandResult {
+    e.command(
+        "phone",
+        &cmd(CommandOp::PromptSend {
+            s: sid.into(),
+            text: text.into(),
+            attachments: vec![],
+            epoch: None,
+            after_seq: None,
+        }),
+    )
+}
+
+#[test]
+fn a_wake_that_doesnt_start_is_withdrawn() {
+    let lab = Lab::new();
+    let rollout = lab.root.join("rollout.jsonl");
+    std::fs::copy(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/codex/rollout.jsonl"),
+        &rollout,
+    )
+    .unwrap();
+    let rollout = rollout.to_str().unwrap().to_owned();
+    let mut e = lab.engine(Config::default());
+    let id = launch_id(&lab.start(&mut e, Agent::Codex, &lab.repo, ""));
+    e.launch_started(&id, None, Some(4242));
+    done(codex_hook(
+        &mut e,
+        &rollout,
+        "UserPromptSubmit",
+        json!({"prompt": launch_prompt(&id)}),
+    ));
+    done(codex_hook(
+        &mut e,
+        &rollout,
+        "Stop",
+        json!({"stop_hook_active": false}),
+    ));
+    e.launch_exec_exited(&id, None);
+    e.take_launch_actions();
+    // Nothing queued: no wake.
+    let r = lab_send(&mut e, CSID, "go");
+    assert!(r.message.unwrap().contains("resuming"));
+    let Action::Wake { wake, .. } = e.take_launch_actions().remove(0) else {
+        panic!("expected a wake")
+    };
+    let mut events = e.subscribe();
+    e.launch_wake_timeout(&id, &wake);
+    assert!(
+        drain(&mut events)
+            .iter()
+            .any(|b| matches!(b, EventBody::Notice { code, .. } if code == "launch.wake_failed"))
+    );
+    assert_eq!(e.session(CSID).unwrap().queue, 1);
+    // Its late turn is blocked; the next instruction wakes it again.
+    let late = done(codex_hook(
+        &mut e,
+        &rollout,
+        "UserPromptSubmit",
+        json!({"prompt": wake_prompt(&wake), "turn_id": "01a27879-0000-7000-8000-000000000001"}),
+    ));
+    assert_eq!(late.unwrap()["decision"], "block");
+    assert!(lab_send(&mut e, CSID, "again").ok);
+    assert!(matches!(
+        &e.take_launch_actions()[..],
+        [Action::Wake { .. }]
+    ));
+}
+
+#[test]
+fn launches_after_a_restart() {
+    let lab = Lab::new();
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("rca.db");
+    let rollout = lab.root.join("rollout.jsonl");
+    std::fs::copy(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/codex/rollout.jsonl"),
+        &rollout,
+    )
+    .unwrap();
+    let rollout = rollout.to_str().unwrap().to_owned();
+    let (starting_claude, starting_codex, bound_codex) = {
+        let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+        e.set_launch_locations(lab.locations());
+        let a = launch_id(&lab.start(&mut e, Agent::Claude, &lab.repo, "x"));
+        e.launch_started(&a, Some("aaaa1111".into()), None);
+        let b = launch_id(&lab.start(&mut e, Agent::Codex, &lab.plain, "x"));
+        e.launch_started(&b, None, Some(1));
+        let c = launch_id(&lab.start(&mut e, Agent::Codex, &lab.repo, "x"));
+        e.launch_started(&c, None, Some(2));
+        done(codex_hook(
+            &mut e,
+            &rollout,
+            "UserPromptSubmit",
+            json!({"prompt": launch_prompt(&c)}),
+        ));
+        (a, b, c)
+    };
+    let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+    let actions = e.take_launch_actions();
+    assert!(actions.contains(&Action::Stop {
+        id: starting_claude.clone(),
+        agent: Agent::Claude,
+        short_id: Some("aaaa1111".into())
+    }));
+    let Some(Action::KillLeftovers { ids }) = actions
+        .iter()
+        .find(|a| matches!(a, Action::KillLeftovers { .. }))
+    else {
+        panic!("{actions:?}")
+    };
+    assert!(ids.contains(&starting_codex) && ids.contains(&bound_codex));
+    assert!(
+        actions
+            .iter()
+            .any(|a| matches!(a, Action::Wake { id, .. } if *id == bound_codex))
+    );
+    for id in [&starting_claude, &starting_codex] {
+        assert_eq!(e.launches[id].rec.state, LaunchState::Failed);
+        assert_eq!(
+            e.launches[id].rec.reason.as_deref(),
+            Some("the rca daemon restarted")
+        );
+    }
+    let s = e.session(CSID).unwrap();
+    assert_eq!(
+        s.launch.unwrap().attach_hint,
+        Some(format!("codex resume {THREAD}"))
+    );
+    assert_eq!(e.welcome_launches().len(), 1);
+}

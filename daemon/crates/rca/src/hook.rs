@@ -40,9 +40,20 @@ pub fn run(agent: Agent, event: &str) -> i32 {
     mark_skill_link(agent, event, &mut input);
     let paths = Paths::from_env();
     let rca_command = is_rca_command(agent, event, &input);
+    // A launch's first prompt or a wake: never let it run unattended.
+    let marked = event == "UserPromptSubmit"
+        && input
+            .get("prompt")
+            .and_then(Value::as_str)
+            .is_some_and(rca_daemon::launch::is_marked);
     let block = |reason: &str| {
         if rca_command {
             print_output(&json!({"decision": "block", "reason": format!("rca: {reason}")}));
+        } else if marked {
+            print_output(&json!({
+                "decision": "block",
+                "reason": format!("rca: this launch from your device can't be confirmed, so it was not run: {reason}")
+            }));
         }
     };
     let stream = match UnixStream::connect(&paths.socket) {

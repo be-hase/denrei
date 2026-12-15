@@ -138,6 +138,9 @@ pub struct Welcome {
     pub host: HostInfo,
     pub clock: i64,
     pub sessions: Vec<SessionSummary>,
+    /// Launches starting, and bound ones whose session is still active.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub launches: Vec<LaunchInfo>,
     /// Sessions whose resume cursor is older than the retained log.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub gaps: BTreeMap<String, String>,
@@ -206,6 +209,70 @@ pub struct SessionSummary {
     pub queue: usize,
     /// Highest event sequence number of this session.
     pub last_seq: i64,
+    /// Launched sessions: the launch and how to continue at the PC.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch: Option<LaunchRef>,
+}
+
+/// A launched session's launch (`session.updated`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LaunchRef {
+    pub id: String,
+    /// `claude attach <short id>` or `codex resume <thread id>`, once known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attach_hint: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum LaunchState {
+    Starting,
+    Bound,
+    Failed,
+    Cancelled,
+    Ended,
+}
+
+impl LaunchState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LaunchState::Starting => "starting",
+            LaunchState::Bound => "bound",
+            LaunchState::Failed => "failed",
+            LaunchState::Cancelled => "cancelled",
+            LaunchState::Ended => "ended",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "starting" => LaunchState::Starting,
+            "bound" => LaunchState::Bound,
+            "failed" => LaunchState::Failed,
+            "cancelled" => LaunchState::Cancelled,
+            "ended" => LaunchState::Ended,
+            _ => return None,
+        })
+    }
+}
+
+/// A launch as devices see it (`launch.updated`, `welcome.launches`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LaunchInfo {
+    pub launch: String,
+    pub agent: Agent,
+    pub path: String,
+    pub worktree: bool,
+    pub state: LaunchState,
+    /// The name of the device that asked for it.
+    pub device: String,
+    /// Once bound: the session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attach_hint: Option<String>,
 }
 
 /// One entry of a session's event log.
@@ -331,6 +398,9 @@ pub enum EventBody {
         code: String,
         text: String,
     },
+    /// Host-wide: a launch changed state.
+    #[serde(rename = "launch.updated")]
+    LaunchUpdated(LaunchInfo),
     /// Stands in for an event too large to send, keeping its place in the sequence.
     #[serde(rename = "event.omitted")]
     Omitted {
@@ -442,6 +512,33 @@ pub enum CommandOp {
     SessionRcOff { s: String },
     #[serde(rename = "session.rename")]
     SessionRename { s: String, label: String },
+    /// Ends a launched session (`s`) or a launch (`launch`).
+    #[serde(rename = "session.end")]
+    SessionEnd {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        s: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        launch: Option<String>,
+    },
+    #[serde(rename = "launch.candidates")]
+    LaunchCandidates {
+        agent: Agent,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cursor: Option<String>,
+    },
+    #[serde(rename = "launch.start")]
+    LaunchStart {
+        agent: Agent,
+        path: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        worktree: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prompt: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<String>,
+    },
     /// The device's current push addresses, by slot (the binding's `app`).
     #[serde(rename = "push.addresses")]
     PushAddresses { addresses: BTreeMap<String, Value> },

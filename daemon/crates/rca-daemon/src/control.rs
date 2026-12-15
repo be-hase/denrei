@@ -380,6 +380,22 @@ pub(crate) async fn base_check(
     Some(done.unwrap_or(check))
 }
 
+/// What a launch command needs from the agents' history, read off the engine lock and
+/// bounded in time (`None` when it didn't finish).
+async fn launch_reads(
+    engine: &SharedEngine,
+    cmd: &rca_proto::Command,
+) -> Option<crate::launch::Reads> {
+    let (agent, path) = Engine::launch_reads_wanted(cmd)?;
+    let loc = lock(engine).launch_locations();
+    bounded_read(
+        format!("history:{}", agent.as_str()),
+        crate::launch::HISTORY_TIMEOUT,
+        move || crate::launch::read(agent, path.as_deref(), &loc),
+    )
+    .await
+}
+
 /// Blocking reads of rollouts and transcripts at once, overall.
 const MAX_READS: usize = 8;
 static READ_SLOTS: std::sync::LazyLock<Arc<tokio::sync::Semaphore>> =
@@ -1486,11 +1502,13 @@ pub async fn serve_client<I: ClientIo>(
                 let reply = match serde_json::from_str::<ClientMessage>(&line) {
                     Ok(ClientMessage::Cmd(cmd)) => {
                         let check = base_check(&engine, &cmd).await;
+                        let reads = launch_reads(&engine, &cmd).await;
                         let mut e = lock(&engine);
                         if !client.authorized(&e) {
                             bail!("the device was revoked");
                         }
                         e.set_base_check(check);
+                        e.set_launch_reads(reads);
                         if cmd.id.as_deref().is_some_and(too_long) {
                             // Too long to echo back in a result that must fit one record.
                             CommandResult::err("", "bad_request", "command ids are at most 64 characters")

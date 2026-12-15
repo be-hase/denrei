@@ -57,6 +57,12 @@ commands:
   /stop               stop the current turn
   /off                turn rc off for the selected session
   /rename <label>     set the session's label
+  /candidates <claude|codex> [query]
+                      list directories a session can be launched in
+  /launch <claude|codex> <n|path> [-w] [prompt]
+                      launch a session there (n from /candidates; -w: in a worktree)
+  /launches           list launches
+  /end [launch id]    end the selected launched session, or a launch
   /help, /quit";
 
 struct State {
@@ -64,6 +70,9 @@ struct State {
     current: Option<String>,
     /// Open approval per session.
     approvals: HashMap<String, i64>,
+    /// The last candidates listed, and launches by id.
+    candidates: Vec<String>,
+    launches: BTreeMap<String, rca_proto::LaunchInfo>,
     raw: bool,
 }
 
@@ -280,8 +289,33 @@ impl State {
             }
             EventBody::Notice { level, text, .. } => p(format!("! {level:?}: {text}")),
             EventBody::Omitted { original } => p(format!("({original} too large to show)")),
+            EventBody::LaunchUpdated(l) => {
+                self.launches.insert(l.launch.clone(), l.clone());
+                p(launch_line(l));
+            }
         }
     }
+}
+
+fn launch_line(l: &rca_proto::LaunchInfo) -> String {
+    let mut text = format!(
+        "launch {} ({}) {}: {}{}",
+        l.launch,
+        l.agent.as_str(),
+        l.state.as_str(),
+        l.path,
+        if l.worktree { " [worktree]" } else { "" }
+    );
+    if let Some(s) = &l.session {
+        text.push_str(&format!(" → {s}"));
+    }
+    if let Some(r) = &l.reason {
+        text.push_str(&format!(" ({r})"));
+    }
+    if let Some(h) = &l.attach_hint {
+        text.push_str(&format!("; at the PC: {h}"));
+    }
+    text
 }
 
 fn first_lines(s: &str, n: usize) -> String {
@@ -365,6 +399,12 @@ pub async fn run(opts: Options) -> anyhow::Result<()> {
             .collect(),
         current: None,
         approvals: HashMap::new(),
+        candidates: Vec::new(),
+        launches: welcome
+            .launches
+            .iter()
+            .map(|l| (l.launch.clone(), l.clone()))
+            .collect(),
         raw: opts.raw,
     };
     println!(
@@ -389,6 +429,7 @@ pub async fn run(opts: Options) -> anyhow::Result<()> {
                             println!("{}", serde_json::to_string(&r).unwrap_or_default());
                         } else if r.ok {
                             if let Some(m) = r.message { println!("  ok: {m}"); }
+                            show_data(&mut st, r.data.as_ref());
                         } else {
                             println!("  error ({}): {}", r.code.unwrap_or_default(), r.message.unwrap_or_default());
                         }
@@ -418,6 +459,44 @@ pub async fn run(opts: Options) -> anyhow::Result<()> {
                     conn.send(&ClientMessage::Cmd(cmd)).await?;
                 }
             }
+        }
+    }
+}
+
+/// Shows what a result carries: candidates, or the id of a new launch.
+fn show_data(st: &mut State, data: Option<&serde_json::Value>) {
+    let Some(data) = data else { return };
+    if let Some(list) = data.get("candidates").and_then(|c| c.as_array()) {
+        st.candidates.clear();
+        for c in list {
+            let path = c.get("path").and_then(|p| p.as_str()).unwrap_or("");
+            st.candidates.push(path.to_owned());
+            let git = c.get("git").and_then(|g| g.as_bool()) == Some(true);
+            println!(
+                "  {:>2}. {path}{}",
+                st.candidates.len(),
+                if git { " (git)" } else { "" }
+            );
+        }
+        if st.candidates.is_empty() {
+            println!("  (no candidates)");
+        }
+        if data.get("cursor").is_some() {
+            println!("  (more; narrow it down with a query)");
+        }
+    }
+    if let Some(id) = data.get("launch").and_then(|l| l.as_str()) {
+        println!("  launch {id} is starting");
+    }
+}
+
+fn agent_arg(word: &str) -> Option<rca_proto::Agent> {
+    match word {
+        "claude" => Some(rca_proto::Agent::Claude),
+        "codex" => Some(rca_proto::Agent::Codex),
+        _ => {
+            println!("name the agent: claude or codex");
+            None
         }
     }
 }
@@ -485,6 +564,69 @@ fn parse_input(st: &mut State, input: &str) -> Option<Op> {
             })
         }),
         "/off" => need_session(st).map(|s| Op::Cmd(CommandOp::SessionRcOff { s })),
+        "/candidates" => {
+            let (agent, query) = rest.split_once(' ').unwrap_or((rest, ""));
+            let agent = agent_arg(agent)?;
+            Some(Op::Cmd(CommandOp::LaunchCandidates {
+                agent,
+                query: (!query.trim().is_empty()).then(|| query.trim().to_owned()),
+                cursor: None,
+            }))
+        }
+        "/launch" => {
+            let mut words = rest.splitn(3, ' ');
+            let agent = agent_arg(words.next().unwrap_or(""))?;
+            let target = words.next().unwrap_or("");
+            let path = match target.parse::<usize>() {
+                Ok(n) => match st.candidates.get(n.wrapping_sub(1)) {
+                    Some(p) => p.clone(),
+                    None => {
+                        println!("no candidate {n}; /candidates first");
+                        return None;
+                    }
+                },
+                Err(_) if !target.is_empty() => target.to_owned(),
+                Err(_) => {
+                    println!("usage: /launch <claude|codex> <n|path> [-w] [prompt]");
+                    return None;
+                }
+            };
+            let mut prompt = words.next().unwrap_or("").trim();
+            let worktree = prompt == "-w" || prompt.starts_with("-w ");
+            if worktree {
+                prompt = prompt[2..].trim();
+            }
+            Some(Op::Cmd(CommandOp::LaunchStart {
+                agent,
+                path,
+                worktree,
+                prompt: (!prompt.is_empty()).then(|| prompt.to_owned()),
+                attachments: Vec::new(),
+            }))
+        }
+        "/launches" => {
+            if st.launches.is_empty() {
+                println!("(no launches)");
+            }
+            for l in st.launches.values() {
+                println!("  {}", launch_line(l));
+            }
+            None
+        }
+        "/end" => {
+            if !rest.is_empty() {
+                return Some(Op::Cmd(CommandOp::SessionEnd {
+                    s: None,
+                    launch: Some(rest.to_owned()),
+                }));
+            }
+            need_session(st).map(|s| {
+                Op::Cmd(CommandOp::SessionEnd {
+                    s: Some(s),
+                    launch: None,
+                })
+            })
+        }
         "/rename" => need_session(st).map(|s| {
             Op::Cmd(CommandOp::SessionRename {
                 s,

@@ -10,6 +10,7 @@ pub mod diff;
 pub mod engine;
 pub mod internet;
 pub mod keys;
+pub mod launch;
 pub mod link;
 pub mod local;
 pub mod pairing;
@@ -46,7 +47,20 @@ pub async fn run(
     }
     let store = Store::open(&paths.db)?;
     let transport = cfg.transport.clone();
+    let bins = launch::Bins {
+        claude: cfg.claude_bin.clone(),
+        codex: cfg.codex_bin.clone(),
+        home: launch::Locations::from_env().home,
+    };
     let engine: SharedEngine = Arc::new(Mutex::new(Engine::new(cfg, store)?));
+    // The agents' commands for launches run off the engine lock.
+    let (launch_tx, launch_rx) = tokio::sync::mpsc::unbounded_channel();
+    let runner = launch::Runner::new(bins, Arc::new(engine::Reporter(engine.clone())));
+    let launcher = tokio::spawn(runner.run(launch_rx));
+    engine
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .set_launcher(launch_tx);
     tracing::info!(socket = %paths.socket.display(), "rca daemon started");
 
     let keys = keys::HostKeys::load(&paths.data)?.map(Arc::new);
@@ -125,6 +139,7 @@ pub async fn run(
         () = shutdown => Ok(()),
     };
     maintenance.abort();
+    launcher.abort();
     if let Some(w) = &push_worker {
         w.abort();
     }
