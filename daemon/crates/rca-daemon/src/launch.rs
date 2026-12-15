@@ -657,73 +657,7 @@ impl Runner {
                 wake,
                 thread,
                 cwd,
-            } => {
-                let report = self.report.clone();
-                let (timer, timer_wake) = (id.clone(), wake.clone());
-                tokio::spawn(async move {
-                    tokio::time::sleep(WAKE_TIMEOUT).await;
-                    report.wake_timeout(&timer, &timer_wake);
-                });
-                if !self.report.wake_wanted(&id, &wake) {
-                    return;
-                }
-                let Some(bin) = self.bins.get(Agent::Codex) else {
-                    self.report
-                        .wake_failed(&id, &wake, "the codex command wasn't found".into());
-                    return;
-                };
-                let mut start = tokio::process::Command::new(&bin);
-                start
-                    .args(["app-server", "daemon", "start"])
-                    .current_dir(&cwd);
-                match run_command(start).await {
-                    Ok((true, _, _)) => {}
-                    Ok((false, _, err)) => {
-                        let why = last_line(&err).unwrap_or_else(|| "it failed".into());
-                        self.report.wake_failed(
-                            &id,
-                            &wake,
-                            format!("Codex's local app-server didn't start: {why}"),
-                        );
-                        return;
-                    }
-                    Err(e) => {
-                        self.report.wake_failed(
-                            &id,
-                            &wake,
-                            format!("Codex's local app-server didn't start: {e}"),
-                        );
-                        return;
-                    }
-                }
-                if !self.report.wake_wanted(&id, &wake) {
-                    return;
-                }
-                let mut queue = tokio::process::Command::new(&bin);
-                queue
-                    .args([
-                        "queue",
-                        "--thread",
-                        &thread,
-                        "--message",
-                        &wake_prompt(&wake),
-                        "--resume",
-                    ])
-                    .current_dir(&cwd);
-                match run_command(queue).await {
-                    Ok((true, out, err))
-                        if !format!("{out}\n{err}").contains("could not resume") => {}
-                    Ok((_, out, err)) => {
-                        let why = last_line(&err)
-                            .or_else(|| last_line(&out))
-                            .unwrap_or_else(|| "codex queue failed".into());
-                        self.report.wake_failed(&id, &wake, why);
-                    }
-                    Err(e) => self
-                        .report
-                        .wake_failed(&id, &wake, format!("codex queue: {e}")),
-                }
-            }
+            } => self.wake(id, wake, thread, cwd).await,
             Action::KillLeftovers { launches, then } => {
                 let left = kill_leftovers(&launches).await;
                 for l in &launches {
@@ -743,10 +677,88 @@ impl Runner {
                                 "the exec from before the restart couldn't be ended".into(),
                             );
                         }
-                        _ => Box::pin(self.act(a)).await,
+                        Action::Wake {
+                            id,
+                            wake,
+                            thread,
+                            cwd,
+                        } => {
+                            let me = self.clone();
+                            let (id, wake, thread, cwd) =
+                                (id.clone(), wake.clone(), thread.clone(), cwd.clone());
+                            tokio::spawn(async move { me.wake(id, wake, thread, cwd).await });
+                        }
+                        _ => {}
                     }
                 }
             }
+        }
+    }
+
+    async fn wake(&self, id: String, wake: String, thread: String, cwd: String) {
+        let report = self.report.clone();
+        let (timer, timer_wake) = (id.clone(), wake.clone());
+        tokio::spawn(async move {
+            tokio::time::sleep(WAKE_TIMEOUT).await;
+            report.wake_timeout(&timer, &timer_wake);
+        });
+        if !self.report.wake_wanted(&id, &wake) {
+            return;
+        }
+        let Some(bin) = self.bins.get(Agent::Codex) else {
+            self.report
+                .wake_failed(&id, &wake, "the codex command wasn't found".into());
+            return;
+        };
+        let mut start = tokio::process::Command::new(&bin);
+        start
+            .args(["app-server", "daemon", "start"])
+            .current_dir(&cwd);
+        match run_command(start).await {
+            Ok((true, _, _)) => {}
+            Ok((false, _, err)) => {
+                let why = last_line(&err).unwrap_or_else(|| "it failed".into());
+                self.report.wake_failed(
+                    &id,
+                    &wake,
+                    format!("Codex's local app-server didn't start: {why}"),
+                );
+                return;
+            }
+            Err(e) => {
+                self.report.wake_failed(
+                    &id,
+                    &wake,
+                    format!("Codex's local app-server didn't start: {e}"),
+                );
+                return;
+            }
+        }
+        if !self.report.wake_wanted(&id, &wake) {
+            return;
+        }
+        let mut queue = tokio::process::Command::new(&bin);
+        queue
+            .args([
+                "queue",
+                "--thread",
+                &thread,
+                "--message",
+                &wake_prompt(&wake),
+                "--resume",
+            ])
+            .current_dir(&cwd);
+        match run_command(queue).await {
+            Ok((true, out, err)) if !format!("{out}\n{err}").contains("could not resume") => {}
+            Ok((_, out, err)) => {
+                let why = last_line(&err)
+                    .or_else(|| last_line(&out))
+                    .unwrap_or_else(|| "codex queue failed".into());
+                self.report.wake_failed(&id, &wake, why);
+            }
+            Err(e) => self
+                .report
+                .wake_failed(&id, &wake, format!("codex queue: {e}")),
         }
     }
 
@@ -841,7 +853,8 @@ impl Runner {
             st = child.wait() => st,
             () = stop.notified() => {
                 signal_group(libc::SIGTERM);
-                match tokio::time::timeout(STOP_GRACE, child.wait()).await {
+                let deadline = tokio::time::Instant::now() + STOP_GRACE;
+                let st = match tokio::time::timeout_at(deadline, child.wait()).await {
                     Ok(st) => st,
                     Err(_) => {
                         tracing::warn!(launch = %id, "codex exec didn't stop; killing it");
@@ -849,7 +862,19 @@ impl Runner {
                         let _ = child.start_kill();
                         child.wait().await
                     }
+                };
+                // The rest of its group, until the same deadline.
+                if let Some(g) = group {
+                    while unsafe { libc::kill(-g, 0) } == 0 {
+                        if tokio::time::Instant::now() >= deadline {
+                            tracing::warn!(launch = %id, "what codex exec started didn't stop; killing it");
+                            signal_group(libc::SIGKILL);
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
                 }
+                st
             }
         };
         self.execs

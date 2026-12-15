@@ -1083,3 +1083,46 @@ fn a_session_a_launch_let_go_works_after_rc_on() {
     assert!(!e.sessions[&osid].provisional);
     assert!(!e.launches[&id].rec.stop_pending);
 }
+
+#[test]
+fn the_session_end_of_a_launch_exec_keeps_the_session() {
+    let lab = Lab::new();
+    let rollout = lab.root.join("rollout.jsonl");
+    std::fs::copy(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/codex/rollout.jsonl"),
+        &rollout,
+    )
+    .unwrap();
+    let rollout = rollout.to_str().unwrap().to_owned();
+    let mut e = lab.engine(Config::default());
+    let id = launch_id(&lab.start(&mut e, Agent::Codex, &lab.repo, "go"));
+    e.launch_started(&id, None, Some(4242));
+    done(codex_hook(
+        &mut e,
+        &rollout,
+        "UserPromptSubmit",
+        json!({"prompt": launch_prompt(&id)}),
+    ));
+    done(codex_hook(
+        &mut e,
+        &rollout,
+        "Stop",
+        json!({"stop_hook_active": false}),
+    ));
+    // exec ends its session as it exits.
+    done(codex_hook(
+        &mut e,
+        &rollout,
+        "SessionEnd",
+        json!({"reason": "other"}),
+    ));
+    let s = e.session(CSID).unwrap();
+    assert!(s.rc);
+    assert_eq!(s.queue, 1);
+    e.take_launch_actions();
+    e.launch_exec_exited(&id, None);
+    assert!(matches!(
+        &e.take_launch_actions()[..],
+        [Action::Wake { .. }]
+    ));
+}

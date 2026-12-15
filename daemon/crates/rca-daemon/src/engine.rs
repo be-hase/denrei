@@ -1512,12 +1512,17 @@ impl Engine {
             "Stop" => self.on_stop(&sid, &input),
             "Interrupt" => {
                 self.on_interrupt(&sid, &input);
+                // A launched Codex session: what is queued now needs a wake.
+                self.maybe_wake(&sid, false);
                 HookReply::Done(None)
             }
             "Notification" => {
                 self.on_notification(&sid, &input);
                 HookReply::Done(None)
             }
+            // A launch's `exec` ends its session when it exits: the thread stays, and the
+            // exit (reported by the runner) hands it over to wakes.
+            "SessionEnd" if self.exec_phase(&sid) => HookReply::Done(None),
             "SessionEnd" => {
                 self.on_session_end(&sid);
                 HookReply::Done(None)
@@ -3132,6 +3137,10 @@ impl Engine {
             && s.waiter.as_ref().is_some_and(|w| w.id == d.waiter)
         {
             s.waiter = None;
+            // A launched Codex session: the instruction still queued needs a wake.
+            if self.maybe_wake(&d.sid, false) {
+                self.commit();
+            }
         }
     }
 

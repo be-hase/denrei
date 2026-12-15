@@ -123,6 +123,10 @@ elif AGENT == "codex" and a[:1] == ["exec"]:
     with open(os.path.join(STATE, thread), "w") as f:
         json.dump({"cwd": cwd, "rollout": rollout}, f)
     codex_turn(thread, str(uuid.uuid4()), a[-1], cwd, rollout)
+    # exec ends its session as it exits; the thread stays.
+    hook("SessionEnd", {"session_id": thread, "transcript_path": rollout, "cwd": cwd,
+                        "hook_event_name": "SessionEnd", "model": "gpt-test",
+                        "permission_mode": "default", "reason": "other"})
 elif AGENT == "codex" and a[:3] == ["app-server", "daemon", "start"]:
     record(argv=a)
 elif AGENT == "codex" and a[:1] == ["queue"]:

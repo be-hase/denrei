@@ -808,7 +808,8 @@ impl Engine {
         };
         if !self.rc_is_on(sid)
             || s.waiter.is_some()
-            || (!force && (s.queue.is_empty() || s.turn_active()))
+            || (!force
+                && (s.queue.is_empty() || s.turn_active() || s.rec.turn == TurnState::Stopping))
         {
             return false;
         }
@@ -959,29 +960,42 @@ impl Engine {
                     self.commit();
                     return;
                 };
-                let its_own = self
-                    .sessions
-                    .get(&sid)
-                    .is_some_and(|s| s.launch.as_ref().map(|l| l.id.as_str()) == Some(id));
-                if its_own {
-                    // Exited before its turn's Stop (an End stops it so): that turn is over.
-                    if let Some(s) = self.sessions.get_mut(&sid)
-                        && (s.turn_active() || s.rec.turn == TurnState::Stopping)
-                        && s.waiter.is_none()
-                    {
-                        s.rec.stop_requested = false;
-                        s.on_turn = false;
-                        s.check_turn = false;
-                        s.inflight.clear();
-                        self.dirty.insert(sid.clone());
-                        self.close_approvals(&sid, ApprovalResolution::Expired);
-                        self.set_turn(&sid, TurnState::Idle, None);
-                    }
+                if self.exec_turn_over(id, &sid) {
                     self.maybe_wake(&sid, false);
                 }
             }
         }
         self.commit();
+    }
+
+    /// The `exec` of launch `id` is gone: the turn it ran in session `sid`, if still that
+    /// one, is over (it exited before its `Stop`, or an End stopped it). Returns whether the
+    /// session is still the launch's.
+    fn exec_turn_over(&mut self, id: &str, sid: &str) -> bool {
+        let Some(l) = self.launches.get(id) else {
+            return false;
+        };
+        let (agent, epoch) = (l.rec.agent, l.bind_epoch);
+        let Some(s) = self.sessions.get_mut(sid) else {
+            return false;
+        };
+        if agent != Agent::Codex || s.launch.as_ref().map(|l| l.id.as_str()) != Some(id) {
+            return false;
+        }
+        // A newer rc on at the PC owns the turn now.
+        if s.rec.rc && s.rec.rc_epoch != epoch {
+            return true;
+        }
+        if (s.turn_active() || s.rec.turn == TurnState::Stopping) && s.waiter.is_none() {
+            s.rec.stop_requested = false;
+            s.on_turn = false;
+            s.check_turn = false;
+            s.inflight.clear();
+            self.dirty.insert(sid.to_owned());
+            self.close_approvals(sid, ApprovalResolution::Expired);
+            self.set_turn(sid, TurnState::Idle, None);
+        }
+        true
     }
 
     /// What launch `id` started was stopped.
@@ -992,6 +1006,16 @@ impl Engine {
         if !l.rec.stop_pending && l.rec.exec_pid.is_none() {
             return;
         }
+        // An exec ended after a restart: the turn an End stopped is over.
+        if l.rec.agent == Agent::Codex
+            && !matches!(l.rec.state, LaunchState::Starting | LaunchState::Bound)
+            && let Some(sid) = l.rec.session_id.clone()
+        {
+            self.exec_turn_over(id, &sid);
+        }
+        let Some(l) = self.launches.get_mut(id) else {
+            return;
+        };
         l.rec.stop_pending = false;
         l.rec.exec_pid = None;
         let rec = l.rec.clone();
