@@ -846,7 +846,7 @@ fn a_stop_of_an_unseen_turn_ends_the_offer_of_a_bound_reply() {
     let reply = lab.hook_with(
         &mut e,
         "stop_done",
-        json!({"turn_id": "01a27876-0000-7000-8000-00000000beef"}),
+        json!({"turn_id": "01a27877-0000-7000-8000-00000000beef"}),
     );
     assert!(matches!(reply, HookReply::StopWait(_)));
     assert!(e.sessions[&lab.sid].rec.turn_gen > gen_, "a newer turn");
@@ -881,7 +881,7 @@ fn a_stop_of_another_turn_during_a_device_continuation_drops_bound_replies() {
     let reply = lab.hook_with(
         &mut e,
         "stop_done",
-        json!({"turn_id": "01a27876-0000-7000-8000-00000000cafe"}),
+        json!({"turn_id": "01a27877-0000-7000-8000-00000000cafe"}),
     );
     assert!(matches!(reply, HookReply::StopWait(_)));
     assert!(e.sessions[&lab.sid].rec.turn_gen > gen_);
@@ -909,4 +909,42 @@ fn the_first_stop_after_a_restart_of_the_same_turn_keeps_it() {
     let s = &e.sessions[&lab.sid].rec;
     assert_eq!(s.turn_gen, gen_, "the device's turn, ended");
     assert_eq!(s.turn_origin, Some(Origin::Device));
+}
+
+#[test]
+fn a_hook_of_an_older_codex_turn_is_stale_and_a_newer_ones_starts_a_turn() {
+    assert_eq!(
+        turn_newer(
+            "01a27876-ce8e-7e90-9f2d-c0beee775766",
+            "01a27877-0000-7000-8000-000000000001"
+        ),
+        Some(true)
+    );
+    assert_eq!(turn_newer("p1", "p2"), None, "not UUIDv7: unknown");
+    let lab = Lab::new();
+    let mut e = engine();
+    let mut w = lab.on_and_wait(&mut e);
+    lab.deliver(&mut e, &mut w, "go").unwrap();
+    let gen_ = e.sessions[&lab.sid].rec.turn_gen;
+    // A late Stop of a turn older than the one running: ignored.
+    let old = lab.hook_with(
+        &mut e,
+        "stop_done",
+        json!({"turn_id": "01a27875-0000-7000-8000-000000000001"}),
+    );
+    assert!(matches!(old, HookReply::Done(None)));
+    assert_eq!(e.sessions[&lab.sid].rec.turn_gen, gen_);
+    // A tool hook of a newer turn whose input hook was missed: that turn runs now.
+    done(lab.hook_with(
+        &mut e,
+        "pre_tool_use_bash",
+        json!({"turn_id": "01a27877-0000-7000-8000-000000000002"}),
+    ));
+    let s = &e.sessions[&lab.sid].rec;
+    assert!(s.turn_gen > gen_);
+    assert_eq!(s.turn_origin, Some(Origin::Pc));
+    assert_eq!(
+        s.turn_prompt_id.as_deref(),
+        Some("01a27877-0000-7000-8000-000000000002")
+    );
 }

@@ -1221,7 +1221,7 @@ fn send_failure(e: &SendFailure) -> String {
         SendFailure::TooLarge => "push_too_large".into(),
         SendFailure::Gone => "push_address_gone".into(),
         SendFailure::RateLimited(after) => format!("rate_limited ({after} s)"),
-        SendFailure::Failed(why) => format!("gateway: {why}"),
+        SendFailure::Failed(why) | SendFailure::Refused(why) => format!("gateway: {why}"),
     }
 }
 

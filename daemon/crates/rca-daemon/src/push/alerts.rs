@@ -750,7 +750,10 @@ impl PushService {
             Err(e) => {
                 tracing::info!(device = device.name, kind = t.kind.as_str(), error = ?e, "an alert wasn't sent");
                 match e {
-                    SendFailure::NoRoute => Outcome::Unsent,
+                    // A new address may come (after a 410 too), or the gateway recover.
+                    SendFailure::NoRoute | SendFailure::Gone | SendFailure::Refused(_) => {
+                        Outcome::Unsent
+                    }
                     SendFailure::Failed(_) => Outcome::Unknown,
                     _ => Outcome::Dropped,
                 }

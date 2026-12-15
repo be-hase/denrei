@@ -166,6 +166,9 @@ pub(crate) enum SendFailure {
     /// `410`: the address was dropped.
     Gone,
     RateLimited(u64),
+    /// The gateway answered with another error: the push wasn't sent.
+    Refused(String),
+    /// No answer (or no request): the push may or may not have been sent.
     Failed(String),
 }
 
@@ -734,7 +737,7 @@ impl PushService {
                 Err(SendFailure::Gone | SendFailure::NoRoute) => {
                     r.next_at = now + RESEND_FIRST;
                 }
-                Err(SendFailure::Failed(reason)) => {
+                Err(SendFailure::Failed(reason) | SendFailure::Refused(reason)) => {
                     tracing::warn!(device = p.device.name, reason, "pushing an address failed");
                     r.attempts = r.attempts.saturating_add(1);
                     r.next_at = now + resend_backoff(r.attempts);
@@ -934,6 +937,7 @@ impl PushService {
                     self.state().limited.insert(to.id.clone(), until);
                     Err(SendFailure::RateLimited(after))
                 }
+                None if e.status().is_some() => Err(SendFailure::Refused(e.to_string())),
                 None => Err(SendFailure::Failed(e.to_string())),
             },
         }

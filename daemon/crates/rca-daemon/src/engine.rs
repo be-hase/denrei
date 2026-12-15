@@ -211,7 +211,7 @@ pub struct Session {
     /// Codex: allows from devices awaiting the final sandbox check (`finish_allow`).
     allowing: Vec<Allowing>,
     /// The seq of the event that started the latest turn at the PC: a reply to an earlier
-    /// event is refused. From before a restart, the last seq then.
+    /// event is refused. After a restart, read from the log (`Store::pc_turn_start`).
     pc_turn_seq: i64,
     /// Queued replies bound to an event (`after_seq`): dropped when a turn starts at the
     /// PC before they are delivered. In memory only: a restart discards the queue.
@@ -449,6 +449,16 @@ fn session_key(agent: Agent, input: &Value) -> Option<String> {
     Some(format!("{}:{id}", agent.as_str()))
 }
 
+/// Whether Codex turn id `b` is newer than `a`, when both are UUIDv7 (ordered by time).
+fn turn_newer(a: &str, b: &str) -> Option<bool> {
+    let v7 = |s: &str| {
+        s.len() == 36
+            && s.as_bytes()[14] == b'7'
+            && s.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-')
+    };
+    (v7(a) && v7(b)).then(|| b.to_ascii_lowercase() > a.to_ascii_lowercase())
+}
+
 fn prompt_id(input: &Value) -> Option<String> {
     s_str(input, "prompt_id")
         .or_else(|| s_str(input, "turn_id"))
@@ -563,7 +573,13 @@ impl Engine {
     /// docs/spec/03-session-lifecycle.md#daemon-restart
     fn recover(&mut self) -> anyhow::Result<()> {
         for rec in self.store.load_sessions()? {
-            self.sessions.insert(rec.id.clone(), Session::new(rec));
+            let mut s = Session::new(rec);
+            // Where the latest PC turn started, from the log; its last event if the log no
+            // longer says.
+            if let Some(seq) = self.store.pc_turn_start(&s.rec.id)? {
+                s.pc_turn_seq = seq;
+            }
+            self.sessions.insert(s.rec.id.clone(), s);
         }
         let ids: Vec<String> = self.sessions.keys().cloned().collect();
         for sid in &ids {
@@ -1174,7 +1190,15 @@ impl Engine {
             // Input (a new turn's included) is always current.
             let prompt = matches!(event.as_str(), "UserPromptSubmit" | "UserPromptExpansion");
             let stale = (!prompt && self.is_stale_hook(&sid, &input))
-                || (event == "Interrupt" && self.is_stale_interrupt(&sid, &input));
+                || (event == "Interrupt" && self.is_stale_interrupt(&sid, &input))
+                || (event == "Stop" && self.stop_from_before(&sid));
+            if !stale
+                && !prompt
+                && !matches!(event.as_str(), "Interrupt" | "SessionEnd")
+                && self.is_unseen_turn(&sid, &input)
+            {
+                self.unseen_turn(&sid, &input);
+            }
             if stale {
                 if event == "Interrupt" {
                     return HookReply::Done(None);
@@ -1558,13 +1582,59 @@ impl Engine {
             return false;
         };
         let stale = s.rec.synced
-            && s.rec.turn_origin == Some(Origin::Pc)
-            && s.rec.turn != TurnState::Idle
-            && s.rec.turn_prompt_id.as_ref().is_some_and(|cur| *cur != pid);
+            && s.rec.turn_prompt_id.as_ref().is_some_and(|cur| {
+                *cur != pid
+                    && match turn_newer(cur, &pid) {
+                        // Codex turn ids tell which turn is older.
+                        Some(newer) => !newer,
+                        None => {
+                            s.rec.turn_origin == Some(Origin::Pc) && s.rec.turn != TurnState::Idle
+                        }
+                    }
+            });
         if stale {
             tracing::debug!(sid, "ignored a hook from an earlier turn");
         }
         stale
+    }
+
+    /// A `Stop` handled after a newer turn began (it waited on the transcript read): it ends
+    /// an earlier turn, and must not end or wait in the newer one.
+    fn stop_from_before(&self, sid: &str) -> bool {
+        self.hook_turn_gen
+            .is_some_and(|g| self.sessions.get(sid).is_some_and(|s| s.rec.turn_gen != g))
+    }
+
+    /// Codex names the turn in every hook. A current hook (not stale) naming another turn
+    /// than the one last seen belongs to a turn that started at the PC unseen (its input's
+    /// hook was missed).
+    fn is_unseen_turn(&self, sid: &str, input: &Value) -> bool {
+        let Some(s) = self.sessions.get(sid) else {
+            return false;
+        };
+        s.rec.agent == Agent::Codex
+            && s.rec.synced
+            && matches!(
+                (prompt_id(input), s.rec.turn_prompt_id.as_ref()),
+                (Some(pid), Some(cur)) if pid != *cur
+            )
+    }
+
+    /// A turn started at the PC that no input hook showed: as `on_prompt` does for a new
+    /// turn, the previous one is over.
+    fn unseen_turn(&mut self, sid: &str, input: &Value) {
+        tracing::debug!(sid, "a turn started at the PC unseen");
+        self.release_waiter(sid);
+        self.report_unknown_delivery(sid);
+        self.close_approvals(sid, ApprovalResolution::Pc);
+        let Some(s) = self.sessions.get_mut(sid) else {
+            return;
+        };
+        s.inflight.clear();
+        s.on_turn = false;
+        s.rec.stop_requested = false;
+        s.rec.turn_prompt_id = prompt_id(input);
+        self.set_turn(sid, TurnState::Running, Some(Origin::Pc));
     }
 
     fn on_prompt(&mut self, agent: Agent, sid: &str, event: &str, input: &Value) -> Option<Value> {
@@ -2136,34 +2206,27 @@ impl Engine {
         if self.is_stale_hook(sid, input) {
             return HookReply::Done(None);
         }
-        // A newer turn began while this hook waited to be handled (on the transcript read):
-        // it ends an earlier turn, which must not end or wait in the newer one.
-        if self
-            .hook_turn_gen
-            .is_some_and(|g| g != self.sessions[sid].rec.turn_gen)
-        {
+        if self.stop_from_before(sid) {
             tracing::debug!(sid, "ignored a Stop from before a newer turn");
             return HookReply::Done(None);
         }
-        // Codex names the turn a Stop ends. Another turn than the one last seen ran at the
-        // PC with no hook seen before its end: a newer turn, so a wait is over and replies
-        // bound to earlier events no longer apply. (A late Stop of an earlier PC turn was
-        // dropped above.) After a gap, the same turn as before goes on.
         let s = &self.sessions[sid];
         let named = (s.rec.agent == Agent::Codex)
             .then(|| prompt_id(input))
             .flatten();
         let same_turn = named.is_some() && named == s.rec.turn_prompt_id;
+        // The turn this Stop ends ran unseen, a new generation its final reply belongs to:
+        // after a gap, unless Codex names the same turn as before; or (Claude, whose Stop
+        // names no turn) when no turn was running, since input at the PC during a wait
+        // starts one without a prompt hook. (Codex turns named otherwise were handled as
+        // the hook came in.)
         let unseen = if resync {
-            // After a gap, also without a turn id: a new generation, which the final reply
-            // belongs to.
             !same_turn
         } else {
-            named.is_some() && s.rec.turn_prompt_id.is_some() && !same_turn
+            s.rec.agent == Agent::Claude && s.rec.turn == TurnState::Idle
         };
         if unseen {
-            self.release_waiter(sid);
-            self.set_turn(sid, TurnState::Running, Some(Origin::Pc));
+            self.unseen_turn(sid, input);
         }
         self.hook_seen(sid);
         let final_text = s_str(input, "last_assistant_message").map(str::to_owned);

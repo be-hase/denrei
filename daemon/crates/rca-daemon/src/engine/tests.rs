@@ -998,6 +998,76 @@ fn an_idle_prompt_read_during_a_newer_turn_is_dropped() {
 }
 
 #[test]
+fn a_claude_turn_first_seen_at_its_stop_drops_replies_to_the_one_before() {
+    let mut e = engine();
+    let mut w = on_and_wait(&mut e);
+    deliver(&mut e, &mut w, "go");
+    let HookReply::StopWait(w) = hook(
+        &mut e,
+        "Stop",
+        json!({"last_assistant_message": "Shall I go on?"}),
+    ) else {
+        panic!()
+    };
+    let epoch = e.sessions[SID].rec.rc_epoch;
+    let asked = e.sessions[SID].rec.last_seq;
+    // Typed at the PC during the wait: the wait ends, no prompt hook comes.
+    e.stop_wait_ended(&w.sid, w.waiter);
+    assert!(bound_reply(&mut e, epoch, asked).ok);
+    let gen_ = e.sessions[SID].rec.turn_gen;
+    let reply = hook(
+        &mut e,
+        "Stop",
+        json!({"last_assistant_message": "Done at the PC."}),
+    );
+    assert!(
+        matches!(reply, HookReply::StopWait(_)),
+        "waits, with nothing to deliver"
+    );
+    assert_eq!(e.sessions[SID].rec.turn_gen, gen_ + 1);
+    assert_eq!(e.session(SID).unwrap().queue, 0);
+    assert_eq!(
+        bound_reply(&mut e, epoch, asked).code.as_deref(),
+        Some("newer_turn")
+    );
+}
+
+#[test]
+fn after_a_restart_replies_are_bound_to_the_pc_turn_in_the_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("rca.db");
+    let (epoch, asked) = {
+        let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+        let mut w = on_and_wait(&mut e);
+        hook(
+            &mut e,
+            "UserPromptSubmit",
+            json!({"prompt": "at the pc", "prompt_id": "p1"}),
+        );
+        hook(
+            &mut e,
+            "Stop",
+            json!({"last_assistant_message": "Shall I?"}),
+        );
+        let asked = e.sessions[SID].rec.last_seq;
+        let _ = &mut w;
+        (e.sessions[SID].rec.rc_epoch, asked)
+    };
+    let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+    assert!(e.sessions[SID].pc_turn_seq < asked);
+    hook(
+        &mut e,
+        "Stop",
+        json!({"last_assistant_message": "Shall I?"}),
+    );
+    // The Stop after the gap started a newer turn: the reply is late now.
+    assert_eq!(
+        bound_reply(&mut e, epoch, asked).code.as_deref(),
+        Some("newer_turn")
+    );
+}
+
+#[test]
 fn a_stop_from_before_a_newer_turn_is_ignored() {
     let mut e = engine();
     let mut w = on_and_wait(&mut e);

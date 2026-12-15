@@ -202,6 +202,7 @@ impl Engine {
         if let Some(d) = device
             && was
             && !self.device_in_foreground(&d)
+            && !self.revoked_devices.contains(&d)
         {
             self.channels
                 .foreground_ended

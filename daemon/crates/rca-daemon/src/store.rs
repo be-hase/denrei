@@ -601,6 +601,20 @@ impl Store {
         Ok(())
     }
 
+    /// The seq of the `turn.updated` that started the session's latest turn at the PC: the
+    /// first of the highest generation with origin `pc`, if the log still has it.
+    pub fn pc_turn_start(&self, session_id: &str) -> rusqlite::Result<Option<i64>> {
+        self.conn
+            .query_row(
+                "SELECT seq FROM events WHERE session_id = ?1 AND kind = 'turn.updated'
+                   AND json_extract(body_json, '$.origin') = 'pc'
+                 ORDER BY json_extract(body_json, '$.gen') DESC, seq ASC LIMIT 1",
+                [session_id],
+                |r| r.get(0),
+            )
+            .optional()
+    }
+
     /// The `approval.resolved` event of approval `n`, if the log still has it.
     pub fn approval_resolution(&self, session_id: &str, n: i64) -> rusqlite::Result<Option<Event>> {
         let body: Option<String> = self
