@@ -85,6 +85,8 @@ pub(crate) struct Trigger {
     /// A question made by `agent.idle_prompt` after a turn alert of the same turn: whether
     /// that turn was started from a device. Devices that wanted the turn alert don't get it.
     pub after_turn: Option<bool>,
+    /// Sends that didn't reach the gateway so far.
+    pub attempts: u8,
 }
 
 impl Trigger {
@@ -95,6 +97,7 @@ impl Trigger {
             turn_gen,
             device_turn: false,
             after_turn: None,
+            attempts: 0,
         }
     }
 
@@ -160,6 +163,11 @@ struct Slot {
     /// The approval whose withdrawal, saying a device decided it, was sent last (while
     /// nothing newer was): a correction (the decision never reached the agent) replaces it.
     withdrawn: Option<i64>,
+    /// An alert of this slot is being sent: the next waits for its outcome, so they reach
+    /// the device in order.
+    in_flight: bool,
+    /// The approval being sent, if that is one: its withdrawal follows it.
+    flying: Option<i64>,
     /// An approval alert that may have been delivered, to send again once the withdrawal
     /// it displaced (which replaces it on the device) has left (`maybe_sent`).
     resend: Option<Trigger>,
@@ -198,13 +206,6 @@ impl Planner {
     /// exist when following starts. Others start unknown, until their first turn update.
     pub fn track(&mut self, sid: &str, turn_gen: i64) {
         self.watch.entry(sid.to_owned()).or_default().gen_ = Some(turn_gen);
-    }
-
-    /// Events were missed: no turn is known until its next update.
-    pub fn lost_track(&mut self) {
-        for w in self.watch.values_mut() {
-            *w = TurnWatch::default();
-        }
     }
 
     /// The alert an event makes, if any (before preferences). `rc` is whether the session
@@ -316,8 +317,12 @@ impl Planner {
                 }
                 _ => {}
             }
-            // Not shown on the device, unless as its last withdrawal (corrected now).
-            if slot.shown != n && !(slot.shown.is_none() && slot.withdrawn == n) {
+            // Not shown on the device, unless as its last withdrawal (corrected now), or
+            // being sent now.
+            if slot.shown != n
+                && !(slot.shown.is_none() && slot.withdrawn == n)
+                && !(slot.in_flight && slot.flying.is_some() && slot.flying == n)
+            {
                 return;
             }
         }
@@ -342,7 +347,7 @@ impl Planner {
             .flat_map(|q| {
                 q.slots
                     .values()
-                    .filter(|s| s.pending.is_some())
+                    .filter(|s| s.pending.is_some() && !s.in_flight)
                     .map(|s| q.due(s))
             })
             .min()
@@ -356,8 +361,11 @@ impl Planner {
             for slot in q.slots.values_mut() {
                 let due = slot.due.max(held_until);
                 if due <= now
+                    && !slot.in_flight
                     && let Some(t) = slot.pending.take()
                 {
+                    slot.in_flight = true;
+                    slot.flying = (t.kind == AlertKind::Approval).then(|| t.n()).flatten();
                     out.push((due, device.clone(), t));
                 }
             }
@@ -384,6 +392,8 @@ impl Planner {
             .slots
             .entry((t.sid().to_owned(), t.kind.collapse()))
             .or_default();
+        slot.in_flight = false;
+        slot.flying = None;
         slot.last_sent = Some(now);
         match t.kind {
             AlertKind::Approval => {
@@ -449,6 +459,28 @@ impl Planner {
         shown
     }
 
+    /// The withdrawal saying a device decided `n` was sent before (kept across restarts):
+    /// a correction may replace it.
+    pub fn withdrawn(&mut self, device: &str, sid: &str, n: i64) {
+        let q = self.devices.entry(device.to_owned()).or_default();
+        let slot = q
+            .slots
+            .entry((sid.to_owned(), AlertKind::Approval.collapse()))
+            .or_default();
+        if slot.shown.is_none() {
+            slot.withdrawn = Some(n);
+        }
+    }
+
+    /// The approval whose withdrawal, saying a device decided it, was sent last.
+    pub fn withdrawn_in(&self, device: &str, sid: &str) -> Option<i64> {
+        self.devices
+            .get(device)?
+            .slots
+            .get(&(sid.to_owned(), AlertKind::Approval.collapse()))?
+            .withdrawn
+    }
+
     /// The approval alert a device was sent before (kept across restarts), for its
     /// withdrawal.
     pub fn shown(&mut self, device: &str, sid: &str, n: i64) {
@@ -481,6 +513,8 @@ impl Planner {
             .slots
             .entry((t.sid().to_owned(), t.kind.collapse()))
             .or_default();
+        slot.in_flight = false;
+        slot.flying = None;
         if slot.pending.is_none() {
             slot.pending = Some(t);
         }
@@ -504,6 +538,8 @@ impl Planner {
             .slots
             .entry((t.sid().to_owned(), t.kind.collapse()))
             .or_default();
+        slot.in_flight = false;
+        slot.flying = None;
         if slot.pending.is_none() {
             slot.pending = Some(t);
             slot.due = slot.due.max(at);
@@ -512,6 +548,19 @@ impl Planner {
 
     /// The alert was dropped: a withdrawal that an approval displaced goes instead.
     pub fn not_sent(&mut self, device: &str, t: &Trigger, now: u64) {
+        let slot = self
+            .devices
+            .get_mut(device)
+            .and_then(|q| q.slots.get_mut(&(t.sid().to_owned(), t.kind.collapse())));
+        if let Some(slot) = slot {
+            slot.in_flight = false;
+            slot.flying = None;
+            // Its withdrawal, queued while it was being sent, isn't needed.
+            if t.kind == AlertKind::Approval && slot.shown != t.n() {
+                slot.pending
+                    .take_if(|p| p.kind == AlertKind::Resolved && p.n() == t.n());
+            }
+        }
         if t.kind != AlertKind::Approval {
             return;
         }
@@ -753,8 +802,10 @@ enum Outcome {
     Held(u64),
     /// Whether the device saw it in the app is known then: it is checked again.
     Wait(u64),
-    /// Not sent: the device has no address for now, or the gateway couldn't be reached.
+    /// Not sent: the device has no address for now.
     Unsent,
+    /// Not sent: the gateway couldn't be reached. Tried again a few times while current.
+    Unreachable,
     /// The request failed without an answer: the gateway may have sent it.
     Unknown,
     Dropped,
@@ -858,6 +909,7 @@ impl PushService {
                     SendFailure::NoRoute | SendFailure::Gone | SendFailure::Refused(_) => {
                         Outcome::Unsent
                     }
+                    SendFailure::Unreachable(_) => Outcome::Unreachable,
                     SendFailure::Failed(_) => Outcome::Unknown,
                     _ => Outcome::Dropped,
                 }
@@ -870,15 +922,42 @@ impl PushService {
 const PRUNE_EVERY: u64 = HOUR;
 
 /// Follows the engine's events and sends the alerts they make, until the engine stops.
+/// Sends run on their own tasks, so slow gateway requests never hold up reading events.
 pub(crate) async fn run(push: PushService) {
     let mut planner = Planner::default();
+    let mut cursors = Cursors::default();
     let (mut events, limit, recovered) = {
         let mut e = push.engine();
         for (sid, gen_) in e.turn_gens() {
             planner.track(&sid, gen_);
         }
+        for sid in e.session_ids() {
+            cursors.0.insert(sid.clone(), e.last_seq(&sid));
+        }
         for (device, sid, n) in e.alerts_shown() {
             planner.shown(&device, &sid, n);
+        }
+        // A decision that never reached the agent (the daemon stopped first) was reported
+        // decided: its correction replaces that withdrawal.
+        let now = push.now();
+        for (device, sid, n) in e.alerts_withdrawn() {
+            match e.approval_resolution(&sid, n) {
+                Some(ev)
+                    if matches!(
+                        ev.body,
+                        EventBody::ApprovalResolved {
+                            decision: ApprovalResolution::Expired,
+                            ..
+                        }
+                    ) =>
+                {
+                    planner.withdrawn(&device, &sid, n);
+                    planner.enqueue(&device, &Trigger::new(AlertKind::Resolved, ev, 0), now);
+                }
+                _ => {
+                    e.set_alert_shown(&device, &sid, None);
+                }
+            }
         }
         let recovered = e.take_recovered_events();
         (
@@ -906,6 +985,7 @@ pub(crate) async fn run(push: PushService) {
     }) {
         observe(&push, &mut planner, ev);
     }
+    let (done_tx, mut done) = tokio::sync::mpsc::unbounded_channel::<Sent>();
     let mut pruned = push.now();
     loop {
         let next = planner
@@ -914,6 +994,10 @@ pub(crate) async fn run(push: PushService) {
         let wait = Duration::from_secs(next.saturating_sub(push.now()));
         let first = tokio::select! {
             r = events.recv() => Some(r),
+            Some(sent) = done.recv() => {
+                settle(&push, &mut planner, sent);
+                None
+            }
             () = tokio::time::sleep(wait) => None,
         };
         // Every event already waiting is read before anything due is sent, so a newer alert
@@ -921,16 +1005,18 @@ pub(crate) async fn run(push: PushService) {
         let mut next_event = first;
         while let Some(r) = next_event {
             match r {
-                Ok(ev) => observe(&push, &mut planner, &ev),
-                Err(RecvError::Lagged(n)) => {
-                    tracing::warn!(missed = n, "alerts missed events");
-                    planner.lost_track();
-                    withdraw_resolved(&push, &mut planner);
-                    // Approvals still open may be among those missed.
-                    let open = push.engine().open_approval_events();
-                    for ev in &open {
-                        observe(&push, &mut planner, ev);
+                Ok(ev) => {
+                    if cursors.take(&ev) {
+                        observe(&push, &mut planner, &ev);
                     }
+                }
+                Err(RecvError::Lagged(n)) => {
+                    tracing::warn!(
+                        missed = n,
+                        "alerts missed events; reading them from the log"
+                    );
+                    catch_up(&push, &mut planner, &mut cursors);
+                    withdraw_resolved(&push, &mut planner);
                 }
                 Err(RecvError::Closed) => return,
             }
@@ -941,14 +1027,19 @@ pub(crate) async fn run(push: PushService) {
                 Err(TryRecvError::Empty) => None,
             };
         }
+        while let Ok(sent) = done.try_recv() {
+            settle(&push, &mut planner, sent);
+        }
         let now = push.now();
         if now >= pruned + PRUNE_EVERY {
             pruned = now;
             let e = push.engine();
             planner.retain_sessions(|sid| e.alert_session(sid).is_some());
+            cursors.0.retain(|sid, _| e.alert_session(sid).is_some());
         }
         for (device_id, t) in planner.take_due(now) {
             let Some(device) = push.engine().active_device(&device_id) else {
+                planner.not_sent(&device_id, &t, now);
                 continue;
             };
             // A withdrawal (at most one per approval sent) is owed even past the limit.
@@ -971,34 +1062,125 @@ pub(crate) async fn run(push: PushService) {
                 planner.not_sent(&device_id, &t, now);
                 continue;
             }
-            let outcome = push.send_alert(&device, &t).await;
-            let now = push.now();
-            match outcome {
-                Outcome::Sent => {
-                    if let Some(shown) = planner.sent(&device_id, &t, now) {
+            let (push, done_tx) = (push.clone(), done_tx.clone());
+            tokio::spawn(async move {
+                let outcome = push.send_alert(&device, &t).await;
+                let _ = done_tx.send(Sent {
+                    device_id,
+                    t,
+                    outcome,
+                });
+            });
+        }
+    }
+}
+
+/// An alert's send, finished.
+struct Sent {
+    device_id: String,
+    t: Trigger,
+    outcome: Outcome,
+}
+
+/// Retries of an alert the gateway couldn't be reached for, and the wait before each.
+const UNREACHABLE_TRIES: u8 = 5;
+
+fn unreachable_wait(attempts: u8) -> u64 {
+    (5u64 << attempts.min(6)).min(RETRY_AFTER)
+}
+
+/// Applies the outcome of a send.
+fn settle(push: &PushService, planner: &mut Planner, sent: Sent) {
+    let Sent {
+        device_id,
+        mut t,
+        outcome,
+    } = sent;
+    let now = push.now();
+    match outcome {
+        Outcome::Sent => {
+            if let Some(shown) = planner.sent(&device_id, &t, now) {
+                match planner.withdrawn_in(&device_id, t.sid()) {
+                    // Kept until a correction can't follow any more.
+                    Some(n) if shown.is_none() => {
+                        push.engine().set_alert_withdrawn(&device_id, t.sid(), n);
+                    }
+                    _ => {
                         push.engine().set_alert_shown(&device_id, t.sid(), shown);
                     }
-                    continue;
-                }
-                Outcome::Held(until) => planner.hold(&device_id, t.clone(), until),
-                Outcome::Wait(until) => planner.retry(&device_id, t.clone(), until),
-                // A withdrawal is still owed to the device: it is tried again.
-                Outcome::Unsent | Outcome::Unknown if t.kind == AlertKind::Resolved => {
-                    planner.retry(&device_id, t.clone(), now + RETRY_AFTER);
-                }
-                // The approval may have reached the device: it is withdrawn when resolved,
-                // and a withdrawal it displaced still goes.
-                Outcome::Unknown if t.kind == AlertKind::Approval => {
-                    planner.maybe_sent(&device_id, &t, now);
-                    continue;
-                }
-                Outcome::Unsent | Outcome::Unknown | Outcome::Dropped => {
-                    planner.not_sent(&device_id, &t, now);
                 }
             }
-            if t.kind == AlertKind::Approval {
-                let shown = planner.shown_in(&device_id, t.sid());
-                push.engine().set_alert_shown(&device_id, t.sid(), shown);
+            return;
+        }
+        Outcome::Held(until) => planner.hold(&device_id, t.clone(), until),
+        Outcome::Wait(until) => planner.retry(&device_id, t.clone(), until),
+        // A withdrawal is still owed to the device: it is tried again.
+        Outcome::Unsent | Outcome::Unknown | Outcome::Unreachable
+            if t.kind == AlertKind::Resolved =>
+        {
+            planner.retry(&device_id, t.clone(), now + RETRY_AFTER);
+        }
+        // It didn't leave: tried again shortly, while it is still current (checked as it
+        // is sent).
+        Outcome::Unreachable if t.attempts < UNREACHABLE_TRIES => {
+            let at = now + unreachable_wait(t.attempts);
+            t.attempts += 1;
+            planner.retry(&device_id, t.clone(), at);
+        }
+        // The approval may have reached the device: it is withdrawn when resolved,
+        // and a withdrawal it displaced still goes.
+        Outcome::Unknown if t.kind == AlertKind::Approval => {
+            planner.maybe_sent(&device_id, &t, now);
+            return;
+        }
+        Outcome::Unsent | Outcome::Unknown | Outcome::Unreachable | Outcome::Dropped => {
+            planner.not_sent(&device_id, &t, now);
+        }
+    }
+    if t.kind == AlertKind::Approval {
+        let shown = planner.shown_in(&device_id, t.sid());
+        push.engine().set_alert_shown(&device_id, t.sid(), shown);
+    }
+}
+
+/// The last event of each session the alerts were made from, so events missed while
+/// following (the broadcast fell behind) are read from the log, and none twice.
+#[derive(Default)]
+struct Cursors(HashMap<String, i64>);
+
+impl Cursors {
+    /// Whether `ev` is new: moves the session's cursor past it.
+    fn take(&mut self, ev: &Event) -> bool {
+        if ev.s.is_empty() {
+            return true;
+        }
+        let at = self.0.entry(ev.s.clone()).or_insert(0);
+        if ev.seq <= *at {
+            return false;
+        }
+        *at = ev.seq;
+        true
+    }
+}
+
+/// Reads what each session logged since its cursor and makes its alerts, in order. An
+/// alert whose content is no longer true is dropped as it is sent.
+fn catch_up(push: &PushService, planner: &mut Planner, cursors: &mut Cursors) {
+    let sids = push.engine().session_ids();
+    for sid in sids {
+        loop {
+            let after = cursors.0.get(&sid).copied().unwrap_or(0);
+            let page = push.engine().events_page(&sid, after);
+            if page.is_empty() {
+                break;
+            }
+            for ev in &page {
+                if cursors.take(ev) {
+                    observe(push, planner, ev);
+                }
+            }
+            if page.last().is_some_and(|ev| ev.seq <= after) {
+                break;
             }
         }
     }
@@ -1030,17 +1212,16 @@ fn observe(push: &PushService, planner: &mut Planner, ev: &Event) {
     if ev.s.is_empty() {
         return;
     }
-    let (session, devices) = {
-        let e = push.engine();
-        (e.alert_session(&ev.s), e.alert_devices())
-    };
-    let Some(session) = session else {
+    // Most events make no alert: only those that do read the devices and their
+    // preferences from the database.
+    let Some(session) = push.engine().alert_session(&ev.s) else {
         planner.retain_sessions(|sid| sid != ev.s);
         return;
     };
     let Some(t) = planner.observe(ev, session.rc) else {
         return;
     };
+    let devices = push.engine().alert_devices();
     planner.retain_devices(|d| devices.iter().any(|a| a.device.id == d));
     let now = push.now();
     for d in devices {

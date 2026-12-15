@@ -1360,7 +1360,7 @@ fn token_arguments_are_checked() {
 struct TestIo {
     rx: tokio::sync::mpsc::Receiver<String>,
     tx: tokio::sync::mpsc::Sender<rca_proto::ServerMessage>,
-    /// Tracked messages are never written.
+    /// Tracked command results are never written.
     lose_tracked: bool,
 }
 
@@ -1382,7 +1382,7 @@ impl crate::control::ClientIo for TestIo {
         then: Box<dyn FnOnce() + Send>,
     ) -> anyhow::Result<()> {
         self.send(msg).await?;
-        if self.lose_tracked {
+        if self.lose_tracked && matches!(msg, rca_proto::ServerMessage::Result(_)) {
             // As a connection that ends before the frame is written.
             drop(then);
             anyhow::bail!("the connection closed");

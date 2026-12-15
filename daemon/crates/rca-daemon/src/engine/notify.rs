@@ -370,6 +370,22 @@ impl Engine {
         })
     }
 
+    /// Withdrawals sent saying a device decided (`Store::alerts_withdrawn`).
+    pub fn alerts_withdrawn(&self) -> Vec<(String, String, i64)> {
+        self.store.alerts_withdrawn().unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "reading the withdrawals sent failed");
+            Vec::new()
+        })
+    }
+
+    /// Keeps that the withdrawal of `n` sent to a device said a device decided it, so a
+    /// correction still follows after a restart.
+    pub fn set_alert_withdrawn(&mut self, device: &str, sid: &str, n: i64) {
+        if let Err(e) = self.store.set_alert_withdrawn(device, sid, n) {
+            tracing::warn!(error = %e, "keeping a withdrawal sent failed");
+        }
+    }
+
     /// Keeps (`Some`) or forgets the approval alert shown on a device, for its withdrawal.
     /// False if that couldn't be stored.
     pub fn set_alert_shown(&mut self, device: &str, sid: &str, n: Option<i64>) -> bool {

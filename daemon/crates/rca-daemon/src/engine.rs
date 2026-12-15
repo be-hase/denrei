@@ -773,6 +773,26 @@ impl Engine {
                 );
             }
         }
+        // Decided on a device, but the daemon stopped before the hook took it: the agent
+        // never had it.
+        for a in self.store.undelivered_approvals()? {
+            self.ops.push(StoreOp::Approval(a.clone()));
+            self.ops.push(StoreOp::Handoff {
+                session_id: a.session_id.clone(),
+                seq: a.seq,
+                open: false,
+            });
+            if self.sessions.contains_key(&a.session_id) {
+                self.emit(
+                    &a.session_id,
+                    EventBody::ApprovalResolved {
+                        n: a.seq,
+                        decision: ApprovalResolution::Expired,
+                        by: None,
+                    },
+                );
+            }
+        }
         for p in self.store.queued_prompts()? {
             self.ops.push(StoreOp::Prompt(PromptRec {
                 state: PromptRowState::Discarded,
@@ -1675,6 +1695,7 @@ impl Engine {
         sid: &str,
         key: u64,
         reading: Option<SandboxReading>,
+        deadline: Instant,
     ) -> AllowCheck {
         let Some(s) = self.sessions.get_mut(sid) else {
             return AllowCheck::HandBack;
@@ -1690,8 +1711,9 @@ impl Engine {
             .as_ref()
             .is_some_and(|(p, _)| s.rollout.as_ref() == Some(p));
         let current = self.rc_is_on(sid) && self.sessions[sid].rec.rc_epoch == a.rc_epoch;
-        // A stop is of the current turn: a request of an earlier one goes back to the PC.
-        let check = if !current || !same_turn {
+        // A stop is of the current turn: a request of an earlier one goes back to the PC,
+        // and so does one whose wait ended during the last read.
+        let check = if !current || !same_turn || Instant::now() >= deadline {
             AllowCheck::HandBack
         } else if stopping {
             AllowCheck::Deny(STOP_REASON.into())
@@ -2569,17 +2591,39 @@ impl Engine {
 
     /// The device-side wait of an approval ended without a decision.
     /// A device's decision of approval `n` (its hook waiting with `key`) is on its way.
+    /// Kept in the database too, with the decision, so a restart before the hook takes it
+    /// reports it as no longer waiting.
     fn handing_over(&mut self, key: u64, n: i64, rec: ApprovalRec) {
         // Hooks are handed theirs within moments; few can be under way at once.
-        if self.handed_over.len() >= 64 {
-            self.handed_over.pop_front();
+        if self.handed_over.len() >= 64
+            && let Some((_, _, old)) = self.handed_over.pop_front()
+        {
+            self.ops.push(StoreOp::Handoff {
+                session_id: old.session_id,
+                seq: old.seq,
+                open: false,
+            });
         }
+        self.ops.push(StoreOp::Handoff {
+            session_id: rec.session_id.clone(),
+            seq: rec.seq,
+            open: true,
+        });
         self.handed_over.push_back((key, n, rec));
     }
 
     /// The hook waiting with `key` took the device's decision.
     pub fn decision_delivered(&mut self, key: u64) {
-        self.handed_over.retain(|(k, _, _)| *k != key);
+        let Some(pos) = self.handed_over.iter().position(|(k, _, _)| *k == key) else {
+            return;
+        };
+        let (_, _, rec) = self.handed_over.remove(pos).expect("found");
+        self.ops.push(StoreOp::Handoff {
+            session_id: rec.session_id,
+            seq: rec.seq,
+            open: false,
+        });
+        self.commit();
     }
 
     /// The hook waiting with `key` went away as the device's decision was handed to it:
@@ -2590,7 +2634,13 @@ impl Engine {
             return;
         };
         let (_, n, rec) = self.handed_over.remove(pos).expect("found");
+        self.ops.push(StoreOp::Handoff {
+            session_id: rec.session_id.clone(),
+            seq: rec.seq,
+            open: false,
+        });
         if rec.session_id != sid {
+            self.commit();
             return;
         }
         tracing::info!(sid, n, "a device's decision didn't reach its hook");
@@ -4036,6 +4086,12 @@ impl Engine {
                     && s.rec.closed_at.is_some_and(|c| now - c > retention)
             })
             .map(|s| s.rec.id.clone())
+            .collect();
+        // A withdrawal still owed to a device keeps the session, for up to a week.
+        let week_ago = now - Duration::from_secs(7 * 24 * 3600).as_millis() as i64;
+        let to_purge: Vec<String> = to_purge
+            .into_iter()
+            .filter(|sid| !self.store.owes_withdrawal(sid, week_ago).unwrap_or(true))
             .collect();
         for sid in to_purge {
             if let Err(e) = self.store.purge_session(&sid) {

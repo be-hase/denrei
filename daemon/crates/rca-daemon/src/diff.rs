@@ -31,18 +31,11 @@ fn read_found(path: &str) -> Found {
     {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            // A dangling link is "there" too. An absent file is told with the directory
-            // it would be created in, which a moved link could change.
+            // A dangling link is "there" too.
             let state = if std::fs::symlink_metadata(path).is_ok() {
                 "link".to_owned()
             } else {
-                let dir = std::path::Path::new(path)
-                    .parent()
-                    .and_then(|d| std::fs::metadata(d).ok());
-                match dir {
-                    Some(d) => format!("absent:{}:{}", d.dev(), d.ino()),
-                    None => "absent".to_owned(),
-                }
+                absent_state(path)
             };
             return Found { text: None, state };
         }
@@ -79,10 +72,64 @@ fn read_found(path: &str) -> Found {
     {
         return other();
     }
-    let state = format!("sha256:{}", hex(&sha2::Sha256::digest(&buf)));
+    // Where the file is, links resolved: the same bytes elsewhere are another file. It
+    // must be the file read.
+    let state = match std::fs::canonicalize(path) {
+        Ok(at)
+            if std::fs::metadata(&at)
+                .is_ok_and(|m| m.dev() == meta.dev() && m.ino() == meta.ino()) =>
+        {
+            format!(
+                "sha256:{}:{}",
+                hex(&sha2::Sha256::digest(&buf)),
+                at.display()
+            )
+        }
+        _ => "unresolved".to_owned(),
+    };
     Found {
         text: String::from_utf8(buf).ok(),
         state,
+    }
+}
+
+/// The state of a file that isn't there: where it would be created, by the nearest
+/// directory above it that exists (links resolved, with its identity) and the rest of the
+/// path. `unresolved` when that can't be told.
+fn absent_state(path: &str) -> String {
+    use std::os::unix::fs::MetadataExt;
+    let unresolved = || "unresolved".to_owned();
+    let mut at = std::path::Path::new(path);
+    if !at.is_absolute() {
+        return unresolved();
+    }
+    let mut rest = Vec::new();
+    loop {
+        let (Some(dir), Some(name)) = (at.parent(), at.file_name()) else {
+            return unresolved();
+        };
+        rest.push(name.to_string_lossy().into_owned());
+        match std::fs::canonicalize(dir) {
+            Ok(canon) => {
+                let Ok(m) = std::fs::metadata(&canon) else {
+                    return unresolved();
+                };
+                if !m.is_dir() {
+                    return unresolved();
+                }
+                let mut to = canon;
+                to.extend(rest.iter().rev());
+                return format!("absent:{}:{}:{}", m.dev(), m.ino(), to.display());
+            }
+            // Missing too, unless a dangling link: the one above, then.
+            Err(e)
+                if e.kind() == std::io::ErrorKind::NotFound
+                    && std::fs::symlink_metadata(dir).is_err() =>
+            {
+                at = dir;
+            }
+            Err(_) => return unresolved(),
+        }
     }
 }
 
@@ -90,9 +137,10 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// What a file holds now, as far as an approval is bound to it: `absent` (with the
-/// directory it would be created in), the SHA-256 of its bytes, or for one not read (too
-/// large, not a regular file, unreadable) a description that can't vouch for it.
+/// What a file holds now, as far as an approval is bound to it: `absent` (with where it
+/// would be created), the SHA-256 of its bytes (with where it is, links resolved), or for
+/// one not read (too large, not a regular file, unreadable) or whose place can't be told,
+/// a description that can't vouch for it.
 pub fn file_state(path: &str) -> String {
     read_found(path).state
 }
@@ -100,7 +148,7 @@ pub fn file_state(path: &str) -> String {
 /// Whether a state (`file_state`) tells what the file holds, so an allow can be bound to
 /// it. A file that wasn't read can change without its metadata showing it.
 pub fn state_binds(state: &str) -> bool {
-    state.starts_with("sha256:") || state.starts_with("absent")
+    state.starts_with("sha256:") || state.starts_with("absent:")
 }
 
 /// The files an approved edit would change, each with its state when the request was
@@ -186,8 +234,9 @@ pub fn tool_diff_based(
         return (None, None);
     };
     let found = read_found(path);
-    let base = Base::from([(path.to_owned(), found.state)]);
-    (diff_of(tool, input, path, found.text, mask), Some(base))
+    let absent = found.state.starts_with("absent:");
+    let diff = diff_of(tool, input, path, found.text, absent, mask);
+    (diff, Some(Base::from([(path.to_owned(), found.state)])))
 }
 
 fn diff_of(
@@ -195,11 +244,12 @@ fn diff_of(
     input: &Value,
     path: &str,
     current: Option<String>,
+    absent: bool,
     mask: &dyn Fn(&str) -> String,
 ) -> Option<String> {
-    // A file there that wasn't read (too large, not text): what the edit changes in it
-    // can't be shown.
-    if current.is_none() && std::fs::symlink_metadata(path).is_ok() {
+    // A file that wasn't read (too large, not text, unreadable, or not known to be
+    // absent): what the edit changes in it can't be shown.
+    if current.is_none() && !absent {
         return Some(format!("{path}: changes a file {TOO_LARGE}"));
     }
     let (old, new) = match tool {
@@ -460,6 +510,39 @@ mod tests {
     }
 
     #[test]
+    fn an_edit_is_bound_to_where_its_file_is() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+        std::fs::create_dir(&a).unwrap();
+        std::fs::create_dir(&b).unwrap();
+        std::fs::write(a.join("config"), "x").unwrap();
+        std::fs::write(b.join("config"), "x").unwrap();
+        let out = dir.path().join("out");
+        symlink(&a, &out).unwrap();
+        let file = out.join("config");
+        let new = out.join("new/deeper.txt");
+        let (file, new) = (file.to_str().unwrap(), new.to_str().unwrap());
+        let (before, before_new) = (file_state(file), file_state(new));
+        assert!(state_binds(&before) && state_binds(&before_new));
+        // The link now points elsewhere: the same bytes, another file.
+        std::fs::remove_file(&out).unwrap();
+        symlink(&b, &out).unwrap();
+        assert_ne!(file_state(file), before);
+        assert_ne!(file_state(new), before_new);
+        // Under a directory that can't be read: neither shown as a new file nor bound.
+        let locked = dir.path().join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let target = locked.join("x/f.txt");
+        let input = json!({"file_path": target.to_str().unwrap(), "content": "y"});
+        let (diff, base) = tool_diff_based("Write", &input, &|s| s.to_owned());
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(is_summary(&diff.unwrap()));
+        assert!(!state_binds(base.unwrap().values().next().unwrap()));
+    }
+
+    #[test]
     fn a_patch_is_bound_to_every_file_it_names() {
         let patch = "*** Begin Patch\n*** Add File: new.txt\n+x\n*** Update File: src/a.rs\n*** Move to: src/b.rs\n@@\n-a\n+b\n*** Delete File: /abs/old.txt\n*** End Patch\n";
         let paths = edited_paths("apply_patch", &json!({"command": patch}), Some("/w"));
@@ -472,9 +555,11 @@ mod tests {
             &json!({"command": patch}),
             Some("/nonexistent-rca"),
         );
+        // Created under the nearest directory that exists.
         assert!(
-            base.values().all(|s| s == "absent"),
-            "no such directory: {base:?}"
+            base.values()
+                .all(|s| s.starts_with("absent:") && state_binds(s)),
+            "{base:?}"
         );
         assert_eq!(
             edited_paths(

@@ -105,7 +105,7 @@ impl Lab {
             .allow_gate(&self.sid, key)
             .expect("an allow awaits the check");
         let reading = rollout.map(|p| (p.clone(), crate::codex::sandbox(&p)));
-        e.finish_allow(&self.sid, key, reading)
+        e.finish_allow(&self.sid, key, reading, far())
     }
 
     /// Appends a turn whose `turn_context` carries `sandbox_policy`.
@@ -170,6 +170,11 @@ impl Lab {
         self.recheck(e);
         e.confirm_delivery(&d)
     }
+}
+
+/// A hook's wait that hasn't ended.
+fn far() -> Instant {
+    Instant::now() + std::time::Duration::from_secs(3600)
 }
 
 fn fixture(name: &str) -> Value {
@@ -641,6 +646,38 @@ fn an_allow_rechecks_the_sandbox() {
 }
 
 #[test]
+fn an_allow_whose_wait_ended_during_the_last_check_goes_back_to_the_pc() {
+    let lab = Lab::new();
+    let mut e = engine();
+    let mut w = lab.on_and_wait(&mut e);
+    lab.deliver(&mut e, &mut w, "go").unwrap();
+    lab.hook(&mut e, "pre_tool_use_bash");
+    let HookReply::PermWait(p) = lab.hook(&mut e, "permission_request") else {
+        panic!("expected an approval wait")
+    };
+    let mut events = e.subscribe();
+    assert!(lab.decide(&mut e, 1, Decision::Allow).ok);
+    let rollout = e.allow_gate(&lab.sid, p.key).unwrap();
+    let reading = rollout.map(|p| (p.clone(), crate::codex::sandbox(&p)));
+    // The read finished after the hook's wait ended.
+    assert_eq!(
+        e.finish_allow(&lab.sid, p.key, reading, Instant::now()),
+        AllowCheck::HandBack
+    );
+    let evs = drain(&mut events);
+    assert!(
+        evs.iter().any(|b| matches!(
+            b,
+            EventBody::ApprovalResolved {
+                decision: ApprovalResolution::HandedBack,
+                ..
+            }
+        )),
+        "{evs:?}"
+    );
+}
+
+#[test]
 fn the_last_check_before_an_allow_reads_the_rollout_again() {
     let lab = Lab::new();
     let mut e = engine();
@@ -731,7 +768,7 @@ fn an_allow_checked_while_the_session_moved_on_doesnt_go_through() {
             }
         };
         assert_eq!(
-            e.finish_allow(&lab.sid, p.key, Some(reading)),
+            e.finish_allow(&lab.sid, p.key, Some(reading), far()),
             want,
             "{meanwhile}"
         );

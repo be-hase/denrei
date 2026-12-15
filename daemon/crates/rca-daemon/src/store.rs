@@ -17,6 +17,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0004_discovery_epoch.sql"),
     include_str!("../migrations/0005_push_prefs.sql"),
     include_str!("../migrations/0006_alert_shown.sql"),
+    include_str!("../migrations/0007_handoffs.sql"),
 ];
 
 /// `meta` key of [`Store::session_floor`].
@@ -151,6 +152,13 @@ pub enum StoreOp {
         device_id: String,
         result_json: String,
     },
+    /// A device's decision of approval `seq` is on its way to its hook (`true`), or that
+    /// is over (`false`): taken, or corrected.
+    Handoff {
+        session_id: String,
+        seq: i64,
+        open: bool,
+    },
 }
 
 pub struct Store {
@@ -225,6 +233,23 @@ impl Store {
                             p.state.as_str()
                         ],
                     )?;
+                }
+                StoreOp::Handoff {
+                    session_id,
+                    seq,
+                    open,
+                } => {
+                    if *open {
+                        tx.execute(
+                            "INSERT OR IGNORE INTO handoffs (session_id, seq) VALUES (?1, ?2)",
+                            params![session_id, seq],
+                        )?;
+                    } else {
+                        tx.execute(
+                            "DELETE FROM handoffs WHERE session_id = ?1 AND seq = ?2",
+                            params![session_id, seq],
+                        )?;
+                    }
                 }
                 StoreOp::Approval(a) => {
                     tx.execute(
@@ -333,6 +358,48 @@ impl Store {
             })
         })?;
         rows.collect()
+    }
+
+    /// Approvals decided on a device whose hook never took the decision (`Handoff`).
+    pub fn undelivered_approvals(&self) -> rusqlite::Result<Vec<ApprovalRec>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT a.session_id, a.seq, a.turn_gen, a.tool_use_id, a.tool_name, a.input_json,
+               a.suggestions, a.expires_at
+             FROM handoffs h JOIN approvals a ON a.session_id = h.session_id AND a.seq = h.seq",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(ApprovalRec {
+                session_id: r.get(0)?,
+                seq: r.get(1)?,
+                turn_gen: r.get(2)?,
+                tool_use_id: r.get(3)?,
+                tool_name: r.get(4)?,
+                input_json: r.get(5)?,
+                suggestions: r.get(6)?,
+                status: "expired",
+                device_open: false,
+                decided_by: None,
+                decision: None,
+                reason: None,
+                expires_at: r.get(7)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    /// Whether a device not revoked is still owed the withdrawal of an approval alert of
+    /// the session, sent since `since` (ms).
+    pub fn owes_withdrawal(&self, session_id: &str, since: i64) -> rusqlite::Result<bool> {
+        self.conn
+            .query_row(
+                "SELECT 1 FROM alert_shown a JOIN devices d ON d.id = a.device_id
+                 WHERE a.session_id = ?1 AND d.revoked_at IS NULL AND a.at >= ?2
+                   AND a.withdrawn = 0 LIMIT 1",
+                params![session_id, since],
+                |_| Ok(()),
+            )
+            .optional()
+            .map(|r| r.is_some())
     }
 
     pub fn max_host_seq(&self) -> rusqlite::Result<i64> {
@@ -575,9 +642,34 @@ impl Store {
     pub fn alerts_shown(&self) -> rusqlite::Result<Vec<(String, String, i64)>> {
         let mut stmt = self
             .conn
-            .prepare("SELECT device_id, session_id, n FROM alert_shown")?;
+            .prepare("SELECT device_id, session_id, n FROM alert_shown WHERE withdrawn = 0")?;
         let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
         rows.collect()
+    }
+
+    /// Withdrawals sent saying a device decided, which a correction may still replace:
+    /// `(device, session, n)`.
+    pub fn alerts_withdrawn(&self) -> rusqlite::Result<Vec<(String, String, i64)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT device_id, session_id, n FROM alert_shown WHERE withdrawn = 1")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        rows.collect()
+    }
+
+    /// The withdrawal of approval `n` sent to a device said a device decided it.
+    pub fn set_alert_withdrawn(
+        &mut self,
+        device_id: &str,
+        session_id: &str,
+        n: i64,
+    ) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT INTO alert_shown (device_id, session_id, n, at, withdrawn) VALUES (?1, ?2, ?3, ?4, 1)
+             ON CONFLICT(device_id, session_id) DO UPDATE SET n = ?3, at = ?4, withdrawn = 1",
+            params![device_id, session_id, n, crate::util::now_ms()],
+        )?;
+        Ok(())
     }
 
     /// Keeps (`Some`) or forgets (`None`) the approval alert shown on a device.
@@ -589,9 +681,9 @@ impl Store {
     ) -> rusqlite::Result<()> {
         match n {
             Some(n) => self.conn.execute(
-                "INSERT INTO alert_shown (device_id, session_id, n) VALUES (?1, ?2, ?3)
-                 ON CONFLICT(device_id, session_id) DO UPDATE SET n = ?3",
-                params![device_id, session_id, n],
+                "INSERT INTO alert_shown (device_id, session_id, n, at) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(device_id, session_id) DO UPDATE SET n = ?3, at = ?4, withdrawn = 0",
+                params![device_id, session_id, n, crate::util::now_ms()],
             )?,
             None => self.conn.execute(
                 "DELETE FROM alert_shown WHERE device_id = ?1 AND session_id = ?2",
@@ -725,6 +817,7 @@ impl Store {
             params![id, SESSION_FLOOR],
         )?;
         tx.execute("DELETE FROM alert_shown WHERE session_id = ?1", [id])?;
+        tx.execute("DELETE FROM handoffs WHERE session_id = ?1", [id])?;
         tx.execute("DELETE FROM events WHERE session_id = ?1", [id])?;
         tx.execute("DELETE FROM prompts WHERE session_id = ?1", [id])?;
         tx.execute("DELETE FROM approvals WHERE session_id = ?1", [id])?;
@@ -1001,12 +1094,40 @@ mod tests {
             "older than the latest 100 too"
         );
         assert_eq!(store.approval_resolution("claude:1", 151).unwrap(), None);
+        let mut d = DeviceRec {
+            id: "d".into(),
+            name: "phone".into(),
+            model: "test".into(),
+            sign_key: vec![],
+            box_key: vec![],
+            added_at: 0,
+            revoked_at: None,
+            last_seen_at: None,
+        };
+        store.put_device(&d).unwrap();
         store.set_alert_shown("d", "claude:1", Some(4)).unwrap();
         store.set_alert_shown("d", "claude:1", Some(5)).unwrap();
         assert_eq!(
             store.alerts_shown().unwrap(),
             vec![("d".into(), "claude:1".into(), 5)]
         );
+        // A withdrawal still owed keeps the session, unless it is old or the device revoked.
+        assert!(store.owes_withdrawal("claude:1", 0).unwrap());
+        assert!(!store.owes_withdrawal("claude:1", i64::MAX).unwrap());
+        d.revoked_at = Some(1);
+        store.put_device(&d).unwrap();
+        assert!(!store.owes_withdrawal("claude:1", 0).unwrap());
+        d.revoked_at = None;
+        store.put_device(&d).unwrap();
+        // Once withdrawn (saying a device decided), it is owed no more, but kept.
+        store.set_alert_withdrawn("d", "claude:1", 5).unwrap();
+        assert!(!store.owes_withdrawal("claude:1", 0).unwrap());
+        assert!(store.alerts_shown().unwrap().is_empty());
+        assert_eq!(
+            store.alerts_withdrawn().unwrap(),
+            vec![("d".into(), "claude:1".into(), 5)]
+        );
+        store.set_alert_shown("d", "claude:1", Some(5)).unwrap();
         // A purge forgets them and raises where new sessions start.
         store.purge_session("claude:1").unwrap();
         assert!(store.alerts_shown().unwrap().is_empty());

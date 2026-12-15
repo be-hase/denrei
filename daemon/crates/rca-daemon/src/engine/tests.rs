@@ -677,6 +677,55 @@ fn restart_recovery() {
 }
 
 #[test]
+fn a_decision_the_hook_never_took_before_a_restart_is_no_longer_waiting() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("rca.db");
+    let decide = |e: &mut Engine, n| {
+        command(
+            e,
+            "dev",
+            &cmd(CommandOp::ApprovalDecide {
+                s: SID.into(),
+                n,
+                decision: Decision::Allow,
+                reason: None,
+                digest: None,
+            }),
+        )
+    };
+    {
+        let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+        let mut w = on_and_wait(&mut e);
+        deliver(&mut e, &mut w, "go");
+        // Taken by its hook.
+        let p = permission(&mut e, "t1", "make");
+        assert!(decide(&mut e, 1).ok);
+        e.decision_delivered(p.key);
+        // Decided and recorded, then the daemon stopped before the hook took it.
+        let _p = permission(&mut e, "t2", "make test");
+        assert!(decide(&mut e, 2).ok);
+    }
+    let e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+    let resolved: Vec<(i64, ApprovalResolution)> = e
+        .events_page(SID, 0)
+        .into_iter()
+        .filter_map(|ev| match ev.body {
+            EventBody::ApprovalResolved { n, decision, .. } => Some((n, decision)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        resolved,
+        vec![
+            (1, ApprovalResolution::Allow),
+            (2, ApprovalResolution::Allow),
+            (2, ApprovalResolution::Expired)
+        ]
+    );
+    assert!(e.store.undelivered_approvals().unwrap().is_empty());
+}
+
+#[test]
 fn the_first_stop_after_a_restart_ends_a_new_turn_its_reply_belongs_to() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("rca.db");

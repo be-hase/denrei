@@ -345,10 +345,6 @@ fn a_question_read_late_keeps_the_generation_of_its_turn() {
     p.observe(&turn(11, TurnState::Running, Origin::Pc, 6), true);
     let t = p.observe(&reply(12, "And now?"), true).unwrap();
     assert_eq!(t.turn_gen, 6);
-    // After missed events, no turn is known until its next update.
-    p.lost_track();
-    assert!(p.observe(&reply(20, "Still there?"), true).is_none());
-    assert!(p.observe(&idle_prompt(21), true).is_none());
     // A session not followed from the start: likewise.
     let other = Event {
         s: "claude:s2".into(),
@@ -631,4 +627,57 @@ fn a_copy_of_a_shown_approval_resolved_before_it_leaves_is_withdrawn() {
     let due = p.take_due(110);
     assert_eq!(due.len(), 1);
     assert_eq!(due[0].1.kind, AlertKind::Resolved);
+}
+
+#[test]
+fn one_alert_per_slot_is_sent_at_a_time_in_order() {
+    let mut p = Planner::default();
+    let a = p.observe(&approval(1, 1), true).unwrap();
+    p.enqueue("d", &a, 100);
+    let first = p.take_due(100).remove(0).1;
+    // A newer one comes while the first is being sent: it waits for its outcome.
+    let b = p.observe(&approval(2, 2), true).unwrap();
+    p.enqueue("d", &b, 101);
+    assert!(p.take_due(200).is_empty());
+    assert_eq!(p.next_due(), None);
+    p.sent("d", &first, 102);
+    assert_eq!(p.take_due(200)[0].1.n(), Some(2));
+}
+
+#[test]
+fn an_unreachable_gateway_is_tried_again_soon_then_less_often() {
+    assert_eq!(unreachable_wait(0), 5);
+    assert_eq!(unreachable_wait(1), 10);
+    assert_eq!(unreachable_wait(4), RETRY_AFTER);
+    let mut p = Planner::default();
+    let a = p.observe(&approval(1, 1), true).unwrap();
+    p.enqueue("d", &a, 100);
+    let mut t = p.take_due(100).remove(0).1;
+    t.attempts += 1;
+    p.retry("d", t, 105);
+    let due = p.take_due(105);
+    assert_eq!(due[0].1.attempts, 1);
+}
+
+#[test]
+fn a_withdrawal_follows_an_approval_resolved_while_it_was_being_sent() {
+    let mut p = Planner::default();
+    let a = p.observe(&approval(1, 1), true).unwrap();
+    p.enqueue("d", &a, 100);
+    let sending = p.take_due(100).remove(0).1;
+    let w = p.observe(&resolved(2, 1), true).unwrap();
+    p.enqueue("d", &w, 101);
+    p.sent("d", &sending, 102);
+    let due = p.take_due(200);
+    assert_eq!(
+        (due[0].1.kind, due[0].1.n()),
+        (AlertKind::Resolved, Some(1))
+    );
+    // One that didn't leave needs none.
+    let mut p = Planner::default();
+    p.enqueue("d", &a, 100);
+    let sending = p.take_due(100).remove(0).1;
+    p.enqueue("d", &w, 101);
+    p.not_sent("d", &sending, 102);
+    assert!(p.take_due(200).is_empty());
 }

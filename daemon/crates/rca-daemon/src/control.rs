@@ -709,7 +709,7 @@ async fn perm_wait(
                     reading = &mut read => break reading,
                 }
             };
-            match lock(engine).finish_allow(&sid, key, reading) {
+            match lock(engine).finish_allow(&sid, key, reading, deadline) {
                 AllowCheck::Allow => output,
                 AllowCheck::Deny(message) => {
                     Some(permission_output(&PermOutcome::Deny { message }))
@@ -1386,8 +1386,14 @@ pub async fn serve_client<I: ClientIo>(
         )
         .await?;
     }
-    io.send(&ServerMessage::CaughtUp).await?;
-    lock(&engine).channel_caught_up(channel);
+    // In the foreground (alerts it saw held back) only from when the device has all of it:
+    // once `caught_up` has been written, not when it was queued.
+    let caught_up = engine.clone();
+    io.send_then(
+        &ServerMessage::CaughtUp,
+        Box::new(move || lock(&caught_up).channel_caught_up(channel)),
+    )
+    .await?;
     if let Some(id) = &client.paired_id {
         // Results of commands the device sent as sealed pushes. Each is forgotten once it
         // was written in full; one the connection loses goes to the next channel.
