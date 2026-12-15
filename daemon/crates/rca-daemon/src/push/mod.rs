@@ -862,7 +862,9 @@ impl PushService {
             kind: "liveactivity".into(),
             urgent: None,
             from: None,
-            expires: expires.clamp(now + 1, now + PUSH_EXPIRES_IN),
+            // A Live Activity push's timestamp may be a little ahead of the clock (each
+            // activity's pushes get later ones), and its expiry with it.
+            expires: expires.clamp(now + 1, now + PUSH_EXPIRES_IN + CLOCK_SKEW),
             collapse: None,
             alert: None,
             payload: Some(payload.clone()),

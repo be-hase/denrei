@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use super::Engine;
 use super::push::{MAX_ADDRESS_BODY, MAX_SAFE_INTEGER};
-use crate::store::{LiveRec, LiveStartRec};
+use crate::store::{FactRow, LiveRec, LiveStartRec};
 
 /// The binding `app` of a Live Activity's update token.
 pub const LIVE_APP: &str = "ios-liveactivity";
@@ -62,14 +62,10 @@ impl Engine {
     /// The session details a Live Activity shows.
     pub fn live_session(&self, sid: &str) -> Option<LiveSession> {
         let s = self.sessions.get(sid)?;
-        let dir = std::path::Path::new(&s.rec.cwd)
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
         Some(LiveSession {
             agent: s.rec.agent,
             label: s.rec.label.as_deref().map(|l| self.redactor.text(l)),
-            dir: self.redactor.text(&dir),
+            dir: self.masked_dir(&s.rec.cwd),
             rc: s.rec.rc && s.rec.status == SessionStatus::Active,
             turn: s.rec.turn,
             turn_gen: s.rec.turn_gen,
@@ -77,6 +73,17 @@ impl Engine {
             approvals_pending: s.open_or_handed_back() > 0,
             queued: s.queue.len(),
         })
+    }
+
+    /// The last component of a session's directory, masked: the whole path first (so that a
+    /// rule matching the path covers its last component too), then that component alone.
+    pub(super) fn masked_dir(&self, cwd: &str) -> String {
+        let path = self.redactor.text(cwd);
+        let last = std::path::Path::new(&path)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        self.redactor.text(&last)
     }
 
     /// `text`, masked like everything that leaves the daemon.
@@ -162,9 +169,31 @@ impl Engine {
 
     /// One Live Activity kept, if it is.
     pub fn live_activity(&self, device_id: &str, activity: &str) -> Option<LiveRec> {
-        self.live_activities()
-            .into_iter()
-            .find(|a| a.device_id == device_id && a.activity == activity)
+        self.store
+            .live_activity(device_id, activity)
+            .unwrap_or_else(|e| {
+                tracing::warn!(error = %e, "reading a Live Activity failed");
+                None
+            })
+    }
+
+    /// A device's Live Activities.
+    pub fn live_activities_of(&self, device_id: &str) -> Vec<LiveRec> {
+        self.store
+            .live_activities_of(device_id)
+            .unwrap_or_else(|e| {
+                tracing::warn!(error = %e, "reading the Live Activities failed");
+                Vec::new()
+            })
+    }
+
+    /// The newest `limit` events of a session that decide what its Live Activities show,
+    /// newest first.
+    pub fn live_facts(&self, sid: &str, limit: usize) -> Vec<FactRow> {
+        self.store.live_facts(sid, limit).unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "reading a session's events failed");
+            Vec::new()
+        })
     }
 
     /// The sessions with an approval open on devices: id and number.
@@ -175,7 +204,8 @@ impl Engine {
             .collect()
     }
 
-    /// A device paired anew: what it had is gone.
+    /// A device paired anew: its activities' addresses are gone (what else is kept of them
+    /// stays, so that a late token can't bring one back).
     pub(super) fn drop_device_live(&mut self, device_id: &str) {
         if let Err(e) = self.store.drop_device_live(device_id) {
             tracing::warn!(error = %e, "cannot forget a device's Live Activities");
@@ -205,9 +235,9 @@ impl Engine {
 
     /// Before a device's push state goes: its activities, to end them.
     pub(super) fn withdraw_live(&mut self, device_id: &str) -> Vec<LiveRec> {
-        self.live_activities()
+        self.live_activities_of(device_id)
             .into_iter()
-            .filter(|a| a.device_id == device_id && a.address.is_some() && !a.ended)
+            .filter(|a| a.address.is_some() && !a.ended)
             .collect()
     }
 
@@ -293,7 +323,7 @@ impl Engine {
                 "address: not a valid Live Activity address of this device for this host",
             );
         };
-        let all = match self.store.live_activities() {
+        let all = match self.store.live_activities_of(device_id) {
             Ok(all) => all,
             Err(e) => {
                 tracing::warn!(error = %e, "reading the Live Activities failed");

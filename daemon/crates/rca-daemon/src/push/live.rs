@@ -22,7 +22,7 @@ use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 
 use super::{PUSH_EXPIRES_IN, PushService, Recipient, SendFailure};
 use crate::engine::{Engine, LIVE_LIFETIME, LiveSession, MAX_LIVE_PER_DEVICE, PushPrefs};
-use crate::store::{DeviceRec, LiveRec, LiveStartRec};
+use crate::store::{DeviceRec, FactRow, LiveRec, LiveStartRec};
 use crate::util::truncate_chars;
 
 /// Changes other than of the state go at most this often per activity.
@@ -42,10 +42,12 @@ const STARTS_PER_HOUR: usize = 4;
 const MAX_TEXT: usize = 40;
 /// The activity type's name.
 pub(crate) const ATTRIBUTES_TYPE: &str = "RCAActivityAttributes";
-/// Events read back from the log for a session's facts.
-const FACTS_FROM_LOG: i64 = 2000;
+/// Events read back from the log for a session's facts: the newest of those that matter.
+const FACTS_FROM_LOG: usize = 500;
 /// Tries of a push the gateway couldn't be reached for.
 const UNREACHABLE_TRIES: u8 = 5;
+/// How far ahead of the clock an activity's push timestamps may run.
+const MAX_AHEAD: u64 = 10;
 /// How often what has passed is forgotten.
 const PRUNE_EVERY: u64 = 60;
 /// Tools kept as running per session (a turn rarely runs more at once).
@@ -77,24 +79,66 @@ impl Facts {
 
     /// Takes in an event of the session, once.
     pub(crate) fn fold(&mut self, ev: &Event) {
-        if ev.seq <= self.seq {
-            return;
-        }
-        self.seq = ev.seq;
-        let at = (ev.at.max(0) as u64) / 1000;
-        match &ev.body {
+        let fact = match &ev.body {
             EventBody::TurnUpdated {
                 state, generation, ..
-            } => {
-                if *state == TurnState::Idle {
+            } => Fact::Turn(*state, *generation),
+            EventBody::ApprovalRequested { .. } => Fact::ApprovalRequested,
+            EventBody::ApprovalResolved { .. } => Fact::ApprovalResolved,
+            EventBody::SessionConnected { .. } => Fact::Connected,
+            EventBody::ToolStarted {
+                tool_use_id, name, ..
+            } => Fact::ToolStarted(tool_use_id.clone(), name.clone()),
+            EventBody::ToolFinished { tool_use_id, .. } => Fact::ToolFinished(tool_use_id.clone()),
+            _ => Fact::Other,
+        };
+        self.take(ev.seq, ev.at, fact);
+    }
+
+    /// Takes in an event as the log's compact read has it, once.
+    fn fold_row(&mut self, r: &FactRow) {
+        let fact = match r.kind.as_str() {
+            "turn.updated" => {
+                let state = r
+                    .state
+                    .clone()
+                    .and_then(|s| serde_json::from_value::<TurnState>(Value::String(s)).ok());
+                match (state, r.generation) {
+                    (Some(state), Some(generation)) => Fact::Turn(state, generation),
+                    _ => Fact::Other,
+                }
+            }
+            "approval.requested" => Fact::ApprovalRequested,
+            "approval.resolved" => Fact::ApprovalResolved,
+            "session.connected" => Fact::Connected,
+            "tool.started" => match &r.name {
+                Some(name) => Fact::ToolStarted(r.tool_use_id.clone(), name.clone()),
+                None => Fact::Other,
+            },
+            "tool.finished" => Fact::ToolFinished(r.tool_use_id.clone()),
+            _ => Fact::Other,
+        };
+        self.take(r.seq, r.at, fact);
+    }
+
+    /// Event `seq`, at `at_ms` (Unix milliseconds).
+    fn take(&mut self, seq: i64, at_ms: i64, fact: Fact) {
+        if seq <= self.seq {
+            return;
+        }
+        self.seq = seq;
+        let at = (at_ms.max(0) as u64) / 1000;
+        match fact {
+            Fact::Turn(state, generation) => {
+                if state == TurnState::Idle {
                     if !self.idle {
                         self.idle = true;
                         self.idle_since = at;
                     }
                     self.tools.clear();
                 } else {
-                    if self.turn_gen != Some(*generation) {
-                        self.turn_gen = Some(*generation);
+                    if self.turn_gen != Some(generation) {
+                        self.turn_gen = Some(generation);
                         self.turn_started = at;
                         self.tools.clear();
                     } else {
@@ -104,28 +148,26 @@ impl Facts {
                     self.idle = false;
                 }
             }
-            EventBody::ApprovalRequested { .. } => self.approval_at = at,
-            EventBody::ApprovalResolved { .. } => self.resolved_at = at,
-            EventBody::SessionConnected { .. } => self.connected_at = at,
-            EventBody::ToolStarted {
-                tool_use_id, name, ..
-            } => {
+            Fact::ApprovalRequested => self.approval_at = at,
+            Fact::ApprovalResolved => self.resolved_at = at,
+            Fact::Connected => self.connected_at = at,
+            Fact::ToolStarted(id, name) => {
                 if self.tools.len() >= MAX_TOOLS {
                     self.tools.remove(0);
                 }
-                self.tools.push((tool_use_id.clone(), name.clone()));
+                self.tools.push((id, name));
             }
             // The tool with that id; without one, the latest.
-            EventBody::ToolFinished { tool_use_id, .. } => {
-                let at = match tool_use_id {
-                    Some(_) => self.tools.iter().rposition(|(id, _)| id == tool_use_id),
+            Fact::ToolFinished(id) => {
+                let at = match &id {
+                    Some(_) => self.tools.iter().rposition(|(t, _)| *t == id),
                     None => self.tools.len().checked_sub(1),
                 };
                 if let Some(i) = at {
                     self.tools.remove(i);
                 }
             }
-            _ => {}
+            Fact::Other => {}
         }
     }
 
@@ -150,6 +192,18 @@ impl Facts {
             self.approval_at = now;
         }
     }
+}
+
+/// What an event says for [`Facts`].
+enum Fact {
+    Turn(TurnState, i64),
+    ApprovalRequested,
+    ApprovalResolved,
+    Connected,
+    /// Its id, if any, and name.
+    ToolStarted(Option<String>, String),
+    ToolFinished(Option<String>),
+    Other,
 }
 
 /// A Live Activity's state (docs/spec/08-notifications.md#lifecycle).
@@ -182,13 +236,15 @@ pub(crate) struct Content {
 }
 
 impl Content {
-    /// The content an `end` carries: the state `ended` since `now`, without the turn.
+    /// The content an `end` carries: the state `ended` since `now`, without the turn and
+    /// without what only `standard` shows (the level may have changed since).
     fn ended(&self, now: u64) -> Self {
         Self {
             state: LiveState::Ended,
             since: now,
             started: None,
             generation: None,
+            dir: None,
             tool: None,
             ..self.clone()
         }
@@ -382,7 +438,12 @@ pub(crate) fn plan(
             priority: priority(true),
         });
     }
-    let due = last.at + UPDATE_EVERY;
+    // Less detail (the level went down) goes at once too.
+    let due = if last.content.dir.is_some() && content.dir.is_none() {
+        now
+    } else {
+        last.at + UPDATE_EVERY
+    };
     if now >= due {
         Step::Push(Push::Update {
             content: content.clone(),
@@ -504,14 +565,19 @@ fn has_room(
 
 /// Whether an activity of `device_id` showing `sid` is still to end, for a reason other
 /// than being replaced: the session is gone or rc off, the device turned Live Activities
-/// off, or it has been idle with nothing pending (how long isn't checked again).
-fn end_due(e: &Engine, device_id: &str, sid: &str) -> bool {
+/// off, or, for an end made because the session had been idle long enough after turn
+/// `idle_gen`, it is still idle after that turn with nothing pending (a turn that ran since
+/// makes it newly idle).
+fn end_due(e: &Engine, device_id: &str, sid: &str, idle_gen: Option<i64>) -> bool {
     match e.live_session(sid) {
         None => true,
         Some(s) => {
             !s.rc
                 || e.push_prefs(device_id).live_activity == "off"
-                || (s.turn == TurnState::Idle && !s.approvals_pending && s.queued == 0)
+                || (idle_gen == Some(s.turn_gen)
+                    && s.turn == TurnState::Idle
+                    && !s.approvals_pending
+                    && s.queued == 0)
         }
     }
 }
@@ -527,7 +593,6 @@ struct Runtime {
     last: Option<Sent>,
     /// `last` went to another address: this one gets the content at once.
     fresh: bool,
-    in_flight: bool,
     /// No push before this time: `Retry-After`.
     hold_until: u64,
     /// A push the gateway couldn't be reached for: tries so far, and when to try again.
@@ -549,7 +614,6 @@ impl Runtime {
                 .is_some_and(|l| l.sig.as_deref() != Some(&sig)),
             sig,
             last,
-            in_flight: false,
             hold_until: 0,
             retry: None,
             given_up: None,
@@ -580,6 +644,8 @@ struct Started {
 enum Finished {
     Push(Done),
     Start(Started),
+    /// The `end` of a revoked device's activity, finished.
+    Withdrawn(Key, Result<(), SendFailure>),
 }
 
 #[derive(Default)]
@@ -594,6 +660,15 @@ struct Live {
     pruned: u64,
     /// Push-to-starts to try again: device, session, approval, tries so far, when.
     start_again: Vec<(String, String, i64, u8, u64)>,
+    /// Activities with a push on its way, to whichever of their addresses: each has one at
+    /// a time, so that what follows a change leaves after what was on its way.
+    busy: HashSet<Key>,
+    /// The `timestamp` of each activity's latest push; the next one's is later, so that
+    /// ActivityKit takes pushes in the order they were made.
+    stamps: HashMap<Key, u64>,
+    /// The activities of revoked devices, each to get one `end` once nothing else is on its
+    /// way to it.
+    withdrawals: Vec<LiveRec>,
 }
 
 fn key(rec: &LiveRec) -> Key {
@@ -686,11 +761,79 @@ impl Live {
                 }
             }
         }
-        self.runtime.retain(|k, r| keep.contains(k) || r.in_flight);
+        self.runtime.retain(|k, _| keep.contains(k));
         self.rows = rows;
         self.dirty = true;
-        for rec in withdrawals {
-            withdraw(push, rec);
+        self.withdrawals.extend(withdrawals);
+    }
+
+    /// The `timestamp` of a push to `k` made at `now`, whose last one went at `last`: later
+    /// than every earlier one.
+    fn stamp(&self, k: &Key, last: Option<u64>, now: u64) -> u64 {
+        let prev = self.stamps.get(k).copied().or(last).unwrap_or(0);
+        now.max(prev + 1)
+    }
+
+    /// Sends the `end` of each revoked device's activity that has nothing on its way.
+    fn withdraw(
+        &mut self,
+        push: &PushService,
+        done: &tokio::sync::mpsc::UnboundedSender<Finished>,
+    ) {
+        let now = push.now();
+        let (ready, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.withdrawals)
+            .into_iter()
+            .partition(|rec| {
+                let k = key(rec);
+                !self.busy.contains(&k) && self.stamps.get(&k).is_none_or(|t| *t < now + MAX_AHEAD)
+            });
+        self.withdrawals = waiting;
+        if !self.withdrawals.is_empty() {
+            self.due(now + 1);
+        }
+        for rec in ready {
+            let Some(address) = rec.address.clone() else {
+                continue;
+            };
+            if rec.expires <= now || rec.created_at + LIVE_LIFETIME <= now {
+                continue;
+            }
+            let k = key(&rec);
+            let last = rec
+                .sent
+                .as_deref()
+                .and_then(|s| serde_json::from_str::<Sent>(s).ok());
+            let at = self.stamp(&k, last.as_ref().map(|l| l.at), now);
+            self.stamps.insert(k.clone(), at);
+            let agent = push
+                .engine()
+                .live_session(&rec.session_id)
+                .map_or(Agent::Claude, |s| s.agent);
+            let content = last.map_or_else(|| bare_end(agent, at), |l| l.content.ended(at));
+            let to = Recipient {
+                id: rec.device_id.clone(),
+                name: rec.device_id.clone(),
+                box_key: Vec::new(),
+                address,
+                slot: format!("{}{}", crate::engine::LIVE_SLOT, rec.activity),
+                paired: false,
+            };
+            self.busy.insert(k.clone());
+            let push = push.clone();
+            let done = done.clone();
+            tokio::spawn(async move {
+                let p = Push::End { content };
+                let result =
+                    match push.prepare_liveactivity(&to, &payload(&p, at), at + PUSH_EXPIRES_IN) {
+                        Ok(prepared) => push.post(&to, prepared).await,
+                        Err(e) => Err(e),
+                    };
+                tracing::info!(
+                    ok = result.is_ok(),
+                    "ended a Live Activity of a revoked device"
+                );
+                let _ = done.send(Finished::Withdrawn(k, result));
+            });
         }
     }
 
@@ -731,21 +874,15 @@ impl Live {
     fn facts(&mut self, push: &PushService, sid: &str) -> &mut Facts {
         if !self.facts.contains_key(sid) {
             let mut f = Facts::default();
-            let e = push.engine();
-            let mut after = (e.last_seq(sid) - FACTS_FROM_LOG).max(0);
-            loop {
-                let page = e.events_page(sid, after);
-                let Some(last) = page.last().map(|ev| ev.seq) else {
-                    break;
-                };
-                for ev in &page {
-                    f.fold(ev);
-                }
-                if last <= after {
-                    break;
-                }
-                after = last;
+            let (rows, last) = {
+                let e = push.engine();
+                (e.live_facts(sid, FACTS_FROM_LOG), e.last_seq(sid))
+            };
+            for r in rows.iter().rev() {
+                f.fold_row(r);
             }
+            // The events between are of no account here; those that follow come as events.
+            f.seq = f.seq.max(last);
             self.facts.insert(sid.to_owned(), f);
         }
         self.facts.get_mut(sid).expect("just inserted")
@@ -759,6 +896,7 @@ impl Live {
             push.engine().prune_live(now);
             let sids: HashSet<String> = self.rows.iter().map(|r| r.session_id.clone()).collect();
             self.facts.retain(|s, _| sids.contains(s));
+            self.stamps.retain(|_, at| *at + HOUR > now);
             self.reload(push);
         }
         if !self.dirty && self.next_due.is_none_or(|due| now < due) {
@@ -766,6 +904,7 @@ impl Live {
         }
         self.dirty = false;
         self.next_due = None;
+        self.withdraw(push, done);
         let (due_starts, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.start_again)
             .into_iter()
             .partition(|(_, _, _, _, at)| *at <= now);
@@ -790,7 +929,7 @@ impl Live {
             let Some(rt) = self.runtime.get(&k) else {
                 continue;
             };
-            if rt.in_flight || rt.sig != address.sig {
+            if self.busy.contains(&k) || rt.sig != address.sig {
                 continue;
             }
             if rt.hold_until > now {
@@ -826,8 +965,20 @@ impl Live {
                 desired(session.as_ref(), &facts, tool, &level, now)
             };
             let agent = session.as_ref().map_or(Agent::Claude, |s| s.agent);
+            // An end for having been idle long enough holds only while no turn has run since.
+            let idle_gen = session
+                .as_ref()
+                .filter(|s| s.rc && !rec.replaced && level != "off")
+                .map(|s| s.turn_gen);
+            // Made as of its timestamp, which is later than the last push's.
+            let last_at = self.runtime[&k].last.as_ref().map(|l| l.at);
+            let at = self.stamp(&k, last_at, now);
+            if at > now + MAX_AHEAD {
+                self.due(at - MAX_AHEAD);
+                continue;
+            }
             let rt = self.runtime.get_mut(&k).expect("checked");
-            let step = plan(&desired, rt.last.as_ref(), agent, now, rt.fresh);
+            let step = plan(&desired, rt.last.as_ref(), agent, at, rt.fresh);
             let p = match step {
                 Step::Wait(at) => {
                     // What it shows is what went last: a push held back is obsolete.
@@ -856,14 +1007,14 @@ impl Live {
             }
             // Something else goes now: what was given up before is obsolete.
             rt.given_up = None;
-            rt.in_flight = true;
+            self.stamps.insert(k.clone(), at);
+            self.busy.insert(k.clone());
             let push = push.clone();
             let done = done.clone();
             let sig = address.sig.clone();
             tokio::spawn(async move {
-                let at = push.now();
                 let result = push
-                    .send_live(&device, &k.1, &address, &p, at, &level)
+                    .send_live(&device, &k.1, &address, &p, at, &level, idle_gen)
                     .await;
                 let _ = done.send(Finished::Push(Done {
                     key: k,
@@ -883,6 +1034,14 @@ impl Live {
     fn finished(&mut self, push: &PushService, f: Finished) {
         match f {
             Finished::Push(d) => self.pushed(push, d),
+            Finished::Withdrawn(k, result) => {
+                self.busy.remove(&k);
+                self.dirty = true;
+                // An end that went leaves an end marker; one that didn't isn't tried again.
+                if result.is_ok() {
+                    self.forget(push, &k);
+                }
+            }
             Finished::Start(s) => {
                 // Sent, or maybe sent: its reference stays, so the session gets no other.
                 if matches!(s.result, Ok(()) | Err(SendFailure::Failed(_))) {
@@ -917,24 +1076,48 @@ impl Live {
 
     /// Applies the outcome of a push.
     fn pushed(&mut self, push: &PushService, d: Done) {
+        self.busy.remove(&d.key);
         self.dirty = true;
         let now = push.now();
-        // An end that went ends the activity, whichever address it has now.
-        if matches!(d.push, Push::End { .. })
-            && matches!(d.result, Ok(()) | Err(SendFailure::Failed(_)))
-        {
+        let is_end = matches!(d.push, Push::End { .. });
+        // An end the gateway took ends the activity, whichever address it has now.
+        if is_end && d.result.is_ok() {
             self.forget(push, &d.key);
             return;
         }
         let Some(rt) = self.runtime.get_mut(&d.key) else {
             return;
         };
-        // Sent to an address that has been replaced since: the new one has its own state.
+        // An update that went (a 5xx may have come after APNs took it).
+        let went = !is_end && matches!(d.result, Ok(()) | Err(SendFailure::Failed(_)));
+        // Sent to an address that has been replaced since: the new one has its own state,
+        // but the hourly budget of priority-10 updates is the activity's.
         if rt.sig != d.sig {
+            if went && let Push::Update { content, priority } = &d.push {
+                match rt.last.as_mut() {
+                    Some(last) if *priority == 10 => last.urgent.push_back(d.at),
+                    Some(_) => {}
+                    None => {
+                        rt.last = Some(Sent {
+                            content: content.clone(),
+                            at: d.at,
+                            urgent: if *priority == 10 {
+                                VecDeque::from([d.at])
+                            } else {
+                                VecDeque::new()
+                            },
+                            sig: Some(d.sig.clone()),
+                        });
+                        rt.fresh = true;
+                    }
+                }
+                let text = serde_json::to_string(&rt.last).unwrap_or_default();
+                push.engine()
+                    .set_live_sent(&d.key.0, &d.key.1, &rt.sig, &text);
+            }
             return;
         }
-        rt.in_flight = false;
-        let sent = |rt: &mut Runtime| {
+        if went {
             rt.retry = None;
             rt.given_up = None;
             if let Push::Update { content, priority } = &d.push {
@@ -951,15 +1134,13 @@ impl Live {
                 });
                 rt.fresh = false;
             }
-        };
+            let text = serde_json::to_string(&rt.last).unwrap_or_default();
+            push.engine()
+                .set_live_sent(&d.key.0, &d.key.1, &d.sig, &text);
+            return;
+        }
         match d.result {
-            // A 5xx may have come after APNs took it.
-            Ok(()) | Err(SendFailure::Failed(_)) => {
-                sent(rt);
-                let text = serde_json::to_string(&rt.last).unwrap_or_default();
-                push.engine()
-                    .set_live_sent(&d.key.0, &d.key.1, &d.sig, &text);
-            }
+            Ok(()) => {}
             Err(SendFailure::Gone) => {
                 tracing::info!("the gateway dropped a Live Activity's address");
                 push.engine().live_address_gone(&d.key.0, &d.key.1, &d.sig);
@@ -976,18 +1157,19 @@ impl Live {
             // It changed meanwhile (ended, replaced, another address or level, paired anew):
             // looked at again shortly, from what is kept then.
             Err(SendFailure::NotPaired) => rt.hold_until = now + 1,
-            Err(SendFailure::Unreachable(_) | SendFailure::NoRoute) => {
+            // An end is tried again until the gateway takes it (or the activity is past its
+            // address or its 8 hours); an update, a few times.
+            Err(SendFailure::Unreachable(_) | SendFailure::NoRoute | SendFailure::Failed(_)) => {
                 let tries = match &rt.retry {
-                    Some((r, n, _)) if r.same(&d.push) => n + 1,
+                    Some((r, n, _)) if r.same(&d.push) => n.saturating_add(1),
                     _ => 1,
                 };
-                // An end that didn't go keeps the activity: a newer address gets it.
-                if tries > UNREACHABLE_TRIES {
+                if !is_end && tries > UNREACHABLE_TRIES {
                     tracing::info!("gave up a Live Activity push: the gateway can't be reached");
                     rt.retry = None;
                     rt.given_up = Some(d.push);
                 } else {
-                    let at = now + (5u64 << (tries - 1)).min(60);
+                    let at = now + (5u64 << (tries.min(5) - 1)).min(60);
                     rt.retry = Some((d.push, tries, at));
                 }
             }
@@ -1108,7 +1290,7 @@ impl Live {
                         && !prefs.quiet.is_some_and(|q| q.contains(now))
                         && has_room(
                             &device.id,
-                            &e.live_activities(),
+                            &e.live_activities_of(&device.id),
                             &e.live_starts(),
                             Some(&ref_id),
                             now,
@@ -1117,9 +1299,8 @@ impl Live {
                             .is_some_and(|s| s.rc && s.approval == Some(n))
                         && e.device_address(&device.id, "ios-start", now)
                             .is_some_and(|a| a.sig == to.address.sig)
-                        && !e.live_activities().iter().any(|a| {
-                            a.device_id == device.id
-                                && a.session_id == sid
+                        && !e.live_activities_of(&device.id).iter().any(|a| {
+                            a.session_id == sid
                                 && !a.ended
                                 && !a.replaced
                                 && a.created_at + LIVE_LIFETIME > now
@@ -1170,52 +1351,12 @@ fn seal_reference(
     Some(b64(&sealed))
 }
 
-/// Ends an activity of a revoked device, once, with the address it had.
-fn withdraw(push: &PushService, rec: LiveRec) {
-    let Some(address) = rec.address.clone() else {
-        return;
-    };
-    let now = push.now();
-    if rec.expires <= now || rec.created_at + LIVE_LIFETIME <= now {
-        return;
-    }
-    let agent = push
-        .engine()
-        .live_session(&rec.session_id)
-        .map_or(Agent::Claude, |s| s.agent);
-    let content = rec
-        .sent
-        .as_deref()
-        .and_then(|s| serde_json::from_str::<Sent>(s).ok())
-        .map(|s| s.content.ended(now))
-        .unwrap_or_else(|| bare_end(agent, now));
-    let to = Recipient {
-        id: rec.device_id.clone(),
-        name: rec.device_id.clone(),
-        box_key: Vec::new(),
-        address,
-        slot: format!("{}{}", crate::engine::LIVE_SLOT, rec.activity),
-        paired: false,
-    };
-    let push = push.clone();
-    tokio::spawn(async move {
-        let p = Push::End { content };
-        let result = match push.prepare_liveactivity(&to, &payload(&p, now), now + PUSH_EXPIRES_IN)
-        {
-            Ok(prepared) => push.post(&to, prepared).await,
-            Err(e) => Err(e),
-        };
-        tracing::info!(
-            ok = result.is_ok(),
-            "ended a Live Activity of a revoked device"
-        );
-    });
-}
-
 impl PushService {
     /// Sends one push to an activity of `device`, if it still holds as the push leaves:
     /// the device paired as it was, the activity kept with that address and, for an update,
-    /// neither replaced nor of a device whose detail level is no longer `level`.
+    /// neither replaced nor of a device whose detail level is no longer `level`; for an
+    /// end, still due ([`end_due`], with `idle_gen`). `now` is its `timestamp`.
+    #[allow(clippy::too_many_arguments)]
     async fn send_live(
         &self,
         device: &DeviceRec,
@@ -1224,6 +1365,7 @@ impl PushService {
         p: &Push,
         now: u64,
         level: &str,
+        idle_gen: Option<i64>,
     ) -> Result<(), SendFailure> {
         let to = Recipient {
             id: device.id.clone(),
@@ -1249,7 +1391,9 @@ impl PushService {
                                     && e.push_prefs(&device.id).live_activity == level
                                     && e.live_session(&r.session_id).is_some_and(|s| s.rc)
                             }
-                            Push::End { .. } => r.replaced || end_due(e, &device.id, &r.session_id),
+                            Push::End { .. } => {
+                                r.replaced || end_due(e, &device.id, &r.session_id, idle_gen)
+                            }
                         }
                 })
         })

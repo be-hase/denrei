@@ -245,7 +245,7 @@ CREATE TABLE live_activities (
   device_id     TEXT NOT NULL,
   activity      TEXT NOT NULL,           -- the ActivityKit activity id
   session_id    TEXT NOT NULL,
-  address       TEXT,                    -- push address of its update token; NULL once ended or after a 410
+  address       TEXT,                    -- push address of its update token; NULL once ended, after a 410, or once the device paired again or was revoked
   gen           INTEGER NOT NULL,        -- the highest address generation seen (slot liveactivity:<activity>)
   expires       INTEGER NOT NULL,        -- when the address or its binding ends
   replaced      INTEGER NOT NULL DEFAULT 0, -- another activity of the device shows the session: ended

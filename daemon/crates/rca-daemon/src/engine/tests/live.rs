@@ -315,7 +315,11 @@ fn a_revoked_device_leaves_its_activities_to_be_ended() {
     assert_eq!(w.len(), 1);
     assert_eq!(w[0].activity, "A");
     assert!(w[0].address.is_some());
-    assert!(s.e.live_activities().is_empty());
+    // Its address is gone; its generation stays, so the same token can't come back.
+    let kept = s.e.live_activities();
+    assert_eq!(kept.len(), 1);
+    assert!(kept[0].address.is_none());
+    assert_eq!(kept[0].generation, 1);
     assert!(s.e.take_live_withdrawals().is_empty());
 }
 
@@ -343,4 +347,49 @@ fn live_activity_preferences() {
         (old.live_activity.as_str(), old.live_activity_start),
         ("standard", false)
     );
+}
+
+#[test]
+fn a_directory_is_masked_as_a_whole_path_first() {
+    let cfg = Config {
+        redact_extra_patterns: vec!["/work/client-[a-z]+".into(), "proj-[0-9]+".into()],
+        ..Config::default()
+    };
+    let e = Engine::new(cfg, Store::open_in_memory().unwrap()).unwrap();
+    // A rule for the path covers its last component, which alone wouldn't match.
+    assert_eq!(e.masked_dir("/work/client-secret"), crate::redact::REDACTED);
+    assert_eq!(e.masked_dir("/home/u/proj-42"), crate::redact::REDACTED);
+    assert_eq!(e.masked_dir("/home/u/my-repo"), "my-repo");
+}
+
+#[test]
+fn pairing_again_drops_only_the_addresses() {
+    let mut s = setup();
+    assert!(s.token("A", 3, None).ok);
+    assert!(s.token("B", 1, None).ok);
+    let id = s.d.rec.id.clone();
+    let r = s.e.device_command(
+        "phone",
+        &id,
+        &cmd(CommandOp::LiveActivityEnd {
+            activity: "B".into(),
+        }),
+    );
+    assert!(r.ok);
+    s.e.keep_pairing_addresses(
+        &id,
+        &std::collections::BTreeMap::new(),
+        crate::util::now_secs(),
+        "pending_enrollment",
+    )
+    .unwrap();
+    let a = s.e.live_activity(&id, "A").unwrap();
+    assert!(a.address.is_none() && !a.ended && a.generation == 3);
+    assert!(s.e.live_activity(&id, "B").unwrap().ended);
+    // The end marker and the generation still hold; a newer token works.
+    assert_eq!(code(&s.token("B", 9, None)), "ended");
+    assert!(s.token("A", 3, None).ok);
+    assert!(s.e.live_activity(&id, "A").unwrap().address.is_none());
+    assert!(s.token("A", 4, None).ok);
+    assert!(s.e.live_activity(&id, "A").unwrap().address.is_some());
 }

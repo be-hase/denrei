@@ -346,14 +346,10 @@ impl Engine {
     /// The session details an alert carries; masked where they are text.
     pub fn alert_session(&self, sid: &str) -> Option<AlertSession> {
         let s: &Session = self.sessions.get(sid)?;
-        let dir = std::path::Path::new(&s.rec.cwd)
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
         Some(AlertSession {
             agent: s.rec.agent,
             label: s.rec.label.as_deref().map(|l| self.redactor.text(l)),
-            dir: self.redactor.text(&dir),
+            dir: self.masked_dir(&s.rec.cwd),
             rc: s.rec.rc && s.rec.status == rca_proto::SessionStatus::Active,
             rc_epoch: s.rec.rc_epoch,
             turn_gen: s.rec.turn_gen,

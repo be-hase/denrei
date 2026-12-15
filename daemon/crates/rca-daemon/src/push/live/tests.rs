@@ -342,6 +342,43 @@ fn pushes_go_on_state_changes_and_coalesce_the_rest() {
             }
         })
     );
+    // Without what only `standard` shows, whatever the level was.
+    let detailed = Content {
+        dir: Some("my-repo".into()),
+        tool: Some("Bash".into()),
+        ..running.clone()
+    };
+    let Step::Push(Push::End { content: end }) = plan(
+        &Desired::End,
+        Some(&sent(detailed.clone(), T)),
+        Agent::Claude,
+        T + 300,
+        false,
+    ) else {
+        panic!()
+    };
+    assert_eq!((end.dir, end.tool), (None, None));
+    // Less detail (the level went down) goes at once; more waits its 15 s.
+    assert!(matches!(
+        plan(
+            &show,
+            Some(&sent(detailed.clone(), T)),
+            Agent::Claude,
+            T + 1,
+            false
+        ),
+        Step::Push(Push::Update { priority: 5, .. })
+    ));
+    assert_eq!(
+        plan(
+            &Desired::Show(detailed),
+            Some(&last),
+            Agent::Claude,
+            T + 1,
+            false
+        ),
+        Step::Wait(Some(T + 15))
+    );
     let Step::Push(Push::End { content: bare }) = plan(&Desired::End, None, Agent::Codex, T, false)
     else {
         panic!()
@@ -912,4 +949,132 @@ async fn an_end_that_didnt_go_keeps_the_activity_for_its_next_address() {
     assert!(fx.e().live_activities()[0].ended);
     assert_eq!(give(START_TOKEN, 3).code.as_deref(), Some("ended"));
     quiet(&fx).await;
+}
+
+#[tokio::test]
+async fn an_idle_end_holds_only_for_the_turn_it_was_made_after() {
+    let fx = Fixture::new().await;
+    let d = fx.pair("phone");
+    let _stop = rc_on(&fx);
+    let e = fx.e();
+    let s = e.live_session(S).unwrap();
+    assert_eq!(s.turn, TurnState::Idle);
+    assert!(end_due(&e, &d.rec.id, S, Some(s.turn_gen)));
+    // A turn ran since: the session is newly idle.
+    assert!(!end_due(&e, &d.rec.id, S, Some(s.turn_gen - 1)));
+    // Made for another reason (rc off, say) that no longer holds.
+    assert!(!end_due(&e, &d.rec.id, S, None));
+    assert!(end_due(&e, &d.rec.id, "claude:gone", None));
+}
+
+#[tokio::test]
+async fn an_end_is_tried_again_until_the_gateway_takes_it() {
+    let fx = Fixture::new().await;
+    let d = fx.pair("phone");
+    let _stop = rc_on(&fx);
+    let set = |prefs: Value| {
+        let r = fx
+            .e()
+            .device_command("phone", &d.rec.id, &cmd(CommandOp::PushPrefs { prefs }));
+        assert!(r.ok, "{r:?}");
+    };
+    set(json!({"live_activity": "standard"}));
+    tokio::spawn(run(fx.push.clone()));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let address = la_address(&fx, &d, "ios-liveactivity", LA_TOKEN, 1);
+    let r = fx.e().device_command(
+        "phone",
+        &d.rec.id,
+        &cmd(CommandOp::LiveActivityToken {
+            activity: "A".into(),
+            s: S.into(),
+            address: serde_json::to_value(&address).unwrap(),
+            reference: None,
+        }),
+    );
+    assert!(r.ok, "{r:?}");
+    let (_, req) = next_push(&fx).await;
+    let first = req.payload.unwrap();
+    assert!(first["content-state"]["dir"].is_string(), "{first}");
+
+    // The gateway fails: the end may not have gone, so the activity stays.
+    fx.gw.answer(|path, _| {
+        (path == "/v1/push").then(|| (503, None, json!({"error": "unavailable"})))
+    });
+    set(json!({"live_activity": "off"}));
+    let (_, req) = next_push(&fx).await;
+    let p = req.payload.unwrap();
+    assert_eq!(p["event"], "end");
+    assert!(p["content-state"].get("dir").is_none(), "{p}");
+    assert!(p["timestamp"].as_u64() > first["timestamp"].as_u64());
+    quiet(&fx).await;
+    assert!(!fx.e().live_activities()[0].ended);
+    // Tried again once due, past the tries an update gets.
+    for _ in 0..7 {
+        fx.advance(61);
+        set(json!({"live_activity": "off"}));
+        let (_, req) = next_push(&fx).await;
+        assert_eq!(req.payload.unwrap()["event"], "end");
+        assert!(!fx.e().live_activities()[0].ended);
+    }
+    // Taken: ended for good.
+    fx.gw.answer_normally();
+    fx.advance(61);
+    set(json!({"live_activity": "off"}));
+    let (_, req) = next_push(&fx).await;
+    assert_eq!(req.payload.unwrap()["event"], "end");
+    for _ in 0..100 {
+        if fx.e().live_activities()[0].ended {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(fx.e().live_activities()[0].ended);
+    fx.advance(61);
+    set(json!({"live_activity": "off"}));
+    quiet(&fx).await;
+}
+
+#[tokio::test]
+async fn the_compact_read_of_the_log_gives_the_same_facts() {
+    let fx = Fixture::new().await;
+    let _stop = rc_on(&fx);
+    {
+        let mut e = fx.e();
+        hook(
+            &mut e,
+            "UserPromptSubmit",
+            json!({"prompt": "run the tests"}),
+        );
+        hook(
+            &mut e,
+            "PreToolUse",
+            json!({"tool_name": "Bash", "tool_input": {"command": "make"}, "tool_use_id": "t1"}),
+        );
+        hook(
+            &mut e,
+            "PreToolUse",
+            json!({"tool_name": "Read", "tool_input": {"file_path": "/x"}, "tool_use_id": "t2"}),
+        );
+        hook(
+            &mut e,
+            "PostToolUse",
+            json!({"tool_name": "Read", "tool_input": {"file_path": "/x"}, "tool_use_id": "t2",
+                   "tool_response": "ok"}),
+        );
+    }
+    let _asking = ask(&fx);
+    let e = fx.e();
+    let mut full = Facts::default();
+    for ev in e.events_page(S, 0) {
+        full.fold(&ev);
+    }
+    let mut compact = Facts::default();
+    for r in e.live_facts(S, FACTS_FROM_LOG).iter().rev() {
+        compact.fold_row(r);
+    }
+    compact.seq = e.last_seq(S);
+    assert_eq!(compact, full);
+    assert_eq!(compact.tool(), Some("Bash"));
+    assert!(compact.turn_gen.is_some() && compact.approval_at > 0 && compact.connected_at > 0);
 }

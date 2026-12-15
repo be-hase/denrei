@@ -88,6 +88,20 @@ pub struct LiveRec {
     pub created_at: u64,
 }
 
+/// An event that decides what a session's Live Activities show, as [`Store::live_facts`]
+/// reads it: its kind and the fields that matter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FactRow {
+    pub seq: i64,
+    pub kind: String,
+    /// Unix milliseconds.
+    pub at: i64,
+    pub state: Option<String>,
+    pub generation: Option<i64>,
+    pub tool_use_id: Option<String>,
+    pub name: Option<String>,
+}
+
 /// A Live Activity the daemon started by push-to-start.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveStartRec {
@@ -1136,24 +1150,62 @@ impl Store {
 
     /// Every Live Activity kept.
     pub fn live_activities(&self) -> rusqlite::Result<Vec<LiveRec>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {LIVE_COLUMNS} FROM live_activities ORDER BY created_at, device_id, activity"
+        ))?;
+        let rows = stmt.query_map([], live_rec)?;
+        rows.collect()
+    }
+
+    /// A device's Live Activities.
+    pub fn live_activities_of(&self, device_id: &str) -> rusqlite::Result<Vec<LiveRec>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {LIVE_COLUMNS} FROM live_activities WHERE device_id = ?1
+             ORDER BY created_at, activity"
+        ))?;
+        let rows = stmt.query_map([device_id], live_rec)?;
+        rows.collect()
+    }
+
+    /// One Live Activity, if kept.
+    pub fn live_activity(
+        &self,
+        device_id: &str,
+        activity: &str,
+    ) -> rusqlite::Result<Option<LiveRec>> {
+        self.conn
+            .query_row(
+                &format!(
+                    "SELECT {LIVE_COLUMNS} FROM live_activities
+                     WHERE device_id = ?1 AND activity = ?2"
+                ),
+                [device_id, activity],
+                live_rec,
+            )
+            .optional()
+    }
+
+    /// The newest `limit` events of a session that decide what its Live Activities show,
+    /// newest first, with only the fields that matter.
+    pub fn live_facts(&self, session: &str, limit: usize) -> rusqlite::Result<Vec<FactRow>> {
         let mut stmt = self.conn.prepare(
-            "SELECT device_id, activity, session_id, address, gen, expires, replaced, sent_json,
-                    created_at, ended
-             FROM live_activities ORDER BY created_at, device_id, activity",
+            "SELECT seq, kind, json_extract(body_json, '$.at'), json_extract(body_json, '$.state'),
+                    json_extract(body_json, '$.gen'), json_extract(body_json, '$.tool_use_id'),
+                    json_extract(body_json, '$.name')
+             FROM events
+             WHERE session_id = ?1 AND kind IN ('turn.updated', 'approval.requested',
+               'approval.resolved', 'session.connected', 'tool.started', 'tool.finished')
+             ORDER BY seq DESC LIMIT ?2",
         )?;
-        let rows = stmt.query_map([], |r| {
-            let address: Option<String> = r.get(3)?;
-            Ok(LiveRec {
-                device_id: r.get(0)?,
-                activity: r.get(1)?,
-                session_id: r.get(2)?,
-                address: address.and_then(|a| serde_json::from_str(&a).ok()),
-                generation: r.get::<_, i64>(4)? as u64,
-                expires: r.get::<_, i64>(5)? as u64,
-                replaced: r.get(6)?,
-                sent: r.get(7)?,
-                created_at: r.get::<_, i64>(8)? as u64,
-                ended: r.get(9)?,
+        let rows = stmt.query_map(params![session, limit as i64], |r| {
+            Ok(FactRow {
+                seq: r.get(0)?,
+                kind: r.get(1)?,
+                at: r.get::<_, Option<i64>>(2)?.unwrap_or(0),
+                state: r.get(3)?,
+                generation: r.get(4)?,
+                tool_use_id: r.get(5)?,
+                name: r.get(6)?,
             })
         })?;
         rows.collect()
@@ -1291,18 +1343,10 @@ impl Store {
         Ok(())
     }
 
-    /// Forgets a device's Live Activities and push-to-start references (it paired anew).
+    /// Drops the addresses of a device's Live Activities (it paired anew). What else is
+    /// kept of them (end markers, generations, push-to-start references) stays until pruned.
     pub fn drop_device_live(&mut self, device_id: &str) -> rusqlite::Result<()> {
-        let tx = self.conn.transaction()?;
-        tx.execute(
-            "DELETE FROM live_activities WHERE device_id = ?1",
-            [device_id],
-        )?;
-        tx.execute(
-            "DELETE FROM live_activity_starts WHERE device_id = ?1",
-            [device_id],
-        )?;
-        tx.commit()
+        drop_live_addresses(&self.conn, device_id)
     }
 
     /// The push-to-start references kept.
@@ -1491,15 +1535,36 @@ fn forget_push_state(tx: &rusqlite::Transaction<'_>, device_id: &str) -> rusqlit
         [device_id],
     )?;
     tx.execute("DELETE FROM alert_shown WHERE device_id = ?1", [device_id])?;
-    tx.execute(
-        "DELETE FROM live_activities WHERE device_id = ?1",
-        [device_id],
-    )?;
-    tx.execute(
-        "DELETE FROM live_activity_starts WHERE device_id = ?1",
+    // What else is kept of its Live Activities (end markers, generations) stays until
+    // pruned, so that a late token can't bring one back.
+    drop_live_addresses(tx, device_id)
+}
+
+fn drop_live_addresses(conn: &Connection, device_id: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE live_activities SET address = NULL WHERE device_id = ?1",
         [device_id],
     )?;
     Ok(())
+}
+
+const LIVE_COLUMNS: &str = "device_id, activity, session_id, address, gen, expires, replaced, \
+                            sent_json, created_at, ended";
+
+fn live_rec(r: &Row<'_>) -> rusqlite::Result<LiveRec> {
+    let address: Option<String> = r.get(3)?;
+    Ok(LiveRec {
+        device_id: r.get(0)?,
+        activity: r.get(1)?,
+        session_id: r.get(2)?,
+        address: address.and_then(|a| serde_json::from_str(&a).ok()),
+        generation: r.get::<_, i64>(4)? as u64,
+        expires: r.get::<_, i64>(5)? as u64,
+        replaced: r.get(6)?,
+        sent: r.get(7)?,
+        created_at: r.get::<_, i64>(8)? as u64,
+        ended: r.get(9)?,
+    })
 }
 
 fn to_json<T: Serialize>(v: &T) -> String {
