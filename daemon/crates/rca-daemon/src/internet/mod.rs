@@ -454,9 +454,6 @@ impl Internet {
     /// ticket is reserved; a message that fails a check is dropped.
     pub(crate) async fn pair_offer(&self, peer: &str, sign_key: &[u8], msg: Value) {
         let name = PAIRING_DEVICE;
-        if !self.0.push.fresh_signal(name, &msg) {
-            return;
-        }
         let Some(ticket) = self.0.ctx.pairing.current_ticket() else {
             tracing::info!("ignored a pairing offer: no pairing is open");
             return;
@@ -464,6 +461,10 @@ impl Internet {
         let Some(checked) = self.check_pair_offer(&ticket, sign_key, &msg) else {
             return;
         };
+        // Only an offer with a valid proof of the ticket takes a place among the kept ids.
+        if !self.0.push.fresh_signal(name, &msg) {
+            return;
+        }
         let PairChecked {
             attempt,
             ice,

@@ -67,8 +67,11 @@ pub(super) async fn run(
         let mut writer = std::pin::pin!(write_frames(rtc.as_ref(), id, out_rx, written));
         tokio::select! {
             r = peer.run(in_rx) => {
-                // What the peer queued last (a refusal, a final answer) still goes out.
-                let _ = timeout(WRITE_TIMEOUT, &mut writer).await;
+                // What the peer queued last (a refusal, a final answer) still goes out, unless
+                // its channel moved to another transport.
+                if !crate::channels::moved(&r) {
+                    let _ = timeout(WRITE_TIMEOUT, &mut writer).await;
+                }
                 r
             }
             r = &mut writer => r.and(Err(anyhow::anyhow!("the attempt closed"))),

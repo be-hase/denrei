@@ -95,8 +95,8 @@
           }
         ],
         "reflected_h2d": {
-          "about": "The host's first record (seq 0, under k_h2d), given back to the host as the device's first: it can't be authenticated, and closes the transport.",
-          "record": "0400000000000000000000000000000000173357568c60dd3f041ac6cd81478ab431543f8a0cf7a277b4"
+          "about": "The h2d record with seq 0 in `records`, given back to the host as the device's first record: it can't be authenticated, and closes the transport.",
+          "record": "040000000000000000000000000000000229adc0ae26441b3e388b9d85b695c9f4"
         },
         "reject": {
           "bad_eH": [

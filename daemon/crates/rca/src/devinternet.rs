@@ -292,7 +292,7 @@ fn pipe(side: Side) -> Pipe {
 /// `/resume local` and `/resume internet` (resume the channel on a new transport, without a
 /// handshake; local at `switch`'s address), `/quit`.
 pub async fn connect(dir: &Path, token: &str, switch: Option<SocketAddr>) -> anyhow::Result<()> {
-    let id = Identity::load(dir)?;
+    let mut id = Identity::load(dir)?;
     let k = Keys::load(&id)?;
     let mut lines = stdin_lines();
     let pipe = open_attempt(&k, token, &mut lines).await?;
@@ -316,6 +316,7 @@ pub async fn connect(dir: &Path, token: &str, switch: Option<SocketAddr>) -> any
     if welcome["t"] != "welcome" {
         bail!("expected welcome, got {welcome}");
     }
+    id.learn_enrollment(dir, welcome["host"]["enrollment"].as_i64())?;
     println!("{}", json!({"welcome": welcome}));
     let Some(addr) = switch else {
         return Ok(());

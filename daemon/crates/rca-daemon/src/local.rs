@@ -253,8 +253,11 @@ async fn serve_conn(
         let mut writer = std::pin::pin!(write_frames(wr, out_rx));
         tokio::select! {
             r = peer.run(in_rx) => {
-                // What the peer queued last (a refusal, a final answer) still goes out.
-                let _ = timeout(WRITE_TIMEOUT, &mut writer).await;
+                // What the peer queued last (a refusal, a final answer) still goes out, unless
+                // its channel moved to another transport.
+                if !crate::channels::moved(&r) {
+                    let _ = timeout(WRITE_TIMEOUT, &mut writer).await;
+                }
                 r
             }
             // Writing failed: the peer task is dropped, and its guards clean up.

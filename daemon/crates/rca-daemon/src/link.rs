@@ -19,7 +19,7 @@ use rca_proto::{ProtoError, ServerMessage, fingerprint};
 use tokio::sync::{OwnedSemaphorePermit, mpsc, oneshot, watch};
 use tokio::time::{Instant, timeout, timeout_at};
 
-use crate::channels::{Attach, Channels, Enrollment, Membership, RESUME_WINDOW};
+use crate::channels::{Attach, Channels, Enrollment, Membership, Moved, RESUME_WINDOW};
 use crate::control::{Client, ClientIo, SharedEngine, serve_client};
 use crate::engine::check_device_name;
 use crate::keys::HostKeys;
@@ -216,7 +216,7 @@ impl PeerTask {
                 let link = Link {
                     rx,
                     out: self.out.clone(),
-                    _release: Some(release),
+                    release: Some(release),
                 };
                 let member = Member {
                     membership,
@@ -236,8 +236,10 @@ impl PeerTask {
                 });
                 // Until the channel lets this connection go (it ended, broke, or the channel
                 // moved to another).
-                let _ = released.await;
-                Ok(())
+                match released.await {
+                    Ok(moved) => Err(moved.into()),
+                    Err(_) => Ok(()),
+                }
             }
             Mode::Pairing => {
                 // An internet attempt uses the ticket its offer reserved.
@@ -410,8 +412,10 @@ impl PeerTask {
             return self.refuse("the channel can't be resumed").await;
         }
         tracing::info!(device = device_text, "device channel resumed");
-        let _ = released.await;
-        Ok(None)
+        match released.await {
+            Ok(moved) => Err(moved.into()),
+            Err(_) => Ok(None),
+        }
     }
 
     /// Answers M1 and checks M3, by the handshake deadline.
@@ -457,7 +461,7 @@ impl PeerTask {
         let link = Link {
             rx,
             out: self.out.clone(),
-            _release: None,
+            release: None,
         };
         let mut io = ChannelIo::new(Arc::new(Mutex::new(channel)), link, None);
         let mut result = self
@@ -690,8 +694,9 @@ fn lock_channel(channel: &Mutex<Channel>) -> MutexGuard<'_, Channel> {
 struct Link {
     rx: mpsc::Receiver<Vec<u8>>,
     out: mpsc::Sender<Out>,
-    /// Dropped when the channel lets the transport go: the connection's task then ends.
-    _release: Option<oneshot::Sender<()>>,
+    /// Dropped when the channel lets the transport go: the connection's task then ends,
+    /// after writing what is queued, unless [`Moved`] was sent on it.
+    release: Option<oneshot::Sender<Moved>>,
 }
 
 /// What a device channel needs to outlive its transport.
@@ -836,9 +841,17 @@ impl ChannelIo {
         }
     }
 
-    /// Takes in what the transport already holds. Never awaits.
+    /// Takes in what the transport already holds. Never awaits. A resumption that has
+    /// committed comes first: nothing more is read from the transport it replaces.
     fn drain(&mut self) -> anyhow::Result<()> {
-        while let Some(link) = &mut self.link {
+        while self.link.is_some() {
+            if let Some(m) = &mut self.member
+                && let Ok(a) = m.membership.attach.try_recv()
+            {
+                self.adopt(a)?;
+                continue;
+            }
+            let Some(link) = &mut self.link else { break };
             match link.rx.try_recv() {
                 Ok(record) => self.accept(&record)?,
                 Err(mpsc::error::TryRecvError::Empty) => break,
@@ -976,12 +989,17 @@ impl ChannelIo {
             }
         }
         let records = self.channel().resend(a.next)?;
-        drop(self.link.take());
+        if let Some(old) = self.link.take()
+            && let Some(release) = old.release
+        {
+            // Nothing queued for the old transport is written any more.
+            let _ = release.send(Moved);
+        }
         self.backlog.clear();
         self.link = Some(Link {
             rx: a.rx,
             out: a.out,
-            _release: Some(a.release),
+            release: Some(a.release),
         });
         self.backlog.push_back(Out::Frame(a.r4));
         self.backlog.extend(records.into_iter().map(Out::Frame));
@@ -1054,12 +1072,15 @@ impl ChannelIo {
                             None => std::future::pending().await,
                         }
                     };
+                    // A committed resumption first, so that nothing more is read from or
+                    // written to the transport it replaces.
                     tokio::select! {
+                        biased;
+                        a = attach => Ev::Attach(a),
+                        () = ended => Ev::Ended,
                         r = link.rx.recv() => Ev::Record(r),
                         p = out.reserve_owned(), if writable => Ev::Room(p.ok()),
                         () = tokio::time::sleep_until(due) => Ev::Due,
-                        a = attach => Ev::Attach(a),
-                        () = ended => Ev::Ended,
                     }
                 }
                 None => {
@@ -1561,6 +1582,71 @@ mod tests {
             .events_until(|m| m["seq"] == last && m["s"] != "")
             .await;
         assert_eq!(seqs, vec![seen + 1]);
+    }
+
+    /// A resumption commits while the old transport still holds a record: the channel's
+    /// task takes the new transport first, tells the old one it moved, and writes `r4`
+    /// before anything else there. The held record is never read from the old transport;
+    /// the device sends it again on the new one.
+    #[tokio::test]
+    async fn a_committed_resumption_comes_before_what_the_old_transport_holds() {
+        let fx = Fixture::new().await;
+        let (mut dc, hc) = crate::channels::tests::channel_pair();
+        let id = hc.channel_id;
+        let channel = Arc::new(Mutex::new(hc));
+        let channels = Channels::default();
+        let en = || Enrollment {
+            device: "d",
+            sign_key: b"key",
+            added_at: 1,
+        };
+        let membership = channels.add(id, en(), channel.clone());
+        let (old_tx, old_rx) = mpsc::channel(4);
+        let (old_out, _old_out_rx) = mpsc::channel(4);
+        let (release, mut released) = oneshot::channel();
+        let link = Link {
+            rx: old_rx,
+            out: old_out,
+            release: Some(release),
+        };
+        let member = Member {
+            membership,
+            engine: fx.engine.clone(),
+            engine_channel: None,
+            detached_at: None,
+        };
+        let mut io = ChannelIo::new(channel.clone(), link, Some(member));
+        let held = dc.seal(br#"{"t":"app.state","foreground":true}"#).unwrap();
+        old_tx.send(held.clone()).await.unwrap();
+        let (_, generation) = channels.answer(&id, en()).unwrap();
+        let (new_tx, new_rx) = mpsc::channel(4);
+        let (new_out, mut new_out_rx) = mpsc::channel(4);
+        let (release, _released) = oneshot::channel();
+        let attach = Attach {
+            rx: new_rx,
+            out: new_out,
+            release,
+            next: 0,
+            r4: b"r4".to_vec(),
+            generation: 0,
+        };
+        assert!(channels.commit(&id, generation, en(), attach).is_ok());
+        io.drain().unwrap();
+        assert!(
+            matches!(released.try_recv(), Ok(Moved)),
+            "the old one is told"
+        );
+        assert_eq!(
+            channel.lock().unwrap().next_expected(),
+            0,
+            "the held record unread"
+        );
+        assert!(matches!(new_out_rx.try_recv(), Ok(Out::Frame(f)) if f == b"r4"));
+        // Sent again on the new transport, it is taken in there.
+        new_tx.send(held).await.unwrap();
+        io.drain().unwrap();
+        assert_eq!(channel.lock().unwrap().next_expected(), 1);
+        assert_eq!(io.inbox.len(), 1);
     }
 
     #[tokio::test]

@@ -438,8 +438,11 @@ async fn hello(conn: &mut Conn, history: i64) -> anyhow::Result<rca_proto::Welco
 
 pub async fn run(opts: Options) -> anyhow::Result<()> {
     let paths = Paths::from_env();
-    let (mut conn, device) = connect(&paths, opts.device).await?;
+    let (mut conn, mut device) = connect(&paths, opts.device).await?;
     let welcome = hello(&mut conn, opts.history).await?;
+    if let Some(id) = &mut device {
+        id.learn_enrollment(&paths.data, welcome.host.enrollment)?;
+    }
     let mut st = State {
         sessions: welcome
             .sessions

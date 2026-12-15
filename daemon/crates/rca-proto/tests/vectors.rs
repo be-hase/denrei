@@ -187,7 +187,19 @@ fn handshake(mode: Mode) -> Value {
     });
     if mode == Mode::Device {
         v["resumption"] = resumption(&mut dc, &mut hc, device_id);
-        v["rejected"] = rejected(&m1, &m2, &th3, &e_d_secret, n_d, &e_h_secret, n_h);
+        let first_h2d = v["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["dir"] == "h2d" && r["seq"] == 0)
+            .map(|r| {
+                HEXLOWER
+                    .decode(r["record"].as_str().unwrap().as_bytes())
+                    .unwrap()
+            })
+            .unwrap();
+        let ephemerals = (&e_d_secret, n_d, &e_h_secret, n_h);
+        v["rejected"] = rejected(&m1, &m2, &th3, ephemerals, &first_h2d);
     }
     if mode == Mode::Pairing {
         v["ticket"] = json!(hex(&ticket));
@@ -205,10 +217,8 @@ fn rejected(
     m1: &[u8],
     m2: &[u8],
     th3: &[u8; 32],
-    e_d: &SecretKey,
-    n_d: [u8; 32],
-    e_h: &SecretKey,
-    n_h: [u8; 32],
+    (e_d, n_d, e_h, n_h): (&SecretKey, [u8; 32], &SecretKey, [u8; 32]),
+    first_h2d: &[u8],
 ) -> Value {
     let host = signing("host");
     let device = signing("device");
@@ -232,9 +242,10 @@ fn rejected(
     };
     assert_eq!(&finish(m2).unwrap(), th3);
 
-    // The host's first record sent back to it: sealed under k_h2d, it can't be authenticated
-    // as the device's first record.
-    let reflected = {
+    // The host's first record (`records`, h2d seq 0) sent back to the host as the device's
+    // first: sealed under k_h2d, it can't be authenticated. Opened on a channel of the same
+    // handshake that has received nothing yet; nothing new is sealed under these keys.
+    {
         let eph = Ephemeral {
             secret: e_d.clone(),
             nonce: n_d,
@@ -249,10 +260,11 @@ fn rejected(
         let mut hc = h
             .finish(&m3, HostCheck::Key(device.verifying_key()))
             .unwrap();
-        let rec = hc.seal(b"reflected").unwrap();
-        assert!(matches!(hc.open(&rec), Err(rca_proto::ProtoError::Crypto)));
-        rec
-    };
+        assert!(matches!(
+            hc.open(first_h2d),
+            Err(rca_proto::ProtoError::Crypto)
+        ));
+    }
 
     // The other valid s of the same signature, n - s: it verifies, and TH3 is unchanged.
     let sig = p256::ecdsa::Signature::from_slice(&m2[98..162]).unwrap();
@@ -316,8 +328,8 @@ fn rejected(
             "bad_eH": bad_eh,
         },
         "reflected_h2d": {
-            "about": "The host's first record (seq 0, under k_h2d), given back to the host as the device's first: it can't be authenticated, and closes the transport.",
-            "record": hex(&reflected),
+            "about": "The h2d record with seq 0 in `records`, given back to the host as the device's first record: it can't be authenticated, and closes the transport.",
+            "record": hex(first_h2d),
         },
         "invalid_keys": invalid_keys(&bad_points, e_h),
     })
@@ -520,6 +532,21 @@ fn sealed_vectors() -> Value {
         )
         .unwrap();
         assert_eq!(opened, payload);
+        // An `enc` that isn't a valid uncompressed point is refused, whatever follows it.
+        let enc: [u8; 65] = sealed[..65].try_into().unwrap();
+        for (why, bad) in bad_points(&enc) {
+            let mut x = sealed.clone();
+            x[..65].copy_from_slice(&bad);
+            let r = sealed::open(
+                kind,
+                &host_id,
+                &device_id,
+                signer.verifying_key(),
+                &recipient.to_bytes(),
+                &x,
+            );
+            assert!(r.is_err(), "{why}");
+        }
         out.push(json!({
             "kind": name,
             "info": hex(&sealed::info(kind, &host_id, &device_id)),

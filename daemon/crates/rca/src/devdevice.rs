@@ -48,7 +48,8 @@ pub struct Identity {
     /// The Mac app's push address for this device, from the pairing answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_push: Option<rca_proto::push::Signed>,
-    /// This enrollment of the device, from the pairing answer: its sealed messages name it.
+    /// This enrollment of the device, from the pairing answer or a `welcome`: its sealed
+    /// messages name it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enrollment: Option<i64>,
 }
@@ -113,6 +114,19 @@ impl Identity {
             )
         })?;
         Ok(serde_json::from_str(&text)?)
+    }
+
+    /// Keeps the enrollment a `welcome` names, when it differs from the one kept.
+    pub(crate) fn learn_enrollment(
+        &mut self,
+        dir: &Path,
+        enrollment: Option<i64>,
+    ) -> anyhow::Result<()> {
+        if enrollment.is_some() && enrollment != self.enrollment {
+            self.enrollment = enrollment;
+            self.save(dir)?;
+        }
+        Ok(())
     }
 
     fn save(&self, dir: &Path) -> anyhow::Result<()> {

@@ -19,12 +19,31 @@ pub const RESUME_WINDOW: Duration = Duration::from_secs(600);
 /// Channels of one device kept without a transport, at most.
 pub const MAX_DETACHED: usize = 4;
 
+/// What a channel tells the connection it lets go when a resumption moved it to another:
+/// the frames still queued there are dropped, not written.
+#[derive(Debug)]
+pub struct Moved;
+
+impl std::fmt::Display for Moved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the channel moved to another transport")
+    }
+}
+
+impl std::error::Error for Moved {}
+
+/// Whether a connection's task ended because its channel moved to another transport.
+pub fn moved(r: &anyhow::Result<()>) -> bool {
+    r.as_ref().is_err_and(|e| e.is::<Moved>())
+}
+
 /// A transport handed to a channel by a resumption.
 pub struct Attach {
     pub rx: mpsc::Receiver<Vec<u8>>,
     pub out: mpsc::Sender<Out>,
-    /// Dropped when the channel lets the transport go.
-    pub release: oneshot::Sender<()>,
+    /// Dropped when the channel lets the transport go; [`Moved`] is sent on it when a
+    /// resumption moved the channel to another.
+    pub release: oneshot::Sender<Moved>,
     /// The device's `next_d`: where the records sent again start.
     pub next: u64,
     /// The resumption's `r4`, which the channel's task writes when it takes the transport,
@@ -308,7 +327,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn attach() -> (Attach, oneshot::Receiver<()>) {
+    fn attach() -> (Attach, oneshot::Receiver<Moved>) {
         let (_, rx) = mpsc::channel(1);
         let (out, _) = mpsc::channel(1);
         let (release, released) = oneshot::channel();
