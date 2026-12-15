@@ -179,6 +179,7 @@ final class AppModel: PushHosts {
     /// the others on their next channel.
     func preferencesChanged() {
         for h in hosts { h.sendPreferences() }
+        liveActivities.preferencesChanged()
     }
 
     // MARK: Pairing

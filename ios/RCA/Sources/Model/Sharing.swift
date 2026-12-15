@@ -17,7 +17,10 @@ extension AppModel {
                     sessions: connection.sessions.values
                         .filter { $0.summary.status != .closed }
                         .sorted { $0.lastActivity > $1.lastActivity }
-                        .prefix(50)
+                        .enumerated()
+                        // The latest, and every one that needs you (the widget counts them).
+                        .filter { $0.offset < 50 || $0.element.summary.section == .needsYou }
+                        .map(\.element)
                         .map { model in
                             let s = model.summary
                             return SharedSessions.Session(
@@ -59,8 +62,10 @@ extension HostConnection {
                 guard state == .online else { return }
                 do {
                     var ids: [String] = []
-                    for image in entry.images {
-                        guard let data = queue.data(of: image) else { continue }
+                    // All its images, or none of it: an instruction never goes without one.
+                    let images = entry.images.compactMap { image in queue.data(of: image).map { (image, $0) } }
+                    guard images.count == entry.images.count else { throw SharedImageMissing() }
+                    for (image, data) in images {
                         let prepared = PreparedImage(data: data, mime: image.mime, width: 0, height: 0)
                         let attachment = try await upload(prepared) { _ in }
                         if !ids.contains(attachment.id) { ids.append(attachment.id) }
@@ -83,12 +88,22 @@ extension HostConnection {
                     sharedSentAt[entry.id] = nil
                     sessions[entry.session]?.localNotice(
                         String(localized: "A shared instruction wasn't sent: \(ImageDraft.describe(refused))"), level: .warn)
-                } catch {
+                } catch is ConnectionError {
                     // The connection: tried again on the next one.
-                    Log.shared.add("shared instruction: not sent yet: \(error)")
+                    Log.shared.add("shared instruction: not sent yet")
                     return
+                } catch {
+                    queue.remove(entry.id)
+                    sharedSentAt[entry.id] = nil
+                    sessions[entry.session]?.localNotice(
+                        String(localized: "A shared instruction wasn't sent: \(String(describing: error))"), level: .warn)
                 }
             }
         }
     }
+}
+
+/// A shared instruction's image is gone from the queue.
+struct SharedImageMissing: Error, CustomStringConvertible {
+    var description: String { String(localized: "one of its images is gone") }
 }

@@ -49,6 +49,7 @@ final class LiveActivities {
     private var observing: Set<String> = []
     private var started = false
     private var working: Set<String> = []
+    private var again: Set<String> = []
 
     init(directory: URL = URL.applicationSupportDirectory) {
         url = directory.appending(path: "live-activities.json")
@@ -116,12 +117,19 @@ final class LiveActivities {
     /// from its host and be recent; otherwise it is ended at once.
     private func adopt(_ activity: Activity<RCAActivityAttributes>) -> Bool {
         let attributes = activity.attributes
-        guard let model, !attributes.ref.isEmpty, let connection = model.host(attributes.host),
+        guard let model, !attributes.ref.isEmpty, Settings.shared.notificationPrefs.liveActivitiesOn,
+              let connection = model.host(attributes.host),
               let keys = try? model.deviceKeys(), let box = try? model.boxKey(),
               let reference = try? LiveActivityReference.open(
                 attributes.ref, host: connection.host, deviceID: keys.id, box: box, now: Int64(unixNow()))
         else {
             Log.shared.add("live activity: one that can't be verified ended")
+            Task { await activity.end(nil, dismissalPolicy: .immediate) }
+            return false
+        }
+        // A reference starts one activity: the same one again is a replay.
+        guard !records.values.contains(where: { $0.ref == reference.id }) else {
+            Log.shared.add("live activity: a reference used before; ended")
             Task { await activity.end(nil, dismissalPolicy: .immediate) }
             return false
         }
@@ -136,10 +144,10 @@ final class LiveActivities {
     /// A second activity for a session replaces the first (the host ends it there too).
     private func replaceOthers(host: String, session: String, keeping: String) {
         for (id, r) in records where r.host == host && r.session == session && id != keeping && !r.ending {
-            records[id] = nil
             if let old = Activity<RCAActivityAttributes>.activities.first(where: { $0.id == id }) {
                 Task { await old.end(nil, dismissalPolicy: .immediate) }
             }
+            endedHere(id)
         }
     }
 
@@ -249,12 +257,26 @@ final class LiveActivities {
     }
 
     /// Sends the activity's address (or its end) to its host: over the channel when there is
-    /// one, otherwise sealed.
+    /// one, otherwise sealed. One at a time per activity; a change meanwhile (a new token,
+    /// the end) is taken up once the current one is done.
     private func send(_ id: String) async {
-        guard !working.contains(id), let model, let keys = try? model.deviceKeys() else { return }
+        guard !working.contains(id) else {
+            again.insert(id)
+            return
+        }
         working.insert(id)
-        defer { working.remove(id) }
-        guard var r = records[id] else { return }
+        await sendOnce(id)
+        working.remove(id)
+        if again.remove(id) != nil { await send(id) }
+    }
+
+    /// A token's command is sent again unchanged only while the host still takes it: one
+    /// older than this gets a fresh generation and command (the host refuses commands more
+    /// than 10 minutes old, and a push may wait 8 minutes on the way).
+    static let commandFreshFor: TimeInterval = 90
+
+    private func sendOnce(_ id: String) async {
+        guard let model, let keys = try? model.deviceKeys(), var r = records[id] else { return }
         guard let connection = model.host(r.host) else {
             // The host was forgotten: nothing to tell.
             records[id] = nil
@@ -266,13 +288,18 @@ final class LiveActivities {
             return
         }
         guard r.pending, let token = r.token else { return }
+        /// Still the same activity, token and not ending, after a wait.
+        func current() -> Bool { records[id].map { $0.token == token && !$0.ending } ?? false }
         do {
             if r.binding.map({ !model.push.current(activityBinding: $0, keys: keys) }) ?? true {
-                r.binding = try await model.push.activityBinding(token: token, keys: keys)
+                let binding = try await model.push.activityBinding(token: token, keys: keys)
+                guard current() else { return }
+                r = records[id] ?? r
+                r.binding = binding
                 r.address = nil
             }
-            guard records[id]?.token == token, let binding = r.binding else { return }
-            if r.address == nil {
+            guard let binding = r.binding else { return }
+            if r.address == nil || r.sentAt.map({ Date.now.timeIntervalSince($0) > Self.commandFreshFor }) ?? true {
                 let (address, gen) = try model.push.activityAddress(binding: binding, host: connection.host, keys: keys)
                 r.address = address
                 r.gen = gen
@@ -287,7 +314,9 @@ final class LiveActivities {
             return
         }
         guard let address = r.address, let commandID = r.commandID, let sentAt = r.sentAt else { return }
-        let op = Command.Op.liveActivityToken(activity: id, session: r.session, address: address, ref: r.ref)
+        // The reference goes until the host has taken the activity; later tokens need none.
+        let op = Command.Op.liveActivityToken(
+            activity: id, session: r.session, address: address, ref: r.acked == 0 ? r.ref : nil)
         if connection.state == .online {
             do {
                 let result = try await connection.send(op, commandID: commandID, sentAt: sentAt)
@@ -295,46 +324,52 @@ final class LiveActivities {
                     acked(host: connection.host.id, activity: id, gen: UInt64(gen))
                 }
             } catch let failed as HostConnection.CommandFailed {
-                refused(id, code: failed.code)
+                guard records[id]?.commandID == commandID else { return }
+                if Self.ends.contains(failed.code ?? "") {
+                    refused(id, code: failed.code)
+                } else {
+                    Log.shared.add("live activity: token not taken (\(failed.code ?? "?")); tried again")
+                    self.failed(id)
+                }
             } catch {
                 failed(id)
             }
         } else {
             let json = (try? JSONEncoder().encode(Command(op, commandID: commandID, sentAt: sentAt))) ?? Data()
-            switch await model.push.post(sealed: json, to: connection, keys: keys) {
-            case .sent:
-                // The host acknowledges it with a quiet push; until then it is sent again.
-                failed(id)
-            case .noAddress, .gone, .later:
-                failed(id)
-            }
+            // Sent or not, tried again until the host acknowledges it (a quiet push).
+            _ = await model.push.post(sealed: json, to: connection, keys: keys)
+            failed(id)
         }
     }
 
+    /// Refusals of a token that end the activity: the host won't show it.
+    static let ends: Set<String> = ["bad_ref", "no_session", "rc_off", "limit", "bad_request"]
+
+    /// Tells the host the activity ended. Over a channel its answer settles it; a sealed one
+    /// is sent again (it is idempotent) until a channel does.
     private func sendEnd(_ r: Record, connection: HostConnection, keys: DeviceKeys) async {
         let op = Command.Op.liveActivityEnd(activity: r.activity)
         if connection.state == .online {
             do {
                 _ = try await connection.send(op)
-                records[r.activity] = nil
-                save()
-            } catch is HostConnection.CommandFailed {
-                records[r.activity] = nil
-                save()
+                done(r.activity)
+            } catch let failed as HostConnection.CommandFailed where failed.code == "bad_request" {
+                done(r.activity)
             } catch {
                 failed(r.activity)
             }
             return
         }
         guard let model, let json = try? JSONEncoder().encode(Command(op)) else { return }
-        switch await model.push.post(sealed: json, to: connection, keys: keys) {
-        case .sent:
-            // Ok for an unknown activity too: once is enough.
-            records[r.activity] = nil
-            save()
-        case .noAddress, .gone, .later:
-            failed(r.activity)
-        }
+        _ = await model.push.post(sealed: json, to: connection, keys: keys)
+        failed(r.activity)
+    }
+
+    /// The host knows the activity ended: its record goes (unless it changed meanwhile).
+    private func done(_ id: String) {
+        guard records[id]?.ending == true else { return }
+        records[id] = nil
+        save()
     }
 
     /// The host acknowledged generation `gen` of the activity's address.
@@ -391,6 +426,17 @@ final class LiveActivities {
         if case .sent = outcome { connection.flushOutbox() }
         if case .notSent = outcome { connection.flushOutbox() }
         return true
+    }
+
+    /// Live Activities turned off: they end here too, at once.
+    func preferencesChanged() {
+        guard !Settings.shared.notificationPrefs.liveActivitiesOn else { return }
+        for (id, r) in records where !r.ending {
+            if let activity = Activity<RCAActivityAttributes>.activities.first(where: { $0.id == id }) {
+                Task { await activity.end(nil, dismissalPolicy: .immediate) }
+            }
+            endedHere(id)
+        }
     }
 
     /// The host was forgotten: its activities end.
