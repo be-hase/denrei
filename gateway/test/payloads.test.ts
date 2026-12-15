@@ -29,11 +29,11 @@ describe("APNs payloads", () => {
     );
   });
 
-  it("urgent sealed to the iOS app: a mutable alert", () => {
+  it("urgent sealed to the iOS app: a mutable alert that also wakes the app", () => {
     const p = plan("ios", { kind: "sealed", urgent: true, from: FROM, payload: "c2VhbGVk" });
     expect([p.pushType, p.priority, p.topic]).toEqual(["alert", 10, "com.example.rca"]);
     expect(p.json).toBe(
-      '{"aps":{"alert":{"title":"rca","body":"Your Mac answered"},"mutable-content":1},' +
+      '{"aps":{"alert":{"title":"rca","body":"Your Mac answered"},"content-available":1,"mutable-content":1},' +
         '"rca":{"v":1,"f":"ykbjkeoztnf3kcbggijz4qhgjm","s":"c2VhbGVk"}}',
     );
   });

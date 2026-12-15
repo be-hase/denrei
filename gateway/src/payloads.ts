@@ -96,7 +96,8 @@ export function planPush(app: App, req: PushRequest, topics: Topics): ApnsPlan {
         priority: 10,
         topic,
         payload: {
-          aps: { alert: { title: TITLE, body: TEXT_MAC_ANSWERED }, "mutable-content": 1 },
+          // content-available so that the app receives it whether or not it may show notifications.
+          aps: { alert: { title: TITLE, body: TEXT_MAC_ANSWERED }, "content-available": 1, "mutable-content": 1 },
           rca: rca(req.from, req.payload),
         },
       };
