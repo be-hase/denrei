@@ -33,6 +33,8 @@ struct SettledLaunch: Equatable, Codable {
     var refusal: String?
     /// What was refused, to put back in the form.
     var request: LaunchRequest?
+    /// Refused for its images (`bad_attachment`): put back, they are uploaded anew.
+    var attachmentsRefused: Bool? = nil
 }
 
 /// A launch sent whose answer didn't come (a timeout, a dropped channel): sent again with

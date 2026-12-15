@@ -58,6 +58,8 @@ final class ImageChip: Identifiable {
     /// no longer takes the id.
     fileprivate func restore(_ image: PreparedImage) {
         prepared = image
+        // Refused meanwhile: it can be uploaded again now.
+        if keptID == nil, case .failed = state { state = .ready }
         preview = UIImage(data: image.data)?.preparingThumbnail(of: CGSize(width: 160, height: 160))
     }
 
@@ -253,6 +255,7 @@ extension HostConnection {
             guard let self else { throw ConnectionError.closed }
             return try await self.result(of: op)
         }
+        let epoch = await ImageCache.shared.epoch(host.id)
         var attachment: Attachment
         do {
             attachment = try await AttachmentTransfer.upload(image.data, mime: image.mime, send: send, progress: progress)
@@ -260,19 +263,20 @@ extension HostConnection {
             // It expired between attach.begin and the end: a new upload.
             attachment = try await AttachmentTransfer.upload(image.data, mime: image.mime, send: send, progress: progress)
         }
-        await ImageCache.shared.store(image.data, for: attachment.id, host: host.id)
+        await ImageCache.shared.store(image.data, for: attachment.id, host: host.id, epoch: epoch)
         return attachment
     }
 
     /// Attachment `id` whole, from the cache or the Mac (checked against its SHA-256).
     func image(_ id: String) async throws -> Data {
         if let data = await ImageCache.shared.data(for: id, host: host.id) { return data }
+        let epoch = await ImageCache.shared.epoch(host.id)
         let send: AttachmentTransfer.Send = { [weak self] op in
             guard let self else { throw ConnectionError.closed }
             return try await self.result(of: op)
         }
         let got = try await AttachmentTransfer.download(id, send: send)
-        await ImageCache.shared.store(got.data, for: id, host: host.id)
+        await ImageCache.shared.store(got.data, for: id, host: host.id, epoch: epoch)
         return got.data
     }
 
@@ -289,8 +293,8 @@ actor ImageCache {
 
     private let directory: URL
     private let limit: Int
-    /// Hosts forgotten on this device: a transfer that was under way stores nothing for them.
-    private var forgotten: Set<KeyID> = []
+    /// Moves on when a host is forgotten: a transfer begun before stores nothing.
+    private var epochs: [KeyID: Int] = [:]
 
     init(directory: URL? = nil, limit: Int = 200 * 1024 * 1024) {
         let directory = directory
@@ -323,8 +327,11 @@ actor ImageCache {
         return data
     }
 
-    func store(_ data: Data, for id: String, host: KeyID) {
-        guard !forgotten.contains(host), let url = url(id, host: host) else { return }
+    /// The host's epoch now, to store with what a transfer brings.
+    func epoch(_ host: KeyID) -> Int { epochs[host, default: 0] }
+
+    func store(_ data: Data, for id: String, host: KeyID, epoch: Int? = nil) {
+        guard epoch.map({ $0 == self.epoch(host) }) ?? true, let url = url(id, host: host) else { return }
         try? FileManager.default.createDirectory(at: folder(host), withIntermediateDirectories: true)
         try? data.write(to: url, options: [.atomic, .completeFileProtection])
         trim()
@@ -332,13 +339,8 @@ actor ImageCache {
 
     /// A host forgotten on this device: its images go.
     func forget(host: KeyID) {
-        forgotten.insert(host)
+        epochs[host, default: 0] += 1
         try? FileManager.default.removeItem(at: folder(host))
-    }
-
-    /// A host paired (again): its images are kept.
-    func remember(host: KeyID) {
-        forgotten.remove(host)
     }
 
     private func trim() {

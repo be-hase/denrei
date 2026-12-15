@@ -387,7 +387,8 @@ struct NewSessionView: View {
                 restore(attempt)
             }
             host.settledLaunch = SettledLaunch(
-                commandID: attempt.commandID, refusal: LaunchRefusal.text(failed, for: .start), request: attempt.request)
+                commandID: attempt.commandID, refusal: LaunchRefusal.text(failed, for: .start), request: attempt.request,
+                attachmentsRefused: failed.code == "bad_attachment" ? true : nil)
             if failed.code == "bad_attachment" { images.forgetUploads() }
             if failed.code == "not_found" {
                 // No longer a candidate: show the list as it is now.
@@ -448,7 +449,10 @@ struct NewSessionView: View {
         } else {
             // The refusal shows (the alert) until acknowledged. What is being written stays
             // as it is.
-            if !editing, let request = settled.request { restore(UnansweredLaunch(request: request)) }
+            if !editing, let request = settled.request {
+                restore(UnansweredLaunch(request: request))
+                if settled.attachmentsRefused == true { images.forgetUploads() }
+            }
             editing = false
         }
     }

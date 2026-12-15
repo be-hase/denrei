@@ -115,8 +115,8 @@ public enum AttachmentTransfer {
                     restarts += 1
                     continue upload
                 } else {
-                    // What it has now: more than before.
-                    guard let at = int(try answer(r)["received"]), at > received, span.contains(at) else {
+                    // What it has now: more than before, and no more than was sent.
+                    guard let at = int(try answer(r)["received"]), at > received, at <= end else {
                         throw Failure.badAnswer("attach.chunk")
                     }
                     next = at

@@ -193,7 +193,6 @@ final class AppModel: PushHosts {
             throw SaveFailed()
         }
         old?.stop()
-        Task { [id = paired.id] in await ImageCache.shared.remember(host: id) }
         openHost = connection.id
         notifier.paired()
         if active { connection.start() }

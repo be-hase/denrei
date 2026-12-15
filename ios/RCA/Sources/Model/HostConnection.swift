@@ -923,7 +923,7 @@ final class HostConnection: Identifiable {
         guard r.ok, let id = Self.launchID(r) else {
             settledLaunch = SettledLaunch(
                 commandID: command, refusal: LaunchRefusal.text(CommandFailed(code: r.code, message: r.message), for: .start),
-                request: unanswered.request)
+                request: unanswered.request, attachmentsRefused: r.code == "bad_attachment" ? true : nil)
             return
         }
         let q = unanswered.request

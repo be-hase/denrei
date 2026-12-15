@@ -38,11 +38,30 @@ struct VoiceTests {
         #expect(SpokenText.from(markdown: "```\nx\n```") == "Code block, 1 line.")
         #expect(SpokenText.from(markdown: "snake_case_name stays") == "snake_case_name stays")
         #expect(SpokenText.from(markdown: "> Quoted:\n> ```\n> a\n> b\n> ```") == "Quoted:\nCode block, 2 lines.")
+        // Only a like fence closes one.
+        #expect(SpokenText.from(markdown: "````\n> ~~~\n```\nsecret\n````\nAfter") == "Code block, 3 lines.\nAfter")
     }
 
     @Test func theVoiceFollowsTheText() {
         #expect(NLLanguageGuess.language(of: "テストを直しました") == "ja-JP")
         #expect(NLLanguageGuess.language(of: "Fixed the tests") == nil)
+    }
+
+    @Test func aPauseIsHeardAgainstTheRoom() {
+        let start = ContinuousClock.now
+        var floor: Float?
+        var last: ContinuousClock.Instant?
+        // A steady noisy room is no voice.
+        for i in 0..<20 { VoiceActivity.hear(-35, at: start + .milliseconds(i * 85), in: &floor, last: &last) }
+        #expect(last == nil)
+        // A voice well above it is.
+        let spoke = start + .seconds(2)
+        VoiceActivity.hear(-20, at: spoke, in: &floor, last: &last)
+        #expect(last == spoke)
+        // A quiet room follows at once: a soft voice above it counts.
+        VoiceActivity.hear(-70, at: spoke + .milliseconds(100), in: &floor, last: &last)
+        VoiceActivity.hear(-55, at: spoke + .milliseconds(200), in: &floor, last: &last)
+        #expect(last == spoke + .milliseconds(200))
     }
 
     @Test func dictationIsAddedToTheDraft() {

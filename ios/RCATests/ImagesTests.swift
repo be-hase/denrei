@@ -225,9 +225,14 @@ struct ImagesTests {
         // Only ids name files.
         await cache.store(Data([1]), for: "../x", host: mac)
         #expect(await cache.data(for: "../x", host: mac) == nil)
-        // A forgotten host's images go.
+        // A forgotten host's images go, and a transfer begun before stores nothing.
+        let before = await cache.epoch(other)
         await cache.forget(host: other)
         #expect(await cache.data(for: "c", host: other) == nil)
+        await cache.store(Data([1]), for: "d", host: other, epoch: before)
+        #expect(await cache.data(for: "d", host: other) == nil)
+        await cache.store(Data([1]), for: "d", host: other, epoch: await cache.epoch(other))
+        #expect(await cache.data(for: "d", host: other) != nil)
         #expect(await cache.data(for: "a", host: mac) != nil)
     }
 }
