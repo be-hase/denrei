@@ -915,7 +915,6 @@ final class HostConnection: Identifiable {
             }
         }
         var model: SessionModel?
-        var stopHadFailed = false
         var attempt = 0
         let result: CommandResult
         do {
@@ -923,21 +922,19 @@ final class HostConnection: Identifiable {
                 handedOff()
                 // As it is when sent: a launch may have bound while the End waited its turn.
                 model = ending
-                if let model {
-                    stopHadFailed = model.stopFailed
-                    attempt = model.endTaken()
-                }
+                attempt = model?.endTaken() ?? 0
                 return json
             }, id: command.id ?? command.commandID)
         } catch {
             // Not taken, as far as this device knows: the stop is still failed.
-            model?.endNotTaken(attempt, stopHadFailed: stopHadFailed)
+            model?.endNotTaken(attempt)
             throw error
         }
         guard result.ok else {
-            model?.endNotTaken(attempt, stopHadFailed: stopHadFailed)
+            model?.endNotTaken(attempt)
             throw CommandFailed(code: result.code, message: result.message)
         }
+        model?.endAnswered()
         return result
     }
 

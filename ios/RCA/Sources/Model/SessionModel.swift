@@ -39,18 +39,23 @@ final class SessionModel: Identifiable {
 
     /// Counts the Ends sent: only the latest decides what a failed stop reads.
     private var endsSent = 0
+    /// A failed stop no End sent since has been taken for.
+    private var stopFailureHeld = false
 
     /// An End was sent: a new `launch.stop_failed` says if it failed again. Returns which.
     @discardableResult
     func endTaken() -> Int {
+        if stopFailed { stopFailureHeld = true }
         stopFailed = false
         endsSent += 1
         return endsSent
     }
+    /// An End was taken: the Mac tried the stop again.
+    func endAnswered() { stopFailureHeld = false }
     /// End `attempt` was refused, or its answer was lost: unless a later End was sent, a
     /// failed stop is as it was.
-    func endNotTaken(_ attempt: Int, stopHadFailed: Bool) {
-        if stopHadFailed, attempt == endsSent { stopFailed = true }
+    func endNotTaken(_ attempt: Int) {
+        if stopFailureHeld, attempt == endsSent { stopFailed = true }
     }
     /// The open approval, if any (only the latest can be answered).
     private(set) var approval: Event.ApprovalRequest?
