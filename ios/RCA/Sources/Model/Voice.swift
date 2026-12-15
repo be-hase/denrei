@@ -260,8 +260,10 @@ final class VoiceInput {
                 // Two seconds of quiet audio heard without a gap, through the headset, and
                 // nothing new recognized meanwhile (it may lag behind).
                 guard !self.broken.isSet, AudioRoute.headset else { continue }
-                let quiet = self.voiceHeard.quiet >= Self.silence
-                if said, quiet, ContinuousClock.now - max(started, self.textChanged) >= Self.silence {
+                // Decided on audio heard after the text settled, and the next buffer not late.
+                let heard = self.voiceHeard.snapshot
+                let settled = max(started, self.textChanged)
+                if said, heard.quiet >= Self.silence, let at = heard.at, at - settled >= Self.silence {
                     self.onSilence?()
                     return
                 }
@@ -326,13 +328,20 @@ final class VoiceActivity: Sendable {
     nonisolated init() {}
 
     nonisolated var last: ContinuousClock.Instant? { lock.withLock { $0.last } }
-    /// Contiguous clearly quiet audio up to the last buffer, if audio still comes.
-    nonisolated var quiet: Duration {
+    /// Contiguous clearly quiet audio up to the last buffer, and when that came; nothing if
+    /// the next buffer is late (the audio stalled).
+    nonisolated var quiet: Duration { snapshot.quiet }
+
+    nonisolated var snapshot: (quiet: Duration, at: ContinuousClock.Instant?) {
         lock.withLock { heard in
-            // The next buffer is due: one late means the audio stalled.
-            guard let buffer = heard.buffer, ContinuousClock.now - buffer < heard.length * 1.5 else { return .zero }
-            return heard.quiet
+            guard let buffer = heard.buffer, ContinuousClock.now - buffer < heard.length * 1.5 else { return (.zero, nil) }
+            return (heard.quiet, buffer)
         }
+    }
+
+    /// Audio that didn't reach the recognizer: a gap.
+    nonisolated func lost() {
+        lock.withLock { $0.quiet = .zero }
     }
 
     nonisolated func hear(_ buffer: AVAudioPCMBuffer) {
@@ -352,7 +361,7 @@ final class VoiceActivity: Sendable {
             let room = $0.floor ?? level
             Self.hear(level, at: now, in: &$0.floor, last: &$0.last)
             // A voice, or anything clearly above the room (soft speech), isn't quiet.
-            let near = level > max(room + Self.quietMargin, Self.least)
+            let near = level > room + Self.quietMargin
             $0.quiet = $0.last != voice || near ? .zero : $0.quiet + length
         }
     }
@@ -401,7 +410,10 @@ private enum AudioFeed {
                 }
             }
             // Only audio the recognizer gets counts.
-            guard let converted = converter.convert(buffer) else { return }
+            guard let converted = converter.convert(buffer) else {
+                heard.lost()
+                return
+            }
             heard.hear(buffer)
             continuation.yield(AnalyzerInput(buffer: converted))
         }

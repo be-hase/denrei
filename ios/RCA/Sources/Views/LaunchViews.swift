@@ -195,10 +195,10 @@ struct NewSessionView: View {
             .onDisappear { voice.cancel() }
             .onChange(of: scenePhase) { _, phase in
                 // Nothing is heard once the app isn't in front.
-                if phase == .background { voice.cancel() }
+                if phase == .background { quiet() }
             }
             .onChange(of: lock.locked) { _, locked in
-                if locked { voice.cancel() }
+                if locked { quiet() }
             }
             .onChange(of: selected) { _, c in
                 if let c, let restored, c.path == restored.candidate.path {
@@ -464,6 +464,13 @@ struct NewSessionView: View {
             if settled.attachmentsRefused == true, let ids = settled.request?.attachments { images.forgetUploads(ids) }
             editing = false
         }
+    }
+
+    /// Listening ends; what was heard so far stays in the prompt, to look at.
+    private func quiet() {
+        let heard = voice.draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if voice.active, !heard.isEmpty { prompt = prompt.appending(dictation: heard) }
+        voice.cancel()
     }
 
     /// Puts a request given up back in the form, to change and send anew: the agent and the

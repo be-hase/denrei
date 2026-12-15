@@ -141,6 +141,9 @@ struct SessionView: View {
     /// Nothing is read or heard once the session isn't shown.
     private func quiet() {
         reader.stop()
+        // What was heard so far stays, in the composer, to look at.
+        let heard = voice.draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if voice.active, !heard.isEmpty { session.draft = session.draft.appending(dictation: heard) }
         voice.cancel()
     }
 
