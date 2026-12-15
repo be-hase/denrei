@@ -91,7 +91,7 @@ Every new turn and every re-sync increments `turn_gen`, except a re-sync that Co
 | End | `handle(End)` | device | Launched sessions only: Stop, then rc off, then the agent's process is stopped. A `starting` launch is cancelled |
 | Session end | `localSessionEnd` | PC | Close the session and set rc off. The turn counts as ended and pending approvals expire |
 | Idle close | `idleClose` | daemon (hourly) | rc off and idle for `offSessionCloseAfter` (default 7 days), with nothing in flight: close it |
-| Purge | (outside the model) | daemon (hourly) | Closed for `closedSessionRetention` (default 7 days): delete the session, its events and its attachments |
+| Purge | (outside the model) | daemon (hourly) | Closed for `closedSessionRetention` (default 7 days): delete the session, its events and its attachments (attachments also go 30 days after they were stored, [02](02-agent-adapters.md#attachments)) |
 
 ### Turn state diagram
 

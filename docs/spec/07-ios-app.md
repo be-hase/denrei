@@ -75,8 +75,8 @@ A chat timeline, newest at the bottom:
 
 - Sources: Photos (`PhotosPicker`), Camera, Paste, the share extension, drag and drop on iPad.
 - Before upload: downscale to the configured long edge, apply the EXIF orientation, and strip location metadata. Screenshots and PNGs without transparency become JPEG (quality 0.85) unless that is larger; PNG is kept when the image has transparency. HEIC is always converted.
-- Upload over the channel with `attach.begin`, `attach.chunk` and `attach.end` ([05-protocol](05-protocol.md)) before the instruction is sent. Progress is shown in the chip.
-- Images from the agent (`tool.finished.image`) appear inline in the timeline, and open in a zoomable viewer.
+- Upload over the channel with `attach.begin`, `attach.chunk` (128 KiB at a time) and `attach.end` ([05-protocol](05-protocol.md#attachments)) before the instruction is sent. Progress is shown in the chip. After a reconnect, `attach.begin` again resumes from what the Mac has. An image larger than 10 MiB after downscaling, or more than the Mac holds unused for this device (12 images, 64 MiB), can't be sent; the chip says so.
+- Images in the timeline (a device's instruction in `message.user.attachments`, the agent's in `tool.finished.image`) show the daemon's preview (`thumb`) at once, and the full image, fetched with `attach.get` when opened (and kept in the app's cache), in a zoomable viewer. The device that sent an image shows its own copy.
 
 ## Voice input
 
@@ -84,7 +84,7 @@ On-device speech recognition with `SpeechAnalyzer` and `SpeechTranscriber` (iOS 
 
 - The mic button starts recording. Text streams into a draft area above the composer. The user stops by tapping again, or by holding the button and releasing it.
 - **Review first** (default): the draft goes into the composer for editing. **Send directly**: the draft is sent when recording stops.
-- Vocabulary: when a session is opened, the app asks the daemon for `vocab.get`. The daemon returns up to 500 terms: file and directory names from `git ls-files`, identifiers from recently mirrored diffs, and branch names. The app passes them to the analyzer as contextual strings (`AnalysisContext`), which helps with mixed Japanese and code terms.
+- Vocabulary: when a session is opened, the app asks the daemon for `vocab.get` ([05-protocol](05-protocol.md#vocabulary)). The daemon returns up to 500 terms: file and directory names from `git ls-files`, identifiers from recently mirrored diffs, and branch names. The app passes them to the analyzer as contextual strings (`AnalysisContext`), which helps with mixed Japanese and code terms.
 - The recognition language follows the setting. When it is automatic, the keyboard's current language decides.
 - Audio never leaves the device.
 
