@@ -6,6 +6,9 @@ RCA_APS_ENVIRONMENT = development
 RCA_DEBUG_ENTITLEMENTS =
 // A missing daemon binary is a warning: the app then says the daemon isn't bundled.
 RCA_DAEMON_REQUIRED = NO
+// The build machine's architecture is enough: Debug builds only that one.
+RCA_DAEMON_BINARY_DEFAULT = $(SRCROOT)/../daemon/target/release/rca
+RCA_DAEMON_HOWTO = (cd daemon && cargo build --release)
 
 #include "Base.xcconfig"
 

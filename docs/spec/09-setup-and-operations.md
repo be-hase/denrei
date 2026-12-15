@@ -195,8 +195,8 @@ Always pass `--mode` to `cf build` and `cf deploy`. Without it they use the mode
 ### Build the host side
 
 ```sh
-cd daemon && cargo build --release && cd ..
-cd mac && xcodegen && xcodebuild -scheme RCAMac -configuration Release   # bundles daemon/target/release/rca
+mac/scripts/build-universal-daemon.sh   # rca for arm64 and x86_64, in mac/build/daemon/rca
+cd mac && xcodegen && xcodebuild -scheme RCAMac -configuration Release   # bundles it
 ```
 
 [mac/README.md](../../mac/README.md) describes Debug builds, which run without a team or the push entitlement, and signing for push.

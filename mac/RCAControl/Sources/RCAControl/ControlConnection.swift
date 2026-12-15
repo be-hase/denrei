@@ -12,6 +12,8 @@ public enum ControlError: Error, Equatable, Sendable {
     case unsupported(String)
     /// The daemon closed the connection before its result.
     case closed
+    /// A different daemon process answered than the one the request was meant for.
+    case daemonChanged
     case timedOut
     case badReply(String)
     /// The daemon answered with an error.
@@ -26,6 +28,7 @@ extension ControlError: LocalizedError {
         case .otherUser: "The control socket is served by another user."
         case .unsupported(let what): "This rca daemon doesn't support \(what) yet."
         case .closed: "The rca daemon closed the connection."
+        case .daemonChanged: "A different rca daemon answered."
         case .timedOut: "The rca daemon didn't answer in time."
         case .badReply(let why): "The rca daemon sent a reply the app can't read: \(why)"
         case .failed(let message): message
@@ -45,7 +48,33 @@ public final class ControlConnection: Sendable {
     /// The process serving the socket.
     public let peerPID: pid_t?
     /// Bytes read past the last line. Held across a read, which only one thread does at a time.
-    private let pending = Mutex<[UInt8]>([])
+    private let pending = Mutex(Pending())
+
+    /// Bytes read past the last line, and how far they were searched for a newline.
+    struct Pending {
+        var bytes: [UInt8] = []
+        var scanned = 0
+
+        /// The next newline, searching only bytes not searched before.
+        mutating func newline() -> Int? {
+            let from = scanned
+            let found = bytes.withUnsafeBufferPointer { buf -> Int? in
+                guard from < buf.count, let base = buf.baseAddress,
+                    let hit = memchr(base + from, 0x0A, buf.count - from)
+                else { return nil }
+                return base.distance(to: hit.assumingMemoryBound(to: UInt8.self))
+            }
+            scanned = found ?? bytes.count
+            return found
+        }
+
+        mutating func take(through nl: Int) -> [UInt8] {
+            let line = Array(bytes[..<nl])
+            bytes.removeSubrange(...nl)
+            scanned = 0
+            return line
+        }
+    }
 
     /// Longest reply line accepted.
     static let maxLine = 4 * 1024 * 1024
@@ -95,6 +124,8 @@ public final class ControlConnection: Sendable {
             close(fd)
             throw .otherUser
         }
+        // Non-blocking: every read and write waits in `poll`, against its deadline.
+        _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
         var pid = pid_t(0)
         var len = socklen_t(MemoryLayout<pid_t>.size)
         let havePID = getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &pid, &len) == 0
@@ -111,19 +142,28 @@ public final class ControlConnection: Sendable {
         } catch {
             throw .io("Cannot encode the request: \(error)")
         }
-        if let deadline {
-            let left = ContinuousClock.now.duration(to: deadline)
-            guard left > .zero else { throw .timedOut }
-            let (sec, atto) = left.components
-            var tv = timeval(tv_sec: Int(sec), tv_usec: Int32(max(1, atto / 1_000_000_000_000)))
-            setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
-        }
+        let fd = fd
         let failure: Int32? = data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
             var offset = 0
             while offset < raw.count {
-                let n = write(fd, raw.baseAddress! + offset, raw.count - offset)
-                if n < 0 {
+                // The socket is polled until it takes more, then written without blocking,
+                // so a daemon that reads slowly can't stretch a write past the deadline.
+                var timeout: Int32 = -1
+                if let deadline {
+                    let left = ContinuousClock.now.duration(to: deadline)
+                    guard left > .zero else { return EAGAIN }
+                    timeout = Self.milliseconds(left)
+                }
+                var p = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+                let rc = poll(&p, 1, timeout)
+                if rc == 0 { return EAGAIN }
+                if rc < 0 {
                     if errno == EINTR { continue }
+                    return errno
+                }
+                let n = Darwin.write(fd, raw.baseAddress! + offset, raw.count - offset)
+                if n < 0 {
+                    if errno == EINTR || errno == EAGAIN { continue }
                     return errno
                 }
                 offset += n
@@ -143,15 +183,16 @@ public final class ControlConnection: Sendable {
     public func receive(until deadline: ContinuousClock.Instant? = nil) throws(ControlError)
         -> JSONValue?
     {
-        try pending.withLock { (buffer: inout [UInt8]) throws(ControlError) -> JSONValue? in
+        try pending.withLock { (buffer: inout Pending) throws(ControlError) -> JSONValue? in
             while true {
-                if let nl = buffer.firstIndex(of: 0x0A) {
-                    let line = Array(buffer[..<nl])
-                    buffer.removeSubrange(...nl)
+                if let nl = buffer.newline() {
+                    // However the bytes arrived, a line longer than the limit is refused.
+                    if nl > Self.maxLine { throw .badReply("a reply line is too long") }
+                    let line = buffer.take(through: nl)
                     if line.allSatisfy({ $0 == 0x20 || $0 == 0x0D || $0 == 0x09 }) { continue }
                     return try Self.decode(line)
                 }
-                if buffer.count > Self.maxLine { throw .badReply("a reply line is too long") }
+                if buffer.bytes.count > Self.maxLine { throw .badReply("a reply line is too long") }
                 try waitReadable(until: deadline)
                 var chunk = [UInt8](repeating: 0, count: 64 * 1024)
                 let n = chunk.withUnsafeMutableBytes { read(fd, $0.baseAddress, $0.count) }
@@ -162,13 +203,14 @@ public final class ControlConnection: Sendable {
                 }
                 if n == 0 {
                     // A last line without its newline still counts.
-                    guard buffer.contains(where: { $0 != 0x20 && $0 != 0x0D && $0 != 0x09 })
+                    guard buffer.bytes.contains(where: { $0 != 0x20 && $0 != 0x0D && $0 != 0x09 })
                     else { return nil }
-                    let line = buffer
-                    buffer.removeAll()
+                    if buffer.bytes.count > Self.maxLine { throw .badReply("a reply line is too long") }
+                    let line = buffer.bytes
+                    buffer = Pending()
                     return try Self.decode(line)
                 }
-                buffer.append(contentsOf: chunk[..<n])
+                buffer.bytes.append(contentsOf: chunk[..<n])
             }
         }
     }
@@ -184,9 +226,7 @@ public final class ControlConnection: Sendable {
             if let deadline {
                 let left = ContinuousClock.now.duration(to: deadline)
                 if left <= .zero { throw .timedOut }
-                let ms = left.components.seconds * 1000
-                    + Int64(left.components.attoseconds / 1_000_000_000_000_000)
-                timeout = Int32(clamping: max(1, ms))
+                timeout = Self.milliseconds(left)
             }
             var p = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
             let rc = poll(&p, 1, timeout)
@@ -194,6 +234,12 @@ public final class ControlConnection: Sendable {
             if rc == 0 { throw .timedOut }
             if errno != EINTR { throw .io(Self.describe(errno)) }
         }
+    }
+
+    /// A poll timeout for what is left, at least 1 ms.
+    static func milliseconds(_ left: Duration) -> Int32 {
+        let ms = left.components.seconds * 1000 + left.components.attoseconds / 1_000_000_000_000_000
+        return Int32(clamping: max(1, ms))
     }
 
     private static func decode(_ line: [UInt8]) throws(ControlError) -> JSONValue {

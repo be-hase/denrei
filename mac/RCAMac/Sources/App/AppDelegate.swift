@@ -59,8 +59,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// SIGTERM and SIGINT quit like the menu's Quit, so the daemon is stopped too.
+    /// SIGTERM and SIGINT quit like the menu's Quit, so the daemon is stopped too. A write
+    /// to a connection the daemon closed fails instead of raising SIGPIPE.
     private func quitOnSignals() {
+        signal(SIGPIPE, SIG_IGN)
         for sig in [SIGTERM, SIGINT, SIGHUP] {
             signal(sig, SIG_IGN)
             let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)

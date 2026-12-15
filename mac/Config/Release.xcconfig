@@ -5,6 +5,9 @@
 RCA_PUSH_ENVIRONMENT = production
 RCA_APS_ENVIRONMENT = production
 RCA_DAEMON_REQUIRED = YES
+// Universal, like the app: made by scripts/build-universal-daemon.sh.
+RCA_DAEMON_BINARY_DEFAULT = $(SRCROOT)/build/daemon/rca
+RCA_DAEMON_HOWTO = mac/scripts/build-universal-daemon.sh
 
 #include "Base.xcconfig"
 

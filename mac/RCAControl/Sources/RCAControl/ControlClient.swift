@@ -26,11 +26,15 @@ public struct ControlClient: Sendable {
     }
 
     /// Sends one request and reads up to its result.
-    public func request(_ request: JSONValue) async throws(ControlError) -> ControlReply {
+    /// With `peer`, the request goes only to that daemon process: another one gets nothing
+    /// and the request fails with `ControlError.daemonChanged`.
+    public func request(_ request: JSONValue, peer: pid_t? = nil) async throws(ControlError)
+        -> ControlReply
+    {
         let path = socketPath
         let timeout = timeout
         return try await Self.offMain { () throws(ControlError) in
-            try Self.requestNow(request, path: path, timeout: timeout)
+            try Self.requestNow(request, path: path, timeout: timeout, peer: peer)
         }
     }
 
@@ -112,13 +116,20 @@ public struct ControlClient: Sendable {
         _ = try await cli("devices.revoke", args: ["device": .string(id)])
     }
 
-    public func sendPushToken(_ registration: PushRegistration) async throws(ControlError) {
-        _ = try await app("push_token", args: registration.args)
+    /// Hands the APNs registration to the daemon; returns the process that took it.
+    /// Unlike `app`, a connection closed before the result stays `ControlError.closed`:
+    /// the daemon may have ended during the request.
+    @discardableResult
+    public func sendPushToken(_ registration: PushRegistration) async throws(ControlError) -> pid_t? {
+        let request: JSONValue = ["type": "app", "cmd": "push_token", "args": registration.args]
+        return try Self.checked(await self.request(request), what: "push_token").peerPID
     }
 
-    /// Hands a received push to the daemon, as received.
-    public func sendPush(_ payload: JSONValue) async throws(ControlError) {
-        _ = try await app("push", args: ["payload": payload])
+    /// Hands a received push to the daemon, as received. With `peer`, only that daemon
+    /// process gets it (see `request(_:peer:)`). A closed connection stays `.closed`.
+    public func sendPush(_ payload: JSONValue, to peer: pid_t? = nil) async throws(ControlError) {
+        let request: JSONValue = ["type": "app", "cmd": "push", "args": ["payload": payload]]
+        _ = try Self.checked(await self.request(request, peer: peer), what: "push")
     }
 
     /// Opens a pairing ticket (the same request as `rca pair`).
@@ -131,11 +142,12 @@ public struct ControlClient: Sendable {
 
     // MARK: Plumbing
 
-    static func requestNow(_ request: JSONValue, path: String, timeout: Duration)
+    static func requestNow(_ request: JSONValue, path: String, timeout: Duration, peer: pid_t? = nil)
         throws(ControlError) -> ControlReply
     {
         let deadline = ContinuousClock.now + timeout
         let conn = try ControlConnection.connect(path: path)
+        if let peer, conn.peerPID != peer { throw .daemonChanged }
         try conn.send(request, until: deadline)
         var interim: [JSONValue] = []
         while true {

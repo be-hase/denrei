@@ -128,6 +128,36 @@ import Testing
         #expect(ContinuousClock.now - start < .seconds(1))
     }
 
+    @Test func aDaemonThatReadsSlowlyStillTimesOut() async throws {
+        let daemon = try FakeDaemon { conn in
+            // Keeps taking a little, so the socket never stays full for long.
+            conn.drainSlowly(for: .seconds(2))
+        }
+        var client = daemon.client
+        client.timeout = .milliseconds(200)
+        let big = JSONValue.string(String(repeating: "x", count: 8 * 1024 * 1024))
+        let start = ContinuousClock.now
+        await #expect(throws: ControlError.timedOut) {
+            _ = try await client.request(["type": "cli", "cmd": "x", "args": ["blob": big]])
+        }
+        #expect(ContinuousClock.now - start < .milliseconds(500))
+    }
+
+    @Test func aPushMeantForAnotherDaemonIsNotSent() async throws {
+        let requests = Inbox<JSONValue>()
+        let daemon = try FakeDaemon { conn in
+            if let r = conn.readJSON() { requests.append(r) }
+            conn.result()
+        }
+        await #expect(throws: ControlError.daemonChanged) {
+            try await daemon.client.sendPush(["n": 1], to: getpid() + 1)
+        }
+        // The fake daemon runs in this process.
+        try await daemon.client.sendPush(["n": 2], to: getpid())
+        #expect(await requests.next()?["args"]?["payload"] == ["n": 2])
+        #expect(await requests.next(timeout: .milliseconds(100)) == nil)
+    }
+
     @Test func aBadReplyIsReported() async throws {
         let daemon = try FakeDaemon { conn in
             _ = conn.readLine()
@@ -149,7 +179,7 @@ import Testing
         var registration = PushRegistration(
             token: Data([0x00, 0xAB, 0x7F, 0xFF]), environment: .sandbox,
             topic: "com.example.rca.mac", gateway: "https://gateway.example.invalid")
-        try await daemon.client.sendPushToken(registration)
+        #expect(try await daemon.client.sendPushToken(registration) == getpid())
         #expect(
             await requests.next()
                 == [

@@ -39,6 +39,24 @@ import os
     private var pollTask: Task<Void, Never>?
     private var observers: [any NSObjectProtocol] = []
     private let log = Logger(subsystem: BuildInfo.bundleID, category: "app")
+    /// `push_token` and pushes go to the daemon through one serial path, in order.
+    private let relay: PushRelay
+    /// What goes to the relay, kept in the order it happened.
+    private let relayEvents: AsyncStream<RelayEvent>.Continuation
+
+    /// Pushes yielded to the relay that it hasn't taken yet, held to the relay's limit too.
+    private let pushesOnTheirWay = Counter()
+
+    private final class Counter {
+        var count = 0
+    }
+
+    private enum RelayEvent: Sendable {
+        case token(PushRegistration)
+        case push(JSONValue)
+        case ready
+        case lost
+    }
 
     static let pollWhileOpen: Duration = .seconds(3)
     static let pollWhileClosed: Duration = .seconds(30)
@@ -48,7 +66,32 @@ import os
         let client = supervisor.client
         pairing = PairingModel(client: client)
         devices = DevicesModel(client: client)
+        let log = log
+        let (events, continuation) = AsyncStream<RelayEvent>.makeStream()
+        relayEvents = continuation
+        weak var weakSelf: AppModel?
+        relay = PushRelay(
+            sendToken: { r throws(ControlError) in try await client.sendPushToken(r) },
+            sendPush: { p, peer throws(ControlError) in try await client.sendPush(p, to: peer) },
+            onToken: { outcome in await MainActor.run { weakSelf?.tokenSent(outcome) } },
+            note: { log.notice("\($0, privacy: .public)") })
+        weakSelf = self
+        let relay = relay
+        let inFlight = pushesOnTheirWay
+        Task {
+            for await event in events {
+                switch event {
+                case .token(let r): await relay.setToken(r)
+                case .push(let p):
+                    inFlight.count -= 1
+                    await relay.received(p)
+                case .ready: await relay.daemonReady()
+                case .lost: await relay.daemonLost()
+                }
+            }
+        }
         supervisor.onReachable = { [weak self] in self?.daemonReachable() }
+        supervisor.onUnreachable = { [weak self] in self?.relayEvents.yield(.lost) }
     }
 
     var client: ControlClient { supervisor.client }
@@ -68,9 +111,10 @@ import os
         await supervisor.stop()
     }
 
-    /// A daemon started answering: it hears the push registration again, as at every start.
+    /// A daemon started answering: it hears the push registration again, as at every start,
+    /// before the pushes that waited for it.
     private func daemonReachable() {
-        sendPushToken()
+        relayEvents.yield(.ready)
         Task { await refresh() }
         devices.daemonRestarted()
     }
@@ -147,9 +191,8 @@ import os
 
     func pushRegistered(_ token: Data) {
         log.info("registered for remote notifications")
-        let changed = registration != .registered(token)
         registration = .registered(token)
-        if changed || tokenDelivery != .sent { sendPushToken() }
+        sendPushToken()
     }
 
     func pushRegistrationFailed(_ error: any Error) {
@@ -158,54 +201,46 @@ import os
         sendPushToken()
     }
 
-    /// `push_token`, once the registration's outcome is known and a daemon answers.
+    /// The registration's outcome, for `push_token`. The relay sends the latest one to
+    /// every daemon that starts.
     private func sendPushToken() {
-        guard supervisor.isReachable else { return }
         let token: Data?
         switch registration {
         case .pending: return
         case .registered(let t): token = t
         case .failed: token = nil
         }
-        let reg = PushRegistration(
-            token: token, environment: BuildInfo.pushEnvironment, topic: BuildInfo.bundleID,
-            gateway: BuildInfo.gateway)
-        Task {
-            do throws(ControlError) {
-                try await client.sendPushToken(reg)
-                tokenDelivery = .sent
-                log.info("sent push_token")
-            } catch .unsupported {
-                log.notice("the daemon doesn't take push_token yet")
-                tokenDelivery = .unsupported
-            } catch {
-                log.error("push_token failed: \(error.localizedDescription, privacy: .public)")
-                tokenDelivery = .failed(error.localizedDescription)
-            }
+        relayEvents.yield(
+            .token(
+                PushRegistration(
+                    token: token, environment: BuildInfo.pushEnvironment, topic: BuildInfo.bundleID,
+                    gateway: BuildInfo.gateway)))
+    }
+
+    private func tokenSent(_ outcome: PushRelay.TokenOutcome) {
+        switch outcome {
+        case .sent:
+            log.info("sent push_token")
+            tokenDelivery = .sent
+        case .unsupported:
+            log.notice("the daemon doesn't take push_token yet")
+            tokenDelivery = .unsupported
+        case .failed(let why):
+            log.error("push_token failed: \(why, privacy: .public)")
+            tokenDelivery = .failed(why)
         }
     }
 
-    /// Hands a received push to the daemon as it came. A daemon that is restarting gets a
-    /// few seconds to come back.
+    /// Hands a received push to the daemon as it came, in order with the others. Pushes
+    /// wait while the daemon restarts (64 at most, for 10 minutes).
     func pushReceived(_ userInfo: [AnyHashable: Any]) {
         guard let payload = JSONValue(foundation: userInfo) else { return }
-        Task {
-            for attempt in 0..<4 {
-                if attempt > 0 { try? await Task.sleep(for: .seconds(1)) }
-                do throws(ControlError) {
-                    try await client.sendPush(payload)
-                    return
-                } catch .notRunning, .closed, .timedOut, .unsupported {
-                    // A daemon that ends during the request looks like one without the
-                    // app's requests: both get the retries.
-                    continue
-                } catch {
-                    log.error("push failed: \(error.localizedDescription, privacy: .public)")
-                    return
-                }
-            }
-            log.error("no daemon took a push (an older daemon doesn't take them); dropped it")
+        guard pushesOnTheirWay.count < PushRelay.Limits().maxPushes else {
+            log.notice("dropped a push: too many are on their way to the daemon")
+            return
         }
+        pushesOnTheirWay.count += 1
+        relayEvents.yield(.push(payload))
     }
 
     // MARK: Menu text

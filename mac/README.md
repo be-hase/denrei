@@ -4,9 +4,9 @@ The macOS menu bar app of rca ([ADR-0010](../docs/adr/0010-mac-app-runs-the-daem
 
 - bundles the `rca` binary in `Contents/Helpers/rca` and runs `rca daemon` as its child;
 - opens at login (`SMAppService`);
-- registers for remote notifications, and hands its APNs token and every push it receives to the daemon;
+- registers for remote notifications, and hands its APNs token and every push it receives to the daemon, one at a time and in order: after each start of the daemon the token goes first, and pushes that arrive while the daemon is down wait for it (up to 64, for at most 10 minutes; what is dropped is logged);
 - shows the daemon's status, pairing (a QR code and six words) and the paired devices;
-- installs the `rca` command-line tool as a link to the bundled binary.
+- installs the `rca` command-line tool as a link to the bundled binary. Only an existing link is replaced: a file or folder of the same name is left alone and the install is refused.
 
 It talks to the daemon over the local control socket, like the CLI ([01-architecture](../docs/spec/01-architecture.md#local-control-socket)), and holds no protocol logic.
 
@@ -18,7 +18,8 @@ It talks to the daemon over the local control socket, like the CLI ([01-architec
 | `Config/` | `Debug.xcconfig`, `Release.xcconfig`, `Base.xcconfig`; your own values go in `Local.xcconfig` |
 | `RCAMac/Sources/` | The app: SwiftUI `MenuBarExtra` and windows, an AppKit delegate for remote notifications |
 | `RCAControl/` | A Swift package with the control socket client, and its tests |
-| `scripts/bundle-daemon.sh` | The build phase that copies `rca` into the app and signs it |
+| `scripts/bundle-daemon.sh` | The build phase that copies `rca` into the app, checks its architectures and signs it |
+| `scripts/build-universal-daemon.sh` | Builds the universal `rca` that Release builds bundle |
 
 ## Building
 
@@ -32,14 +33,25 @@ xcodebuild -project RCAMac.xcodeproj -scheme RCAMac -derivedDataPath build/dd bu
 open "build/dd/Build/Products/Debug/RCA for Mac.app"
 ```
 
-The build phase copies `RCA_DAEMON_BINARY` (by default `daemon/target/release/rca`) into the app. To bundle another binary, such as a debug build, set it on the command line or in `Config/Local.xcconfig`:
+The build phase copies `RCA_DAEMON_BINARY` into the app: by default `daemon/target/release/rca` in Debug builds, and `mac/build/daemon/rca` in Release builds (below). To bundle another binary, such as a debug build, set it on the command line or in `Config/Local.xcconfig`:
 
 ```sh
 xcodebuild -project RCAMac.xcodeproj -scheme RCAMac -derivedDataPath build/dd build \
   RCA_DAEMON_BINARY="$PWD/../daemon/target/debug/rca"
 ```
 
-Without the binary, a Debug build warns and the app says it has no bundled daemon; a Release build fails. The app bundles a binary of the build machine's architecture only; a universal binary is left to release packaging (M12).
+Without the binary, a Debug build warns and the app says it has no bundled daemon; a Release build fails.
+
+The binary must contain every architecture the app is built for (`ARCHS`). A Debug build from Xcode or `xcodebuild` builds only the Mac's own architecture, which `cargo build --release` matches. A Release archive is universal (arm64 and x86_64), and so must the daemon be; the build phase fails a Release build, and warns in a Debug build, when an architecture is missing. To build the universal daemon:
+
+```sh
+rustup target add aarch64-apple-darwin x86_64-apple-darwin   # once
+mac/scripts/build-universal-daemon.sh                         # cargo builds both, lipo -create joins them
+xcodebuild -project mac/RCAMac.xcodeproj -scheme RCAMac -configuration Release \
+  -destination 'generic/platform=macOS' build                 # bundles mac/build/daemon/rca
+```
+
+The script runs `cargo build --release -p rca --target <target>` for `aarch64-apple-darwin` and `x86_64-apple-darwin`, then `lipo -create` into `mac/build/daemon/rca`.
 
 The app targets macOS 26. It has no Dock icon (`LSUIElement`).
 
@@ -68,7 +80,7 @@ RCA_HOME="$(mktemp -d)" "build/dd/Build/Products/Debug/RCA for Mac.app/Contents/
 
 `-RCAAskedAboutLoginItem YES` skips the first start's question about opening at login. The app quits on SIGTERM or Ctrl-C as from its menu, stopping the daemon.
 
-If a daemon already answers on the socket, for example `rca daemon` in a terminal, the app uses it and its menu says "Using a daemon started elsewhere". When that daemon goes away, the app starts its own. A daemon the app left running (the app was killed) is stopped and replaced at the next start.
+If a daemon already answers on the socket, for example `rca daemon` in a terminal, the app uses it and its menu says "Using a daemon started elsewhere". When that daemon goes away, the app starts its own. A daemon the app left running (the app was killed) is stopped and replaced at the next start, even if it no longer answers. The app knows it by the PID and start time it recorded, and checks both again before every signal, so a daemon started through the installed `rca`, or a process that got the same PID, is never signalled.
 
 ## Signing for push
 

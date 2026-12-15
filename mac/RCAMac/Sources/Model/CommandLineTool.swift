@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import RCAControl
 import Synchronization
 
 /// Installs the command-line tool: a symbolic link to the bundled `rca`, in `~/.local/bin`
@@ -48,23 +49,16 @@ enum CommandLineTool {
     }
 
     private static func link(helper: URL, in directory: URL) {
-        let fm = FileManager.default
-        let link = directory.appending(path: "rca")
-        do {
-            try fm.createDirectory(at: directory, withIntermediateDirectories: true)
-            if let attrs = try? fm.attributesOfItem(atPath: link.path) {
-                if attrs[.type] as? FileAttributeType != .typeSymbolicLink {
-                    let replace = NSAlert()
-                    replace.messageText = String(localized: "Replace the rca in \(display(directory))?")
-                    replace.informativeText = String(
-                        localized: "There is already a file named rca there that isn't a link to this app.")
-                    replace.addButton(withTitle: String(localized: "Replace"))
-                    replace.addButton(withTitle: String(localized: "Cancel"))
-                    guard replace.runModal() == .alertFirstButtonReturn else { return }
-                }
-                try fm.removeItem(at: link)
-            }
-            try fm.createSymbolicLink(at: link, withDestinationURL: helper)
+        do throws(ToolLink.Failure) {
+            // Only a link already named rca is replaced; nothing else is ever removed.
+            try ToolLink.install(target: helper, at: directory.appending(path: "rca"))
+        } catch .occupied(let kind) {
+            Alerts.show(
+                String(localized: "rca couldn't be installed"),
+                String(
+                    localized:
+                        "There is already a \(kind) named rca in \(display(directory)), and it isn't a link. RCA for Mac leaves it alone: move or rename it, then try again, or choose another folder."))
+            return
         } catch {
             Alerts.show(String(localized: "rca couldn't be installed"), error.localizedDescription)
             return

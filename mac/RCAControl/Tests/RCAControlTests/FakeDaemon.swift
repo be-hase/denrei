@@ -15,6 +15,9 @@ final class FakeDaemon: Sendable {
     }
 
     init(_ handler: @escaping @Sendable (FakeConnection) -> Void) throws {
+        // As in the app: a write to a connection the other end closed fails, and doesn't
+        // end the process.
+        signal(SIGPIPE, SIG_IGN)
         path = NSTemporaryDirectory() + "rca-\(UUID().uuidString.prefix(8)).sock"
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         var addr = sockaddr_un()
@@ -89,13 +92,35 @@ final class FakeConnection: Sendable {
         }
     }
 
+    /// Reads slowly, a little at a time, for `duration`.
+    func drainSlowly(for duration: Duration, bytes: Int = 4096, every pause: Duration = .milliseconds(5)) {
+        let end = ContinuousClock.now + duration
+        var chunk = [UInt8](repeating: 0, count: bytes)
+        while ContinuousClock.now < end {
+            let n = chunk.withUnsafeMutableBytes { read(fd, $0.baseAddress, $0.count) }
+            if n <= 0 { return }
+            let (sec, atto) = pause.components
+            usleep(useconds_t(sec * 1_000_000 + atto / 1_000_000_000_000))
+        }
+    }
+
     func readJSON() -> JSONValue? {
         readLine().flatMap { try? JSONValue.parse(Data($0.utf8)) }
     }
 
     func write(_ text: String) {
         let bytes = Array(text.utf8)
-        _ = bytes.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
+        bytes.withUnsafeBytes { raw in
+            var offset = 0
+            while offset < raw.count {
+                let n = Darwin.write(fd, raw.baseAddress! + offset, raw.count - offset)
+                if n < 0 {
+                    if errno == EINTR { continue }
+                    return
+                }
+                offset += n
+            }
+        }
     }
 
     func send(_ value: JSONValue) {

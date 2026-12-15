@@ -7,6 +7,9 @@ import os
 /// Runs the bundled `rca daemon` as a child process: starts it, restarts it with a backoff
 /// when it exits, gives up after repeated fast failures, and stops it when the app quits.
 /// A daemon that someone else started is used as it is.
+///
+/// Signals go only to processes identified by PID and start time, checked again right
+/// before each signal, so a PID that was reused never gets one.
 @Observable final class DaemonSupervisor {
     enum State: Equatable {
         case stopped
@@ -29,6 +32,8 @@ import os
     /// Called on the main actor whenever a daemon starts answering: the app's own after
     /// each start, or another one. What the daemon must hear at its start goes here.
     var onReachable: (() -> Void)?
+    /// Called when the daemon that answered is gone, or being replaced.
+    var onUnreachable: (() -> Void)?
 
     let paths: DaemonPaths
     let client: ControlClient
@@ -36,6 +41,8 @@ import os
     private let log = Logger(subsystem: BuildInfo.bundleID, category: "daemon")
 
     private var process: Process?
+    /// The running child, as identified right after it started.
+    private var child: ProcessIdentity?
     private var startedAt: ContinuousClock.Instant?
     private var fastFailures = 0
     /// Bumped by every start and stop, so that late callbacks of an earlier one do nothing.
@@ -45,11 +52,11 @@ import os
     private var stopping = false
     private var restartTask: Task<Void, Never>?
     /// `rca init`, while it runs.
-    private var initProcess: Process?
+    private var initProcess: ProcessIdentity?
     /// A left-over daemon being stopped.
-    private var strayPID: pid_t?
-    /// The daemon the previous run of the app started, if it didn't get to stop it.
-    private var leftoverPID: pid_t?
+    private var stray: ProcessIdentity?
+    /// Daemons an earlier run of the app started and didn't get to stop.
+    private var leftovers: [ProcessIdentity]
     /// Why the app ended its own daemon, for the menu.
     private var endReason: String?
 
@@ -58,20 +65,32 @@ import os
     /// Fast failures in a row before giving up.
     static let maxFastFailures = 5
     static let maxBackoff: Double = 30
+    /// How long a started daemon may take to answer, in all.
+    static let startupLimit: Duration = .seconds(20)
+    /// Between SIGTERM and SIGKILL.
+    static let stopGrace: Duration = .seconds(5)
+    static let quitGrace: Duration = .seconds(3)
 
     init(paths: DaemonPaths, helper: URL = BuildInfo.helper) {
         self.paths = paths
         self.helper = helper
         client = ControlClient(socketPath: paths.socket.path)
-        leftoverPID = recordedPID
+        leftovers = []
+        leftovers = recorded
     }
 
     /// Whether a daemon answers, the app's own or another.
     var isReachable: Bool { state == .running || state == .external }
 
-    var ownsProcess: Bool { process?.isRunning == true }
+    var ownsProcess: Bool { child?.isRunning == true }
 
     var logFile: URL { paths.logs.appending(path: "daemon.stderr.log") }
+
+    private func setState(_ next: State) {
+        let was = isReachable
+        state = next
+        if was, !isReachable { onUnreachable?() }
+    }
 
     // MARK: Starting
 
@@ -81,7 +100,7 @@ import os
         restartTask = nil
         generation += 1
         let gen = generation
-        state = .starting
+        setState(.starting)
         Task { await launch(gen) }
     }
 
@@ -91,25 +110,27 @@ import os
         start()
     }
 
+    /// A short request: a daemon that is stuck doesn't hold up the start.
     private var probe: ControlClient {
         var c = client
-        c.timeout = .seconds(2)
+        c.timeout = .seconds(1)
         return c
     }
 
     private func launch(_ gen: Int) async {
+        // Found by its identity, not by asking it: a stuck one answers nothing but still
+        // holds the daemon's lock.
+        if await stopLeftoverIfRunning() {
+            guard gen == generation else { return }
+        }
         if let peer = try? await probe.ping() {
             guard gen == generation else { return }
-            if let pid = peer.pid, isLeftOver(pid) {
-                await stopStray(pid)
-                guard gen == generation else { return }
-            } else {
-                adoptExternal(pid: peer.pid, version: peer.version)
-                return
-            }
+            adoptExternal(pid: peer.pid, version: peer.version)
+            return
         }
+        guard gen == generation else { return }
         guard FileManager.default.isExecutableFile(atPath: helper.path) else {
-            state = .notBundled
+            setState(.notBundled)
             return
         }
         await createKeysIfNeeded()
@@ -129,11 +150,11 @@ import os
             p.standardOutput = output
             p.standardError = output
         }
-        initProcess = p
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
             p.terminationHandler = { _ in done.resume() }
             do {
                 try p.run()
+                initProcess = ProcessIdentity.of(p.processIdentifier)
             } catch {
                 done.resume()
             }
@@ -158,44 +179,52 @@ import os
         do {
             try p.run()
         } catch {
-            state = .failed(reason: "Cannot start the daemon: \(error.localizedDescription)")
+            setState(.failed(reason: "Cannot start the daemon: \(error.localizedDescription)"))
             return
         }
         process = p
+        // Taken at once: the child is ours, and can't have exited and been reaped yet
+        // without its termination handler running first, on this actor.
+        child = ProcessIdentity.of(p.processIdentifier)
+        if let child { remember(child) }
         startedAt = .now
         endReason = nil
-        recordedPID = p.processIdentifier
         log.info("started rca daemon (pid \(p.processIdentifier))")
         Task { await waitUntilAnswering(p, gen) }
     }
 
     private func waitUntilAnswering(_ p: Process, _ gen: Int) async {
-        for _ in 0..<60 {
+        let deadline = ContinuousClock.now + Self.startupLimit
+        while ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(250))
             guard gen == generation, process === p, p.isRunning else { return }
             guard let peer = try? await probe.ping() else { continue }
             guard gen == generation, process === p else { return }
-            if peer.pid == p.processIdentifier || peer.pid == nil {
-                state = .running
-                version = peer.version
-                answeringPID = p.processIdentifier
-                onReachable?()
+            guard peer.pid == p.processIdentifier || peer.pid == nil else {
+                // Another daemon answers: ours normally exits at once, finding the lock
+                // taken, and `exited` adopts the other one. If ours hangs instead, the
+                // deadline still ends it.
+                continue
             }
-            // Another daemon answers: ours exits on its own, and `exited` sees to the other.
+            setState(.running)
+            version = peer.version
+            answeringPID = p.processIdentifier
+            onReachable?()
             return
         }
-        guard gen == generation, process === p, p.isRunning else { return }
+        guard gen == generation, process === p, let id = child else { return }
         // Running but not answering: ended, and started again like a crash.
         log.error("rca daemon didn't answer; stopping it")
-        endReason = String(localized: "it didn't answer within 15 seconds")
-        p.terminate()
+        endReason = String(localized: "it didn't answer within 20 seconds")
+        await id.terminate(grace: Self.stopGrace)
     }
 
     private func exited(_ gen: Int, status: Int32, signaled: Bool) {
         guard gen == generation else { return }
+        if let child { forget(child) }
         process = nil
+        child = nil
         answeringPID = nil
-        recordedPID = nil
         guard !stopping else { return }
         let ran = startedAt.map { ContinuousClock.now - $0 } ?? .zero
         fastFailures = ran < Self.fastFailure ? fastFailures + 1 : 1
@@ -207,28 +236,26 @@ import os
                 : lastErrorLine() ?? "exited with status \(status)")
         log.error("rca daemon exited (\(status)): \(reason, privacy: .public)")
         Task {
+            if await stopLeftoverIfRunning() {
+                // A daemon of an earlier run held the lock; the next start has it free.
+                guard gen == generation, !stopping else { return }
+                start()
+                return
+            }
             // It may have lost the socket to a daemon started meanwhile.
             if let peer = try? await probe.ping() {
                 guard gen == generation else { return }
-                if let pid = peer.pid, isLeftOver(pid) {
-                    // A daemon of an earlier run that wasn't answering yet when this one
-                    // started holds the socket.
-                    await stopStray(pid)
-                    guard gen == generation else { return }
-                    start()
-                    return
-                }
                 fastFailures = 0
                 adoptExternal(pid: peer.pid, version: peer.version)
                 return
             }
             guard gen == generation, !stopping else { return }
             if fastFailures >= Self.maxFastFailures {
-                state = .failed(reason: reason)
+                setState(.failed(reason: reason))
                 return
             }
             let delay = min(Self.maxBackoff, pow(2, Double(fastFailures - 1)))
-            state = .restarting(at: Date.now.addingTimeInterval(delay), reason: reason)
+            setState(.restarting(at: Date.now.addingTimeInterval(delay), reason: reason))
             restartTask = Task {
                 try? await Task.sleep(for: .seconds(delay))
                 guard !Task.isCancelled, gen == generation else { return }
@@ -240,7 +267,7 @@ import os
     // MARK: Another daemon
 
     private func adoptExternal(pid: pid_t?, version: String?) {
-        state = .external
+        setState(.external)
         self.version = version
         if answeringPID != pid || pid == nil {
             answeringPID = pid
@@ -254,6 +281,7 @@ import os
         self.version = version
         if pid != answeringPID {
             answeringPID = pid
+            onUnreachable?()
             onReachable?()
         }
     }
@@ -267,57 +295,64 @@ import os
         }
     }
 
-    /// The daemon of an earlier run of the app that didn't get to stop it: the process that
-    /// run started for this socket, still running the bundled binary. (A daemon
-    /// started through the installed command-line tool runs the same binary, so the binary
-    /// alone doesn't tell.)
-    private func isLeftOver(_ pid: pid_t) -> Bool {
-        leftoverPID == pid && isBundledHelper(pid)
+    // MARK: A daemon left over
+
+    /// The daemon an earlier run of the app started and didn't get to stop: the very
+    /// process that run recorded (PID and start time), orphaned (its parent is launchd),
+    /// and still running the bundled binary. A daemon started through the installed
+    /// command-line tool runs the same binary but is none of the others.
+    private func isLeftOver(_ id: ProcessIdentity) -> Bool {
+        id.isRunning && id.parent == 1
+            && id.executable?.path == helper.resolvingSymlinksInPath().path
     }
 
-    /// The daemon process the app last started for this socket, kept across runs.
-    private var recordedPID: pid_t? {
+    /// Stops the left-over daemons, if there are any. Returns whether there were.
+    private func stopLeftoverIfRunning() async -> Bool {
+        let candidates = leftovers
+        leftovers = []
+        var stopped = false
+        for id in candidates {
+            guard isLeftOver(id) else {
+                // Forgotten only once it has ended: a daemon whose app still runs (another
+                // instance) may yet be left over, and the next launch looks again.
+                if !id.isRunning { forget(id) }
+                continue
+            }
+            log.notice("stopping a daemon left over from an earlier run (pid \(id.pid))")
+            stray = id
+            await id.terminate(grace: Self.stopGrace)
+            stray = nil
+            if !id.isRunning { forget(id) }
+            stopped = true
+        }
+        return stopped
+    }
+
+    /// The daemon processes the app started for this socket and hasn't seen end, kept
+    /// across runs. Each start adds its own, each end removes its own, so instances of the
+    /// app never drop each other's.
+    private var recorded: [ProcessIdentity] {
         get {
-            let all = UserDefaults.standard.dictionary(forKey: Self.pidsKey) as? [String: Int]
-            return all?[paths.socket.path].map { pid_t($0) }
+            let all = UserDefaults.standard.dictionary(forKey: Self.recordKey) as? [String: Data]
+            guard let data = all?[paths.socket.path] else { return [] }
+            return (try? JSONDecoder().decode([ProcessIdentity].self, from: data)) ?? []
         }
         set {
-            var all = UserDefaults.standard.dictionary(forKey: Self.pidsKey) as? [String: Int] ?? [:]
-            all[paths.socket.path] = newValue.map { Int($0) }
-            UserDefaults.standard.set(all, forKey: Self.pidsKey)
+            var all = UserDefaults.standard.dictionary(forKey: Self.recordKey) as? [String: Data] ?? [:]
+            all[paths.socket.path] = newValue.isEmpty ? nil : try? JSONEncoder().encode(newValue)
+            UserDefaults.standard.set(all, forKey: Self.recordKey)
         }
     }
 
-    static let pidsKey = "RCADaemonPIDs"
-
-    private func isBundledHelper(_ pid: pid_t) -> Bool {
-        var buf = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
-        guard proc_pidpath(pid, &buf, UInt32(buf.count)) > 0 else { return false }
-        let bytes = buf.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
-        let path = URL(filePath: String(decoding: bytes, as: UTF8.self)).resolvingSymlinksInPath().path
-        return path == helper.resolvingSymlinksInPath().path
+    private func remember(_ id: ProcessIdentity) {
+        recorded = recorded.filter { $0 != id && $0.isRunning } + [id]
     }
 
-    private func stopStray(_ pid: pid_t) async {
-        log.notice("stopping a daemon left over from an earlier run (pid \(pid))")
-        strayPID = pid
-        defer { strayPID = nil }
-        await Self.end(pid, after: .seconds(5))
-        leftoverPID = nil
+    private func forget(_ id: ProcessIdentity) {
+        recorded = recorded.filter { $0 != id }
     }
 
-    /// SIGTERM, then SIGKILL if `pid` is still running after `grace`.
-    private static func end(_ pid: pid_t, after grace: Duration) async {
-        kill(pid, SIGTERM)
-        let deadline = ContinuousClock.now + grace
-        while kill(pid, 0) == 0 {
-            if ContinuousClock.now >= deadline {
-                kill(pid, SIGKILL)
-                return
-            }
-            try? await Task.sleep(for: .milliseconds(50))
-        }
-    }
+    static let recordKey = "RCADaemonProcesses"
 
     // MARK: Stopping
 
@@ -327,34 +362,20 @@ import os
         stopping = true
         generation += 1
         restartTask?.cancel()
-        if let p = initProcess, p.isRunning {
-            p.terminate()
+        // A left-over daemon being stopped gets no more time.
+        stray?.send(SIGKILL)
+        if let id = initProcess {
+            await id.terminate(grace: .seconds(1))
         }
-        if let pid = strayPID {
-            // Its stop was under way: it gets no more time.
-            kill(pid, SIGKILL)
+        if let id = child {
+            await id.terminate(grace: Self.quitGrace)
+            if !id.isRunning { log.info("rca daemon stopped") }
         }
-        guard let p = process, p.isRunning else {
-            state = .stopped
-            return
-        }
-        let pid = p.processIdentifier
-        p.terminate()
-        let deadline = ContinuousClock.now + .seconds(3)
-        while p.isRunning, ContinuousClock.now < deadline {
-            try? await Task.sleep(for: .milliseconds(50))
-        }
-        if p.isRunning {
-            log.error("rca daemon didn't stop in time; killing it")
-            kill(pid, SIGKILL)
-            let deadline = ContinuousClock.now + .seconds(1)
-            while p.isRunning, ContinuousClock.now < deadline {
-                try? await Task.sleep(for: .milliseconds(50))
-            }
-        }
+        // Only the record of the app's own daemon, once it ended: another instance's stays.
+        if let id = child, !id.isRunning { forget(id) }
         process = nil
-        recordedPID = nil
-        state = .stopped
+        child = nil
+        setState(.stopped)
     }
 
     // MARK: Log
@@ -369,7 +390,10 @@ import os
                 size > 5_000_000
             {
                 let old = paths.logs.appending(path: "daemon.stderr.log.1")
-                try? fm.removeItem(at: old)
+                // Only an old log file is replaced, never a folder.
+                if (try? fm.attributesOfItem(atPath: old.path)[.type] as? FileAttributeType) == .typeRegular {
+                    try? fm.removeItem(at: old)
+                }
                 try? fm.moveItem(at: url, to: old)
             }
             if !fm.fileExists(atPath: url.path) {

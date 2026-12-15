@@ -1,0 +1,411 @@
+import Darwin
+import Foundation
+import Synchronization
+import Testing
+
+@testable import RCAControl
+
+/// Waits until `condition` holds, up to `timeout`.
+func eventually(timeout: Duration = .seconds(5), _ condition: () async -> Bool) async -> Bool {
+    let deadline = ContinuousClock.now + timeout
+    while ContinuousClock.now < deadline {
+        if await condition() { return true }
+        try? await Task.sleep(for: .milliseconds(10))
+    }
+    return await condition()
+}
+
+@Suite(.timeLimit(.minutes(1))) struct ProcessIdentityTests {
+    func sleeper(ignoringTerm: Bool = false) throws -> Process {
+        let p = Process()
+        p.executableURL = URL(filePath: "/bin/sh")
+        // `exec` keeps the ignored SIGTERM, and leaves no shell behind.
+        p.arguments = ["-c", (ignoringTerm ? "trap '' TERM; " : "") + "exec /bin/sleep 30"]
+        try p.run()
+        return p
+    }
+
+    @Test func identifiesAProcessByPIDAndStartTime() throws {
+        let p = try sleeper()
+        defer { p.terminate() }
+        usleep(100_000)  // until the shell has exec'd sleep
+        let id = try #require(ProcessIdentity.of(p.processIdentifier))
+        #expect(id.isRunning)
+        #expect(ProcessIdentity.of(p.processIdentifier) == id)
+        #expect(id.parent == getpid())
+        let started = Date(timeIntervalSince1970: Double(id.started) / 1e6)
+        #expect(abs(started.timeIntervalSinceNow) < 30)
+        #expect(id.executable?.lastPathComponent == "sleep")
+    }
+
+    @Test func anotherStartTimeIsAnotherProcess() throws {
+        let p = try sleeper()
+        defer { p.terminate() }
+        let id = try #require(ProcessIdentity.of(p.processIdentifier))
+        // Same PID, different start: as if the PID had been reused.
+        let other = ProcessIdentity(pid: id.pid, started: id.started - 1)
+        #expect(!other.isRunning)
+        #expect(other.parent == nil)
+        #expect(!other.send(SIGTERM))
+        usleep(100_000)
+        #expect(p.isRunning)
+    }
+
+    @Test func endedProcessesAreGone() async throws {
+        let p = try sleeper()
+        let id = try #require(ProcessIdentity.of(p.processIdentifier))
+        await id.terminate(grace: .seconds(2))
+        p.waitUntilExit()
+        #expect(!id.isRunning)
+        #expect(!id.send(SIGKILL))
+        #expect(ProcessIdentity.of(-1) == nil)
+    }
+
+    @Test func aProcessIgnoringSIGTERMIsKilledAfterTheGrace() async throws {
+        let p = try sleeper(ignoringTerm: true)
+        let id = try #require(ProcessIdentity.of(p.processIdentifier))
+        usleep(100_000)  // until the trap is set
+        let start = ContinuousClock.now
+        await id.terminate(grace: .milliseconds(300))
+        p.waitUntilExit()
+        #expect(ContinuousClock.now - start >= .milliseconds(300))
+        #expect(p.terminationReason == .uncaughtSignal)
+        #expect(p.terminationStatus == SIGKILL)
+    }
+}
+
+@Suite struct ToolLinkTests {
+    func scratch() throws -> URL {
+        let dir = URL(filePath: NSTemporaryDirectory() + "rcal-\(UUID().uuidString.prefix(8))")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    func destination(_ link: URL) -> String? {
+        try? FileManager.default.destinationOfSymbolicLink(atPath: link.path)
+    }
+
+    @Test func createsTheLinkAndItsFolder() throws {
+        let dir = try scratch()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let link = dir.appending(path: "bin/rca")
+        try ToolLink.install(target: URL(filePath: "/app/Contents/Helpers/rca"), at: link)
+        #expect(destination(link) == "/app/Contents/Helpers/rca")
+    }
+
+    @Test func replacesALinkEvenADanglingOne() throws {
+        let dir = try scratch()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let link = dir.appending(path: "rca")
+        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "/nowhere/rca")
+        try ToolLink.install(target: URL(filePath: "/new/rca"), at: link)
+        #expect(destination(link) == "/new/rca")
+        // Nothing left beside it.
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path) == ["rca"])
+        // Installing the same again changes nothing.
+        try ToolLink.install(target: URL(filePath: "/new/rca"), at: link)
+        #expect(destination(link) == "/new/rca")
+    }
+
+    @Test func refusesAFileAndLeavesIt() throws {
+        let dir = try scratch()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let link = dir.appending(path: "rca")
+        try Data("#!/bin/sh\n".utf8).write(to: link)
+        #expect(throws: ToolLink.Failure.occupied(kind: "file")) {
+            try ToolLink.install(target: URL(filePath: "/new/rca"), at: link)
+        }
+        #expect(try Data(contentsOf: link) == Data("#!/bin/sh\n".utf8))
+    }
+
+    @Test func refusesAFolderAndLeavesItsContents() throws {
+        let dir = try scratch()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let link = dir.appending(path: "rca")
+        try FileManager.default.createDirectory(at: link, withIntermediateDirectories: true)
+        try Data("keep".utf8).write(to: link.appending(path: "important"))
+        #expect(throws: ToolLink.Failure.occupied(kind: "folder")) {
+            try ToolLink.install(target: URL(filePath: "/new/rca"), at: link)
+        }
+        #expect(try Data(contentsOf: link.appending(path: "important")) == Data("keep".utf8))
+    }
+}
+
+/// What the relay sent, and how the fake daemon answers.
+actor FakeDaemonCalls {
+    var sent: [String] = []
+    /// Answers for the next requests, used up in order; then success.
+    var answers: [ControlError?] = []
+    var tokenDelay: Duration = .zero
+    /// The daemon process that answers now.
+    var peer: pid_t = 100
+
+    func record(_ what: String) throws(ControlError) {
+        sent.append(what)
+        if !answers.isEmpty, let error = answers.removeFirst() { throw error }
+    }
+
+    /// A push meant for `expected`: another daemon gets nothing.
+    func push(_ n: Int64, to expected: pid_t?) throws(ControlError) {
+        guard expected == peer else {
+            sent.append("refused:\(n)")
+            throw .daemonChanged
+        }
+        try record("push:\(n)")
+    }
+
+    func replace(peer: pid_t) { self.peer = peer }
+
+    func answer(_ a: [ControlError?]) { answers = a }
+    func delayTokens(_ d: Duration) { tokenDelay = d }
+    func delay() -> Duration { tokenDelay }
+}
+
+@Suite(.timeLimit(.minutes(1))) struct PushRelayTests {
+    static func registration(_ byte: UInt8?) -> PushRegistration {
+        PushRegistration(
+            token: byte.map { Data([$0]) }, environment: .sandbox, topic: "com.example.rca.mac",
+            gateway: "https://gateway.example.invalid")
+    }
+
+    static func relay(
+        _ calls: FakeDaemonCalls,
+        limits: PushRelay.Limits = .init(retryDelay: .milliseconds(20), refusedTokenDelay: .milliseconds(60)),
+        notes: Notes = Notes()
+    ) -> PushRelay {
+        PushRelay(
+            limits: limits,
+            sendToken: { r throws(ControlError) in
+                let d = await calls.delay()
+                if d > .zero { try? await Task.sleep(for: d) }
+                try await calls.record("token:" + (r.token.map(PushRegistration.hex) ?? "none"))
+                return await calls.peer
+            },
+            sendPush: { p, peer throws(ControlError) in
+                try await calls.push(p["n"]?.intValue ?? -1, to: peer)
+            },
+            note: { notes.add($0) })
+    }
+
+    final class Notes: Sendable {
+        private let list = Mutex<[String]>([])
+        func add(_ s: String) { list.withLock { $0.append(s) } }
+        var all: [String] { list.withLock { $0 } }
+    }
+
+    @Test func pushesWaitForTheDaemonAndFollowTheToken() async {
+        let calls = FakeDaemonCalls()
+        let relay = Self.relay(calls)
+        await relay.setToken(Self.registration(0xAB))
+        for n in 1...3 { await relay.received(["n": .int(Int64(n))]) }
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(await calls.sent.isEmpty)
+        await relay.daemonReady()
+        #expect(await eventually { await calls.sent.count == 4 })
+        #expect(await calls.sent == ["token:ab", "push:1", "push:2", "push:3"])
+    }
+
+    @Test func aRestartedDaemonHearsTheTokenBeforeWaitingPushes() async {
+        let calls = FakeDaemonCalls()
+        let relay = Self.relay(calls)
+        await relay.setToken(Self.registration(1))
+        await relay.daemonReady()
+        #expect(await eventually { await calls.sent == ["token:01"] })
+        await relay.daemonLost()
+        await relay.received(["n": 7])
+        try? await Task.sleep(for: .milliseconds(50))
+        await relay.daemonReady()
+        #expect(await eventually { await calls.sent.count == 3 })
+        #expect(await calls.sent == ["token:01", "token:01", "push:7"])
+    }
+
+    @Test func aNewerTokenIsNeverFollowedByAnOlderOne() async {
+        let calls = FakeDaemonCalls()
+        await calls.delayTokens(.milliseconds(150))
+        let relay = Self.relay(calls)
+        await relay.daemonReady()
+        await relay.setToken(Self.registration(1))
+        try? await Task.sleep(for: .milliseconds(30))
+        // While the first is on its way: two more, only the latest goes.
+        await relay.setToken(Self.registration(2))
+        await relay.setToken(Self.registration(3))
+        #expect(await eventually { await calls.sent.count == 2 })
+        try? await Task.sleep(for: .milliseconds(300))
+        #expect(await calls.sent == ["token:01", "token:03"])
+    }
+
+    @Test func aFailedTokenIsRetriedButNotOverAnewerOne() async {
+        let calls = FakeDaemonCalls()
+        await calls.answer([.notRunning, .notRunning])
+        let relay = Self.relay(calls)
+        await relay.daemonReady()
+        await relay.setToken(Self.registration(1))
+        await relay.received(["n": 1])
+        #expect(await eventually { await calls.sent.count == 4 })
+        #expect(await calls.sent == ["token:01", "token:01", "token:01", "push:1"])
+    }
+
+    @Test func pushesStayInOrderAcrossFailures() async {
+        let calls = FakeDaemonCalls()
+        let relay = Self.relay(calls)
+        await relay.setToken(Self.registration(nil))
+        await relay.daemonReady()
+        #expect(await eventually { await calls.sent == ["token:none"] })
+        await calls.answer([.closed, .timedOut])
+        for n in 1...3 { await relay.received(["n": .int(Int64(n))]) }
+        #expect(await eventually { await calls.sent.count == 6 })
+        #expect(await calls.sent == ["token:none", "push:1", "push:1", "push:1", "push:2", "push:3"])
+        #expect(await relay.waiting == 0)
+    }
+
+    @Test func theQueueIsBoundedInCountAndAge() async {
+        let calls = FakeDaemonCalls()
+        let notes = Notes()
+        let relay = Self.relay(
+            calls, limits: .init(maxPushes: 3, maxAge: .milliseconds(200), retryDelay: .milliseconds(20)),
+            notes: notes)
+        for n in 1...5 { await relay.received(["n": .int(Int64(n))]) }
+        #expect(await relay.waiting == 3)
+        #expect(notes.all.count == 2)
+        try? await Task.sleep(for: .milliseconds(300))
+        await relay.received(["n": 6])
+        #expect(await relay.waiting == 1)
+        await relay.setToken(Self.registration(nil))
+        await relay.daemonReady()
+        #expect(await eventually { await calls.sent == ["token:none", "push:6"] })
+        #expect(notes.all.contains { $0.contains("waited too long") })
+    }
+
+    @Test func aDaemonWithoutTheAppRequestsGetsNoPushes() async {
+        let calls = FakeDaemonCalls()
+        await calls.answer([.unsupported("push_token")])
+        let notes = Notes()
+        let relay = Self.relay(calls, notes: notes)
+        await relay.setToken(Self.registration(1))
+        await relay.received(["n": 1])
+        await relay.daemonReady()
+        #expect(await eventually { await relay.waiting == 0 })
+        #expect(await calls.sent == ["token:01"])
+        #expect(notes.all.contains { $0.contains("doesn't take them") })
+    }
+
+    @Test func aDaemonThatEndsMidRequestKeepsThePush() async {
+        let calls = FakeDaemonCalls()
+        let relay = Self.relay(calls)
+        await relay.setToken(Self.registration(1))
+        await relay.daemonReady()
+        #expect(await eventually { await calls.sent == ["token:01"] })
+        await calls.answer([.closed])
+        await relay.received(["n": 1])
+        #expect(await eventually { await calls.sent.count == 3 })
+        #expect(await calls.sent == ["token:01", "push:1", "push:1"])
+    }
+
+    @Test func pushesWaitForTheRegistration() async {
+        let calls = FakeDaemonCalls()
+        let relay = Self.relay(calls)
+        await relay.daemonReady()
+        await relay.received(["n": 1])
+        try? await Task.sleep(for: .milliseconds(80))
+        #expect(await calls.sent.isEmpty)
+        await relay.setToken(Self.registration(nil))
+        #expect(await eventually { await calls.sent == ["token:none", "push:1"] })
+    }
+
+    @Test func aReplacedDaemonHearsTheTokenBeforeTheNextPush() async {
+        let calls = FakeDaemonCalls()
+        let relay = Self.relay(calls)
+        await relay.setToken(Self.registration(1))
+        await relay.daemonReady()
+        #expect(await eventually { await calls.sent == ["token:01"] })
+        // Another daemon took over before the supervisor noticed.
+        await calls.replace(peer: 200)
+        await relay.received(["n": 1])
+        #expect(await eventually { await calls.sent.count == 4 })
+        #expect(await calls.sent == ["token:01", "refused:1", "token:01", "push:1"])
+    }
+
+    @Test func aBusyDaemonGetsThePushAgain() async {
+        let calls = FakeDaemonCalls()
+        let relay = Self.relay(calls)
+        await relay.setToken(Self.registration(1))
+        await relay.daemonReady()
+        #expect(await eventually { await calls.sent == ["token:01"] })
+        await calls.answer([.failed("busy"), .failed("busy")])
+        for n in 1...2 { await relay.received(["n": .int(Int64(n))]) }
+        #expect(await eventually { await calls.sent.count == 5 })
+        #expect(await calls.sent == ["token:01", "push:1", "push:1", "push:1", "push:2"])
+        #expect(await relay.waiting == 0)
+    }
+
+    @Test func aTokenRequestCutShortIsSentAgain() async {
+        let calls = FakeDaemonCalls()
+        await calls.answer([.closed])
+        let relay = Self.relay(calls)
+        await relay.setToken(Self.registration(1))
+        await relay.received(["n": 1])
+        await relay.daemonReady()
+        #expect(await eventually { await calls.sent.count == 3 })
+        #expect(await calls.sent == ["token:01", "token:01", "push:1"])
+    }
+
+    @Test func aDaemonThatDropsEveryTokenRequestIsTreatedAsOlder() async {
+        let calls = FakeDaemonCalls()
+        await calls.answer([.closed, .closed, .closed])
+        let notes = Notes()
+        let relay = Self.relay(calls, notes: notes)
+        await relay.setToken(Self.registration(1))
+        await relay.received(["n": 1])
+        await relay.daemonReady()
+        #expect(await eventually { await relay.waiting == 0 })
+        #expect(await calls.sent == ["token:01", "token:01", "token:01"])
+    }
+
+    @Test func aRefusedTokenHoldsThePushesAndIsSentAgain() async {
+        let calls = FakeDaemonCalls()
+        await calls.answer([.failed("bad gateway")])
+        let relay = Self.relay(calls)
+        await relay.setToken(Self.registration(1))
+        await relay.received(["n": 1])
+        await relay.daemonReady()
+        #expect(await eventually { await calls.sent == ["token:01"] })
+        try? await Task.sleep(for: .milliseconds(20))
+        #expect(await calls.sent == ["token:01"])
+        #expect(await eventually { await calls.sent == ["token:01", "token:01", "push:1"] })
+    }
+
+    @Test func closedConnectionsCountAfreshAfterTheDaemonWasGone() async {
+        let calls = FakeDaemonCalls()
+        await calls.answer([.closed, .closed, .notRunning, .closed, .closed])
+        let relay = Self.relay(calls)
+        await relay.setToken(Self.registration(1))
+        await relay.received(["n": 1])
+        await relay.daemonReady()
+        #expect(await eventually { await calls.sent.count == 7 })
+        #expect(await calls.sent == Array(repeating: "token:01", count: 6) + ["push:1"])
+    }
+
+    @Test func theSameRegistrationIsSentOnce() async {
+        let calls = FakeDaemonCalls()
+        let relay = Self.relay(calls)
+        await relay.daemonReady()
+        await relay.setToken(Self.registration(1))
+        #expect(await eventually { await calls.sent == ["token:01"] })
+        await relay.setToken(Self.registration(1))
+        try? await Task.sleep(for: .milliseconds(80))
+        #expect(await calls.sent == ["token:01"])
+    }
+}
+
+@Suite(.timeLimit(.minutes(1))) struct LineLimitTests {
+    @Test func aLongLineIsRefusedWhereverItsNewlineFalls() async throws {
+        let daemon = try FakeDaemon { conn in
+            _ = conn.readLine()
+            // Over the limit, newline included in the same write.
+            conn.write(String(repeating: "x", count: ControlConnection.maxLine + 10) + "\n")
+        }
+        await #expect(throws: ControlError.badReply("a reply line is too long")) {
+            _ = try await daemon.client.ping()
+        }
+    }
+}
