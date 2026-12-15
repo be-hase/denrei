@@ -16,6 +16,8 @@ import os
     enum TokenDelivery: Equatable {
         case notSent
         case sent
+        /// Another copy of the app registered with the daemon after this one.
+        case superseded
         /// The daemon doesn't take the app's requests yet.
         case unsupported
         case failed(String)
@@ -101,8 +103,13 @@ import os
     /// relay calls it, one request at a time.
     nonisolated static func nextPushSeq() -> Int64? {
         let defaults = UserDefaults.standard
-        let last = Int64(defaults.integer(forKey: pushSeqKey))
+        let (last, reset) = PushSequence.load(Int64(defaults.integer(forKey: pushSeqKey)))
+        if reset {
+            Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.example.rca.mac", category: "app")
+                .notice("the push_token seq was more than a day ahead of the clock; starting again from the clock")
+        }
         guard let seq = PushSequence.next(last: last) else { return nil }
+        // Kept before the request goes out.
         defaults.set(Int(seq), forKey: pushSeqKey)
         return seq
     }
@@ -235,6 +242,9 @@ import os
         case .sent:
             log.info("sent push_token")
             tokenDelivery = .sent
+        case .superseded:
+            log.notice("another copy of RCA for Mac registered with this daemon")
+            tokenDelivery = .superseded
         case .unsupported:
             log.notice("the daemon doesn't take push_token yet")
             tokenDelivery = .unsupported
@@ -328,6 +338,8 @@ import os
             return String(localized: "Push: unavailable in this build (local network only)")
         }
         switch tokenDelivery {
+        case .superseded:
+            return String(localized: "Push: another copy of RCA for Mac registered with this daemon")
         case .unsupported:
             return String(localized: "Push: not supported by this daemon yet")
         case .failed(let why):

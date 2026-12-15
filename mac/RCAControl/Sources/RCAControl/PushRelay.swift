@@ -6,10 +6,15 @@ import Foundation
 ///
 /// Every `push_token` carries a `seq` higher than any before it (`PushSequence`), and the
 /// daemon applies only one higher than the last it applied. A request that timed out here
-/// and reaches the daemon late therefore never replaces a newer token.
+/// and reaches the daemon late therefore never replaces a newer token. The daemon's
+/// replies never change the app's sequence.
 public actor PushRelay {
     public enum TokenOutcome: Sendable, Equatable {
         case sent
+        /// The daemon applied a newer registration than this one: another copy of the app
+        /// registered with it (or a clock set back after a reinstall). Not sent again until
+        /// the registration changes or the daemon restarts.
+        case superseded
         /// The daemon doesn't take the app's requests yet.
         case unsupported
         case failed(String)
@@ -41,8 +46,8 @@ public actor PushRelay {
     /// Sends a push to the given daemon process only, failing with
     /// `ControlError.daemonChanged` if another one answers.
     public typealias SendPush = @Sendable (JSONValue, ProcessIdentity) async throws(ControlError) -> Void
-    /// The app's own next `seq`, higher than every one it took before; `nil` when there is
-    /// none left (`PushSequence.next`). A daemon's higher floor isn't part of it.
+    /// The app's next `seq`, higher than every one it took before and kept before it is
+    /// returned; `nil` when there is none left (`PushSequence.next`).
     public typealias NextSeq = @Sendable () -> Int64?
 
     private let sendToken: SendToken
@@ -61,13 +66,6 @@ public actor PushRelay {
     /// Connections one daemon process closed before answering `push_token`, in a row:
     /// any other outcome starts the count again.
     private var tokenClosures: (peer: ProcessIdentity, count: Int)?
-    /// The `seq` a daemon said it had applied when it refused one as stale, and which
-    /// daemon process said so. It lifts only the requests that go to that daemon: another
-    /// one starts from the app's own sequence again.
-    private var floor: (peer: ProcessIdentity?, seq: Int64)?
-    /// The daemon process that answered the last `push_token`, which the next one most
-    /// likely reaches too.
-    private var lastTokenPeer: ProcessIdentity?
     private var pushes: [(id: Int, payload: JSONValue, received: ContinuousClock.Instant)] = []
     private var nextID = 0
     /// A daemon answers; requests go out.
@@ -136,8 +134,6 @@ public actor PushRelay {
         supported = nil
         tokenPeer = nil
         tokenClosures = nil
-        floor = nil
-        lastTokenPeer = nil
         if token != nil { tokenDue = true }
     }
 
@@ -209,21 +205,14 @@ public actor PushRelay {
     }
 
     private func deliver(_ registration: PushRegistration) async {
-        // A floor counts only for the daemon that reported it.
-        let lift = floor.flatMap { $0.peer == lastTokenPeer ? $0.seq : nil }
-        guard lift != .max, let own = nextSeq() else {
+        guard let seq = nextSeq() else {
             // Not sent again by itself: only a newer registration or daemon tries again.
-            note("no push_token seq is left for this daemon")
+            note("no push_token seq is left")
             await onToken(.failed("The push registration's sequence number can't go higher."))
             return
         }
-        let seq = max(own, lift.map { $0 + 1 } ?? own)
         let (peer, error) = await sendToken(registration, seq)
         if error != .closed { tokenClosures = nil }
-        if error != .notRunning {
-            if peer != lastTokenPeer { floor = nil }
-            lastTokenPeer = peer
-        }
         switch error {
         case nil:
             supported = true
@@ -237,11 +226,11 @@ public actor PushRelay {
             tokenPeer = peer
             await onToken(.sent)
         case .stale(let applied)?:
-            // The latest request is refused only if something else numbered its requests
-            // higher (another copy of the app, or a clock set back): continue above it.
-            note("the daemon has push registration \(applied) already; sending this one above it")
-            floor = (peer, max(applied, floor?.seq ?? 0))
-            again(registration)
+            // The app's latest request is refused only if something else registered with a
+            // higher seq. That registration stands; pushes wait (they expire) until this one
+            // is taken, after a change of registration or a restart of the daemon.
+            note("the daemon applied push registration \(applied), newer than \(seq): another copy registered")
+            await onToken(.superseded)
         case .unsupported?:
             supported = false
             await onToken(.unsupported)
@@ -279,13 +268,27 @@ public actor PushRelay {
 /// restarts of the app too, as the app keeps the last one. The daemon takes 1 to
 /// `Int64.max`.
 public enum PushSequence {
-    /// The larger of the current time in milliseconds, `last` + 1 and `above` + 1; `nil`
-    /// once `last` or `above` is `Int64.max`, as nothing is higher.
-    public static func next(last: Int64, above: Int64 = 0, now: Date = .now) -> Int64? {
-        guard last < .max, above < .max else { return nil }
+    /// How far ahead of the clock a kept counter may be.
+    public static let maxLead: Int64 = 86_400_000
+
+    /// The kept counter as loaded: one more than a day ahead of the clock (written by an
+    /// earlier build, or the clock was set back) starts again from the clock. Also tells
+    /// whether it did.
+    public static func load(_ stored: Int64, now: Date = .now) -> (last: Int64, reset: Bool) {
+        let clock = milliseconds(now)
+        return stored > clock && stored - clock > maxLead ? (clock, true) : (stored, false)
+    }
+
+    /// The larger of the current time in milliseconds and `last` + 1; `nil` once `last` is
+    /// `Int64.max`, as nothing is higher.
+    public static func next(last: Int64, now: Date = .now) -> Int64? {
+        guard last < .max else { return nil }
+        return max(milliseconds(now), last + 1, 1)
+    }
+
+    /// Saturated: a clock past the range gives the highest, never a trap.
+    static func milliseconds(_ now: Date) -> Int64 {
         let ms = now.timeIntervalSince1970 * 1000
-        // Saturated: a clock past the range gives the highest, never a trap.
-        let clock: Int64 = ms >= 9.2e18 ? .max : ms > 0 ? Int64(ms) : 0
-        return max(clock, last + 1, above + 1, 1)
+        return ms >= 9.2e18 ? .max : ms > 0 ? Int64(ms) : 0
     }
 }

@@ -220,7 +220,7 @@ actor FakeDaemonCalls {
     static func relay(
         _ calls: FakeDaemonCalls,
         limits: PushRelay.Limits = .init(retryDelay: .milliseconds(20), refusedTokenDelay: .milliseconds(60)),
-        notes: Notes = Notes()
+        notes: Notes = Notes(), outcomes: Notes = Notes()
     ) -> PushRelay {
         let seqs = SeqCounter()
         return PushRelay(
@@ -234,6 +234,7 @@ actor FakeDaemonCalls {
                 try await calls.push(p["n"]?.intValue ?? -1, to: peer)
             },
             nextSeq: { seqs.next() },
+            onToken: { outcomes.add("\($0)") },
             note: { notes.add($0) })
     }
 
@@ -483,20 +484,6 @@ actor FakeDaemonCalls {
         #expect(await calls.sent == Array(repeating: "token:01", count: 6) + ["push:1"])
     }
 
-    @Test func aRefusedLatestTokenContinuesAboveTheDaemonsSeq() async {
-        let calls = FakeDaemonCalls()
-        // Another copy of the app numbered its requests up to 1000.
-        await calls.preset(applied: 1000)
-        let relay = Self.relay(calls)
-        await relay.setToken(Self.registration(1))
-        await relay.received(["n": 1])
-        await relay.daemonReady()
-        #expect(await eventually { await calls.sent.count == 3 })
-        #expect(await calls.sent == ["token:01", "token:01", "push:1"])
-        #expect(await calls.seqs == [1, 1001])
-        #expect(await calls.current == "token:01")
-    }
-
     @Test func aTokenTakenByAnUnidentifiedProcessIsSentAgain() async {
         let calls = FakeDaemonCalls()
         await calls.plan(peers: [nil])
@@ -509,71 +496,58 @@ actor FakeDaemonCalls {
         #expect(await calls.sent == ["token:01", "token:01", "push:1"])
     }
 
-    @Test func theSequenceKeepsGrowing() {
-        let now = Date(timeIntervalSince1970: 1_800_000_000)
-        #expect(PushSequence.next(last: 0, now: now) == 1_800_000_000_000)
-        // A clock set back doesn't take it lower.
-        #expect(PushSequence.next(last: 1_800_000_000_000, now: Date(timeIntervalSince1970: 1)) == 1_800_000_000_001)
-        #expect(PushSequence.next(last: 5, above: 1_900_000_000_000, now: now) == 1_900_000_000_001)
-        #expect(PushSequence.next(last: 0, now: Date(timeIntervalSince1970: -5)) == 1)
-    }
-
-    @Test func theSequenceStopsAtTheTopInsteadOfTrapping() {
-        // A clock far past the range saturates.
-        #expect(PushSequence.next(last: 0, now: Date(timeIntervalSince1970: 1e17)) == .max)
-        #expect(PushSequence.next(last: .max - 1, now: Date(timeIntervalSince1970: 0)) == .max)
-        #expect(PushSequence.next(last: .max) == nil)
-        #expect(PushSequence.next(last: 0, above: .max) == nil)
-    }
-
-    @Test func aDaemonAtTheTopSeqGetsOneTryNotALoop() async {
+    @Test func aStaleReplyMeansAnotherCopyRegisteredAndIsntRetried() async {
         let calls = FakeDaemonCalls()
-        await calls.preset(applied: .max)
-        let notes = Notes()
-        let relay = Self.relay(calls, notes: notes)
-        await relay.setToken(Self.registration(1))
-        await relay.daemonReady()
-        #expect(await eventually { notes.all.contains { $0.contains("no push_token seq is left") } })
-        try? await Task.sleep(for: .milliseconds(100))
-        #expect(await calls.sent == ["token:01"])
-    }
-
-    @Test func aDaemonsFloorDoesntFollowTheAppToAnotherDaemon() async {
-        let calls = FakeDaemonCalls()
-        // Daemon A has applied the highest seq there is: nothing can go to it.
-        await calls.preset(applied: .max)
-        let notes = Notes()
-        let relay = Self.relay(calls, notes: notes)
+        // Another copy of the app registered with seq 1000.
+        await calls.preset(applied: 1000)
+        let outcomes = Notes()
+        let relay = Self.relay(calls, outcomes: outcomes)
         await relay.setToken(Self.registration(1))
         await relay.received(["n": 1])
         await relay.daemonReady()
-        #expect(await eventually { notes.all.contains { $0.contains("no push_token seq is left") } })
+        #expect(await eventually { outcomes.all == ["superseded"] })
+        try? await Task.sleep(for: .milliseconds(100))
         #expect(await calls.sent == ["token:01"])
-        // Daemon B, with fresh state, takes the registration from the app's own sequence.
-        await calls.replace(peer: 200)
+        #expect(await relay.waiting == 1)
+
+        // A change of registration tries again, from the app's own sequence: the daemon's
+        // reply didn't raise it.
+        await relay.setToken(Self.registration(2))
+        #expect(await eventually { await calls.sent.count == 2 })
+        #expect(await calls.seqs == [1, 2])
+
+        // So does a restarted daemon, which with fresh state takes it, and the push follows.
         await calls.preset(applied: 0)
         await relay.daemonLost()
         await relay.daemonReady()
-        #expect(await eventually { await calls.sent.count == 3 })
-        #expect(await calls.sent == ["token:01", "token:01", "push:1"])
-        #expect(await calls.seqs == [1, 2])
-        #expect(await calls.current == "token:01")
+        #expect(await eventually { await calls.sent.count == 4 })
+        #expect(await calls.sent == ["token:01", "token:02", "token:02", "push:1"])
+        #expect(await calls.seqs == [1, 2, 3])
+        #expect(outcomes.all.last == "sent")
     }
 
-    @Test func aFloorFromOneDaemonIsDroppedWhenAnotherAnswers() async {
-        let calls = FakeDaemonCalls()
-        await calls.preset(applied: 1000)
-        // A refuses (applied 1000) and then goes; B answers the next request without the
-        // supervisor noticing, and times out; its reply drops A's floor.
-        await calls.answer([nil, .timedOut, nil])
-        await calls.plan(peers: [100, 200, 200])
-        let relay = Self.relay(calls)
-        await relay.setToken(Self.registration(1))
-        await relay.daemonReady()
-        #expect(await eventually { await calls.seqs.count >= 3 })
-        // 1 (refused by A), 1001 (lifted for A, but it reached B), then the app's own
-        // sequence again, as B answered.
-        #expect(await calls.seqs.prefix(3) == [1, 1001, 3])
+    @Test func theSequenceKeepsGrowingAndStopsAtTheTop() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        #expect(PushSequence.next(last: 0, now: now) == 1_800_000_000_000)
+        // The clock set back a little doesn't take it lower.
+        #expect(PushSequence.next(last: 1_800_000_000_000, now: Date(timeIntervalSince1970: 1_799_999_000)) == 1_800_000_000_001)
+        #expect(PushSequence.next(last: 0, now: Date(timeIntervalSince1970: -5)) == 1)
+        // Saturated, never a trap.
+        #expect(PushSequence.next(last: 0, now: Date(timeIntervalSince1970: 1e17)) == .max)
+        #expect(PushSequence.next(last: .max) == nil)
+    }
+
+    @Test func aCounterFarAheadOfTheClockStartsAgainFromTheClock() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let clock: Int64 = 1_800_000_000_000
+        let day = PushSequence.maxLead
+        // Within a day ahead, or behind: kept.
+        #expect(PushSequence.load(clock + day, now: now) == (clock + day, false))
+        #expect(PushSequence.load(clock - 5, now: now) == (clock - 5, false))
+        // More than a day ahead, an exhausted one included: from the clock.
+        #expect(PushSequence.load(clock + day + 1, now: now) == (clock, true))
+        #expect(PushSequence.load(.max, now: now) == (clock, true))
+        #expect(PushSequence.next(last: PushSequence.load(.max, now: now).last, now: now) == clock + 1)
     }
 
     @Test func aClosureByAnUnidentifiedProcessEndsTheStreak() async {

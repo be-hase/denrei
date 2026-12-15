@@ -56,7 +56,9 @@ import os
     /// Helpers the app gave up on that may still run: an `rca init` past its limit while
     /// its signals take effect, and anything that outlived SIGKILL. Quitting kills them.
     private var abandoned: Set<ProcessIdentity> = []
-    /// Of those, the ones that outlived SIGKILL, with what the menu says about them.
+    /// Of those, the ones a start must not run beside (they hold the daemon's or init's
+    /// lock): one that outlived SIGKILL, and an `rca init` from its timeout until it is
+    /// gone. With what the menu says about them.
     private var unkillable: [ProcessIdentity: String] = [:]
     /// A left-over daemon being stopped.
     private var stray: ProcessIdentity?
@@ -205,23 +207,24 @@ import os
                 guard !Task.isCancelled, run.waiting != nil else { return }
                 log.error("rca init didn't finish; stopping it")
                 // Decided before the signals: its exit from them is the timeout's. Tracked
-                // until it is gone, so quitting meanwhile kills it too.
-                if let id { abandoned.insert(id) }
+                // from now until it is gone: quitting meanwhile kills it too, and Try Again
+                // meanwhile fails at once rather than start a second one.
+                if let id {
+                    abandoned.insert(id)
+                    unkillable[id] = String(localized: "rca init (pid \(id.pid)) doesn't stop")
+                }
                 run.finish(.timedOut)
                 await id?.terminate(grace: Self.stopGrace)
-                if let id {
-                    if id.isRunning {
-                        unkillable[id] = String(localized: "rca init (pid \(id.pid)) doesn't stop")
-                    } else {
-                        abandoned.remove(id)
-                    }
+                if let id, !id.isRunning {
+                    abandoned.remove(id)
+                    unkillable[id] = nil
                 }
             }
         }
         if end != .timedOut { watchdog?.cancel() }
         switch end {
         case .timedOut:
-            // The watchdog stops it (it is in `abandoned` meanwhile); the start doesn't wait.
+            // The watchdog stops it (it is in `unkillable` meanwhile); the start doesn't wait.
             initProcess = nil
             return String(localized: "rca init didn't finish within 30 seconds")
         case .notStarted:
