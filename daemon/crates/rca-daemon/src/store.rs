@@ -16,7 +16,11 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0003_push.sql"),
     include_str!("../migrations/0004_discovery_epoch.sql"),
     include_str!("../migrations/0005_push_prefs.sql"),
+    include_str!("../migrations/0006_alert_shown.sql"),
 ];
+
+/// `meta` key of [`Store::session_floor`].
+const SESSION_FLOOR: &str = "session_floor";
 
 /// A paired device.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -566,6 +570,54 @@ impl Store {
             .optional()
     }
 
+    /// The approval whose alert the device was last sent, per session, until its
+    /// withdrawal is sent: `(device, session, n)`.
+    pub fn alerts_shown(&self) -> rusqlite::Result<Vec<(String, String, i64)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT device_id, session_id, n FROM alert_shown")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        rows.collect()
+    }
+
+    /// Keeps (`Some`) or forgets (`None`) the approval alert shown on a device.
+    pub fn set_alert_shown(
+        &mut self,
+        device_id: &str,
+        session_id: &str,
+        n: Option<i64>,
+    ) -> rusqlite::Result<()> {
+        match n {
+            Some(n) => self.conn.execute(
+                "INSERT INTO alert_shown (device_id, session_id, n) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(device_id, session_id) DO UPDATE SET n = ?3",
+                params![device_id, session_id, n],
+            )?,
+            None => self.conn.execute(
+                "DELETE FROM alert_shown WHERE device_id = ?1 AND session_id = ?2",
+                params![device_id, session_id],
+            )?,
+        };
+        Ok(())
+    }
+
+    /// The `approval.resolved` event of approval `n`, if the log still has it.
+    pub fn approval_resolution(&self, session_id: &str, n: i64) -> rusqlite::Result<Option<Event>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT body_json FROM events WHERE session_id = ?1 AND kind = 'approval.resolved'
+             ORDER BY seq DESC LIMIT 100",
+        )?;
+        let rows = stmt.query_map([session_id], |r| r.get::<_, String>(0))?;
+        for body in rows {
+            if let Ok(ev) = serde_json::from_str::<Event>(&body?)
+                && matches!(ev.body, rca_proto::EventBody::ApprovalResolved { n: m, .. } if m == n)
+            {
+                return Ok(Some(ev));
+            }
+        }
+        Ok(None)
+    }
+
     pub fn put_push_prefs(&mut self, device_id: &str, prefs: &str) -> rusqlite::Result<()> {
         self.conn.execute(
             "INSERT INTO push_prefs (device_id, prefs, updated_at) VALUES (?1, ?2, ?3)
@@ -629,8 +681,24 @@ impl Store {
         tx.commit()
     }
 
+    /// Where a new session's rc epoch, turn generation and approval numbers start: the
+    /// highest any purged session reached (0 before any was purged).
+    pub fn session_floor(&self) -> rusqlite::Result<i64> {
+        Ok(self
+            .meta(SESSION_FLOOR)?
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0))
+    }
+
     pub fn purge_session(&mut self, id: &str) -> rusqlite::Result<()> {
         let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO meta (key, value)
+               SELECT ?2, MAX(rc_epoch, turn_gen, approval_seq) FROM sessions WHERE id = ?1
+             ON CONFLICT(key) DO UPDATE SET value = MAX(CAST(value AS INTEGER), CAST(excluded.value AS INTEGER))",
+            params![id, SESSION_FLOOR],
+        )?;
+        tx.execute("DELETE FROM alert_shown WHERE session_id = ?1", [id])?;
         tx.execute("DELETE FROM events WHERE session_id = ?1", [id])?;
         tx.execute("DELETE FROM prompts WHERE session_id = ?1", [id])?;
         tx.execute("DELETE FROM approvals WHERE session_id = ?1", [id])?;
@@ -703,6 +771,7 @@ fn forget_push_state(tx: &rusqlite::Transaction<'_>, device_id: &str) -> rusqlit
         "DELETE FROM sealed_results WHERE device_id = ?1",
         [device_id],
     )?;
+    tx.execute("DELETE FROM alert_shown WHERE device_id = ?1", [device_id])?;
     Ok(())
 }
 

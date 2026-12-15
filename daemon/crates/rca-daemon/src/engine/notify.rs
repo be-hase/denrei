@@ -256,6 +256,37 @@ impl Engine {
         })
     }
 
+    /// The turn generation of each session, as events sent from now on start from.
+    pub fn turn_gens(&self) -> Vec<(String, i64)> {
+        self.sessions
+            .iter()
+            .map(|(id, s)| (id.clone(), s.rec.turn_gen))
+            .collect()
+    }
+
+    /// Approval alerts sent and not yet withdrawn: `(device, session, n)`.
+    pub fn alerts_shown(&self) -> Vec<(String, String, i64)> {
+        self.store.alerts_shown().unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "reading the approval alerts shown failed");
+            Vec::new()
+        })
+    }
+
+    /// Keeps (`Some`) or forgets the approval alert shown on a device, for its withdrawal.
+    pub fn set_alert_shown(&mut self, device: &str, sid: &str, n: Option<i64>) {
+        if let Err(e) = self.store.set_alert_shown(device, sid, n) {
+            tracing::warn!(error = %e, "keeping an approval alert shown failed");
+        }
+    }
+
+    /// The `approval.resolved` event of approval `n`, from the event log.
+    pub fn approval_resolution(&self, sid: &str, n: i64) -> Option<rca_proto::Event> {
+        self.store.approval_resolution(sid, n).unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "reading the event log failed");
+            None
+        })
+    }
+
     /// Whether approval `n` of the session is still open and answerable from devices.
     pub fn approval_open(&self, sid: &str, n: i64) -> bool {
         self.sessions

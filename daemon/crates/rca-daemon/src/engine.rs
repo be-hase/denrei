@@ -210,6 +210,9 @@ pub struct Session {
     /// The seq of the event that started the latest turn at the PC: a reply to an earlier
     /// event is refused. From before a restart, the last seq then.
     pc_turn_seq: i64,
+    /// Queued replies bound to an event (`after_seq`): dropped when a turn starts at the
+    /// PC before they are delivered. In memory only: a restart discards the queue.
+    bound: HashSet<String>,
 }
 
 impl Session {
@@ -230,6 +233,7 @@ impl Session {
             sandbox: None,
             allowing: Vec::new(),
             pc_turn_seq,
+            bound: HashSet::new(),
         }
     }
 
@@ -768,7 +772,50 @@ impl Engine {
                 && let Some(s) = self.sessions.get_mut(sid)
             {
                 s.pc_turn_seq = s.rec.last_seq;
+                self.drop_bound_replies(sid);
             }
+        }
+    }
+
+    /// A turn started at the PC: queued replies bound to an earlier event no longer answer
+    /// what they were sent for (docs/spec/05-protocol.md#sealed-one-shot-messages).
+    fn drop_bound_replies(&mut self, sid: &str) {
+        let Some(s) = self.sessions.get_mut(sid) else {
+            return;
+        };
+        if s.bound.is_empty() {
+            return;
+        }
+        let delivering = s.waiter.as_ref().and_then(|w| w.delivering.clone());
+        let bound = std::mem::take(&mut s.bound);
+        let (dropped, kept): (Vec<PromptRec>, Vec<PromptRec>) = s.queue.drain(..).partition(|p| {
+            bound.contains(&p.command_id) && delivering.as_deref() != Some(&p.command_id)
+        });
+        s.queue = kept.into();
+        s.bound = bound
+            .into_iter()
+            .filter(|id| s.queue.iter().any(|p| &p.command_id == id))
+            .collect();
+        if dropped.is_empty() {
+            return;
+        }
+        self.dirty.insert(sid.to_owned());
+        for p in dropped {
+            self.ops.push(StoreOp::Prompt(PromptRec {
+                state: PromptRowState::Discarded,
+                ..p.clone()
+            }));
+            self.emit(
+                sid,
+                EventBody::PromptState {
+                    command_id: p.command_id,
+                    state: PromptState::Discarded,
+                    reason: Some(
+                        "a newer turn started at the PC after the message you answered".into(),
+                    ),
+                    position: None,
+                },
+            );
         }
     }
 
@@ -854,6 +901,7 @@ impl Engine {
             return;
         };
         let dropped: Vec<PromptRec> = s.queue.drain(..).collect();
+        s.bound.clear();
         if let Some(w) = s.waiter.as_mut() {
             w.delivering = None;
         }
@@ -1621,6 +1669,12 @@ impl Engine {
         let transcript_path = s_str(input, "transcript_path").map(str::to_owned);
         let first = !self.sessions.contains_key(sid);
         if first {
+            // Above every epoch, generation and approval number a purged session had, so
+            // nothing a device kept for one of them (a notification) matches this session.
+            let floor = self.store.session_floor().unwrap_or_else(|e| {
+                tracing::warn!(error = %e, "reading the session floor failed");
+                0
+            });
             let agent_session_id = sid
                 .split_once(':')
                 .map(|(_, id)| id.to_owned())
@@ -1634,16 +1688,16 @@ impl Engine {
                 surface: Surface::Terminal,
                 status: SessionStatus::Active,
                 rc: false,
-                rc_epoch: 0,
+                rc_epoch: floor,
                 rc_epoch_at: now,
                 synced: true,
                 turn: TurnState::Idle,
-                turn_gen: 0,
+                turn_gen: floor,
                 turn_origin: None,
                 turn_prompt_id: None,
                 delivery_command_id: None,
                 stop_requested: false,
-                approval_seq: 0,
+                approval_seq: floor,
                 created_by: Origin::Pc,
                 created_at: now,
                 last_active_at: now,
@@ -2216,6 +2270,7 @@ impl Engine {
         }
         let turn = s.waiter.take().and_then(|w| w.turn);
         let p = s.queue.pop_front().expect("checked");
+        s.bound.remove(&p.command_id);
         s.rec.delivery_command_id = Some(p.command_id.clone());
         // Codex may still drop a Stop hook's continuation (another hook can end the turn), so
         // it is only sent until a later hook shows Codex went on with it (`settle_sent`).
@@ -2682,6 +2737,13 @@ impl Engine {
                         "old_epoch",
                         "the session was reconnected after the message you answered",
                     )),
+                    (Some(_), Some(seq)) if *seq > s.rec.last_seq || *seq < 1 => {
+                        Err(CommandResult::err(
+                            id,
+                            "bad_request",
+                            "after_seq names no event of this session",
+                        ))
+                    }
                     (Some(_), Some(seq)) if s.pc_turn_seq > *seq => Err(CommandResult::err(
                         id,
                         "newer_turn",
@@ -2729,6 +2791,9 @@ impl Engine {
                     state: PromptRowState::Queued,
                 };
                 s.queue.push_back(p.clone());
+                if after_seq.is_some() {
+                    s.bound.insert(id.clone());
+                }
                 let position = s.queue.len();
                 let waiting = s.waiter.as_ref().is_some_and(|w| w.delivering.is_none());
                 let busy = s.turn_active() || s.rec.turn == TurnState::Stopping;

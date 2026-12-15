@@ -42,12 +42,12 @@ fn resolved(seq: i64, n: i64) -> Event {
     )
 }
 
-fn turn(seq: i64, state: TurnState, origin: Origin) -> Event {
+fn turn(seq: i64, state: TurnState, origin: Origin, generation: i64) -> Event {
     ev(
         seq,
         EventBody::TurnUpdated {
             state,
-            generation: 1,
+            generation,
             origin,
         },
     )
@@ -78,7 +78,7 @@ fn session() -> AlertSession {
 fn kinds(p: &mut Planner, events: &[Event]) -> Vec<AlertKind> {
     events
         .iter()
-        .filter_map(|e| p.observe(e, true, 1))
+        .filter_map(|e| p.observe(e, true))
         .map(|t| t.kind)
         .collect()
 }
@@ -87,9 +87,9 @@ fn kinds(p: &mut Planner, events: &[Event]) -> Vec<AlertKind> {
 fn a_finished_turn_alerts_once_and_a_question_instead_of_it() {
     let mut p = Planner::default();
     let done = [
-        turn(1, TurnState::Running, Origin::Device),
+        turn(1, TurnState::Running, Origin::Device, 1),
         reply(2, "Done. All tests pass."),
-        turn(3, TurnState::Idle, Origin::Device),
+        turn(3, TurnState::Idle, Origin::Device, 1),
         ev(
             4,
             EventBody::Notice {
@@ -99,17 +99,21 @@ fn a_finished_turn_alerts_once_and_a_question_instead_of_it() {
             },
         ),
     ];
-    assert_eq!(kinds(&mut p, &done), vec![AlertKind::Turn]);
+    // The idle prompt's question goes only to devices the turn alert didn't (below).
+    assert_eq!(
+        kinds(&mut p, &done),
+        vec![AlertKind::Turn, AlertKind::Question]
+    );
     let asked = [
-        turn(5, TurnState::Running, Origin::Pc),
+        turn(5, TurnState::Running, Origin::Pc, 2),
         reply(6, "Shall I also update the docs？ "),
-        turn(7, TurnState::Idle, Origin::Pc),
+        turn(7, TurnState::Idle, Origin::Pc, 2),
     ];
     assert_eq!(kinds(&mut p, &asked), vec![AlertKind::Question]);
     // A turn without a reply (the one answering `on`) doesn't alert.
     let silent = [
-        turn(8, TurnState::Running, Origin::Pc),
-        turn(9, TurnState::Idle, Origin::Pc),
+        turn(8, TurnState::Running, Origin::Pc, 3),
+        turn(9, TurnState::Idle, Origin::Pc, 3),
     ];
     assert!(kinds(&mut p, &silent).is_empty());
 }
@@ -117,10 +121,10 @@ fn a_finished_turn_alerts_once_and_a_question_instead_of_it() {
 #[test]
 fn the_turn_alert_carries_the_reply_and_who_started_the_turn() {
     let mut p = Planner::default();
-    p.observe(&turn(1, TurnState::Running, Origin::Pc), true, 4);
-    p.observe(&reply(2, "Done."), true, 4);
+    p.observe(&turn(1, TurnState::Running, Origin::Pc, 4), true);
+    p.observe(&reply(2, "Done."), true);
     let t = p
-        .observe(&turn(3, TurnState::Idle, Origin::Pc), true, 4)
+        .observe(&turn(3, TurnState::Idle, Origin::Pc, 4), true)
         .unwrap();
     assert_eq!(t.event.seq, 2);
     assert_eq!(t.turn_gen, 4);
@@ -136,9 +140,9 @@ fn the_turn_alert_carries_the_reply_and_who_started_the_turn() {
 #[test]
 fn only_rc_on_sessions_alert_except_for_endings() {
     let mut p = Planner::default();
-    assert!(p.observe(&approval(1, 1), false, 1).is_none());
+    assert!(p.observe(&approval(1, 1), false).is_none());
     assert_eq!(
-        p.observe(&resolved(2, 1), false, 1).map(|t| t.kind),
+        p.observe(&resolved(2, 1), false).map(|t| t.kind),
         Some(AlertKind::Resolved)
     );
     let off = ev(
@@ -149,7 +153,7 @@ fn only_rc_on_sessions_alert_except_for_endings() {
         },
     );
     assert_eq!(
-        p.observe(&off, false, 1).map(|t| t.kind),
+        p.observe(&off, false).map(|t| t.kind),
         Some(AlertKind::Connection)
     );
 }
@@ -157,15 +161,15 @@ fn only_rc_on_sessions_alert_except_for_endings() {
 #[test]
 fn alerts_to_a_collapse_id_are_coalesced_to_the_latest() {
     let mut p = Planner::default();
-    let mut t = p.observe(&approval(1, 1), true, 1).unwrap();
+    let mut t = p.observe(&approval(1, 1), true).unwrap();
     p.enqueue("d", &t, 100);
     let due = p.take_due(100);
     assert_eq!(due.len(), 1);
     p.sent("d", &due[0].1, 100);
     // Within 10 s: waits, and only the latest goes.
-    t = p.observe(&approval(2, 2), true, 1).unwrap();
+    t = p.observe(&approval(2, 2), true).unwrap();
     p.enqueue("d", &t, 103);
-    t = p.observe(&approval(3, 3), true, 1).unwrap();
+    t = p.observe(&approval(3, 3), true).unwrap();
     p.enqueue("d", &t, 104);
     assert_eq!(p.next_due(), Some(110));
     assert!(p.take_due(109).is_empty());
@@ -178,17 +182,17 @@ fn alerts_to_a_collapse_id_are_coalesced_to_the_latest() {
 fn a_withdrawal_replaces_a_waiting_approval_and_follows_a_sent_one() {
     let mut p = Planner::default();
     // Resolved before its alert left: nothing is sent.
-    let a = p.observe(&approval(1, 1), true, 1).unwrap();
+    let a = p.observe(&approval(1, 1), true).unwrap();
     p.enqueue("d", &a, 100);
     let first = p.take_due(100).remove(0).1;
     p.sent("d", &first, 100);
-    let b = p.observe(&approval(2, 2), true, 1).unwrap();
+    let b = p.observe(&approval(2, 2), true).unwrap();
     p.enqueue("d", &b, 102);
-    let w = p.observe(&resolved(3, 2), true, 1).unwrap();
+    let w = p.observe(&resolved(3, 2), true).unwrap();
     p.enqueue("d", &w, 103);
     assert_eq!(p.next_due(), None);
     // The withdrawal of the one shown is sent, after the 10 s.
-    let w1 = p.observe(&resolved(4, 1), true, 1).unwrap();
+    let w1 = p.observe(&resolved(4, 1), true).unwrap();
     p.enqueue("d", &w1, 104);
     let due = p.take_due(110);
     assert_eq!(due.len(), 1);
@@ -202,7 +206,7 @@ fn a_withdrawal_replaces_a_waiting_approval_and_follows_a_sent_one() {
 #[test]
 fn a_held_alert_waits_unless_a_newer_one_came() {
     let mut p = Planner::default();
-    let a = p.observe(&approval(1, 1), true, 1).unwrap();
+    let a = p.observe(&approval(1, 1), true).unwrap();
     p.enqueue("d", &a, 100);
     let t = p.take_due(100).remove(0).1;
     p.hold("d", t, 130);
@@ -210,7 +214,7 @@ fn a_held_alert_waits_unless_a_newer_one_came() {
     let due = p.take_due(130);
     assert_eq!(due[0].1.n(), Some(1));
     // A newer alert meanwhile is the one kept.
-    let b = p.observe(&approval(2, 2), true, 1).unwrap();
+    let b = p.observe(&approval(2, 2), true).unwrap();
     p.enqueue("d", &b, 131);
     p.hold("d", due[0].1.clone(), 160);
     let due = p.take_due(160);
@@ -221,14 +225,15 @@ fn a_held_alert_waits_unless_a_newer_one_came() {
 #[test]
 fn sixty_alerts_an_hour_per_device() {
     let mut p = Planner::default();
-    let t = p.observe(&approval(1, 1), true, 1).unwrap();
+    let t = p.observe(&approval(1, 1), true).unwrap();
     for i in 0..60 {
-        assert!(!p.over_limit("d", 1000 + i));
+        assert!(!p.over_limit("d", 1000 + i, 60));
         p.sent("d", &t, 1000 + i);
     }
-    assert!(p.over_limit("d", 1100));
-    assert!(!p.over_limit("other", 1100));
-    assert!(!p.over_limit("d", 1000 + HOUR));
+    assert!(p.over_limit("d", 1100, 60));
+    assert!(!p.over_limit("other", 1100, 60));
+    assert!(p.over_limit("d", 1100, 5), "the configured limit");
+    assert!(!p.over_limit("d", 1000 + HOUR, 60));
 }
 
 #[test]
@@ -247,7 +252,7 @@ fn session_tags_are_26_lowercase_base32_characters() {
 #[test]
 fn alert_content_is_shortened_in_order() {
     let mut p = Planner::default();
-    let t = p.observe(&approval(7, 4), true, 1).unwrap();
+    let t = p.observe(&approval(7, 4), true).unwrap();
     let s = session();
     let whole = content(&t, &s, "time-sensitive", 0);
     assert_eq!(whole["t"], "alert");
@@ -274,11 +279,11 @@ fn alert_content_is_shortened_in_order() {
 #[test]
 fn bodies_are_one_line_and_at_most_200_characters() {
     let mut p = Planner::default();
-    p.observe(&turn(1, TurnState::Running, Origin::Device), true, 1);
+    p.observe(&turn(1, TurnState::Running, Origin::Device, 1), true);
     let long = format!("Line one\n\n{}", "word ".repeat(100));
-    p.observe(&reply(2, &long), true, 1);
+    p.observe(&reply(2, &long), true);
     let t = p
-        .observe(&turn(3, TurnState::Idle, Origin::Device), true, 1)
+        .observe(&turn(3, TurnState::Idle, Origin::Device, 1), true)
         .unwrap();
     let c = content(&t, &session(), "active", 0);
     let body = c["body"].as_str().unwrap();
@@ -293,7 +298,7 @@ fn bodies_are_one_line_and_at_most_200_characters() {
 #[test]
 fn withdrawal_text_says_what_happened() {
     let mut p = Planner::default();
-    let t = p.observe(&resolved(2, 1), true, 1).unwrap();
+    let t = p.observe(&resolved(2, 1), true).unwrap();
     let c = content(&t, &session(), "passive", 0);
     assert_eq!(c["body"], "Allowed from iPhone");
     assert_eq!(c["kind"], "approval.resolved");
@@ -309,4 +314,118 @@ fn questions_end_with_a_question_mark() {
     assert!(asks("Proceed?"));
     assert!(asks("続けますか？\n"));
     assert!(!asks("Done. (Really?) Yes."));
+}
+
+fn idle_prompt(seq: i64) -> Event {
+    ev(
+        seq,
+        EventBody::Notice {
+            level: rca_proto::NoticeLevel::Info,
+            code: "agent.idle_prompt".into(),
+            text: "Claude is waiting for your input".into(),
+        },
+    )
+}
+
+#[test]
+fn a_question_read_late_keeps_the_generation_of_its_turn() {
+    let mut p = Planner::default();
+    // Following starts while generation 5 runs; the session has since moved on to 6.
+    p.track(S, 5);
+    let t = p.observe(&reply(10, "Shall I go on?"), true).unwrap();
+    assert_eq!(
+        t.turn_gen, 5,
+        "the turn it was asked in, not the session's latest"
+    );
+    p.observe(&turn(11, TurnState::Running, Origin::Pc, 6), true);
+    let t = p.observe(&reply(12, "And now?"), true).unwrap();
+    assert_eq!(t.turn_gen, 6);
+    // After missed events, no turn is known until its next update.
+    p.lost_track();
+    assert!(p.observe(&reply(20, "Still there?"), true).is_none());
+    assert!(p.observe(&idle_prompt(21), true).is_none());
+    // A session not followed from the start: likewise.
+    let other = Event {
+        s: "claude:s2".into(),
+        ..reply(1, "Ready?")
+    };
+    assert!(p.observe(&other, true).is_none());
+}
+
+#[test]
+fn an_idle_prompt_after_a_turn_alert_goes_only_where_that_did_not() {
+    let mut p = Planner::default();
+    p.observe(&turn(1, TurnState::Running, Origin::Pc, 1), true);
+    p.observe(&reply(2, "Done."), true);
+    let finished = p
+        .observe(&turn(3, TurnState::Idle, Origin::Pc, 1), true)
+        .unwrap();
+    let q = p.observe(&idle_prompt(4), true).unwrap();
+    assert_eq!(q.kind, AlertKind::Question);
+    assert_eq!(q.after_turn, Some(false));
+    let defaults = PushPrefs::default();
+    let all = PushPrefs {
+        turn: TurnPref::All,
+        ..PushPrefs::default()
+    };
+    // Turn alerts for device turns only (the default): this PC turn's wasn't sent there.
+    assert!(!finished.wanted(&defaults) && q.wanted(&defaults));
+    assert!(finished.wanted(&all) && !q.wanted(&all));
+    // Only once per turn.
+    assert!(p.observe(&idle_prompt(5), true).is_none());
+}
+
+#[test]
+fn a_withdrawal_displaced_by_a_newer_approval_goes_if_that_one_is_cancelled() {
+    let mut p = Planner::default();
+    let a = p.observe(&approval(1, 1), true).unwrap();
+    p.enqueue("d", &a, 100);
+    let sent = p.take_due(100).remove(0).1;
+    assert_eq!(p.sent("d", &sent, 100), Some(Some(1)));
+    // A is resolved, then B asks and is resolved, all within the 10 s.
+    let wa = p.observe(&resolved(2, 1), true).unwrap();
+    p.enqueue("d", &wa, 101);
+    let b = p.observe(&approval(3, 2), true).unwrap();
+    p.enqueue("d", &b, 102);
+    let wb = p.observe(&resolved(4, 2), true).unwrap();
+    p.enqueue("d", &wb, 103);
+    let due = p.take_due(110);
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].1.kind, AlertKind::Resolved);
+    assert_eq!(due[0].1.n(), Some(1), "A's notification is withdrawn");
+    assert_eq!(p.sent("d", &due[0].1, 110), Some(None));
+    assert!(p.shown_approvals().is_empty());
+}
+
+#[test]
+fn a_hold_delays_every_alert_to_the_device() {
+    let mut p = Planner::default();
+    let a = p.observe(&approval(1, 1), true).unwrap();
+    p.enqueue("d", &a, 100);
+    let t = p.take_due(100).remove(0).1;
+    p.hold("d", t, 130);
+    let off = ev(
+        2,
+        EventBody::SessionDisconnected {
+            by: Origin::Pc,
+            reason: "turned off".into(),
+        },
+    );
+    let c = p.observe(&off, true).unwrap();
+    p.enqueue("d", &c, 101);
+    p.enqueue("other", &c, 101);
+    assert_eq!(p.take_due(101).len(), 1, "only the other device's");
+    assert_eq!(p.take_due(130).len(), 2);
+}
+
+#[test]
+fn approvals_shown_before_a_restart_are_withdrawn() {
+    let mut p = Planner::default();
+    p.shown("d", S, 7);
+    assert_eq!(p.shown_approvals(), vec![("d".into(), S.into(), 7)]);
+    let w = p.observe(&resolved(9, 7), true).unwrap();
+    p.enqueue("d", &w, 100);
+    assert_eq!(p.take_due(100).len(), 1);
+    p.forget_shown("d", S);
+    assert!(p.shown_approvals().is_empty());
 }

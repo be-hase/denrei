@@ -62,7 +62,7 @@ Every new turn and every re-sync increments `turn_gen`. Events from an older gen
 
 | Transition | Model | From | Effect |
 | --- | --- | --- | --- |
-| rc on (first) | `rcOn` | PC | Create the session, start epoch 1, emit `session.connected`. The `on` itself comes from this session's hook, so the agent is known to be idle: the session is synced in the same transaction |
+| rc on (first) | `rcOn` | PC | Create the session, start epoch 1, emit `session.connected`. A session made again after an earlier one with its id was purged starts its epoch, turn generation and approval numbers above the highest any purged session reached, so nothing a device kept from before (a notification) matches it. The `on` itself comes from this session's hook, so the agent is known to be idle: the session is synced in the same transaction |
 | rc on (again) | `rcOn` | PC | Start a new epoch on the same session, re-sync as above. Approvals left from before are expired. An instruction whose delivery is unknown is reported as "may not have arrived" before the previous turn is cleaned up |
 | rc off | `rcOff` | PC / device | Discard queued instructions (tell devices), close approvals on devices, emit `session.disconnected` |
 | Instruction | `handle(Prompt)` | device | Accepted if rc is on, the session is synced, the command is fresh, belongs to the current epoch and fits the queue (`queueLimit`, default 5). Otherwise rejected with a reason |

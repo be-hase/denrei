@@ -840,7 +840,27 @@ fn a_reply_is_bound_to_the_epoch_and_the_turns_it_saw() {
     let r = bound_reply(&mut e, epoch, before);
     assert_eq!(r.code.as_deref(), Some("newer_turn"));
     let after = e.sessions[SID].rec.last_seq;
+    let r = bound_reply(&mut e, epoch, after + 1);
+    assert_eq!(r.code.as_deref(), Some("bad_request"), "no such event yet");
     assert!(bound_reply(&mut e, epoch, after).ok);
+    assert_eq!(e.session(SID).unwrap().queue, 1);
+    // Still queued when another turn starts at the PC: it no longer answers anything.
+    let mut events = e.subscribe();
+    hook(&mut e, "Stop", json!({"last_assistant_message": "ok"}));
+    hook(
+        &mut e,
+        "UserPromptSubmit",
+        json!({"prompt": "more at the pc", "prompt_id": "p10"}),
+    );
+    assert_eq!(e.session(SID).unwrap().queue, 0);
+    assert!(drain(&mut events).iter().any(|b| matches!(
+        b,
+        EventBody::PromptState {
+            state: PromptState::Discarded,
+            reason: Some(r),
+            ..
+        } if r.contains("newer turn")
+    )));
     let r = e.command(
         "dev",
         &cmd(CommandOp::PromptSend {
@@ -852,6 +872,29 @@ fn a_reply_is_bound_to_the_epoch_and_the_turns_it_saw() {
         }),
     );
     assert_eq!(r.code.as_deref(), Some("bad_request"));
+}
+
+#[test]
+fn a_session_made_again_after_a_purge_starts_above_the_old_one() {
+    let mut e = engine();
+    let mut w = on_and_wait(&mut e);
+    deliver(&mut e, &mut w, "go");
+    let old = (e.sessions[SID].rec.rc_epoch, e.sessions[SID].rec.turn_gen);
+    hook(&mut e, "Stop", json!({"last_assistant_message": "ok"}));
+    hook(&mut e, "SessionEnd", json!({}));
+    {
+        let s = e.sessions.get_mut(SID).unwrap();
+        s.rec.status = SessionStatus::Closed;
+        s.rec.closed_at = Some(0);
+        e.dirty.insert(SID.into());
+    }
+    e.commit();
+    e.maintenance();
+    assert!(e.session(SID).is_none(), "purged");
+    on_and_wait(&mut e);
+    let s = &e.sessions[SID].rec;
+    assert!(s.rc_epoch > old.0 && s.turn_gen > old.1, "{s:?}");
+    assert!(bound_reply(&mut e, old.0, 1).code.as_deref() == Some("old_epoch"));
 }
 
 #[test]

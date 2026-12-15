@@ -128,7 +128,7 @@ Every command has `t: "cmd"`, `id`, `command_id` (UUIDv7, the same on every retr
 
 | Command | Fields | Notes |
 | --- | --- | --- |
-| `prompt.send` | `s`, `text`, `attachments?` (ids), `epoch?`, `after_seq?` | Accepted or rejected per 03. Progress is reported with `prompt.state`. `epoch` and `after_seq` are required in sealed messages (below): with them the reply is refused with `old_epoch` if the session's rc epoch isn't `epoch` any more, and with `newer_turn` if a turn started at the PC after the event `after_seq` |
+| `prompt.send` | `s`, `text`, `attachments?` (ids), `epoch?`, `after_seq?` | Accepted or rejected per 03. Progress is reported with `prompt.state`. `epoch` and `after_seq` are required in sealed messages (below): with them the reply is refused with `old_epoch` if the session's rc epoch isn't `epoch` any more, and with `newer_turn` if a turn started at the PC after the event `after_seq`. An `after_seq` the session has no event for yet is `bad_request`. A reply still queued when a turn starts at the PC is discarded the same way |
 | `approval.decide` | `s`, `n`, `decision`, `reason?`, `digest?` | Only the latest open approval. `digest` is the one from `approval.requested`; it is required in sealed messages, and the daemon refuses a decision whose digest doesn't match (`changed`) |
 | `turn.stop` | `s`, `gen?` | Two-phase stop. With `gen`, only if that turn is still the current one; required in sealed messages |
 | `session.rc_off` | `s` | |

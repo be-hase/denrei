@@ -29,7 +29,7 @@ daemon PushSender ──(HTTPS, signed request)──▶ push gateway ──(HTT
 What produces each kind, from the session's events (only while the session is rc on, except for rc off itself):
 
 - **Approval**: each `approval.requested`.
-- **Question**: a final `message.assistant` whose text, trimmed, ends with `?` or `？`; or a `notice` `agent.idle_prompt` (Claude Code waits for input), unless the turn already made a question or turn-finished alert.
+- **Question**: a final `message.assistant` whose text, trimmed, ends with `?` or `？`; or a `notice` `agent.idle_prompt` (Claude Code waits for input), unless the turn already made a question alert. After a turn-finished alert it goes only to devices whose preferences didn't want that alert.
 - **Turn finished**: `turn.updated` to `idle` ending a turn that had a final reply that wasn't a question, if the turn was started from a device (`origin: device`), or any such turn when the preference is `all`. The one-line turn that answers `on` has no mirrored reply, so it never alerts.
 - **Connected / disconnected**: `session.connected`, `session.disconnected`.
 - **Problem**: `prompt.state` `unknown`, and the `notice` `session.unsafe_mode`.
@@ -133,7 +133,7 @@ A field that is missing takes its default, and a field with a value outside thes
 
 ## Rate limits
 
-- At most 1 alert per session and collapse id per 10 s, to each device: alerts that come sooner wait, and only the latest is sent at the end of the 10 s. A withdrawal replaces an approval alert that is still waiting (nothing is sent for either).
-- At most 60 alerts per hour per device. Beyond that, alerts are dropped (and logged) until the hour's count goes down.
+- At most 1 alert per session and collapse id per 10 s, to each device: alerts that come sooner wait, and only the latest is sent at the end of the 10 s. A withdrawal replaces an approval alert that is still waiting (nothing is sent for either), except that the withdrawal of an earlier approval already shown, which the waiting one had replaced, is then sent.
+- At most 60 alerts per hour per device (`push.alerts_per_hour`). Beyond that, alerts are dropped (and logged) until the hour's count goes down.
 - The gateway also limits pushes per recipient token (30 per minute) and returns `429` beyond that. The daemon then holds every push to that device until `Retry-After`, keeping only the latest alert per collapse id.
 - An alert that hasn't left when its content is no longer true is dropped: an approval that was resolved, a turn that a newer one replaced. An alert's push expires at most 8 minutes after it is sent, and an approval's no later than its `wait_until`.

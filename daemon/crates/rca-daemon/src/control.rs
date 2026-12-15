@@ -1350,9 +1350,12 @@ pub async fn serve_client<I: ClientIo>(
                                 id: cmd.id.clone(),
                                 ..CommandResult::err("", "bad_request", "command ids are at most 64 characters")
                             }
-                        } else if let rca_proto::CommandOp::AppState { foreground } = cmd.op {
-                            // About this channel only: nothing to store or run again.
-                            e.channel_foreground(channel, foreground);
+                        } else if let (rca_proto::CommandOp::AppState { foreground }, Some(_)) =
+                            (&cmd.op, &client.paired_id)
+                        {
+                            // About this paired device's channel only: nothing to store or
+                            // run again.
+                            e.channel_foreground(channel, *foreground);
                             CommandResult {
                                 id: cmd.id.clone(),
                                 ..CommandResult::ok(&cmd.command_id, None)
