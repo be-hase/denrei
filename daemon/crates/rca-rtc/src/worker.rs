@@ -405,7 +405,8 @@ impl Worker {
 
     /// Holds the attempt's events until `begin` has returned its id.
     fn track(&mut self, id: AttemptId, flags: Arc<AttemptFlags>) {
-        if !flags.published.load(Ordering::Acquire) {
+        // An abandoned attempt is tracked too, though already settled: its events are dropped.
+        if !flags.published.load(Ordering::Acquire) || flags.abandoned.load(Ordering::Acquire) {
             self.unpublished
                 .entry(id)
                 .or_insert_with(|| (flags, Vec::new()));

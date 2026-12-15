@@ -80,6 +80,11 @@ struct Wire {
     stun: Option<Vec<String>>,
     #[serde(default)]
     interfaces: Option<Vec<String>>,
+    /// Only with the `e2e-unsignaled-classes` feature; without it the key is unknown, and
+    /// refused like any other.
+    #[cfg(feature = "e2e-unsignaled-classes")]
+    #[serde(default)]
+    e2e_allow_unsignaled_classes: bool,
 }
 
 impl Config {
@@ -92,7 +97,9 @@ impl Config {
         false
     }
 
-    /// `{"stun": ["stun:host:port", ...], "interfaces": ["en0", ...]}`, both optional.
+    /// `{"stun": ["stun:host:port", ...], "interfaces": ["en0", ...]}`, both optional. A build
+    /// with the `e2e-unsignaled-classes` feature also takes `"e2e_allow_unsignaled_classes":
+    /// true`.
     pub fn from_json(json: &[u8]) -> Result<Config, String> {
         let w: Wire = serde_json::from_slice(json).map_err(|e| e.to_string())?;
         let mut c = Config::default();
@@ -103,6 +110,10 @@ impl Config {
                 .collect::<Result<_, _>>()?;
         }
         c.interfaces = w.interfaces;
+        #[cfg(feature = "e2e-unsignaled-classes")]
+        {
+            c.e2e_allow_unsignaled_classes = w.e2e_allow_unsignaled_classes;
+        }
         Ok(c)
     }
 }
@@ -136,5 +147,22 @@ mod tests {
         assert_eq!(c.interfaces, Some(vec!["en0".into()]));
         assert!(Config::from_json(br#"{"allow_unsignaled_classes_for_tests": true}"#).is_err());
         assert!(Config::from_json(br#"{"stun": ["x"]}"#).is_err());
+    }
+
+    #[test]
+    fn the_e2e_switch_exists_only_with_its_feature() {
+        let on = br#"{"stun": [], "e2e_allow_unsignaled_classes": true}"#;
+        #[cfg(not(feature = "e2e-unsignaled-classes"))]
+        {
+            let Err(e) = Config::from_json(on) else {
+                panic!("the key must be unknown without the feature");
+            };
+            assert!(e.contains("e2e_allow_unsignaled_classes"), "{e}");
+        }
+        #[cfg(feature = "e2e-unsignaled-classes")]
+        {
+            assert!(Config::from_json(on).unwrap().e2e_allows_any_class());
+            assert!(!Config::from_json(br#"{}"#).unwrap().e2e_allows_any_class());
+        }
     }
 }

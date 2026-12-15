@@ -1287,30 +1287,25 @@ fn a_failed_peer_reflexive_destination_leaves_str0m() {
 
 #[test]
 fn an_explicit_close_wins_over_a_deadline() {
-    // The thread is busy past `open_by` while the caller closes the attempt, then frees the
-    // instance with another attempt still pending: both end with `local`.
+    // Each attempt's step runs at a time past its `open_by`, after the caller closed it or
+    // shut the instance down: both end with `local`. The time is given, not waited for, so
+    // load can't change the outcome.
     let mut dev = Side::new(test_config());
-    let a = dev
-        .rtc
-        .begin(Role::Device, Duration::from_millis(500))
-        .unwrap();
-    let b = dev
-        .rtc
-        .begin(Role::Device, Duration::from_millis(500))
-        .unwrap();
+    let a = dev.rtc.begin(Role::Device, WAIT).unwrap();
+    let b = dev.rtc.begin(Role::Device, WAIT).unwrap();
     dev.gathered(a);
     dev.gathered(b);
-    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    let shared = dev.rtc.shared().clone();
     dev.rtc
         .shared()
-        .probe(move |_| {
-            let _ = go_rx.recv_timeout(WAIT);
+        .probe(move |w| {
+            let late = Instant::now() + WAIT + Duration::from_secs(1);
+            shared.close(a).unwrap();
+            w.with_attempt_at(a, late, |_, _| {});
+            shared.shutdown();
+            w.with_attempt_at(b, late, |_, _| {});
         })
         .unwrap();
-    std::thread::sleep(Duration::from_millis(700));
-    dev.rtc.close(a).unwrap();
-    dev.rtc.shared().shutdown();
-    go_tx.send(()).unwrap();
     assert_eq!(
         dev.closed(a),
         (Reason::Local, "closed by the caller".into())
