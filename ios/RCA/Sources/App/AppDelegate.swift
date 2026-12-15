@@ -13,6 +13,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         // Gateway challenges and sealed messages all carry content-available, so they reach
         // the app below without permission to show notifications.
         application.registerForRemoteNotifications()
+        // Follows the keyboard from launch on, for automatic dictation.
+        _ = KeyboardLanguage.shared
         // The Mac's answer to an internet attempt is also an alert ("Your Mac answered"),
         // which a foreground app must not show; and actions on alerts come here, also when
         // iOS launches the app in the background for them.

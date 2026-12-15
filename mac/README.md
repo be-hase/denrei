@@ -20,6 +20,7 @@ It talks to the daemon over the local control socket, like the CLI ([01-architec
 | `RCAControl/` | A Swift package with the control socket client, and its tests |
 | `scripts/bundle-daemon.sh` | The build phase that copies `rca` into the app, checks its architectures and signs it |
 | `scripts/build-universal-daemon.sh` | Builds the universal `rca` that Release builds bundle |
+| `scripts/release.sh` | Builds, signs with Developer ID, notarizes and staples a release, or checks one locally without an account ([09-setup-and-operations](../docs/spec/09-setup-and-operations.md#releasing)) |
 
 ## Building
 

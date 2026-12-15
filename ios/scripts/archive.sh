@@ -1,0 +1,243 @@
+#!/usr/bin/env bash
+# Archives the iOS app for App Store Connect and exports it
+# (docs/spec/09-setup-and-operations.md#releasing).
+#
+#   DEVELOPMENT_TEAM=<team ID> RCA_EXPORT_OPTIONS=<ExportOptions.plist> ios/scripts/archive.sh [output directory]
+#   ios/scripts/archive.sh --verify <RCA.xcarchive or RCA.ipa>
+#
+# DEVELOPMENT_TEAM is your Apple Developer team ID. RCA_EXPORT_OPTIONS is an export options
+# plist with the method `app-store-connect`. The script exports an .ipa and checks it; that
+# .ipa, as checked, is what you upload (Transporter, or `xcrun altool --upload-app`), so it
+# never uploads itself, whatever the plist's `destination`. Optional:
+#   RCA_BUILD_NUMBER     the build number (CFBundleVersion) of the app and every extension;
+#                        App Store Connect wants a higher one for each upload of a version
+#   RCA_ASC_KEY_PATH, RCA_ASC_KEY_ID, RCA_ASC_ISSUER_ID
+#                        an App Store Connect API key, for signing without an account in Xcode
+# The bundle IDs, App Groups and gateways come from ios/Config/Local.xcconfig, as in any build.
+#
+# Before archiving it refuses the example values (team, bundle IDs, gateway), an rca-rtc built
+# for tests, Release settings meant for Debug, and a missing app icon. The archive is signed
+# for development; the export signs it for distribution. Both are checked: every bundle has
+# the same version and a privacy manifest, the app declares its encryption, usage strings and
+# Bonjour service, and no code has a test switch or a Debug-only hook; the export's
+# signatures also verify, by an Apple distribution identity, with the production APNs
+# environment and no get-task-allow. The build number is the one given: the export never
+# changes it. --verify runs the checks on an archive (without the signature checks) or on an
+# exported .ipa. The output directory (by default ios/build/release) gets RCA.xcarchive and
+# export/.
+set -euo pipefail
+
+ios=$(cd "$(dirname "$0")/.." && pwd)
+root=$(cd "$ios/.." && pwd)
+placeholder_team=ABCDE12345
+extensions=(RCANotificationContent RCANotificationService RCAShare RCAWidgets)
+
+fail() { echo "error: $*" >&2; exit 1; }
+plist() { /usr/libexec/PlistBuddy -c "Print :$2" "$1" 2>/dev/null; }
+# Sets a key of a plist, whether it is there or not.
+plist_set() { /usr/libexec/PlistBuddy -c "Delete :$2" "$1" >/dev/null 2>&1 || true; /usr/libexec/PlistBuddy -c "Add :$2 $3 $4" "$1"; }
+absolute() { (cd "$(dirname "$1")" && printf '%s/%s\n' "$(pwd)" "$(basename "$1")"); }
+# A scratch directory of this run, removed when it ends.
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/rca-archive.XXXXXX")
+trap 'rm -rf "${scratch:?}"' EXIT
+
+# Whether a privacy manifest declares `category` with `reason`.
+declares() {
+  local manifest=$1 category=$2 reason=$3 i=0 j
+  while plist "$manifest" "NSPrivacyAccessedAPITypes:$i" >/dev/null; do
+    if [[ "$(plist "$manifest" "NSPrivacyAccessedAPITypes:$i:NSPrivacyAccessedAPIType")" == "$category" ]]; then
+      j=0
+      while plist "$manifest" "NSPrivacyAccessedAPITypes:$i:NSPrivacyAccessedAPITypeReasons:$j" >/dev/null; do
+        [[ "$(plist "$manifest" "NSPrivacyAccessedAPITypes:$i:NSPrivacyAccessedAPITypeReasons:$j")" == "$reason" ]] && return 0
+        j=$((j + 1))
+      done
+    fi
+    i=$((i + 1))
+  done
+  return 1
+}
+
+# The checks of an RCA.app; with `signed` yes, also its distribution signature.
+verify_app() {
+  local app=$1 signed=$2 work=$3
+  [[ -d "$app" ]] || fail "no app at $app"
+  local version build
+  version=$(plist "$app/Info.plist" CFBundleShortVersionString) || fail "RCA.app has no version"
+  build=$(plist "$app/Info.plist" CFBundleVersion) || fail "RCA.app has no build number"
+  local bundles=("$app") name
+  for name in "${extensions[@]}"; do
+    [[ -d "$app/PlugIns/$name.appex" ]] || fail "RCA.app lacks $name.appex"
+    bundles+=("$app/PlugIns/$name.appex")
+  done
+
+  local b exe code pair
+  for b in "${bundles[@]}"; do
+    name=$(basename "$b")
+    [[ "$(plist "$b/Info.plist" CFBundleShortVersionString)" == "$version" ]] ||
+      fail "$name: version $(plist "$b/Info.plist" CFBundleShortVersionString), not the app's $version"
+    [[ "$(plist "$b/Info.plist" CFBundleVersion)" == "$build" ]] ||
+      fail "$name: build $(plist "$b/Info.plist" CFBundleVersion), not the app's $build"
+    [[ -f "$b/PrivacyInfo.xcprivacy" ]] || fail "$name has no PrivacyInfo.xcprivacy"
+    plutil -lint -s "$b/PrivacyInfo.xcprivacy" || fail "$name: PrivacyInfo.xcprivacy doesn't parse"
+    [[ "$(plist "$b/PrivacyInfo.xcprivacy" NSPrivacyTracking)" == false ]] || fail "$name: NSPrivacyTracking isn't false"
+    for pair in NSPrivacyAccessedAPICategoryFileTimestamp:C617.1 NSPrivacyAccessedAPICategoryUserDefaults:CA92.1 \
+      NSPrivacyAccessedAPICategoryUserDefaults:1C8F.1; do
+      declares "$b/PrivacyInfo.xcprivacy" "${pair%%:*}" "${pair#*:}" ||
+        fail "$name: PrivacyInfo.xcprivacy doesn't declare ${pair%%:*} with ${pair#*:}"
+    done
+    # Xcode's Debug builds move the code into a debug dylib: never in a release.
+    if [[ -n "$(find "$b" \( -name '*.debug.dylib' -o -name '__preview.dylib' \) -print -quit)" ]]; then
+      fail "$name: has a debug dylib: not a Release build"
+    fi
+    exe="$b/$(plist "$b/Info.plist" CFBundleExecutable)"
+    [[ -s "$exe" ]] || fail "$name has no executable"
+  done
+
+  # Every Mach-O file in the app, extensions and frameworks included.
+  local found=0
+  while IFS= read -r -d '' code; do
+    LC_ALL=C file -b "$code" | grep -q '^Mach-O' || continue
+    found=$((found + 1))
+    [[ -s "$code" && -r "$code" ]] || fail "$code can't be read"
+    # rca-rtc is linked into every executable: none may have the end-to-end switch.
+    "$root/scripts/check-release-build.sh" "$code" >/dev/null || fail "$code: built with an end-to-end test feature"
+    # Debug-only hooks read these from the launch environment.
+    if LC_ALL=C grep -aqE 'RCA_PAIR_LINK|RCA_OPEN_SESSION' "$code"; then
+      fail "$code: has a Debug-only hook: not a Release build"
+    fi
+  done < <(find "$app" -type f -print0)
+  (( found >= ${#bundles[@]} )) || fail "found $found executables in RCA.app, fewer than its ${#bundles[@]} bundles"
+
+  local info="$app/Info.plist" key
+  [[ "$(plist "$info" ITSAppUsesNonExemptEncryption)" == true ]] || fail "RCA.app: ITSAppUsesNonExemptEncryption isn't true"
+  [[ "$(plist "$info" RCAPushEnvironment)" == production ]] || fail "RCA.app: RCAPushEnvironment isn't production"
+  plist "$info" NSBonjourServices | grep -q '_rca\._tcp' || fail "RCA.app: NSBonjourServices lacks _rca._tcp"
+  for key in NSCameraUsageDescription NSMicrophoneUsageDescription NSSpeechRecognitionUsageDescription \
+    NSLocalNetworkUsageDescription NSFaceIDUsageDescription; do
+    [[ -n "$(plist "$info" "$key")" ]] || fail "RCA.app: no $key"
+  done
+
+  if [[ "$signed" == yes ]]; then
+    codesign --verify --deep --strict "$app" || fail "RCA.app: the signature doesn't verify"
+    for b in "${bundles[@]}"; do
+      name=$(basename "$b")
+      codesign -d --verbose=2 "$b" 2>&1 | grep -qE '^Authority=(Apple Distribution|iPhone Distribution):' ||
+        fail "$name: not signed by an Apple distribution identity"
+      codesign -d --entitlements - --xml "$b" >"$work/entitlements.plist" 2>/dev/null ||
+        fail "$name: can't read its entitlements"
+      [[ -s "$work/entitlements.plist" ]] || fail "$name: no entitlements"
+      [[ "$(plist "$work/entitlements.plist" get-task-allow)" != true ]] ||
+        fail "$name: get-task-allow is on: signed for development, not distribution"
+    done
+    codesign -d --entitlements - --xml "$app" >"$work/entitlements.plist" 2>/dev/null
+    [[ "$(plist "$work/entitlements.plist" aps-environment)" == production ]] ||
+      fail "RCA.app: aps-environment isn't production"
+  fi
+  echo "RCA.app $version ($build) and ${#extensions[@]} extensions check out$([[ "$signed" == yes ]] && echo ", signed for distribution")"
+}
+
+verify_archive() {
+  local archive=$1
+  [[ -d "$archive/Products/Applications/RCA.app" ]] || fail "$archive has no Products/Applications/RCA.app"
+  echo -n "$archive: "
+  verify_app "$archive/Products/Applications/RCA.app" no "$scratch"
+}
+
+verify_ipa() {
+  local ipa=$1 work
+  work=$(mktemp -d "$scratch/ipa.XXXXXX")
+  ditto -x -k "$ipa" "$work/unzipped" || fail "$ipa doesn't unzip"
+  echo -n "$ipa: "
+  verify_app "$work/unzipped/Payload/RCA.app" yes "$work"
+}
+
+if [[ "${1:-}" == --verify ]]; then
+  [[ $# -eq 2 ]] || fail "usage: $0 --verify <RCA.xcarchive or RCA.ipa>"
+  case "$2" in
+    *.ipa) verify_ipa "$(absolute "$2")" ;;
+    *) verify_archive "$(absolute "${2%/}")" ;;
+  esac
+  exit 0
+fi
+
+# What an archive needs, all given, none an example.
+team=${DEVELOPMENT_TEAM:-}
+[[ -n "$team" ]] || fail "set DEVELOPMENT_TEAM to your Apple Developer team ID"
+[[ "$team" != "$placeholder_team" ]] || fail "DEVELOPMENT_TEAM is the example team $placeholder_team: use your own"
+[[ "$team" =~ ^[A-Z0-9]{10}$ ]] || fail "DEVELOPMENT_TEAM ($team) isn't a team ID (ten letters and digits)"
+options=${RCA_EXPORT_OPTIONS:-}
+[[ -n "$options" ]] || fail "set RCA_EXPORT_OPTIONS to an export options plist (method app-store-connect)"
+[[ -f "$options" ]] || fail "no export options plist at $options"
+options=$(absolute "$options")
+plutil -lint -s "$options" || fail "$options doesn't parse"
+method=$(plist "$options" method || true)
+[[ "$method" == app-store-connect || "$method" == app-store ]] ||
+  fail "$options: method is '${method:-none}', not app-store-connect"
+options_team=$(plist "$options" teamID || true)
+[[ -z "$options_team" || "$options_team" == "$team" ]] || fail "$options: teamID $options_team, not $team"
+# Taken now: the plist may be in the output directory, which is cleared below. Exported here,
+# and the build number kept.
+export_options="$scratch/ExportOptions.plist"
+cp "$options" "$export_options"
+plist_set "$export_options" destination string export
+plist_set "$export_options" manageAppVersionAndBuildNumber bool false
+build_number=${RCA_BUILD_NUMBER:-}
+[[ -z "$build_number" || "$build_number" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] ||
+  fail "RCA_BUILD_NUMBER ($build_number) must be one to three numbers separated by periods"
+auth=()
+if [[ -n "${RCA_ASC_KEY_PATH:-}${RCA_ASC_KEY_ID:-}${RCA_ASC_ISSUER_ID:-}" ]]; then
+  [[ -f "${RCA_ASC_KEY_PATH:-}" && -n "${RCA_ASC_KEY_ID:-}" && -n "${RCA_ASC_ISSUER_ID:-}" ]] ||
+    fail "an App Store Connect API key needs RCA_ASC_KEY_PATH (an existing file), RCA_ASC_KEY_ID and RCA_ASC_ISSUER_ID"
+  auth=(-authenticationKeyPath "$(absolute "$RCA_ASC_KEY_PATH")" -authenticationKeyID "$RCA_ASC_KEY_ID"
+    -authenticationKeyIssuerID "$RCA_ASC_ISSUER_ID")
+fi
+out=${1:-"$ios/build/release"}
+mkdir -p "$out"
+out=$(cd "$out" && pwd)
+
+# The rca-rtc the app links: the default one, without test features.
+[[ -z "${RCA_RTC_XCFRAMEWORK+set}" ]] || fail "RCA_RTC_XCFRAMEWORK is set: release builds link ios/build/RcaRtc.xcframework"
+rtc="$ios/build/RcaRtc.xcframework/ios-arm64/librca_rtc.a"
+[[ -s "$rtc" ]] || fail "no $rtc: run scripts/build-rtc-xcframework.sh"
+"$root/scripts/check-release-build.sh" "$rtc" >/dev/null || fail "$rtc was built with an end-to-end test feature"
+
+# The app icon: a 1024x1024 image.
+icon="$ios/RCA/Resources/Assets.xcassets/AppIcon.appiconset"
+icon_file=$(plutil -extract images.0.filename raw -o - "$icon/Contents.json" 2>/dev/null || true)
+[[ -n "$icon_file" && -f "$icon/$icon_file" ]] || fail "the app icon has no image: add a 1024x1024 PNG to $icon"
+[[ "$(sips -g format -g pixelWidth -g pixelHeight "$icon/$icon_file" 2>/dev/null |
+  awk '/format|pixel(Width|Height)/ { printf "%s ", $2 }')" == "png 1024 1024 " ]] ||
+  fail "the app icon $icon_file isn't a 1024x1024 PNG"
+
+cd "$ios"
+xcodegen generate --quiet
+settings=$(xcodebuild -project RCA.xcodeproj -target RCA -configuration Release -showBuildSettings \
+  DEVELOPMENT_TEAM="$team" 2>/dev/null)
+setting() { awk -v k="$1" '$1 == k && $2 == "=" { sub(/^[^=]*= /, ""); print; exit }' <<<"$settings"; }
+[[ " $(setting SWIFT_ACTIVE_COMPILATION_CONDITIONS) " != *" DEBUG "* ]] || fail "the Release configuration sets DEBUG"
+[[ "$(setting ENABLE_TESTABILITY)" != YES ]] || fail "the Release configuration enables testability"
+prefix=$(setting RCA_BUNDLE_PREFIX)
+gateway=$(setting RCA_GATEWAY_URL)
+[[ -n "$prefix" && "$prefix" != com.example.* ]] ||
+  fail "the bundle ID is the example ${prefix:-(none)}: set RCA_BUNDLE_PREFIX in ios/Config/Local.xcconfig"
+[[ "$gateway" =~ ^https://[^/]+ ]] || fail "the production gateway ($gateway) isn't an https URL"
+gateway_host=${gateway#https://}
+gateway_host=${gateway_host%%/*}
+[[ "$gateway_host" != *.invalid && "$gateway_host" != *example* ]] ||
+  fail "the production gateway is the example $gateway: set RCA_GATEWAY_URL_PRODUCTION in ios/Config/Local.xcconfig"
+
+archive="$out/RCA.xcarchive"
+rm -rf "${archive:?}" "${out:?}/export"
+xcodebuild archive -project RCA.xcodeproj -scheme RCA -configuration Release \
+  -destination 'generic/platform=iOS' -archivePath "$archive" \
+  -allowProvisioningUpdates ${auth[@]+"${auth[@]}"} \
+  DEVELOPMENT_TEAM="$team" ${build_number:+CURRENT_PROJECT_VERSION="$build_number"}
+verify_archive "$archive"
+
+# Exported, signed for distribution, and checked as it will be uploaded.
+xcodebuild -exportArchive -archivePath "$archive" -exportOptionsPlist "$export_options" -exportPath "$out/export" \
+  -allowProvisioningUpdates ${auth[@]+"${auth[@]}"}
+ipa=$(find "$out/export" -maxdepth 1 -name '*.ipa' -print -quit)
+[[ -n "$ipa" ]] || fail "the export made no .ipa"
+verify_ipa "$ipa"
+echo "exported $ipa (bundle ID $prefix, gateway $gateway): upload this file with Transporter or xcrun altool"

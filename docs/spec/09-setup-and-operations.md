@@ -280,3 +280,118 @@ python3 scripts/internet-e2e.py daemon/target/e2e/debug/rca --swift ios/RCAKit/.
 ```
 
 `RCA_RTC_FEATURES` needs an output of its own, so the xcframework the app links never has the feature. With `--swift`, `rca-swift-dev` plays the device, with its own APNs token bound at the fake gateway. `--pair-over-internet` also pairs it over the internet path, with a `pair.offer`, which needs a daemon that answers pairing offers.
+
+## Releasing
+
+The official builds ([ADR-0011](../adr/0011-official-builds-and-push-gateway.md)) are made with two scripts, from a clean checkout with the setup of [Building it yourself](#building-it-yourself). Each one refuses to run without the values it needs, and refuses the examples in the repository (the team `ABCDE12345`, bundle IDs under `com.example`, gateways under `example` or `.invalid`).
+
+| Step | What it needs |
+| --- | --- |
+| Deploy the production gateway | A Cloudflare account, and the APNs key (`.p8`) from the Apple Developer account |
+| Archive and export the iOS app (`ios/scripts/archive.sh`), and upload it | The Apple Developer Program: the team, the App IDs and App Groups, distribution signing; an app record in App Store Connect |
+| Sign, notarize and staple the Mac app (`mac/scripts/release.sh`) | The Apple Developer Program: a Developer ID Application certificate, a Developer ID provisioning profile with Push Notifications, and notarization credentials |
+| The checks that need no account | `ios/scripts/archive.sh --verify <archive>`, `mac/scripts/release.sh --local-check`, `scripts/check-release-build.sh` |
+
+### Before the first release (once)
+
+1. The [Apple Developer setup](#apple-developer-setup-once), with the release values in `ios/Config/Local.xcconfig` and `mac/Config/Local.xcconfig`: your bundle IDs, your team, and `RCA_GATEWAY_URL_PRODUCTION`.
+2. An app record in App Store Connect for the iOS bundle ID.
+3. For the Mac app: a Developer ID Application certificate (with its private key) in the login keychain; a Developer ID provisioning profile for the Mac app's App ID with Push Notifications, installed (double-click it); and notarization credentials in the keychain: `xcrun notarytool store-credentials <profile name>`, with an App Store Connect API key or an app-specific password.
+4. An app icon: `ios/RCA/Resources/Assets.xcassets/AppIcon.appiconset` needs a 1024×1024 PNG, named in its `Contents.json`. App Store Connect refuses an app without one, and `archive.sh` stops before archiving.
+5. The production gateway, deployed as in [Deploy your gateway](#deploy-your-gateway), with `production` for `sandbox`:
+
+   ```sh
+   cd gateway
+   # TOPIC_IOS and TOPIC_MAC in cloudflare.config.ts: the release bundle IDs.
+   npm run secrets -- production --p8 ~/secure/AuthKey_XXXXXXXXXX.p8 --key-id XXXXXXXXXX --team-id XXXXXXXXXX --new-gateway-key
+   npx cf deploy --mode production --secrets-file secrets.production.json
+   curl https://<your-production-gateway>/v1/healthz        # ok
+   ```
+
+   The production gateway keeps no request logs, for the App Privacy answer [below](#privacy): in the Cloudflare dashboard, turn the Worker's Workers Logs (persistent logs) off, check that no Logpush job takes its requests, and check both again after each deploy. `npx cf observability tail` shows live logs without keeping them.
+
+   The APNs key is a Cloudflare secret (`APNS_KEY_P8`), with its Key ID, the Team ID and the `GATEWAY_KEY`. It is in no other place: not in the repository (`secrets*.json` and `.env*` are ignored by git), not in an `.xcconfig`, and never in the apps. `secrets.production.json` (mode `0600`) is the only copy of the `GATEWAY_KEY`: back it up, and keep it off shared machines. Later deploys of the same gateway (`npm run deploy:production`) keep the secrets; pass `--secrets-file` again only when they change.
+
+### The iOS app
+
+```sh
+scripts/build-rtc-xcframework.sh          # rca-rtc, without test features
+DEVELOPMENT_TEAM=<team ID> RCA_EXPORT_OPTIONS=<path>/ExportOptions.plist RCA_BUILD_NUMBER=<n> \
+  ios/scripts/archive.sh                  # ios/build/release/RCA.xcarchive and export/
+```
+
+| Variable | |
+| --- | --- |
+| `DEVELOPMENT_TEAM` | Required. Your team ID |
+| `RCA_EXPORT_OPTIONS` | Required. An export options plist: `method` `app-store-connect`, and optionally `teamID` (which must match). The script exports with a copy whose `destination` is `export` and whose `manageAppVersionAndBuildNumber` is `false`, so it never uploads, and the build number is the one given |
+| `RCA_BUILD_NUMBER` | The build number of the app and of every extension, which App Store Connect wants higher for each upload of a version. Without it, the project's `CURRENT_PROJECT_VERSION` |
+| `RCA_ASC_KEY_PATH`, `RCA_ASC_KEY_ID`, `RCA_ASC_ISSUER_ID` | An App Store Connect API key, for signing without an account signed in to Xcode |
+
+Before archiving, the script refuses an `RCA_RTC_XCFRAMEWORK`, even an empty one (release builds link `ios/build/RcaRtc.xcframework`), an rca-rtc with the end-to-end switch, a Release configuration with `DEBUG` or testability, and a missing app icon. It archives the Release configuration with automatic signing; the archive is signed for development, and the export signs it for distribution. It checks the archive, exports it to `export/`, and checks the `.ipa`:
+
+- the app and its four extensions have the same version and build number, and each has its privacy manifest with both API categories;
+- the app declares its encryption, its usage strings and its Bonjour service, and targets the production APNs environment;
+- no executable or dylib has the end-to-end switch or a Debug-only hook (Debug builds read a pairing link and a session to open from the launch environment; Release builds don't contain that code), and there is no debug dylib;
+- in the `.ipa` only: the signatures verify, every bundle is signed by an Apple distribution identity and has no `get-task-allow`, and the app's `aps-environment` is `production`.
+
+The `.ipa` it checked is the one to upload, with Transporter or `xcrun altool --upload-app`. `ios/scripts/archive.sh --verify <archive or .ipa>` runs the same checks: on an archive without the signature checks, on an `.ipa` with them. Release builds strip symbols when archiving and keep them in the archive's dSYMs; bitcode no longer exists.
+
+In App Store Connect, the build goes to TestFlight, then to review. The answers below are the ones the builds are made for.
+
+### Privacy
+
+Each bundle (the app, the notification service and content extensions, the widgets and the share extension) has a `PrivacyInfo.xcprivacy`:
+
+- No tracking, no tracking domains, and no collected data types.
+- APIs that need a reason: file timestamps, `C617.1` (the sizes and modification dates of files in the app's container and its App Groups: caches, queues and lock files, read to age and bound them); user defaults, `CA92.1` (the app's own settings) and `1C8F.1` (the App Group suites the app shares with its own extensions). Every target links RCAKit and rca-rtc, so each one declares the same. In rca-rtc, `fstat` comes from Rust's standard library: rca-rtc reads no file's metadata, and the standard library's backtrace printer, which reads the loaded images, runs only on a panic while another panic unwinds, or with `RUST_BACKTRACE` set, which the apps never set.
+- The automatic recognition language follows the keyboard last used in the app (the notification iOS posts when it changes) and doesn't read the list of active keyboards, an API that needs a reason.
+
+The App Privacy answer, and the manifests' `NSPrivacyCollectedDataTypes` that must match it, are the publisher's to decide, from what the gateway they run keeps. The manifests declare no collected data. The facts:
+
+- Content goes to the user's own Mac, sealed or over an end-to-end encrypted channel. Live Activity updates pass through the gateway in plaintext ([ADR-0008](../adr/0008-minimal-live-activity-content.md)) and aren't kept.
+- The gateway forwards each push at once. Its own state is rate-limit counters: the times of recent binds and renewals, and markers of renewals already counted, under an HMAC of the APNs token or the client's address prefix made with a key only the gateway holds. They are kept for abuse prevention, at most about an hour, then deleted; Cloudflare can still restore a Durable Object's deleted data for up to 30 days.
+- Its log lines have no tokens, keys or addresses, and with Workers Logs and Logpush off nothing keeps them.
+
+A publisher who judges that this keeps nothing beyond serving each request answers **Data Not Collected**. One who counts the counters as collected data declares Device ID (the push token, under its HMAC), not linked to the user and not used for tracking, for App Functionality, in App Store Connect and in all five manifests. With request logs kept, the answer must be reassessed.
+
+The usage strings: the camera (scanning the pairing QR code, and photos to send), the microphone and speech recognition (dictation, recognized on the device), Face ID (the app lock and approvals), and the local network, with `NSBonjourServices` `_rca._tcp`. Photos are picked with the system picker, which runs outside the app and needs no permission, and the app never saves to the photo library, so it has neither photo library usage string.
+
+### Export compliance
+
+The app has `ITSAppUsesNonExemptEncryption` set to `YES`. Besides Apple's CryptoKit (the handshake, the channel, sealed messages: P-256 ECDH and ECDSA, HKDF-SHA256, AES-256-GCM, HPKE), it contains encryption of its own: rca-rtc implements DTLS for the internet path's data channel, with its own ciphers. All of it uses standard algorithms, for the app's own communication.
+
+The answers in App Store Connect:
+
+- The app uses encryption: yes.
+- The algorithms: "Standard encryption algorithms instead of, or in addition to, using or accessing the encryption within Apple's operating system". None are proprietary.
+- Availability in France: distribution there needs a French encryption declaration uploaded to App Store Connect; without one, leave France out of the app's availability.
+
+If the publisher confirms that the finished app meets the EAR's mass-market criteria and is eligible for License Exception ENC under §740.17(b)(1), it is mass-market encryption software (ECCN 5D992.c) that needs no classification request and, since 2021, no annual self-classification report. Without an `ITSEncryptionExportComplianceCode` (which Apple issues only for approved documentation), each new build asks these questions again in App Store Connect. This is the project's understanding, not legal advice: check Apple's current questions and the regulations before submitting.
+
+### The Mac app
+
+```sh
+DEVELOPMENT_TEAM=<team ID> RCA_DEVELOPER_ID='Developer ID Application: <name> (<team ID>)' \
+RCA_MAC_PROFILE='<profile name>' NOTARY_PROFILE=<profile name> RCA_BUILD_NUMBER=<n> \
+  mac/scripts/release.sh                  # mac/build/release/RCA-for-Mac-<version>-<build>.zip
+```
+
+| Variable | |
+| --- | --- |
+| `DEVELOPMENT_TEAM` | Required. Your team ID |
+| `RCA_DEVELOPER_ID` | Required. The signing identity, as `security find-identity -v -p codesigning` lists it; it must be a Developer ID Application identity of that team, in the keychain |
+| `RCA_MAC_PROFILE` | Required. The name of the Developer ID provisioning profile with Push Notifications |
+| `NOTARY_PROFILE` | Required. The `notarytool` keychain profile |
+| `RCA_BUILD_NUMBER` | The build number (`CFBundleVersion`) |
+
+The script builds the universal daemon (`mac/scripts/build-universal-daemon.sh`, which needs the Rust targets `aarch64-apple-darwin` and `x86_64-apple-darwin`) and checks that it is a release build without the end-to-end switch (`scripts/check-release-build.sh`; the build phase also fails a Release build with one). It archives the Release configuration, signed with the Developer ID identity, the profile, the hardened runtime and a secure timestamp: the daemon in `Contents/Helpers/rca` first, then the app. It checks that the signature verifies, that both executables have the hardened runtime, a Developer ID signature of the team and a timestamp, that neither has `get-task-allow`, that the app's `aps-environment` is `production` and that the profile is embedded. Then it submits a zip of the app with `xcrun notarytool submit --keychain-profile "$NOTARY_PROFILE" --wait`, staples the ticket to the app (`xcrun stapler staple`, then `validate`), checks that Gatekeeper accepts it, and zips the stapled app with its SHA-256.
+
+Gatekeeper's verdicts, with `spctl -a -t exec -vv "RCA for Mac.app"`:
+
+| Build | Verdict |
+| --- | --- |
+| Notarized and stapled | `accepted`, `source=Notarized Developer ID` (also offline, from the stapled ticket) |
+| Developer ID, not notarized | `rejected`, `source=Unnotarized Developer ID` |
+| Ad hoc, or unsigned | `rejected` |
+
+`mac/scripts/release.sh --local-check` needs no account. It builds the same Release app unsigned, with the universal daemon if `mac/build/daemon/rca` is one and otherwise a release daemon for this Mac, signs it ad hoc with the hardened runtime and the release entitlements, and runs the checks that don't need Developer ID: the signature verifies with `codesign --verify --deep --strict`, both executables have the hardened runtime, neither has `get-task-allow`, the APNs environment is production, and the daemon has no end-to-end switch. It shows what `spctl` says, which for an ad hoc signature is `rejected`.

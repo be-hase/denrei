@@ -548,11 +548,11 @@ final class KeyboardLanguage {
         }
     }
 
+    /// Before a keyboard is used in the app, the first of the user's preferred languages (the
+    /// list of active keyboards isn't read: it is an API that needs a declared reason).
     var locale: Locale {
         if let language { return Locale(identifier: language) }
-        if let first = UITextInputMode.activeInputModes.first?.primaryLanguage, first != "dictation", first != "emoji" {
-            return Locale(identifier: first)
-        }
+        if let first = Locale.preferredLanguages.first { return Locale(identifier: first) }
         return Locale.current
     }
 }

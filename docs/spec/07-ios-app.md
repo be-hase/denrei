@@ -88,7 +88,7 @@ On-device speech recognition with `SpeechAnalyzer` and `SpeechTranscriber` (iOS 
 - An interruption (a call, the input route lost, a microphone connected or disconnected, the audio engine reconfigured) ends dictation: what was heard goes into the composer for review, and the reason is shown.
 - An instruction whose result was lost (the channel dropped after it was handed over) is sent again, unchanged, with the same `command_id` and `sent_at`, so the Mac runs it once.
 - Vocabulary: when a session is opened, the app asks the daemon for `vocab.get` ([05-protocol](05-protocol.md#vocabulary)); in the launch sheet, for the chosen directory (`path`), and dictation goes into the first prompt. The daemon returns up to 500 terms: file and directory names from `git ls-files`, identifiers from recently mirrored diffs, and branch names. The app passes them to the analyzer as contextual strings (`AnalysisContext`), which helps with mixed Japanese and code terms.
-- The recognition language follows the setting. When it is automatic, the keyboard's current language decides.
+- The recognition language follows the setting. When it is automatic, the language of the keyboard last used in the app decides, and before one is used, the user's first preferred language.
 - Audio never leaves the device.
 
 ## Reading replies aloud
