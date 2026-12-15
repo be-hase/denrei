@@ -449,10 +449,9 @@ struct NewSessionView: View {
         } else {
             // The refusal shows (the alert) until acknowledged. What is being written stays
             // as it is.
-            if !editing, let request = settled.request {
-                restore(UnansweredLaunch(request: request))
-                if settled.attachmentsRefused == true { images.forgetUploads() }
-            }
+            if !editing, let request = settled.request { restore(UnansweredLaunch(request: request)) }
+            // Its images are no longer taken as uploaded, also by a form being changed.
+            if settled.attachmentsRefused == true, let ids = settled.request?.attachments { images.forgetUploads(ids) }
             editing = false
         }
     }

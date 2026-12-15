@@ -80,8 +80,8 @@ struct Composer: View {
             Task {
                 let text = await voice.stop()
                 guard !text.isEmpty else { return }
-                // Typed or added meanwhile, or the headphones gone: to review instead.
-                take(text, send: pristine && AudioRoute.headphones)
+                // Typed or added meanwhile, or the headset gone: to review instead.
+                take(text, send: pristine && voice.handsFreeIntact)
             }
         }
         Task { await voice.start(language: Settings.shared.voiceLanguage, watchSilence: true) }

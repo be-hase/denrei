@@ -205,6 +205,11 @@ final class ImageDraft {
         for chip in chips { chip.forgetUpload() }
     }
 
+    /// Those of `ids` only (a request refused for them), others staying as they are.
+    func forgetUploads(_ ids: [String]) {
+        for chip in chips where chip.uploadedID.map(ids.contains) == true { chip.forgetUpload() }
+    }
+
     static func describe(_ failure: ImagePreparation.Failure) -> String {
         switch failure {
         case .unreadable: String(localized: "This image can't be read.")

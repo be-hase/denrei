@@ -253,6 +253,15 @@ struct AttachmentTests {
         await #expect(throws: AttachmentTransfer.Failure.badAnswer("attach.chunk")) {
             try await upload { _ in Self.result(["received": .integer(Int64(data.count + 1))]) }
         }
+        // More than was sent is asked again with attach.begin, a few times at most.
+        let claims = Counter()
+        await #expect(throws: AttachmentTransfer.Failure.badAnswer("attach.chunk")) {
+            try await upload { _ in
+                _ = claims.next()
+                return Self.result(["received": .integer(Int64(data.count))])
+            }
+        }
+        #expect(claims.next() == 4)
         // Sent back again and again: a few times at most.
         let calls = Counter()
         await #expect(throws: AttachmentTransfer.Failure.badAnswer("attach.chunk")) {

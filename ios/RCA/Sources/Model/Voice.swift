@@ -47,6 +47,11 @@ final class VoiceInput {
     private var lease: AudioRoute.Lease?
     /// The microphone is on (from just before the analyzer starts).
     private var capturing = false
+    /// Set, from any thread, once this run's audio can't be trusted for hands-free: the
+    /// headset went, the audio was interrupted or the engine's configuration changed.
+    private var broken = Latch()
+    /// The last stop's run kept its headset to the end (hands-free may send what it heard).
+    private(set) var handsFreeIntact = false
     /// Moves on with every start, so a stale start or stop can't touch a newer one.
     private var generation = 0
 
@@ -114,7 +119,9 @@ final class VoiceInput {
             voiceHeard = heard
             textChanged = .now
             capturing = true
-            watchRoute(generation, headset: watchSilence)
+            let broken = Latch()
+            self.broken = broken
+            watchRoute(generation, headset: watchSilence, engine: engine, broken: broken)
             results = Task { [weak self] in
                 do {
                     for try await result in transcriber.results {
@@ -167,6 +174,8 @@ final class VoiceInput {
         await results?.value
         guard generation == self.generation else { return "" }
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Before the session is let go, while its route is this run's.
+        handsFreeIntact = !broken.isSet && AudioRoute.headset
         await teardown()
         state = .idle
         return text
@@ -211,9 +220,11 @@ final class VoiceInput {
 
     /// An interruption (a call, Siri) ends listening; so does, hands-free, any change that
     /// leaves no headset, so that the phone's own microphone never takes over.
-    private func watchRoute(_ generation: Int, headset: Bool) {
+    private func watchRoute(_ generation: Int, headset: Bool, engine: AVAudioEngine, broken: Latch) {
         let center = NotificationCenter.default
+        // Latched where it is posted, so that nothing is sent on this run meanwhile.
         let end: @Sendable () -> Void = { [weak self] in
+            broken.set()
             Task { @MainActor in
                 guard let self, self.generation == generation else { return }
                 self.cancel()
@@ -222,10 +233,11 @@ final class VoiceInput {
         routeWatch = [
             center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: nil) { _ in end() },
             center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: nil) { _ in
-                guard headset else { return }
-                Task { @MainActor in
-                    if !AudioRoute.headset { end() }
-                }
+                if headset, !AudioRoute.headset { end() }
+            },
+            // The engine stopped for a new route: hands-free would take the gap for a pause.
+            center.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { _ in
+                if headset { end() }
             },
         ]
     }
@@ -237,8 +249,11 @@ final class VoiceInput {
                 try? await Task.sleep(for: .milliseconds(250))
                 guard let self, self.generation == generation, self.state == .listening else { return }
                 let said = !self.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                // Quiet in the audio and in what is recognized (which may lag behind).
+                // Quiet in the audio and in what is recognized (which may lag behind), with
+                // the audio still coming through the headset.
                 let last = max(self.voiceHeard.last ?? started, self.textChanged)
+                let flowing = self.voiceHeard.lastBuffer.map { ContinuousClock.now - $0 < .milliseconds(500) } ?? false
+                guard !self.broken.isSet, AudioRoute.headset, flowing else { continue }
                 if said, ContinuousClock.now - last >= Self.silence {
                     self.onSilence?()
                     return
@@ -272,26 +287,41 @@ enum VoiceError: Error, CustomStringConvertible {
     }
 }
 
+/// A flag set once, from any thread.
+final class Latch: Sendable {
+    private let lock = OSAllocatedUnfairLock(initialState: false)
+    nonisolated init() {}
+    nonisolated var isSet: Bool { lock.withLock { $0 } }
+    nonisolated func set() { lock.withLock { $0 = true } }
+}
+
 /// When the microphone last picked up something as loud as a voice.
 final class VoiceActivity: Sendable {
     private struct Heard {
         var last: ContinuousClock.Instant?
+        /// When audio last came at all.
+        var buffer: ContinuousClock.Instant?
         /// The level of the room, in dBFS: follows quiet at once, noise slowly.
         var floor: Float?
     }
 
     private let lock = OSAllocatedUnfairLock(initialState: Heard())
     /// How far above the room's level a voice is (dB), and the least a voice is (dBFS).
-    nonisolated static let margin: Float = 10
+    nonisolated static let margin: Float = 6
     nonisolated static let least: Float = -60
 
     nonisolated init() {}
 
     nonisolated var last: ContinuousClock.Instant? { lock.withLock { $0.last } }
+    nonisolated var lastBuffer: ContinuousClock.Instant? { lock.withLock { $0.buffer } }
 
     nonisolated func hear(_ buffer: AVAudioPCMBuffer) {
-        guard let level = Self.level(buffer) else { return }
-        lock.withLock { Self.hear(level, at: .now, in: &$0.floor, last: &$0.last) }
+        let now = ContinuousClock.now
+        let level = Self.level(buffer)
+        lock.withLock {
+            $0.buffer = now
+            if let level { Self.hear(level, at: now, in: &$0.floor, last: &$0.last) }
+        }
     }
 
     /// One buffer's level: a voice if well above the room's.
@@ -300,8 +330,8 @@ final class VoiceActivity: Sendable {
     ) {
         let room = floor ?? level
         if level > max(room + margin, least) { last = now }
-        // Down to a quieter room at once; up by a little per buffer (about 0.5 dB a second).
-        floor = level < room ? level : room + 0.04
+        // Down to a quieter room at once; up by a little per buffer (about 1 dB a second).
+        floor = level < room ? level : room + 0.1
     }
 
     /// The buffer's RMS level in dBFS (its first channel), when it is float audio.
@@ -404,24 +434,25 @@ enum AudioRoute {
     /// What is reading aloud: stopped before listening takes the session.
     private static weak var reader: ReplyReader?
 
+    /// The session for listening; nothing changes hands if it can't be had.
     static func forRecording() throws -> Lease {
         reader?.stop()
-        let lease = Lease()
-        holder = lease
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.playAndRecord, mode: .default,
                                 options: [.duckOthers, .defaultToSpeaker, .allowBluetoothHFP, .allowBluetoothA2DP])
         try session.setActive(true)
+        let lease = Lease()
+        holder = lease
         return lease
     }
 
     static func forSpeaking(_ reader: ReplyReader) throws -> Lease {
-        let lease = Lease()
-        holder = lease
-        self.reader = reader
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
         try session.setActive(true)
+        let lease = Lease()
+        holder = lease
+        self.reader = reader
         return lease
     }
 
@@ -433,14 +464,14 @@ enum AudioRoute {
 
     /// A headset is both what is heard and what hears: hands-free never uses the phone's
     /// own microphone or speaker.
-    static var headset: Bool {
+    nonisolated static var headset: Bool {
         headphones && AVAudioSession.sharedInstance().currentRoute.inputs.contains {
             [.headsetMic, .bluetoothHFP, .bluetoothLE, .usbAudio].contains($0.portType)
         }
     }
 
     /// Headphones (wired, Bluetooth or USB) are what the audio goes to.
-    static var headphones: Bool {
+    nonisolated static var headphones: Bool {
         AVAudioSession.sharedInstance().currentRoute.outputs.contains {
             [.headphones, .bluetoothA2DP, .bluetoothHFP, .bluetoothLE, .usbAudio].contains($0.portType)
         }
@@ -467,7 +498,9 @@ final class ReplyReader: NSObject, AVSpeechSynthesizerDelegate {
         let text = SpokenText.from(markdown: markdown)
         guard !text.isEmpty else { return }
         synthesizer.stopSpeaking(at: .immediate)
-        lease = try? AudioRoute.forSpeaking(self)
+        // Not without the audio session (a call, or listening took it).
+        guard let lease = try? AudioRoute.forSpeaking(self) else { return }
+        self.lease = lease
         let utterance = AVSpeechUtterance(string: text)
         // The voice of the text's language when it can tell, otherwise the device's.
         if let language = NLLanguageGuess.language(of: text) {
