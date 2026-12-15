@@ -45,7 +45,9 @@ struct LaunchTests {
                 // Ended, but what it started couldn't be stopped: End stays, to try again.
                 Self.launchEvent(seq: 6, #""launch":"k5","state":"ended","session":"claude:s""#),
                 Data(#"{"t":"event","s":"claude:s","seq":3,"at":1,"kind":"notice","level":"warn","code":"launch.stop_failed","text":"rca couldn't stop the Claude session this launch started (x). End tries again; it can also be ended at the PC."}"#.utf8),
-                Data(#"{"t":"event","s":"","seq":7,"at":1,"kind":"notice","level":"warn","code":"launch.stop_failed","text":"rca couldn't stop the codex exec this launch started (y)."}"#.utf8),
+                // Recent: shown. (One older than a day isn't.)
+                Data(#"{"t":"event","s":"","seq":7,"at":\#(Date.now.unixMilliseconds),"kind":"notice","level":"warn","code":"launch.stop_failed","text":"rca couldn't stop the codex exec this launch started (y)."}"#.utf8),
+                Data(#"{"t":"event","s":"","seq":8,"at":1,"kind":"notice","level":"warn","code":"launch.stop_failed","text":"old"}"#.utf8),
             ])
         connected(hosts, daemon)
         let host = hosts.connection
@@ -64,6 +66,8 @@ struct LaunchTests {
         #expect(host.launches["k5"]?.state == .ended && host.launches["k5"]?.session == "claude:s")
         #expect(host.sessions["claude:s"]?.stopFailed == true && host.sessions["claude:s"]?.endable(in: host) == true)
         #expect(host.hostNotices.first?.level == .warn)
+        host.dismissNotice(7)
+        #expect(host.hostNotices.isEmpty)
         // Disconnected (rc off), so not in welcome.launches, yet still running: End stays.
         #expect(host.launches["k9"] == nil && host.sessions["claude:r"]?.endable(in: host) == true)
     }

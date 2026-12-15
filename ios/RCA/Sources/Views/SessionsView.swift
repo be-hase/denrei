@@ -50,7 +50,7 @@ struct SessionsView: View {
                     ForEach(host.hostNotices) { notice in
                         Label(notice.text, systemImage: notice.level == .warn ? "exclamationmark.triangle" : "info.circle")
                             .swipeActions {
-                                Button("Dismiss") { host.hostNotices.removeAll { $0.id == notice.id } }
+                                Button("Dismiss") { host.dismissNotice(notice.id) }
                             }
                     }
                 }
@@ -113,7 +113,7 @@ struct SessionsView: View {
                 }
                 // Offline too when a launch is kept unanswered or its refusal unread.
                 Button("New Session", systemImage: "plus") { newSession = true }
-                    .disabled(host.state != .online && host.unansweredLaunch == nil && host.settledLaunch == nil)
+                    .disabled(host.state != .online && host.unansweredLaunch == nil && host.settledLaunch?.refusal == nil)
             }
         }
         .sheet(isPresented: $newSession) {

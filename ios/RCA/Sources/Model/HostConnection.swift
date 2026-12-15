@@ -32,8 +32,12 @@ final class HostConnection: Identifiable {
     /// a replayed event can't make another one active again.
     private var welcomedLaunches: Set<String> = []
     private var startedSinceWelcome: Set<String> = []
-    /// Host-wide notices, until dismissed.
-    var hostNotices: [HostNotice] = []
+    /// Host-wide notices of the last day, until dismissed.
+    private(set) var hostNotices: [HostNotice] = []
+    /// Those dismissed (the latest 100), so a replay doesn't bring them back.
+    private var dismissedNotices: [Int64] = [] {
+        didSet { UserDefaults.standard.set(dismissedNotices, forKey: "hostNoticesDismissed." + id) }
+    }
     /// Launches this device started that failed, until their reason was seen (`LaunchView`).
     var unseenFailures: Set<String> { Set(unseenFailureRecords.keys) }
     /// What they showed, kept across restarts of the app (also one offline).
@@ -144,6 +148,7 @@ final class HostConnection: Identifiable {
         unansweredLaunch = UnansweredLaunch.stored(UnansweredLaunch.key(host: id))
         startedHere = UserDefaults.standard.stringArray(forKey: "launchesStartedHere." + id) ?? []
         seenFailures = UserDefaults.standard.stringArray(forKey: "launchFailuresSeen." + id) ?? []
+        dismissedNotices = (UserDefaults.standard.array(forKey: "hostNoticesDismissed." + id) as? [Int64]) ?? []
         for failure in [UnseenFailure].stored(UnseenFailure.key(host: id)) ?? [] {
             unseenFailureRecords[failure.id] = failure
             launches[failure.id] = failure.launch
@@ -504,9 +509,13 @@ final class HostConnection: Identifiable {
                 switch e.body {
                 case .launchUpdated(let launch):
                     applyLaunch(launch)
-                case let .notice(level, _, text) where !replaying:
-                    // About a launch not bound to a session (one that couldn't be stopped).
-                    hostNotices.append(HostNotice(id: e.seq, level: level, text: text))
+                case let .notice(level, _, text):
+                    // About a launch not bound to a session (one that couldn't be stopped);
+                    // replayed too, when recent.
+                    let recent = Date.now.unixMilliseconds - e.at < 24 * 3600 * 1000
+                    if recent, !dismissedNotices.contains(e.seq), !hostNotices.contains(where: { $0.id == e.seq }) {
+                        hostNotices.append(HostNotice(id: e.seq, level: level, text: text))
+                    }
                 default:
                     break
                 }
@@ -810,8 +819,14 @@ final class HostConnection: Identifiable {
     }
 
     /// The result of the unanswered launch, come after its wait was given up.
+    func dismissNotice(_ id: Int64) {
+        hostNotices.removeAll { $0.id == id }
+        if !dismissedNotices.contains(id) { dismissedNotices = Array((dismissedNotices + [id]).suffix(100)) }
+    }
+
     /// What was kept about launches, when the host is forgotten.
     func forgetLaunches() {
+        dismissedNotices = []
         startedHere = []
         seenFailures = []
         unseenFailureRecords = [:]

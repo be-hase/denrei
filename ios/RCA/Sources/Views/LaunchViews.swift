@@ -34,8 +34,14 @@ struct NewSessionView: View {
     @State private var prompt = ""
     @State private var launching = false
     @State private var error: String?
-    /// Whether the alert is up: for the transport error or the kept refusal, one at a time.
-    @State private var alerting = false
+    /// What the alert shows: the kept refusal or a send error, one at a time.
+    @State private var shownAlert: ShownAlert?
+
+    private struct ShownAlert: Equatable {
+        var text: String
+        /// The command of the kept refusal it shows; nil for an error.
+        var refusal: String?
+    }
     /// Changing the unanswered launch in the form. It stays kept on the host until another
     /// request is sent: one sent unchanged keeps its command id, so the Mac doesn't start it
     /// twice.
@@ -49,7 +55,12 @@ struct NewSessionView: View {
     }
 
     /// What the alert tells: the kept refusal first, then an error.
-    private var alerted: String? { host.settledLaunch?.refusal ?? error }
+    private var alerted: ShownAlert? {
+        if let settled = host.settledLaunch, let refusal = settled.refusal {
+            return ShownAlert(text: refusal, refusal: settled.commandID)
+        }
+        return error.map { ShownAlert(text: $0) }
+    }
 
     /// The choices can't change while a launch is under way or unanswered: Launch sends the
     /// unanswered one again.
@@ -153,8 +164,13 @@ struct NewSessionView: View {
             }
             .onChange(of: host.settledLaunch, initial: true) { _, settled in
                 // The answer to a launch whose wait was given up (also while this was closed):
-                // a send under way takes it when it ends.
+                // a send under way takes it when it ends. A launch not known here yet (the
+                // app restarted, the Mac not reached) waits until it can be opened.
                 guard let settled, !launching else { return }
+                if let id = settled.launch, host.launches[id] == nil,
+                   !host.sessions.values.contains(where: { $0.summary.launchID == id }) {
+                    return
+                }
                 show(settled)
             }
             .onChange(of: selected) { _, c in
@@ -166,24 +182,16 @@ struct NewSessionView: View {
             }
             // A refusal is kept on the host until acknowledged here, so a sheet closed by the
             // lock (or the app ended) shows it again when opened.
-            .alert("Couldn't launch", isPresented: $alerting) {
-                Button("OK") {
-                    // What it showed is acknowledged; anything else comes next.
-                    if let refusal = host.settledLaunch?.refusal, refusal == alerted {
-                        host.settledLaunch = nil
-                    } else {
-                        error = nil
-                    }
-                }
-            } message: {
-                Text(alerted ?? "")
+            .alert("Couldn't launch", isPresented: Binding(
+                get: { shownAlert != nil },
+                set: { if !$0 { acknowledge() } }
+            ), presenting: shownAlert) { _ in
+                Button("OK") {}
+            } message: { shown in
+                Text(shown.text)
             }
-            .onChange(of: alerted, initial: true) { _, text in
-                if text != nil, !alerting { alerting = true }
-            }
-            .onChange(of: alerting) { _, up in
-                // Dismissed with something else still to tell: up again.
-                if !up, alerted != nil { Task { alerting = true } }
+            .onChange(of: alerted, initial: true) { _, next in
+                if shownAlert == nil { shownAlert = next }
             }
         }
     }
@@ -323,6 +331,19 @@ struct NewSessionView: View {
                 self.error = LaunchRefusal.text(error)
             }
         }
+    }
+
+    /// The alert shown was acknowledged: what it showed is done with, and anything else to
+    /// tell comes next.
+    private func acknowledge() {
+        guard let shown = shownAlert else { return }
+        if let command = shown.refusal {
+            if host.settledLaunch?.commandID == command { host.settledLaunch = nil }
+        } else if error == shown.text {
+            error = nil
+        }
+        shownAlert = nil
+        if let next = alerted { Task { shownAlert = next } }
     }
 
     /// A late answer to the unanswered launch, as if it came in time.
@@ -593,10 +614,13 @@ struct LaunchedListView: View {
                 : launch.agent.displayName
             items.append(Item(target: .launch(launch.id), title: title, detail: detail))
         }
-        for s in host.sessions.values
-        where s.summary.surface == .launched && s.summary.status != .closed && !covered.contains(s.id) {
-            if let id = s.summary.launchID, let launch = host.launches[id], !launch.active { continue }
-            items.append(Item(target: .session(s.id), title: s.title, detail: s.summary.agent.displayName))
+        // Sessions End is still offered for (a launch this device doesn't know, or one whose
+        // stop failed).
+        for s in host.sessions.values where !covered.contains(s.id) && s.endable(in: host) {
+            let detail = s.stopFailed
+                ? String(localized: "\(s.summary.agent.displayName) · couldn't be stopped")
+                : s.summary.agent.displayName
+            items.append(Item(target: .session(s.id), title: s.title, detail: detail))
         }
         return items.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     }
