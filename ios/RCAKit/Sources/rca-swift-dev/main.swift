@@ -53,8 +53,8 @@
 //       keeps its id (<dir>/alerts-seen.json) and the verified record its actions act on
 //       (<dir>/alerts), and prints how it shows as one JSON line: title, body, thread,
 //       category, level, sound, key (the record's), the actions the Content Extension offers,
-//       and what the record binds them to (approval: n, digest, complete; turn: epoch,
-//       after_seq, running). Exits non-zero, printing {"generic": true, "why": ...}, when it
+//       and what the record binds them to (approval: n, digest, complete, diff_partial,
+//       session_rules as lines; turn: epoch, after_seq, running). Exits non-zero, printing {"generic": true, "why": ...}, when it
 //       would keep the gateway's generic text.
 //   rca-swift-dev act <push-json> <allow|allow_session|deny|reply|stop> --dir <dir>
 //                 [--text <reply>] [--gateway <url>]

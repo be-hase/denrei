@@ -72,6 +72,11 @@ struct ApprovalDetail: View {
                             .font(.caption.monospaced())
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
+                    if approval.diffPartial == true {
+                        Label("Diff incomplete: it doesn't show the whole change", systemImage: "exclamationmark.triangle.fill")
+                            .font(.footnote.bold())
+                            .foregroundStyle(.orange)
+                    }
                     if let diff = approval.diff {
                         DiffText(diff: diff)
                     }
@@ -80,8 +85,15 @@ struct ApprovalDetail: View {
                     Text(approval.input.prettyJSON)
                         .font(.caption.monospaced())
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    if !approval.complete {
-                        Text("The full request isn't in this notification. Open rca to see it and answer.")
+                    if approval.complete {
+                        let rules = SessionRules.lines(approval.sessionRules)
+                        if !rules.isEmpty {
+                            Text("Allow for This Session also allows, until the session ends: \(rules.joined(separator: ", "))")
+                                .font(.caption)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    } else {
+                        Text("Not all of this request is shown here, so it can't be allowed from the notification. Open rca to see it and answer, or deny it.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 } else {

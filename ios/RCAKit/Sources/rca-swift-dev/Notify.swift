@@ -44,7 +44,10 @@ func notify(_ text: String, dir: String) {
         out["category"] = p.category
         out["level"] = p.level?.rawValue
         if let approval = p.record?.approval {
-            out["approval"] = ["n": approval.n, "digest": approval.digest, "complete": approval.complete]
+            out["approval"] = [
+                "n": approval.n, "digest": approval.digest, "complete": approval.complete,
+                "diff_partial": approval.diffPartial ?? false, "session_rules": SessionRules.lines(approval.sessionRules),
+            ]
         }
         if let turn = p.record?.turn {
             out["turn"] = ["epoch": turn.epoch, "after_seq": turn.afterSeq, "running": turn.running]

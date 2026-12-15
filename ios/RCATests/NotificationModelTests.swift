@@ -63,17 +63,45 @@ struct NotificationModelTests {
         #expect(daemon.commands(on: 0, op: "approval.decide").isEmpty)
     }
 
+    @Test func aRefusalOrAMessageReachesTheUserAndNothingIsRetried() async throws {
+        let hosts = FakeHosts()
+        let daemon = try await LoopbackDaemon(
+            hostKey: hosts.hostKey, device: hosts.device.signing.publicKey, welcome: welcome, answering: true,
+            afterCaughtUp: [
+                Data(#"{"t":"result","command_id":"changed","ok":false,"code":"changed","message":"the request changed"}"#.utf8),
+                Data(#"{"t":"result","command_id":"stop","ok":true,"message":"nothing is running"}"#.utf8),
+                Data(#"{"t":"result","command_id":"quiet","ok":true}"#.utf8),
+            ])
+        let outbox = Outbox(url: dir.appending(path: "outbox.json"))
+        let old = Date.now.unixMilliseconds - OutboxEntry.staleAfter - 1000
+        for (id, n) in [("changed", Int64(4)), ("stop", 5), ("quiet", 6)] {
+            #expect(try outbox.add(entry(id, host: hosts.connection.id, createdMS: old, n: n)))
+        }
+        var told: [(String, CommandResult)] = []
+        hosts.connection.outbox = outbox
+        hosts.connection.outboxSettled = { entry, result in told.append((entry.commandID, result)) }
+        connected(hosts, daemon)
+        hosts.connection.start()
+        defer { hosts.connection.stop() }
+        #expect(await eventually { outbox.entries.isEmpty })
+        #expect(told.map(\.0) == ["changed", "stop"])
+        #expect(told.first?.1.code == "changed" && told.last?.1.message == "nothing is running")
+        #expect(daemon.commands(on: 0, op: "approval.decide").isEmpty)
+    }
+
     @Test func leavingTheForegroundTellsTheMacBeforeTheChannelCloses() async throws {
         let hosts = FakeHosts()
         let daemon = try await LoopbackDaemon(
             hostKey: hosts.hostKey, device: hosts.device.signing.publicKey, welcome: welcome, answering: true)
         connected(hosts, daemon)
         hosts.connection.start()
-        #expect(await eventually { hosts.connection.state == .online })
+        // In the foreground once caught up, said at once.
+        #expect(await eventually { daemon.commands(on: 0, op: "app.state").count == 1 })
+        #expect(daemon.commands(on: 0, op: "app.state").first?["foreground"] == .bool(true))
         await hosts.connection.stop()?.value
         #expect(await eventually { daemon.ended(0) })
-        let states = daemon.commands(on: 0, op: "app.state")
-        #expect(states.count == 1 && states.first?["foreground"] == .bool(false))
+        let states = daemon.commands(on: 0, op: "app.state").map { $0["foreground"] }
+        #expect(states == [.bool(true), .bool(false)])
     }
 
     @Test func preferencesGoToTheMacWhenItStoredOthers() async throws {

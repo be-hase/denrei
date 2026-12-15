@@ -15,7 +15,10 @@ It checks that both tokens get bound through challenge pushes, that pairing exch
 push addresses, that the daemon opens a sealed push from the device and answers it with a
 sealed push to the device, and that it ignores a tampered push, a replayed one and one from
 a revoked device. Then a session (driven through its hooks, as Claude Code would) asks for
-an approval: the device gets a sealed alert, answers Allow with a sealed push, the hook gets
+an approval: the device gets a sealed alert, which it shows as its Notification Service
+Extension does (`rca-swift-dev notify`: the text, thread and actions, from the verified
+alert only once), answers Allow from it as the app does (`rca-swift-dev act`: the command
+comes from the verified record, through the device outbox, as a sealed push), the hook gets
 the allow, and the device's notification is replaced by a quiet withdrawal. The fake checks
 every P-256 signature a real gateway checks.
 
@@ -360,6 +363,17 @@ class Device:
         r = self.run("receive", json.dumps(payload), check=False)
         return json.loads(r.stdout) if r.returncode == 0 else None
 
+    def notify(self, payload):
+        """Handles an alert as the Notification Service Extension does: how it shows, or
+        {"generic": true, ...} when it keeps the gateway's text."""
+        r = self.run("notify", json.dumps(payload), check=False)
+        return json.loads(r.stdout)
+
+    def act(self, payload, action, *extra):
+        """Takes an action on an alert `notify` kept, as the app does, through the gateway."""
+        r = self.run("act", json.dumps(payload), action, "--gateway", self.gateway.url, *extra, check=False)
+        return json.loads(r.stdout)
+
     def acks(self, seconds):
         """The `address.ack` messages pushed to the device within `seconds`. Other pushes
         (such as the host's `host.address`) are taken in, as the app would."""
@@ -598,7 +612,9 @@ def main(work):
         tool = {"tool_name": "Bash", "tool_input": {"command": "make dist"}}
         hook(daemon, "PreToolUse", {**tool, "tool_use_id": "t1"})
         asked = len(gateway.requests)
-        approval = Hook(daemon, "PermissionRequest", {**tool, "permission_suggestions": []})
+        rule = {"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": "make dist"}],
+                "behavior": "allow", "destination": "localSettings"}
+        approval = Hook(daemon, "PermissionRequest", {**tool, "permission_suggestions": [rule]})
 
         alert_payload = gateway.take(device.token, 10)
         assert alert_payload is not None, "no alert pushed to the device"
@@ -617,8 +633,17 @@ def main(work):
         assert alert["t"] == "alert" and alert["kind"] == "approval" and alert["complete"] is True, alert
         assert alert["title"] == "Claude · project needs approval", alert
         assert event["kind"] == "approval.requested" and event["input"] == {"command": "make dist"}, event
+        assert event["session_rules"] == [{**rule, "destination": "session"}], event
         assert device.receive(alert_payload) is None, "a replayed alert opened again"
-        print("the approval reached the device as a sealed time-sensitive alert, without actions until it is opened")
+        shown = device.notify(alert_payload)
+        assert shown.get("generic") is not True, shown
+        assert shown["title"] == alert["title"] and shown["thread"] == thread, (shown, thread)
+        assert shown["category"] == "RCA_APPROVAL" and shown["level"] == "time-sensitive", shown
+        assert shown["approval"]["digest"] == event["digest"] and shown["approval"]["complete"] is True, shown
+        assert shown["approval"]["session_rules"] == ["Bash(make dist)"], shown
+        assert shown["actions"] == ["allow", "allow_session", "deny"], shown
+        assert device.notify(alert_payload).get("generic") is True, "a replayed alert showed again"
+        print("the approval reached the device as a sealed time-sensitive alert, shown with its actions once verified")
 
         # A decision for another input than the one shown is refused; the one shown is taken.
         decide = {"t": "cmd", "op": "approval.decide", "s": event["s"], "n": event["n"], "decision": "allow"}
@@ -628,14 +653,18 @@ def main(work):
             while command_result(work, "e2e-wrong-digest") is None:
                 time.sleep(0.1)
         assert command_result(work, "e2e-wrong-digest")["code"] == "changed"
-        device.send({**decide, "command_id": "e2e-allow", "digest": event["digest"]})
+        acted = device.act(alert_payload, "allow")
+        assert acted["ok"] is True, acted
+        allow_id = acted["command_id"]
+        again = device.act(alert_payload, "deny")
+        assert again == {"ok": False, "error": "already answered from this device"}, again
         with deadline(10, "the hook to get the allow"):
             answer = approval.reply(10)
         approval.close()
         assert answer["type"] == "result", answer
         assert answer["output"]["hookSpecificOutput"]["decision"]["behavior"] == "allow", answer
-        assert command_result(work, "e2e-allow")["ok"] is True
-        print("the device's Allow, sent as a sealed push bound to the input's digest, answered the hook")
+        assert command_result(work, allow_id)["ok"] is True
+        print("the device's Allow, taken from its verified alert as a sealed push bound to the digest, answered the hook")
 
         # The approval's notification is replaced by a quiet one saying what happened.
         withdrawal_payload = gateway.take(device.token, 20)
@@ -646,6 +675,9 @@ def main(work):
         withdrawal = device.receive(withdrawal_payload)
         assert withdrawal["kind"] == "approval.resolved" and withdrawal["body"] == "Allowed from e2e-device", withdrawal
         assert withdrawal["event"]["decision"] == "allow", withdrawal
+        shown = device.notify(withdrawal_payload)
+        assert shown["body"] == withdrawal["body"] and shown["thread"] == thread, shown
+        assert shown["level"] == "passive" and shown["sound"] is False and "category" not in shown, shown
         print("the notification was replaced by a passive withdrawal: " + withdrawal["body"])
         print("push e2e: ok")
     finally:

@@ -151,8 +151,12 @@ public struct AlertRecord: Codable, Sendable, Equatable {
         public var tool: String
         public var summary: String
         public var input: JSONValue
+        /// What Allow for this session adds (Claude), if anything.
+        public var sessionRules: JSONValue?
         public var digest: String
         public var diff: String?
+        /// The diff doesn't show the whole change.
+        public var diffPartial: Bool?
         public var command: String?
         /// The directory the tool would run in, when the agent sends it.
         public var cwd: String?
@@ -164,6 +168,8 @@ public struct AlertRecord: Codable, Sendable, Equatable {
 
         enum CodingKeys: String, CodingKey {
             case n, tool, summary, input, digest, diff, command, cwd, options, complete
+            case sessionRules = "session_rules"
+            case diffPartial = "diff_partial"
             case waitUntil = "wait_until"
         }
     }
@@ -248,10 +254,11 @@ public enum AlertPlan {
                 p.category = AlertCategory.approvalOpen
                 return p
             }
-            let complete = alert.complete && request.displayable
+            // All of it is here and shown: what Allow would allow.
+            let complete = alert.complete && request.displayable && !request.diffPartial
             record.approval = AlertRecord.Approval(
-                n: request.n, tool: request.tool, summary: request.summary, input: request.input, digest: digest,
-                diff: request.diff, command: request.command, cwd: request.cwd, options: request.options,
+                n: request.n, tool: request.tool, summary: request.summary, input: request.input,
+                sessionRules: request.sessionRules, digest: digest, diff: request.diff, diffPartial: request.diffPartial, command: request.command, cwd: request.cwd, options: request.options,
                 waitUntil: request.waitUntil,
                 complete: complete)
             p.record = record
@@ -499,7 +506,8 @@ public enum AlertCommand {
                 guard a.complete, a.options.contains(.allow) else { throw .notOffered }
                 decision = .allow
             case .allowSession:
-                guard a.complete, record.agent == .claude, a.options.contains(.allowSession) else { throw .notOffered }
+                guard a.complete, record.agent == .claude, a.options.contains(.allowSession), a.hasSessionRules
+                else { throw .notOffered }
                 decision = .allowSession
             default:
                 guard a.options.contains(.deny) else { throw .notOffered }
@@ -524,13 +532,15 @@ public enum AlertCommand {
 
 extension AlertAction {
     /// The actions offered next to a verified record (the Content Extension's): Allow only
-    /// next to the complete input, Allow for this session only for Claude, and Open when
-    /// there is nothing verified to act on here or the user answers approvals in the app.
+    /// next to the complete request, Allow for this session only for Claude and next to the
+    /// rules it adds, Deny and Open when not all of it is here, and Open alone when there is
+    /// nothing verified to act on here or the user answers approvals in the app.
     public static func offered(for record: AlertRecord?, approvalsOpenApp: Bool, nowMS: Int64) -> [AlertAction] {
-        guard let a = record?.approval, !approvalsOpenApp, a.complete, nowMS < a.waitUntil else { return [.open] }
+        guard let a = record?.approval, !approvalsOpenApp, nowMS < a.waitUntil else { return [.open] }
+        guard a.complete else { return a.options.contains(.deny) ? [.deny, .open] : [.open] }
         var actions: [AlertAction] = []
         if a.options.contains(.allow) { actions.append(.allow) }
-        if record?.agent == .claude, a.options.contains(.allowSession) { actions.append(.allowSession) }
+        if record?.agent == .claude, a.options.contains(.allowSession), a.hasSessionRules { actions.append(.allowSession) }
         if a.options.contains(.deny) { actions.append(.deny) }
         return actions.isEmpty ? [.open] : actions
     }
@@ -541,6 +551,55 @@ extension JSONValue {
     public var prettyJSON: String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        return (try? encoder.encode(self)).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+    }
+}
+
+extension AlertRecord.Approval {
+    /// Whether Allow for this session adds any rule: without one it allows once, as Allow.
+    public var hasSessionRules: Bool { !SessionRules.lines(sessionRules).isEmpty }
+}
+
+/// What Allow for this session grants, for showing: Claude's permission suggestions
+/// (docs/spec/05-protocol.md, `approval.requested`), one line each.
+public enum SessionRules {
+    public static func lines(_ rules: JSONValue?) -> [String] {
+        guard case .array(let list)? = rules else { return [] }
+        return list.flatMap(lines(suggestion:))
+    }
+
+    private static func lines(suggestion: JSONValue) -> [String] {
+        guard case .object(let o) = suggestion else { return [suggestion.compactJSON] }
+        let behavior = o["behavior"].flatMap(\.text).map { $0 == "allow" ? "" : "\($0): " } ?? ""
+        switch o["type"].flatMap(\.text) {
+        case "addRules", "replaceRules":
+            guard case .array(let rules)? = o["rules"] else { return [suggestion.compactJSON] }
+            return rules.map { rule in
+                guard case .object(let r) = rule, let tool = r["toolName"].flatMap(\.text) else { return rule.compactJSON }
+                let content = r["ruleContent"].flatMap(\.text)
+                return behavior + (content.map { "\(tool)(\($0))" } ?? tool)
+            }
+        case "addDirectories":
+            guard case .array(let dirs)? = o["directories"] else { return [suggestion.compactJSON] }
+            return dirs.map { "Access to \($0.text ?? $0.compactJSON)" }
+        case "setMode":
+            return ["Mode: \(o["mode"].flatMap(\.text) ?? "?")"]
+        default:
+            return [suggestion.compactJSON]
+        }
+    }
+}
+
+extension JSONValue {
+    var text: String? {
+        if case .string(let s) = self { return s }
+        return nil
+    }
+
+    /// On one line, with sorted keys.
+    public var compactJSON: String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         return (try? encoder.encode(self)).flatMap { String(data: $0, encoding: .utf8) } ?? ""
     }
 }

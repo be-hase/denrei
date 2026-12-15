@@ -501,7 +501,12 @@ public struct Event: Decodable, Sendable {
         public var tool: String
         public var summary: String
         public var input: JSONValue
+        /// Claude: the permission rules Allow for this session adds, masked like the input.
+        /// Absent when there are none: then Allow for this session allows once.
+        public var sessionRules: JSONValue?
         public var diff: String?
+        /// The diff doesn't show the whole change (too large, or not available).
+        public var diffPartial: Bool
         /// The full command text, for shell tools.
         public var command: String?
         /// The directory the tool would run in, when the agent says.
@@ -511,8 +516,8 @@ public struct Event: Decodable, Sendable {
         public var waitUntil: Int64
         /// False if the input couldn't be shown in full: then it must be answered at the PC.
         public var displayable: Bool
-        /// SHA-256 of the canonical JSON of the full, masked input: with `n`, which request
-        /// this is.
+        /// Binds a decision to what was shown (the input and the session rules), opaque:
+        /// sent back as it is.
         public var digest: String?
     }
 
@@ -550,7 +555,8 @@ public struct Event: Decodable, Sendable {
         case "approval.requested":
             return .approvalRequested(ApprovalRequest(
                 n: try c.req("n"), tool: c.get("tool", ""), summary: c.get("summary", ""),
-                input: c.get("input", .null), diff: c.opt("diff"), command: c.opt("command"),
+                input: c.get("input", .null), sessionRules: c.opt("session_rules"), diff: c.opt("diff"),
+                diffPartial: c.get("diff_partial", false), command: c.opt("command"),
                 cwd: c.opt("cwd"), options: c.get("options", []), waitUntil: c.get("wait_until", 0),
                 displayable: c.get("displayable", false), digest: c.opt("digest")))
         case "approval.resolved":

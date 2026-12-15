@@ -147,9 +147,20 @@ final class Notifier {
         connection?.flushOutbox()
     }
 
-    /// The Mac refused a command sent from a notification: the user is told.
-    func refused(_ entry: OutboxEntry, _ result: CommandResult) async {
-        let why = result.message ?? result.code ?? String(localized: "refused")
-        await tell(String(localized: "Not done: \(entry.summary) (\(why))"), id: entry.commandID)
+    /// The Mac answered a command sent from a notification with a refusal, or with a
+    /// message (a stop with nothing to stop): the user is told. A request that changed is
+    /// left for the user to review again, never retried.
+    func settled(_ entry: OutboxEntry, _ result: CommandResult) async {
+        let text: String
+        if result.ok {
+            guard let message = result.message else { return }
+            text = "\(entry.summary): \(message)"
+        } else if result.code == "changed" {
+            text = String(localized: "Not done: \(entry.summary). The request changed — open rca to review it again")
+        } else {
+            let why = result.message ?? result.code ?? String(localized: "refused")
+            text = String(localized: "Not done: \(entry.summary) (\(why))")
+        }
+        await tell(text, id: entry.commandID)
     }
 }

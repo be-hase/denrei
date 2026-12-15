@@ -83,10 +83,14 @@ struct SessionView: View {
         // sent, and the card shows what is current.
         guard host.state == .online, session.canAnswer(approval) else { return }
         do {
+            // Bound to what the card showed: a request that changed since is refused.
             let result = try await host.send(
-                .approvalDecide(session: session.id, n: approval.n, decision: decision, reason: reason))
+                .approvalDecide(
+                    session: session.id, n: approval.n, decision: decision, reason: reason, digest: approval.digest))
             // For example: allowed once, because no session-wide rule could be made.
             if let message = result.message { session.localNotice(message) }
+        } catch let failed as HostConnection.CommandFailed where failed.code == "changed" {
+            self.error = String(localized: "The request changed since it was shown. Review it again.")
         } catch {
             self.error = String(describing: error)
         }
@@ -94,7 +98,13 @@ struct SessionView: View {
 
     private func run(_ op: Command.Op) {
         Task {
-            do { try await host.send(op) } catch { self.error = String(describing: error) }
+            do {
+                // A stop with nothing to stop, or one already under way, says so.
+                let result = try await host.send(op)
+                if let message = result.message { session.localNotice(message) }
+            } catch {
+                self.error = String(describing: error)
+            }
         }
     }
 }

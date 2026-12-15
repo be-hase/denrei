@@ -195,9 +195,12 @@ final class AppModel: PushHosts {
             push.acknowledged(host: connection.host.id, acks)
         }
         connection.outbox = notifier.outbox
-        connection.outboxRefused = { [weak self] entry, result in
+        connection.outboxSettled = { [weak self] entry, result in
             guard let self else { return }
-            Task { await self.notifier.refused(entry, result) }
+            Task { await self.notifier.settled(entry, result) }
+        }
+        connection.foreground = { [weak self] in
+            self?.active == true && UIApplication.shared.applicationState == .active
         }
         let id = connection.id
         connection.preferences = { (Settings.shared.prefsToSend(), Settings.shared.prefsSent(to: id)) }

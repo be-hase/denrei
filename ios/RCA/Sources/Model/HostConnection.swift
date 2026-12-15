@@ -43,8 +43,11 @@ final class HostConnection: Identifiable {
     var preferences: (() -> (wanted: NotificationPrefs, stored: NotificationPrefs?))?
     /// The host stored these preferences (`nil`: unknown, while some are out).
     var preferencesStored: ((NotificationPrefs?) -> Void)?
-    /// The host refused a command from the outbox.
-    var outboxRefused: ((OutboxEntry, CommandResult) -> Void)?
+    /// A command from the outbox has its result: refused, or done with a message (a stop
+    /// with nothing to stop).
+    var outboxSettled: ((OutboxEntry, CommandResult) -> Void)?
+    /// Whether the app is in the foreground: the host is told after `caught_up`.
+    var foreground: (() -> Bool)?
     typealias Connect = (PairedHost, DeviceKeys, Hello, @escaping @Sendable (InternetProgress) -> Void) async throws(
         ConnectionError
     ) -> ChannelSession.Connected
@@ -400,6 +403,10 @@ final class HostConnection: Identifiable {
             sessions[e.s]?.apply(e, live: !replaying)
         case .caughtUp:
             replaying = false
+            // The host counts the app as showing events from here: said at once (a channel
+            // starts in the foreground; this also corrects one that didn't).
+            let shown = foreground?() ?? true
+            Task { try? await session?.send(Command(.appState(foreground: shown))) }
             for model in sessions.values { model.caughtUp() }
             offerAddress()
             flushOutbox()
@@ -561,9 +568,10 @@ final class HostConnection: Identifiable {
         guard let entry = try? outbox?.remove(commandID) else { return }
         if result.ok {
             Log.shared.add("host \(id.prefix(6)): \(entry.summary) done")
+            if result.message != nil { outboxSettled?(entry, result) }
         } else {
             Log.shared.add("host \(id.prefix(6)): \(entry.summary) refused (\(result.code ?? "error"))")
-            outboxRefused?(entry, result)
+            outboxSettled?(entry, result)
         }
     }
 

@@ -51,6 +51,9 @@ struct ApprovalCard: View {
                                 .textSelection(.enabled)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
+                        if approval.diffPartial {
+                            DiffIncomplete()
+                        }
                         if let diff = approval.diff {
                             DiffView(diff)
                         }
@@ -64,6 +67,9 @@ struct ApprovalCard: View {
                 }
                 .frame(maxHeight: 260)
                 .fixedSize(horizontal: false, vertical: true)
+                if agent == .claude, approval.options.contains(.allowSession) {
+                    SessionRulesText(rules: approval.sessionRules)
+                }
                 if !showsInputByDefault {
                     Button(showInput ? "Hide the full input" : "Show the full input") { showInput.toggle() }
                         .font(.caption)
@@ -128,5 +134,35 @@ struct ApprovalCard: View {
             busy = false
             denying = false
         }
+    }
+}
+
+/// What Allow for this session grants besides this request (Claude's suggested rules).
+struct SessionRulesText: View {
+    let rules: JSONValue?
+
+    var body: some View {
+        let lines = SessionRules.lines(rules)
+        Group {
+            if lines.isEmpty {
+                Text("Allow for this session adds no rule here: it allows this request only.")
+            } else {
+                Text("Allow for this session also allows, until the session ends: \(lines.joined(separator: ", "))")
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .textSelection(.enabled)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// Above a diff that doesn't show the whole change.
+struct DiffIncomplete: View {
+    var body: some View {
+        Label("Diff incomplete: it doesn't show the whole change", systemImage: "exclamationmark.triangle.fill")
+            .font(.footnote.bold())
+            .foregroundStyle(.orange)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

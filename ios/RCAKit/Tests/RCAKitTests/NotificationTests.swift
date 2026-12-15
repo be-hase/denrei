@@ -25,9 +25,16 @@ import Testing
 
     var hostID: KeyID { KeyID(publicKey: hostSign.publicKey) }
 
-    func approvalEvent(input: String = #"{"command":"ls"}"#, digest: String? = "ZGlnZXN0", displayable: Bool = true) -> String {
+    static let rules = #"[{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"ls"}],"behavior":"allow","destination":"session"}]"#
+
+    func approvalEvent(
+        input: String = #"{"command":"ls"}"#, digest: String? = "ZGlnZXN0", displayable: Bool = true,
+        rules: String? = Self.rules, diffPartial: Bool = false
+    ) -> String {
         let d = digest.map { #","digest":"\#($0)""# } ?? ""
-        return #"{"s":"claude:1","seq":812,"at":1765700000123,"kind":"approval.requested","n":4,"tool":"Bash","summary":"ls","input":\#(input),"command":"ls","cwd":"/work/my-repo","options":["allow","allow_session","deny"],"wait_until":\#(nowMS + 60_000),"displayable":\#(displayable)\#(d)}"#
+        let r = rules.map { #","session_rules":\#($0)"# } ?? ""
+        let p = diffPartial ? #","diff":"@@ -1 +1 @@","diff_partial":true"# : ""
+        return #"{"s":"claude:1","seq":812,"at":1765700000123,"kind":"approval.requested","n":4,"tool":"Bash","summary":"ls","input":\#(input),"command":"ls","cwd":"/work/my-repo","options":["allow","allow_session","deny"],"wait_until":\#(nowMS + 60_000),"displayable":\#(displayable)\#(d)\#(r)\#(p)}"#
     }
 
     func alert(
@@ -70,6 +77,8 @@ import Testing
         #expect(record.approval?.n == 4 && record.approval?.digest == "ZGlnZXN0" && record.approval?.complete == true)
         #expect(record.approval?.input == .object(["command": .string("ls")]))
         #expect(record.approval?.cwd == "/work/my-repo")
+        #expect(record.approval?.hasSessionRules == true)
+        #expect(AlertAction.offered(for: record, approvalsOpenApp: false, nowMS: nowMS) == [.allow, .allowSession, .deny])
         #expect(record.host == hostID.text && record.session == "claude:1")
         #expect(record.isShown(title: p.title, subtitle: "", body: p.body))
     }
@@ -89,6 +98,48 @@ import Testing
         }
         #expect(p.category == AlertCategory.approvalOpen)
         #expect(p.record?.approval?.complete != true || openApp)
+        // Deny (when there is a record to bind it to) and Open; with Face ID for approvals, Open.
+        let offered = AlertAction.offered(for: p.record, approvalsOpenApp: openApp, nowMS: nowMS)
+        #expect(offered == (openApp || p.record == nil ? [.open] : [.deny, .open]))
+    }
+
+    @Test func aPartialDiffWithholdsAllow() throws {
+        let event = approvalEvent(diffPartial: true)
+        guard case .alert(let p, _) = try receiver().receive(try push(alert(event: event)), now: now) else {
+            Issue.record("not shown as an alert")
+            return
+        }
+        #expect(p.category == AlertCategory.approvalOpen && p.record?.approval?.complete == false)
+        #expect(p.record?.approval?.diffPartial == true)
+        #expect(AlertAction.offered(for: p.record, approvalsOpenApp: false, nowMS: nowMS) == [.deny, .open])
+    }
+
+    @Test func allowForThisSessionNeedsTheRulesItAdds() throws {
+        guard case .alert(let p, _) = try receiver().receive(try push(alert(event: approvalEvent(rules: nil))), now: now)
+        else {
+            Issue.record("not shown as an alert")
+            return
+        }
+        #expect(AlertAction.offered(for: p.record, approvalsOpenApp: false, nowMS: nowMS) == [.allow, .deny])
+        #expect(throws: ActionRefusal.notOffered) { try AlertCommand.make(.allowSession, record: p.record, nowMS: nowMS) }
+        // Past wait_until: only Open.
+        #expect(AlertAction.offered(for: p.record, approvalsOpenApp: false, nowMS: nowMS + 60_000) == [.open])
+    }
+
+    @Test func sessionRulesReadAsLines() {
+        let rules: JSONValue = .array([
+            .object(["type": .string("addRules"), "behavior": .string("allow"), "rules": .array([
+                .object(["toolName": .string("Bash"), "ruleContent": .string("npm run *")]),
+                .object(["toolName": .string("WebFetch")]),
+            ])]),
+            .object(["type": .string("addDirectories"), "directories": .array([.string("/work/other")])]),
+            .object(["type": .string("setMode"), "mode": .string("acceptEdits")]),
+            .object(["type": .string("unknown"), "x": .integer(1)]),
+        ])
+        #expect(SessionRules.lines(rules) == [
+            "Bash(npm run *)", "WebFetch", "Access to /work/other", "Mode: acceptEdits", #"{"type":"unknown","x":1}"#,
+        ])
+        #expect(SessionRules.lines(nil).isEmpty && SessionRules.lines(.array([])).isEmpty)
     }
 
     @Test func anApprovalWithoutItsEventOnlyOpens() throws {
@@ -246,7 +297,11 @@ import Testing
         AlertRecord(
             host: hostID.text, session: "claude:1", agent: agent, title: "t", body: "b", created: now,
             approval: .init(
-                n: 4, tool: "Bash", summary: "ls", input: .object([:]), digest: "ZGlnZXN0", diff: nil, command: "ls", cwd: nil,
+                n: 4, tool: "Bash", summary: "ls", input: .object([:]),
+                sessionRules: .array([.object(["type": .string("addRules"), "rules": .array([
+                    .object(["toolName": .string("Bash"), "ruleContent": .string("ls")]),
+                ])])]),
+                digest: "ZGlnZXN0", diff: nil, diffPartial: nil, command: "ls", cwd: nil,
                 options: [.allow, .allowSession, .deny], waitUntil: nowMS + 60_000, complete: complete),
             turn: nil)
     }

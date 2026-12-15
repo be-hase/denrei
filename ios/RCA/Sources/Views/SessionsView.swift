@@ -8,6 +8,8 @@ struct SessionsView: View {
     @State private var newLabel = ""
     @State private var showClosed = false
     @State private var error: String?
+    /// What the Mac said about a command that went through (a stop with nothing to stop).
+    @State private var info: String?
     @State private var opened: SessionModel?
 
     var body: some View {
@@ -85,6 +87,9 @@ struct SessionsView: View {
         } message: {
             Text(error ?? "")
         }
+        .alert(info ?? "", isPresented: Binding(get: { info != nil }, set: { if !$0 { info = nil } })) {
+            Button("OK") {}
+        }
     }
 
     @ViewBuilder
@@ -103,7 +108,13 @@ struct SessionsView: View {
 
     private func run(_ op: Command.Op) {
         Task {
-            do { try await host.send(op) } catch { self.error = String(describing: error) }
+            do {
+                // A stop with nothing to stop, or one already under way, says so.
+                let result = try await host.send(op)
+                if let message = result.message { info = message }
+            } catch {
+                self.error = String(describing: error)
+            }
         }
     }
 }
