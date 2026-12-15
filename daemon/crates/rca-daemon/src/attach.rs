@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -23,6 +23,12 @@ pub const MAX_PER_MESSAGE: usize = 6;
 /// Per device: uploads in progress, or ended and not used, and their bytes together.
 pub const DEVICE_UNUSED: usize = 12;
 pub const DEVICE_BYTES: u64 = 64 * 1024 * 1024;
+/// The bytes a session's attachments may hold together, and all attachments on the host.
+pub const SESSION_BYTES: u64 = 256 * 1024 * 1024;
+pub const HOST_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// An operation on an upload off the lock (a chunk written, the upload checked) that hasn't
+/// reported after this long is given up: the upload can be written or ended again.
+pub const STUCK_MS: i64 = 120 * 1000;
 /// An upload not used for this long is deleted, and so are the attachments of a launch that
 /// ended without a session.
 pub const UNUSED_MS: i64 = 3600 * 1000;
@@ -44,6 +50,124 @@ pub const THUMB_MAX: usize = 16 * 1024;
 const MAX_ALLOC: u64 = 300 * 1024 * 1024;
 /// How large a decoded image may be: 8,192 pixels square of 8-bit RGBA.
 const MAX_DECODED: u64 = 8192 * 8192 * 4;
+
+/// Which file a path leads to: its device and inode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FileId {
+    pub dev: u64,
+    pub ino: u64,
+}
+
+/// What is checked of a file: which one it is, its size, its links and when it changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileStat {
+    pub id: FileId,
+    pub size: u64,
+    pub nlink: u64,
+    pub mtime_ns: i128,
+    pub regular: bool,
+}
+
+impl FileStat {
+    pub fn of(m: &std::fs::Metadata) -> Self {
+        FileStat {
+            id: FileId {
+                dev: m.dev(),
+                ino: m.ino(),
+            },
+            size: m.len(),
+            nlink: m.nlink(),
+            mtime_ns: m.mtime() as i128 * 1_000_000_000 + m.mtime_nsec() as i128,
+            regular: m.is_file(),
+        }
+    }
+}
+
+/// The file `path` leads to (links followed).
+pub fn stat(path: &Path) -> Option<FileStat> {
+    std::fs::metadata(path).ok().map(|m| FileStat::of(&m))
+}
+
+/// The file at `path` itself (a link isn't followed).
+pub fn lstat(path: &Path) -> Option<FileStat> {
+    std::fs::symlink_metadata(path)
+        .ok()
+        .map(|m| FileStat::of(&m))
+}
+
+/// `path` as the agent named it, made absolute against `cwd`.
+pub fn absolute(path: &str, cwd: Option<&str>) -> Option<PathBuf> {
+    let p = Path::new(path);
+    if p.is_absolute() {
+        Some(p.to_path_buf())
+    } else {
+        Some(Path::new(cwd?).join(p))
+    }
+}
+
+/// Where a file read leads, checked off the lock against the attachments directory (whose
+/// identity is `dir`). Files are told apart by identity, not by how a path spells them:
+/// another volume prefix, other case or Unicode forms, links and `..` all lead to the same
+/// device and inode.
+#[derive(Debug, Clone, Default)]
+pub struct ReadCheck {
+    /// The path as the hook gave it.
+    pub given: String,
+    /// The file it leads to.
+    pub target: Option<FileStat>,
+    /// The path, or any of its ancestors, is the attachments directory.
+    pub under_dir: bool,
+    /// It names a file by its id (`/.vol/<device>/<inode>`), where ancestors say nothing.
+    pub by_id: bool,
+    /// The attachment file whose identity `target` has, as it is at its own name.
+    pub stored: Option<FileStat>,
+}
+
+impl ReadCheck {
+    /// Checks `given` (relative to `cwd`) against the attachments directory `dir`, which is
+    /// the directory `dir_id`.
+    pub fn new(given: &str, cwd: Option<&str>, dir: &Path, dir_id: FileId) -> Self {
+        let mut check = Self::by_name(given, cwd, dir);
+        let Some(path) = absolute(given, cwd) else {
+            return check;
+        };
+        check.target = stat(&path);
+        check.under_dir = check.under_dir
+            || path
+                .ancestors()
+                .any(|a| stat(a).is_some_and(|s| s.id == dir_id));
+        check
+    }
+
+    /// What the path's text alone says, nothing looked up: whether it names the attachments
+    /// directory `dir` (case ignored, and the data volume's prefix), or a file by its id.
+    pub fn by_name(given: &str, cwd: Option<&str>, dir: &Path) -> Self {
+        let mut check = ReadCheck {
+            given: given.to_owned(),
+            ..ReadCheck::default()
+        };
+        let Some(path) = absolute(given, cwd) else {
+            return check;
+        };
+        let text = |p: &Path| {
+            let t = p.to_string_lossy().to_lowercase();
+            match t.strip_prefix("/system/volumes/data/") {
+                Some(rest) => format!("/{rest}"),
+                None => t,
+            }
+        };
+        let dir_text = text(dir);
+        let named = text(&path);
+        check.under_dir =
+            named == dir_text || named.starts_with(&format!("{}/", dir_text.trim_end_matches('/')));
+        check.by_id = path
+            .components()
+            .find(|c| matches!(c, std::path::Component::Normal(_)))
+            .and_then(|c| c.as_os_str().to_str())
+            .is_some_and(|c| c.eq_ignore_ascii_case(".vol"));
+        check
+    }
+}
 
 /// A new attachment id: 16 random characters of lowercase base32 (80 bits).
 pub fn new_id() -> String {
@@ -133,17 +257,36 @@ pub fn write_chunk(path: &Path, offset: u64, data: &[u8], fresh: bool) -> std::i
         open_own(path, true)?
     };
     f.seek(SeekFrom::Start(offset))?;
-    f.write_all(data)
-}
-
-/// Writes a new file of rca's with `bytes`.
-pub fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut f = create_own(path)?;
-    if let Err(e) = f.write_all(bytes) {
-        let _ = std::fs::remove_file(path);
-        return Err(e);
+    f.write_all(data)?;
+    // On disk before `received` says so.
+    f.sync_data()?;
+    if fresh {
+        sync_dir(path)?;
     }
     Ok(())
+}
+
+/// Makes a new or renamed entry of `path`'s directory durable.
+fn sync_dir(path: &Path) -> std::io::Result<()> {
+    match path.parent() {
+        Some(dir) => std::fs::File::open(dir)?.sync_all(),
+        None => Ok(()),
+    }
+}
+
+/// Writes a new file of rca's with `bytes`, durably; what it is.
+pub fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<FileStat> {
+    let mut f = create_own(path)?;
+    let written = (|| {
+        f.write_all(bytes)?;
+        f.sync_data()?;
+        sync_dir(path)?;
+        Ok(FileStat::of(&f.metadata()?))
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(path);
+    }
+    written
 }
 
 /// Up to `max` bytes of one of rca's files from `offset`.
@@ -161,6 +304,8 @@ pub struct Checked {
     pub width: u32,
     pub height: u32,
     pub thumb: Option<String>,
+    /// The ended file.
+    pub file: Option<FileStat>,
 }
 
 #[derive(Debug)]
@@ -176,9 +321,13 @@ pub enum EndError {
 
 /// Checks an upload whose bytes are all in `part`: its size, SHA-256 and image type. If it is
 /// good, it moves to `done` and its size and preview are returned; if not, it is removed.
+///
+/// `tmp` is a name of this end alone for the link made on the way, so an end that runs late
+/// never meets another's.
 pub fn finish_upload(
     part: &Path,
     done: &Path,
+    tmp: &Path,
     bytes: u64,
     sha256: &str,
     mime: &str,
@@ -203,6 +352,7 @@ pub fn finish_upload(
             width: img.width(),
             height: img.height(),
             thumb: thumb(&img),
+            file: None,
         })
     })();
     match checked {
@@ -211,17 +361,18 @@ pub fn finish_upload(
             // recorded as ended, so a crash before that leaves it to end again. A link left
             // by such an earlier end is replaced in one step, and only once the new one is
             // made (never removed with nothing to take its place).
-            let tmp = done.with_extension("link");
-            match std::fs::remove_file(&tmp) {
+            match std::fs::remove_file(tmp) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(EndError::Io(e)),
                 _ => {}
             }
-            std::fs::hard_link(part, &tmp).map_err(EndError::Io)?;
-            let renamed = std::fs::rename(&tmp, done);
+            std::fs::hard_link(part, tmp).map_err(EndError::Io)?;
+            let renamed = std::fs::rename(tmp, done);
             // Renaming a link over another of the same file leaves both.
-            let _ = std::fs::remove_file(&tmp);
+            let _ = std::fs::remove_file(tmp);
             renamed.map_err(EndError::Io)?;
-            Ok(c)
+            sync_dir(done).map_err(EndError::Io)?;
+            let file = lstat(done);
+            Ok(Checked { file, ..c })
         }
         Err(e @ (EndError::Io(_) | EndError::NotRun)) => Err(e),
         Err(e) => {
@@ -250,13 +401,26 @@ const AGENT_FORMATS: [ImageFormat; 4] = [
     ImageFormat::WebP,
 ];
 
-/// An agent image from a file the agent read (already resolved): a regular file of at most
-/// `AGENT_MAX_SOURCE` bytes.
-pub fn agent_image_from_file(path: &Path) -> Option<AgentImage> {
-    let f = crate::util::open_regular(path.to_str()?)?;
+/// An agent image from a file the agent read: a regular file of at most `AGENT_MAX_SOURCE`
+/// bytes that is still the file `seen` (same identity, size and time of change) before
+/// and after it is read here.
+pub fn agent_image_from_file(path: &Path, seen: &FileStat) -> Option<AgentImage> {
+    let mut f = crate::util::open_regular(path.to_str()?)?;
+    let same = |f: &std::fs::File| {
+        f.metadata().ok().is_some_and(|m| {
+            let now = FileStat::of(&m);
+            (now.id, now.size, now.mtime_ns) == (seen.id, seen.size, seen.mtime_ns)
+        })
+    };
+    if !same(&f) || seen.size > AGENT_MAX_SOURCE {
+        return None;
+    }
     let mut buf = Vec::new();
-    f.take(AGENT_MAX_SOURCE + 1).read_to_end(&mut buf).ok()?;
-    if buf.len() as u64 > AGENT_MAX_SOURCE {
+    (&mut f)
+        .take(AGENT_MAX_SOURCE + 1)
+        .read_to_end(&mut buf)
+        .ok()?;
+    if buf.len() as u64 != seen.size || !same(&f) {
         return None;
     }
     agent_image_from_bytes(&buf)
@@ -379,17 +543,6 @@ pub fn sweep(dir: &Path, keep: &HashSet<String>) {
     remove_files(dir, &stray);
 }
 
-/// `path` as the agent named it (relative to `cwd`), resolved.
-pub fn resolve(path: &str, cwd: Option<&str>) -> Option<PathBuf> {
-    let p = Path::new(path);
-    let p = if p.is_absolute() {
-        p.to_path_buf()
-    } else {
-        Path::new(cwd?).join(p)
-    };
-    p.canonicalize().ok()
-}
-
 /// The largest image (base64) the hook client hands over from a tool's result.
 pub const INLINE_MAX: usize = 6 * 1024 * 1024;
 
@@ -494,6 +647,7 @@ pub(crate) mod tests {
             finish_upload(
                 &part,
                 &dir.join("a.jpg"),
+                &dir.join("a.1.link"),
                 data.len() as u64,
                 &sha,
                 "image/jpeg"
@@ -506,6 +660,7 @@ pub(crate) mod tests {
             finish_upload(
                 &part,
                 &dir.join("a.png"),
+                &dir.join("a.1.link"),
                 data.len() as u64,
                 &sha256_hex(b"no"),
                 "image/png"
@@ -516,6 +671,7 @@ pub(crate) mod tests {
         let c = finish_upload(
             &part,
             &dir.join("a.png"),
+            &dir.join("a.2.link"),
             data.len() as u64,
             &sha,
             "image/png",
@@ -530,16 +686,18 @@ pub(crate) mod tests {
         // The partial file stays until the end is recorded; ended again, the same.
         assert!(part.exists());
         assert_eq!(read_chunk(&dir.join("a.png"), 0, 1 << 20).unwrap(), data);
+        assert_eq!(c.file, lstat(&dir.join("a.png")));
         finish_upload(
             &part,
             &dir.join("a.png"),
+            &dir.join("a.3.link"),
             data.len() as u64,
             &sha,
             "image/png",
         )
         .unwrap();
         assert_eq!(read_chunk(&dir.join("a.png"), 0, 1 << 20).unwrap(), data);
-        assert!(!dir.join("a.link").exists());
+        assert!(!dir.join("a.2.link").exists() && !dir.join("a.3.link").exists());
         assert_eq!(read_chunk(&dir.join("a.png"), 10, 5).unwrap(), data[10..15]);
         // Never written over, never read through a link.
         assert!(write_new(&dir.join("a.png"), b"x").is_err());

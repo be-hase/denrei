@@ -3,19 +3,161 @@
 //! engine keeps the records; file and image work runs off the lock (`crate::attach`, driven
 //! by `control.rs`).
 
-use std::collections::HashSet;
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 use rca_proto::AttachmentRef;
 
 use super::*;
-use crate::attach;
+use crate::attach::{self, FileId, FileStat, ReadCheck};
 use crate::store::AttachmentRec;
+
+/// An operation on an attachment run off the lock: its token, and when it started. A result
+/// that comes with another token came too late, and changes nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Busy {
+    pub token: u64,
+    pub since: i64,
+}
 
 pub(super) struct Attachment {
     pub rec: AttachmentRec,
-    /// A chunk or the final check is being done off the lock.
-    pub busy: bool,
+    /// A chunk being written, or the upload being checked, off the lock.
+    pub busy: Option<Busy>,
+    /// Which file it is, once it is ready.
+    pub file_id: Option<FileId>,
+}
+
+/// The attachments by id, and by who sent them, by session and by file; with the bytes they
+/// hold per session and in all. Every change goes through `insert`, `remove` or `update`.
+#[derive(Default)]
+pub(super) struct Attachments {
+    all: HashMap<String, Attachment>,
+    by_owner: HashMap<String, HashSet<String>>,
+    by_session: HashMap<String, HashSet<String>>,
+    by_file: HashMap<FileId, String>,
+    session_bytes: HashMap<String, u64>,
+    total_bytes: u64,
+}
+
+fn unindex(index: &mut HashMap<String, HashSet<String>>, key: &str, id: &str) {
+    if let Some(ids) = index.get_mut(key) {
+        ids.remove(id);
+        if ids.is_empty() {
+            index.remove(key);
+        }
+    }
+}
+
+impl Attachments {
+    pub fn get(&self, id: &str) -> Option<&Attachment> {
+        self.all.get(id)
+    }
+
+    pub fn contains_key(&self, id: &str) -> bool {
+        self.all.contains_key(id)
+    }
+
+    #[cfg(test)]
+    pub fn is_empty(&self) -> bool {
+        self.all.is_empty()
+    }
+
+    pub fn values(&self) -> impl Iterator<Item = &Attachment> {
+        self.all.values()
+    }
+
+    pub fn insert(&mut self, a: Attachment) {
+        let id = a.rec.id.clone();
+        self.remove(&id);
+        if let Some(o) = &a.rec.device_id {
+            self.by_owner
+                .entry(o.clone())
+                .or_default()
+                .insert(id.clone());
+        }
+        if let Some(s) = &a.rec.session_id {
+            self.by_session
+                .entry(s.clone())
+                .or_default()
+                .insert(id.clone());
+            *self.session_bytes.entry(s.clone()).or_default() += a.rec.bytes;
+        }
+        if let Some(f) = a.file_id {
+            self.by_file.insert(f, id.clone());
+        }
+        self.total_bytes += a.rec.bytes;
+        self.all.insert(id, a);
+    }
+
+    pub fn remove(&mut self, id: &str) -> Option<Attachment> {
+        let a = self.all.remove(id)?;
+        if let Some(o) = &a.rec.device_id {
+            unindex(&mut self.by_owner, o, id);
+        }
+        if let Some(s) = &a.rec.session_id {
+            unindex(&mut self.by_session, s, id);
+            if let Some(b) = self.session_bytes.get_mut(s) {
+                *b = b.saturating_sub(a.rec.bytes);
+                if *b == 0 {
+                    self.session_bytes.remove(s);
+                }
+            }
+        }
+        if let Some(f) = a.file_id
+            && self.by_file.get(&f).is_some_and(|x| x == id)
+        {
+            self.by_file.remove(&f);
+        }
+        self.total_bytes = self.total_bytes.saturating_sub(a.rec.bytes);
+        Some(a)
+    }
+
+    /// Changes an attachment, keeping the indexes right.
+    pub fn update<R>(&mut self, id: &str, f: impl FnOnce(&mut Attachment) -> R) -> Option<R> {
+        let mut a = self.remove(id)?;
+        let r = f(&mut a);
+        self.insert(a);
+        Some(r)
+    }
+
+    /// The attachments a device or local client sent.
+    pub fn of_owner<'a>(&'a self, owner: &str) -> impl Iterator<Item = &'a Attachment> + 'a {
+        self.by_owner
+            .get(owner)
+            .into_iter()
+            .flatten()
+            .filter_map(|id| self.all.get(id))
+    }
+
+    /// The attachments of a session.
+    pub fn of_session<'a>(&'a self, sid: &str) -> impl Iterator<Item = &'a Attachment> + 'a {
+        self.by_session
+            .get(sid)
+            .into_iter()
+            .flatten()
+            .filter_map(|id| self.all.get(id))
+    }
+
+    /// The attachment whose file is `file`.
+    pub fn by_file(&self, file: FileId) -> Option<&Attachment> {
+        self.by_file.get(&file).and_then(|id| self.all.get(id))
+    }
+
+    pub fn session_bytes(&self, sid: &str) -> u64 {
+        self.session_bytes.get(sid).copied().unwrap_or(0)
+    }
+
+    pub fn total_bytes(&self) -> u64 {
+        self.total_bytes
+    }
+}
+
+impl std::ops::Index<&String> for Attachments {
+    type Output = Attachment;
+    fn index(&self, id: &String) -> &Attachment {
+        &self.all[id]
+    }
 }
 
 /// A chunk to write off the lock (`attach_chunk_plan`).
@@ -27,6 +169,7 @@ pub struct ChunkPlan {
     pub data: Vec<u8>,
     /// The upload's first bytes: its file starts anew.
     pub fresh: bool,
+    pub token: u64,
 }
 
 /// An upload to check off the lock (`attach_end_plan`).
@@ -35,9 +178,12 @@ pub struct EndPlan {
     pub id: String,
     pub part: PathBuf,
     pub done: PathBuf,
+    /// The link made on the way, its name this operation's own.
+    pub tmp: PathBuf,
     pub bytes: u64,
     pub sha256: String,
     pub mime: String,
+    pub token: u64,
 }
 
 /// Part of an attachment to read off the lock (`attach_get_plan`).
@@ -48,22 +194,17 @@ pub struct GetPlan {
     pub offset: u64,
 }
 
-/// A `Read` or `view_image` path as the hook gave it, resolved off the lock.
-#[derive(Debug, Clone)]
-pub struct ReadPath {
-    pub given: String,
-    pub resolved: Option<PathBuf>,
-}
-
 /// Where an image a `PostToolUse` names is to come from.
 #[derive(Debug, Clone)]
 pub enum ImageSource {
-    /// A file the tool read, as named (relative to `cwd`), and the image of its result
-    /// to fall back on.
+    /// A file the tool read, as named (relative to `cwd`); the image of its result, which
+    /// is taken first; and the file as it was right before the tool read it, which alone is
+    /// read when the result has no image.
     File {
         path: String,
         cwd: Option<String>,
         inline: Option<String>,
+        expect: Option<FileStat>,
     },
     /// An image in the tool's result, base64, as the hook client hands it over
     /// (`rca_image`).
@@ -73,10 +214,10 @@ pub enum ImageSource {
 /// What was read off the lock for a `PostToolUse` (`set_hook_image`).
 #[derive(Debug, Clone, Default)]
 pub struct ImageRead {
-    /// The file the tool read, resolved.
-    pub resolved: Option<PathBuf>,
-    /// The copy made of it and already written, under this id.
-    pub made: Option<(String, attach::AgentImage)>,
+    /// Which file the tool read.
+    pub file: Option<FileId>,
+    /// The copy made of it and already written, under this id, as that file.
+    pub made: Option<(String, attach::AgentImage, FileId)>,
 }
 
 /// What `vocab.get` reads off the lock (`vocab_plan`).
@@ -102,14 +243,62 @@ pub(crate) fn ok_data(id: &str, data: Value) -> CommandResult {
     r
 }
 
+/// The result of an operation that reported after it was given up.
+fn late(id: &str) -> CommandResult {
+    CommandResult::err(id, "busy", "the upload took too long; try again")
+}
+
 fn part_name(id: &str) -> String {
     format!("{id}.part")
 }
 
 impl Engine {
-    /// Where attachments are kept (resolved), and the records of them.
+    /// Where attachments are kept (resolved). The records are checked against the files:
+    /// an upload has received what its partial file holds, and an attachment whose file is
+    /// gone is forgotten.
     pub fn set_attachments_dir(&mut self, dir: PathBuf) {
+        self.attachments_dir_id = attach::stat(&dir).map(|s| s.id);
+        self.reconcile_attachments(&dir);
         self.attachments_dir = Some(dir);
+    }
+
+    fn reconcile_attachments(&mut self, dir: &Path) {
+        let ids: Vec<String> = self
+            .attachments
+            .values()
+            .map(|a| a.rec.id.clone())
+            .collect();
+        for aid in ids {
+            let Some(a) = self.attachments.get(&aid) else {
+                continue;
+            };
+            let regular = |p: PathBuf| attach::lstat(&p).filter(|s| s.regular);
+            if a.rec.state == "ready" {
+                match regular(dir.join(&a.rec.file)) {
+                    Some(f) => {
+                        self.attachments.update(&aid, |a| a.file_id = Some(f.id));
+                    }
+                    None => {
+                        self.attachments.remove(&aid);
+                        self.ops.push(StoreOp::DeleteAttachment(aid));
+                    }
+                }
+                continue;
+            }
+            let received = a.rec.received;
+            match regular(dir.join(part_name(&aid))) {
+                None if received > 0 => {
+                    self.attachments.remove(&aid);
+                    self.ops.push(StoreOp::DeleteAttachment(aid));
+                }
+                Some(f) if f.size < received => {
+                    self.attachments.update(&aid, |a| a.rec.received = f.size);
+                    self.put_attachment(&aid);
+                }
+                _ => {}
+            }
+        }
+        self.commit();
     }
 
     pub fn attachments_dir(&self) -> Option<PathBuf> {
@@ -118,8 +307,11 @@ impl Engine {
 
     pub(super) fn recover_attachments(&mut self) -> anyhow::Result<()> {
         for rec in self.store.load_attachments()? {
-            self.attachments
-                .insert(rec.id.clone(), Attachment { rec, busy: false });
+            self.attachments.insert(Attachment {
+                rec,
+                busy: None,
+                file_id: None,
+            });
         }
         Ok(())
     }
@@ -189,20 +381,30 @@ impl Engine {
         }
         let now = now_ms();
         // The same upload again (after a reconnect): resumed.
-        if let Some(a) = self.attachments.values_mut().find(|a| {
-            Self::unused(a, owner)
-                && a.rec.mime == mime
-                && a.rec.bytes == bytes
-                && a.rec.sha256 == sha256
-        }) {
-            a.rec.touched_at = now;
-            let (aid, received) = (a.rec.id.clone(), a.rec.received);
+        let again = self
+            .attachments
+            .of_owner(owner)
+            .find(|a| {
+                Self::unused(a, owner)
+                    && a.rec.mime == mime
+                    && a.rec.bytes == bytes
+                    && a.rec.sha256 == sha256
+            })
+            .map(|a| a.rec.id.clone());
+        if let Some(aid) = again {
+            let received = self
+                .attachments
+                .update(&aid, |a| {
+                    a.rec.touched_at = now;
+                    a.rec.received
+                })
+                .unwrap_or(0);
             self.put_attachment(&aid);
             return ok_data(id, json!({"attachment_id": aid, "received": received}));
         }
         let (count, total) = self
             .attachments
-            .values()
+            .of_owner(owner)
             .filter(|a| Self::unused(a, owner))
             .fold((0usize, 0u64), |(n, b), a| (n + 1, b + a.rec.bytes));
         if count >= attach::DEVICE_UNUSED || total + bytes > attach::DEVICE_BYTES {
@@ -210,6 +412,13 @@ impl Engine {
                 id,
                 "limit",
                 "too many images are waiting to be sent from this device",
+            );
+        }
+        if self.attachments.total_bytes() + bytes > attach::HOST_BYTES {
+            return CommandResult::err(
+                id,
+                "limit",
+                "the Mac keeps too many images; send more once older ones are gone",
             );
         }
         let mut aid = attach::new_id();
@@ -236,8 +445,11 @@ impl Engine {
             touched_at: now,
             shown: false,
         };
-        self.attachments
-            .insert(aid.clone(), Attachment { rec, busy: false });
+        self.attachments.insert(Attachment {
+            rec,
+            busy: None,
+            file_id: None,
+        });
         self.put_attachment(&aid);
         ok_data(id, json!({"attachment_id": aid, "received": 0}))
     }
@@ -283,7 +495,7 @@ impl Engine {
         }
         let a = self.own_upload(owner, id, attachment_id)?;
         let (bytes, received) = (a.rec.bytes, a.rec.received);
-        let busy = a.busy;
+        let busy = a.busy.is_some();
         let end = offset.saturating_add(data.len() as u64);
         if *offset > received {
             let mut r = CommandResult::err(id, "bad_offset", "send the upload from `received`");
@@ -316,14 +528,14 @@ impl Engine {
             return Err(storage(id));
         };
         let skip = (received - offset) as usize;
-        let a = self.attachments.get_mut(attachment_id).expect("checked");
-        a.busy = true;
+        let token = self.take_busy(attachment_id);
         Ok(ChunkPlan {
             id: attachment_id.clone(),
             path: dir.join(part_name(attachment_id)),
             offset: received,
             data: data[skip..].to_vec(),
             fresh: received == 0,
+            token,
         })
     }
 
@@ -334,17 +546,18 @@ impl Engine {
         plan: &ChunkPlan,
         written: std::io::Result<()>,
     ) -> CommandResult {
-        let Some(a) = self.attachments.get_mut(&plan.id) else {
-            return CommandResult::err(id, "not_found", "unknown attachment");
-        };
-        a.busy = false;
+        if !self.end_busy(&plan.id, plan.token) {
+            return late(id);
+        }
         if let Err(e) = written {
             tracing::warn!(error = %e, "writing an upload failed");
             return CommandResult::err(id, "storage", "the rca daemon couldn't write the upload");
         }
-        a.rec.received = plan.offset + plan.data.len() as u64;
-        a.rec.touched_at = now_ms();
-        let received = a.rec.received;
+        let received = plan.offset + plan.data.len() as u64;
+        self.attachments.update(&plan.id, |a| {
+            a.rec.received = received;
+            a.rec.touched_at = now_ms();
+        });
         self.put_attachment(&plan.id);
         self.commit();
         if !self.storing() {
@@ -376,34 +589,48 @@ impl Engine {
             }
             return Err(r);
         }
-        if a.busy {
-            return Err(CommandResult::err(
+        // Kept for the device to go on with: not unused yet.
+        let kept = if a.busy.is_some() {
+            Some(CommandResult::err(
                 id,
                 "busy",
                 "the upload is being written; try again",
-            ));
-        }
-        if a.rec.received < a.rec.bytes {
+            ))
+        } else if a.rec.received < a.rec.bytes {
             let mut r = CommandResult::err(id, "incomplete", "not all bytes were sent");
             r.data = Some(json!({"received": a.rec.received}));
+            Some(r)
+        } else {
+            None
+        };
+        if let Some(r) = kept {
+            self.touch_upload(attachment_id);
+            if !self.storing() {
+                return Err(storage(id));
+            }
             return Err(r);
         }
         let Some(dir) = self.attachments_dir.clone() else {
             return Err(storage(id));
         };
-        let plan = EndPlan {
+        let a = self.attachments.get(attachment_id).expect("checked");
+        let (done, bytes, sha256, mime) = (
+            dir.join(&a.rec.file),
+            a.rec.bytes,
+            a.rec.sha256.clone(),
+            a.rec.mime.clone(),
+        );
+        let token = self.take_busy(attachment_id);
+        Ok(EndPlan {
             id: attachment_id.clone(),
             part: dir.join(part_name(attachment_id)),
-            done: dir.join(&a.rec.file),
-            bytes: a.rec.bytes,
-            sha256: a.rec.sha256.clone(),
-            mime: a.rec.mime.clone(),
-        };
-        self.attachments
-            .get_mut(attachment_id)
-            .expect("checked")
-            .busy = true;
-        Ok(plan)
+            done,
+            tmp: dir.join(format!("{attachment_id}.{token}.link")),
+            bytes,
+            sha256,
+            mime,
+            token,
+        })
     }
 
     /// The upload was checked.
@@ -413,20 +640,25 @@ impl Engine {
         plan: &EndPlan,
         checked: Result<attach::Checked, attach::EndError>,
     ) -> CommandResult {
-        let Some(a) = self.attachments.get_mut(&plan.id) else {
-            return CommandResult::err(id, "not_found", "unknown attachment");
-        };
-        a.busy = false;
+        if !self.end_busy(&plan.id, plan.token) {
+            return late(id);
+        }
         let r = match checked {
             Ok(c) => {
-                a.rec.state = "ready".into();
-                a.rec.width = Some(c.width);
-                a.rec.height = Some(c.height);
-                a.rec.thumb = c.thumb;
-                a.rec.touched_at = now_ms();
-                let r = ok_data(id, json!({"attachment": Self::attachment_ref(&a.rec)}));
+                let rec = self
+                    .attachments
+                    .update(&plan.id, |a| {
+                        a.rec.state = "ready".into();
+                        a.rec.width = Some(c.width);
+                        a.rec.height = Some(c.height);
+                        a.rec.thumb = c.thumb;
+                        a.rec.touched_at = now_ms();
+                        a.file_id = c.file.map(|f| f.id);
+                        a.rec.clone()
+                    })
+                    .expect("checked");
                 self.put_attachment(&plan.id);
-                r
+                ok_data(id, json!({"attachment": Self::attachment_ref(&rec)}))
             }
             Err(attach::EndError::NotRun) => {
                 CommandResult::err(id, "busy", "the Mac is busy with other images; try again")
@@ -434,7 +666,7 @@ impl Engine {
             Err(attach::EndError::Io(e)) => {
                 tracing::warn!(error = %e, "checking an upload failed");
                 // Sent again from the start.
-                a.rec.received = 0;
+                self.attachments.update(&plan.id, |a| a.rec.received = 0);
                 self.put_attachment(&plan.id);
                 CommandResult::err(id, "storage", "the rca daemon couldn't read the upload")
             }
@@ -450,7 +682,8 @@ impl Engine {
                     _ => CommandResult::err(
                         id,
                         "bad_image",
-                        "not a JPEG or PNG image of the declared type, at most 8192 pixels a side",
+                        "not a JPEG or PNG image of the declared type, at most 8192 pixels a \
+                         side and 256 MiB decoded",
                     ),
                 }
             }
@@ -555,6 +788,21 @@ impl Engine {
                 ));
             }
         }
+        if let Some(sid) = sid {
+            let new: u64 = ids
+                .iter()
+                .filter_map(|aid| self.attachments.get(aid))
+                .filter(|a| a.rec.session_id.is_none())
+                .map(|a| a.rec.bytes)
+                .sum();
+            if new > 0 && self.attachments.session_bytes(sid) + new > attach::SESSION_BYTES {
+                return Err(CommandResult::err(
+                    id,
+                    "limit",
+                    "this session keeps too many images; start a new one to send more",
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -567,7 +815,7 @@ impl Engine {
     ) {
         let now = now_ms();
         for aid in ids {
-            if let Some(a) = self.attachments.get_mut(aid) {
+            self.attachments.update(aid, |a| {
                 if let Some(s) = sid {
                     a.rec.session_id = Some(s.to_owned());
                 }
@@ -575,7 +823,7 @@ impl Engine {
                     a.rec.launch_id = Some(l.to_owned());
                 }
                 a.rec.touched_at = now;
-            }
+            });
             self.put_attachment(aid);
         }
     }
@@ -585,7 +833,7 @@ impl Engine {
     pub(super) fn show_attachments(&mut self, ids: &[String]) -> Vec<AttachmentRef> {
         let mut refs = Vec::new();
         for aid in ids {
-            let Some(a) = self.attachments.get_mut(aid) else {
+            let Some(a) = self.attachments.get(aid) else {
                 continue;
             };
             if a.rec.state != "ready" {
@@ -593,7 +841,7 @@ impl Engine {
             }
             refs.push(Self::attachment_ref(&a.rec));
             if !a.rec.shown {
-                a.rec.shown = true;
+                self.attachments.update(aid, |a| a.rec.shown = true);
                 self.put_attachment(aid);
             }
         }
@@ -602,11 +850,47 @@ impl Engine {
 
     /// An upload was asked about again: it isn't unused yet.
     fn touch_upload(&mut self, aid: &str) {
-        if let Some(a) = self.attachments.get_mut(aid) {
-            a.rec.touched_at = now_ms();
+        if self
+            .attachments
+            .update(aid, |a| a.rec.touched_at = now_ms())
+            .is_some()
+        {
             self.put_attachment(aid);
             self.commit();
         }
+    }
+
+    /// Marks an attachment as worked on off the lock: the operation's token.
+    fn take_busy(&mut self, aid: &str) -> u64 {
+        self.attach_token += 1;
+        let busy = Busy {
+            token: self.attach_token,
+            since: now_ms(),
+        };
+        self.attachments.update(aid, |a| a.busy = Some(busy));
+        busy.token
+    }
+
+    /// The operation with `token` reported: whether it is still the attachment's.
+    fn end_busy(&mut self, aid: &str, token: u64) -> bool {
+        self.attachments
+            .update(aid, |a| {
+                let current = a.busy.is_some_and(|b| b.token == token);
+                if current {
+                    a.busy = None;
+                }
+                current
+            })
+            .unwrap_or(false)
+    }
+
+    /// Whether the attachments `ids` are all still kept, and ready.
+    pub(super) fn attachments_kept(&self, ids: &[String]) -> bool {
+        ids.iter().all(|aid| {
+            self.attachments
+                .get(aid)
+                .is_some_and(|a| a.rec.state == "ready")
+        })
     }
 
     /// Whether what changes is still written (not shutting down, the database working):
@@ -640,7 +924,7 @@ impl Engine {
     // ---------------------------------------------------------------- reads by the agents
 
     /// A `PreToolUse` that reads a file (Claude's `Read`, Codex's `view_image`): the path to
-    /// resolve off the lock, and the directory it is relative to.
+    /// check off the lock, and the directory it is relative to.
     pub fn read_check_wanted(event: &str, input: &Value) -> Option<(String, Option<String>)> {
         if event != "PreToolUse" {
             return None;
@@ -654,14 +938,39 @@ impl Engine {
         Some((path.to_owned(), s_str(input, "cwd").map(str::to_owned)))
     }
 
-    /// Hands over the path `read_check_wanted` asked to resolve, for the next hook.
-    pub fn set_hook_read(&mut self, read: Option<ReadPath>) {
+    /// The attachments directory and which directory it is, to check reads against.
+    pub fn read_check_dir(&self) -> Option<(PathBuf, FileId)> {
+        Some((self.attachments_dir.clone()?, self.attachments_dir_id?))
+    }
+
+    /// The stored file of the attachment that is the file `file`.
+    pub fn attachment_path_of(&self, file: FileId) -> Option<PathBuf> {
+        let a = self.attachments.by_file(file)?;
+        Some(self.attachments_dir.as_ref()?.join(&a.rec.file))
+    }
+
+    /// Hands over the read `read_check_wanted` asked to check, for the next hook.
+    pub fn set_hook_read(&mut self, read: Option<ReadCheck>) {
         self.hook_read = read;
     }
 
+    /// A read checked here, when none was handed over (blocking: only where nothing else
+    /// waits on the lock).
+    fn check_read_here(&self, given: &str, cwd: Option<&str>) -> Option<ReadCheck> {
+        let (dir, dir_id) = self.read_check_dir()?;
+        let mut check = ReadCheck::new(given, cwd, &dir, dir_id);
+        check.stored = check
+            .target
+            .and_then(|t| self.attachment_path_of(t.id))
+            .and_then(|p| attach::lstat(&p));
+        Some(check)
+    }
+
     /// Whether a `PreToolUse` of session `sid` that reads a file is allowed (Claude reading
-    /// one of the session's attachments: the file, resolved) or denied (another file in the
-    /// attachments directory). `None`: not rca's to decide.
+    /// one of the session's attachments, intact: its stored path) or denied (another
+    /// attachment, anything else in the attachments directory, or a path that may be one
+    /// and can't be looked up). Files are told apart by identity (device and inode), not by
+    /// how the path spells them. `None`: not rca's to decide.
     pub(super) fn attachment_read(
         &mut self,
         agent: Agent,
@@ -669,38 +978,66 @@ impl Engine {
         input: &Value,
     ) -> Option<Result<PathBuf, ()>> {
         let (given, cwd) = Self::read_check_wanted("PreToolUse", input)?;
-        let read = self.hook_read.take();
-        let resolved = match read {
-            Some(r) if r.given == given => r.resolved,
-            _ => attach::resolve(&given, cwd.as_deref()),
-        }?;
-        let dir = self.attachments_dir.as_ref()?;
-        if !resolved.starts_with(dir) {
-            return None;
+        let check = match self.hook_read.take() {
+            Some(c) if c.given == given => c,
+            _ => self.check_read_here(&given, cwd.as_deref())?,
+        };
+        let dir = self.attachments_dir.clone()?;
+        if let (Some(t), Some(use_id)) = (check.target, s_str(input, "tool_use_id")) {
+            self.remember_pre_read(sid, use_id, t);
         }
-        let own = self.attachments.values().any(|a| {
-            a.rec.state == "ready"
-                && a.rec.session_id.as_deref() == Some(sid)
-                && dir.join(&a.rec.file) == resolved
-        });
-        match (own, agent) {
-            (true, Agent::Claude) => Some(Ok(resolved)),
-            (true, Agent::Codex) => None,
-            (false, _) => Some(Err(())),
+        let Some(target) = check.target else {
+            return (check.under_dir || check.by_id).then_some(Err(()));
+        };
+        if let Some(a) = self.attachments.by_file(target.id) {
+            let own = a.rec.state == "ready" && a.rec.session_id.as_deref() == Some(sid);
+            // Still the file stored under its name, with no other name.
+            let intact = check.stored.is_some_and(|s| {
+                s.regular && s.id == target.id && s.size == a.rec.bytes && s.nlink == 1
+            });
+            return match (own && intact, agent) {
+                (true, Agent::Claude) => Some(Ok(dir.join(&a.rec.file))),
+                (true, Agent::Codex) => None,
+                (false, _) => Some(Err(())),
+            };
         }
+        check.under_dir.then_some(Err(()))
+    }
+
+    /// The file a tool of session `sid` is about to read, for its `PostToolUse`.
+    fn remember_pre_read(&mut self, sid: &str, use_id: &str, file: FileStat) {
+        const KEPT: usize = 256;
+        self.pre_reads
+            .retain(|(s, u, _)| !(s == sid && u == use_id));
+        if self.pre_reads.len() >= KEPT {
+            self.pre_reads.pop_front();
+        }
+        self.pre_reads
+            .push_back((sid.to_owned(), use_id.to_owned(), file));
+    }
+
+    fn take_pre_read(&mut self, sid: &str, use_id: Option<&str>) -> Option<FileStat> {
+        let use_id = use_id?;
+        let pos = self
+            .pre_reads
+            .iter()
+            .position(|(s, u, _)| s == sid && u == use_id)?;
+        self.pre_reads.remove(pos).map(|(_, _, f)| f)
     }
 
     // ---------------------------------------------------------------- the agents' images
 
     /// A `PostToolUse` of a connected session that may show an image: where it comes from.
-    pub fn image_wanted(&self, agent: Agent, event: &str, input: &Value) -> Option<ImageSource> {
+    pub fn image_wanted(
+        &mut self,
+        agent: Agent,
+        event: &str,
+        input: &Value,
+    ) -> Option<ImageSource> {
         if event != "PostToolUse" || self.attachments_dir.is_none() {
             return None;
         }
         let sid = session_key(agent, input)?;
-        if !self.rc_is_on(&sid) {
-            return None;
-        }
         let tool_input = input.get("tool_input");
         let file = match s_str(input, "tool_name") {
             Some("Read") => tool_input
@@ -709,12 +1046,20 @@ impl Engine {
             Some("view_image") => tool_input.and_then(|t| s_str(t, "path")),
             _ => None,
         };
+        let expect = match file {
+            Some(_) => self.take_pre_read(&sid, s_str(input, "tool_use_id")),
+            None => None,
+        };
+        if !self.rc_is_on(&sid) {
+            return None;
+        }
         let inline = s_str(input, "rca_image").map(str::to_owned);
         match file {
             Some(path) => Some(ImageSource::File {
                 path: path.to_owned(),
                 cwd: s_str(input, "cwd").map(str::to_owned),
                 inline,
+                expect,
             }),
             None => inline.map(ImageSource::Inline),
         }
@@ -730,47 +1075,46 @@ impl Engine {
         self.hook_image
             .take()
             .and_then(|r| r.made)
-            .map(|(id, _)| format!("{id}.jpg"))
+            .map(|(id, _, _)| format!("{id}.jpg"))
     }
 
     /// The image of the `PostToolUse` being handled for session `sid`, as stored.
     pub(super) fn hook_image_ref(&mut self, sid: &str) -> Option<AttachmentRef> {
-        let read = self.hook_image.as_mut()?;
-        let dir = self.attachments_dir.clone()?;
-        // One of the session's own attachments: that one.
-        if let Some(resolved) = &read.resolved
-            && let Some(aid) = self
-                .attachments
-                .values()
-                .find(|a| {
-                    a.rec.state == "ready"
-                        && a.rec.session_id.as_deref() == Some(sid)
-                        && &dir.join(&a.rec.file) == resolved
-                })
-                .map(|a| a.rec.id.clone())
+        let read = self.hook_image.as_ref()?;
+        // One of rca's attachments: the session's own is shown as it is; another, never.
+        if let Some(file) = read.file
+            && let Some(a) = self.attachments.by_file(file)
         {
-            return self.show_attachments(&[aid]).pop();
+            let own = a.rec.state == "ready" && a.rec.session_id.as_deref() == Some(sid);
+            let aid = a.rec.id.clone();
+            return if own {
+                self.show_attachments(&[aid]).pop()
+            } else {
+                None
+            };
         }
-        let (_, made) = read.made.as_ref()?;
-        let source = made.source_sha256.clone();
+        let (_, made, _) = read.made.as_ref()?;
+        let (source, bytes) = (made.source_sha256.clone(), made.jpeg.len() as u64);
         // The same content again: the same image.
-        let theirs: Vec<&Attachment> = self
-            .attachments
-            .values()
-            .filter(|a| a.rec.kind == "agent" && a.rec.session_id.as_deref() == Some(sid))
-            .collect();
-        if let Some(a) = theirs
-            .iter()
-            .find(|a| a.rec.source_sha256.as_deref() == Some(source.as_str()))
-        {
-            return Some(Self::attachment_ref(&a.rec));
+        let mut count = 0;
+        for a in self.attachments.of_session(sid) {
+            if a.rec.kind != "agent" {
+                continue;
+            }
+            if a.rec.source_sha256.as_deref() == Some(source.as_str()) {
+                return Some(Self::attachment_ref(&a.rec));
+            }
+            count += 1;
         }
-        if theirs.len() >= attach::AGENT_PER_SESSION {
+        if count >= attach::AGENT_PER_SESSION
+            || self.attachments.session_bytes(sid) + bytes > attach::SESSION_BYTES
+            || self.attachments.total_bytes() + bytes > attach::HOST_BYTES
+        {
             return None;
         }
-        let (aid, made) = self.hook_image.as_mut()?.made.take()?;
+        let (aid, made, file) = self.hook_image.as_mut()?.made.take()?;
         if self.attachments.contains_key(&aid) {
-            self.hook_image.as_mut()?.made = Some((aid, made));
+            self.hook_image.as_mut()?.made = Some((aid, made, file));
             return None;
         }
         let now = now_ms();
@@ -782,9 +1126,9 @@ impl Engine {
             launch_id: None,
             file: format!("{aid}.jpg"),
             mime: "image/jpeg".into(),
-            bytes: made.jpeg.len() as u64,
+            bytes,
             sha256: attach::sha256_hex(&made.jpeg),
-            received: made.jpeg.len() as u64,
+            received: bytes,
             state: "ready".into(),
             width: Some(made.width),
             height: Some(made.height),
@@ -795,8 +1139,11 @@ impl Engine {
             shown: true,
         };
         let r = Self::attachment_ref(&rec);
-        self.attachments
-            .insert(aid.clone(), Attachment { rec, busy: false });
+        self.attachments.insert(Attachment {
+            rec,
+            busy: None,
+            file_id: Some(file),
+        });
         self.put_attachment(&aid);
         Some(r)
     }
@@ -848,10 +1195,22 @@ impl Engine {
     /// Forgets attachments past their time (docs/spec/02-agent-adapters.md#attachments):
     /// returns their files, to remove off the lock.
     pub(super) fn purge_attachments(&mut self, now: i64) -> Vec<String> {
+        // Work off the lock that never reported is given up; whatever it reports later
+        // changes nothing.
+        let stuck: Vec<String> = self
+            .attachments
+            .values()
+            .filter(|a| a.busy.is_some_and(|b| now - b.since > attach::STUCK_MS))
+            .map(|a| a.rec.id.clone())
+            .collect();
+        for aid in stuck {
+            tracing::warn!(attachment = %aid, "work on an upload never reported; given up");
+            self.attachments.update(&aid, |a| a.busy = None);
+        }
         let gone: Vec<String> = self
             .attachments
             .values()
-            .filter(|a| !a.busy)
+            .filter(|a| a.busy.is_none())
             .filter(|a| {
                 let r = &a.rec;
                 let idle = now - r.touched_at > attach::UNUSED_MS;

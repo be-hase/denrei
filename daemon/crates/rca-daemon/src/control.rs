@@ -434,40 +434,47 @@ async fn image_work<T: Send + 'static>(
     }
 }
 
-/// The image of a `PostToolUse` (`Engine::image_wanted`): the file it read, resolved, and a
-/// copy made and written to `dir` under a new id, unless it is one of rca's own files.
-async fn agent_image(source: crate::engine::ImageSource, dir: PathBuf) -> crate::engine::ImageRead {
+/// The image of a `PostToolUse` (`Engine::image_wanted`): which file it read, and a copy
+/// made and written to `dir` under a new id, unless that file is in rca's attachments
+/// directory (`dir_id`). The copy is made of the image in the tool's result; only without
+/// one, of the file, and only while it is still the file checked before the tool read it.
+async fn agent_image(
+    source: crate::engine::ImageSource,
+    dir: PathBuf,
+    dir_id: crate::attach::FileId,
+) -> crate::engine::ImageRead {
     use crate::engine::{ImageRead, ImageSource};
     let dir2 = dir.clone();
     let read = image_work(crate::attach::AGENT_TIME, true, move || {
-        let dir = dir2;
+        let from_inline = |data: &str| {
+            crate::attach::decode_inline(data)
+                .and_then(|b| crate::attach::agent_image_from_bytes(&b))
+        };
         match source {
-            ImageSource::File { path, cwd, inline } => {
-                let resolved = crate::attach::resolve(&path, cwd.as_deref());
+            ImageSource::File {
+                path,
+                cwd,
+                inline,
+                expect,
+            } => {
+                let check = crate::attach::ReadCheck::new(&path, cwd.as_deref(), &dir2, dir_id);
+                let file = check.target.map(|t| t.id);
                 // rca's own files are named as they are, never copied.
-                let ours = resolved.as_ref().is_some_and(|r| r.starts_with(&dir));
-                let made = if ours {
+                let made = if check.under_dir {
                     None
+                } else if let Some(data) = inline {
+                    from_inline(&data)
                 } else {
-                    resolved
-                        .as_ref()
-                        .and_then(|r| crate::attach::agent_image_from_file(r))
-                        .or_else(|| {
-                            let bytes = crate::attach::decode_inline(inline.as_deref()?)?;
-                            crate::attach::agent_image_from_bytes(&bytes)
-                        })
+                    crate::attach::absolute(&path, cwd.as_deref())
+                        .and_then(|p| crate::attach::agent_image_from_file(&p, expect.as_ref()?))
                 };
-                (resolved, made)
+                (file, made)
             }
-            ImageSource::Inline(data) => (
-                None,
-                crate::attach::decode_inline(&data)
-                    .and_then(|b| crate::attach::agent_image_from_bytes(&b)),
-            ),
+            ImageSource::Inline(data) => (None, from_inline(&data)),
         }
     })
     .await;
-    let Some((resolved, made)) = read else {
+    let Some((file, made)) = read else {
         return ImageRead::default();
     };
     // Written only once made in time, so no file is left without its record for long.
@@ -479,7 +486,7 @@ async fn agent_image(source: crate::engine::ImageSource, dir: PathBuf) -> crate:
             let written =
                 tokio::task::spawn_blocking(move || crate::attach::write_new(&path, &jpeg)).await;
             match written {
-                Ok(Ok(())) => Some((id, img)),
+                Ok(Ok(stat)) => Some((id, img, stat.id)),
                 Ok(Err(e)) => {
                     tracing::warn!(error = %e, "storing an agent image failed");
                     None
@@ -489,7 +496,39 @@ async fn agent_image(source: crate::engine::ImageSource, dir: PathBuf) -> crate:
         }
         None => None,
     };
-    ImageRead { resolved, made }
+    ImageRead { file, made }
+}
+
+/// Which file a tool is about to read (`Engine::read_check_wanted`), and the attachment
+/// stored as that file, if any, as it is at its own name. A check that doesn't finish in
+/// time goes by the path's text (`ReadCheck::by_name`).
+async fn read_check(
+    engine: &SharedEngine,
+    given: String,
+    cwd: Option<String>,
+    dir: PathBuf,
+    dir_id: crate::attach::FileId,
+) -> crate::attach::ReadCheck {
+    let (path, cwd2, dir2) = (given.clone(), cwd.clone(), dir.clone());
+    let check = bounded_read(format!("read:{given}"), BIND_DIR_TIMEOUT, move || {
+        crate::attach::ReadCheck::new(&path, cwd2.as_deref(), &dir2, dir_id)
+    })
+    .await;
+    let Some(mut check) = check else {
+        // Nothing found in time: what the path's text says.
+        return crate::attach::ReadCheck::by_name(&given, cwd.as_deref(), &dir);
+    };
+    let stored = check
+        .target
+        .and_then(|t| lock(engine).attachment_path_of(t.id));
+    if let Some(stored) = stored {
+        check.stored = bounded_read(format!("read:{given}"), BIND_DIR_TIMEOUT, move || {
+            crate::attach::lstat(&stored)
+        })
+        .await
+        .flatten();
+    }
+    check
 }
 
 /// How long reading where a binding session runs may take.
@@ -596,13 +635,13 @@ async fn handle(
                 base,
             } = edit_reads(&engine, agent, &event, &input).await;
             let (wanted, want_transcript, want_last_prompt, want_image, attachments) = {
-                let e = lock(&engine);
+                let mut e = lock(&engine);
                 (
                     e.sandbox_wanted(agent, &event, &input),
                     e.transcript_wanted(agent, &event, &input),
                     e.last_prompt_wanted(agent, &event, &input),
                     e.image_wanted(agent, &event, &input),
-                    e.attachments_dir(),
+                    e.read_check_dir(),
                 )
             };
             let (sandbox, transcript) =
@@ -636,30 +675,24 @@ async fn handle(
                 }
                 None => None,
             };
-            // A tool that reads a file: where it leads (rca's attachments are its session's).
-            let read_path = match Engine::read_check_wanted(&event, &input) {
-                Some((given, cwd)) => {
-                    let path = given.clone();
-                    let resolved =
-                        bounded_read(format!("resolve:{given}"), BIND_DIR_TIMEOUT, move || {
-                            crate::attach::resolve(&path, cwd.as_deref())
-                        })
-                        .await
-                        .flatten();
-                    Some(crate::engine::ReadPath { given, resolved })
+            // A tool that reads a file: which file it is (rca's attachments are their
+            // session's alone).
+            let read_check = match (Engine::read_check_wanted(&event, &input), &attachments) {
+                (Some((given, cwd)), Some((dir, dir_id))) => {
+                    Some(read_check(&engine, given, cwd, dir.clone(), *dir_id).await)
                 }
-                None => None,
+                _ => None,
             };
             // An image the tool read or returned: a copy made and written off the lock.
             let image = match (want_image, attachments) {
-                (Some(source), Some(dir)) => Some(agent_image(source, dir).await),
+                (Some(source), Some((dir, dir_id))) => Some(agent_image(source, dir, dir_id).await),
                 _ => None,
             };
             let (reply, unused) = {
                 let mut e = lock(&engine);
                 e.set_hook_bind_dir(bind_dir);
                 e.set_hook_last_prompt(last_prompt);
-                e.set_hook_read(read_path);
+                e.set_hook_read(read_check);
                 e.set_hook_image(image);
                 let reply = e.hook(HookCall {
                     agent,
@@ -1547,15 +1580,18 @@ async fn offlock_command(
                 Ok(p) => p,
                 Err(r) => return r,
             };
-            let (part, done, bytes, sha256, mime) = (
+            let (part, done, tmp, bytes, sha256, mime) = (
                 plan.part.clone(),
                 plan.done.clone(),
+                plan.tmp.clone(),
                 plan.bytes,
                 plan.sha256.clone(),
                 plan.mime.clone(),
             );
-            let checked = image_work(crate::attach::UPLOAD_TIME, false, move || {
-                crate::attach::finish_upload(&part, &done, bytes, &sha256, &mime)
+            // Bounded: one that takes longer is given up (its late result changes nothing),
+            // and the upload can be ended again.
+            let checked = image_work(crate::attach::UPLOAD_TIME, true, move || {
+                crate::attach::finish_upload(&part, &done, &tmp, bytes, &sha256, &mime)
             })
             .await
             .unwrap_or(Err(crate::attach::EndError::NotRun));
@@ -1744,9 +1780,9 @@ pub async fn serve_client<I: ClientIo>(
         // was written in full; one the connection loses goes to the next channel.
         let results = lock(&engine).sealed_results(id);
         for r in results {
-            let command_id = r.command_id.clone();
+            let (command_id, device_id) = (r.command_id.clone(), id.clone());
             let engine = engine.clone();
-            let sent = move || lock(&engine).sealed_result_sent(&command_id);
+            let sent = move || lock(&engine).sealed_result_sent(&device_id, &command_id);
             io.send_then(&ServerMessage::Result(r), Box::new(sent))
                 .await?;
         }

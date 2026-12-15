@@ -82,11 +82,11 @@ pub async fn terms(dir: Option<&Path>, diffs: &[String], diffs_cut: bool) -> (Ve
     }
     if let Some(text) = tracked {
         for name in file_names(&text) {
-            if out.full() && out.eligible(&name) {
+            if out.full() && out.eligible(name) {
                 partial = true;
                 break;
             }
-            out.push(&name);
+            out.push(name);
         }
     }
     // Identifiers past their limit that the list doesn't have anyway.
@@ -175,8 +175,8 @@ async fn git(dir: &Path, args: &[&str]) -> Result<(String, bool), Failed> {
         .ok_or(Failed::Error)
 }
 
-/// Identifier-like words of the changed lines of `diffs` (with an underscore, or both cases),
-/// most frequent first.
+/// Identifiers in the changed lines of `diffs` (2 to 64 characters, not starting with a
+/// digit, not a common keyword), most frequent first.
 pub fn identifiers(diffs: &[String]) -> Vec<String> {
     let mut count: HashMap<&str, (usize, usize)> = HashMap::new();
     let mut order = 0;
@@ -201,37 +201,43 @@ pub fn identifiers(diffs: &[String]) -> Vec<String> {
     list.into_iter().map(|(w, _)| w.to_owned()).collect()
 }
 
+/// Words of code too common to help: keywords of the usual languages, and what masking
+/// leaves.
+const COMMON: &[&str] = &[
+    "and", "as", "async", "await", "bool", "break", "case", "catch", "class", "const", "continue",
+    "def", "default", "do", "else", "enum", "false", "fn", "for", "from", "func", "function", "if",
+    "impl", "import", "in", "int", "is", "let", "match", "mod", "mut", "new", "nil", "none",
+    "None", "not", "null", "of", "or", "pub", "REDACTED", "return", "self", "Self", "static",
+    "str", "String", "struct", "super", "switch", "the", "this", "throw", "to", "true", "try",
+    "type", "use", "var", "void", "where", "while",
+];
+
 fn words(text: &str) -> impl Iterator<Item = &str> {
     text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
         .filter(|w| {
-            w.len() >= 4
-                && w.len() <= 64
+            (2..=64).contains(&w.len())
                 && !w.starts_with(|c: char| c.is_ascii_digit())
-                && (w.contains('_')
-                    || (w.contains(|c: char| c.is_ascii_uppercase())
-                        && w.contains(|c: char| c.is_ascii_lowercase())))
+                && w.contains(|c: char| c.is_ascii_alphabetic())
+                && !COMMON.contains(w)
         })
 }
 
-/// Names in `git ls-files -z` output: directory names, file names and file names without
-/// their extension, shallow paths first.
-pub fn file_names(listing: &str) -> Vec<String> {
+/// Names in `git ls-files -z` output, shallow paths first: directory names, file names and
+/// file names without their extension. Taken as needed, borrowed from the listing.
+pub fn file_names(listing: &str) -> impl Iterator<Item = &str> {
     let mut paths: Vec<&str> = listing.split('\0').filter(|p| !p.is_empty()).collect();
-    paths.sort_by_key(|p| p.matches('/').count());
-    let mut out = Vec::new();
-    for p in paths {
-        let parts: Vec<&str> = p.split('/').collect();
-        for (i, part) in parts.iter().enumerate() {
-            out.push((*part).to_owned());
-            if i + 1 == parts.len()
-                && let Some((stem, _)) = part.rsplit_once('.')
-                && !stem.is_empty()
-            {
-                out.push(stem.to_owned());
-            }
-        }
-    }
-    out
+    paths.sort_by_cached_key(|p| p.matches('/').count());
+    paths.into_iter().flat_map(|p| {
+        let last = p.matches('/').count();
+        p.split('/').enumerate().flat_map(move |(i, part)| {
+            let stem = (i == last)
+                .then(|| part.rsplit_once('.'))
+                .flatten()
+                .map(|(stem, _)| stem)
+                .filter(|stem| !stem.is_empty());
+            std::iter::once(part).chain(stem)
+        })
+    })
 }
 
 #[cfg(test)]
@@ -248,13 +254,20 @@ mod tests {
             !ids.iter()
                 .any(|w| w == "REDACTED" || w == "context_word" || w == "let")
         );
+        // Short and plain words too, most frequent first; numbers and keywords never.
+        let diff = "+db.open(db, 42)\n+ui = Ui(db)\n+x 7zip\n".to_owned();
+        let ids = identifiers(&[diff]);
+        assert_eq!(&ids[..3], ["db", "open", "ui"]);
+        assert!(ids.contains(&"Ui".to_owned()));
+        assert!(!ids.iter().any(|w| w == "42" || w == "x" || w == "7zip"));
     }
 
     #[test]
     fn names_shallow_first() {
-        let names = file_names("src/deep/Engine.swift\0README.md\0src/main.rs\0");
+        let names: Vec<&str> =
+            file_names("src/deep/Engine.swift\0README.md\0src/main.rs\0").collect();
         assert_eq!(&names[..2], ["README.md", "README"]);
-        assert!(names.contains(&"Engine".to_owned()) && names.contains(&"deep".to_owned()));
+        assert!(names.contains(&"Engine") && names.contains(&"deep"));
     }
 
     #[tokio::test]

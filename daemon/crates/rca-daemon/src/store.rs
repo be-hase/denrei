@@ -23,7 +23,12 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0010_launch_secrets.sql"),
     include_str!("../migrations/0011_attachments.sql"),
     include_str!("../migrations/0012_attachments_shown.sql"),
+    include_str!("../migrations/0013_command_owner.sql"),
 ];
+
+/// The last diffs of a session's tools; its terms are those of the index `events_diffs`.
+const DIFFS_SQL: &str = "SELECT body_json FROM events WHERE session_id = ?1
+     AND kind = 'tool.started' AND body_json LIKE '%\"diff\"%' ORDER BY seq DESC LIMIT ?2";
 
 /// The index of migration 0012, which adds `attachments.shown`.
 const SHOWN_MIGRATION: usize = 11;
@@ -251,7 +256,10 @@ pub enum StoreOp {
     Event(Event),
     CommandSeen {
         command_id: String,
+        /// The sender's name.
         device_id: String,
+        /// Who sent it: a paired device's id, or `local:<name>`.
+        owner: String,
         result_json: String,
     },
     /// A device's decision of approval `seq` is on its way to its hook (`true`), or that
@@ -472,11 +480,12 @@ impl Store {
                 StoreOp::CommandSeen {
                     command_id,
                     device_id,
+                    owner,
                     result_json,
                 } => {
                     tx.execute(
-                        "INSERT OR IGNORE INTO commands_seen (command_id, device_id, result_json, seen_at) VALUES (?1, ?2, ?3, ?4)",
-                        params![command_id, device_id, result_json, crate::util::now_ms()],
+                        "INSERT OR IGNORE INTO commands_seen (command_id, device_id, result_json, seen_at, owner) VALUES (?1, ?2, ?3, ?4, ?5)",
+                        params![command_id, device_id, result_json, crate::util::now_ms(), owner],
                     )?;
                 }
             }
@@ -683,10 +692,7 @@ impl Store {
         limit: usize,
         max_bytes: usize,
     ) -> (Vec<String>, bool) {
-        let Ok(mut stmt) = self.conn.prepare(
-            "SELECT body_json FROM events WHERE session_id = ?1 AND kind = 'tool.started'
-             AND body_json LIKE '%\"diff\"%' ORDER BY seq DESC LIMIT ?2",
-        ) else {
+        let Ok(mut stmt) = self.conn.prepare(DIFFS_SQL) else {
             return (Vec::new(), false);
         };
         let Ok(rows) = stmt.query_map(params![session, limit as i64], |r| r.get::<_, String>(0))
@@ -741,12 +747,16 @@ impl Store {
         Ok((out, gap))
     }
 
-    pub fn command_result(&self, command_id: &str) -> rusqlite::Result<Option<String>> {
+    /// The result stored for a command, and who sent it (`None`: not recorded).
+    pub fn command_result(
+        &self,
+        command_id: &str,
+    ) -> rusqlite::Result<Option<(String, Option<String>)>> {
         self.conn
             .query_row(
-                "SELECT result_json FROM commands_seen WHERE command_id = ?1",
+                "SELECT result_json, owner FROM commands_seen WHERE command_id = ?1",
                 [command_id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
     }
@@ -1053,7 +1063,7 @@ impl Store {
         self.conn.execute(
             "INSERT INTO sealed_results (command_id, device_id, result_json, at)
              VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(command_id) DO UPDATE SET result_json = ?3",
+             ON CONFLICT(command_id) DO UPDATE SET result_json = ?3 WHERE device_id = ?2",
             params![command_id, device_id, result_json, crate::util::now_ms()],
         )?;
         Ok(())
@@ -1069,10 +1079,14 @@ impl Store {
         rows.collect()
     }
 
-    pub fn drop_sealed_result(&mut self, command_id: &str) -> rusqlite::Result<()> {
+    pub fn drop_sealed_result(
+        &mut self,
+        device_id: &str,
+        command_id: &str,
+    ) -> rusqlite::Result<()> {
         self.conn.execute(
-            "DELETE FROM sealed_results WHERE command_id = ?1",
-            [command_id],
+            "DELETE FROM sealed_results WHERE device_id = ?1 AND command_id = ?2",
+            [device_id, command_id],
         )?;
         Ok(())
     }
@@ -1442,6 +1456,20 @@ mod tests {
 #[cfg(test)]
 mod shown_tests {
     use super::*;
+
+    #[test]
+    fn diffs_are_found_by_their_index() {
+        let store = Store::open_in_memory().unwrap();
+        let plan: Vec<String> = store
+            .conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {DIFFS_SQL}"))
+            .unwrap()
+            .query_map(params!["claude:s", 10], |r| r.get::<_, String>(3))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert!(plan.iter().any(|p| p.contains("events_diffs")), "{plan:?}");
+    }
 
     /// A database at schema 11, with `shown` already there or not.
     fn at_schema_11(path: &Path, with_shown: bool) {

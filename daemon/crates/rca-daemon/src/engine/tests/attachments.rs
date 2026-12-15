@@ -68,8 +68,14 @@ fn end(e: &mut Engine, owner: &str, aid: &str) -> Result<rca_proto::AttachmentRe
     });
     let r = match e.attach_end_plan(owner, &c) {
         Ok(plan) => {
-            let checked =
-                attach::finish_upload(&plan.part, &plan.done, plan.bytes, &plan.sha256, &plan.mime);
+            let checked = attach::finish_upload(
+                &plan.part,
+                &plan.done,
+                &plan.tmp,
+                plan.bytes,
+                &plan.sha256,
+                &plan.mime,
+            );
             let r = e.attach_end_done(&c.command_id, &plan, checked);
             if r.ok {
                 std::fs::remove_file(&plan.part).unwrap();
@@ -428,15 +434,215 @@ fn reads_of_attachments_are_their_session_s_alone() {
     );
     // Files elsewhere: not rca's to decide.
     assert_eq!(read_hook(&mut e, "s1", "/etc/hosts"), None);
-    // A path as the hook gave it, resolved off the lock.
-    e.set_hook_read(Some(ReadPath {
-        given: "/elsewhere/a.png".into(),
-        resolved: Some(file.clone()),
-    }));
+    // A path as checked off the lock.
+    let (d, dir_id) = e.read_check_dir().unwrap();
+    let mut check = attach::ReadCheck::new(file.to_str().unwrap(), None, &d, dir_id);
+    check.stored = attach::lstat(&file);
+    check.given = "/elsewhere/a.png".into();
+    e.set_hook_read(Some(check));
+    let out = read_hook(&mut e, "s1", "/elsewhere/a.png");
     assert_eq!(
-        decision(&read_hook(&mut e, "s1", "/elsewhere/a.png")),
-        Some("allow")
+        out.unwrap()["hookSpecificOutput"]["updatedInput"],
+        json!({"file_path": file.to_str().unwrap()})
     );
+}
+
+#[test]
+fn reads_are_told_apart_by_file_not_by_path() {
+    let (mut e, tmp, dir) = with_dir();
+    on_and_wait(&mut e);
+    let aid = upload(&mut e, "dev1", &png(8, 8, false)).unwrap();
+    assert!(send_with(&mut e, "dev1", "look", std::slice::from_ref(&aid)).ok);
+    let file = dir.join(format!("{aid}.png"));
+    let allowed = |e: &mut Engine, path: &str| {
+        decision(&read_hook(e, "s1", path)).map(|d| if d == "allow" { "allow" } else { "deny" })
+    };
+    // Spelled another way: `..`, other case where the volume ignores it, the data volume's
+    // prefix, the file's id.
+    let dotted = format!(
+        "{}/../{}/{aid}.png",
+        dir.display(),
+        dir.file_name().unwrap().to_str().unwrap()
+    );
+    assert_eq!(allowed(&mut e, &dotted), Some("allow"));
+    let upper = file.to_str().unwrap().to_uppercase();
+    if attach::stat(std::path::Path::new(&upper)).is_some() {
+        assert_eq!(allowed(&mut e, &upper), Some("allow"));
+        // Another session's, however spelled: denied.
+        assert_eq!(decision(&read_hook(&mut e, "other", &upper)), Some("deny"));
+    }
+    let data_volume = format!("/System/Volumes/Data{}", file.display());
+    if attach::stat(std::path::Path::new(&data_volume)).is_some() {
+        assert_eq!(allowed(&mut e, &data_volume), Some("allow"));
+    }
+    let id = attach::stat(&file).unwrap().id;
+    let by_id = format!("/.vol/{}/{}", id.dev, id.ino);
+    if attach::stat(std::path::Path::new(&by_id)).is_some() {
+        assert_eq!(allowed(&mut e, &by_id), Some("allow"));
+        assert_eq!(decision(&read_hook(&mut e, "other", &by_id)), Some("deny"));
+    }
+    // A file id that leads nowhere, and a file in the directory that isn't there: denied.
+    assert_eq!(allowed(&mut e, "/.vol/1/2"), Some("deny"));
+    assert_eq!(
+        allowed(&mut e, dir.join("nothing.png").to_str().unwrap()),
+        Some("deny")
+    );
+    assert_eq!(
+        allowed(
+            &mut e,
+            &format!("{}/NOTHING.png", dir.display()).to_uppercase()
+        ),
+        Some("deny")
+    );
+    // The directory itself, through a link to it.
+    let dir_link = tmp.path().join("dir-link");
+    std::os::unix::fs::symlink(&dir, &dir_link).unwrap();
+    assert_eq!(
+        allowed(&mut e, dir_link.join("x.png").to_str().unwrap()),
+        Some("deny")
+    );
+    // A second name for the file: not as stored any more, so denied.
+    let hard = tmp.path().join("hard.png");
+    std::fs::hard_link(&file, &hard).unwrap();
+    assert_eq!(allowed(&mut e, file.to_str().unwrap()), Some("deny"));
+    assert_eq!(allowed(&mut e, hard.to_str().unwrap()), Some("deny"));
+    std::fs::remove_file(&hard).unwrap();
+    assert_eq!(allowed(&mut e, file.to_str().unwrap()), Some("allow"));
+    // Another file put in its place: not the attachment.
+    std::fs::remove_file(&file).unwrap();
+    std::fs::write(&file, png(8, 8, false)).unwrap();
+    assert_eq!(allowed(&mut e, file.to_str().unwrap()), Some("deny"));
+}
+
+#[test]
+fn an_instruction_whose_images_are_gone_is_rejected() {
+    let (mut e, _tmp, _dir) = with_dir();
+    let w = on_and_wait(&mut e);
+    let gone = upload(&mut e, "dev1", &png(8, 8, false)).unwrap();
+    assert!(send_with(&mut e, "dev1", "first", std::slice::from_ref(&gone)).ok);
+    assert!(send(&mut e, "second").ok);
+    e.attachments.remove(&gone);
+    let mut events = e.subscribe();
+    let StopPoll::Deliver(d) = e.stop_poll(&w.sid, w.waiter) else {
+        panic!("expected a delivery")
+    };
+    assert!(d.text.ends_with("second"), "{}", d.text);
+    let rejected = drain(&mut events).into_iter().find_map(|b| match b {
+        EventBody::PromptState {
+            state: PromptState::Rejected,
+            reason,
+            ..
+        } => reason,
+        _ => None,
+    });
+    assert_eq!(rejected.as_deref(), Some("attachment_gone"));
+}
+
+#[test]
+fn retained_bytes_are_limited() {
+    let (mut e, _tmp, _dir) = with_dir();
+    on_and_wait(&mut e);
+    let a = upload(&mut e, "dev1", &png(8, 8, false)).unwrap();
+    // A session that holds nearly all it may.
+    let mut big = e.attachments[&a].rec.clone();
+    big.id = "bigbigbigbigbigb".into();
+    big.session_id = Some(SID.into());
+    big.bytes = attach::SESSION_BYTES - 10;
+    e.attachments
+        .insert(crate::engine::attachments::Attachment {
+            rec: big,
+            busy: None,
+            file_id: None,
+        });
+    let r = send_with(&mut e, "dev1", "x", std::slice::from_ref(&a));
+    assert_eq!(r.code.as_deref(), Some("limit"));
+    // And a host that holds all it may.
+    let mut all = e.attachments[&a].rec.clone();
+    all.id = "allallallallalla".into();
+    all.device_id = Some("devX".into());
+    all.bytes = attach::HOST_BYTES;
+    e.attachments
+        .insert(crate::engine::attachments::Attachment {
+            rec: all,
+            busy: None,
+            file_id: None,
+        });
+    let begin = cmd(CommandOp::AttachBegin {
+        mime: "image/png".into(),
+        bytes: 10,
+        sha256: attach::sha256_hex(b"n"),
+    });
+    assert_eq!(
+        e.device_command("phone", "dev2", &begin).code.as_deref(),
+        Some("limit")
+    );
+}
+
+#[test]
+fn a_check_that_never_reports_is_given_up() {
+    let (mut e, _tmp, dir) = with_dir();
+    let data = png(8, 8, false);
+    let begin = cmd(CommandOp::AttachBegin {
+        mime: "image/png".into(),
+        bytes: data.len() as u64,
+        sha256: attach::sha256_hex(&data),
+    });
+    let aid = e.device_command("phone", "dev1", &begin).data.unwrap()["attachment_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    chunk(&mut e, "dev1", &aid, 0, &data).unwrap();
+    let end_cmd = || {
+        cmd(CommandOp::AttachEnd {
+            attachment_id: aid.clone(),
+        })
+    };
+    let first = e.attach_end_plan("dev1", &end_cmd()).unwrap();
+    // Busy meanwhile; the upload is still in use.
+    let touched = e.attachments[&aid].rec.touched_at;
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let r = e.attach_end_plan("dev1", &end_cmd()).unwrap_err();
+    assert_eq!(r.code.as_deref(), Some("busy"));
+    assert!(e.attachments[&aid].rec.touched_at > touched);
+    // Given up: it can be ended again, and the first, reporting late, changes nothing.
+    e.purge_attachments(now_ms() + attach::STUCK_MS + 1000);
+    let second = e.attach_end_plan("dev1", &end_cmd()).unwrap();
+    assert_ne!(first.tmp, second.tmp);
+    let r = e.attach_end_done("late", &first, Err(attach::EndError::Checksum));
+    assert_eq!(r.code.as_deref(), Some("busy"));
+    assert!(e.attachments.contains_key(&aid));
+    let checked = attach::finish_upload(
+        &second.part,
+        &second.done,
+        &second.tmp,
+        second.bytes,
+        &second.sha256,
+        &second.mime,
+    );
+    assert!(e.attach_end_done("ok", &second, checked).ok);
+    assert!(dir.join(format!("{aid}.png")).exists());
+}
+
+#[test]
+fn a_command_id_is_its_sender_s_alone() {
+    let (mut e, _tmp, _dir) = with_dir();
+    let begin = cmd(CommandOp::AttachBegin {
+        mime: "image/png".into(),
+        bytes: 10,
+        sha256: attach::sha256_hex(b"n"),
+    });
+    let first = e.device_command("phone", "dev1", &begin);
+    assert!(first.ok);
+    // The same device again: the same result.
+    assert_eq!(e.device_command("phone", "dev1", &begin), first);
+    // Another device, or a local client, with the same id: refused, and nothing of the first.
+    for r in [
+        e.device_command("tablet", "dev2", &begin),
+        e.command("dev", &begin),
+    ] {
+        assert_eq!(r.code.as_deref(), Some("bad_request"));
+        assert!(r.data.is_none());
+    }
 }
 
 #[test]
@@ -449,18 +655,40 @@ fn the_agent_s_images_are_stored_and_shown() {
     let input = json!({"session_id": "s1", "cwd": "/tmp", "tool_name": "Read",
         "tool_input": {"file_path": shot.to_str().unwrap()}, "tool_use_id": "r1",
         "tool_response": {"type": "image"}});
-    let Some(ImageSource::File { path, .. }) = e.image_wanted(Agent::Claude, "PostToolUse", &input)
+    // Read from the file only as it was checked before the tool read it.
+    let Some(ImageSource::File { expect: None, .. }) =
+        e.image_wanted(Agent::Claude, "PostToolUse", &input)
     else {
-        panic!("expected a file")
+        panic!("expected a file, not checked before")
+    };
+    read_hook(&mut e, "s1", shot.to_str().unwrap());
+    let Some(ImageSource::File {
+        path,
+        expect: Some(seen),
+        ..
+    }) = e.image_wanted(Agent::Claude, "PostToolUse", &input)
+    else {
+        panic!("expected a file checked before")
+    };
+    assert_eq!(Some(seen), attach::stat(&shot));
+    // Changed since: not read.
+    std::fs::write(&shot, png(1500, 301, true)).unwrap();
+    assert!(attach::agent_image_from_file(&shot, &seen).is_none());
+    read_hook(&mut e, "s1", shot.to_str().unwrap());
+    let Some(ImageSource::File {
+        expect: Some(seen), ..
+    }) = e.image_wanted(Agent::Claude, "PostToolUse", &input)
+    else {
+        panic!("expected a file checked before")
     };
     // As the control socket makes it.
     let made = |path: &str| {
-        let img = attach::agent_image_from_file(std::path::Path::new(path)).unwrap();
+        let img = attach::agent_image_from_file(std::path::Path::new(path), &seen).unwrap();
         let id = attach::new_id();
-        attach::write_new(&dir.join(format!("{id}.jpg")), &img.jpeg).unwrap();
+        let stat = attach::write_new(&dir.join(format!("{id}.jpg")), &img.jpeg).unwrap();
         ImageRead {
-            resolved: attach::resolve(path, None),
-            made: Some((id, img)),
+            file: attach::stat(std::path::Path::new(path)).map(|s| s.id),
+            made: Some((id, img, stat.id)),
         }
     };
     let mut events = e.subscribe();
@@ -476,6 +704,12 @@ fn the_agent_s_images_are_stored_and_shown() {
     assert_eq!(
         (first.width, first.height, first.mime.as_str()),
         (1024, 205, "image/jpeg")
+    );
+    // Its own copy, read by the session again: that one; and by another session, never.
+    let copy = dir.join(format!("{}.jpg", first.id));
+    assert_eq!(
+        decision(&read_hook(&mut e, "s1", copy.to_str().unwrap())),
+        Some("allow")
     );
     assert!(e.take_unused_image().is_none());
     // Any device can get it.
@@ -519,6 +753,59 @@ fn attachments_go_with_their_time() {
     let files = e.purge_attachments(now_ms() + attach::KEEP_MS + 1000);
     assert!(files.contains(&format!("{used}.png")));
     assert!(e.attachments.is_empty());
+}
+
+#[test]
+fn records_follow_the_files_after_a_restart() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("rca.db");
+    let dir = attach::ensure_dir(&tmp.path().join("attachments")).unwrap();
+    let data = png(64, 48, false);
+    let (partial, missing, gone, kept) = {
+        let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+        e.set_attachments_dir(dir.clone());
+        let mut begin = |data: &[u8]| {
+            let r = e.device_command(
+                "phone",
+                "dev1",
+                &cmd(CommandOp::AttachBegin {
+                    mime: "image/png".into(),
+                    bytes: data.len() as u64,
+                    sha256: attach::sha256_hex(data),
+                }),
+            );
+            r.data.unwrap()["attachment_id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let partial = begin(&data);
+        let missing = begin(&data[1..]);
+        chunk(&mut e, "dev1", &partial, 0, &data[..300]).unwrap();
+        chunk(&mut e, "dev1", &missing, 0, &data[1..100]).unwrap();
+        let gone = upload(&mut e, "dev1", &png(9, 9, false)).unwrap();
+        let kept = upload(&mut e, "dev1", &png(10, 10, false)).unwrap();
+        (partial, missing, gone, kept)
+    };
+    // What was recorded but never reached the disk.
+    let part = dir.join(format!("{partial}.part"));
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&part)
+        .unwrap()
+        .set_len(200)
+        .unwrap();
+    std::fs::remove_file(dir.join(format!("{missing}.part"))).unwrap();
+    std::fs::remove_file(dir.join(format!("{gone}.png"))).unwrap();
+    let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+    e.set_attachments_dir(dir.clone());
+    assert_eq!(e.attachments[&partial].rec.received, 200);
+    assert!(!e.attachments.contains_key(&missing));
+    assert!(!e.attachments.contains_key(&gone));
+    assert!(e.attachments[&kept].file_id.is_some());
+    // Gone after a restart too.
+    let e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+    assert!(!e.attachment_files().contains(&format!("{gone}.png")));
 }
 
 #[test]

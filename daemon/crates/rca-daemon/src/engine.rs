@@ -492,12 +492,19 @@ pub struct Engine {
     /// Where the agents keep their history.
     locations: crate::launch::Locations,
     /// Uploads and the agents' images, by id (`attachments.rs`), and where their files are.
-    attachments: HashMap<String, attachments::Attachment>,
+    attachments: attachments::Attachments,
     attachments_dir: Option<std::path::PathBuf>,
-    /// The file the `PreToolUse` being handled reads, resolved off the lock.
-    hook_read: Option<attachments::ReadPath>,
+    /// Which directory that is.
+    attachments_dir_id: Option<crate::attach::FileId>,
+    /// The file the `PreToolUse` being handled reads, checked off the lock.
+    hook_read: Option<crate::attach::ReadCheck>,
     /// The image of the `PostToolUse` being handled, read off the lock.
     hook_image: Option<attachments::ImageRead>,
+    /// The files tools were about to read, by session and tool use: an image a tool shows is
+    /// taken from the file only if it is still the one checked then (`image_wanted`).
+    pre_reads: std::collections::VecDeque<(String, String, crate::attach::FileStat)>,
+    /// The last token of an attachment operation run off the lock.
+    attach_token: u64,
 }
 
 fn s_str<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
@@ -507,6 +514,18 @@ fn s_str<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
 fn block(reason: impl Into<String>) -> Option<Value> {
     Some(json!({"decision": "block", "reason": reason.into()}))
 }
+
+/// The result for a `command_id` another device or client already used.
+fn in_use(command_id: &str) -> CommandResult {
+    CommandResult::err(
+        command_id,
+        "bad_request",
+        "this command_id was already used by another device",
+    )
+}
+
+/// The reason of a queued instruction rejected because an image of it is no longer kept.
+const ATTACHMENT_GONE: &str = "attachment_gone";
 
 /// How large an instruction and its previews may be together in a `message.user`, below
 /// the 256 KiB of an application message.
@@ -744,10 +763,13 @@ impl Engine {
             hook_sandbox: None,
             hook_bind_dir: None,
             hook_last_prompt: None,
-            attachments: HashMap::new(),
+            attachments: attachments::Attachments::default(),
             attachments_dir: None,
+            attachments_dir_id: None,
             hook_read: None,
             hook_image: None,
+            pre_reads: std::collections::VecDeque::new(),
+            attach_token: 0,
             hook_transcript: None,
             hook_turn_gen: None,
             hook_arrival: 0,
@@ -3065,6 +3087,14 @@ impl Engine {
         if queued && self.drop_unsafe_codex(sid) {
             return None;
         }
+        // Its images are kept no more (past their time, or their session's gone): it isn't
+        // sent without them.
+        let gone = self
+            .sessions
+            .get(sid)?
+            .queue
+            .front()
+            .is_some_and(|p| !self.attachments_kept(&p.attachments));
         let s = self.sessions.get_mut(sid)?;
         if !s.rec.rc || !s.rec.synced {
             return None;
@@ -3074,6 +3104,26 @@ impl Engine {
             return None;
         }
         let p = s.queue.front()?;
+        if gone {
+            let p = s.queue.pop_front().expect("checked");
+            s.bound.remove(&p.command_id);
+            self.dirty.insert(sid.to_owned());
+            self.ops.push(StoreOp::Prompt(PromptRec {
+                state: PromptRowState::Discarded,
+                ..p.clone()
+            }));
+            self.emit(
+                sid,
+                EventBody::PromptState {
+                    command_id: p.command_id,
+                    state: PromptState::Rejected,
+                    reason: Some(ATTACHMENT_GONE.into()),
+                    position: None,
+                },
+            );
+            self.positions_changed(sid);
+            return self.take_for_delivery(sid);
+        }
         w.delivering = Some(p.command_id.clone());
         let (waiter, command_id, mut text) =
             (w.id, p.command_id.clone(), format!("{PREFIX}{}", p.text));
@@ -3517,11 +3567,11 @@ impl Engine {
     }
 
     /// A channel carried the result.
-    pub fn sealed_result_sent(&mut self, command_id: &str) {
+    pub fn sealed_result_sent(&mut self, device_id: &str, command_id: &str) {
         if self.stopped {
             return;
         }
-        if let Err(e) = self.store.drop_sealed_result(command_id) {
+        if let Err(e) = self.store.drop_sealed_result(device_id, command_id) {
             tracing::warn!(error = %e, "cannot forget a command result");
         }
     }
@@ -3537,14 +3587,21 @@ impl Engine {
         if self.store_failed || self.stopped {
             return result;
         }
-        if let Ok(Some(stored)) = self.store.command_result(command_id)
-            && let Ok(r) = serde_json::from_str::<CommandResult>(&stored)
-        {
-            return r;
+        match self.store.command_result(command_id) {
+            Ok(Some((_, Some(owner)))) if owner != device.id => {
+                return in_use(command_id);
+            }
+            Ok(Some((stored, _))) => {
+                if let Ok(r) = serde_json::from_str::<CommandResult>(&stored) {
+                    return r;
+                }
+            }
+            _ => {}
         }
         self.ops.push(StoreOp::CommandSeen {
             command_id: command_id.to_owned(),
             device_id: device.name.clone(),
+            owner: device.id.clone(),
             result_json: serde_json::to_string(&result).unwrap_or_default(),
         });
         self.commit();
@@ -3618,8 +3675,15 @@ impl Engine {
         if self.store_failed {
             return storage_error(cmd);
         }
+        let owner = Self::owner_of(device, device_id);
         match self.store.command_result(&cmd.command_id) {
-            Ok(Some(stored)) => {
+            // Another sender's: neither its result nor run again.
+            Ok(Some((_, Some(seen_by)))) if seen_by != owner => {
+                let mut r = in_use(&cmd.command_id);
+                r.id = cmd.id.clone();
+                return r;
+            }
+            Ok(Some((stored, _))) => {
                 if let Ok(mut r) = serde_json::from_str::<CommandResult>(&stored) {
                     r.id = cmd.id.clone();
                     return r;
@@ -3642,6 +3706,7 @@ impl Engine {
         self.ops.push(StoreOp::CommandSeen {
             command_id: cmd.command_id.clone(),
             device_id: device.to_owned(),
+            owner,
             result_json: serde_json::to_string(&result).unwrap_or_default(),
         });
         self.commit();
@@ -3656,7 +3721,7 @@ impl Engine {
 
     /// The result stored for a command, if it ran.
     pub fn stored_result(&self, command_id: &str) -> Option<CommandResult> {
-        let text = self.store.command_result(command_id).ok()??;
+        let (text, _) = self.store.command_result(command_id).ok()??;
         serde_json::from_str(&text).ok()
     }
 
@@ -4545,7 +4610,7 @@ fn sealed_refusal(cmd: &Command, now_ms: i64) -> Option<CommandResult> {
 mod devices;
 pub use devices::check_device_name;
 mod attachments;
-pub use attachments::{ChunkPlan, EndPlan, GetPlan, ImageRead, ImageSource, ReadPath, VocabPlan};
+pub use attachments::{ChunkPlan, EndPlan, GetPlan, ImageRead, ImageSource, VocabPlan};
 mod launches;
 pub use launches::Reporter;
 mod notify;
