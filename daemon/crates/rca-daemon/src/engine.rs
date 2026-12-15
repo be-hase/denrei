@@ -858,6 +858,10 @@ impl Engine {
             .copied()
             .filter(|k| !(*k == "by" && matches!(ev.body, EventBody::ApprovalResolved { .. })))
             .collect();
+        let raw_rules = match &ev.body {
+            EventBody::ApprovalRequested { session_rules, .. } => session_rules.clone(),
+            _ => None,
+        };
         let masked = serde_json::to_value(&ev.body).ok().and_then(|mut v| {
             self.redactor.value_keeping(&mut v, &keep);
             serde_json::from_value::<EventBody>(v).ok()
@@ -867,10 +871,13 @@ impl Engine {
                 if let EventBody::ApprovalRequested {
                     input,
                     session_rules,
+                    session_rules_partial,
                     digest,
                     ..
                 } = &mut m
                 {
+                    // Masking hid part of what Allow for this session adds.
+                    *session_rules_partial = *session_rules != raw_rules;
                     *digest = Some(approval_digest(
                         input,
                         session_rules.as_ref(),
@@ -1258,6 +1265,8 @@ impl Engine {
             wait_until: a.wait_until,
             displayable: a.displayable,
             session_rules: session_rules(s.rec.agent, a.suggestions.as_ref()),
+            // Told as the event is masked (`emit`).
+            session_rules_partial: false,
             digest: None,
         };
         let rec = Self::approval_rec(sid, a, "pending");

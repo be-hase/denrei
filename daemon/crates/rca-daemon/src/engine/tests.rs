@@ -811,6 +811,34 @@ fn masks_secrets_in_events() {
 }
 
 #[test]
+fn masked_session_rules_are_marked_partial() {
+    let partial = |command: &str| {
+        let mut e = engine();
+        let mut events = e.subscribe();
+        let mut w = on_and_wait(&mut e);
+        deliver(&mut e, &mut w, "go");
+        let _p = permission(&mut e, "t1", command);
+        drain(&mut events)
+            .into_iter()
+            .find_map(|b| match b {
+                EventBody::ApprovalRequested {
+                    session_rules,
+                    session_rules_partial,
+                    ..
+                } => Some((session_rules.unwrap(), session_rules_partial)),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let (rules, flag) = partial("make");
+    assert_eq!(rules[0]["rules"][0]["ruleContent"], "make");
+    assert!(!flag);
+    let (rules, flag) = partial("curl -H ghp_abcdefghijklmnopqrstuvwxyz0123");
+    assert_eq!(rules[0]["rules"][0]["ruleContent"], "curl -H [REDACTED]");
+    assert!(flag, "what Allow for this session adds isn't all shown");
+}
+
+#[test]
 fn oversized_approval_is_left_to_the_pc() {
     let mut e = engine();
     let _w = on_and_wait(&mut e);

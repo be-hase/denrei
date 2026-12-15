@@ -28,6 +28,7 @@ fn approval(seq: i64, n: i64) -> Event {
             wait_until: 1_765_700_300_000,
             displayable: true,
             session_rules: None,
+            session_rules_partial: false,
             digest: Some("d".into()),
         },
     )
@@ -279,6 +280,30 @@ fn alert_content_is_shortened_in_order() {
     let bare = content(&t, &s, "time-sensitive", MAX_STEP);
     assert!(bare.get("event").is_none());
     assert_eq!(bare["complete"], false);
+    assert_eq!(
+        (&bare["n"], &bare["seq"]),
+        (&json!(4), &json!(7)),
+        "kept for ordering and de-duplication"
+    );
+}
+
+#[test]
+fn masked_session_rules_take_away_the_inline_allow() {
+    let mut p = Planner::default();
+    let mut e = approval(7, 4);
+    if let EventBody::ApprovalRequested {
+        session_rules,
+        session_rules_partial,
+        ..
+    } = &mut e.body
+    {
+        *session_rules = Some(json!([{"toolName": "Bash", "ruleContent": "[REDACTED]"}]));
+        *session_rules_partial = true;
+    }
+    let t = p.observe(&e, true).unwrap();
+    let c = content(&t, &session(), "time-sensitive", 0);
+    assert_eq!(c["event"]["session_rules_partial"], true);
+    assert_eq!(c["complete"], false);
 }
 
 #[test]
@@ -307,6 +332,10 @@ fn withdrawal_text_says_what_happened() {
     let c = content(&t, &session(), "passive", 0);
     assert_eq!(c["body"], "Allowed from iPhone");
     assert_eq!(c["kind"], "approval.resolved");
+    assert_eq!((&c["n"], &c["seq"]), (&json!(1), &json!(2)));
+    let bare = content(&t, &session(), "passive", MAX_STEP);
+    assert_eq!((&bare["n"], &bare["seq"]), (&json!(1), &json!(2)));
+    assert!(bare.get("complete").is_none());
     assert_eq!(AlertKind::Resolved.shape(), ("passive", 5));
     assert_eq!(
         AlertKind::Resolved.collapse(),

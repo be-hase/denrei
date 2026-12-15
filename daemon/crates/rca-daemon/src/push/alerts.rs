@@ -704,11 +704,13 @@ pub(crate) fn content(t: &Trigger, s: &AlertSession, level: &str, step: u8) -> V
     let (title, body) = compose(t, s);
     let mut event = serde_json::to_value(&t.event).unwrap_or(Value::Null);
     // A diff that only stands for one not shown doesn't show what Allow would change.
+    // Nor do session rules masking changed.
     let mut complete = matches!(
         t.event.body,
         EventBody::ApprovalRequested {
             displayable: true,
             diff_partial: false,
+            session_rules_partial: false,
             ..
         }
     );
@@ -748,6 +750,13 @@ pub(crate) fn content(t: &Trigger, s: &AlertSession, level: &str, step: u8) -> V
     });
     if let Some(label) = &s.label {
         v["label"] = json!(label);
+    }
+    // Kept whatever is shortened, so the app can order and de-duplicate approvals.
+    if matches!(t.kind, AlertKind::Approval | AlertKind::Resolved)
+        && let Some(n) = t.n()
+    {
+        v["n"] = json!(n);
+        v["seq"] = json!(t.event.seq);
     }
     if step < MAX_STEP {
         v["event"] = event;

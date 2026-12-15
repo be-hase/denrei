@@ -292,8 +292,13 @@ pub enum EventBody {
         /// suggestions), masked like `input`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session_rules: Option<Value>,
-        /// SHA-256 of the canonical JSON of the masked `input` (with `session_rules`, of
-        /// both), base64url: a decision bound to it applies only to what was shown.
+        /// Masking changed `session_rules`: what Allow for this session adds isn't all
+        /// shown.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        session_rules_partial: bool,
+        /// SHA-256 of the canonical JSON of the masked `input` (with `session_rules`, and
+        /// for a file edit the state of its files, of those), base64url: a decision bound
+        /// to it applies only to what was shown.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         digest: Option<String>,
     },
