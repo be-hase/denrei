@@ -84,7 +84,7 @@ public struct AlertContent: Sendable {
         }
         self.n = n
         self.seq = seq
-        exactNumbers = JSONNumbers.exact(json)
+        exactNumbers = JSONReadBack.exact(json)
     }
 
     /// Whether `t` names an alert (rather than a signaling message).
@@ -197,7 +197,10 @@ public struct AlertRecord: Codable, Sendable, Equatable {
         public var complete: Bool
 
         enum CodingKeys: String, CodingKey {
-            case n, tool, summary, input, digest, diff, command, cwd, options, complete
+            case n, tool, summary, input, digest, diff, command, cwd, options
+            // Stored under a name of its own since `complete` also checks that the request
+            // reads back as sent: a record from before doesn't read, so it allows nothing.
+            case complete = "complete_as_sent"
             case sessionRules = "session_rules"
             case sessionRulesPartial = "session_rules_partial"
             case diffPartial = "diff_partial"
@@ -451,6 +454,24 @@ public struct AlertRecords: Sendable {
         guard rename(tempPath, path) == 0 else { throw CocoaError(.fileWriteUnknown) }
     }
 
+    /// Stores `record` under `key` in place of what is there: for a payload shown with
+    /// another alert's text.
+    public func replace(_ record: AlertRecord, key: String) throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let temp = directory.appending(path: ".\(key).\(UUID().uuidString).tmp")
+        #if os(iOS)
+        try JSONEncoder().encode(record)
+            .write(to: temp, options: [.withoutOverwriting, .completeFileProtectionUntilFirstUserAuthentication])
+        #else
+        try JSONEncoder().encode(record).write(to: temp, options: .withoutOverwriting)
+        #endif
+        let tempPath = temp.path(percentEncoded: false)
+        guard rename(tempPath, url(key).path(percentEncoded: false)) == 0 else {
+            unlink(tempPath)
+            throw CocoaError(.fileWriteUnknown)
+        }
+    }
+
     public func get(_ key: String) -> AlertRecord? {
         guard key.count == 64, key.allSatisfy(\.isHexDigit) else { return nil }
         return (try? Data(contentsOf: url(key))).flatMap { try? JSONDecoder().decode(AlertRecord.self, from: $0) }
@@ -555,9 +576,9 @@ public struct AlertReceiver {
         switch opened(userInfo, now: now) {
         case .done(let outcome):
             deliver(outcome)
-        case let .ordered(alert, host, presentation, key, order, replay):
+        case let .ordered(alert, host, presentation, key, order, replay, now):
             let delivered: Void? = records.locked {
-                deliver(ordered(alert, host: host, presentation, key: key, order: order, replay: replay))
+                deliver(ordered(alert, host: host, presentation, key: key, order: order, replay: replay, now: now))
             }
             if delivered == nil {
                 // Out of order for all it can tell: shown quietly, with nothing to act on
@@ -577,7 +598,8 @@ public struct AlertReceiver {
         /// A session's approval alert or withdrawal: shown in its order. `replay`: one seen
         /// before, or too old to tell, which only shows the latest again.
         case ordered(
-            AlertContent, host: String, AlertPresentation, key: String, order: (n: Int64, seq: Int64), replay: Bool)
+            AlertContent, host: String, AlertPresentation, key: String, order: (n: Int64, seq: Int64), replay: Bool,
+            now: UInt64)
     }
 
     /// Opens and checks the alert, and what it shows; an approval alert's order is left
@@ -602,7 +624,7 @@ public struct AlertReceiver {
         // own text: one of the session's approval alerts shows the latest again instead.
         func replay(_ why: String) -> Step {
             guard let order else { return generic(why) }
-            return .ordered(alert, host: host.id.text, presentation, key: key, order: order, replay: true)
+            return .ordered(alert, host: host.id.text, presentation, key: key, order: order, replay: true, now: now)
         }
         // Ids are remembered for a day: an older alert, replayed, would show again. A
         // withdrawal may come long after its event (tried again while the gateway was out
@@ -615,8 +637,10 @@ public struct AlertReceiver {
         } catch {
             return generic("cannot keep the alert's id: \(error)")
         }
-        guard let order else { return .done(.alert(file(presentation, key: key), key: key)) }
-        return .ordered(alert, host: host.id.text, presentation, key: key, order: order, replay: false)
+        guard let order else {
+            return .done(.alert(file(presentation, key: key, alert: alert, host: host.id.text, now: now), key: key))
+        }
+        return .ordered(alert, host: host.id.text, presentation, key: key, order: order, replay: false, now: now)
     }
 
     /// The session's approval alerts share a collapse id, and APNs keeps no order: one about
@@ -625,25 +649,28 @@ public struct AlertReceiver {
     /// verified record (filed under this payload too).
     private func ordered(
         _ alert: AlertContent, host: String, _ presentation: AlertPresentation, key: String, order: (n: Int64, seq: Int64),
-        replay: Bool
+        replay: Bool, now: UInt64
     ) -> Outcome {
         if alert.kind == .approvalResolved { records.markResolved(host: host, session: alert.session, n: order.n) }
         let latest = records.latestApproval(host: host, session: alert.session)
         if let latest, replay || (latest.n, latest.seq) > (order.n, order.seq) {
             var p = presentation
-            let record = latest.record.flatMap(records.get)
-            if let record { try? records.put(record, key: key) }
-            let filed = record != nil && records.get(key) == record
             p.title = latest.title
             p.body = latest.body
-            p.category = filed ? latest.category : (latest.category != nil ? AlertCategory.approvalOpen : nil)
-            p.record = filed ? record : nil
             p.sound = false
             p.level = .passive
+            let record = latest.record.flatMap(records.get)
+            // Filed under this payload in place of its own record (a replay's, from when it
+            // first showed), which must not show or act under the latest's text.
+            guard (try? records.replace(record ?? Self.route(p, alert: alert, host: host, now: now), key: key)) != nil else {
+                return .generic(why: "cannot file the latest alert's record")
+            }
+            p.category = record != nil ? latest.category : (latest.category != nil ? AlertCategory.approvalOpen : nil)
+            p.record = record
             return .alert(p, key: key)
         }
         if replay { return .generic(why: "an alert seen before, or from long ago") }
-        var p = file(presentation, key: key)
+        var p = file(presentation, key: key, alert: alert, host: host, now: now)
         // The same approval again (sent again after a delivery whose outcome was unknown): it
         // replaces the first quietly (same collapse id). A marker that can't be kept only
         // costs the quiet.
@@ -670,19 +697,31 @@ public struct AlertReceiver {
     }
 
     /// Stores the record of what `presentation` shows; without it, no actions.
-    private func file(_ presentation: AlertPresentation, key: String) -> AlertPresentation {
+    private func file(_ presentation: AlertPresentation, key: String, alert: AlertContent, host: String, now: UInt64)
+        -> AlertPresentation
+    {
         var presentation = presentation
-        if let record = presentation.record {
-            do {
-                try records.put(record, key: key)
-            } catch {
-                // Without its record, nothing can be acted on: no actions (an approval can
-                // still be opened in the app).
-                presentation.category = record.approval != nil ? AlertCategory.approvalOpen : nil
-                presentation.record = nil
-            }
+        guard let record = presentation.record else {
+            // Nothing to act on, but a tap still opens its session.
+            try? records.put(Self.route(presentation, alert: alert, host: host, now: now), key: key)
+            return presentation
+        }
+        do {
+            try records.put(record, key: key)
+        } catch {
+            // Without its record, nothing can be acted on: no actions (an approval can
+            // still be opened in the app).
+            presentation.category = record.approval != nil ? AlertCategory.approvalOpen : nil
+            presentation.record = nil
         }
         return presentation
+    }
+
+    /// A record with nothing to act on: what was shown, and the session a tap opens.
+    static func route(_ p: AlertPresentation, alert: AlertContent, host: String, now: UInt64) -> AlertRecord {
+        AlertRecord(
+            host: host, session: alert.session, agent: alert.agent, title: p.title, body: p.body, created: now,
+            approval: nil, turn: nil)
     }
 }
 

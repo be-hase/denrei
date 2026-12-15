@@ -163,8 +163,8 @@ final class Notifier {
     /// Approval `n` of `session` was resolved: a notification still showing it offers only
     /// Open, and an action on it isn't sent.
     func resolved(host: String, session: String, n: Int64) {
-        let records = records
-        Task.detached(priority: .utility) { records.markResolved(host: host, session: session, n: n) }
+        // At once (a file made, no more): an action right after must find it.
+        records.markResolved(host: host, session: session, n: n)
     }
 
     /// The session a tapped notification opens: the verified record's, when the

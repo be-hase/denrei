@@ -10,18 +10,29 @@ import UserNotificationsUI
 /// view scrolls (it takes touches), so all of it can be read before Allow.
 final class NotificationViewController: UIViewController, UNNotificationContentExtension {
     private var hosting: UIHostingController<ApprovalDetail>?
+    /// The payload whose record is on screen, with its actions; `nil` while one is read.
+    private var rendered: String?
+    /// The payload of the latest delivery: a read for an earlier one is dropped.
+    private var current: String?
 
     func didReceive(_ notification: UNNotification) {
         let content = notification.request.content
-        // Open only, until the shared files are read (off the main thread).
-        extensionContext?.notificationActions = [AlertAction.open.notificationAction]
         let key = AlertRecords.key(userInfo: content.userInfo)
         let (title, subtitle, body) = (content.title, content.subtitle, content.body)
+        // Nothing of an earlier delivery stays while this one's record is read (off the main
+        // thread): its text, without details, and Open only.
+        current = key
+        rendered = nil
+        extensionContext?.notificationActions = [AlertAction.open.notificationAction]
+        show(ApprovalDetail(title: title, text: body, approval: nil) { [weak self] in
+            self?.extensionContext?.performNotificationDefaultAction()
+        })
         Task { [weak self] in
             let (record, actions) = await Task.detached(priority: .userInitiated) {
                 Self.actions(key: key, title: title, subtitle: subtitle, body: body)
             }.value
-            guard let self else { return }
+            guard let self, self.current == key else { return }
+            self.rendered = key
             self.extensionContext?.notificationActions = actions.map(\.notificationAction)
             self.show(ApprovalDetail(title: title, text: body, approval: record?.approval) { [weak self] in
                 self?.extensionContext?.performNotificationDefaultAction()
@@ -51,6 +62,21 @@ final class NotificationViewController: UIViewController, UNNotificationContentE
             for: record, approvalsOpenApp: SharedPaths.defaults.bool(forKey: SharedPaths.faceIDForApprovals),
             nowMS: Date.now.unixMilliseconds)
         return (record, actions)
+    }
+
+    /// An action is passed on to the app only from the notification whose record is shown:
+    /// the app acts on the record of the notification the action names.
+    func didReceive(
+        _ response: UNNotificationResponse,
+        completionHandler completion: @escaping (UNNotificationContentExtensionResponseOption) -> Void
+    ) {
+        let key = AlertRecords.key(userInfo: response.notification.request.content.userInfo)
+        let decides = AlertAction(rawValue: response.actionIdentifier)?.decides ?? false
+        if decides, key == nil || key != rendered {
+            completion(.doNotDismiss)
+            return
+        }
+        completion(.dismissAndForwardAction)
     }
 
     private func show(_ detail: ApprovalDetail) {

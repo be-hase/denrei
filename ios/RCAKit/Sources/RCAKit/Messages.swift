@@ -140,15 +140,22 @@ public enum JSONValue: Codable, Hashable, Sendable {
     }
 }
 
-/// Whether JSON text's numbers all read back as written: an integer that fits in 64 bits,
-/// or another number a `Double` holds exactly enough that it shows with the same value.
-/// What doesn't (`18446744073709551616`, `0.10000000000000000001`) would be shown other than
-/// it was sent, so an approval holding one isn't allowed from a summary of it.
-public enum JSONNumbers {
+/// Whether JSON text reads back as written, so what is shown from it is what was sent:
+/// every number an integer that fits in 64 bits, or another number a `Double` holds exactly
+/// enough that it shows with the same value (not `18446744073709551616`,
+/// `0.10000000000000000001` or `-0`), and no object with two keys that read as the same
+/// string (Swift compares strings by canonical equivalence, so one would replace the other).
+/// An approval that doesn't read back isn't allowed from a summary of it.
+public enum JSONReadBack {
     public static func exact(_ json: Data) -> Bool {
         var inString = false
         var escaped = false
         var token: [UInt8] = []
+        /// Per open container: the keys of an object (nil for an array), and whether the next
+        /// string is a key.
+        var containers: [(keys: Set<String>?, expectKey: Bool)] = []
+        var stringBytes: [UInt8] = []
+        var stringIsKey = false
         func check() -> Bool {
             defer { token.removeAll(keepingCapacity: true) }
             return token.isEmpty || exact(token: String(decoding: token, as: UTF8.self))
@@ -161,7 +168,15 @@ public enum JSONNumbers {
                     escaped = true
                 } else if byte == UInt8(ascii: "\"") {
                     inString = false
+                    if stringIsKey {
+                        // The key as it decodes.
+                        guard let key = try? JSONDecoder().decode(String.self, from: Data([UInt8(ascii: "\"")] + stringBytes + [byte])),
+                              containers[containers.count - 1].keys?.insert(key).inserted == true
+                        else { return false }
+                    }
+                    continue
                 }
+                if stringIsKey { stringBytes.append(byte) }
                 continue
             }
             // A number starts with a digit or a minus (not the e of true or false).
@@ -169,15 +184,37 @@ public enum JSONNumbers {
             let goesOn = [UInt8(ascii: "+"), UInt8(ascii: "."), UInt8(ascii: "e"), UInt8(ascii: "E")].contains(byte)
             if starts || (goesOn && !token.isEmpty) {
                 token.append(byte)
-            } else {
-                guard check() else { return false }
-                if byte == UInt8(ascii: "\"") { inString = true }
+                continue
+            }
+            guard check() else { return false }
+            switch byte {
+            case UInt8(ascii: "\""):
+                inString = true
+                stringIsKey = containers.last.map { $0.keys != nil && $0.expectKey } ?? false
+                stringBytes.removeAll(keepingCapacity: true)
+            case UInt8(ascii: "{"):
+                containers.append((keys: [], expectKey: true))
+            case UInt8(ascii: "["):
+                containers.append((keys: nil, expectKey: false))
+            case UInt8(ascii: "}"), UInt8(ascii: "]"):
+                guard !containers.isEmpty else { return false }
+                containers.removeLast()
+            case UInt8(ascii: ","):
+                if !containers.isEmpty, containers[containers.count - 1].keys != nil {
+                    containers[containers.count - 1].expectKey = true
+                }
+            case UInt8(ascii: ":"):
+                if !containers.isEmpty { containers[containers.count - 1].expectKey = false }
+            default:
+                break
             }
         }
         return check()
     }
 
     static func exact(token: String) -> Bool {
+        // A negative zero shows as 0.
+        if token.hasPrefix("-"), let value = Double(token), value == 0 { return false }
         if !token.contains(where: { $0 == "." || $0 == "e" || $0 == "E" }) { return Int64(token) != nil }
         guard let value = Double(token), value.isFinite else { return false }
         // More significant digits than a Double keeps can't all be kept.
@@ -368,7 +405,7 @@ public enum ServerMessage: Decodable, Sendable {
         self = try JSONDecoder().decode(Self.self, from: json)
         // Whether the request shows as it was sent: only then may it be allowed.
         if case .event(var event) = self, case .approvalRequested(var request) = event.body {
-            request.exactNumbers = JSONNumbers.exact(json)
+            request.exactNumbers = JSONReadBack.exact(json)
             event.body = .approvalRequested(request)
             self = .event(event)
         }
@@ -576,7 +613,7 @@ public struct Event: Decodable, Sendable {
         /// Binds a decision to what was shown (the input and the session rules), opaque:
         /// sent back as it is.
         public var digest: String?
-        /// Every number in the message reads back as written (`JSONNumbers`); set where the
+        /// Every number in the message reads back as written (`JSONReadBack`); set where the
         /// message's text is at hand. A request that doesn't is answered at the Mac or denied.
         public var exactNumbers: Bool = true
     }

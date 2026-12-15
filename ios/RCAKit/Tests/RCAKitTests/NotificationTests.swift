@@ -546,10 +546,15 @@ import Testing
     }
 
     @Test func numbersShowAsSentOrAllowIsWithheld() throws {
-        #expect(JSONNumbers.exact(Data(#"{"a":[1,-2,0.5,1e-7,3.25E+2,true,false,null,"x 1e999 \" 18446744073709551616"]}"#.utf8)))
-        for inexact in ["18446744073709551616", "9223372036854775808", "0.10000000000000000001", "1e400", "123456789012345678.5"] {
-            #expect(!JSONNumbers.exact(Data(#"{"a":\#(inexact)}"#.utf8)), "\(inexact)")
+        #expect(JSONReadBack.exact(Data(#"{"a":[1,-2,0.5,1e-7,3.25E+2,true,false,null,"x 1e999 \" 18446744073709551616"]}"#.utf8)))
+        for inexact in ["18446744073709551616", "9223372036854775808", "0.10000000000000000001", "1e400", "123456789012345678.5",
+                        "-0", "-0.0"] {
+            #expect(!JSONReadBack.exact(Data(#"{"a":\#(inexact)}"#.utf8)), "\(inexact)")
         }
+        // Keys that read as one string: one would replace the other.
+        #expect(!JSONReadBack.exact(Data(#"{"x":{"\u00e9":1,"e\u0301":2}}"#.utf8)))
+        #expect(!JSONReadBack.exact(Data(#"{"a":1,"a":2}"#.utf8)))
+        #expect(JSONReadBack.exact(Data(#"{"a":{"a":1},"b":[{"a":2},{"a":"a"}],"c":"a"}"#.utf8)))
         let input = #"{"command":"ls","count":18446744073709551616}"#
         guard case .alert(let p, _) = try receiver().receive(try push(alert(event: approvalEvent(input: input))), now: now) else {
             Issue.record("not shown as an alert")
@@ -572,6 +577,56 @@ import Testing
             return
         }
         #expect(p.record?.approval?.complete == false && p.record?.approval?.hasSessionRules == false)
+    }
+
+    @Test func aRecordFromBeforeAllowsNothing() throws {
+        // Stored before `complete` also meant "reads back as sent".
+        let records = AlertRecords(directory: dir.appending(path: "alerts"))
+        let key = AlertRecords.key(sealed: Data("old".utf8))
+        let old = String(decoding: try JSONEncoder().encode(approvalRecord()), as: UTF8.self)
+            .replacingOccurrences(of: "complete_as_sent", with: "complete")
+        try FileManager.default.createDirectory(at: records.directory, withIntermediateDirectories: true)
+        try Data(old.utf8).write(to: records.directory.appending(path: "\(key).json"))
+        #expect(records.get(key) == nil)
+    }
+
+    @Test func aReplayDoesntBringBackItsOwnRecord() throws {
+        let r = try receiver()
+        let a = try push(alert(event: approvalEvent()))
+        guard case .alert(_, let keyA) = r.receive(a, now: now) else {
+            Issue.record("not shown as an alert")
+            return
+        }
+        // A newer request, shown with the same text.
+        let newer = approvalEvent().replacingOccurrences(of: #""n":4"#, with: #""n":5"#)
+            .replacingOccurrences(of: #""seq":812"#, with: #""seq":900"#)
+        guard case .alert(let b, _) = r.receive(try push(alert(event: newer, id: Data(repeating: 1, count: 16))), now: now)
+        else {
+            Issue.record("not shown as an alert")
+            return
+        }
+        guard case .alert(let replayed, let key) = r.receive(a, now: now + 10) else {
+            Issue.record("not shown as an alert")
+            return
+        }
+        #expect(key == keyA && replayed.record == b.record && r.records.get(keyA)?.approval?.n == 5)
+    }
+
+    @Test func aWithdrawalOpensItsSession() throws {
+        let r = try receiver()
+        let resolved = #"{"s":"claude:1","seq":813,"at":1765700000200,"kind":"approval.resolved","n":4,"decision":"allow"}"#
+        guard case .alert(let p, let key) = r.receive(
+            try push(alert(kind: "approval.resolved", event: resolved, level: "passive", body: "Allowed from iPhone")), now: now)
+        else {
+            Issue.record("not shown as an alert")
+            return
+        }
+        // Nothing to act on, but its session to open.
+        #expect(p.record == nil)
+        let route = try #require(r.records.get(key))
+        #expect(route.session == "claude:1" && route.approval == nil && route.turn == nil)
+        #expect(route.isShown(title: p.title, subtitle: "", body: p.body))
+        #expect(AlertAction.offered(for: route, approvalsOpenApp: false, nowMS: nowMS) == [.open])
     }
 
     @Test func aRecordLeftHalfWrittenIsReplaced() throws {

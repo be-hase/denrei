@@ -128,9 +128,10 @@ final class HostConnection: Identifiable {
     }
 
     /// Closes the connection (the app went to the background, or the host was removed). The
-    /// task ends once the host was told and the channel closed.
+    /// task ends once the host was told and the channel closed. `sendOutbox`: what waits in
+    /// the outbox goes first, and its results are read, within the time left.
     @discardableResult
-    func stop() -> Task<Void, Never>? {
+    func stop(sendOutbox: Bool = false) -> Task<Void, Never>? {
         wanted = false
         lastSend = nil
         prefsRetryTask?.cancel()
@@ -142,22 +143,30 @@ final class HostConnection: Identifiable {
             // Alerts reach the device again once the host has this (or the channel closed).
             let drained = generation
             draining = drained
-            let outbox = outbox
+            let outbox = sendOutbox ? outbox : nil
             let host = id
             closing = Task {
                 await withDeadline(Self.drainTime, fallback: ()) {
                     try? await session.send(Command(.appState(foreground: false)))
+                    guard let outbox else {
+                        try? await session.flush()
+                        return
+                    }
                     // Commands from notifications still waiting (a decision behind another
-                    // send, say) go too: their results are read until the channel closes.
-                    let due: () -> [OutboxEntry] = {
-                        outbox?.entries(host: host).filter { !$0.stale(nowMS: Date.now.unixMilliseconds) } ?? []
-                    }
-                    for entry in due() where entry.json.count <= Channel.maxPlaintext {
-                        guard (try? await session.send(json: entry.json)) != nil else { break }
-                        if entry.pushed == nil { try? outbox?.pushed(entry.commandID, nowMS: Date.now.unixMilliseconds) }
-                    }
-                    try? await session.flush()
-                    while !due().isEmpty, !Task.isCancelled {
+                    // send, say) go too, each as the outbox has it when its turn comes, and
+                    // any added meanwhile; their results are read until the channel closes.
+                    var sent: Set<String> = []
+                    while !Task.isCancelled {
+                        let due = outbox.entries(host: host).filter {
+                            !$0.stale(nowMS: Date.now.unixMilliseconds) && $0.json.count <= Channel.maxPlaintext
+                        }
+                        if due.isEmpty { break }
+                        for entry in due where !sent.contains(entry.commandID) {
+                            guard (try? await session.send(json: entry.json)) != nil else { return }
+                            sent.insert(entry.commandID)
+                            if entry.pushed == nil { try? outbox.pushed(entry.commandID, nowMS: Date.now.unixMilliseconds) }
+                        }
+                        try? await session.flush()
                         try? await Task.sleep(for: .milliseconds(100))
                     }
                 }
@@ -355,9 +364,15 @@ final class HostConnection: Identifiable {
         defer { reoffer.cancel() }
         for try await data in session.messages {
             if draining == generation, !Task.isCancelled {
-                // Only results of outbox commands: one sent as a push is confirmed once, here.
-                if case .result(let r)? = try? ServerMessage(json: data), let id = r.id ?? (r.commandID.isEmpty ? nil : r.commandID) {
-                    settled(id, r)
+                // Only results of outbox commands (one sent as a push is confirmed once, here),
+                // and approvals resolved, which notifications must no longer answer.
+                switch try? ServerMessage(json: data) {
+                case .result(let r)?:
+                    if let id = r.id ?? (r.commandID.isEmpty ? nil : r.commandID) { settled(id, r) }
+                case .event(let e)?:
+                    if case .approvalResolved(let n, _, _) = e.body { approvalResolved?(e.s, n) }
+                default:
+                    break
                 }
                 continue
             }
@@ -648,8 +663,15 @@ final class HostConnection: Identifiable {
                     self?.retryPreferences()
                     return
                 }
-                self?.prefsRetry = .seconds(2)
                 self?.preferencesStored?(stored)
+                guard stored == wanted else {
+                    // Others than sent (the defer sends the latest if they changed meanwhile).
+                    Log.shared.add("the Mac stored other notification preferences than sent")
+                    if self?.preferences?().wanted == wanted { self?.retryPreferences() }
+                    return
+                }
+                self?.prefsRetry = .seconds(2)
+                self?.prefsRetryTask?.cancel()
             } catch {
                 Log.shared.add("cannot give the Mac the notification preferences: \(error)")
                 self?.retryPreferences()

@@ -160,7 +160,7 @@ struct NotificationModelTests {
         #expect(await eventually { daemon.commands(on: 0, op: "app.state").count == 1 })
         // Arrived while the channel was up, not sent yet.
         #expect(try outbox.add(entry("late", host: hosts.connection.id, createdMS: Date.now.unixMilliseconds, n: 4)))
-        await hosts.connection.stop()?.value
+        await hosts.connection.stop(sendOutbox: true)?.value
         let states = daemon.commands(on: 0, op: "app.state").map { $0["foreground"] }
         #expect(states == [.bool(true), .bool(false)])
         #expect(daemon.commands(on: 0, op: "approval.decide").first?["command_id"] == .string("late"))
