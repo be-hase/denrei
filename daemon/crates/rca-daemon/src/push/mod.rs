@@ -255,17 +255,25 @@ fn parse_token(args: &Value, overridden: bool) -> anyhow::Result<PushToken> {
     })
 }
 
-/// The APNs payload the gateway builds for a sealed push to the iOS app, as far as its size
-/// goes: a background push, or for an urgent one an alert with a fixed text.
-fn apns_payload_len(from: &str, sealed_text: &str, urgent: bool) -> usize {
+/// The APNs payload the gateway builds for a sealed push to the iOS app, byte for byte
+/// (gateway/src/payloads.ts): a background push, or for an urgent one an alert with a fixed
+/// text that also wakes the app.
+fn apns_payload(from: &str, sealed_text: &str, urgent: bool) -> String {
     let aps = if urgent {
-        json!({"alert": {"title": "rca", "body": "Your Mac answered"}, "mutable-content": 1})
+        r#"{"alert":{"title":"rca","body":"Your Mac answered"},"content-available":1,"mutable-content":1}"#
     } else {
-        json!({"content-available": 1})
+        r#"{"content-available":1}"#
     };
-    json!({"aps": aps, "rca": {"v": 1, "f": from, "s": sealed_text}})
-        .to_string()
-        .len()
+    let text = |s: &str| Value::String(s.to_owned()).to_string();
+    format!(
+        r#"{{"aps":{aps},"rca":{{"v":1,"f":{},"s":{}}}}}"#,
+        text(from),
+        text(sealed_text)
+    )
+}
+
+fn apns_payload_len(from: &str, sealed_text: &str, urgent: bool) -> usize {
+    apns_payload(from, sealed_text, urgent).len()
 }
 
 #[derive(Clone)]

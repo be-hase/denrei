@@ -1599,3 +1599,22 @@ async fn the_push_request_is_bounded() {
     drop(held);
     assert_eq!(ask(json!({"aps": {}})), json!({"ok": true}));
 }
+
+/// The gateway's payloads for the sealed pushes the daemon sends to the iOS app, as
+/// gateway/test/payloads.test.ts fixes them.
+#[test]
+fn the_apns_payload_matches_the_gateways_bytes() {
+    const FROM: &str = "ykbjkeoztnf3kcbggijz4qhgjm";
+    const URGENT: &str = concat!(
+        r#"{"aps":{"alert":{"title":"rca","body":"Your Mac answered"},"content-available":1,"mutable-content":1},"#,
+        r#""rca":{"v":1,"f":"ykbjkeoztnf3kcbggijz4qhgjm","s":"c2VhbGVk"}}"#
+    );
+    const BACKGROUND: &str = concat!(
+        r#"{"aps":{"content-available":1},"#,
+        r#""rca":{"v":1,"f":"ykbjkeoztnf3kcbggijz4qhgjm","s":"c2VhbGVk"}}"#
+    );
+    assert_eq!(apns_payload(FROM, "c2VhbGVk", true), URGENT);
+    assert_eq!(apns_payload(FROM, "c2VhbGVk", false), BACKGROUND);
+    assert_eq!(apns_payload_len(FROM, "c2VhbGVk", true), URGENT.len());
+    assert_eq!(apns_payload_len(FROM, "c2VhbGVk", false), BACKGROUND.len());
+}
