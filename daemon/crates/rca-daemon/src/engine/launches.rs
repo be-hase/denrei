@@ -383,9 +383,9 @@ impl Engine {
         else {
             return;
         };
+        // A wake's turn not yet shown running stays under its timeout (`woke`).
         if let Some(l) = self.launches.get_mut(&id) {
             l.wake = None;
-            l.woke = None;
         }
     }
 
@@ -1052,6 +1052,10 @@ impl Engine {
         }
         if short_id.is_some() {
             self.stop_launch(id);
+            // Its short id and the stop to do, kept for a restart.
+            if let Some(l) = self.launches.get(id) {
+                self.ops.push(StoreOp::Launch(Box::new(l.rec.clone())));
+            }
         } else if let Some(l) = self.launches.get_mut(id)
             && l.rec.stop_pending
         {
@@ -1265,7 +1269,11 @@ impl Engine {
                 .is_some_and(|s| s.rec.turn_gen == turn_gen)
             {
                 // Its turn never showed running: over, so the next instruction wakes again.
+                // Should it run after all, it is still a check turn: no tools.
                 self.settle_exec_turn(&sid);
+                if let Some(s) = self.sessions.get_mut(&sid) {
+                    s.check_turn = true;
+                }
                 tracing::warn!(sid, "a wake's turn didn't run");
                 self.emit(
                     &sid,

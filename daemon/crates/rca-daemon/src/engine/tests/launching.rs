@@ -1557,3 +1557,28 @@ fn a_failed_bg_that_named_its_session_stops_it() {
         [Action::Stop { short_id: Some(s), .. }] if s == "b3372839"
     ));
 }
+
+#[test]
+fn an_ended_wake_turn_that_never_runs_is_settled() {
+    let lab = Lab::new();
+    let rollout = lab_rollout(&lab);
+    let mut e = lab.engine(Config::default());
+    let id = resident_codex(&lab, &mut e, &rollout);
+    assert!(lab_send(&mut e, CSID, "first").ok);
+    let Action::Wake { wake, .. } = e.take_launch_actions().remove(0) else {
+        panic!("expected a wake")
+    };
+    let turn =
+        json!({"prompt": wake_prompt(&wake), "turn_id": "01a27877-0000-7000-8000-00000000000d"});
+    done(codex_hook(&mut e, &rollout, "UserPromptSubmit", turn));
+    let end = cmd(CommandOp::SessionEnd {
+        s: Some(CSID.into()),
+        launch: None,
+    });
+    assert!(e.command("phone", &end).ok);
+    assert_eq!(turn_of(&e, CSID), TurnState::Stopping);
+    // No hook ever comes: the wake's timeout ends the turn.
+    e.launches.get_mut(&id).unwrap().woke.as_mut().unwrap().at -= 121_000;
+    assert!(e.launch_wake_timeout(&id, &wake).is_none());
+    assert_eq!(turn_of(&e, CSID), TurnState::Idle);
+}
