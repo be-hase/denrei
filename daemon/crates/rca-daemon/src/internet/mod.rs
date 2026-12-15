@@ -657,9 +657,11 @@ impl Internet {
         };
         if let Some(id) = repeat {
             // The ticket may have gone another way, with the attempt's close on its way.
-            let held = self.0.ctx.pairing.reservation(&bind.ticket);
-            if held != Some((key.attempt, bind.sign_key.clone()))
-                || self.0.ctx.pairing.is_claimed(&bind.ticket)
+            if !self
+                .0
+                .ctx
+                .pairing
+                .holds(&bind.ticket, key.attempt, &bind.sign_key)
             {
                 tracing::info!("ignored a pairing offer repeated after its ticket went on");
                 return Verdict::Dropped;

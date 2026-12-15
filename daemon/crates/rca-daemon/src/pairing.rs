@@ -275,6 +275,19 @@ impl Pairing {
         Some(events)
     }
 
+    /// Whether `ticket` is live, unclaimed and reserved for `(attempt, sign_key)`.
+    pub fn holds(&self, ticket: &[u8; 32], attempt: [u8; 16], sign_key: &[u8]) -> bool {
+        self.lock().as_ref().is_some_and(|s| {
+            &s.ticket == ticket
+                && !s.claimed
+                && Instant::now() <= s.expires
+                && !s.events.is_closed()
+                && s.reservation
+                    .as_ref()
+                    .is_some_and(|r| r.is(attempt, sign_key))
+        })
+    }
+
     /// The attempt and key the open ticket is reserved for, if any.
     pub fn reservation(&self, ticket: &[u8; 32]) -> Option<([u8; 16], Vec<u8>)> {
         self.lock()
@@ -597,8 +610,10 @@ mod tests {
         assert_eq!(p.reservation(&t), Some((a, b"key".to_vec())));
         // A reserved ticket is still open, for the local path too.
         assert!(p.open_ticket().is_some());
+        assert!(p.holds(&t, a, b"key") && !p.holds(&t, a, b"other key"));
         assert!(p.release(&t, a, b"key"));
         assert_eq!(p.reservation(&t), None);
+        assert!(!p.holds(&t, a, b"key"));
         assert_eq!(p.reserve(&t, b, b"key"), Ok(Reserved::New));
     }
 
