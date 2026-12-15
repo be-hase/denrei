@@ -110,11 +110,12 @@ final class Notifier {
         }
     }
 
-    /// Whether the command still waits in the outbox: an open channel may have sent it and
-    /// seen its result meanwhile (the user was told then, if there was anything to tell).
+    /// Whether the command still waits in the outbox, unsent: an open channel may have sent
+    /// it meanwhile (it then waits for its result as sent), or seen its result (the user was
+    /// told then, if there was anything to tell).
     private func waits(_ commandID: String) -> Bool {
-        if outbox.entries.contains(where: { $0.commandID == commandID }) { return true }
-        Log.shared.add("notification action: settled meanwhile (\(commandID.suffix(6)))")
+        if outbox.entries.contains(where: { $0.commandID == commandID && $0.pushed == nil }) { return true }
+        Log.shared.add("notification action: sent or settled meanwhile (\(commandID.suffix(6)))")
         return false
     }
 

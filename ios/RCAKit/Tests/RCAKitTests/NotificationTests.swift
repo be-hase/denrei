@@ -173,6 +173,17 @@ import Testing
         #expect(late.body == "Bash: make" && late.category == shown.category && late.category == AlertCategory.approval)
         #expect(late.record?.approval?.n == 5 && r.records.get(key) == late.record && !late.sound)
         #expect(late.record?.isShown(title: late.title, subtitle: "", body: late.body) == true)
+        // A correction about the earlier request, logged after the newer one opened, too.
+        guard case .alert(let correction, _) = r.receive(
+            try push(alert(kind: "approval.resolved",
+                           event: #"{"s":"claude:1","seq":950,"at":1765700000300,"kind":"approval.resolved","n":4,"decision":"expired"}"#,
+                           level: "passive", id: Data(repeating: 2, count: 16), body: "No longer waiting")),
+            now: now)
+        else {
+            Issue.record("not shown as an alert")
+            return
+        }
+        #expect(correction.body == "Bash: make" && correction.record?.approval?.n == 5)
     }
 
     @Test func aPartialDiffWithholdsAllow() throws {
@@ -225,6 +236,9 @@ import Testing
             .object(["type": .string("addRules"), "behavior": .string("allow"), "rules": .array([
                 .object(["toolName": .string("Bash"), "ruleContent": .integer(1)]),
             ])]),
+            .object(["type": .string("addRules"), "behavior": .string("allow"), "rules": .array([
+                .object(["toolName": .string("Bash"), "ruleContent": .null]),
+            ])]),
         ])
         #expect(SessionRules.lines(rules) == [
             "Bash(npm run *)", "WebFetch", "Access to /work/other", "Mode: acceptEdits", #"{"type":"unknown","x":1}"#,
@@ -233,6 +247,7 @@ import Testing
             #"{"behavior":"[REDACTED]","rules":[],"type":"replaceRules"}"#, "Removes the added directory /work/reports",
             #"{"behavior":"allow","rules":[{"ruleContent":"curl -H [REDACTED] *","toolName":"Bash"}],"type":"addRules"}"#,
             #"{"behavior":"allow","rules":[{"ruleContent":1,"toolName":"Bash"}],"type":"addRules"}"#,
+            #"{"behavior":"allow","rules":[{"ruleContent":null,"toolName":"Bash"}],"type":"addRules"}"#,
         ])
         #expect(SessionRules.lines(nil).isEmpty && SessionRules.lines(.array([])).isEmpty)
         // Raw JSON next to it: Allow for this session isn't offered on the notification.

@@ -327,6 +327,9 @@ public struct AlertRecords: Sendable {
     /// The latest approval alert, or its withdrawal, shown for a session (they share the
     /// collapse id `appr:`), with the record its actions act on.
     public struct Latest: Codable, Sendable, Equatable {
+        /// The request it is about, then its event: a correction about an earlier request,
+        /// logged after a newer one opened, is still earlier.
+        public var n: Int64
         public var seq: Int64
         public var title: String
         public var body: String
@@ -334,23 +337,33 @@ public struct AlertRecords: Sendable {
         public var record: String?
     }
 
-    /// Notes `shown` as the latest of its session's approval alerts, unless one about a
-    /// later event was shown: that one is returned, to show again in place of an alert
-    /// delivered late (APNs keeps no order), so a withdrawal or its correction stays.
-    public func latestApproval(host: String, session: String, shown: Latest) -> Latest? {
-        let name = Self.key(sealed: Data("\(host)\n\(session)\nappr".utf8))
-        let file = directory.appending(path: "\(name).latest")
-        if let data = try? Data(contentsOf: file), let latest = try? JSONDecoder().decode(Latest.self, from: data),
-           latest.seq > shown.seq {
-            return latest
-        }
-        do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            try JSONEncoder().encode(shown).write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-        } catch {
-            // Without it, only a late alert's order is lost.
-        }
-        return nil
+    /// The latest of a session's approval alerts shown, if any.
+    public func latestApproval(host: String, session: String) -> Latest? {
+        (try? Data(contentsOf: latestURL(host: host, session: session)))
+            .flatMap { try? JSONDecoder().decode(Latest.self, from: $0) }
+    }
+
+    /// Notes `shown` as the latest of its session's approval alerts.
+    public func setLatestApproval(host: String, session: String, _ shown: Latest) throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try JSONEncoder().encode(shown)
+            .write(to: latestURL(host: host, session: session), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+
+    private func latestURL(host: String, session: String) -> URL {
+        directory.appending(path: "\(Self.key(sealed: Data("\(host)\n\(session)\nappr".utf8))).latest")
+    }
+
+    /// Runs `body` holding a lock that other processes (another extension instance) honor:
+    /// alerts can be handled at the same time. Without the lock, `body` runs all the same.
+    public func locked<T>(_ body: () throws -> T) rethrows -> T {
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let fd = open(directory.appending(path: ".lock").path(percentEncoded: false), O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { return try body() }
+        defer { close(fd) }
+        flock(fd, LOCK_EX)
+        defer { flock(fd, LOCK_UN) }
+        return try body()
     }
 
     /// Stores `record` under `key`, unless one is there already (the same payload again).
@@ -491,26 +504,52 @@ public struct AlertReceiver {
         } catch {
             return .generic(why: "cannot keep the alert's id: \(error)")
         }
-        var presentation = AlertPlan.present(alert, host: host.id, now: now, approvalsOpenApp: approvalsOpenApp)
+        let presentation = AlertPlan.present(alert, host: host.id, now: now, approvalsOpenApp: approvalsOpenApp)
         let key = AlertRecords.key(sealed: sealed)
-        if alert.kind == .approval || alert.kind == .approvalResolved, let seq = alert.event?.seq,
-           let latest = records.latestApproval(
-               host: host.id.text, session: alert.session,
-               shown: .init(seq: seq, title: presentation.title, body: presentation.body,
-                            category: presentation.category, record: presentation.record != nil ? key : nil)) {
-            // Delivered after a later one, which it would replace: that one shows again,
-            // quietly, its actions on its verified record (filed under this payload too).
-            let record = latest.record.flatMap(records.get)
-            if let record { try? records.put(record, key: key) }
-            let filed = record != nil && records.get(key) == record
-            presentation.title = latest.title
-            presentation.body = latest.body
-            presentation.category = filed ? latest.category : (latest.category != nil ? AlertCategory.approvalOpen : nil)
-            presentation.record = filed ? record : nil
-            presentation.sound = false
-            presentation.level = .passive
-            return .alert(presentation, key: key)
+        guard let order = Self.approvalOrder(alert) else { return .alert(file(presentation, key: key), key: key) }
+        // The session's approval alerts share a collapse id, and APNs keeps no order: one about
+        // an earlier event, delivered late, would replace a withdrawal, its correction or a
+        // newer approval. Then the latest one shows again, quietly, with its actions on its
+        // verified record (filed under this payload too).
+        return records.locked {
+            let host = host.id.text
+            if let latest = records.latestApproval(host: host, session: alert.session),
+               (latest.n, latest.seq) > (order.n, order.seq) {
+                var p = presentation
+                let record = latest.record.flatMap(records.get)
+                if let record { try? records.put(record, key: key) }
+                let filed = record != nil && records.get(key) == record
+                p.title = latest.title
+                p.body = latest.body
+                p.category = filed ? latest.category : (latest.category != nil ? AlertCategory.approvalOpen : nil)
+                p.record = filed ? record : nil
+                p.sound = false
+                p.level = .passive
+                return .alert(p, key: key)
+            }
+            let p = file(presentation, key: key)
+            let latest = AlertRecords.Latest(
+                n: order.n, seq: order.seq, title: p.title, body: p.body, category: p.category,
+                record: p.record != nil ? key : nil)
+            // Without it, only the order of a late alert is lost.
+            try? records.setLatestApproval(host: host, session: alert.session, latest)
+            return .alert(p, key: key)
         }
+    }
+
+    /// An approval alert's or withdrawal's place: the request, then the event.
+    static func approvalOrder(_ alert: AlertContent) -> (n: Int64, seq: Int64)? {
+        guard let event = alert.event else { return nil }
+        switch (alert.kind, event.body) {
+        case (.approval, .approvalRequested(let a)): return (a.n, event.seq)
+        case (.approvalResolved, .approvalResolved(let n, _, _)): return (n, event.seq)
+        default: return nil
+        }
+    }
+
+    /// Stores the record of what `presentation` shows; without it, no actions.
+    private func file(_ presentation: AlertPresentation, key: String) -> AlertPresentation {
+        var presentation = presentation
         if let record = presentation.record {
             do {
                 // The same approval again: it replaces the first quietly (same collapse id).
@@ -528,7 +567,7 @@ public struct AlertReceiver {
                 presentation.record = nil
             }
         }
-        return .alert(presentation, key: key)
+        return presentation
     }
 }
 
@@ -692,7 +731,7 @@ public enum SessionRules {
         for rule in list {
             guard case .object(let r) = rule, let tool = r["toolName"].flatMap(\.text), !tool.isEmpty else { return nil }
             switch r["ruleContent"] {
-            case nil, .null?: out.append(tool)
+            case nil: out.append(tool)
             case .string(let content)?: out.append("\(tool)(\(content))")
             default: return nil
             }
