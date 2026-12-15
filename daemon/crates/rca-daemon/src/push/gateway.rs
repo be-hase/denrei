@@ -24,6 +24,8 @@ pub enum GatewayError {
         message: String,
         /// From `Retry-After`, for `429`.
         retry_after: Option<u64>,
+        /// APNs's reason, when the gateway passes on its refusal (`502`, error `APNs`).
+        apns: Option<String>,
     },
     #[error("cannot reach the gateway: {0}")]
     Network(String),
@@ -45,6 +47,21 @@ fn message_suffix(m: &str) -> String {
 }
 
 impl GatewayError {
+    /// Whether APNs answered the push with an error, so it wasn't delivered: `Some(true)`
+    /// when that error is a passing one (APNs busy or shutting down), `Some(false)` when it
+    /// isn't, `None` when the push may have been delivered.
+    pub fn apns_refused(&self) -> Option<bool> {
+        match self {
+            Self::Status {
+                apns: Some(reason), ..
+            } if reason != "unreachable" && !reason.is_empty() => Some(matches!(
+                reason.as_str(),
+                "InternalServerError" | "ServiceUnavailable" | "Shutdown" | "TooManyRequests"
+            )),
+            _ => None,
+        }
+    }
+
     pub fn status(&self) -> Option<u16> {
         match self {
             Self::Status { status, .. } => Some(*status),
@@ -178,10 +195,15 @@ impl Gateway {
             .and_then(Value::as_str)
             .map(|m| crate::util::printable(&crate::util::truncate_chars(m, 200)))
             .unwrap_or_default();
+        let apns = (status == 502 && message == "APNs")
+            .then(|| json.as_ref()?.get("reason")?.as_str().map(str::to_owned))
+            .flatten()
+            .map(|r| crate::util::printable(&crate::util::truncate_chars(&r, 64)));
         Err(GatewayError::Status {
             status,
             message,
             retry_after,
+            apns,
         })
     }
 

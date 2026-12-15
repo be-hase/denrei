@@ -78,6 +78,9 @@ pub struct LiveRec {
     pub expires: u64,
     /// Another activity of the device shows the session now: this one is ended.
     pub replaced: bool,
+    /// The device ended it: kept, without an address, only so that a late token doesn't
+    /// bring it back.
+    pub ended: bool,
     /// What was pushed last, as the sender keeps it.
     pub sent: Option<String>,
     /// When the daemon learned of it, Unix seconds.
@@ -91,8 +94,8 @@ pub struct LiveStartRec {
     pub ref_id: String,
     pub session_id: String,
     pub created_at: u64,
-    /// Its token arrived.
-    pub used: bool,
+    /// The activity that took it, once its token arrived.
+    pub activity: Option<String>,
 }
 
 /// `meta` key of [`Store::session_floor`].
@@ -1134,7 +1137,7 @@ impl Store {
     pub fn live_activities(&self) -> rusqlite::Result<Vec<LiveRec>> {
         let mut stmt = self.conn.prepare(
             "SELECT device_id, activity, session_id, address, gen, expires, replaced, sent_json,
-                    created_at
+                    created_at, ended
              FROM live_activities ORDER BY created_at, device_id, activity",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -1149,22 +1152,24 @@ impl Store {
                 replaced: r.get(6)?,
                 sent: r.get(7)?,
                 created_at: r.get::<_, i64>(8)? as u64,
+                ended: r.get(9)?,
             })
         })?;
         rows.collect()
     }
 
-    /// Keeps a Live Activity, and marks the device's other activities for the same session
-    /// replaced, in one transaction.
-    pub fn put_live_activity(&mut self, a: &LiveRec) -> rusqlite::Result<()> {
+    /// Keeps a Live Activity, marks the device's other activities for the same session
+    /// replaced, and the push-to-start reference `start` (if any) taken by it, in one
+    /// transaction.
+    pub fn put_live_activity(&mut self, a: &LiveRec, start: Option<&str>) -> rusqlite::Result<()> {
         let tx = self.conn.transaction()?;
         tx.execute(
             "INSERT INTO live_activities
                (device_id, activity, session_id, address, gen, expires, replaced, sent_json,
-                created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                created_at, ended)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
              ON CONFLICT(device_id, activity) DO UPDATE SET session_id = ?3, address = ?4,
-               gen = ?5, expires = ?6, replaced = ?7, sent_json = ?8",
+               gen = ?5, expires = ?6, replaced = ?7, sent_json = ?8, ended = ?10",
             params![
                 a.device_id,
                 a.activity,
@@ -1174,14 +1179,21 @@ impl Store {
                 a.expires as i64,
                 a.replaced,
                 a.sent,
-                a.created_at as i64
+                a.created_at as i64,
+                a.ended
             ],
         )?;
-        if !a.replaced {
+        if !a.replaced && !a.ended {
             tx.execute(
                 "UPDATE live_activities SET replaced = 1
-                 WHERE device_id = ?1 AND session_id = ?2 AND activity != ?3",
+                 WHERE device_id = ?1 AND session_id = ?2 AND activity != ?3 AND ended = 0",
                 params![a.device_id, a.session_id, a.activity],
+            )?;
+        }
+        if let Some(r) = start {
+            tx.execute(
+                "UPDATE live_activity_starts SET activity = ?3 WHERE device_id = ?1 AND ref_id = ?2",
+                params![a.device_id, r, a.activity],
             )?;
         }
         tx.commit()
@@ -1219,18 +1231,67 @@ impl Store {
         Ok(())
     }
 
-    pub fn drop_live_activity(&mut self, device_id: &str, activity: &str) -> rusqlite::Result<()> {
+    /// Forgets an activity whose `end` went through its address `sig`, unless a newer
+    /// address came meanwhile.
+    pub fn drop_live_activity(
+        &mut self,
+        device_id: &str,
+        activity: &str,
+        sig: &str,
+    ) -> rusqlite::Result<()> {
         self.conn.execute(
-            "DELETE FROM live_activities WHERE device_id = ?1 AND activity = ?2",
-            params![device_id, activity],
+            "DELETE FROM live_activities
+             WHERE device_id = ?1 AND activity = ?2 AND json_extract(address, '$.sig') = ?3",
+            params![device_id, activity, sig],
         )?;
         Ok(())
+    }
+
+    /// The device ended an activity: kept as ended, without its address, so that a late
+    /// token doesn't bring it back; at most `keep` of those per device, the latest.
+    pub fn end_live_activity(
+        &mut self,
+        device_id: &str,
+        activity: &str,
+        now: u64,
+        keep: usize,
+    ) -> rusqlite::Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO live_activities
+               (device_id, activity, session_id, address, gen, expires, created_at, ended)
+             VALUES (?1, ?2, '', NULL, 0, 0, ?3, 1)
+             ON CONFLICT(device_id, activity) DO UPDATE SET address = NULL, ended = 1,
+               sent_json = NULL",
+            params![device_id, activity, now as i64],
+        )?;
+        tx.execute(
+            "DELETE FROM live_activities WHERE device_id = ?1 AND ended = 1 AND activity NOT IN
+               (SELECT activity FROM live_activities WHERE device_id = ?1 AND ended = 1
+                ORDER BY created_at DESC, activity LIMIT ?2)",
+            params![device_id, keep as i64],
+        )?;
+        tx.commit()
+    }
+
+    /// Forgets a device's Live Activities and push-to-start references (it paired anew).
+    pub fn drop_device_live(&mut self, device_id: &str) -> rusqlite::Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "DELETE FROM live_activities WHERE device_id = ?1",
+            [device_id],
+        )?;
+        tx.execute(
+            "DELETE FROM live_activity_starts WHERE device_id = ?1",
+            [device_id],
+        )?;
+        tx.commit()
     }
 
     /// The push-to-start references kept.
     pub fn live_starts(&self) -> rusqlite::Result<Vec<LiveStartRec>> {
         let mut stmt = self.conn.prepare(
-            "SELECT device_id, ref_id, session_id, created_at, used FROM live_activity_starts
+            "SELECT device_id, ref_id, session_id, created_at, activity FROM live_activity_starts
              ORDER BY created_at",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -1239,7 +1300,7 @@ impl Store {
                 ref_id: r.get(1)?,
                 session_id: r.get(2)?,
                 created_at: r.get::<_, i64>(3)? as u64,
-                used: r.get(4)?,
+                activity: r.get(4)?,
             })
         })?;
         rows.collect()
@@ -1247,15 +1308,15 @@ impl Store {
 
     pub fn put_live_start(&mut self, s: &LiveStartRec) -> rusqlite::Result<()> {
         self.conn.execute(
-            "INSERT INTO live_activity_starts (device_id, ref_id, session_id, created_at, used)
+            "INSERT INTO live_activity_starts (device_id, ref_id, session_id, created_at, activity)
              VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(device_id, ref_id) DO UPDATE SET used = ?5",
+             ON CONFLICT(device_id, ref_id) DO UPDATE SET activity = ?5",
             params![
                 s.device_id,
                 s.ref_id,
                 s.session_id,
                 s.created_at as i64,
-                s.used
+                s.activity
             ],
         )?;
         Ok(())
@@ -1269,7 +1330,7 @@ impl Store {
         Ok(())
     }
 
-    /// Forgets Live Activities learned of before `activities_before`, and push-to-start
+    /// Forgets Live Activities learned of at or before `activities_before`, and push-to-start
     /// references made before `starts_before` (Unix seconds).
     pub fn prune_live(
         &mut self,
@@ -1277,7 +1338,7 @@ impl Store {
         starts_before: u64,
     ) -> rusqlite::Result<()> {
         self.conn.execute(
-            "DELETE FROM live_activities WHERE created_at < ?1",
+            "DELETE FROM live_activities WHERE created_at <= ?1",
             [activities_before as i64],
         )?;
         self.conn.execute(

@@ -558,6 +558,8 @@ impl Engine {
         if !writes.is_empty() {
             self.push_changed();
         }
+        // Live Activities of an earlier enrollment get nothing more.
+        self.drop_device_live(device_id);
         Ok(())
     }
 
@@ -604,6 +606,7 @@ impl Engine {
             tracing::warn!(error = %e, "cannot drop push addresses");
         }
         self.push_changed();
+        self.live_changed();
     }
 
     /// For `status`: how many devices have the host's current address.

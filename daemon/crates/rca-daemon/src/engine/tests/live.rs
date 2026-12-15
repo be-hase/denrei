@@ -105,7 +105,8 @@ fn a_token_is_kept_by_activity_with_its_highest_generation() {
     let same = s.token("A-1", 3, None);
     assert_eq!(same.data, Some(json!({"activity": "A-1", "gen": 3})));
     assert!(!live.has_changed().unwrap());
-    // A newer one replaces it, and what was sent is forgotten: the new token gets it all.
+    // A newer one replaces it; what was sent stays (with the address it went to, so the
+    // new token still gets it all).
     s.e.set_live_sent(
         &s.d.rec.id,
         "A-1",
@@ -114,7 +115,10 @@ fn a_token_is_kept_by_activity_with_its_highest_generation() {
     );
     assert!(s.token("A-1", 4, None).ok);
     let rows = s.e.live_activities();
-    assert_eq!((rows[0].generation, rows[0].sent.as_deref()), (4, None));
+    assert_eq!(
+        (rows[0].generation, rows[0].sent.as_deref()),
+        (4, Some("{}"))
+    );
 }
 
 #[test]
@@ -195,7 +199,7 @@ fn a_remotely_started_activity_needs_its_reference() {
         ref_id: ref_id.into(),
         session_id: sid.into(),
         created_at,
-        used: false,
+        activity: None,
     };
     let device = s.d.rec.id.clone();
     for (r, sid, at) in [
@@ -217,9 +221,15 @@ fn a_remotely_started_activity_needs_its_reference() {
             .into_iter()
             .find(|x| x.ref_id == "r1")
             .unwrap();
-    assert!(used.used, "kept for the hourly limits");
-    // Sent again with its reference, it is answered again.
+    assert_eq!(
+        used.activity.as_deref(),
+        Some("A"),
+        "kept for the hourly limits"
+    );
+    // Sent again with its reference, it is answered again; another activity can't take it.
     assert!(s.token("A", 1, Some("r1")).ok);
+    assert!(s.token("A", 2, Some("r1")).ok);
+    assert_eq!(code(&s.token("B", 1, Some("r1"))), "bad_ref");
 }
 
 #[test]
@@ -233,7 +243,7 @@ fn a_token_for_a_session_rc_off_is_refused() {
 }
 
 #[test]
-fn liveactivity_end_forgets_the_activity_and_is_idempotent() {
+fn liveactivity_end_ends_the_activity_for_good_and_is_idempotent() {
     let mut s = setup();
     assert!(s.token("A", 1, None).ok);
     let id = s.d.rec.id.clone();
@@ -245,10 +255,25 @@ fn liveactivity_end_forgets_the_activity_and_is_idempotent() {
         )
     };
     assert!(end(&mut s, "A").ok);
-    assert!(s.e.live_activities().is_empty());
+    let kept = s.e.live_activities();
+    assert_eq!(kept.len(), 1);
+    assert!(kept[0].ended && kept[0].address.is_none());
     assert!(end(&mut s, "A").ok);
     assert!(end(&mut s, "unknown").ok);
     assert_eq!(code(&end(&mut s, "")), "bad_request");
+    // A late token, or a newer one, doesn't bring an ended activity back, even one the
+    // device ended before its first token came.
+    assert_eq!(code(&s.token("A", 1, None)), "ended");
+    assert_eq!(code(&s.token("A", 5, None)), "ended");
+    assert_eq!(code(&s.token("unknown", 1, None)), "ended");
+    assert!(s.e.live_activities().iter().all(|a| a.ended));
+    // Ended ones don't count against the limit, and are forgotten with the others.
+    for i in 0..16 {
+        assert!(s.token(&format!("L{i}"), 1, None).ok);
+    }
+    s.e.prune_live(crate::util::now_secs() + LIVE_LIFETIME);
+    assert!(s.e.live_activities().is_empty());
+    assert!(s.token("A", 6, None).ok, "forgotten after 8 hours");
 }
 
 #[test]

@@ -16,7 +16,10 @@ goes at once (needing you at priority 10) while a new tool waits for the 15-seco
 coalescing, that rc off ends the activity and dismisses it, that a session that needs you
 starts an activity on a device that wants it and is in the background, with a reference
 only the device can open, that the started activity's token is taken with it, and that
-revoking the device ends its activities.
+an activity ended on the device stays ended, and revoking the device ends its activities.
+
+The fake gateway (`FakeGateway`) and the checks of the APNs requests can be used from
+another script that plays the device differently; `main` is run only from the command line.
 
 Everything lives in a temporary directory; nothing touches your own rca setup. It takes
 about a minute, most of it the coalescing wait.
@@ -37,16 +40,15 @@ sys.dont_write_bytecode = True  # no __pycache__ next to the scripts
 from e2e_support import (Daemon, Hook, b64, canonical_b64, hook, p256_verify, pair_dev_client,
                          read_until, spawn, unb64)
 
-parser = argparse.ArgumentParser(description="End-to-end check of Live Activity pushes through the gateway.")
-parser.add_argument("rca", help="the rca binary")
-ARGS = parser.parse_args()
-RCA = os.path.abspath(ARGS.rca)
+RCA = None  # the rca binary, set by the command line
 
 ENV = "sandbox"
 TOPIC = "com.example.rca"
 BINDING_LIFETIME = 400 * 86_400
 # How long the daemon gets to push before its silence counts as not pushing.
 QUIET = 3
+# How long after its timestamp each push expires.
+EXPIRES_IN = 480
 
 
 class Refused(Exception):
@@ -179,8 +181,10 @@ class FakeGateway:
         payload = {"aps": aps}
         if len(json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode()) > 4096:
             raise Refused(413, "the APNs payload is larger than 4 KB")
+        # The gateway's expiration: the earliest of the request's, the address's and the binding's.
+        expires = min(r["expires"], a["expires"], bind["expires"])
         apns = {"push-type": "liveactivity", "priority": priority, "topic": f"{TOPIC}.push-type.liveactivity",
-                "expires": r["expires"], "payload": payload}
+                "expires": expires, "payload": payload}
         with self.lock:
             self.inbox.append((app, bind["token"], apns))
             self.lock.notify_all()
@@ -209,10 +213,11 @@ class FakeGateway:
 
 
 def check_times(apns, before, after):
-    """The push's times: its timestamp is now, and the stale date an hour on."""
+    """The push's times: its timestamp is now, it expires 8 minutes on, and goes stale an
+    hour on."""
     aps = apns["payload"]["aps"]
     assert before <= aps["timestamp"] <= after, (aps, before, after)
-    assert before < apns["expires"] <= after + 600, apns
+    assert apns["expires"] == aps["timestamp"] + EXPIRES_IN, apns
     if "stale-date" in aps:
         assert aps["stale-date"] == aps["timestamp"] + 3600, aps
     if "dismissal-date" in aps:
@@ -412,10 +417,21 @@ def main(work):
         gateway.expect_none("a second start for the session")
         print("ok: the started activity's token is taken")
 
+        # Ended on the device: no token brings it back, a newer one included.
+        client.say("/la-end B")
+        client.say(f"/la B 2 {gateway.issue(secrets.token_hex(32), 'ios-liveactivity', owner)}")
+        client.expect(lambda l: "error (ended)" in l, "the refusal of an ended activity's token")
+        gateway.expect_none("an activity ended on the device")
+        print("ok: an activity ended on the device stays ended")
+
         # Revoking the device ends its activities.
+        token_c = secrets.token_hex(32)
+        client.say(f"/la C 1 {gateway.issue(token_c, 'ios-liveactivity', owner)}")
+        client.expect(lambda l: "live activity C at generation 1" in l, "another activity's token")
+        assert gateway.expect(token_c, "another activity")["payload"]["aps"]["event"] == "update"
         r = daemon.run(["devices", "revoke", "e2e-phone"])
         assert r.returncode == 0, r.stderr
-        apns = gateway.expect(token_b, "the revocation")
+        apns = gateway.expect(token_c, "the revocation")
         aps = apns["payload"]["aps"]
         t = check_times(apns, before, int(time.time()))
         assert aps["event"] == "end" and aps["dismissal-date"] == t, apns
@@ -439,5 +455,9 @@ def main(work):
         gateway.close()
 
 
-with tempfile.TemporaryDirectory(prefix="rca-liveactivity-e2e-") as work:
-    main(work)
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="End-to-end check of Live Activity pushes through the gateway.")
+    parser.add_argument("rca", help="the rca binary")
+    RCA = os.path.abspath(parser.parse_args().rca)
+    with tempfile.TemporaryDirectory(prefix="rca-liveactivity-e2e-") as work:
+        main(work)

@@ -21,6 +21,8 @@ pub const MAX_LIVE_PER_DEVICE: usize = 16;
 pub const LIVE_REF_LIFETIME: u64 = 3600;
 /// iOS ends an activity after this long; the daemon forgets it then.
 pub const LIVE_LIFETIME: u64 = 8 * 3600;
+/// Activities the device ended, kept per device so that late tokens don't revive them.
+const ENDED_KEPT: usize = 64;
 
 /// Whether `a` can be an ActivityKit activity id as the protocol takes it.
 pub fn valid_activity(a: &str) -> bool {
@@ -143,14 +145,38 @@ impl Engine {
         }
     }
 
-    /// Forgets an activity: it ended.
-    pub fn forget_live_activity(&mut self, device_id: &str, activity: &str) {
+    /// Forgets an activity whose `end` went through its address `sig` (not if a newer
+    /// address came meanwhile).
+    pub fn forget_live_activity(&mut self, device_id: &str, activity: &str, sig: &str) {
         if !self.push_writable() {
             return;
         }
-        if let Err(e) = self.store.drop_live_activity(device_id, activity) {
+        if let Err(e) = self.store.drop_live_activity(device_id, activity, sig) {
             tracing::warn!(error = %e, "cannot forget a Live Activity");
         }
+    }
+
+    /// One Live Activity kept, if it is.
+    pub fn live_activity(&self, device_id: &str, activity: &str) -> Option<LiveRec> {
+        self.live_activities()
+            .into_iter()
+            .find(|a| a.device_id == device_id && a.activity == activity)
+    }
+
+    /// The sessions with an approval open on devices: id and number.
+    pub fn live_open_approvals(&self) -> Vec<(String, i64)> {
+        self.sessions
+            .iter()
+            .filter_map(|(sid, s)| Some((sid.clone(), s.open_approval()?.n?)))
+            .collect()
+    }
+
+    /// A device paired anew: what it had is gone.
+    pub(super) fn drop_device_live(&mut self, device_id: &str) {
+        if let Err(e) = self.store.drop_device_live(device_id) {
+            tracing::warn!(error = %e, "cannot forget a device's Live Activities");
+        }
+        self.live_changed();
     }
 
     /// Forgets activities iOS has ended by now, and references no longer accepted.
@@ -177,7 +203,7 @@ impl Engine {
     pub(super) fn withdraw_live(&mut self, device_id: &str) -> Vec<LiveRec> {
         self.live_activities()
             .into_iter()
-            .filter(|a| a.device_id == device_id && a.address.is_some())
+            .filter(|a| a.device_id == device_id && a.address.is_some() && !a.ended)
             .collect()
     }
 
@@ -246,44 +272,42 @@ impl Engine {
         let held = all
             .iter()
             .find(|a| a.device_id == device_id && a.activity == activity);
-        if held.is_some_and(|h| h.session_id != sid) {
-            return err("bad_request", "this activity shows another session");
-        }
-        if let Some(r) = reference {
-            let start = self.live_starts().into_iter().find(|st| {
-                st.device_id == device_id
-                    && st.ref_id == r
-                    && st.session_id == sid
-                    && st.created_at + LIVE_REF_LIFETIME > now
-            });
-            let Some(mut start) = start else {
-                return err(
-                    "bad_ref",
-                    "this Live Activity's reference isn't known (any more)",
-                );
-            };
-            if !start.used {
-                start.used = true;
-                if let Err(e) = self.store.put_live_start(&start) {
-                    tracing::warn!(error = %e, "cannot keep a Live Activity start");
-                    return err("storage", "the rca daemon can't write its database");
-                }
-            }
-        }
-        if held.is_none()
-            && all.iter().filter(|a| a.device_id == device_id).count() >= MAX_LIVE_PER_DEVICE
-        {
-            return err(
-                "limit",
-                "this device has too many Live Activities on this Mac",
-            );
-        }
         let generation = opened.body.r#gen;
         let ok = |generation: u64| {
             let mut r = CommandResult::ok(id, None);
             r.data = Some(json!({"activity": activity, "gen": generation}));
             r
         };
+        // Ended on the device: no token brings it back, whatever its generation.
+        if held.is_some_and(|h| h.ended) {
+            return err("ended", "this Live Activity has ended");
+        }
+        if held.is_some_and(|h| h.session_id != sid) {
+            return err("bad_request", "this activity shows another session");
+        }
+        // A reference is taken by one activity, which may send its token again.
+        if let Some(r) = reference {
+            let known = self.live_starts().into_iter().any(|st| {
+                st.device_id == device_id
+                    && st.ref_id == r
+                    && st.session_id == sid
+                    && st.created_at + LIVE_REF_LIFETIME > now
+                    && st.activity.as_deref().is_none_or(|a| a == activity)
+            });
+            if !known {
+                return err(
+                    "bad_ref",
+                    "this Live Activity's reference isn't known (any more)",
+                );
+            }
+        }
+        let live = |a: &&LiveRec| a.device_id == device_id && !a.ended;
+        if held.is_none() && all.iter().filter(live).count() >= MAX_LIVE_PER_DEVICE {
+            return err(
+                "limit",
+                "this device has too many Live Activities on this Mac",
+            );
+        }
         // An older address changes nothing; the same one is acknowledged again (and one the
         // gateway dropped stays dropped).
         if let Some(h) = held
@@ -299,11 +323,13 @@ impl Engine {
             generation,
             expires: opened.body.expires.min(opened.binding.expires),
             replaced: held.is_some_and(|h| h.replaced),
-            // The new token gets the current content at once.
-            sent: None,
+            ended: false,
+            // Kept for its priority-10 budget; the new address gets the content at once, as
+            // what was sent went to another address.
+            sent: held.and_then(|h| h.sent.clone()),
             created_at: held.map_or(now, |h| h.created_at),
         };
-        if let Err(e) = self.store.put_live_activity(&rec) {
+        if let Err(e) = self.store.put_live_activity(&rec, reference) {
             tracing::warn!(error = %e, "cannot keep a Live Activity");
             return err("storage", "the rca daemon can't write its database");
         }
@@ -323,7 +349,11 @@ impl Engine {
         if !self.push_writable() {
             return CommandResult::err(id, "storage", "the rca daemon is stopping");
         }
-        if let Err(e) = self.store.drop_live_activity(device_id, activity) {
+        let now = crate::util::now_secs();
+        if let Err(e) = self
+            .store
+            .end_live_activity(device_id, activity, now, ENDED_KEPT)
+        {
             tracing::warn!(error = %e, "cannot forget a Live Activity");
             return CommandResult::err(id, "storage", "the rca daemon can't write its database");
         }

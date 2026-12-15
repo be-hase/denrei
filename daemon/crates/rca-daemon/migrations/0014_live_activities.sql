@@ -8,6 +8,7 @@ CREATE TABLE live_activities (
   gen         INTEGER NOT NULL,           -- its generation (slot liveactivity:<activity>)
   expires     INTEGER NOT NULL,           -- when the address or its binding ends (Unix s)
   replaced    INTEGER NOT NULL DEFAULT 0, -- another activity of the device shows the session
+  ended       INTEGER NOT NULL DEFAULT 0, -- the device ended it: kept only so it isn't revived
   sent_json   TEXT,                       -- what was pushed last, and when
   created_at  INTEGER NOT NULL,           -- when the daemon learned of it (Unix s)
   PRIMARY KEY (device_id, activity)
@@ -18,6 +19,6 @@ CREATE TABLE live_activity_starts (
   ref_id      TEXT NOT NULL,              -- the id in the sealed reference
   session_id  TEXT NOT NULL,
   created_at  INTEGER NOT NULL,           -- Unix s; kept an hour, for the hourly limits too
-  used        INTEGER NOT NULL DEFAULT 0, -- its token arrived
+  activity    TEXT,                       -- the activity that took it, once its token arrived
   PRIMARY KEY (device_id, ref_id)
 );

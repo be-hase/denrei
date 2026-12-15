@@ -1644,4 +1644,20 @@ async fn a_4xx_refuses_a_push_and_a_5xx_may_have_sent_it() {
         fx.push.send_to_device(&d.rec, &msg).await,
         Err(SendFailure::Failed(_))
     ));
+    // APNs's own answer, passed on: not delivered. A passing one may go again.
+    for (reason, unreachable) in [
+        ("BadTopic", false),
+        ("ServiceUnavailable", true),
+        ("unreachable", false),
+    ] {
+        fx.gw.answer(move |path, _| {
+            (path == "/v1/push").then(|| (502, None, json!({"error": "APNs", "reason": reason})))
+        });
+        let r = fx.push.send_to_device(&d.rec, &msg).await;
+        match (reason, unreachable) {
+            ("unreachable", _) => assert!(matches!(r, Err(SendFailure::Failed(_))), "{r:?}"),
+            (_, true) => assert!(matches!(r, Err(SendFailure::Unreachable(_))), "{r:?}"),
+            (_, false) => assert!(matches!(r, Err(SendFailure::Refused(_))), "{r:?}"),
+        }
+    }
 }

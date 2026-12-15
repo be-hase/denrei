@@ -150,7 +150,7 @@ Every command has `t: "cmd"`, `id`, `command_id` (UUIDv7, the same on every retr
 | `push.addresses` | `addresses` (as in `pair`) | The device's current push addresses, sent after `welcome` when they are newer than the ones this host has acknowledged |
 | `address.ack` | `slot`, `gen` | Acknowledges the host's address from `welcome` or `host` ([04-transport](04-transport.md#push-addresses)). The daemon acknowledges `push.addresses` in its result: `data.acks`, a list of `{"slot", "gen"}` |
 | `liveactivity.token` | `activity`, `s`, `address`, `ref?` | Paired devices only. The push address for one Live Activity's update token ([Live Activities](#live-activities)). Returns `data.activity` and `data.gen` |
-| `liveactivity.end` | `activity` | Paired devices only. The activity has ended on the device: the daemon forgets it. An unknown activity is ok too |
+| `liveactivity.end` | `activity` | Paired devices only. The activity has ended on the device: the daemon sends it nothing more, and refuses its tokens (`ended`). An unknown activity is ok too |
 
 ### Launching
 
@@ -215,12 +215,12 @@ What a Live Activity shows and when the daemon updates it is in [08-notification
 
 - `activity` is the ActivityKit activity id, 1 to 64 characters of `A-Z`, `a-z`, `0-9` and `-`. `s` is the session the activity shows; it never changes for an activity (another `s` for a known `activity` is `bad_request`).
 - `address` is a push address ([04-transport](04-transport.md#push-addresses)) whose owner is the device's signing key, whose sender is the host signing key, with `purpose` `peer`, a binding with `app` `ios-liveactivity`, and not expired; otherwise `bad_request`. Its slot is `liveactivity:<activity>`. An address with a `gen` lower than the one the daemon holds for the slot changes nothing and is acknowledged like the one it holds; an equal one is acknowledged again.
-- `ref` is given for an activity the daemon started ([08-notifications](08-notifications.md#attributes)): the `id` of the reference in its attributes, which the app opened. The daemon keeps a reference for an hour after it made it; one it doesn't hold for this device and session is `bad_ref`, and the app then ends the activity.
-- Refused, besides: `no_session` (an unknown session), `rc_off` (the session isn't rc on), and `limit` (the device already has 16 activities on this host).
+- `ref` is given for an activity the daemon started ([08-notifications](08-notifications.md#attributes)): the `id` of the reference in its attributes, which the app opened. The daemon keeps a reference for an hour after it made it. A reference is taken by the first activity whose token comes with it, which may send it again; one the daemon doesn't hold for this device and session, or that another activity took, is `bad_ref`, and the app then ends the activity.
+- Refused, besides: `no_session` (an unknown session), `rc_off` (the session isn't rc on), `ended` (the device ended this activity: see `liveactivity.end`; whatever the `gen`, a token never brings it back, so the app ends the activity if it still shows), and `limit` (the device already has 16 activities on this host, not counting ended ones).
 - The result's `data` is `{"activity", "gen"}`, the generation the daemon holds for the slot. Sent as a sealed message, it is also acknowledged with `address.ack` for the slot as a quiet push. The app sends it again, with the same `command_id`, until it has an acknowledgement for that activity and generation.
 - Accepting a new address makes the daemon push the activity's current content at once. A second activity of the device for the same session replaces the first: the daemon ends the first.
 
-`liveactivity.end` tells the daemon an activity has ended on the device (by the user, or because the app ended it), so it sends it nothing more. It is ok for an unknown activity.
+`liveactivity.end` tells the daemon an activity has ended on the device (by the user, or because the app ended it), so it sends it nothing more. It is ok for an unknown activity. The daemon keeps an end marker for the activity for 8 hours (iOS's longest activity), at most 64 per device, the latest: a token for it that comes later, a late or retried one and one of a higher `gen` alike, is refused with `ended`.
 
 Both commands are allowed in sealed messages. A revoked device's activities are ended by the daemon ([08-notifications](08-notifications.md#withdrawal)).
 

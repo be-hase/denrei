@@ -247,7 +247,10 @@ CREATE TABLE live_activities (
   session_id    TEXT NOT NULL,
   address       TEXT,                    -- push address of its update token; NULL once ended or after a 410
   gen           INTEGER NOT NULL,        -- the highest address generation seen (slot liveactivity:<activity>)
-  sent_json     TEXT,                    -- the last content pushed, and when
+  expires       INTEGER NOT NULL,        -- when the address or its binding ends
+  replaced      INTEGER NOT NULL DEFAULT 0, -- another activity of the device shows the session: ended
+  ended         INTEGER NOT NULL DEFAULT 0, -- ended on the device: an end marker, so no token revives it
+  sent_json     TEXT,                    -- the last content pushed, when, and the address it went to
   created_at    INTEGER NOT NULL,        -- when the daemon learned of it; forgotten 8 hours later
   PRIMARY KEY (device_id, activity)
 );
@@ -257,7 +260,8 @@ CREATE TABLE live_activity_starts (
   device_id     TEXT NOT NULL,
   ref_id        TEXT NOT NULL,           -- the id in the sealed reference
   session_id    TEXT NOT NULL,
-  created_at    INTEGER NOT NULL,
+  created_at    INTEGER NOT NULL,        -- kept an hour, for the hourly limits too
+  activity      TEXT,                    -- the activity that took the reference, once its token arrived
   PRIMARY KEY (device_id, ref_id)
 );
 

@@ -128,8 +128,8 @@ struct State {
     for_token: Option<PushToken>,
     /// Per device, the resending of its pending address.
     resends: HashMap<String, Resend>,
-    /// Per device and slot, no push before this time: the gateway answered `429`.
-    limited: HashMap<(String, String), u64>,
+    /// Per device, slot and address, no push before this time: the gateway answered `429`.
+    limited: HashMap<(String, String, String), u64>,
 }
 
 struct Resend {
@@ -975,7 +975,8 @@ impl PushService {
         still: impl FnOnce(&Engine) -> bool,
     ) -> Result<(), SendFailure> {
         let now = self.now();
-        let limit_key = (to.id.clone(), to.slot.clone());
+        // A 429 is about the token: a newer address (a new token, maybe) isn't held.
+        let limit_key = (to.id.clone(), to.slot.clone(), to.address.sig.clone());
         {
             let mut st = self.state();
             st.limited.retain(|_, until| *until > now);
@@ -1014,10 +1015,16 @@ impl PushService {
                     self.state().limited.insert(limit_key, until);
                     Err(SendFailure::RateLimited(after))
                 }
-                // A 4xx refused the push; a 5xx (the gateway's 502 when APNs didn't answer
-                // included) may come after APNs took it.
+                // A 4xx refused the push, and so did APNs when the gateway passes on its
+                // answer (a passing one: tried again like an unreachable gateway); another
+                // 5xx (the gateway's 502 when APNs didn't answer included) may come after
+                // APNs took it.
                 None if e.status().is_some_and(|s| (400..500).contains(&s)) => {
                     Err(SendFailure::Refused(e.to_string()))
+                }
+                None if e.apns_refused() == Some(false) => Err(SendFailure::Refused(e.to_string())),
+                None if e.apns_refused() == Some(true) => {
+                    Err(SendFailure::Unreachable(e.to_string()))
                 }
                 None => Err(SendFailure::Failed(e.to_string())),
             },

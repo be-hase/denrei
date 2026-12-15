@@ -99,19 +99,27 @@ fn facts_follow_the_turn_the_approvals_and_the_tool() {
     ));
     f.fold(&turn(2, T, TurnState::Running, 12));
     f.fold(&tool(3, T + 5, "t1", "Bash"));
-    assert_eq!(f.tool, Some((Some("t1".into()), "Bash".into())));
+    assert_eq!(f.tool(), Some("Bash"));
     // Another tool's end leaves it; its own clears it.
     f.fold(&finished(4, T + 6, "t0"));
-    assert!(f.tool.is_some());
+    assert_eq!(f.tool(), Some("Bash"));
     f.fold(&finished(5, T + 7, "t1"));
-    assert!(f.tool.is_none());
+    assert_eq!(f.tool(), None);
     // The same event again changes nothing.
     f.fold(&tool(5, T + 8, "t2", "Read"));
-    assert!(f.tool.is_none());
-    f.fold(&turn(6, T + 9, TurnState::AwaitingApproval, 12));
+    assert_eq!(f.tool(), None);
+    // Of two running, the latest shows; when it ends, the other again.
+    f.fold(&tool(51, T + 8, "a", "Bash"));
+    f.fold(&tool(52, T + 8, "b", "Read"));
+    assert_eq!(f.tool(), Some("Read"));
+    f.fold(&finished(53, T + 8, "b"));
+    assert_eq!(f.tool(), Some("Bash"));
+    f.fold(&finished(54, T + 8, "a"));
+    assert_eq!(f.tool(), None);
+    f.fold(&turn(60, T + 9, TurnState::AwaitingApproval, 12));
     assert_eq!((f.turn_gen, f.turn_started, f.idle), (Some(12), T, false));
-    f.fold(&turn(7, T + 60, TurnState::Idle, 12));
-    f.fold(&turn(8, T + 61, TurnState::Idle, 12));
+    f.fold(&turn(70, T + 60, TurnState::Idle, 12));
+    f.fold(&turn(80, T + 61, TurnState::Idle, 12));
     assert_eq!(
         (f.idle, f.idle_since, f.connected_at),
         (true, T + 60, T - 100)
@@ -223,6 +231,7 @@ fn sent(c: Content, at: u64) -> Sent {
         content: c,
         at,
         urgent: VecDeque::new(),
+        sig: None,
     }
 }
 
@@ -232,7 +241,7 @@ fn pushes_go_on_state_changes_and_coalesce_the_rest() {
     let show = Desired::Show(running.clone());
     // Nothing pushed yet: at once.
     assert_eq!(
-        plan(&show, None, Agent::Claude, T),
+        plan(&show, None, Agent::Claude, T, false),
         Step::Push(Push::Update {
             content: running.clone(),
             priority: 5
@@ -241,11 +250,11 @@ fn pushes_go_on_state_changes_and_coalesce_the_rest() {
     // The same content: again after 40 minutes, while running.
     let last = sent(running.clone(), T);
     assert_eq!(
-        plan(&show, Some(&last), Agent::Claude, T + 60),
+        plan(&show, Some(&last), Agent::Claude, T + 60, false),
         Step::Wait(Some(T + KEEPALIVE))
     );
     assert!(matches!(
-        plan(&show, Some(&last), Agent::Claude, T + KEEPALIVE),
+        plan(&show, Some(&last), Agent::Claude, T + KEEPALIVE, false),
         Step::Push(Push::Update { priority: 5, .. })
     ));
     // Another tool: at most every 15 s.
@@ -254,27 +263,27 @@ fn pushes_go_on_state_changes_and_coalesce_the_rest() {
         ..running.clone()
     });
     assert_eq!(
-        plan(&other, Some(&last), Agent::Claude, T + 3),
+        plan(&other, Some(&last), Agent::Claude, T + 3, false),
         Step::Wait(Some(T + 15))
     );
     assert!(matches!(
-        plan(&other, Some(&last), Agent::Claude, T + 15),
+        plan(&other, Some(&last), Agent::Claude, T + 15, false),
         Step::Push(_)
     ));
     // Needs you: at once, priority 10 while the hour's budget lasts.
     let asking = Desired::Show(content(LiveState::NeedsYou, T + 5));
     assert!(matches!(
-        plan(&asking, Some(&last), Agent::Claude, T + 5),
+        plan(&asking, Some(&last), Agent::Claude, T + 5, false),
         Step::Push(Push::Update { priority: 10, .. })
     ));
     let mut spent = last.clone();
     spent.urgent = (0..6).map(|i| T - 100 + i).collect();
     assert!(matches!(
-        plan(&asking, Some(&spent), Agent::Claude, T + 5),
+        plan(&asking, Some(&spent), Agent::Claude, T + 5, false),
         Step::Push(Push::Update { priority: 5, .. })
     ));
     assert!(matches!(
-        plan(&asking, Some(&spent), Agent::Claude, T - 100 + HOUR),
+        plan(&asking, Some(&spent), Agent::Claude, T - 100 + HOUR, false),
         Step::Push(Push::Update { priority: 10, .. })
     ));
     // Idle waits for its end.
@@ -282,16 +291,47 @@ fn pushes_go_on_state_changes_and_coalesce_the_rest() {
     let last_idle = sent(idle.clone(), T + 100);
     assert_eq!(
         plan(
-            &Desired::Show(idle),
+            &Desired::Show(idle.clone()),
             Some(&last_idle),
             Agent::Claude,
-            T + 200
+            T + 200,
+            false
         ),
         Step::Wait(Some(T + 100 + IDLE_END))
     );
+    // Past it, kept by something pending: nothing until an event.
+    assert_eq!(
+        plan(
+            &Desired::Show(idle.clone()),
+            Some(&last_idle),
+            Agent::Claude,
+            T + 100 + IDLE_END + 5,
+            false
+        ),
+        Step::Wait(None)
+    );
+    // A new address gets the same content at once; a state change into needs you on it
+    // keeps the budget of the address before.
+    assert_eq!(
+        plan(
+            &Desired::Show(idle.clone()),
+            Some(&last_idle),
+            Agent::Claude,
+            T + 200,
+            true
+        ),
+        Step::Push(Push::Update {
+            content: idle,
+            priority: 5
+        })
+    );
+    assert!(matches!(
+        plan(&asking, Some(&spent), Agent::Claude, T + 5, true),
+        Step::Push(Push::Update { priority: 5, .. })
+    ));
     // An end carries the last content, ended.
     assert_eq!(
-        plan(&Desired::End, Some(&last), Agent::Claude, T + 300),
+        plan(&Desired::End, Some(&last), Agent::Claude, T + 300, false),
         Step::Push(Push::End {
             content: Content {
                 state: LiveState::Ended,
@@ -302,7 +342,8 @@ fn pushes_go_on_state_changes_and_coalesce_the_rest() {
             }
         })
     );
-    let Step::Push(Push::End { content: bare }) = plan(&Desired::End, None, Agent::Codex, T) else {
+    let Step::Push(Push::End { content: bare }) = plan(&Desired::End, None, Agent::Codex, T, false)
+    else {
         panic!()
     };
     assert_eq!(
@@ -362,7 +403,7 @@ fn starts_are_limited_per_session_and_device() {
         ref_id: format!("{sid}{at}"),
         session_id: sid.into(),
         created_at: at,
-        used: true,
+        activity: Some("A".into()),
     };
     assert!(may_start("d", S, &[], &[], T));
     let one = [rec("d", S, T - 100)];
@@ -385,6 +426,7 @@ fn starts_are_limited_per_session_and_device() {
         generation: 1,
         expires: T + 100,
         replaced: false,
+        ended: false,
         sent: None,
         created_at: T,
     };
@@ -393,7 +435,39 @@ fn starts_are_limited_per_session_and_device() {
         address: None,
         ..tracked
     };
-    assert!(may_start("d", S, &[gone], &[], T));
+    // Waiting for a new token, it still tracks it.
+    assert!(!may_start("d", S, std::slice::from_ref(&gone), &[], T));
+    // Ended by the device, replaced, or past iOS's 8 hours: it doesn't.
+    for other in [
+        LiveRec {
+            ended: true,
+            ..gone.clone()
+        },
+        LiveRec {
+            replaced: true,
+            ..gone.clone()
+        },
+        LiveRec {
+            created_at: T - LIVE_LIFETIME,
+            ..gone.clone()
+        },
+    ] {
+        assert!(may_start("d", S, &[other], &[], T));
+    }
+    // Room for another activity, those still waiting for their tokens counted.
+    let full: Vec<LiveRec> = (0..15)
+        .map(|i| LiveRec {
+            activity: format!("F{i}"),
+            session_id: format!("claude:f{i}"),
+            ..gone.clone()
+        })
+        .collect();
+    assert!(may_start("d", S, &full, &[], T));
+    let waiting = LiveStartRec {
+        activity: None,
+        ..rec("d", "claude:w", T - 10)
+    };
+    assert!(!may_start("d", S, &full, &[waiting], T));
 }
 
 // ---------------------------------------------------------------- the task, end to end
@@ -721,7 +795,7 @@ async fn a_session_that_needs_you_starts_an_activity_where_wanted() {
         }),
     );
     assert!(r.ok, "{r:?}");
-    assert!(fx.e().live_activities().is_empty());
+    assert!(fx.e().live_activities().iter().all(|a| a.ended));
     let _again = ask(&fx);
     quiet(&fx).await;
 }
