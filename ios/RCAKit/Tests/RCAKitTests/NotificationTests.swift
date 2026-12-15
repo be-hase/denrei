@@ -186,6 +186,22 @@ import Testing
         #expect(correction.body == "Bash: make" && correction.record?.approval?.n == 5)
     }
 
+    @Test func anApprovalThatCantBeOrderedOnlyOpensQuietly() throws {
+        let r = try receiver()
+        // Another instance holds the lock past the wait.
+        try FileManager.default.createDirectory(at: r.records.directory, withIntermediateDirectories: true)
+        let fd = open(r.records.directory.appending(path: ".lock").path(percentEncoded: false), O_CREAT | O_RDWR, 0o600)
+        #expect(fd >= 0 && flock(fd, LOCK_EX) == 0)
+        defer { close(fd) }
+        guard case .alert(let p, let key) = r.receive(try push(alert(event: approvalEvent())), now: now) else {
+            Issue.record("not shown as an alert")
+            return
+        }
+        #expect(p.category == AlertCategory.approvalOpen && p.record == nil && r.records.get(key) == nil)
+        #expect(p.level == .passive && !p.sound)
+        #expect(r.records.latestApproval(host: hostID.text, session: "claude:1") == nil)
+    }
+
     @Test func aPartialDiffWithholdsAllow() throws {
         let event = approvalEvent(diffPartial: true)
         guard case .alert(let p, _) = try receiver().receive(try push(alert(event: event)), now: now) else {

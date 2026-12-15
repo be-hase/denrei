@@ -355,20 +355,19 @@ public struct AlertRecords: Sendable {
     }
 
     /// Runs `body` holding a lock that other processes (another extension instance) honor:
-    /// alerts can be handled at the same time. It is held only briefly; one not had within
-    /// about 2 s (the extension has little time) is gone without, and `body` runs all the
-    /// same, as it does when there is no lock to be had.
-    public func locked<T>(_ body: () throws -> T) rethrows -> T {
+    /// alerts can be handled at the same time. It is held only briefly; nil (and `body` not
+    /// run) if it can't be had within about 2 s, since the extension has little time.
+    public func locked<T>(_ body: () throws -> T) rethrows -> T? {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let fd = open(directory.appending(path: ".lock").path(percentEncoded: false), O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
-        guard fd >= 0 else { return try body() }
+        guard fd >= 0 else { return nil }
         defer { close(fd) }
-        var held = flock(fd, LOCK_EX | LOCK_NB) == 0
-        for _ in 0..<40 where !held {
+        let deadline = ContinuousClock.now + .seconds(2)
+        while flock(fd, LOCK_EX | LOCK_NB) != 0 {
+            guard ContinuousClock.now < deadline else { return nil }
             usleep(50_000)
-            held = flock(fd, LOCK_EX | LOCK_NB) == 0
         }
-        defer { if held { flock(fd, LOCK_UN) } }
+        defer { flock(fd, LOCK_UN) }
         return try body()
     }
 
@@ -502,7 +501,17 @@ public struct AlertReceiver {
         case .done(let outcome):
             deliver(outcome)
         case let .ordered(alert, host, presentation, key, order):
-            records.locked { deliver(ordered(alert, host: host, presentation, key: key, order: order)) }
+            let delivered: Void? = records.locked { deliver(ordered(alert, host: host, presentation, key: key, order: order)) }
+            if delivered == nil {
+                // Out of order for all it can tell: shown quietly, with nothing to act on
+                // (an approval opens the app), and the order left as it was.
+                var p = presentation
+                p.category = presentation.record?.approval != nil ? AlertCategory.approvalOpen : nil
+                p.record = nil
+                p.sound = false
+                p.level = .passive
+                deliver(.alert(p, key: key))
+            }
         }
     }
 

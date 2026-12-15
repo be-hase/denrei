@@ -21,15 +21,18 @@ final class NotificationService: UNNotificationServiceExtension {
             records: records, seen: SeenAlerts(url: SharedPaths.seenAlerts),
             approvalsOpenApp: SharedPaths.defaults.bool(forKey: SharedPaths.faceIDForApprovals))
         // Handed over from within: a session's approval alerts are ordered under a lock.
-        receiver.receive(request.content.userInfo) { show($0, request) }
+        var line = ""
+        receiver.receive(request.content.userInfo) { line = show($0, request) }
+        SharedPaths.log(line)
         // Old records go after the notification is handed over, now and then.
         records.pruneNow(now: unixNow())
     }
 
-    private func show(_ outcome: AlertReceiver.Outcome, _ request: UNNotificationRequest) {
+    /// Hands the notification over; returns the line to log, once out of the lock.
+    private func show(_ outcome: AlertReceiver.Outcome, _ request: UNNotificationRequest) -> String {
         guard let content = request.content.mutableCopy() as? UNMutableNotificationContent else {
             finish(request.content)
-            return
+            return "notification: as delivered"
         }
         content.userInfo[AlertRecords.shownKey] = nil
         // Only text from the verified alert is shown next to its actions.
@@ -60,7 +63,7 @@ final class NotificationService: UNNotificationServiceExtension {
             content.categoryIdentifier = ""
         }
         finish(content)
-        SharedPaths.log(line)
+        return line
     }
 
     override func serviceExtensionTimeWillExpire() {
