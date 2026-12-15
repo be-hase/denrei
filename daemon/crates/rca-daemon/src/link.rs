@@ -220,7 +220,9 @@ impl PeerTask {
                 // Knowledge of the ticket is proven: from here on it is used up, however the
                 // pairing ends, even if this task is dropped when the connection fails.
                 let claimed = match &reserved {
-                    Some((_, attempt, ..)) => self.ctx.pairing.claim_reserved(&ticket, *attempt),
+                    Some((_, attempt, sign_key, _)) => {
+                        self.ctx.pairing.claim_reserved(&ticket, *attempt, sign_key)
+                    }
                     None => self.ctx.pairing.claim(&ticket),
                 };
                 let Some(events) = claimed else {

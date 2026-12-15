@@ -157,7 +157,7 @@ Sealed messages that set up the internet path or carry push addresses, sent as `
 
 | `t` | Direction | Fields |
 | --- | --- | --- |
-| `rtc.offer` | device → host | `attempt` (16 bytes), `ice` (below), `reply?` (the device's push address for answers, when the host may not have the latest; the host keeps and acknowledges it as one in `push.addresses`) |
+| `rtc.offer` | device → host | `attempt` (16 bytes), `ice` (below), `reply?` (the device's push address for answers, when the host may not have the latest; the host keeps and acknowledges it as one in `push.addresses`, once the offer passes its checks and limits) |
 | `rtc.answer` | host → device | `attempt`, `ice` |
 | `rtc.reject` | host → device | `attempt`, `code`: `busy` (too many attempts), `revoked`, `pairing_closed` |
 | `pair.offer` | device → host, during pairing | `attempt`, `ice`, `reply`, `ticket` (`SHA-256(T)`), `sign_key`, `box_key`, `proof`. Sent with the pairing address from the QR code |

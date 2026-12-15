@@ -368,6 +368,40 @@ async fn a_repeated_offer_gets_the_cached_answer_and_other_ice_is_dropped() {
     h.send(&d, &h.offer(attempt, &ice(2), json!({}))).await;
     h.no_push().await;
     assert!(h.calls().is_empty());
+
+    // Once the channel is open, a repeat gets nothing.
+    h.event(id, EventKind::Open("host".into()));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    h.send(&d, &h.offer(attempt, &ice(1), json!({}))).await;
+    h.no_push().await;
+    assert!(h.calls().is_empty());
+}
+
+#[tokio::test]
+async fn an_attempt_stays_done_for_as_long_as_its_offer() {
+    let h = Harness::new().await;
+    let d = h.device("phone");
+    let attempt = random16();
+    let expires = h.fx.now() + 300;
+    h.send(&d, &h.offer(attempt, &ice(1), json!({"expires": expires})))
+        .await;
+    let calls = h.calls();
+    let [Call::Begin(id, within), ..] = calls[..] else {
+        panic!("{calls:?}")
+    };
+    // The channel must open within a minute, however long the offer lasts.
+    assert!(within <= Duration::from_secs(60));
+    h.event(id, EventKind::Gathered(ice(200).to_json()));
+    let answer = h.pushes(&d, 1).await.remove(0).1;
+    assert_eq!(answer["expires"], expires);
+    h.rtc.close(id);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    h.calls();
+    h.fx.advance(120);
+    h.send(&d, &h.offer(attempt, &ice(1), json!({"expires": expires})))
+        .await;
+    assert!(h.calls().is_empty());
+    h.no_push().await;
 }
 
 #[tokio::test]
@@ -464,6 +498,33 @@ async fn an_offer_with_a_reply_answers_there_and_keeps_the_address() {
     assert_eq!(answer.0.address_sig, reply.sig);
     let now = h.fx.now();
     assert_eq!(h.fx.e().device_address(&d.rec.id, "ios", now), Some(reply));
+}
+
+#[tokio::test]
+async fn the_reply_of_an_offer_that_is_dropped_is_not_kept() {
+    let h = Harness::new().await;
+    let d = h.device("phone");
+    let had = h.fx.e().device_address(&d.rec.id, "ios", h.fx.now());
+    let attempt = random16();
+    for _ in 0..OFFERS_PER_MINUTE {
+        h.send(&d, &h.offer(attempt, &ice(1), json!({}))).await;
+    }
+    assert_eq!(h.begun().len(), 1);
+    // Over the limit, for a changed ice, or for a finished attempt: the reply stays out.
+    let reply = d.address(&h.fx.keys, "ios", 3, h.fx.now());
+    let with_reply = json!({"reply": reply});
+    h.send(&d, &h.offer(random16(), &ice(1), with_reply.clone()))
+        .await;
+    h.fx.advance(60);
+    h.send(&d, &h.offer(attempt, &ice(2), with_reply.clone()))
+        .await;
+    h.rtc.close(100);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    h.send(&d, &h.offer(attempt, &ice(1), with_reply.clone()))
+        .await;
+    assert_eq!(h.fx.e().device_address(&d.rec.id, "ios", h.fx.now()), had);
+    // Nor is it acknowledged: nothing goes out at all.
+    h.no_push().await;
 }
 
 #[tokio::test]
@@ -790,7 +851,9 @@ async fn the_ticket_has_one_reservation_released_only_by_its_attempt() {
     assert_eq!(h.fx.pairing.reservation(&t).map(|r| r.0), Some(attempt));
 
     // A release for another attempt changes nothing; the attempt's close releases it.
-    assert!(!h.fx.pairing.release(&t, second));
+    let key = pub_bytes(p.d.sign.verifying_key());
+    assert!(!h.fx.pairing.release(&t, second, &key));
+    assert!(!h.fx.pairing.release(&t, attempt, b"another key"));
     h.rtc.close(id);
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(h.fx.pairing.reservation(&t), None);

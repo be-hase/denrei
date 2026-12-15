@@ -161,9 +161,10 @@ struct Attempt {
     key: Key,
     /// The remote `ice` as applied.
     ice: Ice,
-    /// Unix time: the offer's expiry, at most [`ATTEMPT_LIFETIME`] after it arrived.
+    /// Unix time: the offer's expiry, which the answer carries too. The attempt is done
+    /// for as long.
     expires: u64,
-    /// Where the answer goes.
+    /// Where the answer goes: for a paired device, the address it was last sent to.
     to: Recipient,
     /// The device mode's enrollment, checked again before each push.
     device: Option<DeviceRec>,
@@ -178,6 +179,8 @@ struct Attempt {
     /// Frames handed to SCTP so far.
     written: Option<watch::Sender<u64>>,
     task: Option<AbortHandle>,
+    /// The device was revoked: nothing more is answered.
+    revoked: bool,
 }
 
 /// The last attempt's outcome, for `rca doctor` and the status.
@@ -263,7 +266,18 @@ pub struct Inner {
     /// End-to-end tests only: candidates of every class are usable.
     allow_any_class: bool,
     pair_over_internet: AtomicBool,
+    /// Takes pairing offers one at a time, so a reservation and its attempt go together.
+    /// Taken before the pairing slot and the state, and never with the engine locked.
+    pair_lock: Mutex<()>,
     state: Mutex<State>,
+}
+
+/// What the first checks of an offer found.
+enum Screened {
+    Fresh,
+    /// The same attempt again, before it went on.
+    Repeat(AttemptId),
+    Dropped,
 }
 
 /// What an offer's checks decided.
@@ -307,6 +321,7 @@ impl Internet {
             rtc,
             allow_any_class,
             pair_over_internet: AtomicBool::new(PAIR_OVER_INTERNET),
+            pair_lock: Mutex::new(()),
             state: Mutex::new(State::default()),
         }));
         this.0.push.set_internet(&this);
@@ -380,36 +395,17 @@ impl Internet {
         let Some((attempt, ice, expires)) = offer_fields(&device.name, &msg) else {
             return;
         };
-        // A newer address for answers: kept like one from `push.addresses`.
-        let acks = match msg.get("reply") {
-            Some(reply) => self.0.push.take_reply(&device, reply),
-            None => Vec::new(),
-        };
-        if !acks.is_empty() {
-            let (push, d) = (self.0.push.clone(), device.clone());
-            tokio::spawn(async move { push.acknowledge(&d, acks).await });
-        }
-        let to = match self.0.push.recipient_if(&device, |_| true) {
-            Ok(to) => to,
-            Err(e) => {
-                tracing::info!(device = device.name, error = ?e, "cannot answer an offer: no push address for the device");
-                let mut st = self.state();
-                self.record(
-                    &mut st,
-                    Mode::Device,
-                    "failed",
-                    Some("no_push_address".into()),
-                );
-                return;
-            }
-        };
         let key = Key {
             peer: device.id.clone(),
             mode: Mode::Device,
             attempt,
         };
-        let verdict = self.take(key, ice, expires, to.clone(), Some(device), None);
-        self.follow(verdict, &to, attempt, expires);
+        let (verdict, to, acks) = self.take_device(key, ice, expires, &device, msg.get("reply"));
+        if !acks.is_empty() {
+            let push = self.0.push.clone();
+            tokio::spawn(async move { push.acknowledge(&device, acks).await });
+        }
+        self.follow(verdict, to.as_ref(), attempt, expires);
     }
 
     /// A sealed push from a device the host doesn't know: a `pair.offer`, if it opens as
@@ -488,17 +484,18 @@ impl Internet {
             sign_key: sign_key.to_vec(),
             box_key,
         };
-        let verdict = self.take(key, ice, expires, to.clone(), None, Some(bind));
+        let verdict = self.take_pairing(key, ice, expires, to.clone(), bind);
         if let Verdict::Started(id) = verdict {
             // A local pairing that proves the ticket first, or a newer ticket, closes it.
             let rtc = self.0.rtc.clone();
             self.0.ctx.pairing.set_reservation_closer(
                 &ticket,
                 attempt,
+                sign_key,
                 Box::new(move || rtc.close(id)),
             );
         }
-        self.follow(verdict, &to, attempt, expires);
+        self.follow(verdict, Some(&to), attempt, expires);
     }
 
     fn check_pair_offer(
@@ -567,78 +564,197 @@ impl Internet {
         let Ok(a) = Address::open(reply) else {
             return false;
         };
-        a.binding.owner == b64(owner)
+        a.body.v == 1
+            && a.binding.v == 1
+            && a.binding.owner == b64(owner)
             && a.body.sender == b64(&self.0.ctx.keys.public())
             && a.valid_at(self.now())
             && a.binding.app == "ios"
             && a.body.purpose == Purpose::Peer
     }
 
-    /// Takes a checked offer: drops it, repeats the answer, rejects it, or starts the
-    /// attempt. Device mode checks the enrollment with the engine locked, so a revocation
-    /// either comes first or finds the attempt.
-    fn take(
+    /// Takes a checked `rtc.offer`: drops it, repeats the answer, rejects it, or starts
+    /// the attempt. The enrollment is checked with the engine locked, so a revocation either
+    /// comes first or finds the attempt. The offer's `reply` is kept only once the offer
+    /// passed its checks and limits. Returns where an answer or a rejection goes, and the
+    /// acknowledgements due for the `reply`.
+    fn take_device(
         &self,
+        key: Key,
+        ice: Ice,
+        expires: u64,
+        device: &DeviceRec,
+        reply: Option<&Value>,
+    ) -> (Verdict, Option<Recipient>, Vec<(String, u64)>) {
+        let mut e = self.0.ctx.engine.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.0.push.same_enrollment(&e, device) {
+            return (Verdict::Dropped, None, Vec::new());
+        }
+        let now = self.now();
+        let mut st = self.state();
+        st.prune(now);
+        let screened = self.screen(&mut st, &key, &ice, now);
+        if let Screened::Dropped = screened {
+            return (Verdict::Dropped, None, Vec::new());
+        }
+        // A newer address for answers: kept like one from `push.addresses`.
+        let acks = reply
+            .map(|r| self.0.push.take_reply(&mut e, device, r))
+            .unwrap_or_default();
+        if let Screened::Repeat(id) = screened {
+            return (Verdict::Repeat(id), None, acks);
+        }
+        let to = match self.0.push.recipient_in(&e, device) {
+            Ok(to) => to,
+            Err(err) => {
+                tracing::info!(device = device.name, error = ?err, "cannot answer an offer: no push address for the device");
+                self.record(&mut st, Mode::Device, "failed", Some(send_failure(&err)));
+                return (Verdict::Dropped, None, acks);
+            }
+        };
+        if self.busy(&mut st, key.mode) {
+            return (Verdict::Reject("busy"), Some(to), acks);
+        }
+        let verdict = match self.begin_attempt(
+            &mut st,
+            key,
+            ice,
+            expires,
+            to.clone(),
+            Some(device.clone()),
+            None,
+        ) {
+            Some(id) => Verdict::Started(id),
+            None => Verdict::Dropped,
+        };
+        (verdict, Some(to), acks)
+    }
+
+    /// Takes a checked `pair.offer`. The ticket is reserved only for an offer that passed
+    /// the limits, and released again if the attempt can't start.
+    fn take_pairing(
+        &self,
+        key: Key,
+        ice: Ice,
+        expires: u64,
+        to: Recipient,
+        bind: PairBind,
+    ) -> Verdict {
+        let _one = self.0.pair_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let now = self.now();
+        {
+            let mut st = self.state();
+            st.prune(now);
+            match self.screen(&mut st, &key, &ice, now) {
+                Screened::Dropped => return Verdict::Dropped,
+                Screened::Repeat(id) => return Verdict::Repeat(id),
+                Screened::Fresh => {}
+            }
+            if self.busy(&mut st, key.mode) {
+                return Verdict::Reject("busy");
+            }
+        }
+        match self
+            .0
+            .ctx
+            .pairing
+            .reserve(&bind.ticket, key.attempt, &bind.sign_key)
+        {
+            Ok(crate::pairing::Reserved::New) => {}
+            Ok(crate::pairing::Reserved::Again) => {
+                // Held by an attempt that closed and hasn't let go yet.
+                tracing::info!("ignored a pairing offer for a finished attempt");
+                return Verdict::Dropped;
+            }
+            Err(why) => {
+                tracing::info!(why, "rejected a pairing offer");
+                let mut st = self.state();
+                self.record(&mut st, key.mode, "rejected", Some("pairing_closed".into()));
+                return Verdict::Reject("pairing_closed");
+            }
+        }
+        let (ticket, attempt, sign_key) = (bind.ticket, key.attempt, bind.sign_key.clone());
+        let verdict = {
+            let mut st = self.state();
+            if self.busy(&mut st, key.mode) {
+                Verdict::Reject("busy")
+            } else {
+                match self.begin_attempt(&mut st, key, ice, expires, to, None, Some(bind)) {
+                    Some(id) => Verdict::Started(id),
+                    None => Verdict::Dropped,
+                }
+            }
+        };
+        if !matches!(verdict, Verdict::Started(_)) {
+            self.0.ctx.pairing.release(&ticket, attempt, &sign_key);
+        }
+        verdict
+    }
+
+    /// The checks every offer goes through first, with the state locked: a finished
+    /// attempt, a repeat, a change of `ice`, and the rate limit.
+    fn screen(&self, st: &mut State, key: &Key, ice: &Ice, now: u64) -> Screened {
+        let mode = key.mode.as_str();
+        if st.done.contains_key(key) {
+            tracing::info!(mode, "ignored an offer for a finished attempt");
+            return Screened::Dropped;
+        }
+        if let Some(&id) = st.keys.get(key) {
+            let Some(a) = st.attempts.get(&id) else {
+                return Screened::Dropped;
+            };
+            if a.ice != *ice {
+                tracing::info!(mode, "ignored an offer that changes an attempt's ice");
+                return Screened::Dropped;
+            }
+            if a.open || a.failure.is_some() || a.revoked {
+                tracing::info!(mode, "ignored an offer repeated after its attempt went on");
+                return Screened::Dropped;
+            }
+            if !self.allow_offer(st, &key.peer, now) {
+                return Screened::Dropped;
+            }
+            return Screened::Repeat(id);
+        }
+        if !self.allow_offer(st, &key.peer, now) {
+            return Screened::Dropped;
+        }
+        Screened::Fresh
+    }
+
+    /// Whether the attempts are at their limit: the offer is rejected `busy`.
+    fn busy(&self, st: &mut State, mode: Mode) -> bool {
+        if st.attempts.len() < MAX_ATTEMPTS {
+            return false;
+        }
+        tracing::info!("too many attempts open; rejected an offer");
+        self.record(st, mode, "rejected", Some("busy".into()));
+        true
+    }
+
+    /// Starts the attempt for an offer that passed everything. `None` if `rca-rtc` can't.
+    #[allow(clippy::too_many_arguments)]
+    fn begin_attempt(
+        &self,
+        st: &mut State,
         key: Key,
         ice: Ice,
         expires: u64,
         to: Recipient,
         device: Option<DeviceRec>,
         pairing: Option<PairBind>,
-    ) -> Verdict {
-        let engine = device
-            .as_ref()
-            .map(|_| self.0.ctx.engine.lock().unwrap_or_else(|e| e.into_inner()));
-        if let (Some(e), Some(d)) = (&engine, &device)
-            && !self.0.push.same_enrollment(e, d)
-        {
-            return Verdict::Dropped;
-        }
+    ) -> Option<AttemptId> {
         let now = self.now();
-        let mut st = self.state();
-        st.prune(now);
         let mode = key.mode;
-        if st.done.contains_key(&key) {
-            tracing::info!(
-                mode = mode.as_str(),
-                "ignored an offer for a finished attempt"
-            );
-            return Verdict::Dropped;
-        }
-        if let Some(&id) = st.keys.get(&key) {
-            if st.attempts.get(&id).is_some_and(|a| a.ice == ice) {
-                if !self.allow_offer(&mut st, &key.peer, now) {
-                    return Verdict::Dropped;
-                }
-                return Verdict::Repeat(id);
-            }
-            tracing::info!(
-                mode = mode.as_str(),
-                "ignored an offer that changes an attempt's ice"
-            );
-            return Verdict::Dropped;
-        }
-        if !self.allow_offer(&mut st, &key.peer, now) {
-            return Verdict::Dropped;
-        }
-        if st.attempts.len() >= MAX_ATTEMPTS {
-            tracing::info!("too many attempts open; rejected an offer");
-            self.record(&mut st, mode, "rejected", Some("busy".into()));
-            return Verdict::Reject("busy");
-        }
-        if let Some(p) = &pairing
-            && let Err(why) = self
-                .0
-                .ctx
-                .pairing
-                .reserve(&p.ticket, key.attempt, &p.sign_key)
-        {
-            tracing::info!(why, "rejected a pairing offer");
-            self.record(&mut st, mode, "rejected", Some("pairing_closed".into()));
-            return Verdict::Reject("pairing_closed");
-        }
-        let expires = expires.min(now + ATTEMPT_LIFETIME);
-        let open_within = Duration::from_secs(expires.saturating_sub(now).max(1));
+        // The channel opens within a minute, however long the offer lasts.
+        let open_within = Duration::from_secs(
+            expires
+                .min(now + ATTEMPT_LIFETIME)
+                .saturating_sub(now)
+                .max(1),
+        );
+        // The state stays locked from `begin` until the attempt is in it, and every event is
+        // handled under that lock: none for this attempt is handled before it is there.
         let started = self.0.rtc.begin(open_within).and_then(|id| {
             match self.0.rtc.apply_remote(id, &ice, open_within) {
                 Ok(()) => Ok(id),
@@ -652,11 +768,8 @@ impl Internet {
             Ok(id) => id,
             Err(e) => {
                 tracing::warn!(error = %e, "cannot start an attempt");
-                if let Some(p) = &pairing {
-                    self.0.ctx.pairing.release(&p.ticket, key.attempt);
-                }
-                self.record(&mut st, mode, "failed", Some(format!("rca-rtc: {e}")));
-                return Verdict::Dropped;
+                self.record(st, mode, "failed", Some(format!("rca-rtc: {e}")));
+                return None;
             }
         };
         tracing::info!(mode = mode.as_str(), attempt = id, "took an offer");
@@ -676,9 +789,10 @@ impl Internet {
                 frames: None,
                 written: None,
                 task: None,
+                revoked: false,
             },
         );
-        Verdict::Started(id)
+        Some(id)
     }
 
     /// Counts an offer against its peer's limit. False when the limit is reached.
@@ -692,12 +806,12 @@ impl Internet {
         true
     }
 
-    /// What follows an offer's verdict: a repeated answer, or a rejection.
-    fn follow(&self, verdict: Verdict, to: &Recipient, attempt: [u8; 16], expires: u64) {
-        match verdict {
-            Verdict::Repeat(id) => self.answer_again(id),
-            Verdict::Reject(code) => self.reject(to.clone(), attempt, code, expires),
-            Verdict::Started(_) | Verdict::Dropped => {}
+    /// What follows an offer's verdict: a repeated answer, or a rejection to `to`.
+    fn follow(&self, verdict: Verdict, to: Option<&Recipient>, attempt: [u8; 16], expires: u64) {
+        match (verdict, to) {
+            (Verdict::Repeat(id), _) => self.answer_again(id),
+            (Verdict::Reject(code), Some(to)) => self.reject(to.clone(), attempt, code, expires),
+            _ => {}
         }
     }
 
@@ -757,9 +871,8 @@ impl Internet {
                 Err(e) => return self.fail(id, send_failure(&e)),
             }
         };
-        match self.state().attempts.get_mut(&id) {
-            Some(a) => a.answer = Some(ice.to_value()),
-            None => return,
+        if !self.answering(id, &to, Some(ice.to_value())) {
+            return;
         }
         match self.0.push.post(&to, prepared).await {
             Ok(()) => tracing::info!(attempt = id, "answered an offer"),
@@ -785,8 +898,9 @@ impl Internet {
             // Not gathered yet: the answer is on its way.
             return;
         };
-        let push = self.0.push.clone();
+        let this = self.clone();
         tokio::spawn(async move {
+            let push = &this.0.push;
             let to = match device {
                 Some(d) => match push.recipient_if(&d, |_| true) {
                     Ok(to) => to,
@@ -796,7 +910,8 @@ impl Internet {
             };
             let msg = answer_message(attempt, expires, &ice);
             let sent = match push.prepare(&to, &msg, true, expires) {
-                Ok(p) => push.post(&to, p).await,
+                Ok(p) if this.answering(id, &to, None) => push.post(&to, p).await,
+                Ok(_) => return,
                 Err(e) => Err(e),
             };
             match sent {
@@ -806,6 +921,20 @@ impl Internet {
                 }
             }
         });
+    }
+
+    /// Right before an answer goes to `to`: whether the attempt still wants it (it is
+    /// neither closed nor revoked). Notes the answer and where it goes.
+    fn answering(&self, id: AttemptId, to: &Recipient, answer: Option<Value>) -> bool {
+        let mut st = self.state();
+        let Some(a) = st.attempts.get_mut(&id).filter(|a| !a.revoked) else {
+            return false;
+        };
+        if answer.is_some() {
+            a.answer = answer;
+        }
+        a.to = to.clone();
+        true
     }
 
     /// The attempt fails on this side: it closes, and `reason` is what it reports.
@@ -918,13 +1047,16 @@ impl Internet {
         drop(st);
         // Before its `m3`, the reservation is released: the ticket is open again.
         if let Some(p) = &a.pairing
-            && self.0.ctx.pairing.release(&p.ticket, a.key.attempt)
+            && self
+                .0
+                .ctx
+                .pairing
+                .release(&p.ticket, a.key.attempt, &p.sign_key)
         {
             tracing::info!("a pairing attempt closed; the ticket is open again");
         }
-        if let Some(t) = &a.task {
-            t.abort();
-        }
+        // Dropping the attempt ends its frames: the session finishes what SCTP already
+        // took (a commit whose frame was written) and ends.
     }
 
     /// Ends every attempt and its channel, when the daemon stops.
@@ -947,17 +1079,18 @@ impl Internet {
     /// locked, right after the revocation. Attempts not open yet get `rtc.reject revoked`,
     /// at the address their offer was answered to.
     pub fn revoke(&self, device: &str) {
-        let st = self.state();
-        let mine: Vec<(AttemptId, bool, Recipient, [u8; 16], u64)> = st
+        let mut st = self.state();
+        let mut mine: Vec<(AttemptId, bool, Recipient, [u8; 16], u64)> = Vec::new();
+        for (id, a) in st
             .attempts
-            .iter()
+            .iter_mut()
             .filter(|(_, a)| a.key.peer == device && a.key.mode == Mode::Device)
-            .map(|(id, a)| (*id, a.open, a.to.clone(), a.key.attempt, a.expires))
-            .collect();
-        for (id, open, ..) in &mine {
-            if *open && let Some(t) = st.attempts.get(id).and_then(|a| a.task.as_ref()) {
+        {
+            a.revoked = true;
+            if let Some(t) = &a.task {
                 t.abort();
             }
+            mine.push((*id, a.open, a.to.clone(), a.key.attempt, a.expires));
         }
         drop(st);
         for (id, open, to, attempt, expires) in mine {

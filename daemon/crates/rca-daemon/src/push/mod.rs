@@ -740,13 +740,24 @@ impl PushService {
         device: &DeviceRec,
         still: impl FnOnce(&Engine) -> bool,
     ) -> Result<Recipient, SendFailure> {
-        let now = self.now();
         let e = self.engine();
-        if !self.same_enrollment(&e, device) || !still(&e) {
+        if !still(&e) {
+            return Err(SendFailure::NotPaired);
+        }
+        self.recipient_in(&e, device)
+    }
+
+    /// [`Self::recipient_if`] with the engine already locked.
+    pub(crate) fn recipient_in(
+        &self,
+        e: &Engine,
+        device: &DeviceRec,
+    ) -> Result<Recipient, SendFailure> {
+        if !self.same_enrollment(e, device) {
             return Err(SendFailure::NotPaired);
         }
         let address = e
-            .device_address(&device.id, "ios", now)
+            .device_address(&device.id, "ios", self.now())
             .ok_or(SendFailure::NoRoute)?;
         Ok(Recipient {
             id: device.id.clone(),
@@ -1112,14 +1123,17 @@ impl PushService {
 
     /// Takes a device's app address from an offer's `reply`, as from `push.addresses`.
     /// Returns the acknowledgements due.
-    pub(crate) fn take_reply(&self, device: &DeviceRec, reply: &Value) -> Vec<(String, u64)> {
-        let now = self.now();
-        let mut e = self.engine();
-        if !self.same_enrollment(&e, device) {
+    pub(crate) fn take_reply(
+        &self,
+        e: &mut Engine,
+        device: &DeviceRec,
+        reply: &Value,
+    ) -> Vec<(String, u64)> {
+        if !self.same_enrollment(e, device) {
             return Vec::new();
         }
         let addresses = BTreeMap::from([("ios".to_owned(), reply.clone())]);
-        e.accept_device_addresses(&device.id, &addresses, now)
+        e.accept_device_addresses(&device.id, &addresses, self.now())
     }
 
     /// Acknowledges addresses received as a push, one `address.ack` per slot.
