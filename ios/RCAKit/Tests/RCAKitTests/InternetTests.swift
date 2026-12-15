@@ -57,21 +57,29 @@ final class Offers: Sendable {
     let answers = Mutex<[GatewayError?]>([])
     let times = Mutex<[ContinuousClock.Instant]>([])
     let hang = Mutex(false)
-    let held = Inbox<Void>()
+    /// One per held POST, in order.
+    let held = Mutex<[Inbox<Void>]>([])
 
     init(answers: [GatewayError?] = [], hang: Bool = false) {
         self.answers.withLock { $0 = answers }
         self.hang.withLock { $0 = hang }
     }
 
-    func release() { held.finish(.closed) }
+    /// Lets every held POST answer.
+    func release() { for h in held.withLock({ $0 }) { h.finish(.closed) } }
+    /// Lets the held POST number `i` (from 0) answer.
+    func release(_ i: Int) { held.withLock { $0[i] }.finish(.closed) }
 
     var post: InternetPath.Post {
         { [self] body throws(GatewayError) in
             count.withLock { $0 += 1 }
             times.withLock { $0.append(.now) }
             bodies.append(body)
-            if hang.withLock({ $0 }) { _ = try? await held.next() }
+            if hang.withLock({ $0 }) {
+                let h = Inbox<Void>()
+                held.withLock { $0.append(h) }
+                _ = try? await h.next()
+            }
             let answer = answers.withLock { $0.isEmpty ? nil : $0.removeFirst() }
             if let answer { throw answer }
         }
@@ -198,6 +206,9 @@ final class Offers: Sendable {
         #expect(ids.count == n && attempts.count == 1)
         #expect(rtc.attempts.withLock { $0.count } == 1)
         #expect(rtc.attempts.withLock { $0[0].closedWith.withLock { $0 } } == .noAnswer)
+        // Six seconds of waiting take a few events, not a spin.
+        let wakeups = path.wakeups.withLock { $0 }
+        #expect(wakeups < 40, "\(wakeups) wakeups")
     }
 
     @Test func aLateAnswerToAnOpenAttemptIsUsed() async throws {
@@ -339,6 +350,43 @@ final class Offers: Sendable {
             try await path.connect(to: host, keys: deviceKeys.deviceKeys, hello: Hello(app: .init(version: "t")))
         }
         #expect(ConnectionError.gateway(.rateLimited(retryAfter: 600)).retryAfter == 600)
+    }
+
+    @Test func aRetryAfterOnAResendHoldsTheNextConnection() async throws {
+        let (rtc, offers) = (FakeRtc(ice: ice), Offers(answers: [nil, .rateLimited(retryAfter: 600)]))
+        var t = timing(expiry: .seconds(3), noAnswer: .milliseconds(100), resend: .milliseconds(100))
+        t.minimumLeft = .milliseconds(500)
+        let path = InternetPath(rtc: rtc, timing: t, post: offers.post)
+        let host = try pairedHost()
+        let keys = deviceKeys.deviceKeys
+        // The first offer went out, so the attempt waits for its answer to its end.
+        await #expect(throws: ConnectionError.noAnswer) {
+            try await path.connect(to: host, keys: keys, hello: Hello(app: .init(version: "t")))
+        }
+        #expect(offers.count.withLock { $0 } == 2)
+        // The next connection sends nothing before the time the gateway asked for.
+        let second = await Task { try await path.connect(to: host, keys: keys, hello: Hello(app: .init(version: "t"))) }.result
+        guard case .failure(let error as ConnectionError) = second else {
+            Issue.record("connected")
+            return
+        }
+        #expect((error.retryAfter ?? 0) > 590)
+        #expect(offers.count.withLock { $0 } == 2 && rtc.attempts.withLock { $0.count } == 1)
+    }
+
+    @Test func failingPostsBackOff() async throws {
+        let failures = [GatewayError?](repeating: .refused(status: 502, message: ""), count: 20)
+        let (rtc, offers) = (FakeRtc(ice: ice), Offers(answers: failures))
+        var t = timing(expiry: .seconds(5), noAnswer: .zero, resend: .seconds(10))
+        t.minimumLeft = .milliseconds(500)
+        let path = InternetPath(rtc: rtc, timing: t, post: offers.post)
+        let host = try pairedHost()
+        await #expect(throws: ConnectionError.noAnswer) {
+            try await path.connect(to: host, keys: deviceKeys.deviceKeys, hello: Hello(app: .init(version: "t")))
+        }
+        let times = offers.times.withLock { $0 }
+        #expect(times.count >= 2 && times.count <= 4, "\(times.count) POSTs")
+        for (a, b) in zip(times, times.dropFirst()) { #expect(b - a >= .milliseconds(990)) }
     }
 
     @Test(arguments: [GatewayError.unregistered, .refused(status: 403, message: "binding expired")])
@@ -512,7 +560,69 @@ final class Offers: Sendable {
         let p = try await second.value
         await p.cancel()
         // Used: the link takes no new attempt.
-        await #expect(throws: InternetPath.newLinkNeeded) {
+        await #expect(throws: InternetPath.newLinkNeeded(.sent)) {
+            try await path.pair(link, keys: keys, name: "phone", model: "t", reply: reply)
+        }
+    }
+
+    @Test func aResumedPairingIgnoresTheEarlierPost() async throws {
+        let ticket = Data((0..<32).map { _ in UInt8.random(in: 0...255) })
+        let link = try pairingLink(ticket: ticket)
+        let (rtc, offers) = (FakeRtc(ice: ice), Offers(hang: true))
+        defer { offers.release() }
+        let path = InternetPath(rtc: rtc, timing: timing(noAnswer: .milliseconds(100), resend: .milliseconds(100)), post: offers.post)
+        let reply = Signed(body: "e30", sig: "AAAA")
+        let keys = deviceKeys.deviceKeys
+        let first = Task { try await path.pair(link, keys: keys, name: "phone", model: "t", reply: reply) }
+        _ = try await offers.bodies.next()
+        first.cancel()
+        _ = await first.result
+        let second = Task { try await path.pair(link, keys: keys, name: "phone", model: "t", reply: reply) }
+        defer { second.cancel() }
+        _ = try await offers.bodies.next()
+        // The first POST ends now: it isn't the resumed attempt's, whose POST is still on its way.
+        offers.release(0)
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(offers.count.withLock { $0 } == 2)
+    }
+
+    @Test func aTicketTakenWhileThePairingRunsLeavesNothingKept() async throws {
+        let ticket = Data((0..<32).map { _ in UInt8.random(in: 0...255) })
+        let link = try pairingLink(ticket: ticket)
+        let (rtc, offers) = (FakeRtc(ice: ice), Offers())
+        let path = InternetPath(rtc: rtc, timing: timing(), post: offers.post)
+        let reply = Signed(body: "e30", sig: "AAAA")
+        let keys = deviceKeys.deviceKeys
+        let first = Task { try await path.pair(link, keys: keys, name: "phone", model: "t", reply: reply) }
+        _ = try await offers.bodies.next()
+        // The local path took the ticket before the internet path was given up.
+        path.ticketTaken(link)
+        first.cancel()
+        _ = await first.result
+        #expect(try await rtc.begun.next().closedWith.withLock { $0 } != nil)
+        #expect(path.answers.count == 0)
+        await #expect(throws: InternetPath.newLinkNeeded(.sent)) {
+            try await path.pair(link, keys: keys, name: "phone", model: "t", reply: reply)
+        }
+    }
+
+    @Test func aPairingGivenUpAfterItsAnswerNeedsANewLink() async throws {
+        let ticket = Data((0..<32).map { _ in UInt8.random(in: 0...255) })
+        let link = try pairingLink(ticket: ticket)
+        let (rtc, offers) = (FakeRtc(ice: ice), Offers())
+        let path = InternetPath(rtc: rtc, timing: timing(), post: offers.post)
+        let reply = Signed(body: "e30", sig: "AAAA")
+        let keys = deviceKeys.deviceKeys
+        let first = Task { try await path.pair(link, keys: keys, name: "phone", model: "t", reply: reply) }
+        let offer = try open(try await offers.bodies.next(), signer: PushBytes.pairPushKey(ticket: ticket).publicKey)
+        #expect(path.answers.deliver(.rtcAnswer(attempt: try Base64URL.decode(offer["attempt"] as! String), ice: ice), from: link.hostID))
+        let fake = try await rtc.begun.next()
+        while fake.applied.withLock({ $0 }) == nil { try await Task.sleep(for: .milliseconds(5)) }
+        // The app locked while the two sides were connecting.
+        first.cancel()
+        _ = await first.result
+        #expect(fake.closedWith.withLock { $0 } != nil)
+        await #expect(throws: InternetPath.newLinkNeeded(.interrupted)) {
             try await path.pair(link, keys: keys, name: "phone", model: "t", reply: reply)
         }
     }
@@ -531,7 +641,7 @@ final class Offers: Sendable {
         first.cancel()
         _ = await first.result
         try await Task.sleep(for: .seconds(2.2))
-        await #expect(throws: InternetPath.newLinkNeeded) {
+        await #expect(throws: InternetPath.newLinkNeeded(.sent)) {
             try await path.pair(link, keys: keys, name: "phone", model: "t", reply: reply)
         }
         #expect(try await rtc.begun.next().closedWith.withLock { $0 } != nil)

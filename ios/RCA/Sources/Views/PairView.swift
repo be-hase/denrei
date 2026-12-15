@@ -226,6 +226,8 @@ struct PairView: View {
             String(localized: "The Mac refused (\(error.refusal ?? "")). The link may have expired: run rca pair again.")
         case .network(let why):
             String(localized: "Can't reach the Mac: \(why). If local network access is off for rca, turn it on in Settings.")
+        case _ where error == InternetPath.newLinkNeeded(.interrupted):
+            String(localized: "Pairing was interrupted; run rca pair again and scan the new code.")
         case .pairingRefused(let why):
             String(localized: "Not paired: \(why)")
         case .noAnswer:
