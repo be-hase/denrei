@@ -382,6 +382,27 @@ struct PushServiceTests {
         #expect(newer.0 == .new(gen: 3) && newer.changed && connection.host.discoveryKey == key1)
     }
 
+    @Test func theSameAddressOverTheChannelBringsBackItsKey() throws {
+        let hosts = FakeHosts()
+        let connection = hosts.connection
+        let key1 = Data(repeating: 1, count: 32), key2 = Data(repeating: 2, count: 32)
+        let address = try hosts.macAddress(gen: 2)
+        // The newer address and its key came by push.
+        connection.updateHost { $0.update(hostAddress: address, discoveryKey: key2,
+                                          device: hosts.device.signing.publicKey) != .ignored }
+        // A key-only host message written before it arrives late.
+        #expect(connection.applyHostDetails(discoveryKey: key1, push: nil).changed)
+        #expect(connection.host.discoveryKey == key1)
+        // Then the channel sends that same address, with its key.
+        let same = connection.applyHostDetails(discoveryKey: key2, push: address)
+        #expect(same.0 == .same(gen: 2) && same.changed)
+        #expect(connection.host.discoveryKey == key2)
+        // Another address of the same generation doesn't bring its key.
+        let other = try hosts.macAddress(gen: 2)
+        let notIt = connection.applyHostDetails(discoveryKey: key1, push: other)
+        #expect(notIt.0 == .same(gen: 2) && !notIt.changed && connection.host.discoveryKey == key2)
+    }
+
     @Test func storedFilesLeaveBackupsAtStart() throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -392,6 +413,20 @@ struct PushServiceTests {
         var reread = file
         reread.removeAllCachedResourceValues()
         #expect(try reread.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
+    }
+
+    @Test func theDeadlineCountsFromTheStart() async {
+        let clock = ContinuousClock()
+        let start = clock.now
+        let result = await withDeadline(.seconds(1), fallback: 0) {
+            // Holds the main actor for a second before it suspends, so the timer gets it late.
+            let end = clock.now + .seconds(1)
+            while clock.now < end {}
+            try? await Task.sleep(for: .seconds(10))
+            return 1
+        }
+        #expect(result == 0)
+        #expect(clock.now - start < .milliseconds(1600), "not a second more after the work let go")
     }
 
     @Test func theDeadlineDoesntWaitForWorkThatIgnoresCancellation() async {

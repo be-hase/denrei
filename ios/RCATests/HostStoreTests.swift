@@ -50,6 +50,16 @@ struct HostStoreTests {
         }
     }
 
+    @Test func aStoredFileLeavesBackupsWithoutBeingLoaded() throws {
+        let url = URL.temporaryDirectory.appending(path: "hosts-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try Data("[]".utf8).write(to: url)
+        HostStore(url: url, secrets: MemorySecrets()).excludeFromBackup()
+        var reread = url
+        reread.removeAllCachedResourceValues()
+        #expect(try reread.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
+    }
+
     @Test func theLocatorIsKeptOutOfTheFile() throws {
         let mac = host(key: 1)
         store.save([mac])

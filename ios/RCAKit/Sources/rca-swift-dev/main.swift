@@ -411,9 +411,12 @@ func receive(_ text: String, dir: String) {
     switch signal {
     case .hostAddress(let push, let discoveryKey)?:
         // The key only with an address newer than the one held.
+        let key = host.discoveryKey
         let update = host.update(hostAddress: push, discoveryKey: discoveryKey, device: keys.signing.publicKey)
         if case .ignored = update { fail("an address of the Mac app's that is older or doesn't fit this device") }
-        if case .new = update {
+        var changed = host.discoveryKey != key
+        if case .new = update { changed = true }
+        if changed {
             identity.host = host
             do { try identity.save(dir: dir) } catch { fail("cannot save \(dir): \(error)") }
         }

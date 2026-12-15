@@ -25,6 +25,8 @@ final class AppModel: PushHosts {
         loadKeys()
         if let keys {
             hosts = HostStore.standard.load().map { connection(for: $0, keys: keys) }
+        } else {
+            HostStore.standard.excludeFromBackup()
         }
         push.model = self
     }

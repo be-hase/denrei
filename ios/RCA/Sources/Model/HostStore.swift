@@ -156,13 +156,19 @@ struct HostStore {
         try secrets.read(Self.account(id)).map { try JSONDecoder().decode(Locator.self, from: $0) }
     }
 
+    /// Takes a file from a version that didn't exclude it out of the backups. Also called
+    /// when the hosts can't be loaded (the device keys can't be read yet).
+    func excludeFromBackup() {
+        guard FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) else { return }
+        url.excludeFromBackup()
+    }
+
     /// The stored hosts. An entry that can't be read is skipped (and logged), not fatal:
     /// the user pairs that Mac again. Of a locator's two copies the newer is used; one found
     /// in the file is moved to the Keychain, and leaves the file once that write succeeded.
     func load() -> [PairedHost] {
         guard FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) else { return [] }
-        // A file from a version that didn't exclude it leaves the backups now.
-        url.excludeFromBackup()
+        excludeFromBackup()
         guard let entries = readEntries() else {
             Log.shared.add("cannot read the stored hosts; pair again")
             return []

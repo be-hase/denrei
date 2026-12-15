@@ -263,13 +263,23 @@ extension PairedHost {
     }
 
     /// Keeps the Mac app's address from a `host.address` push, and the discovery key it was
-    /// issued with, together: the key only with an address that wins the generation check,
-    /// so an older push can't roll the key back.
+    /// issued with, together: the key only with an address that wins the generation check
+    /// (or is the very one held), so an older push can't roll the key back. The caller sees
+    /// a key change in `discoveryKey`.
     public mutating func update(
         hostAddress signed: Signed?, discoveryKey key: Data?, device: P256.Signing.PublicKey, now: UInt64 = unixNow()
     ) -> AddressUpdate {
         let result = update(hostPush: signed, device: device, now: now)
-        if case .new = result, let key { discoveryKey = key }
+        switch result {
+        case .new:
+            if let key { discoveryKey = key }
+        case .same:
+            // The very address held: its key is the right one, also after a key-only message
+            // written before it was issued replaced it.
+            if let key, signed == hostPush { discoveryKey = key }
+        case .ignored:
+            break
+        }
         return result
     }
 

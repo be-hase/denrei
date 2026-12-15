@@ -25,6 +25,7 @@ import hashlib
 import http.server
 import json
 import os
+import re
 import secrets
 import sqlite3
 import subprocess
@@ -57,6 +58,19 @@ def b64(data):
 
 def unb64(text):
     return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+def canonical_b64(text, size):
+    """The bytes of `text` if it is canonical base64url of `size` bytes, as the gateway reads
+    it: no padding, only [A-Za-z0-9_-], and encoding the bytes again gives the same text (so
+    no stray bits in the last character). None otherwise."""
+    if not isinstance(text, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", text):
+        return None
+    try:
+        data = unb64(text)
+    except ValueError:
+        return None
+    return data if len(data) == size and b64(data) == text else None
 
 
 # ---------------------------------------------------------------- P-256 signatures
@@ -231,11 +245,7 @@ class FakeGateway:
         if not p256_verify(bind["owner"], b"rca-push-address/1" + address["body"].encode(), address["sig"]):
             raise Refused(403, "the address's signature does not check out")
         r = json.loads(unb64(request["body"]))
-        try:
-            id_ok = isinstance(r.get("id"), str) and len(unb64(r["id"])) == 16
-        except ValueError:
-            id_ok = False
-        if not id_ok:
+        if canonical_b64(r.get("id"), 16) is None:
             raise Refused(400, "request.id: not 16 bytes")
         if r["address_sig"] != address["sig"]:
             raise Refused(403, "the request names another address")
@@ -414,7 +424,8 @@ def main(work):
 
         # The Mac app's token: the daemon binds it with the challenge the "Mac app" delivers.
         reply = daemon.control({"type": "app", "cmd": "push_token",
-                                "args": {"token": gateway.mac_token, "env": ENV, "topic": TOPICS["mac"]}})
+                                "args": {"token": gateway.mac_token, "env": ENV, "topic": TOPICS["mac"],
+                                         "seq": 1}})
         assert reply.get("output") == {"ok": True}, reply
         with deadline(30, "the Mac app's binding"):
             while True:

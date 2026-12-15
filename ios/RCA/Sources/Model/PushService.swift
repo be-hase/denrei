@@ -84,12 +84,14 @@ protocol PushHosts: AnyObject {
 func withDeadline<T: Sendable>(
     _ limit: Duration, fallback: T, _ work: @escaping @MainActor @Sendable () async -> T
 ) async -> T {
+    // Fixed now: the timer may get the main actor late, and must not start counting then.
+    let deadline = ContinuousClock.now + limit
     let race = DeadlineRace<T>()
     return await withCheckedContinuation { continuation in
         race.continuation = continuation
         race.worker = Task { race.finish(await work()) }
         race.timer = Task {
-            try? await Task.sleep(for: limit)
+            try? await Task.sleep(until: deadline, clock: .continuous)
             race.finish(fallback)
         }
     }
@@ -590,10 +592,11 @@ final class PushService {
         case .hostAddress(let push, let discoveryKey)?:
             var update = AddressUpdate.ignored
             connection.updateHost { host in
-                // The key only with an address newer than the one held.
+                // The key only with an address newer than the one held, or the same one.
+                let key = host.discoveryKey
                 update = host.update(hostAddress: push, discoveryKey: discoveryKey, device: keys.signer.publicKey)
                 if case .new = update { return true }
-                return false
+                return host.discoveryKey != key
             }
             let gen: UInt64
             switch update {

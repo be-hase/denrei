@@ -336,7 +336,7 @@ func binding(owner: P256.Signing.PublicKey, token: String = String(repeating: "a
         // An older push, with the key of its time: neither rolls back.
         let check2 = host.update(hostAddress: try hostAddress(gen: 4), discoveryKey: key3, device: device.publicKey, now: t0)
         #expect(check2 == .ignored && host.discoveryKey == key2)
-        // The same generation again: acknowledged, the key left alone.
+        // Another address of the same generation: acknowledged, the key left alone.
         let check3 = host.update(hostAddress: try hostAddress(gen: 5), discoveryKey: key3, device: device.publicKey, now: t0)
         #expect(check3 == .same(gen: 5) && host.discoveryKey == key2)
         // An address that isn't for this device carries no key either.
@@ -346,6 +346,13 @@ func binding(owner: P256.Signing.PublicKey, token: String = String(repeating: "a
         #expect(check4 == .ignored && host.discoveryKey == key2)
         let check5 = host.update(hostAddress: try hostAddress(gen: 6), discoveryKey: key3, device: device.publicKey, now: t0)
         #expect(check5 == .new(gen: 6) && host.discoveryKey == key3)
+        // The very address held brings its key back; another one of its generation doesn't.
+        let held = try #require(host.hostPush)
+        host.discoveryKey = key2
+        let check6 = host.update(hostAddress: held, discoveryKey: key3, device: device.publicKey, now: t0)
+        #expect(check6 == .same(gen: 6) && host.discoveryKey == key3)
+        let check7 = host.update(hostAddress: try hostAddress(gen: 6), discoveryKey: key2, device: device.publicKey, now: t0)
+        #expect(check7 == .same(gen: 6) && host.discoveryKey == key3)
     }
 
     @Test func thePairRequestCarriesTheDevicesAddresses() throws {
