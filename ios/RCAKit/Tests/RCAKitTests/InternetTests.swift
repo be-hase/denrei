@@ -679,6 +679,63 @@ final class Offers: Sendable {
         #expect(rtc.attempts.withLock { $0.count } == 1)
     }
 
+    @Test func aCallerGivenUpAlreadyLeavesTheRunningPairingAlone() async throws {
+        let ticket = Data((0..<32).map { _ in UInt8.random(in: 0...255) })
+        let link = try pairingLink(ticket: ticket)
+        let (rtc, offers) = (FakeRtc(ice: ice), Offers())
+        let path = InternetPath(rtc: rtc, timing: timing(), post: offers.post)
+        let reply = Signed(body: "e30", sig: "AAAA")
+        let keys = deviceKeys.deviceKeys
+        let first = Task { try await path.pair(link, keys: keys, name: "phone", model: "t", reply: reply) }
+        defer { first.cancel() }
+        let offer = try open(try await offers.bodies.next(), signer: PushBytes.pairPushKey(ticket: ticket).publicKey)
+        let late = await Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await path.pair(link, keys: keys, name: "phone", model: "t", reply: reply)
+        }.result
+        guard case .failure(let error as ConnectionError) = late else {
+            Issue.record("the cancelled call didn't fail")
+            return
+        }
+        #expect(error == .closed)
+        // The first call runs on, and pairs.
+        let fake = try await rtc.begun.next()
+        #expect(path.answers.deliver(.rtcAnswer(attempt: try Base64URL.decode(offer["attempt"] as! String), ice: ice), from: link.hostID))
+        for _ in 0..<400 where fake.applied.withLock({ $0 }) == nil { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(fake.applied.withLock { $0 } != nil, "the first call no longer takes the answer")
+        fake.open.append("pair")
+        let h = try HostHandshake.respond(hostKey: hostSign, m1: try await fake.wire.next())
+        fake.wire.push(h.m2)
+        _ = try h.finish(m3: try await fake.wire.next(), check: .ticket(ticket))
+        _ = try await fake.wire.next()  // pair
+        await (try await first.value).cancel()
+    }
+
+    @Test func anOfferHeldBackByTheHostsCooldownLeavesTheLinkUnspent() async throws {
+        let ticket = Data((0..<32).map { _ in UInt8.random(in: 0...255) })
+        let link = try pairingLink(ticket: ticket)
+        let (rtc, offers) = (FakeRtc(ice: ice), Offers())
+        let path = InternetPath(rtc: rtc, timing: timing(), post: offers.post)
+        let reply = Signed(body: "e30", sig: "AAAA")
+        let keys = deviceKeys.deviceKeys
+        // The host starts to cool down (another attempt's 429) after the offer was planned.
+        path.postingForTests.withLock { $0 = { path.holdOffers(to: link.hostKey, for: 600) } }
+        let first = await Task { try await path.pair(link, keys: keys, name: "phone", model: "t", reply: reply) }.result
+        guard case .failure(let error as ConnectionError) = first else {
+            Issue.record("the pairing didn't fail")
+            return
+        }
+        #expect(error.retryAfter != nil)
+        #expect(offers.count.withLock { $0 } == 0)
+        // Nothing went out: the link still waits for the cooldown, not for a new code.
+        let again = await Task { try await path.pair(link, keys: keys, name: "phone", model: "t", reply: reply) }.result
+        guard case .failure(let next as ConnectionError) = again else {
+            Issue.record("the second pairing didn't fail")
+            return
+        }
+        #expect(next.retryAfter != nil)
+    }
+
     @Test func aTicketTakenWhileThePairingRunsLeavesNothingKept() async throws {
         let ticket = Data((0..<32).map { _ in UInt8.random(in: 0...255) })
         let link = try pairingLink(ticket: ticket)

@@ -293,6 +293,8 @@ public final class InternetPath: Sendable {
     private typealias Turn = Task<Result<Pairing, ConnectionError>, Never>
     /// Runs once, in a pairing attempt being given up before it is kept: for tests.
     let givingUpForTests = Mutex<(@Sendable () async -> Void)?>(nil)
+    /// Runs once, in a POST about to look at its host's cooldown: for tests.
+    let postingForTests = Mutex<(@Sendable () -> Void)?>(nil)
 
     /// Pairs over the internet path: a `pair.offer` with the link's pairing address, then the
     /// pairing handshake and request on the data channel. `reply` is this device's push
@@ -308,8 +310,10 @@ public final class InternetPath: Sendable {
         guard link.pairingAddress != nil else { throw .unexpected("this pairing link has no pairing address") }
         let ticket = Self.ticketKey(link)
         // The turn is taken in one step: the call before (if any) is cancelled, and this one
-        // starts only once it has ended.
-        let turn = turns.withLock { t -> Turn in
+        // starts only once it has ended. A caller given up already takes no turn, and leaves
+        // the running call alone.
+        let taken = turns.withLock { t -> Turn? in
+            if Task.isCancelled { return nil }
             let previous = t[ticket]
             previous?.cancel()
             let turn = Turn { [weak self] () -> Result<Pairing, ConnectionError> in
@@ -326,6 +330,7 @@ public final class InternetPath: Sendable {
             t[ticket] = turn
             return turn
         }
+        guard let turn = taken else { throw .closed }
         let result = await withTaskCancellationHandler { await turn.value } onCancel: { turn.cancel() }
         turns.withLock { t in if t[ticket] == turn { t[ticket] = nil } }
         return try result.get()
@@ -464,7 +469,7 @@ public final class InternetPath: Sendable {
         }
     }
 
-    private func holdOffers(to host: P256.Signing.PublicKey, for seconds: UInt64) {
+    func holdOffers(to host: P256.Signing.PublicKey, for seconds: UInt64) {
         let until = ContinuousClock.now + .seconds(Int64(clamping: seconds))
         quiet.withLock { q in q[KeyID(publicKey: host)] = max(q[KeyID(publicKey: host)] ?? until, until) }
     }
@@ -497,7 +502,7 @@ public final class InternetPath: Sendable {
         private let answers: InternetAnswers
         private struct State {
             var ice: Ice?
-            /// A POST of its offer has been made (it may have reached the Mac).
+            /// A POST of its offer has gone out (it may have reached the Mac).
             var offered = false
             /// Its answer was taken.
             var answered = false
@@ -534,7 +539,15 @@ public final class InternetPath: Sendable {
                 return s.token
             }
         }
-        func markOffered() { state.withLock { $0.offered = true } }
+        /// A POST of the offer goes out now, unless the attempt is closed (given up without
+        /// being kept). `first` tells the first one.
+        func sending() -> (go: Bool, first: Bool) {
+            state.withLock { s in
+                if s.closed { return (false, false) }
+                defer { s.offered = true }
+                return (true, !s.offered)
+            }
+        }
         var isClosed: Bool { state.withLock { $0.closed } }
 
         /// The answer came: no other is taken for the attempt.
@@ -638,12 +651,11 @@ public final class InternetPath: Sendable {
                     } else if !pending.wasOffered || pending.openBy - now > timing.minimumLeft + .seconds(1) {
                         // Sent again only while an answer could still be applied.
                         let body = try build()
-                        if !pending.wasOffered { progress(.offered) }
-                        pending.markOffered()
                         let events = pending.events
                         let token = pending.nextToken()
                         let host = pending.hostKey
                         posting = (token, Task { [post, weak self] in
+                            if let posting = self?.postingForTests.withLock({ $0.take() }) { posting() }
                             // The host may have started to cool down since this was planned
                             // (another attempt's 429): not sent then.
                             if let until = self?.quietUntil(host) {
@@ -651,6 +663,10 @@ public final class InternetPath: Sendable {
                                 events.append(.posted(token, .rateLimited(retryAfter: left)))
                                 return
                             }
+                            // Only now is the attempt offered: one given up meanwhile sends nothing.
+                            let sending = pending.sending()
+                            guard sending.go else { return }
+                            if sending.first { progress(.offered) }
                             do throws(GatewayError) {
                                 try await post(body)
                                 events.append(.posted(token, nil))
