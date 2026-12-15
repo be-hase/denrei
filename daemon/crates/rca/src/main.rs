@@ -1,5 +1,6 @@
 //! The `rca` binary: daemon, hook client and CLI.
 
+mod codexcheck;
 mod devclient;
 mod devdevice;
 #[cfg(feature = "e2e-unsignaled-classes")]
@@ -500,22 +501,41 @@ fn doctor(paths: &Paths) -> ExitCode {
             println!("WARN  internet path: {message}; only the local path works");
         }
     }
+    let mut found = Vec::new();
     for (name, args) in [("claude", ["--version"]), ("codex", ["--version"])] {
         let r = std::process::Command::new(name).args(args).output();
         match r {
-            Ok(o) if o.status.success() => println!(
-                "ok    {name}: {}",
-                String::from_utf8_lossy(&o.stdout).trim()
-            ),
+            Ok(o) if o.status.success() => {
+                found.push(name);
+                println!(
+                    "ok    {name}: {}",
+                    String::from_utf8_lossy(&o.stdout).trim()
+                );
+            }
             _ => println!("-     {name}: not found on PATH"),
+        }
+    }
+    // Not failures: they matter only for Codex sessions.
+    if found.contains(&"codex") {
+        let home = std::env::var_os("HOME").map_or_else(|| ".".into(), std::path::PathBuf::from);
+        match codexcheck::plugin_hooks(&home) {
+            Ok(detail) => println!("ok    Codex plugin: {detail}"),
+            Err(detail) => println!("WARN  Codex plugin: {detail}"),
         }
     }
     let exe = std::env::current_exe()
         .map(|p| p.display().to_string())
         .unwrap_or_default();
-    println!(
-        "info  rca binary: {exe} (the plugin's hook launcher must find it: RCA_BIN, PATH, ~/.local/bin, /opt/homebrew/bin, /usr/local/bin, ~/.cargo/bin or RCA for Mac)"
-    );
+    match codexcheck::launcher_target() {
+        Some(p) => println!(
+            "ok    rca binary: the hook launchers run {} (this is {exe})",
+            p.display()
+        ),
+        None => println!(
+            "WARN  rca binary: the hook launchers find none (they try RCA_BIN, PATH, ~/.local/bin, \
+             /opt/homebrew/bin, /usr/local/bin, ~/.cargo/bin and RCA for Mac); this is {exe}"
+        ),
+    }
     if ok {
         ExitCode::SUCCESS
     } else {

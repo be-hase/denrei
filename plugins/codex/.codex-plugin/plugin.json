@@ -1,0 +1,18 @@
+{
+  "name": "rca",
+  "version": "0.1.0",
+  "description": "Remote control for this Codex session from your own devices, through your own rca daemon",
+  "author": {
+    "name": "be-hase"
+  },
+  "homepage": "https://github.com/be-hase/rca",
+  "repository": "https://github.com/be-hase/rca",
+  "skills": "./skills/",
+  "hooks": "./hooks/hooks.json",
+  "interface": {
+    "displayName": "rca",
+    "shortDescription": "Control this session from your iPhone",
+    "developerName": "be-hase",
+    "category": "Productivity"
+  }
+}

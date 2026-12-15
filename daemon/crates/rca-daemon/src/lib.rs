@@ -3,6 +3,7 @@
 //! See docs/spec/01-architecture.md for how the parts fit together.
 
 pub mod bonjour;
+pub mod codex;
 pub mod config;
 pub mod control;
 pub mod diff;

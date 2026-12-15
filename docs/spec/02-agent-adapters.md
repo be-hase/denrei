@@ -42,25 +42,28 @@ Details:
 
 ## Codex
 
-The plugin uses skills: `$rca:on`, `$rca:off`, `$rca:status`. Codex runs plugin hooks only after the user trusts them (at TUI start or with `/hooks`, and in the desktop app's hook review screen). They have to be trusted again after each plugin update. `rca doctor` checks this.
+The plugin uses skills: `$rca:on`, `$rca:off`, `$rca:status`. Each skill sets `allow_implicit_invocation: false`, so the model never invokes one by itself. The repository's Codex marketplace is `.agents/plugins/marketplace.json` (Codex prefers it to `.claude-plugin/marketplace.json`, which lists the Claude Code plugin), so `codex plugin marketplace add be-hase/rca` and `codex plugin add rca@rca` install `plugins/codex`.
 
-Codex runs hooks as children of its app-server (a shared daemon for the TUI, an embedded one for the desktop app). They don't inherit the terminal's environment. Because `rca` is a single native binary, the plugin's launcher only has to find it, trying in order `PATH`, `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin` and the copy inside the Mac app (`/Applications/RCA for Mac.app/Contents/Helpers/rca`, or the same under `~/Applications`). No runtime manager lookup is needed. If it finds none, the hook exits 0 and prints nothing.
+Codex runs plugin hooks only after the user trusts them (at TUI start or with `/hooks`, and in the desktop app's hook review screen). Trust is stored per hook with a hash of its definition, so the hooks have to be trusted again after a plugin update changes them. `rca doctor` asks `codex app-server` for its hooks (`hooks/list`) and warns when the plugin is not installed or any of its hooks is not trusted.
+
+Codex runs hooks as children of its app-server (a shared daemon for the TUI, an embedded one for the desktop app). They don't inherit the terminal's environment. Because `rca` is a single native binary, the plugin's launcher only has to find it, trying in order `RCA_BIN`, `PATH`, `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, `~/.cargo/bin` and the copy inside the Mac app (`/Applications/RCA for Mac.app/Contents/Helpers/rca`, or the same under `~/Applications`). No runtime manager lookup is needed. If it finds none, the hook exits 0 and prints nothing.
 
 Differences from Claude Code:
 
 | Hook | Difference |
 | --- | --- |
 | `UserPromptSubmit` | rca's skills arrive as `$rca:on` (TUI) or as a link to `SKILL.md` (desktop app). Codex has no `UserPromptExpansion`. Input with the same `turn_id` as the running turn is more input for that turn. |
-| `PreToolUse` / `PostToolUse` | Same. Tools include `Bash` (`tool_input.command`), `apply_patch` (`tool_input.command` holds the patch, which is shown as a diff), `view_image` and MCP tools. |
-| `PermissionRequest` | Same, but there is no `tool_use_id` and no `permission_suggestions`. Codex rejects `updatedPermissions`, so "allow for this session" works as allow-once and the app says so. If the organization's rules require a human approval for a command, Codex still asks at the PC after an allow. If the request goes back to Codex, `auto_review` may decide it there, and the app's wording says so. |
-| `Stop` | Same. With `decision: "block"`, Codex continues the same `turn_id` with `reason` as feedback. |
-| `Interrupt` | Codex only (Esc, or the stop button in the desktop app). A running turn ends, a stopping turn is confirmed stopped, an idle wait just ends, and open approvals are closed on devices. |
-| `SessionEnd` | Arrives about a minute after the TUI closes. The resident app-server keeps the thread. |
+| `PreToolUse` / `PostToolUse` | Same. Tools include `Bash` (`tool_input.command`), `apply_patch` (`tool_input.command` holds the patch, which is shown as a diff), `view_image` and MCP tools. `tool_use_id` looks like `exec-<uuid>`. `tool_response` is plain text: the command's output for `Bash`, and for `apply_patch` a text that starts with `Exit code: N`, which decides `ok`. |
+| `PermissionRequest` | Same, but there is no `tool_use_id` and no `permission_suggestions`. A request to rerun a command outside the sandbox follows its own `PreToolUse`, and its `tool_input` adds `description` (the model's reason) to the call's input, so it is linked to a call whose input fields it all carries. Codex rejects `updatedPermissions`, so devices are offered only Allow and Deny; an "allow for this session" that arrives anyway is applied as allow-once, recorded and shown as a plain allow, and the result says "no session-wide rule is available for this request; allowed once". If the organization's rules require a human approval for a command, Codex still asks at the PC after an allow. If the request goes back to Codex, `auto_review` may decide it there, and the app's wording says so. |
+| `Stop` | Same. With `decision: "block"`, Codex continues the same `turn_id` with `reason` as feedback (shown in the rollout as a `<hook_prompt>` user item), and the next `Stop` has `stop_hook_active: true`. |
+| `Interrupt` | Codex only (Esc, the stop button in the desktop app, or `turn/interrupt` on the app-server). A running turn ends, a stopping turn is confirmed stopped, an idle wait just ends, and open approvals are closed on devices. |
+| `SessionEnd` | Arrives about a minute after the TUI closes (`reason: "other"`). The resident app-server keeps the thread. |
 | `Notification` | Not available. |
 
-- Codex's `permission_mode` reflects only the approval policy (`never` → `bypassPermissions`). To detect a session without a sandbox, the daemon reads the latest `turn_context` from the rollout file (`transcript_path`, last 8 MiB). It does this on `on`, at each turn start, on each `PermissionRequest`, and before delivering an instruction. `danger-full-access`, a disabled permission profile, or unrestricted file-system access counts as unsafe. If the file can't be read, the check passes and `codex.sandbox_unknown` is logged.
+- Hook timeouts: Codex accepts 691200 s for `PermissionRequest` and `Stop`, and clamps `Interrupt` and `SessionEnd` to 3 s, so the plugin sets 3 s for those. Hook inputs have `turn_id` in place of `prompt_id`, and `model`.
+- Codex's `permission_mode` reflects only the approval policy (`never` → `bypassPermissions`). To detect a session without a sandbox, the daemon reads the latest `turn_context` from the rollout file (`transcript_path`, last 8 MiB): its `sandbox_policy.type`, `permission_profile` and `file_system_sandbox_policy`. It does this on `on`, at each turn start, on each `PermissionRequest`, when the `Stop` hook starts waiting, and before delivering an instruction; the result is cached while the file's size and modification time stay the same. `danger-full-access`, a disabled permission profile, or unrestricted file-system access counts as unsafe: `on` is refused, and a connected session is turned off with a `session.unsafe_mode` notice. If the file can't be read or has no sandbox settings, the check passes and `codex.sandbox_unknown` is logged.
 - Switching conversations in the TUI (`/new`, `/resume`) fires no hook. The old session stays rc on, but no wait will come. Instructions for it get "Codex is not waiting for remote instructions".
-- **Delivery path.** Instructions reach Codex as `Stop` hook feedback. Codex models may treat hook feedback as data rather than as a user turn. An alternative is to submit the text as a real user message with `codex queue --thread <id> --message <text> --resume` while the thread is idle on the resident app-server. Which path is used is an open question ([Q3](../open-questions.md)), and the adapter keeps both behind one interface.
+- **Delivery path** ([Q3](../open-questions.md), resolved). Instructions for a session whose `Stop` hook waits are returned as `Stop` hook feedback (`decision: "block"`, `reason` = `[rca] ` + the text). Codex acts on it like a user request and continues the same turn, so the turn, its approvals and a stop all work as for Claude Code, and nothing is needed besides the hook. `codex queue --thread <id> --message <text> --resume` starts a real user turn instead (`UserPromptSubmit` fires, as for input at the PC), but only while a resident app-server holds the thread; it is used only to wake idle threads of sessions launched from a device (below).
 
 ## Launching sessions from a device
 
@@ -120,7 +123,7 @@ Hook results can carry only text, so images reach the agent as files ([ADR-0006]
   ```
 
 - Claude reads them with `Read`. rca's `PreToolUse` hook allows `Read` of exactly the listed paths for that session, so no permission prompt appears even though they are outside the project. Codex reads them with `view_image`.
-- For Codex there is also a native image input: `codex exec --image` at launch, and `localImage` in the app-server protocol. It is used where the delivery path allows it ([Q3](../open-questions.md)).
+- For Codex there is also a native image input: `codex exec --image` at launch, and `localImage` in the app-server protocol. `Stop` hook feedback carries only text, so instructions delivered there list the files for `view_image`; `--image` is used for the first prompt of a session launched from a device.
 - Attachments are deleted 7 days after their session closes, and at the latest after 30 days.
 
 ## Coexistence

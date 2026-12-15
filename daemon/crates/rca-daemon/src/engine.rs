@@ -16,6 +16,7 @@ use rca_proto::{
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, mpsc, oneshot};
 
+use crate::codex;
 use crate::config::Config;
 use crate::diff;
 use crate::redact::Redactor;
@@ -153,6 +154,8 @@ pub struct Session {
     on_turn: bool,
     last_final: Option<String>,
     sent_summary: Option<SessionSummary>,
+    /// Codex: the sandbox last read from the rollout, and the file version it was read from.
+    sandbox: Option<(codex::Stamp, codex::Sandbox)>,
 }
 
 impl Session {
@@ -166,6 +169,7 @@ impl Session {
             on_turn: false,
             last_final: None,
             sent_summary: None,
+            sandbox: None,
         }
     }
 
@@ -287,9 +291,15 @@ fn parse_rca_command(event: &str, input: &Value) -> Option<RcaCommand> {
         s_str(input, "command_name")?.to_owned()
     } else {
         let prompt = s_str(input, "prompt")?.trim();
-        let word = prompt.split_whitespace().next()?;
-        let word = word.strip_prefix('/').or_else(|| word.strip_prefix('$'))?;
-        word.to_owned()
+        match codex::skill_link(prompt) {
+            // The Codex desktop app sends a skill as a link to its SKILL.md.
+            Some(name) => name,
+            None => {
+                let word = prompt.split_whitespace().next()?;
+                let word = word.strip_prefix('/').or_else(|| word.strip_prefix('$'))?;
+                word.to_owned()
+            }
+        }
     };
     match name.as_str() {
         "rca:on" => Some(RcaCommand::On),
@@ -304,6 +314,25 @@ fn parse_rca_command(event: &str, input: &Value) -> Option<RcaCommand> {
 pub fn is_rca_command(event: &str, input: &Value) -> bool {
     matches!(event, "UserPromptExpansion" | "UserPromptSubmit")
         && parse_rca_command(event, input).is_some()
+}
+
+/// How rca's command `name` is typed in `agent`: `/rca:on` or `$rca:on`.
+fn spelled(agent: Agent, name: &str) -> String {
+    match agent {
+        Agent::Claude => format!("/rca:{name}"),
+        Agent::Codex => format!("$rca:{name}"),
+    }
+}
+
+/// Whether a Codex `PermissionRequest` input is the input of an earlier `PreToolUse`: Codex
+/// adds fields such as `description` (why it asks), so the request may carry more keys.
+fn same_tool_input(agent: Agent, requested: &Value, started: &Value) -> bool {
+    match (agent, requested, started) {
+        (Agent::Codex, Value::Object(r), Value::Object(s)) => {
+            !s.is_empty() && s.iter().all(|(k, v)| r.get(k) == Some(v))
+        }
+        _ => requested == started,
+    }
 }
 
 /// Top-level event fields that are never rewritten by masking: ids that route and correlate
@@ -1027,18 +1056,97 @@ impl Engine {
     /// After rc on, an unsafe permission mode turns rc off. Returns true when it did.
     fn check_unsafe(&mut self, sid: &str, input: &Value) -> bool {
         if self.rc_is_on(sid) && self.is_unsafe(input) {
-            self.emit(
-                sid,
-                EventBody::Notice {
-                    level: NoticeLevel::Warn,
-                    code: "session.unsafe_mode".into(),
-                    text: "The session switched to bypassPermissions, so rc was turned off.".into(),
-                },
-            );
-            self.rc_off(sid, Origin::Pc, "unsafe permission mode");
+            let what = match self.sessions[sid].rec.agent {
+                Agent::Claude => "switched to bypassPermissions",
+                Agent::Codex => "switched to never asking for approval",
+            };
+            self.turn_off_unsafe(sid, what);
             return true;
         }
         false
+    }
+
+    fn turn_off_unsafe(&mut self, sid: &str, what: &str) {
+        self.emit(
+            sid,
+            EventBody::Notice {
+                level: NoticeLevel::Warn,
+                code: "session.unsafe_mode".into(),
+                text: format!("The session {what}, so rc was turned off."),
+            },
+        );
+        self.rc_off(sid, Origin::Pc, "unsafe permission mode");
+    }
+
+    /// Codex: why the session runs without a sandbox, from the latest `turn_context` in its
+    /// rollout (`path`, or the one recorded at rc on). `None` when it has one, when unsafe
+    /// modes are allowed, and when the rollout can't be read (logged as
+    /// `codex.sandbox_unknown`).
+    fn codex_unsafe(&mut self, agent: Agent, sid: &str, path: Option<&str>) -> Option<String> {
+        if agent != Agent::Codex || self.cfg.allow_unsafe_modes {
+            return None;
+        }
+        let path = match path {
+            Some(p) => Some(p.to_owned()),
+            None => self
+                .sessions
+                .get(sid)
+                .and_then(|s| s.rec.transcript_path.clone()),
+        };
+        let Some(path) = path else {
+            tracing::warn!(
+                sid,
+                code = "codex.sandbox_unknown",
+                "no rollout to read the sandbox from"
+            );
+            return None;
+        };
+        let stamp = codex::stamp(&path);
+        let cached = self
+            .sessions
+            .get(sid)
+            .and_then(|s| s.sandbox.as_ref())
+            .filter(|(st, _)| stamp.as_ref() == Some(st))
+            .map(|(_, sb)| sb.clone());
+        let sandbox = match cached {
+            Some(sb) => sb,
+            None => {
+                let sb = codex::sandbox(&path);
+                if sb == codex::Sandbox::Unknown {
+                    tracing::warn!(
+                        sid,
+                        code = "codex.sandbox_unknown",
+                        "the rollout shows no sandbox settings; the check passes"
+                    );
+                }
+                if let (Some(st), Some(s)) = (stamp, self.sessions.get_mut(sid)) {
+                    s.sandbox = Some((st, sb.clone()));
+                }
+                sb
+            }
+        };
+        match sandbox {
+            codex::Sandbox::Unsafe(why) => Some(why),
+            codex::Sandbox::Safe | codex::Sandbox::Unknown => None,
+        }
+    }
+
+    /// Codex: turns rc off for a session found running without a sandbox. Returns true when
+    /// it did.
+    fn drop_unsafe_codex(&mut self, sid: &str) -> bool {
+        let Some(agent) = self.sessions.get(sid).map(|s| s.rec.agent) else {
+            return false;
+        };
+        if !self.rc_is_on(sid) {
+            return false;
+        }
+        match self.codex_unsafe(agent, sid, None) {
+            Some(why) => {
+                self.turn_off_unsafe(sid, &why);
+                true
+            }
+            None => false,
+        }
     }
 
     /// The first hook after an unsynced period tells the daemon what the agent is doing.
@@ -1093,7 +1201,7 @@ impl Engine {
             return match cmd {
                 RcaCommand::On => self.cmd_on(agent, sid, event, input),
                 RcaCommand::Off => self.cmd_off(sid),
-                RcaCommand::Status => block(self.status_line(sid)),
+                RcaCommand::Status => block(self.status_line(agent, sid)),
             };
         }
         if event == "UserPromptExpansion" {
@@ -1133,6 +1241,9 @@ impl Engine {
         let s = &self.sessions[sid];
         let same_turn =
             s.rec.synced && s.turn_active() && pid.is_some() && pid == s.rec.turn_prompt_id;
+        if !same_turn && self.drop_unsafe_codex(sid) {
+            return None;
+        }
         if !same_turn {
             // A new turn at the PC ends the previous one.
             self.release_waiter(sid);
@@ -1163,10 +1274,20 @@ impl Engine {
 
     fn cmd_on(&mut self, agent: Agent, sid: &str, event: &str, input: &Value) -> Option<Value> {
         if self.is_unsafe(input) {
-            return block(
-                "rca: not turned on. This session bypasses permission prompts (bypassPermissions), \
-                 so it can't be controlled remotely. Set attach.allow_unsafe_modes = true to allow it.",
-            );
+            let what = match agent {
+                Agent::Claude => "bypasses permission prompts (bypassPermissions)",
+                Agent::Codex => "never asks for approval (approval_policy = \"never\")",
+            };
+            return block(format!(
+                "rca: not turned on. This session {what}, so it can't be controlled remotely. \
+                 Set attach.allow_unsafe_modes = true to allow it."
+            ));
+        }
+        if let Some(why) = self.codex_unsafe(agent, sid, s_str(input, "transcript_path")) {
+            return block(format!(
+                "rca: not turned on. This session {why}, so it can't be controlled remotely. \
+                 Set attach.allow_unsafe_modes = true to allow it."
+            ));
         }
         let now = now_ms();
         let cwd = s_str(input, "cwd").unwrap_or("").to_owned();
@@ -1253,10 +1374,11 @@ impl Engine {
         } else {
             ""
         };
+        let off = spelled(agent, "off");
         let context = format!(
             "rca: remote control is now ON for this session{again}. {devices} \
              For this reply only: answer with exactly one short line confirming that remote control is on, \
-             followed by \"To disconnect, press Esc to leave the wait, then /rca:off.\" Do not use any tools. \
+             followed by \"To disconnect, press Esc to leave the wait, then {off}.\" Do not use any tools. \
              Do not mention remote control in later replies."
         );
         Some(json!({"hookSpecificOutput": {"hookEventName": event, "additionalContext": context}}))
@@ -1270,14 +1392,21 @@ impl Engine {
         block("rca: off. This session is no longer connected to your devices.")
     }
 
-    fn status_line(&self, sid: &str) -> String {
+    fn status_line(&self, agent: Agent, sid: &str) -> String {
         match self.sessions.get(sid) {
             Some(s) if s.rec.rc && s.rec.status == SessionStatus::Active => format!(
                 "rca: on. Devices connected: {}. Queued instructions: {}.",
                 self.clients,
                 s.queue.len()
             ),
-            _ => "rca: off. Use /rca:on to connect this session.".to_owned(),
+            Some(s) => format!(
+                "rca: off. Use {} to connect this session.",
+                spelled(s.rec.agent, "on")
+            ),
+            None => format!(
+                "rca: off. Use {} to connect this session.",
+                spelled(agent, "on")
+            ),
         }
     }
 
@@ -1411,11 +1540,22 @@ impl Engine {
         if self.is_stale_hook(sid, input) {
             return HookReply::Done(None);
         }
+        if self.drop_unsafe_codex(sid) {
+            // Codex asks at the PC.
+            return HookReply::Done(None);
+        }
         self.hook_seen(sid);
         self.resync_running(sid);
+        let agent = self.sessions[sid].rec.agent;
         let tool = s_str(input, "tool_name").unwrap_or("").to_owned();
         let tool_input = input.get("tool_input").cloned().unwrap_or(Value::Null);
         let agent_id = s_str(input, "agent_id").map(str::to_owned);
+        // Codex's patch is its own diff.
+        let diff = diff.or_else(|| {
+            (tool == "apply_patch")
+                .then(|| s_str(&tool_input, "command").map(str::to_owned))
+                .flatten()
+        });
         let suggestions = input
             .get("permission_suggestions")
             .filter(|v| v.as_array().is_some_and(|a| !a.is_empty()))
@@ -1439,7 +1579,11 @@ impl Engine {
         let matches: Vec<&InflightTool> = s
             .inflight
             .iter()
-            .filter(|t| t.name == tool && t.input == tool_input && t.agent_id == agent_id)
+            .filter(|t| {
+                t.name == tool
+                    && same_tool_input(agent, &tool_input, &t.input)
+                    && t.agent_id == agent_id
+            })
             .collect();
         let tool_use_id = if matches.len() == 1 {
             matches[0].tool_use_id.clone()
@@ -1595,6 +1739,10 @@ impl Engine {
         // A re-sync starts a new generation, even when the agent turns out to be idle.
         self.set_turn(sid, TurnState::Idle, resync.then_some(Origin::Pc));
 
+        if self.drop_unsafe_codex(sid) {
+            return HookReply::Done(None);
+        }
+
         // Wait for the next instruction.
         self.release_waiter(sid);
         let id = self.next_id();
@@ -1619,6 +1767,10 @@ impl Engine {
     }
 
     fn take_for_delivery(&mut self, sid: &str) -> Option<Delivery> {
+        let queued = self.sessions.get(sid).is_some_and(|s| !s.queue.is_empty());
+        if queued && self.drop_unsafe_codex(sid) {
+            return None;
+        }
         let s = self.sessions.get_mut(sid)?;
         if !s.rec.rc || !s.rec.synced {
             return None;
@@ -2324,12 +2476,18 @@ impl Engine {
                     .unwrap_or_else(|| "Denied from rca.".into()),
             },
         };
+        // What was applied: a session-wide allow with no rule to add is an allow-once.
+        let applied = if decision == Decision::AllowSession && message.is_some() {
+            Decision::Allow
+        } else {
+            decision
+        };
         let waiting = a.tx.as_ref().is_some_and(|tx| !tx.is_closed());
         if waiting {
             let tx = a.tx.take().expect("checked");
             self.outbox.push((tx, outcome));
         } else {
-            // The hook is gone; Claude asks at the PC.
+            // The hook is gone; the agent asks at the PC.
             let s = self.sessions.get_mut(sid).expect("checked");
             s.approvals.insert(pos.min(s.approvals.len()), a);
             self.hand_back_approvals(sid);
@@ -2347,12 +2505,12 @@ impl Engine {
         };
         let mut rec = Self::approval_rec(sid, &a, status);
         rec.decided_by = Some(device.to_owned());
-        rec.decision = serde_json::to_value(decision)
+        rec.decision = serde_json::to_value(applied)
             .ok()
             .and_then(|v| v.as_str().map(str::to_owned));
         rec.reason = reason;
         self.ops.push(StoreOp::Approval(rec));
-        let resolution = match decision {
+        let resolution = match applied {
             Decision::Allow => ApprovalResolution::Allow,
             Decision::AllowSession => ApprovalResolution::AllowSession,
             Decision::Deny => ApprovalResolution::Deny,

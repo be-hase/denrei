@@ -1,0 +1,19 @@
+{
+  "name": "rca",
+  "interface": {
+    "displayName": "rca"
+  },
+  "plugins": [
+    {
+      "name": "rca",
+      "source": {
+        "source": "local",
+        "path": "./plugins/codex"
+      },
+      "policy": {
+        "installation": "AVAILABLE"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

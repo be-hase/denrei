@@ -84,6 +84,11 @@ struct ApprovalCard: View {
                     }
                 }
                 .disabled(busy || !actionable)
+                if agent == .codex {
+                    // Codex takes no session-wide rules from hooks (docs/spec/02-agent-adapters.md).
+                    Text("Allow applies to this request only. Codex may still ask at the Mac if its rules need a person there.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 if !actionable {
                     Text("Waiting for the Mac before this can be answered…")
                         .font(.caption).foregroundStyle(.secondary)

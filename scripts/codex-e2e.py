@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+"""End-to-end check of the Codex plugin against a real `codex exec`.
+
+Installs the plugin from this repository into a temporary CODEX_HOME, trusts its hooks, runs
+a daemon, and starts `codex exec '$rca:on'` in a temporary project with the workspace-write
+sandbox. A development client on the daemon's control socket then sends an instruction,
+which reaches Codex through the waiting Stop hook, watches the apply_patch it causes, and
+turns rc off, which ends the run.
+
+This calls the model (a few requests, on your Codex account), so it runs only with
+RCA_CODEX_E2E=1:
+
+    cargo build --manifest-path daemon/Cargo.toml
+    RCA_CODEX_E2E=1 python3 scripts/codex-e2e.py daemon/target/debug/rca
+
+Your own Codex setup is untouched: only the login (auth.json) is copied from CODEX_HOME, or
+~/.codex, into the temporary one.
+"""
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+sys.dont_write_bytecode = True  # no __pycache__ next to the scripts
+from e2e_support import Daemon, deadline, spawn
+
+parser = argparse.ArgumentParser(description="End-to-end check of the Codex plugin.")
+parser.add_argument("rca", help="the rca binary")
+parser.add_argument("--codex", default="codex", help="the codex binary")
+ARGS = parser.parse_args()
+RCA = os.path.abspath(ARGS.rca)
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+INSTRUCTION = ("Create a file named hello.txt containing the line hi, using apply_patch. "
+               "Then reply with the single word done.")
+
+
+def app_server(env, calls):
+    """Runs JSON-RPC `calls` against `codex app-server` and returns their results."""
+    proc = subprocess.Popen([ARGS.codex, "app-server"], env=env, stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+
+    def send(msg):
+        proc.stdin.write(json.dumps(msg) + "\n")
+        proc.stdin.flush()
+
+    def call(i, method, params):
+        send({"jsonrpc": "2.0", "id": i, "method": method, "params": params})
+        while True:
+            line = proc.stdout.readline()
+            if not line:
+                raise SystemExit(f"codex app-server ended before answering {method}")
+            m = json.loads(line)
+            if m.get("id") == i:
+                if "error" in m:
+                    raise SystemExit(f"{method}: {m['error']}")
+                return m["result"]
+
+    try:
+        with deadline(60, "codex app-server", proc):
+            call(0, "initialize", {"clientInfo": {"name": "rca-e2e", "version": "0"}, "capabilities": None})
+            send({"jsonrpc": "2.0", "method": "initialized"})
+            return [call(i, m, p) for i, (m, p) in enumerate(calls, 1)]
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+def setup_codex(work, project):
+    home = os.path.join(work, "codex-home")
+    os.makedirs(home)
+    source = os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")
+    auth = os.path.join(source, "auth.json")
+    if not os.path.exists(auth):
+        raise SystemExit(f"no Codex login at {auth}; log in with `codex login` first")
+    shutil.copy(auth, os.path.join(home, "auth.json"))
+    with open(os.path.join(home, "config.toml"), "w") as f:
+        f.write('approval_policy = "on-request"\nsandbox_mode = "workspace-write"\n')
+    env = dict(os.environ, CODEX_HOME=home)
+    for args in (["plugin", "marketplace", "add", REPO], ["plugin", "add", "rca@rca"]):
+        r = subprocess.run([ARGS.codex] + args, env=env, capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL, timeout=120)
+        assert r.returncode == 0, (args, r.stdout, r.stderr)
+    # What a person does with /hooks: trust the plugin's hooks as they are.
+    listed = app_server(env, [("hooks/list", {"cwds": [project]})])[0]
+    hooks = [h for h in listed["data"][0]["hooks"] if (h.get("pluginId") or "").startswith("rca@")]
+    assert hooks, listed
+    state = {h["key"]: {"trusted_hash": h["currentHash"]} for h in hooks}
+    edit = {"keyPath": "hooks.state", "value": state, "mergeStrategy": "upsert"}
+    app_server(env, [("config/batchWrite", {"edits": [edit]})])
+    print(f"installed the plugin and trusted its {len(hooks)} hooks")
+    return env
+
+
+def events(client, until, what, seconds=300):
+    """Reads the client's raw events until `until(event)` holds, and returns that event."""
+    with deadline(seconds, what, client):
+        while True:
+            line = client.stdout.readline()
+            if not line:
+                raise SystemExit(f"the client ended before {what}")
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            if until(ev):
+                return ev
+
+
+def main(work):
+    project = os.path.join(work, "project")
+    os.makedirs(project)
+    codex_env = setup_codex(work, project)
+    daemon = Daemon(RCA, work)
+    codex = None
+    try:
+        client = spawn([RCA, "dev-client", "--raw", "--history", "0"], daemon.env)
+        env = dict(codex_env, RCA_BIN=RCA, RCA_HOME=daemon.env["RCA_HOME"],
+                   RCA_CONTROL_SOCK=daemon.socket)
+        log = open(os.path.join(work, "codex.log"), "w")
+        codex = subprocess.Popen(
+            [ARGS.codex, "exec", "--skip-git-repo-check", "-s", "workspace-write", "-C", project, "$rca:on"],
+            env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+
+        ev = events(client, lambda e: e.get("kind") == "session.connected", "rc on")
+        sid = ev["s"]
+        assert sid.startswith("codex:"), sid
+        print(f"rc on for {sid}")
+        client.stdin.write(INSTRUCTION + "\n")
+        client.stdin.flush()
+
+        ev = events(client, lambda e: e.get("kind") == "tool.started" and e.get("name") == "apply_patch",
+                    "the apply_patch")
+        assert "hello.txt" in (ev.get("diff") or ""), ev
+        print("the instruction arrived through the Stop hook, and its patch came back as a diff")
+        events(client, lambda e: e.get("kind") == "tool.finished" and e.get("ok"), "the patch's result")
+        events(client, lambda e: e.get("kind") == "message.assistant" and e.get("final"), "the reply")
+        with open(os.path.join(project, "hello.txt")) as f:
+            assert f.read().strip() == "hi"
+        print("the reply was mirrored, and hello.txt exists")
+
+        client.stdin.write("/off\n")
+        client.stdin.flush()
+        events(client, lambda e: e.get("kind") == "session.disconnected", "rc off")
+        assert codex.wait(timeout=120) == 0, open(os.path.join(work, "codex.log")).read()
+        print("rc off released the wait, and codex exec ended")
+        client.stdin.write("/quit\n")
+        client.stdin.flush()
+        client.wait(timeout=30)
+    finally:
+        if codex is not None and codex.poll() is None:
+            codex.kill()
+        daemon.stop()
+
+
+if __name__ == "__main__":
+    if os.environ.get("RCA_CODEX_E2E") != "1":
+        print("skipped: set RCA_CODEX_E2E=1 to run it (it calls the model)")
+        sys.exit(0)
+    with tempfile.TemporaryDirectory(prefix="rca-codex-e2e-") as work:
+        main(work)
+    print("ok")

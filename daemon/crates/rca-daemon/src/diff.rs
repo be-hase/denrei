@@ -152,8 +152,10 @@ pub fn tool_summary(tool: &str, input: &Value) -> String {
 
 /// A short excerpt of a tool's result.
 pub fn tool_excerpt(tool: &str, response: &Value) -> Option<String> {
-    match tool {
-        "Bash" => {
+    match (tool, response) {
+        // Codex reports a command's output as plain text.
+        ("Bash", Value::String(s)) if !s.is_empty() => Some(tail(s, 40, 8 * 1024)),
+        ("Bash", _) => {
             let out = response.get("stdout").and_then(Value::as_str).unwrap_or("");
             let err = response.get("stderr").and_then(Value::as_str).unwrap_or("");
             let both = match (out.is_empty(), err.is_empty()) {
@@ -164,15 +166,21 @@ pub fn tool_excerpt(tool: &str, response: &Value) -> Option<String> {
             };
             Some(tail(&both, 40, 8 * 1024))
         }
-        _ => match response {
-            Value::String(s) if !s.is_empty() => Some(tail(s, 10, 2 * 1024)),
-            _ => None,
-        },
+        (_, Value::String(s)) if !s.is_empty() => Some(tail(s, 10, 2 * 1024)),
+        _ => None,
     }
 }
 
-/// Whether a tool result reports failure.
+/// Whether a tool result reports success. Codex's text results may start with the
+/// command's exit code (`Exit code: N`); other text counts as success.
 pub fn tool_ok(response: &Value) -> bool {
+    if let Value::String(s) = response {
+        return s
+            .strip_prefix("Exit code: ")
+            .and_then(|r| r.split_whitespace().next())
+            .and_then(|c| c.parse::<i64>().ok())
+            .is_none_or(|c| c == 0);
+    }
     !(response
         .get("is_error")
         .and_then(Value::as_bool)
@@ -187,6 +195,28 @@ pub fn tool_ok(response: &Value) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn codex_text_results() {
+        let patch = json!(
+            "Exit code: 0\nWall time: 0.1 seconds\nOutput:\nSuccess. Updated the following files:\nA hello.txt\n"
+        );
+        assert!(tool_ok(&patch));
+        assert!(!tool_ok(&json!(
+            "Exit code: 1\nWall time: 0 seconds\nOutput:\n"
+        )));
+        assert!(tool_ok(&json!("HTTP/2 200 \r\n")));
+        assert_eq!(
+            tool_excerpt("Bash", &json!("line\n")).as_deref(),
+            Some("line")
+        );
+        assert_eq!(tool_excerpt("Bash", &json!("")), None);
+        assert!(
+            tool_excerpt("apply_patch", &patch)
+                .unwrap()
+                .contains("A hello.txt")
+        );
+    }
 
     #[test]
     fn edit_diff_uses_file_content() {
