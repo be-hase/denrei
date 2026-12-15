@@ -1,0 +1,349 @@
+// Scenarios for lifecycle.qnt: each drives one path of the lifecycle step by step
+// and checks the invariants on the way. Run with `quint test lifecycle_test.qnt`.
+//
+// Command ids count from 1 in the order commands are sent, and approval numbers
+// from 1. `ok` checks the invariants that hold (holdingInvariants).
+module lifecycle_test {
+  import lifecycle.* from "./lifecycle"
+
+  // A command's fields, all optional ones left out.
+  pure val V: View = {
+    session: "s1", launch: 1, epoch: -1, afterAt: -1, gen: -1,
+    n: 0, digest: -1, allow: true,
+  }
+
+  val ok: bool = holdingInvariants
+
+  def instrState(id: int): InstrState = st.instrs.get(id).state
+
+  // rc on, and the one-line turn after `on` ends: the Stop hook waits.
+  run onAndWaitingTest =
+    init
+      .then(rcOn("s1")).expect(ok)
+      .then(finishTurn("s1", false))
+      .expect(ok and sess(st, "s1").stopWaiting and sess(st, "s1").epoch == 1)
+
+  // An instruction is queued and handed to the waiting Stop hook: a device turn.
+  run deliverTest =
+    onAndWaitingTest
+      .then(send("d1", Prompt, false, V)).expect(ok)
+      .then(receiveChannel("d1")).expect(ok and instrState(1) == Queued)
+      .then(deliver("s1"))
+      .expect(ok and instrState(1) == Delivered and sess(st, "s1").turn == Running)
+      .then(preToolUse("s1", false))
+      .expect(ok and st.instrs.get(1).acked)
+
+  // A retry after a reconnect, and the same command again as a sealed push:
+  // queued once.
+  run retryTest =
+    onAndWaitingTest
+      .then(send("d1", Prompt, true, { ...V, epoch: 1, afterAt: 2 }))
+      .then(flush("d1"))
+      .then(receiveChannel("d1")).expect(ok and instrState(1) == Queued)
+      .then(reconnect("d1"))
+      .then(flush("d1"))
+      .then(receiveChannel("d1"))
+      .then(receivePushId(1))
+      .expect(ok and st.queuedCount.get(1) == 1 and st.effects.get(1) == 1)
+
+  // Before this epoch began, stale, unsynced, or the queue full: rejected.
+  // (`confirm` brings the results to the device, so its outbox sends nothing again.)
+  run rejectTest =
+    init
+      .then(send("d1", Prompt, false, V))   // 1: before the epoch began
+      .then(rcOn("s1"))
+      .then(receiveChannel("d1")).expect(ok and not(st.instrs.keys().contains(1)))
+      .then(confirm("d1"))
+      .then(send("d1", Prompt, false, V))   // 2
+      .then(tick).then(tick).then(tick).then(tick)
+      .then(receiveChannel("d1")).expect(ok and not(st.instrs.keys().contains(2)))  // stale
+      .then(restart)
+      .then(confirm("d1"))
+      .then(send("d1", Prompt, false, V))   // 3: unsynced
+      .then(receiveChannel("d1")).expect(ok and not(st.instrs.keys().contains(3)))
+      .then(resyncIdle("s1", false))
+      .then(confirm("d1"))
+      .then(send("d1", Prompt, false, V))   // 4
+      .then(send("d1", Prompt, false, V))   // 5
+      .then(send("d1", Prompt, false, V))   // 6: over queueLimit
+      .then(receiveChannel("d1")).then(receiveChannel("d1")).then(receiveChannel("d1"))
+      .expect(ok and sess(st, "s1").queue == List(4, 5) and not(st.instrs.keys().contains(6)))
+
+  // An approval allowed from a device with its digest; a wrong digest first.
+  run deviceAllowTest =
+    init
+      .then(rcOn("s1"))
+      .then(permissionRequest("s1", true))
+      .expect(ok and sess(st, "s1").turn == AwaitingApproval)
+      .then(send("d1", Decide, true, { ...V, n: 1, digest: 0 }))
+      .then(receivePushId(1))
+      .expect(ok and st.approvals.get(1).state == Pending)
+      .then(send("d1", Decide, true, { ...V, n: 1, digest: digestOf(1) }))
+      .then(receivePushId(2))
+      .expect(ok and st.approvals.get(1).state == Allowed and st.approvals.get(1).answer == "allow"
+              and sess(st, "s1").turn == Running)
+      .then(postToolUse("s1"))
+      .expect(ok and st.approvals.get(1).ran and st.approvals.get(1).by == "d1")
+
+  // A device allows, but the daemon's last check before applying it fails
+  // (the files changed, the sandbox isn't what was shown): the request is
+  // handed back to the PC, still pending.
+  run deviceAllowCheckFailsTest =
+    init
+      .then(rcOn("s1"))
+      .then(permissionRequest("s1", true))
+      .then(send("d1", Decide, false, { ...V, n: 1, digest: digestOf(1) }))
+      .then(receiveChannelWith("d1", false))
+      .expect(ok and st.approvals.get(1).state == Pending and not(st.approvals.get(1).deviceOpen)
+              and sess(st, "s1").turn == AwaitingApproval)
+
+  // Handed back to the PC, then a stop from a device: stop_requested. The PC
+  // allows, the tool runs, and the stop takes effect at the next PreToolUse; a
+  // late device decision changes nothing.
+  run handedBackStopTest =
+    init
+      .then(rcOn("s1"))
+      .then(permissionRequest("s1", true))
+      .then(approvalDeviceClose("s1"))
+      .then(send("d1", Stop, false, V))
+      .then(receiveChannel("d1"))
+      .expect(ok and sess(st, "s1").stopRequested and sess(st, "s1").turn == AwaitingApproval)
+      .then(send("d1", Decide, false, { ...V, n: 1, digest: digestOf(1), allow: false }))
+      .then(receiveChannel("d1"))
+      .expect(ok and st.approvals.get(1).state == Pending)
+      .then(terminalAllow("s1"))
+      .expect(ok and st.approvals.get(1).by == "pc" and sess(st, "s1").turn == Running
+              and sess(st, "s1").stopRequested)
+      .then(preToolUse("s1", false))
+      .expect(ok and sess(st, "s1").turn == Stopping and not(sess(st, "s1").stopRequested))
+      .then(stopConfirmed("s1", false, false))
+      .expect(ok and sess(st, "s1").turn == Idle)
+
+  // Denied at the PC: seen only at the next UserPromptSubmit.
+  run pcDenyTest =
+    init
+      .then(rcOn("s1"))
+      .then(permissionRequest("s1", true))
+      .then(approvalDeviceClose("s1"))
+      .then(localTurnStart("s1"))
+      .expect(ok and st.approvals.get(1).state == DecidedAtPc and sess(st, "s1").turn == Running)
+
+  // A stop discards what is queued; one sent after it on the channel stays.
+  run stopTest =
+    init
+      .then(rcOn("s1"))
+      .then(send("d1", Prompt, false, V))   // 1
+      .then(send("d1", Stop, false, { ...V, gen: 1 }))   // 2
+      .then(send("d1", Prompt, false, V))   // 3
+      .then(receiveChannel("d1")).then(receiveChannel("d1")).then(receiveChannel("d1"))
+      .expect(ok and noQueuedAfterStop and instrState(1) == Discarded and sess(st, "s1").queue == List(3)
+              and sess(st, "s1").turn == Stopping)
+
+  // A device launches a session: starting, then bound by its marked first
+  // prompt. The prompt is queued at the bind and delivered only after the
+  // check turn.
+  run launchTest =
+    init
+      .then(send("d1", LaunchStart, false, V))
+      .then(receiveChannel("d1"))
+      .expect(ok and st.launches.get(1).state == Starting and instrState(1) == Held)
+      .then(launchBind(1, "s2", true))
+      .expect(ok and sess(st, "s2").checkTurn and sess(st, "s2").queue == List(1)
+              and st.launches.get(1).state == Bound)
+      .then(finishTurn("s2", false))
+      .then(deliver("s2"))
+      .expect(ok and instrState(1) == Delivered)
+
+  // maxLaunched (2) launches count: the next launch.start is refused.
+  run launchLimitTest =
+    init
+      .then(send("d1", LaunchStart, false, V))
+      .then(send("d1", LaunchStart, false, V))
+      .then(send("d1", LaunchStart, false, V))
+      .then(receiveChannel("d1")).then(receiveChannel("d1"))
+      .then(launchBind(1, "s1", true))
+      .then(receiveChannel("d1"))
+      .expect(ok and countingLaunches(st) == 2 and st.launches.get(3).state == Unused)
+      // rc off of the bound one frees a place.
+      .then(rcOffPc("s1"))
+      .then(send("d1", LaunchStart, false, V))
+      .then(receiveChannel("d1"))
+      .expect(ok and st.launches.get(3).state == Starting)
+
+  // End of a bound launch: the turn is stopped, rc off, then the agent's
+  // SessionEnd closes the session. End of a starting launch cancels it.
+  run endTest =
+    launchTest
+      .then(send("d1", End, false, { ...V, launch: 1 }))
+      .then(receiveChannel("d1"))
+      .expect(ok and st.launches.get(1).state == Ended and sess(st, "s2").turn == Stopping
+              and not(sess(st, "s2").rc))
+      .then(localSessionEnd("s2"))
+      .expect(ok and sess(st, "s2").status == Closed)
+      .then(send("d1", LaunchStart, false, V))   // 3
+      .then(receiveChannel("d1"))
+      .then(send("d1", End, false, { ...V, launch: 2 }))
+      .then(receiveChannel("d1"))
+      .expect(ok and st.launches.get(2).state == Cancelled and instrState(3) == Discarded)
+
+  // Claude: the first prompt binds before `claude --bg` printed the short id.
+  // The prompt stays held and devices are refused until the bind is confirmed.
+  run unconfirmedBindTest =
+    init
+      .then(send("d1", LaunchStart, false, V))   // 1
+      .then(receiveChannel("d1"))
+      .then(launchBind(1, "s2", false))
+      .expect(ok and instrState(1) == Held and sess(st, "s2").awaitingConfirm)
+      .then(send("d1", Prompt, false, { ...V, session: "s2" }))   // 2
+      .then(receiveChannel("d1"))
+      .expect(ok and not(st.instrs.keys().contains(2)))
+      .then(launchConfirm(1))
+      .expect(ok and instrState(1) == Queued and sess(st, "s2").queue == List(1))
+
+  // The short id names another session: the bound one goes rc off, the launch
+  // fails and its prompt is dropped.
+  run mismatchTest =
+    init
+      .then(send("d1", LaunchStart, false, V))
+      .then(receiveChannel("d1"))
+      .then(launchBind(1, "s2", false))
+      .then(launchMismatch(1))
+      .expect(ok and st.launches.get(1).state == Failed and instrState(1) == Discarded
+              and not(sess(st, "s2").rc))
+
+  // End by session of a launch bound but not confirmed: cancelled, its
+  // session only leaves it and goes rc off.
+  run endUnconfirmedTest =
+    init
+      .then(send("d1", LaunchStart, false, V))
+      .then(receiveChannel("d1"))
+      .then(launchBind(1, "s2", false))
+      .then(send("d1", End, false, { ...V, session: "s2", launch: 0 }))
+      .then(receiveChannel("d1"))
+      .expect(ok and st.launches.get(1).state == Cancelled and not(sess(st, "s2").rc)
+              and sess(st, "s2").turn == Running and sess(st, "s2").launch == 0)
+
+  // A session bound by a launch not yet confirmed ends and is purged: the
+  // launch ends and its held prompt is dropped.
+  run purgeUnconfirmedTest =
+    init
+      .then(send("d1", LaunchStart, false, V))
+      .then(receiveChannel("d1"))
+      .then(launchBind(1, "s2", false))
+      .then(localSessionEnd("s2"))
+      .then(purge("s2"))
+      .expect(ok and st.launches.get(1).state == Ended and instrState(1) == Discarded)
+
+  // An End by launch sent before the session's current epoch began is rejected.
+  run endOldEpochTest =
+    launchTest
+      .then(send("d1", End, false, { ...V, launch: 1 }))
+      .then(rcOffPc("s2"))
+      .then(rcOn("s2"))
+      .then(receiveChannel("d1"))
+      .expect(ok and st.launches.get(1).state == Bound and sess(st, "s2").rc)
+
+  // A command result is forgotten after RESULT_TTL; the command is stale by
+  // then, so a late retry has no second effect.
+  run forgetTest =
+    onAndWaitingTest
+      .then(send("d1", Prompt, false, V))   // 1
+      .then(receiveChannel("d1"))
+      .then(reconnect("d1"))
+      .then(tick).then(tick).then(tick).then(tick).then(tick).then(tick)
+      .then(forgetResult)
+      .then(flush("d1"))
+      .then(receiveChannel("d1"))
+      .expect(ok and st.effects.get(1) == 1 and st.queuedCount.get(1) == 1)
+
+  // A restart while a launch is starting and a turn is stopping: the launch
+  // fails, the stop stays, devices are refused until the next hook.
+  run restartTestStopped =
+    init
+      .then(rcOn("s1"))
+      .then(send("d1", Stop, false, V))
+      .then(send("d1", LaunchStart, false, V))
+      .then(receiveChannel("d1")).then(receiveChannel("d1"))
+      .then(restart)
+
+  run restartTest =
+    restartTestStopped
+      .expect(ok and sess(st, "s1").turn == Stopping and not(sess(st, "s1").synced)
+              and st.launches.get(1).state == Failed)
+      .then(preToolUse("s1", false))
+      .expect(ok and sess(st, "s1").turn == Stopping and not(sess(st, "s1").synced))
+      .then(stopConfirmed("s1", false, false))
+      .expect(ok and sess(st, "s1").synced and sess(st, "s1").turn == Idle)
+
+  // A session purged and made again: its counters start above the old ones.
+  run recreateTest =
+    init
+      .then(rcOn("s1"))
+      .then(localSessionEnd("s1"))
+      .then(purge("s1"))
+      .then(rcOn("s1"))
+      .expect(ok and sess(st, "s1").epoch == 2 and sess(st, "s1").gen == 2)
+
+  // A stop without `gen` while idle discards what is queued, from any device;
+  // with the `gen` of a turn that has ended it changes nothing.
+  run idleStopTest =
+    onAndWaitingTest
+      .then(send("d1", Prompt, false, V))   // 1
+      .then(receiveChannel("d1"))
+      .then(send("d2", Stop, false, { ...V, gen: 1 }))   // 2: the turn has ended
+      .then(receiveChannel("d2"))
+      .expect(ok and noQueuedAfterStop and sess(st, "s1").queue == List(1))
+      .then(send("d2", Stop, false, V))   // 3
+      .then(receiveChannel("d2"))
+      .expect(ok and noQueuedAfterStop and instrState(1) == Discarded and sess(st, "s1").queue == List())
+
+  // Codex: after a restart, a hook naming a newer turn ends the stopping turn
+  // and its stop; a Stop of the same turn keeps its generation.
+  run codexNewerTurnTest =
+    restartTestStopped
+      .then(codexNewerTurn("s1", true))
+      .expect(ok and sess(st, "s1").synced and sess(st, "s1").turn == Running and sess(st, "s1").gen == 2)
+
+  run codexSameTurnStopTest =
+    restartTestStopped
+      .then(stopConfirmed("s1", false, true))
+      .expect(ok and sess(st, "s1").synced and sess(st, "s1").turn == Idle and sess(st, "s1").gen == 1)
+
+  // ---------------------------------------------------------------- spec gaps
+
+  // noQueuedAfterStop needs channel order. A sealed reply and a sealed stop
+  // from the same device can arrive the other way round (APNs doesn't keep
+  // order): the reply, sent first, is queued after the stop.
+  run sealedStopOvertakesReplyTest =
+    init
+      .then(rcOn("s1"))
+      .then(send("d1", Prompt, true, { ...V, epoch: 1, afterAt: 2 }))
+      .then(send("d1", Stop, true, { ...V, gen: 1 }))
+      .then(receivePushId(2))
+      .then(receivePushId(1))
+      .expect(ok and not(noQueuedAfterStop))
+
+  // 03's restart step 2 read literally: a session that had stop_requested keeps
+  // it, though its approval expires.
+  action restartLiterally: bool = st' = restartState(st, true)
+
+  run restartKeepingStopRequestedTest =
+    init
+      .then(rcOn("s1"))
+      .then(permissionRequest("s1", true))
+      .then(approvalDeviceClose("s1"))
+      .then(send("d1", Stop, false, V))
+      .then(receiveChannel("d1"))
+      .then(restartLiterally)
+      .expect(not(unsyncedInert) and not(awaitingIffPending))
+
+  // Not one of 03's invariants: an instruction from a device revoked after it
+  // was queued is still delivered.
+  run revokedDeviceInstructionTest =
+    onAndWaitingTest
+      .then(send("d2", Prompt, false, V))
+      .then(receiveChannel("d2"))
+      .then(revoke("d2"))
+      .then(deliver("s1"))
+      .expect(ok and reachDeliveredFromRevoked)
+}

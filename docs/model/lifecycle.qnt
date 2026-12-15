@@ -1,0 +1,1237 @@
+// -*- mode: Bluespec; -*-
+//
+// Session lifecycle of the rca daemon, as specified in
+// docs/spec/03-session-lifecycle.md, with the parts of 02-agent-adapters
+// (hooks, launching) and 05-protocol (commands, approvals, sealed messages)
+// that the lifecycle depends on.
+//
+// The model follows the spec text, not the implementation. State and action
+// names match the ones 03 uses (Active, Idle, Running, AwaitingApproval,
+// Stopping, rcOn, rcOff, handle(Prompt), launchBind, ...). Every invariant
+// listed in 03 under "Invariants (checked by the model)" is a named `val`
+// below, and `allInvariants` is their conjunction.
+//
+// One state record `st` holds the daemon's view and the ghost history the
+// invariants need. Hooks are the agent's side: any hook the spec allows in a
+// state may arrive at any time. Time is a logical clock that `tick` advances;
+// timeouts are actions that may happen at any time. README.md lists what is
+// left out.
+module lifecycle {
+
+  // ---------------------------------------------------------------------------
+  // Parameters
+  // ---------------------------------------------------------------------------
+
+  pure val SESSIONS: Set[str] = Set("s1", "s2")
+  // Session ids the PC turns on first. s2 is first made by a launch (it can be
+  // turned on at the PC after that), so that launches have an id to bind to.
+  pure val PC_SESSIONS: Set[str] = Set("s1")
+  // d1 and d2 are paired; dx never is (a stranger, who can only try sealed
+  // pushes, since a channel needs a paired key).
+  pure val DEVICES: Set[str] = Set("d1", "d2", "dx")
+  pure val PAIRED: Set[str] = Set("d1", "d2")
+  pure val REVOCABLE: Set[str] = Set("d2")  // d1 stays paired, so runs keep a device
+  pure val LAUNCHES: Set[int] = Set(1, 2, 3)
+  pure val MAX_LAUNCHED: int = 2   // maxLaunched
+  pure val QUEUE_LIMIT: int = 2    // queueLimit
+  pure val STALE: int = 3          // staleThreshold, in ticks
+  pure val RESULT_TTL: int = 5     // how long command results are kept (05: 7 days, more than staleThreshold)
+  pure val MAX_CMDS: int = 12      // commands created in one run
+  pure val MAX_TIME: int = 20      // keeps the clock finite
+  pure val MAX_RESTARTS: int = 2   // daemon restarts in one run
+
+  // ---------------------------------------------------------------------------
+  // Types
+  // ---------------------------------------------------------------------------
+
+  type Status = NoSession | Active | Closed
+  type Turn = Idle | Running | AwaitingApproval | Stopping
+  type ApprState = Pending | Allowed | Denied | Expired | DecidedAtPc
+  // Held: the prompt of a launch, kept with it until it is bound (and, for a
+  // Claude launch bound before `claude --bg` answered, until it is confirmed).
+  type InstrState = Held | Queued | Delivered | Discarded | Unknown
+  type LaunchState = Unused | Starting | Bound | Failed | Cancelled | Ended
+  type Op = Prompt | Stop | Decide | RcOff | End | LaunchStart
+
+  type Session = {
+    status: Status,
+    incarnation: int,    // how many times a session was made with this id
+    rc: bool,
+    epoch: int,          // rc_epoch
+    epochStart: int,     // when the current epoch began
+    synced: bool,
+    awaitingConfirm: bool, // bound by a launch not yet confirmed: refused as unsynced
+    turn: Turn,
+    gen: int,            // turn_gen
+    stopWaiting: bool,   // the Stop hook waits for a device
+    stopRequested: bool, // stop_requested: waits for the PC's decision, then for the next tool
+    queue: List[int],    // instruction ids (= command ids), in arrival order
+    appr: int,           // the latest approval of the session, 0 for none
+    checkTurn: bool,     // a launch's check turn: no tools, not mirrored
+    launch: int,         // the launch the session is bound to, 0 for none
+    pcTurnAt: int,       // when the latest turn started at the PC
+    connectedBy: str,    // "pc" or "launch": how the current rc on came about
+  }
+
+  type Approval = {
+    session: str,
+    gen: int,
+    state: ApprState,
+    deviceOpen: bool,    // device_open
+    digest: int,
+    by: str,             // a device, "pc" or "stop"
+    byAuthorized: bool,  // the device was paired and not revoked when it decided
+    answer: str,         // what the waiting PermissionRequest hook returned: "", "allow", "deny"
+    decisions: int,      // ghost: how many times it was decided
+    ran: bool,           // ghost: the tool ran (seen as its PostToolUse)
+  }
+
+  type Instr = {
+    session: str,
+    epoch: int,
+    state: InstrState,
+    device: str,
+    devSeq: int,         // the device's own send order
+    reply: bool,         // carries after_seq: a reply to what the device saw
+    viaPush: bool,       // its command arrived as a sealed push
+    launch: int,         // the launch whose prompt this is, 0 for none
+    gen: int,            // the turn it started, once delivered
+    acked: bool,         // a hook of that turn arrived
+    revokedBefore: bool, // ghost: its device was revoked before it was delivered
+  }
+
+  type Launch = {
+    state: LaunchState,
+    session: str,
+    device: str,
+    requestOk: bool,     // asked for by a paired, non-revoked device
+    everBound: bool,
+    confirmed: bool,     // the session is the one the launch started (Claude: by its short id)
+    boundEpoch: int,
+    prompt: int,         // the instruction id of its prompt
+  }
+
+  // A device command. -1 marks an optional field left out.
+  type Cmd = {
+    id: int,             // command_id
+    device: str,
+    devSeq: int,
+    op: Op,
+    session: str,
+    launch: int,         // session.end by launch; 0: by session
+    sentAt: int,
+    sealed: bool,
+    epoch: int,          // prompt.send epoch (required when sealed)
+    afterAt: int,        // prompt.send after_seq, as the time of that event
+    gen: int,            // turn.stop gen (required when sealed)
+    n: int,              // approval.decide n
+    digest: int,         // approval.decide digest (required when sealed)
+    allow: bool,
+  }
+
+  type State = {
+    now: int,
+    sessions: str -> Session,
+    approvals: int -> Approval,
+    nextAppr: int,
+    instrs: int -> Instr,
+    launches: int -> Launch,
+    revoked: Set[str],
+    nextCmd: int,
+    devSeq: str -> int,
+    outbox: str -> List[Cmd],    // unconfirmed commands, in send order
+    channel: str -> List[Cmd],   // in flight on the device's channel
+    onChannel: str -> Set[int],  // sent on the current connection
+    pushes: Set[Cmd],            // sealed pushes in flight (unordered)
+    seen: int -> int,            // commands_seen: command_id -> when it was handled, kept RESULT_TTL
+    restarts: int,
+    // Ghost history for the invariants.
+    effects: int -> int,
+    effectAuth: int -> bool,
+    queuedCount: int -> int,
+    deliverCount: int -> int,
+    launchStartCounts: Set[int],
+    // Stops that took effect: (device, devSeq, came as a push, epoch, the
+    // instructions queued in the session when it took effect).
+    stopsApplied: str -> Set[(str, int, bool, int, Set[int])],
+  }
+
+  var st: State
+
+  // ---------------------------------------------------------------------------
+  // Helpers
+  // ---------------------------------------------------------------------------
+
+  pure def getOr(m: a -> b, k: a, d: b): b =
+    if (m.keys().contains(k)) m.get(k) else d
+
+  pure def inc(m: int -> int, k: int): int -> int = m.put(k, getOr(m, k, 0) + 1)
+
+  pure def digestOf(n: int): int = n * 10 + 7
+
+  pure val NO_SESSION: Session = {
+    status: NoSession, incarnation: 0, rc: false, epoch: 0, epochStart: 0, synced: true,
+    awaitingConfirm: false, turn: Idle, gen: 0, stopWaiting: false, stopRequested: false,
+    queue: List(), appr: 0, checkTurn: false, launch: 0, pcTurnAt: 0,
+    connectedBy: "none",
+  }
+
+  pure val UNUSED_LAUNCH: Launch = {
+    state: Unused, session: "", device: "", requestOk: false,
+    everBound: false, confirmed: false, boundEpoch: 0, prompt: 0,
+  }
+
+  pure def sess(st: State, s: str): Session = st.sessions.get(s)
+
+  pure def setS(st: State, s: str, ss: Session): State =
+    { ...st, sessions: st.sessions.set(s, ss) }
+
+  pure def authorized(st: State, d: str): bool =
+    PAIRED.contains(d) and not(st.revoked.contains(d))
+
+  pure def pendingAppr(st: State, s: str): bool = {
+    val n = sess(st, s).appr
+    n > 0 and st.approvals.get(n).state == Pending and st.approvals.get(n).session == s
+  }
+
+  pure def openOnDevices(st: State, s: str): bool =
+    pendingAppr(st, s) and st.approvals.get(sess(st, s).appr).deviceOpen
+
+  // Devices' instructions, stops and decisions are taken only from a synced
+  // session (and not while a launch's bind waits for its confirmation).
+  pure def ready(ss: Session): bool = ss.synced and not(ss.awaitingConfirm)
+
+  pure def setInstr(st: State, id: int, f: Instr => Instr): State =
+    { ...st, instrs: st.instrs.set(id, f(st.instrs.get(id))) }
+
+  // Queued instructions are dropped and devices told why.
+  pure def discardQueue(st: State, s: str): State = {
+    val q = sess(st, s).queue
+    val instrs2 = q.foldl(st.instrs, (m, id) => m.set(id, { ...m.get(id), state: Discarded }))
+    setS({ ...st, instrs: instrs2 }, s, { ...sess(st, s), queue: List() })
+  }
+
+  // Delivered instructions no hook has shown: "may not have arrived".
+  pure def markUnknown(st: State, s: str): State =
+    { ...st, instrs: st.instrs.keys().mapBy(id => {
+        val i = st.instrs.get(id)
+        if (i.session == s and i.state == Delivered and not(i.acked)) { ...i, state: Unknown } else i
+      }) }
+
+  // A hook of the current turn shows a delivered instruction arrived.
+  pure def ackTurn(st: State, s: str): State = {
+    val g = sess(st, s).gen
+    { ...st, instrs: st.instrs.keys().mapBy(id => {
+        val i = st.instrs.get(id)
+        if (i.session == s and i.state == Delivered and i.gen == g) { ...i, acked: true } else i
+      }) }
+  }
+
+  pure def mapApprovals(st: State, s: str, f: Approval => Approval): State =
+    { ...st, approvals: st.approvals.keys().mapBy(n => {
+        val a = st.approvals.get(n)
+        if (a.session == s) f(a) else a
+      }) }
+
+  pure def expireApprovals(st: State, s: str): State =
+    mapApprovals(st, s, a =>
+      if (a.state == Pending) { ...a, state: Expired, deviceOpen: false } else a)
+
+  pure def closeOnDevices(st: State, s: str): State =
+    mapApprovals(st, s, a => { ...a, deviceOpen: false })
+
+  pure def recordEffect(st: State, c: Cmd): State =
+    { ...st,
+      effects: inc(st.effects, c.id),
+      effectAuth: st.effectAuth.put(c.id, getOr(st.effectAuth, c.id, true) and authorized(st, c.device)) }
+
+  // Launches that count toward maxLaunched: starting, and bound whose session
+  // is active with rc on.
+  pure def countingLaunches(st: State): int =
+    LAUNCHES.filter(l => {
+      val L = st.launches.get(l)
+      L.state == Starting or
+        (L.state == Bound and sess(st, L.session).status == Active and sess(st, L.session).rc)
+    }).size()
+
+  // A session that had a stopping turn or a stop waiting for the PC.
+  pure def stopInFlight(ss: Session): bool = ss.turn == Stopping or ss.stopRequested
+
+  // A session made anew from no session: the next incarnation, its counters
+  // above what any earlier one with the id reached (they are never reset).
+  pure def created(ss: Session): Session =
+    if (ss.status == NoSession) { ...ss, incarnation: ss.incarnation + 1 } else ss
+
+  // ---------------------------------------------------------------------------
+  // Shared effects
+  // ---------------------------------------------------------------------------
+
+  // rcOff: discard queued instructions, close approvals on devices (they stay
+  // pending at the PC), release a waiting Stop hook.
+  pure def doRcOff(st: State, s: str): State = {
+    val st1 = closeOnDevices(discardQueue(st, s), s)
+    setS(st1, s, { ...sess(st1, s), rc: false, stopWaiting: false })
+  }
+
+  // Whether a stop from a device would change the turn: not while one is
+  // stopping or a stop waits for the PC.
+  pure def stopApplies(st: State, s: str): bool = {
+    val ss = sess(st, s)
+    (ss.turn == Running or ss.turn == AwaitingApproval) and not(ss.stopRequested)
+  }
+
+  // The device side of a stop: Running or AwaitingApproval (still open on
+  // devices: the waiting PermissionRequest returns deny) becomes Stopping.
+  // An approval already handed back can't be revoked: stop_requested.
+  // Queued instructions are discarded.
+  pure def applyStop(st: State, s: str): State = {
+    val ss = sess(st, s)
+    if (not(stopApplies(st, s))) st
+    else if (ss.turn == Running)
+      discardQueue(setS(st, s, { ...ss, turn: Stopping }), s)
+    else if (openOnDevices(st, s)) {
+      val a = st.approvals.get(ss.appr)
+      val st1 = { ...st, approvals: st.approvals.set(ss.appr,
+        { ...a, state: Denied, deviceOpen: false, by: "stop", byAuthorized: true,
+          answer: "deny", decisions: a.decisions + 1 }) }
+      discardQueue(setS(st1, s, { ...ss, turn: Stopping }), s)
+    } else
+      discardQueue(setS(st, s, { ...ss, stopRequested: true }), s)
+  }
+
+  // ---------------------------------------------------------------------------
+  // Device commands, as the daemon handles them (handle(...))
+  // ---------------------------------------------------------------------------
+
+  // Commands created on a device before the current epoch began are rejected.
+  pure def inEpoch(ss: Session, c: Cmd): bool = c.sentAt >= ss.epochStart
+
+  pure def handlePrompt(st: State, c: Cmd, viaPush: bool): State = {
+    val ss = sess(st, c.session)
+    val ok = ss.status == Active and ss.rc and ready(ss) and inEpoch(ss, c)
+      // epoch and after_seq (required when sealed): old_epoch, newer_turn, and
+      // an after_seq with no event yet is bad_request
+      and (c.epoch == -1 or c.epoch == ss.epoch)
+      and (c.afterAt == -1 or (c.afterAt >= ss.pcTurnAt and c.afterAt <= c.sentAt))
+      and ss.queue.length() < QUEUE_LIMIT
+    if (not(ok)) st
+    else {
+      val i: Instr = {
+        session: c.session, epoch: ss.epoch, state: Queued, device: c.device,
+        devSeq: c.devSeq, reply: c.afterAt != -1, viaPush: viaPush, launch: 0, gen: 0,
+        acked: false, revokedBefore: false,
+      }
+      val st1 = { ...st, instrs: st.instrs.put(c.id, i), queuedCount: inc(st.queuedCount, c.id) }
+      recordEffect(setS(st1, c.session, { ...ss, queue: ss.queue.append(c.id) }), c)
+    }
+  }
+
+  // With `gen`, only for that turn while it is current and running (a stop
+  // for a turn that has ended leaves queued input alone). Without it, a stop
+  // while idle still discards what is queued. A stop while one is in flight
+  // changes nothing.
+  pure def handleStop(st: State, c: Cmd, viaPush: bool): State = {
+    val ss = sess(st, c.session)
+    val ok = ss.status == Active and ss.rc and ready(ss) and inEpoch(ss, c)
+      and not(stopInFlight(ss))
+      and (if (c.gen == -1) true else (c.gen == ss.gen and stopApplies(st, c.session)))
+    if (not(ok)) st
+    else {
+      val queued = ss.queue.foldl(Set(), (acc, id) => acc.union(Set(id)))
+      val st1 = if (stopApplies(st, c.session)) applyStop(st, c.session) else discardQueue(st, c.session)
+      val st2 = { ...st1, stopsApplied: st1.stopsApplied.set(c.session,
+        st1.stopsApplied.get(c.session).union(Set((c.device, c.devSeq, viaPush, ss.epoch, queued)))) }
+      recordEffect(st2, c)
+    }
+  }
+
+  // A decision for the latest approval, while pending and open on devices,
+  // with its digest. An allow is applied only if the daemon's last check
+  // right before it (the files of an edit, a Codex session's sandbox) passes
+  // (`checkOk`); otherwise the request is handed back to the PC.
+  pure def handleDecide(st: State, c: Cmd, checkOk: bool): State = {
+    val ss = sess(st, c.session)
+    val ok = ss.status == Active and ss.rc and ready(ss) and inEpoch(ss, c)
+      and c.n > 0 and c.n == ss.appr
+      and openOnDevices(st, c.session)
+      and (c.digest == st.approvals.get(c.n).digest or (c.digest == -1 and not(c.sealed)))
+    val a = st.approvals.get(c.n)
+    if (not(ok)) st
+    else if (c.allow and not(checkOk))
+      recordEffect({ ...st, approvals: st.approvals.set(c.n, { ...a, deviceOpen: false }) }, c)
+    else {
+      val a2 = { ...a,
+        state: if (c.allow) Allowed else Denied, deviceOpen: false,
+        by: c.device, byAuthorized: authorized(st, c.device),
+        answer: if (c.allow) "allow" else "deny", decisions: a.decisions + 1 }
+      val st1 = setS({ ...st, approvals: st.approvals.set(c.n, a2) }, c.session, { ...ss, turn: Running })
+      recordEffect(ackTurn(st1, c.session), c)
+    }
+  }
+
+  pure def handleRcOff(st: State, c: Cmd): State = {
+    val ss = sess(st, c.session)
+    if (ss.status == Active and ss.rc and inEpoch(ss, c)) recordEffect(doRcOff(st, c.session), c)
+    else st
+  }
+
+  // End (session.end): launched sessions only, by launch or by session. A
+  // starting launch is cancelled. A bound one is stopped, set rc off, and its
+  // agent process stopped (which later shows as SessionEnd or a confirmed
+  // stop); one bound but not confirmed is cancelled: its session only leaves
+  // it and goes rc off, and its turn isn't stopped.
+  pure def handleEnd(st: State, c: Cmd): State = {
+    val bySession = c.launch == 0
+    val l = if (bySession) sess(st, c.session).launch else c.launch
+    val L = getOr(st.launches, l, UNUSED_LAUNCH)
+    if (l == 0 or (L.state == Bound and not(inEpoch(sess(st, L.session), c)))) st
+    else if (L.state == Starting) {
+      val st1 = { ...st, launches: st.launches.set(l, { ...L, state: Cancelled }) }
+      recordEffect(setInstr(st1, L.prompt, i => { ...i, state: Discarded }), c)
+    } else if (L.state == Bound and not(L.confirmed)) {
+      val s = L.session
+      val st1 = setInstr({ ...st, launches: st.launches.set(l, { ...L, state: Cancelled }) },
+                         L.prompt, i => { ...i, state: Discarded })
+      val st2 = if (sess(st1, s).status == Active) doRcOff(st1, s) else st1
+      recordEffect(setS(st2, s, { ...sess(st2, s), launch: 0, awaitingConfirm: false }), c)
+    } else if (L.state == Bound) {
+      val s = L.session
+      val st1 = if (sess(st, s).status == Active) doRcOff(applyStop(st, s), s) else st
+      recordEffect({ ...st1, launches: st1.launches.set(l, { ...L, state: Ended }) }, c)
+    } else st
+  }
+
+  pure def handleLaunchStart(st: State, c: Cmd): State = {
+    val count = countingLaunches(st)
+    val free = LAUNCHES.filter(l => st.launches.get(l).state == Unused)
+    if (count >= MAX_LAUNCHED or free.size() == 0) st
+    else {
+      val l = free.fold(100, (m, x) => if (x < m) x else m)
+      val L: Launch = {
+        ...UNUSED_LAUNCH, state: Starting, device: c.device,
+        requestOk: authorized(st, c.device), prompt: c.id,
+      }
+      val i: Instr = {
+        session: "", epoch: 0, state: Held, device: c.device, devSeq: c.devSeq,
+        reply: false, viaPush: false, launch: l, gen: 0, acked: false, revokedBefore: false,
+      }
+      recordEffect({ ...st,
+        launches: st.launches.set(l, L),
+        instrs: st.instrs.put(c.id, i),
+        launchStartCounts: st.launchStartCounts.union(Set(count)) }, c)
+    }
+  }
+
+  // The daemon handles a command that came over a channel (`viaPush` false)
+  // or as a sealed push.
+  pure def process(st: State, c: Cmd, viaPush: bool, checkOk: bool): State =
+    // A repeated command_id returns the stored result: no second effect.
+    if (st.seen.keys().contains(c.id)) st
+    // Only paired, non-revoked devices: other sealed messages are ignored.
+    else if (not(authorized(st, c.device))) st
+    else {
+      val st1 = { ...st, seen: st.seen.put(c.id, st.now) }
+      if (st.now - c.sentAt > STALE) st1  // rejected: stale
+      else if (c.op == Prompt) handlePrompt(st1, c, viaPush)
+      else if (c.op == Stop) handleStop(st1, c, viaPush)
+      else if (c.op == Decide) handleDecide(st1, c, checkOk)
+      else if (c.op == RcOff) handleRcOff(st1, c)
+      else if (c.op == End) handleEnd(st1, c)
+      else handleLaunchStart(st1, c)
+    }
+
+  // ---------------------------------------------------------------------------
+  // Devices and the network
+  // ---------------------------------------------------------------------------
+
+  // What a device puts in a command, from what it has seen. -1 leaves an
+  // optional field out.
+  type View = {
+    session: str, launch: int, epoch: int, afterAt: int, gen: int,
+    n: int, digest: int, allow: bool,
+  }
+
+  action send(d: str, op: Op, sealed: bool, v: View): bool = {
+    val c: Cmd = {
+      id: st.nextCmd, device: d, devSeq: st.devSeq.get(d) + 1, op: op,
+      session: v.session, launch: v.launch, sentAt: st.now, sealed: sealed,
+      epoch: if (op == Prompt) v.epoch else -1,
+      afterAt: if (op == Prompt) v.afterAt else -1,
+      gen: if (op == Stop) v.gen else -1,
+      n: v.n, digest: v.digest, allow: v.allow,
+    }
+    val base = { ...st, nextCmd: st.nextCmd + 1, devSeq: st.devSeq.set(d, c.devSeq) }
+    all {
+      st.nextCmd <= MAX_CMDS,
+      if (sealed) all {
+        // Launch commands, rc off and End are channel only, and a sealed
+        // reply, stop or decision carries what binds it to what the user saw.
+        Set(Prompt, Stop, Decide).contains(op),
+        op == Prompt implies (c.epoch != -1 and c.afterAt != -1),
+        op == Stop implies c.gen != -1,
+        op == Decide implies c.digest != -1,
+        st' = { ...base,
+          pushes: st.pushes.union(Set(c)),
+          outbox: if (PAIRED.contains(d)) st.outbox.set(d, st.outbox.get(d).append(c)) else st.outbox },
+      } else all {
+        // A channel needs a paired, non-revoked device key.
+        authorized(st, d),
+        val pending = st.outbox.get(d).select(x => not(st.onChannel.get(d).contains(x.id)))
+        st' = { ...base,
+          channel: st.channel.set(d, st.channel.get(d).concat(pending).append(c)),
+          onChannel: st.onChannel.set(d, st.onChannel.get(d).union(pending.foldl(Set(), (acc, x) => acc.union(Set(x.id)))).union(Set(c.id))),
+          outbox: st.outbox.set(d, st.outbox.get(d).append(c)) },
+      },
+    }
+  }
+
+  // A device creates a command. Over a channel, unconfirmed commands of its
+  // outbox that this connection hasn't carried go first, in order. A sealed
+  // push travels alone and may overtake or be overtaken by anything. What the
+  // device saw may be out of date.
+  // (To spend the runs on commands that can have an effect, a device names a
+  // session with rc on when there is one, and a launch in progress.)
+  action deviceSend(d: str, op: Op, sealed: bool): bool = {
+    val on = SESSIONS.filter(x => sess(st, x).status == Active and sess(st, x).rc)
+    val live = LAUNCHES.filter(x => Set(Starting, Bound).contains(st.launches.get(x).state))
+    nondet s = (if (on.size() > 0) on else SESSIONS).oneOf()
+    nondet l = (if (live.size() > 0) live.union(Set(0)) else LAUNCHES.union(Set(0))).oneOf()
+    val ss = sess(st, s)
+    // Half the time the device is up to date; otherwise any of its fields may
+    // be out of date, left out or wrong.
+    nondet upToDate = Set(true, false).oneOf()
+    nondet epoch = Set(-1, ss.epoch, ss.epoch - 1).oneOf()
+    nondet afterAt = Set(-1, st.now, st.now - 1, ss.pcTurnAt - 1, st.now + 1).oneOf()
+    nondet gen = Set(-1, ss.gen, ss.gen - 1).oneOf()
+    nondet n = Set(ss.appr, ss.appr - 1).oneOf()
+    nondet digest = Set(-1, digestOf(n), 0).oneOf()
+    nondet allow = Set(true, false).oneOf()
+    send(d, op, sealed,
+      if (upToDate) { session: s, launch: l, epoch: ss.epoch, afterAt: st.now, gen: ss.gen,
+                      n: ss.appr, digest: digestOf(ss.appr), allow: allow }
+      else { session: s, launch: l, epoch: epoch, afterAt: afterAt,
+             gen: gen, n: n, digest: digest, allow: allow })
+  }
+
+  // The device (re)sends what its outbox holds that this connection hasn't carried.
+  action flush(d: str): bool = {
+    val pending = st.outbox.get(d).select(x => not(st.onChannel.get(d).contains(x.id)))
+    all {
+      authorized(st, d),
+      pending.length() > 0,
+      st' = { ...st,
+        channel: st.channel.set(d, st.channel.get(d).concat(pending)),
+        onChannel: st.onChannel.set(d, st.onChannel.get(d).union(pending.foldl(Set(), (acc, x) => acc.union(Set(x.id))))) },
+    }
+  }
+
+  // The connection drops: what was in flight is lost, the outbox stays.
+  action reconnect(d: str): bool = all {
+    st.channel.get(d).length() > 0 or st.onChannel.get(d).size() > 0,
+    st' = { ...st, channel: st.channel.set(d, List()), onChannel: st.onChannel.set(d, Set()) },
+  }
+
+  // Results reach the device: confirmed commands leave the outbox.
+  action confirm(d: str): bool = {
+    val left = st.outbox.get(d).select(x => not(st.seen.keys().contains(x.id)))
+    all {
+      left.length() < st.outbox.get(d).length(),
+      st' = { ...st, outbox: st.outbox.set(d, left) },
+    }
+  }
+
+  // The daemon takes the next command of a channel, in order.
+  action receiveChannelWith(d: str, checkOk: bool): bool = all {
+    st.channel.get(d).length() > 0,
+    val c = st.channel.get(d).head()
+    val st1 = { ...st, channel: st.channel.set(d, st.channel.get(d).tail()) }
+    st' = process(st1, c, false, checkOk),
+  }
+
+  action receiveChannel(d: str): bool = receiveChannelWith(d, true)
+
+  // A sealed push arrives, in any order.
+  action receivePushWith(id: int, checkOk: bool): bool = {
+    val cs = st.pushes.filter(c => c.id == id)
+    all {
+      cs.size() > 0,
+      st' = cs.fold(st, (acc, c) => process({ ...acc, pushes: acc.pushes.exclude(Set(c)) }, c, true, checkOk)),
+    }
+  }
+
+  action receivePushId(id: int): bool = receivePushWith(id, true)
+
+  action receivePush(checkOk: bool): bool = all {
+    st.pushes.size() > 0,
+    {
+      nondet c = st.pushes.oneOf()
+      receivePushWith(c.id, checkOk)
+    },
+  }
+
+  // A stored command result is dropped RESULT_TTL after it was made; its
+  // command is stale by then.
+  action forgetResult: bool = {
+    val old = st.seen.keys().filter(id => st.now - st.seen.get(id) > RESULT_TTL)
+    all {
+      old.size() > 0,
+      st' = { ...st, seen: st.seen.keys().exclude(old).mapBy(id => st.seen.get(id)) },
+    }
+  }
+
+  action revoke(d: str): bool = all {
+    REVOCABLE.contains(d),
+    authorized(st, d),
+    st' = { ...st, revoked: st.revoked.union(Set(d)),
+            channel: st.channel.set(d, List()), onChannel: st.onChannel.set(d, Set()) },
+  }
+
+  action tick: bool = all {
+    st.now < MAX_TIME,
+    st' = { ...st, now: st.now + 1 },
+  }
+
+  // ---------------------------------------------------------------------------
+  // The PC and the agent's hooks
+  // ---------------------------------------------------------------------------
+
+  // rcOn: first or again. A new epoch; the `on` comes from the session's own
+  // hook, so the agent is known to be idle at the `on` and the session is
+  // synced in the same transaction (03's transition table; its "unsynced ...
+  // after rc on from off" lasts no longer than that). Its one-line turn runs.
+  // Approvals left from before expire, and an instruction whose delivery is
+  // unknown is reported.
+  action rcOn(s: str): bool = {
+    val ss = sess(st, s)
+    val t = st.now + 1
+    val st1 = expireApprovals(markUnknown({ ...st, now: t }, s), s)
+    all {
+      st.now < MAX_TIME,
+      ss.status != Active or not(ss.rc),
+      PC_SESSIONS.contains(s) or ss.incarnation > 0,
+      st' = setS(st1, s, { ...created(ss),
+        status: Active, rc: true, epoch: ss.epoch + 1, epochStart: t, synced: true,
+        awaitingConfirm: false, turn: Running, gen: ss.gen + 1, stopWaiting: false,
+        stopRequested: false, queue: List(), checkTurn: false, pcTurnAt: t, connectedBy: "pc" }),
+    }
+  }
+
+  // rcOff at the PC (also: a hook showing an unsafe mode turns rc off).
+  action rcOffPc(s: str): bool = all {
+    sess(st, s).status == Active,
+    sess(st, s).rc,
+    st' = doRcOff(st, s),
+  }
+
+  // localTurnStart(device=false): UserPromptSubmit with a new prompt_id /
+  // turn_id (or a Codex hook naming a newer turn). An approval handed back to
+  // the terminal is closed as decided at the PC (denied there); one still open
+  // on devices expires. A stop is confirmed by the next PC input. A waiting
+  // Stop hook is released. Queued instructions are kept, except replies
+  // (after_seq) to what came before.
+  action localTurnStart(s: str): bool = {
+    val ss = sess(st, s)
+    val t = st.now + 1
+    val st0 = markUnknown({ ...st, now: t }, s)
+    val st1 = mapApprovals(st0, s, a =>
+      if (a.state == Pending and not(a.deviceOpen))
+        { ...a, state: DecidedAtPc, by: "pc", byAuthorized: true, decisions: a.decisions + 1 }
+      else if (a.state == Pending) { ...a, state: Expired, deviceOpen: false }
+      else a)
+    val keep = ss.queue.select(id => not(st.instrs.get(id).reply))
+    val drop = ss.queue.select(id => st.instrs.get(id).reply)
+    val st2 = { ...st1, instrs: drop.foldl(st1.instrs, (m, id) => m.set(id, { ...m.get(id), state: Discarded })) }
+    all {
+      st.now < MAX_TIME,
+      ss.status == Active,
+      st' = setS(st2, s, { ...ss,
+        synced: true, turn: Running, gen: ss.gen + 1, stopWaiting: false,
+        stopRequested: false, queue: keep, checkTurn: false, pcTurnAt: t }),
+    }
+  }
+
+  // PreToolUse. While unsynced it re-syncs the session as running (its turn
+  // generation unchanged when Codex's turn_id shows the same turn), unless a
+  // stop is in flight: tools stay denied until it is confirmed. A stop that
+  // waited for the PC's allow takes effect here.
+  action preToolUse(s: str, sameTurn: bool): bool = {
+    val ss = sess(st, s)
+    all {
+      ss.status == Active,
+      ss.turn == Running or ss.turn == Stopping or not(ss.synced),
+      if (not(ss.synced) and ss.turn != Stopping)
+        st' = setS(st, s, { ...ss, synced: true, turn: Running, gen: if (sameTurn) ss.gen else ss.gen + 1,
+                            checkTurn: ss.checkTurn and sameTurn })
+      else if (ss.turn == Running and ss.stopRequested)
+        st' = setS(ackTurn(st, s), s, { ...ss, turn: Stopping, stopRequested: false })
+      else
+        st' = ackTurn(st, s),
+    }
+  }
+
+  // PostToolUse of a call a device allowed: the tool ran.
+  action postToolUse(s: str): bool = {
+    val ss = sess(st, s)
+    val a = st.approvals.get(ss.appr)
+    all {
+      ss.status == Active, ss.appr > 0, ss.turn == Running or ss.turn == Stopping,
+      a.gen == ss.gen, a.answer == "allow", not(a.ran),
+      st' = ackTurn({ ...st, approvals: st.approvals.set(ss.appr, { ...a, ran: true }) }, s),
+    }
+  }
+
+  // PermissionRequest: approval #n while rc is on and the session is synced.
+  // It is open on devices unless it can only be answered at the PC (input too
+  // large to show). Otherwise the terminal asks and nothing is recorded. A
+  // check turn's tools are denied before they get here.
+  action permissionRequest(s: str, open: bool): bool = {
+    val ss = sess(st, s)
+    val n = st.nextAppr
+    val a: Approval = {
+      session: s, gen: ss.gen, state: Pending, deviceOpen: open and not(ss.awaitingConfirm), digest: digestOf(n),
+      by: "", byAuthorized: false, answer: "", decisions: 0, ran: false,
+    }
+    all {
+      ss.status == Active, ss.rc, ss.synced, ss.turn == Running, not(ss.checkTurn),
+      not(ss.stopRequested),
+      st' = setS({ ...ackTurn(st, s), approvals: st.approvals.put(n, a), nextAppr: n + 1 }, s,
+                 { ...ss, turn: AwaitingApproval, appr: n }),
+    }
+  }
+
+  // approvalDeviceClose: timeout or a lost hook connection. The approval is
+  // handed back to the PC, and device_open never becomes 1 again.
+  action approvalDeviceClose(s: str): bool = all {
+    openOnDevices(st, s),
+    st' = closeOnDevices(st, s),
+  }
+
+  // terminalAllow: seen as the linked PostToolUse (the tool ran). A requested
+  // stop takes effect at the next PreToolUse.
+  action terminalAllow(s: str): bool = {
+    val ss = sess(st, s)
+    val a = st.approvals.get(ss.appr)
+    all {
+      ss.status == Active, ss.turn == AwaitingApproval,
+      pendingAppr(st, s), not(a.deviceOpen),
+      st' = setS({ ...st, approvals: st.approvals.set(ss.appr,
+                     { ...a, state: Allowed, by: "pc", byAuthorized: true, answer: "allow",
+                       decisions: a.decisions + 1, ran: true }) },
+                 s, { ...ss, turn: Running }),
+    }
+  }
+
+  // finishTurn: the Stop hook, which then waits for a device while rc is on;
+  // or Codex's Interrupt (`interrupt`), which also closes an open approval and
+  // leaves no Stop hook waiting.
+  action finishTurn(s: str, interrupt: bool): bool = {
+    val ss = sess(st, s)
+    val st1 = expireApprovals(if (interrupt) st else ackTurn(st, s), s)
+    all {
+      ss.status == Active,
+      ss.turn == Running or (interrupt and ss.turn == AwaitingApproval),
+      st' = setS(st1, s, { ...ss,
+        synced: true, turn: Idle, gen: if (ss.synced) ss.gen else ss.gen + 1,
+        stopWaiting: ss.rc and not(interrupt), stopRequested: false, checkTurn: false }),
+    }
+  }
+
+  // resync to idle: a Stop hook is the first hook after an unsynced period.
+  action resyncIdle(s: str, sameTurn: bool): bool = {
+    val ss = sess(st, s)
+    all {
+      ss.status == Active, not(ss.synced), ss.turn != Stopping,
+      st' = setS(st, s, { ...ss, synced: true, turn: Idle, checkTurn: false,
+                          gen: if (sameTurn) ss.gen else ss.gen + 1, stopWaiting: ss.rc }),
+    }
+  }
+
+  // stopConfirmed: Stop (or Interrupt) while Stopping. Re-syncing an unsynced
+  // session, it keeps the turn generation when Codex's turn_id shows the same
+  // turn (`sameTurn`).
+  action stopConfirmed(s: str, interrupt: bool, sameTurn: bool): bool = {
+    val ss = sess(st, s)
+    all {
+      ss.status == Active, ss.turn == Stopping,
+      st' = setS(if (interrupt) st else ackTurn(st, s), s, { ...ss,
+        synced: true, turn: Idle, gen: if (ss.synced or sameTurn) ss.gen else ss.gen + 1,
+        stopWaiting: ss.rc and not(interrupt), stopRequested: false, checkTurn: false }),
+    }
+  }
+
+  // A Codex hook naming a turn newer than the current one (after a restart
+  // too): the current turn ends first, and a stop asked for it with it. The
+  // hook shows the new turn running (`running`: UserPromptSubmit, PreToolUse,
+  // PostToolUse) or ended (Stop).
+  action codexNewerTurn(s: str, running: bool): bool = {
+    val ss = sess(st, s)
+    val st1 = expireApprovals(markUnknown(st, s), s)
+    all {
+      ss.status == Active,
+      st' = setS(st1, s, { ...ss,
+        synced: true, turn: if (running) Running else Idle, gen: ss.gen + 1,
+        stopWaiting: ss.rc and not(running), stopRequested: false, checkTurn: false }),
+    }
+  }
+
+  // localTurnStart(device=true): the head of the queue is handed to the
+  // waiting Stop hook and a device turn starts. Only while rc is on.
+  action deliver(s: str): bool = {
+    val ss = sess(st, s)
+    all {
+      ss.status == Active, ss.rc, ready(ss), ss.turn == Idle, ss.stopWaiting,
+      ss.queue.length() > 0,
+      val id = ss.queue.head()
+      val st1 = setInstr(st, id, i => { ...i, state: Delivered, gen: ss.gen + 1, acked: false,
+                                        revokedBefore: st.revoked.contains(i.device) })
+      st' = setS({ ...st1, deliverCount: inc(st1.deliverCount, id) }, s, { ...ss,
+        turn: Running, gen: ss.gen + 1, stopWaiting: false, queue: ss.queue.tail() }),
+    }
+  }
+
+  // The Stop hook's wait ends without an instruction (stopWait, Esc, Interrupt).
+  action stopWaitEnds(s: str): bool = all {
+    sess(st, s).stopWaiting,
+    st' = setS(st, s, { ...sess(st, s), stopWaiting: false }),
+  }
+
+  // localSessionEnd: SessionEnd closes the session and sets rc off. The turn
+  // counts as ended and pending approvals expire.
+  action localSessionEnd(s: str): bool = {
+    val ss = sess(st, s)
+    val st1 = expireApprovals(markUnknown(discardQueue(st, s), s), s)
+    all {
+      ss.status == Active,
+      st' = setS(st1, s, { ...sess(st1, s),
+        status: Closed, rc: false, turn: Idle, stopWaiting: false,
+        stopRequested: false, checkTurn: false, awaitingConfirm: false }),
+    }
+  }
+
+  // idleClose: rc off and idle for offSessionCloseAfter, nothing in flight.
+  action idleClose(s: str): bool = {
+    val ss = sess(st, s)
+    all {
+      ss.status == Active, not(ss.rc), ss.turn == Idle, ss.queue.length() == 0,
+      not(pendingAppr(st, s)), not(ss.stopRequested),
+      st' = setS(st, s, { ...ss, status: Closed, stopWaiting: false, checkTurn: false, awaitingConfirm: false }),
+    }
+  }
+
+  // Purge (outside the lifecycle proper): the closed session is deleted. Its
+  // counters are kept, so a session made again with the id starts above them.
+  // A bound launch ends with its session.
+  action purge(s: str): bool = {
+    val ss = sess(st, s)
+    val L = getOr(st.launches, ss.launch, UNUSED_LAUNCH)
+    val st1 = if (ss.launch > 0 and L.state == Bound)
+      setInstr({ ...st, launches: st.launches.set(ss.launch, { ...L, state: Ended }) }, L.prompt,
+               i => if (i.state == Held) { ...i, state: Discarded } else i)
+      else st
+    all {
+      ss.status == Closed,
+      st' = setS(st1, s, { ...NO_SESSION, incarnation: ss.incarnation, epoch: ss.epoch, gen: ss.gen }),
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Launches
+  // ---------------------------------------------------------------------------
+
+  // launchBind: the marked first prompt of a starting launch, for a session
+  // the daemon doesn't know yet. The session is created rc on (a new epoch)
+  // and its check turn runs. If the launch is known to have started this
+  // session (`confirmed`), its prompt is queued as the first instruction.
+  // Otherwise (Claude: before `claude --bg` printed the short id) the prompt
+  // stays held and devices' commands are refused as for an unsynced session
+  // until launchConfirm or launchMismatch.
+  action launchBind(l: int, s: str, confirmed: bool): bool = {
+    val L = st.launches.get(l)
+    val ss = sess(st, s)
+    val t = st.now + 1
+    val e = ss.epoch + 1
+    val st1 = if (confirmed)
+      setInstr({ ...st, now: t, queuedCount: inc(st.queuedCount, L.prompt) }, L.prompt,
+               i => { ...i, session: s, epoch: e, state: Queued })
+      else setInstr({ ...st, now: t }, L.prompt, i => { ...i, session: s, epoch: e })
+    all {
+      st.now < MAX_TIME,
+      L.state == Starting,
+      ss.status == NoSession,
+      st' = setS({ ...st1,
+          launches: st1.launches.set(l, { ...L, state: Bound, session: s, everBound: true,
+                                          confirmed: confirmed, boundEpoch: e }) }, s,
+        { ...created(ss), status: Active, rc: true, epoch: e, epochStart: t, synced: true,
+          awaitingConfirm: not(confirmed), turn: Running, gen: ss.gen + 1, stopWaiting: false,
+          stopRequested: false, queue: if (confirmed) List(L.prompt) else List(), checkTurn: true,
+          launch: l, connectedBy: "launch" }),
+    }
+  }
+
+  // The short id shows the bound session is the one the launch started. Its
+  // prompt is queued only in the rc epoch it was bound in.
+  action launchConfirm(l: int): bool = {
+    val L = st.launches.get(l)
+    val ss = sess(st, L.session)
+    val inBindEpoch = ss.status == Active and ss.rc and ss.epoch == L.boundEpoch
+    val st1 = if (inBindEpoch)
+      setS(setInstr({ ...st, queuedCount: inc(st.queuedCount, L.prompt) }, L.prompt, i => { ...i, state: Queued }),
+           L.session, { ...ss, queue: ss.queue.append(L.prompt), awaitingConfirm: false })
+      else setS(setInstr(st, L.prompt, i => { ...i, state: Discarded }), L.session, { ...ss, awaitingConfirm: false })
+    all {
+      L.state == Bound, not(L.confirmed),
+      st' = { ...st1, launches: st1.launches.set(l, { ...L, confirmed: true }) },
+    }
+  }
+
+  // It isn't the session started, or `--bg` failed: the session is set rc off
+  // and the launch fails.
+  action launchMismatch(l: int): bool = {
+    val L = st.launches.get(l)
+    val st1 = setInstr({ ...st, launches: st.launches.set(l, { ...L, state: Failed }) },
+                       L.prompt, i => { ...i, state: Discarded })
+    val st2 = if (sess(st1, L.session).status == Active) doRcOff(st1, L.session) else st1
+    all {
+      L.state == Bound, not(L.confirmed),
+      st' = setS(st2, L.session, { ...sess(st2, L.session), awaitingConfirm: false, launch: 0 }),
+    }
+  }
+
+  // launchFail: not bound within 2 minutes, the agent's command failed, or an
+  // unsafe mode at binding. What was started is stopped; the prompt is dropped.
+  action launchFail(l: int): bool = {
+    val L = st.launches.get(l)
+    all {
+      L.state == Starting,
+      st' = setInstr({ ...st, launches: st.launches.set(l, { ...L, state: Failed }) },
+                     L.prompt, i => { ...i, state: Discarded }),
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Daemon restart
+  // ---------------------------------------------------------------------------
+
+  // All sessions become unsynced; pending approvals expire (the decision moves
+  // to the PC); a stop in flight stays (tools denied until it is confirmed);
+  // queued instructions are discarded; delivered ones no hook has shown are
+  // reported; starting launches fail, and so do bound ones not yet confirmed
+  // (their session is set rc off). Channels drop; pushes in flight and the
+  // stored command results survive.
+  //
+  // 03 says sessions that "had stop_requested" are kept "in that state". Read
+  // literally (`literal = true`), the session keeps stop_requested and
+  // AwaitingApproval while its approval expires, which breaks unsyncedInert and
+  // awaitingIffPending (see lifecycle_test.qnt). The model reads it as: the stop
+  // is kept, as Stopping, since the approval it waited for is gone.
+  pure def restartState(st: State, literal: bool): State = {
+    val st1 = SESSIONS.fold(st, (acc, s) => {
+      val ss = sess(acc, s)
+      if (ss.status != Active) acc
+      else {
+        val a1 = expireApprovals(markUnknown(discardQueue(acc, s), s), s)
+        val kept =
+          if (literal) { ...sess(a1, s), synced: false, turn: if (stopInFlight(ss)) ss.turn else Idle, stopWaiting: false }
+          else { ...sess(a1, s), synced: false, turn: if (stopInFlight(ss)) Stopping else Idle,
+                 stopWaiting: false, stopRequested: false }
+        setS(a1, s, kept)
+      }
+    })
+    val st2 = LAUNCHES.fold(st1, (acc, l) => {
+      val L = acc.launches.get(l)
+      if (L.state == Starting)
+        setInstr({ ...acc, launches: acc.launches.set(l, { ...L, state: Failed }) },
+                 L.prompt, i => { ...i, state: Discarded })
+      else if (L.state == Bound and not(L.confirmed)) {
+        val a1 = setInstr({ ...acc, launches: acc.launches.set(l, { ...L, state: Failed }) },
+                          L.prompt, i => { ...i, state: Discarded })
+        val a2 = if (sess(a1, L.session).status == Active) doRcOff(a1, L.session) else a1
+        setS(a2, L.session, { ...sess(a2, L.session), awaitingConfirm: false, launch: 0 })
+      } else acc
+    })
+    { ...st2,
+      restarts: st.restarts + 1,
+      channel: DEVICES.mapBy(d => List()),
+      onChannel: DEVICES.mapBy(d => Set()) }
+  }
+
+  action restart: bool = all {
+    st.restarts < MAX_RESTARTS,
+    st' = restartState(st, false),
+  }
+
+  // ---------------------------------------------------------------------------
+  // Init and step
+  // ---------------------------------------------------------------------------
+
+  action init: bool = st' = {
+    now: 1,
+    sessions: SESSIONS.mapBy(s => NO_SESSION),
+    approvals: Map(),
+    nextAppr: 1,
+    instrs: Map(),
+    launches: LAUNCHES.mapBy(l => UNUSED_LAUNCH),
+    revoked: Set(),
+    nextCmd: 1,
+    devSeq: DEVICES.mapBy(d => 0),
+    outbox: DEVICES.mapBy(d => List()),
+    channel: DEVICES.mapBy(d => List()),
+    onChannel: DEVICES.mapBy(d => Set()),
+    pushes: Set(),
+    seen: Map(),
+    restarts: 0,
+    effects: Map(),
+    effectAuth: Map(),
+    queuedCount: Map(),
+    deliverCount: Map(),
+    launchStartCounts: Set(),
+    stopsApplied: SESSIONS.mapBy(s => Set()),
+  }
+
+  action step: bool = {
+    nondet s = SESSIONS.oneOf()
+    nondet l = LAUNCHES.oneOf()
+    nondet d = DEVICES.oneOf()
+    nondet op = Set(Prompt, Stop, Decide, RcOff, End, LaunchStart).oneOf()
+    nondet sealed = Set(true, false).oneOf()
+    nondet flag = Set(true, false).oneOf()
+    nondet flag2 = Set(true, false).oneOf()
+    any {
+      // the PC and the hooks of a turn
+      any {
+        rcOn(s), localTurnStart(s), preToolUse(s, flag), postToolUse(s), permissionRequest(s, flag),
+        terminalAllow(s), finishTurn(s, flag), stopConfirmed(s, flag, flag2), deliver(s),
+      },
+      // what ends or interrupts it (a group of its own, so that turns get somewhere)
+      any {
+        rcOffPc(s), approvalDeviceClose(s), resyncIdle(s, flag), codexNewerTurn(s, flag),
+        stopWaitEnds(s), localSessionEnd(s), idleClose(s), purge(s),
+      },
+      // launches
+      any { launchBind(l, s, flag), launchConfirm(l), launchMismatch(l), launchFail(l) },
+      // devices
+      deviceSend(d, op, sealed),
+      // the network, the daemon's checks and the clock
+      any { flush(d), reconnect(d), confirm(d), receiveChannelWith(d, flag), receivePush(flag), forgetResult, tick },
+      // the daemon restarts; a device is revoked (both bounded per run)
+      any { restart, revoke(d) },
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Invariants (03-session-lifecycle, "Invariants (checked by the model)")
+  // ---------------------------------------------------------------------------
+
+  // Retrying a device command never causes a second effect.
+  val atMostOnceEffect: bool =
+    st.effects.keys().forall(id => st.effects.get(id) <= 1)
+
+  // Only commands from paired, non-revoked devices have effects.
+  val onlyPairedDevices: bool =
+    st.effectAuth.keys().forall(id => st.effectAuth.get(id))
+
+  // A tool run after an approval was allowed by a paired device or at the PC.
+  // The agent runs the tool when the hook answers allow (postToolUse) or when
+  // it is allowed at the terminal; the daemon's part is that the hook answers
+  // allow only for an allow from a paired, non-revoked device.
+  val toolsRequireAuthorizedApproval: bool =
+    st.approvals.keys().forall(n => {
+      val a = st.approvals.get(n)
+      and {
+        a.answer == "allow" implies (a.state == Allowed and (a.by == "pc" or (PAIRED.contains(a.by) and a.byAuthorized))),
+        a.ran implies (a.state == Allowed and a.answer == "allow"),
+      }
+    })
+
+  // AwaitingApproval <=> the latest approval is pending. Only the latest
+  // approval of a session can be pending, only in an active session, and only
+  // for the session's current turn.
+  val awaitingIffPending: bool = and {
+    SESSIONS.forall(s => sess(st, s).status == Active implies
+      ((sess(st, s).turn == AwaitingApproval) iff pendingAppr(st, s))),
+    st.approvals.keys().forall(n => {
+      val a = st.approvals.get(n)
+      val ss = sess(st, a.session)
+      a.state == Pending implies (ss.appr == n and ss.status == Active and ss.gen == a.gen)
+    }),
+  }
+
+  // An approval is decided once, even if both a device and the PC answer.
+  val singleDecision: bool =
+    st.approvals.keys().forall(n => st.approvals.get(n).decisions <= 1)
+
+  // No instruction is queued or delivered twice.
+  val promptsNotDuplicated: bool = and {
+    st.queuedCount.keys().forall(id => st.queuedCount.get(id) <= 1),
+    st.deliverCount.keys().forall(id => st.deliverCount.get(id) <= 1),
+    SESSIONS.forall(s => sess(st, s).queue.indices().forall(i =>
+      sess(st, s).queue.indices().forall(j => i != j implies sess(st, s).queue[i] != sess(st, s).queue[j]))),
+    SESSIONS.forall(s => SESSIONS.forall(s2 => s != s2 implies
+      sess(st, s).queue.indices().forall(i => sess(st, s2).queue.indices().forall(j =>
+        sess(st, s).queue[i] != sess(st, s2).queue[j])))),
+    SESSIONS.forall(s => sess(st, s).queue.foldl(true, (ok, id) => ok and st.instrs.get(id).state == Queued)),
+  }
+
+  // Queued instructions exist only while rc is on and belong to the current
+  // epoch: every queued instruction is in its session's queue, and every entry
+  // of a queue belongs to an active session with rc on, in its current epoch.
+  val queueCurrentEpoch: bool = and {
+    SESSIONS.forall(s => {
+      val ss = sess(st, s)
+      ss.queue.foldl(true, (ok, id) => ok and ss.status == Active and ss.rc
+        and st.instrs.get(id).epoch == ss.epoch and st.instrs.get(id).session == s)
+    }),
+    st.instrs.keys().forall(id => {
+      val i = st.instrs.get(id)
+      i.state == Queued implies (SESSIONS.contains(i.session)
+        and sess(st, i.session).queue.foldl(false, (f, x) => f or x == id))
+    }),
+  }
+
+  // After a stop, no instruction sent before it is still queued. "Before" is
+  // the sending device's own order (03: decided by channel order); there is
+  // no order between devices. A stop counts in its own epoch.
+  // Nothing queued when a stop took effect is still queued, from any device.
+  val noQueuedAfterStop: bool =
+    SESSIONS.forall(s => sess(st, s).queue.foldl(true, (ok, id) => {
+      val i = st.instrs.get(id)
+      ok and st.stopsApplied.get(s).forall(p =>
+        not(p._5.contains(id)) and ((p._1 == i.device and p._4 == i.epoch) implies p._2 < i.devSeq))
+    }))
+
+  // The same, for instructions and stops that both came over a channel: the
+  // order 03 relies on. noQueuedAfterStop itself does not hold when a sealed
+  // push is involved (see README.md and lifecycle_test.qnt).
+  val noQueuedAfterStopOnChannel: bool =
+    SESSIONS.forall(s => sess(st, s).queue.foldl(true, (ok, id) => {
+      val i = st.instrs.get(id)
+      ok and st.stopsApplied.get(s).forall(p =>
+        not(p._5.contains(id)) and
+        ((p._1 == i.device and p._4 == i.epoch and not(p._3) and not(i.viaPush)) implies p._2 < i.devSeq))
+    }))
+
+  // An unsynced session has no queued instructions, no approvals open on
+  // devices and no pending stop request. A session bound by a launch not yet
+  // confirmed counts as unsynced for devices.
+  val unsyncedInert: bool =
+    SESSIONS.forall(s => {
+      val ss = sess(st, s)
+      (ss.status == Active and (not(ss.synced) or ss.awaitingConfirm)) implies and {
+        ss.queue.length() == 0,
+        st.approvals.keys().forall(n => st.approvals.get(n).session == s implies not(st.approvals.get(n).deviceOpen)),
+        not(ss.stopRequested),
+      }
+    })
+
+  // A closed session runs nothing (a stopping session only waits to stop: no
+  // approval, no Stop hook waiting for a device, no second stop).
+  val closedSessionsInert: bool =
+    SESSIONS.forall(s => {
+      val ss = sess(st, s)
+      and {
+        ss.status != Active implies and {
+          not(ss.rc), ss.queue.length() == 0, not(ss.stopWaiting), not(ss.checkTurn),
+          not(ss.stopRequested), not(ss.awaitingConfirm),
+          ss.turn == Idle or ss.turn == Stopping,
+          not(pendingAppr(st, s)),
+        },
+        ss.turn == Stopping implies and {
+          not(pendingAppr(st, s)), not(ss.stopWaiting), not(ss.stopRequested),
+        },
+      }
+    })
+
+  // Approvals are open on devices only while pending and rc on.
+  val deviceOpenOnlyWhileOn: bool =
+    st.approvals.keys().forall(n => {
+      val a = st.approvals.get(n)
+      a.deviceOpen implies (a.state == Pending and sess(st, a.session).status == Active and sess(st, a.session).rc)
+    })
+
+  // A launch never starts while maxLaunched launches count.
+  val launchLimit: bool = st.launchStartCounts.forall(k => k < MAX_LAUNCHED)
+
+  // The real prompt of a launch is delivered only after the launch is bound:
+  // it is held while the launch is starting (or bound but not confirmed), and
+  // queued or delivered only in the session the launch was bound to.
+  val launchedPromptOnlyWhenBound: bool =
+    st.instrs.keys().forall(id => {
+      val i = st.instrs.get(id)
+      val L = getOr(st.launches, i.launch, UNUSED_LAUNCH)
+      i.launch > 0 implies and {
+        i.state == Held implies (L.state == Starting or (L.state == Bound and not(L.confirmed))),
+        (i.state == Queued or i.state == Delivered or i.state == Unknown) implies
+          (L.everBound and L.confirmed and L.session == i.session),
+      }
+    })
+
+  // A session becomes connected only by rc on at the PC or by a launch
+  // requested by a paired device.
+  val attachedNotFromDevice: bool =
+    SESSIONS.forall(s => {
+      val ss = sess(st, s)
+      (ss.status == Active and ss.rc) implies
+        (ss.connectedBy == "pc" or
+          (ss.connectedBy == "launch" and ss.launch > 0 and st.launches.get(ss.launch).requestOk
+            and st.launches.get(ss.launch).session == s
+            and PAIRED.contains(st.launches.get(ss.launch).device)))
+    })
+
+  // Every invariant 03 lists.
+  val allInvariants: bool = and {
+    atMostOnceEffect, onlyPairedDevices, toolsRequireAuthorizedApproval,
+    awaitingIffPending, singleDecision, promptsNotDuplicated, queueCurrentEpoch,
+    noQueuedAfterStop, unsyncedInert, closedSessionsInert, deviceOpenOnlyWhileOn,
+    launchLimit, launchedPromptOnlyWhenBound, attachedNotFromDevice,
+  }
+
+  // What holds today: allInvariants with noQueuedAfterStop narrowed to the
+  // channel.
+  val holdingInvariants: bool = and {
+    atMostOnceEffect, onlyPairedDevices, toolsRequireAuthorizedApproval,
+    awaitingIffPending, singleDecision, promptsNotDuplicated, queueCurrentEpoch,
+    noQueuedAfterStopOnChannel, unsyncedInert, closedSessionsInert, deviceOpenOnlyWhileOn,
+    launchLimit, launchedPromptOnlyWhenBound, attachedNotFromDevice,
+  }
+
+  // ---------------------------------------------------------------------------
+  // Witnesses: situations a run should reach, so that the invariants above are
+  // not checked only vacuously. `quint run --witnesses=...` counts the runs
+  // that reach each.
+  // ---------------------------------------------------------------------------
+
+  val reachDelivered: bool = st.deliverCount.keys().size() > 0
+  // A device's allow applied (the hook answers allow), and a tool run after one.
+  val reachDeviceAllow: bool =
+    st.approvals.keys().exists(n => st.approvals.get(n).answer == "allow" and st.approvals.get(n).by != "pc")
+  val reachDeviceAllowRan: bool =
+    st.approvals.keys().exists(n => st.approvals.get(n).ran and st.approvals.get(n).by != "pc")
+  val reachPcAllow: bool =
+    st.approvals.keys().exists(n => st.approvals.get(n).ran and st.approvals.get(n).by == "pc")
+  val reachPcDeny: bool =
+    st.approvals.keys().exists(n => st.approvals.get(n).state == DecidedAtPc)
+  val reachStopApplied: bool = SESSIONS.exists(s => st.stopsApplied.get(s).size() > 0)
+  val reachStopRequested: bool = SESSIONS.exists(s => sess(st, s).stopRequested)
+  val reachLaunchBound: bool = LAUNCHES.exists(l => st.launches.get(l).everBound)
+  val reachUnconfirmedBind: bool =
+    LAUNCHES.exists(l => st.launches.get(l).state == Bound and not(st.launches.get(l).confirmed))
+  val reachLaunchPromptDelivered: bool =
+    st.instrs.keys().exists(id => st.instrs.get(id).launch > 0 and st.instrs.get(id).state == Delivered)
+  val reachLimit: bool = countingLaunches(st) >= MAX_LAUNCHED
+  val reachStoppingUnsynced: bool =
+    SESSIONS.exists(s => sess(st, s).status == Active and not(sess(st, s).synced) and sess(st, s).turn == Stopping)
+  // A command that had an effect arrives again.
+  val reachRetryAfterEffect: bool =
+    st.effects.keys().exists(id => DEVICES.exists(d =>
+      st.channel.get(d).foldl(false, (f, c) => f or c.id == id)))
+  val reachUnknownDelivery: bool =
+    st.instrs.keys().exists(id => st.instrs.get(id).state == Unknown)
+  // Not an invariant of 03: an instruction accepted from a device that was
+  // revoked before it was delivered (06 doesn't say that revocation drops the
+  // device's queued instructions or its starting launches).
+  val reachDeliveredFromRevoked: bool =
+    st.instrs.keys().exists(id => st.instrs.get(id).state == Delivered and st.instrs.get(id).revokedBefore)
+  // A session made again with an id after the earlier one was purged.
+  val reachRecreated: bool =
+    SESSIONS.exists(s => sess(st, s).status == Active and sess(st, s).incarnation >= 2)
+}
