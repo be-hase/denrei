@@ -403,11 +403,13 @@ pub fn short_id(stdout: &str) -> Option<String> {
     stdout.lines().find_map(|l| {
         let rest = l.trim().strip_prefix("backgrounded")?;
         let id = rest.trim_start_matches(|c: char| !c.is_ascii_alphanumeric());
-        let id: String = id
-            .chars()
-            .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
-            .collect();
-        (!id.is_empty() && id.len() <= 64).then_some(id)
+        let id: String = id.chars().take_while(char::is_ascii_alphanumeric).collect();
+        // The first 8 characters of a session UUID.
+        (id.len() == 8
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+        .then_some(id)
     })
 }
 
@@ -463,6 +465,8 @@ pub enum Action {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Leftover {
     pub id: String,
+    /// The directory its `exec` was started in (`-C`).
+    pub cwd: String,
     /// When the launch was made (ms since the Unix epoch): its `exec` started after it.
     pub created_at: i64,
 }
@@ -526,6 +530,9 @@ async fn run_command(mut cmd: tokio::process::Command) -> std::io::Result<(bool,
 
 /// How long an `exec` asked to stop has before it is killed.
 const STOP_GRACE: Duration = Duration::from_secs(10);
+/// `claude stop` that exits otherwise than 0 is tried this many times, this far apart.
+const STOP_ATTEMPTS: u32 = 3;
+const STOP_RETRY: Duration = Duration::from_secs(5);
 
 /// The runner: carries out actions off the engine lock, each in its own task, so a slow
 /// command doesn't hold up the others.
@@ -570,6 +577,8 @@ impl Runner {
                     report.bind_timeout(&timer);
                 });
                 if !self.report.wanted(&id) {
+                    // Ended before it started: nothing to stop.
+                    self.report.stopped(&id);
                     return;
                 }
                 // The directory checked is the one started in.
@@ -605,19 +614,28 @@ impl Runner {
                         tracing::warn!(launch = %id, "claude stop: the claude command wasn't found");
                         return;
                     };
-                    let mut cmd = tokio::process::Command::new(bin);
-                    cmd.args(["stop", &short]);
-                    match run_command(cmd).await {
-                        Ok((true, _, _)) => {
-                            tracing::info!(launch = %id, "claude stop ran");
-                            self.report.stopped(&id);
+                    // It exits 0 for a session it stopped or that had stopped; otherwise it is
+                    // tried again a few times, then taken as a session that is gone. A
+                    // command that didn't finish leaves the stop to the next restart.
+                    for attempt in 1..=STOP_ATTEMPTS {
+                        let mut cmd = tokio::process::Command::new(&bin);
+                        cmd.args(["stop", &short]);
+                        match run_command(cmd).await {
+                            Ok((true, _, _)) => {
+                                tracing::info!(launch = %id, "claude stop ran");
+                                self.report.stopped(&id);
+                                return;
+                            }
+                            Ok((false, _, err)) if attempt == STOP_ATTEMPTS => {
+                                tracing::warn!(launch = %id, error = %err.trim(), "claude stop failed; taking the session as gone");
+                                self.report.stopped(&id);
+                            }
+                            Ok((false, _, _)) => tokio::time::sleep(STOP_RETRY).await,
+                            Err(e) => {
+                                tracing::warn!(launch = %id, error = %e, "claude stop failed");
+                                return;
+                            }
                         }
-                        // It knows no such session: nothing is left to stop.
-                        Ok((false, _, err)) => {
-                            tracing::info!(launch = %id, error = %err.trim(), "claude stop found nothing to stop");
-                            self.report.stopped(&id);
-                        }
-                        Err(e) => tracing::warn!(launch = %id, error = %e, "claude stop failed"),
                     }
                 }
                 Agent::Codex => {
@@ -714,7 +732,19 @@ impl Runner {
                     }
                 }
                 for a in then {
-                    Box::pin(self.act(a)).await;
+                    match &a {
+                        // An earlier exec still holds the thread: no wake for it now.
+                        Action::Wake { id, wake, .. }
+                            if left.as_ref().is_none_or(|ids| ids.contains(id)) =>
+                        {
+                            self.report.wake_failed(
+                                id,
+                                wake,
+                                "the exec from before the restart couldn't be ended".into(),
+                            );
+                        }
+                        _ => Box::pin(self.act(a)).await,
+                    }
                 }
             }
         }
@@ -760,10 +790,12 @@ impl Runner {
         if sandbox_flag {
             cmd.args(["-s", "workspace-write"]);
         }
+        // Its own process group, so a stop reaches what it started too.
         cmd.arg("-C")
             .arg(cwd)
             .arg(launch_prompt(id))
             .current_dir(cwd)
+            .process_group(0)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
@@ -797,19 +829,23 @@ impl Runner {
                 tail
             })
         });
-        let mut stopped = false;
+        // The group's id is the child's pid; the group lives on while the child isn't
+        // reaped (only this task waits for it).
+        let group = child.id().map(|pid| pid as libc::pid_t);
+        let signal_group = |sig: libc::c_int| {
+            if let Some(g) = group {
+                unsafe { libc::kill(-g, sig) };
+            }
+        };
         let status = tokio::select! {
             st = child.wait() => st,
             () = stop.notified() => {
-                stopped = true;
-                // Not reaped yet (only this task waits for it), so the pid is still its own.
-                if let Some(pid) = child.id() {
-                    unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
-                }
+                signal_group(libc::SIGTERM);
                 match tokio::time::timeout(STOP_GRACE, child.wait()).await {
                     Ok(st) => st,
                     Err(_) => {
                         tracing::warn!(launch = %id, "codex exec didn't stop; killing it");
+                        signal_group(libc::SIGKILL);
                         let _ = child.start_kill();
                         child.wait().await
                     }
@@ -839,9 +875,8 @@ impl Runner {
             last_line(&String::from_utf8_lossy(&tail)).unwrap_or_else(|| "codex exec ended".into())
         });
         self.report.exec_exited(id, reason);
-        if stopped {
-            self.report.stopped(id);
-        }
+        // Gone: nothing is left to stop.
+        self.report.stopped(id);
     }
 }
 
@@ -858,13 +893,12 @@ fn etime_secs(s: &str) -> Option<i64> {
     Some(days * 86_400 + secs)
 }
 
-/// Whether `command` (a `ps` command line) is the `exec` of launch `id`, as the runner
-/// starts it: `exec --skip-git-repo-check … -C <dir>` and, as its last argument, exactly
+/// Whether `command` (a `ps` command line) is the `exec` of launch `l`, as the runner
+/// starts it: `exec --skip-git-repo-check …`, ending with `-C <its directory>` and exactly
 /// the launch's first prompt.
-fn is_leftover_exec(command: &str, id: &str) -> bool {
+fn is_leftover_exec(command: &str, l: &Leftover) -> bool {
     command.contains(" exec --skip-git-repo-check ")
-        && command.contains(" -C ")
-        && command.ends_with(&format!(" {}", launch_prompt(id)))
+        && command.ends_with(&format!(" -C {} {}", l.cwd, launch_prompt(&l.id)))
 }
 
 /// The leftover `exec` processes of `launches`, by launch id: processes whose command line
@@ -899,7 +933,7 @@ async fn find_leftovers(launches: &[Leftover]) -> Option<Vec<(u32, String)>> {
         // A second's leeway for the rounding of both times.
         if let Some(l) = launches
             .iter()
-            .find(|l| started + 1 >= l.created_at / 1000 && is_leftover_exec(command, &l.id))
+            .find(|l| started + 1 >= l.created_at / 1000 && is_leftover_exec(command, l))
         {
             found.push((pid, l.id.clone()));
         }
@@ -974,6 +1008,8 @@ mod tests {
         let out = "backgrounded · b3372839\n  claude agents             list sessions\n  claude attach b3372839    open in this terminal\n";
         assert_eq!(short_id(out).as_deref(), Some("b3372839"));
         assert_eq!(short_id("nothing here"), None);
+        assert_eq!(short_id("backgrounded · b"), None);
+        assert_eq!(short_id("backgrounded · b3372839x"), None);
     }
 
     fn write(path: &Path, text: &str) {
@@ -1100,18 +1136,21 @@ mod tests {
     #[test]
     fn leftover_execs_are_recognized_exactly() {
         let prompt = launch_prompt("abcdefgh");
+        let l = Leftover {
+            id: "abcdefgh".into(),
+            cwd: "/w".into(),
+            created_at: 0,
+        };
         assert!(is_leftover_exec(
             &format!("/opt/codex exec --skip-git-repo-check -s workspace-write -C /w {prompt}"),
-            "abcdefgh"
+            &l
         ));
         assert!(!is_leftover_exec(
-            &format!("vim exec-notes {prompt} x"),
-            "abcdefgh"
+            &format!("/opt/codex exec --skip-git-repo-check -C /other {prompt}"),
+            &l
         ));
-        assert!(!is_leftover_exec(
-            "/bin/sh -c exec [rca abcdefgh]",
-            "abcdefgh"
-        ));
+        assert!(!is_leftover_exec(&format!("vim exec-notes {prompt} x"), &l));
+        assert!(!is_leftover_exec("/bin/sh -c exec [rca abcdefgh]", &l));
         assert_eq!(etime_secs("01:02"), Some(62));
         assert_eq!(etime_secs("1-02:03:04"), Some(93_784));
         assert_eq!(etime_secs("x"), None);

@@ -253,7 +253,7 @@ impl Store {
                          ON CONFLICT (id) DO UPDATE SET state = excluded.state, reason = excluded.reason,
                            short_id = excluded.short_id, session_id = excluded.session_id,
                            exec_pid = excluded.exec_pid, updated_at = excluded.updated_at,
-                           stop_pending = excluded.stop_pending",
+                           stop_pending = excluded.stop_pending, prompt = excluded.prompt",
                         params![
                             l.id,
                             l.device_id,

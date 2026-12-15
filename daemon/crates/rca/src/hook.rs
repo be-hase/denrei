@@ -26,15 +26,15 @@ const MAX_REQUEST: usize = 1024 * 1024;
 const QUICK_READ_TIMEOUT: Duration = Duration::from_secs(25);
 
 pub fn run(agent: Agent, event: &str) -> i32 {
-    let mut raw = String::new();
+    let mut raw = Vec::new();
     if std::io::stdin()
         .take(MAX_STDIN)
-        .read_to_string(&mut raw)
+        .read_to_end(&mut raw)
         .is_err()
     {
         return 0;
     }
-    let Ok(mut input) = serde_json::from_str::<Value>(&raw) else {
+    let Ok(mut input) = serde_json::from_slice::<Value>(&raw) else {
         // A prompt too large to read whole may be marked: it can't be confirmed.
         if event == "UserPromptSubmit" && raw.len() as u64 >= MAX_STDIN {
             print_output(&json!({

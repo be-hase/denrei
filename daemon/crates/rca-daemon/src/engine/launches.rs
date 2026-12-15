@@ -134,6 +134,10 @@ impl Engine {
             return;
         };
         l.rec.updated_at = now_ms();
+        // The instruction isn't kept once it can't be queued any more.
+        if !matches!(l.rec.state, LaunchState::Starting | LaunchState::Bound) {
+            l.rec.prompt.clear();
+        }
         let rec = l.rec.clone();
         self.ops.push(StoreOp::Launch(Box::new(rec.clone())));
         self.emit("", EventBody::LaunchUpdated(info(&rec)));
@@ -208,6 +212,7 @@ impl Engine {
                 l.rec.stop_pending = true;
                 leftovers.push(Leftover {
                     id: id.clone(),
+                    cwd: rec.cwd.clone(),
                     created_at: rec.created_at,
                 });
             }
@@ -702,6 +707,28 @@ impl Engine {
         confirm()
     }
 
+    /// Bound launch `id` turned out not to be its session's: the session leaves the launch,
+    /// and goes rc off if it is still in the epoch the launch bound it in.
+    fn unbind(&mut self, id: &str, why: &str) {
+        let Some(l) = self.launches.get(id) else {
+            return;
+        };
+        let (sid, epoch) = (l.rec.session_id.clone().unwrap_or_default(), l.bind_epoch);
+        let Some(s) = self.sessions.get_mut(&sid) else {
+            return;
+        };
+        if s.launch.as_ref().map(|l| l.id.as_str()) != Some(id) {
+            return;
+        }
+        s.launch = None;
+        s.provisional = false;
+        let same_epoch = s.rec.rc_epoch == epoch;
+        self.dirty.insert(sid.clone());
+        if same_epoch {
+            self.rc_off(&sid, Origin::Pc, why);
+        }
+    }
+
     /// Queues the device's prompt of bound launch `id` in its session, once.
     fn queue_launch_prompt(&mut self, id: &str) {
         let Some(l) = self.launches.get_mut(id) else {
@@ -712,6 +739,9 @@ impl Engine {
         }
         l.prompt_queued = true;
         let rec = l.rec.clone();
+        // Queued (or dropped below): the launch keeps no copy.
+        l.rec.prompt.clear();
+        self.ops.push(StoreOp::Launch(Box::new(l.rec.clone())));
         let Some(sid) = rec.session_id.as_deref() else {
             return;
         };
@@ -869,14 +899,10 @@ impl Engine {
                     }
                     _ => {
                         tracing::warn!(launch = %id, sid, "a launch was bound to another session");
-                        self.rc_off(&sid, Origin::Pc, "not the session the launch started");
+                        self.unbind(id, "not the session the launch started");
                         let l = self.launches.get_mut(id).expect("checked");
                         l.rec.state = LaunchState::Failed;
                         l.rec.reason = Some("bound to a session it didn't start".into());
-                        if let Some(s) = self.sessions.get_mut(&sid) {
-                            s.launch = None;
-                        }
-                        self.dirty.insert(sid);
                         self.stop_launch(id);
                         self.launch_changed(id);
                     }
@@ -894,18 +920,20 @@ impl Engine {
             && l.rec.state == LaunchState::Bound
             && !l.prompt_queued
         {
-            let sid = l.rec.session_id.clone().unwrap_or_default();
-            self.rc_off(&sid, Origin::Pc, "the launch couldn't be confirmed");
-            if let Some(s) = self.sessions.get_mut(&sid) {
-                s.launch = None;
-            }
-            self.dirty.insert(sid);
+            self.unbind(id, "the launch couldn't be confirmed");
             let l = self.launches.get_mut(id).expect("checked");
             l.rec.state = LaunchState::Failed;
             l.rec.reason = Some(reason);
             self.launch_changed(id);
         } else {
             self.fail_launch(id, reason, false);
+        }
+        // Nothing was started, so nothing is left to stop.
+        if let Some(l) = self.launches.get_mut(id)
+            && l.rec.stop_pending
+        {
+            l.rec.stop_pending = false;
+            self.ops.push(StoreOp::Launch(Box::new(l.rec.clone())));
         }
         self.commit();
     }
@@ -926,9 +954,17 @@ impl Engine {
                 let why = self.redactor.text(&why);
                 self.fail_launch(id, why, false);
             }
-            LaunchState::Bound => {
-                if let Some(sid) = sid {
-                    // Exited before its turn's Stop: that turn is over.
+            _ => {
+                let Some(sid) = sid else {
+                    self.commit();
+                    return;
+                };
+                let its_own = self
+                    .sessions
+                    .get(&sid)
+                    .is_some_and(|s| s.launch.as_ref().map(|l| l.id.as_str()) == Some(id));
+                if its_own {
+                    // Exited before its turn's Stop (an End stops it so): that turn is over.
                     if let Some(s) = self.sessions.get_mut(&sid)
                         && (s.turn_active() || s.rec.turn == TurnState::Stopping)
                         && s.waiter.is_none()
@@ -944,7 +980,6 @@ impl Engine {
                     self.maybe_wake(&sid, false);
                 }
             }
-            _ => {}
         }
         self.commit();
     }

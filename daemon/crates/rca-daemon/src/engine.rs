@@ -2257,8 +2257,12 @@ impl Engine {
         surface: Surface,
     ) -> bool {
         let now = now_ms();
-        // A new rc epoch: a wake asked for in an earlier one no longer applies.
+        // A new rc epoch: a wake asked for in an earlier one no longer applies, and a session
+        // turned on at the PC isn't waiting for a launch's confirmation.
         self.launch_rc_off(sid);
+        if let Some(s) = self.sessions.get_mut(sid) {
+            s.provisional = false;
+        }
         let cwd = s_str(input, "cwd").unwrap_or("").to_owned();
         let transcript_path = s_str(input, "transcript_path").map(str::to_owned);
         let first = !self.sessions.contains_key(sid);
@@ -2334,6 +2338,11 @@ impl Engine {
                 len,
             }) if transcript_path.as_ref() == Some(&path) => (prompt, reply, len),
             _ => (None, None, transcript::FROM_THE_END),
+        };
+        // A launch's check isn't context to show.
+        let (last_prompt, last_reply) = match last_prompt {
+            Some(p) if crate::launch::is_marked(&p) => (None, None),
+            p => (p, last_reply),
         };
         let s = self.sessions.get_mut(sid).expect("checked");
         s.rec.transcript_offset = offset;
@@ -2966,6 +2975,10 @@ impl Engine {
             && s.waiter.as_ref().is_some_and(|w| w.id == waiter)
         {
             s.waiter = None;
+            // A launched Codex session: what is queued now needs a wake.
+            if self.maybe_wake(sid, false) {
+                self.commit();
+            }
         }
     }
 

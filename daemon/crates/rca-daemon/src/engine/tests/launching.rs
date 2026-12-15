@@ -1033,3 +1033,53 @@ fn ending_a_launch_whose_session_is_gone_leaves_other_sessions() {
     assert!(e.session(LSID).unwrap().rc);
     assert_eq!(e.launches[&id].rec.state, LaunchState::Ended);
 }
+
+#[test]
+fn ending_a_codex_launch_in_its_exec_settles_the_turn() {
+    let lab = Lab::new();
+    let rollout = lab.root.join("rollout.jsonl");
+    std::fs::copy(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/codex/rollout.jsonl"),
+        &rollout,
+    )
+    .unwrap();
+    let rollout = rollout.to_str().unwrap().to_owned();
+    let mut e = lab.engine(Config::default());
+    let id = launch_id(&lab.start(&mut e, Agent::Codex, &lab.repo, "go"));
+    e.launch_started(&id, None, Some(4242));
+    done(codex_hook(
+        &mut e,
+        &rollout,
+        "UserPromptSubmit",
+        json!({"prompt": launch_prompt(&id)}),
+    ));
+    // The instruction is queued; the launch keeps no copy.
+    assert!(e.launches[&id].rec.prompt.is_empty());
+    let end = cmd(CommandOp::SessionEnd {
+        s: Some(CSID.into()),
+        launch: None,
+    });
+    assert!(e.command("phone", &end).ok);
+    assert_eq!(turn_of(&e, CSID), TurnState::Stopping);
+    e.launch_exec_exited(&id, None);
+    assert_eq!(turn_of(&e, CSID), TurnState::Idle);
+}
+
+#[test]
+fn a_session_a_launch_let_go_works_after_rc_on() {
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    let id = launch_id(&lab.start(&mut e, Agent::Claude, &lab.repo, "x"));
+    let other = "44444444-2222-4333-8444-555555555555";
+    let osid = format!("claude:{other}");
+    done(claude_hook(
+        &mut e,
+        other,
+        "UserPromptSubmit",
+        json!({"prompt": launch_prompt(&id)}),
+    ));
+    e.launch_start_failed(&id, "boom".into());
+    assert!(!e.sessions[&osid].rec.rc);
+    assert!(!e.sessions[&osid].provisional);
+    assert!(!e.launches[&id].rec.stop_pending);
+}
