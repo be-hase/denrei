@@ -1943,28 +1943,93 @@ fn a_check_turn_ending_after_a_restart_is_not_mirrored() {
     let lab = Lab::new();
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("rca.db");
+    let id = {
+        let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+        e.set_launch_locations(lab.locations());
+        bound_claude(&lab, &mut e, "go")
+    };
+    let mirrored = |evs: &[EventBody]| {
+        evs.iter()
+            .any(|b| matches!(b, EventBody::MessageAssistant { .. }))
+    };
+    let stop = json!({"stop_hook_active": false, "last_assistant_message": "the reply"});
+    let wanted = json!({"session_id": UUID, "transcript_path": "/t.jsonl"});
+    // Its transcript ends with the check's marked prompt: that turn's Stop, not mirrored.
+    let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+    assert_eq!(
+        e.last_prompt_wanted(Agent::Claude, "Stop", &wanted)
+            .as_deref(),
+        Some("/t.jsonl")
+    );
+    let mut events = e.subscribe();
+    let secret = e.launches[&id].rec.secret.clone();
+    e.set_hook_last_prompt(Some(launch_prompt(&secret)));
+    claude_hook(&mut e, UUID, "Stop", stop.clone());
+    assert!(!mirrored(&drain(&mut events)));
+    assert!(!e.sessions[LSID].rec.check_turn);
+    drop(e);
+    // Another prompt, or none known: a PC turn's reply, mirrored.
+    for last in [Some("fix the bug".to_owned()), None] {
+        let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+        e.sessions.get_mut(LSID).unwrap().rec.check_turn = true;
+        e.sessions.get_mut(LSID).unwrap().on_turn = true;
+        e.sessions.get_mut(LSID).unwrap().rec.synced = false;
+        let mut events = e.subscribe();
+        e.set_hook_last_prompt(last);
+        claude_hook(&mut e, UUID, "Stop", stop.clone());
+        assert!(mirrored(&drain(&mut events)));
+        assert!(!e.sessions[LSID].rec.check_turn);
+    }
+}
+
+#[test]
+fn a_check_turn_ends_with_a_hook_of_another_turn() {
+    let lab = Lab::new();
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("rca.db");
     {
         let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
         e.set_launch_locations(lab.locations());
         bound_claude(&lab, &mut e, "go");
     }
+    // An unmarked prompt after a restart: a PC turn, whose tools aren't denied.
     let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
-    let mut events = e.subscribe();
+    assert!(e.sessions[LSID].rec.check_turn);
     claude_hook(
         &mut e,
         UUID,
-        "Stop",
-        json!({"stop_hook_active": false, "last_assistant_message": "checked"}),
-    );
-    let evs = drain(&mut events);
-    assert!(
-        !evs.iter().any(|b| matches!(
-            b,
-            EventBody::MessageUser { .. } | EventBody::MessageAssistant { .. }
-        )),
-        "{evs:?}"
+        "UserPromptSubmit",
+        json!({"prompt": "fix the bug"}),
     );
     assert!(!e.sessions[LSID].rec.check_turn);
+    assert!(!e.sessions[LSID].on_turn);
+    let out = done(claude_hook(
+        &mut e,
+        UUID,
+        "PreToolUse",
+        json!({"tool_name": "Bash", "tool_input": {"command": "ls"}, "tool_use_id": "t2"}),
+    ));
+    assert_ne!(
+        out.as_ref()
+            .and_then(|o| o.pointer("/hookSpecificOutput/permissionDecision")),
+        Some(&json!("deny"))
+    );
+
+    // Codex: a hook naming another turn.
+    let rollout = lab_rollout(&lab);
+    let mut e = lab.engine(Config::default());
+    resident_codex(&lab, &mut e, &rollout);
+    let s = e.sessions.get_mut(CSID).unwrap();
+    s.rec.check_turn = true;
+    s.on_turn = true;
+    s.rec.turn_prompt_id = Some("01a27877-0000-7000-8000-0000000000aa".into());
+    codex_hook(
+        &mut e,
+        &rollout,
+        "PreToolUse",
+        json!({"turn_id": "01a27877-0000-7000-8000-0000000000bb", "tool_name": "Bash", "tool_input": {"command": "ls"}, "tool_use_id": "t3"}),
+    );
+    assert!(!e.sessions[CSID].rec.check_turn);
 }
 
 #[test]

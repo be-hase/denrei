@@ -506,15 +506,28 @@ async fn handle(
                 diff_token,
                 base,
             } = edit_reads(&engine, agent, &event, &input).await;
-            let (wanted, want_transcript) = {
+            let (wanted, want_transcript, want_last_prompt) = {
                 let e = lock(&engine);
                 (
                     e.sandbox_wanted(agent, &event, &input),
                     e.transcript_wanted(agent, &event, &input),
+                    e.last_prompt_wanted(agent, &event, &input),
                 )
             };
             let (sandbox, transcript) =
                 tokio::join!(read_sandbox(wanted), read_transcript(want_transcript));
+            // A Stop that may end a launch's check turn from before a restart: the last
+            // prompt of its transcript says whether it does.
+            let last_prompt = match want_last_prompt {
+                Some(path) => bounded_read(
+                    format!("transcript:{path}"),
+                    TRANSCRIPT_TIMEOUT,
+                    move || crate::transcript::last_exchange(&path).0,
+                )
+                .await
+                .flatten(),
+                None => None,
+            };
             // A prompt that may bind a launch: where its session runs.
             let bind_dir = match Engine::bind_read_wanted(&event, &input) {
                 Some(cwd) => {
@@ -535,6 +548,7 @@ async fn handle(
             let reply = {
                 let mut e = lock(&engine);
                 e.set_hook_bind_dir(bind_dir);
+                e.set_hook_last_prompt(last_prompt);
                 let reply = e.hook(HookCall {
                     agent,
                     event,
@@ -548,6 +562,7 @@ async fn handle(
                     arrival: Some(arrival),
                 });
                 e.set_hook_bind_dir(None);
+                e.set_hook_last_prompt(None);
                 reply
             };
             handle_hook(reply, &engine, &mut lines, &mut wr).await

@@ -446,6 +446,9 @@ pub struct Engine {
     /// Where the session of the hook being handled runs, read off the lock when its prompt
     /// may bind a launch (`set_hook_bind_dir`).
     hook_bind_dir: Option<crate::launch::BindDir>,
+    /// The last prompt of the transcript of the session whose Stop is being handled, read
+    /// off the lock when it may end a launch's check turn (`last_prompt_wanted`).
+    hook_last_prompt: Option<String>,
     /// The transcript read for the current hook (`HookCall::transcript`).
     hook_transcript: Option<transcript::Reading>,
     /// The turn generation when the current hook arrived (`HookCall::turn_gen`).
@@ -706,6 +709,7 @@ impl Engine {
             handled_commands: HashMap::new(),
             hook_sandbox: None,
             hook_bind_dir: None,
+            hook_last_prompt: None,
             hook_transcript: None,
             hook_turn_gen: None,
             hook_arrival: 0,
@@ -1475,6 +1479,9 @@ impl Engine {
                     && self.stop_from_before(&sid)
                     && !self.codex_newer_turn(&sid, &input))
                 || (!prompt && event != "SessionEnd" && self.stale_gen(&sid, &input));
+            if !stale {
+                self.check_turn_disproved(&sid, &event, &input);
+            }
             if !stale && !prompt && event != "SessionEnd" {
                 if self.is_unseen_turn(&sid, &input) {
                     self.unseen_turn(&sid, &input);
@@ -1640,6 +1647,46 @@ impl Engine {
     pub fn hook_turn_gen(&self, agent: Agent, input: &Value) -> Option<i64> {
         let sid = session_key(agent, input)?;
         self.sessions.get(&sid).map(|s| s.rec.turn_gen)
+    }
+
+    /// Claude, after a restart: a Stop of a session whose launch check turn may still run
+    /// names no turn. The transcript to read its last prompt from, to tell whether it is
+    /// that turn's.
+    pub fn last_prompt_wanted(&self, agent: Agent, event: &str, input: &Value) -> Option<String> {
+        if agent != Agent::Claude || event != "Stop" {
+            return None;
+        }
+        let s = self.sessions.get(&session_key(agent, input)?)?;
+        (s.rec.check_turn && !s.rec.synced)
+            .then(|| s_str(input, "transcript_path").map(str::to_owned))
+            .flatten()
+    }
+
+    /// Hands over what `last_prompt_wanted` asked to read, for the next hook.
+    pub fn set_hook_last_prompt(&mut self, prompt: Option<String>) {
+        self.hook_last_prompt = prompt;
+    }
+
+    /// A current hook of session `sid` that shows a turn other than its launch's check
+    /// turn ends that: an unmarked prompt, or (Codex) another turn's id. Its turn is then
+    /// mirrored as usual.
+    fn check_turn_disproved(&mut self, sid: &str, event: &str, input: &Value) {
+        let Some(s) = self.sessions.get_mut(sid) else {
+            return;
+        };
+        if !s.rec.check_turn {
+            return;
+        }
+        let unmarked = event == "UserPromptSubmit"
+            && crate::launch::marker(s_str(input, "prompt").unwrap_or("")).is_none();
+        let other = s.rec.agent == Agent::Codex
+            && prompt_id(input).is_some_and(|id| Some(&id) != s.rec.turn_prompt_id.as_ref());
+        if unmarked || other {
+            tracing::debug!(sid, "a launch's check turn is over");
+            s.rec.check_turn = false;
+            s.on_turn = false;
+            self.dirty.insert(sid.to_owned());
+        }
     }
 
     pub fn transcript_wanted(
@@ -2856,10 +2903,15 @@ impl Engine {
         // names no turn) when no turn was running, since input at the PC during a wait
         // starts one without a prompt hook. (Codex turns named otherwise were handled as
         // the hook came in.)
-        // After a restart, a Claude Stop (which names no turn) of a launch's check turn
-        // still in progress is that turn's: it isn't mirrored.
+        // After a restart, a Claude Stop (which names no turn) is the check turn's, and isn't
+        // mirrored, only when its transcript's last prompt is the check's marked one. When
+        // that can't be told, the turn is mirrored: a check reply shown beats a reply hidden.
+        let last_prompt = self.hook_last_prompt.take();
+        let check = s.rec.agent == Agent::Claude
+            && s.rec.check_turn
+            && last_prompt.is_some_and(|p| crate::launch::marker(&p).is_some());
         let unseen = if resync {
-            !same_turn && !(s.rec.agent == Agent::Claude && s.rec.check_turn)
+            !same_turn && !check
         } else {
             s.rec.agent == Agent::Claude && s.rec.turn == TurnState::Idle
         };
