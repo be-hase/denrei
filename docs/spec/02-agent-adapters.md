@@ -44,7 +44,7 @@ Details:
 
 The plugin uses skills: `$rca:on`, `$rca:off`, `$rca:status`. Codex runs plugin hooks only after the user trusts them (at TUI start or with `/hooks`, and in the desktop app's hook review screen). They have to be trusted again after each plugin update. `rca doctor` checks this.
 
-Codex runs hooks as children of its app-server (a shared daemon for the TUI, an embedded one for the desktop app). They don't inherit the terminal's environment. Because `rca` is a single native binary, the plugin's launcher only has to find it: on `PATH`, `~/.local/bin`, `/opt/homebrew/bin` or `/usr/local/bin`. No runtime manager lookup is needed.
+Codex runs hooks as children of its app-server (a shared daemon for the TUI, an embedded one for the desktop app). They don't inherit the terminal's environment. Because `rca` is a single native binary, the plugin's launcher only has to find it, trying in order `PATH`, `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin` and the copy inside the Mac app (`/Applications/RCA for Mac.app/Contents/Helpers/rca`, or the same under `~/Applications`). No runtime manager lookup is needed. If it finds none, the hook exits 0 and prints nothing.
 
 Differences from Claude Code:
 

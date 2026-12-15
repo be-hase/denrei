@@ -1,10 +1,13 @@
 #!/bin/sh
 # Runs `rca hook <event>`. Hooks may run without the terminal's environment, so look for the
-# rca binary in the usual places. If it isn't installed, do nothing: the agent then behaves
-# as if this plugin weren't there.
-for candidate in "$RCA_BIN" "$(command -v rca 2>/dev/null)" "$HOME/.cargo/bin/rca" "$HOME/.local/bin/rca" \
-  /opt/homebrew/bin/rca /usr/local/bin/rca; do
-  if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+# rca binary in the usual places (docs/spec/02-agent-adapters.md): PATH, ~/.local/bin, the
+# Homebrew and /usr/local directories, then the one inside RCA for Mac. If it isn't
+# installed, do nothing: the agent then behaves as if this plugin weren't there.
+for candidate in "$RCA_BIN" "$(command -v rca 2>/dev/null)" "$HOME/.local/bin/rca" \
+  /opt/homebrew/bin/rca /usr/local/bin/rca "$HOME/.cargo/bin/rca" \
+  "/Applications/RCA for Mac.app/Contents/Helpers/rca" \
+  "$HOME/Applications/RCA for Mac.app/Contents/Helpers/rca"; do
+  if [ -n "$candidate" ] && [ -f "$candidate" ] && [ -x "$candidate" ]; then
     exec "$candidate" hook --agent claude "$@"
   fi
 done

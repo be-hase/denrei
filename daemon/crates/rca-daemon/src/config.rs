@@ -9,6 +9,42 @@ use serde::Deserialize;
 
 const MAX_WAIT: Duration = Duration::from_secs(7 * 24 * 3600);
 
+/// The file written on first start: every item, commented out at its default.
+pub const DEFAULT_FILE: &str = r##"# rca configuration (docs/spec/09-setup-and-operations.md#configuration).
+# Every item has a default, shown here; remove the leading "# " of a line to change it.
+
+# [transport]
+# local = true                    # the local path (Bonjour and TCP)
+# listen_port = 0                 # 0: a port the system chooses
+# stun = ["stun:stun.cloudflare.com:3478"]   # an empty list leaves only host candidates
+
+# [push]
+# alerts_per_hour = 60
+# gateway = "https://..."         # set by the Mac app; only self-built apps change it (any URL, http to this Mac included)
+
+# [attach]
+# approval_wait = "10m"           # PC-started turns: how long devices can answer an approval (max 7d)
+# stop_wait = "7d"                # how long Stop waits for a device instruction; also the approval wait in device-started turns (max 7d)
+# off_session_close_after = "7d"
+# closed_session_retention = "7d"
+# allow_unsafe_modes = false
+
+# [limits]
+# queue_limit = 5
+# stale_threshold = "10m"
+# max_launched = 5
+
+# [events]
+# retain_per_session = 5000
+# retain_days = 30
+
+# [redact]
+# extra_patterns = []
+
+# [log]
+# level = "info"
+"##;
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub transport: Transport,
@@ -203,6 +239,28 @@ impl Config {
         Ok(raw.redact.extra_patterns)
     }
 
+    /// Writes [`DEFAULT_FILE`] to `path` if there is no file there. Never replaces one.
+    /// Returns whether it wrote the file.
+    pub fn write_default(path: &Path) -> anyhow::Result<bool> {
+        use std::io::Write;
+        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir)
+                .with_context(|| format!("cannot create {}", dir.display()))?;
+        }
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path);
+        let mut file = match file {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
+            Err(e) => return Err(e).with_context(|| format!("cannot create {}", path.display())),
+        };
+        file.write_all(DEFAULT_FILE.as_bytes())
+            .with_context(|| format!("cannot write {}", path.display()))?;
+        Ok(true)
+    }
+
     pub fn load(path: &Path) -> anyhow::Result<Self> {
         match std::fs::read_to_string(path) {
             Ok(text) => {
@@ -343,6 +401,46 @@ mod tests {
         assert!(Config::parse("[push]\ngateway = \"https://u:p@gw.example\"\n").is_err());
         assert!(Config::parse("[push]\nalerts_per_hour = 0\n").is_err());
         assert!(Config::parse("[push]\nother = 1\n").is_err());
+    }
+
+    #[test]
+    fn the_default_file_gives_the_defaults() {
+        let defaults = format!("{:?}", Config::default());
+        assert_eq!(
+            format!("{:?}", Config::parse(DEFAULT_FILE).unwrap()),
+            defaults
+        );
+        // With every item uncommented (but the gateway, which has none), the values shown
+        // are the defaults.
+        let item = regex::Regex::new(r"^# (\[[a-z]+\]|[a-z_]+ = )").unwrap();
+        let uncommented: String = DEFAULT_FILE
+            .lines()
+            .filter(|l| !l.starts_with("# gateway"))
+            .map(|l| {
+                if item.is_match(l) {
+                    l.trim_start_matches("# ")
+                } else {
+                    l
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(uncommented.contains("\n[log]\nlevel = \"info\""));
+        assert_eq!(
+            format!("{:?}", Config::parse(&uncommented).unwrap()),
+            defaults
+        );
+    }
+
+    #[test]
+    fn the_default_file_never_replaces_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sub/config.toml");
+        assert!(Config::write_default(&path).unwrap());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), DEFAULT_FILE);
+        std::fs::write(&path, "[limits]\nqueue_limit = 3\n").unwrap();
+        assert!(!Config::write_default(&path).unwrap());
+        assert_eq!(Config::load(&path).unwrap().queue_limit, 3);
     }
 
     #[test]

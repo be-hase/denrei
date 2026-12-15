@@ -16,7 +16,7 @@ With the official builds, nothing else is needed: no developer account and no cl
 ## 1. Install the Mac app
 
 1. Download RCA for Mac from the GitHub releases (a notarized disk image), and move it to Applications.
-2. Open it. It asks to open at login, starts the daemon, and shows its state in the menu bar. On first start it creates the host keys and `~/.config/rca/config.toml`.
+2. Open it. It asks to open at login, starts the daemon, and shows its state in the menu bar. On first start it creates the host keys and `~/.config/rca/config.toml`, with every item commented out at its default (`rca init` and `rca daemon` create the file too when it is missing, and never replace one).
 3. Choose **Install Command Line Tool** in its menu. This links `rca` into `~/.local/bin` (or another directory on `PATH` you choose), for the plugins and the terminal.
 4. Allow what macOS asks for: access to the local network (to announce itself with Bonjour and accept devices), and incoming connections if the firewall is on. The local path needs both.
 
@@ -133,7 +133,7 @@ Checks the following and prints OK, WARN or FAIL with a fix for each. It never c
 
 | File | Contents |
 | --- | --- |
-| `~/Library/Logs/rca/daemon.jsonl` | Operational log (no content), one JSON object per line |
+| `~/Library/Logs/rca/daemon.jsonl` | Operational log (no content), one JSON object per line: `ts`, `level`, `target`, `msg` and `fields`. Written by the daemon alongside its readable output on standard error. At 10 MiB it moves to `daemon.jsonl.1`, replacing the one there |
 | `~/Library/Logs/rca/audit.jsonl` | Audit log ([06-security](06-security.md#audit-log)) |
 | `~/Library/Logs/rca/daemon.stderr.log` | The daemon's standard output and error, kept by the Mac app: start-up failures and crashes. **Open Logs** in its menu opens this folder |
 

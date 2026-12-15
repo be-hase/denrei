@@ -3,6 +3,7 @@
 mod devclient;
 mod devdevice;
 mod hook;
+mod logfile;
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
@@ -140,13 +141,8 @@ fn run(cmd: Cmd) -> anyhow::Result<ExitCode> {
     let paths = Paths::from_env();
     match cmd {
         Cmd::Daemon => {
-            tracing_subscriber::fmt()
-                .with_env_filter(
-                    tracing_subscriber::EnvFilter::try_from_env("RCA_LOG")
-                        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-                )
-                .with_writer(std::io::stderr)
-                .init();
+            init_daemon_log(&paths);
+            write_default_config(&paths);
             let cfg = Config::load(&paths.config_file)?;
             runtime()?.block_on(rca_daemon::run(&paths, cfg, shutdown_signal()))?;
             Ok(ExitCode::SUCCESS)
@@ -228,9 +224,47 @@ fn run(cmd: Cmd) -> anyhow::Result<ExitCode> {
     }
 }
 
-/// `rca init`: the host keys.
+/// The daemon's log: readable lines on stderr, and JSON lines in `daemon.jsonl`.
+fn init_daemon_log(paths: &Paths) {
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::util::SubscriberInitExt;
+    let filter = tracing_subscriber::EnvFilter::try_from_env("RCA_LOG")
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    let (file, failure) = match logfile::JsonLog::open(&paths.logs) {
+        Ok(l) => (Some(l), None),
+        Err(e) => (None, Some(e)),
+    };
+    tracing_subscriber::registry()
+        .with(filter)
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_writer(std::io::stderr)
+                // Colors only for a terminal, not for a captured log file.
+                .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr())),
+        )
+        .with(file)
+        .init();
+    if let Some(e) = failure {
+        tracing::warn!(error = %e, dir = %paths.logs.display(), "cannot write daemon.jsonl");
+    }
+}
+
+/// The config file with every item at its default, on first start. An existing one is
+/// never replaced.
+fn write_default_config(paths: &Paths) {
+    match Config::write_default(&paths.config_file) {
+        Ok(true) => tracing::info!(path = %paths.config_file.display(), "created the config file"),
+        Ok(false) => {}
+        Err(e) => tracing::warn!(error = %format!("{e:#}"), "cannot create the config file"),
+    }
+}
+
+/// `rca init`: the host keys, and the config file if there is none.
 fn init(paths: &Paths) -> anyhow::Result<ExitCode> {
     rca_daemon::control::ensure_private_dir(&paths.data)?;
+    if Config::write_default(&paths.config_file)? {
+        println!("created {}", paths.config_file.display());
+    }
     let keys = match rca_daemon::keys::HostKeys::load(&paths.data)? {
         Some(k) => {
             println!("host keys already exist in {}", paths.data.display());
@@ -443,7 +477,7 @@ fn doctor(paths: &Paths) -> ExitCode {
         .map(|p| p.display().to_string())
         .unwrap_or_default();
     println!(
-        "info  rca binary: {exe} (the plugin's hook launcher must find it: RCA_BIN, PATH, ~/.cargo/bin, ~/.local/bin, /opt/homebrew/bin or /usr/local/bin)"
+        "info  rca binary: {exe} (the plugin's hook launcher must find it: RCA_BIN, PATH, ~/.local/bin, /opt/homebrew/bin, /usr/local/bin, ~/.cargo/bin or RCA for Mac)"
     );
     if ok {
         ExitCode::SUCCESS
