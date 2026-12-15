@@ -1288,6 +1288,25 @@ fn requests_left_to_the_pc_are_kept_within_a_bound() {
 }
 
 #[test]
+fn a_second_stop_keeps_what_was_queued_after_the_first() {
+    let mut e = engine();
+    let mut w = on_and_wait(&mut e);
+    deliver(&mut e, &mut w, "go");
+    let stop = || {
+        cmd(CommandOp::TurnStop {
+            s: SID.into(),
+            generation: None,
+        })
+    };
+    assert!(e.command("dev", &stop()).ok);
+    assert_eq!(turn(&e), TurnState::Stopping);
+    assert!(send(&mut e, "next").ok);
+    let r = e.command("dev", &stop());
+    assert_eq!(r.message.as_deref(), Some("already stopping"));
+    assert_eq!(e.session(SID).unwrap().queue, 1);
+}
+
+#[test]
 fn open_approvals_are_read_back_from_the_log() {
     let mut e = engine();
     let mut w = on_and_wait(&mut e);

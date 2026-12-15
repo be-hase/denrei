@@ -331,6 +331,8 @@ pub struct Engine {
     hook_transcript: Option<transcript::Reading>,
     /// The turn generation when the current hook arrived (`HookCall::turn_gen`).
     hook_turn_gen: Option<i64>,
+    /// Codex: the current `Stop` ended the turn without the instruction handed to it.
+    hook_discarded: bool,
     /// Events made while recovering from a restart, before anything could follow them.
     recovered: Vec<Event>,
     channels: notify::Channels,
@@ -560,6 +562,7 @@ impl Engine {
             hook_sandbox: None,
             hook_transcript: None,
             hook_turn_gen: None,
+            hook_discarded: false,
             recovered: Vec::new(),
             channels: notify::Channels::default(),
             store_failed: false,
@@ -1230,6 +1233,7 @@ impl Engine {
         } = call;
         self.hook_transcript = transcript;
         self.hook_turn_gen = turn_gen;
+        self.hook_discarded = false;
         let Some(sid) = session_key(agent, &input) else {
             return HookReply::Done(None);
         };
@@ -1598,8 +1602,10 @@ impl Engine {
 
     /// An allow that didn't reach the hook: the PC decides.
     fn hand_back_allow(&mut self, sid: &str, a: Allowing) {
+        // Kept in the store as over for devices: nothing in memory follows it any more,
+        // so a pending row would only pile up for a restart to expire.
         let rec = ApprovalRec {
-            status: "pending",
+            status: "expired",
             decided_by: None,
             decision: None,
             reason: None,
@@ -2432,7 +2438,10 @@ impl Engine {
         let final_text = s_str(input, "last_assistant_message").map(str::to_owned);
         self.pull_transcript(sid, final_text.as_deref());
         let s = self.sessions.get_mut(sid).expect("rc on");
+        // A turn that ended without the instruction handed to it has no reply to it: the text
+        // is the one before.
         if !s.on_turn
+            && !self.hook_discarded
             && let Some(text) = final_text.filter(|t| !t.trim().is_empty())
         {
             s.last_final = Some(text.clone());
@@ -2663,6 +2672,7 @@ impl Engine {
                 },
             );
         } else {
+            self.hook_discarded = event == "Stop";
             self.ops.push(StoreOp::Prompt(PromptRec {
                 state: PromptRowState::Discarded,
                 ..p.clone()
@@ -3441,15 +3451,21 @@ impl Engine {
     }
 
     fn stop_turn(&mut self, device: &str, sid: &str, id: &str) -> CommandResult {
-        self.discard_queue(sid, "the turn was stopped");
-        let s = self.sessions.get_mut(sid).expect("checked");
-        match s.rec.turn {
-            TurnState::Idle => return CommandResult::ok(id, Some("nothing is running".to_owned())),
+        match self.sessions[sid].rec.turn {
+            TurnState::Idle => {
+                // A stop from the app with nothing running still clears the queue (a sealed
+                // stop for a turn that has ended returned before this).
+                self.discard_queue(sid, "the turn was stopped");
+                return CommandResult::ok(id, Some("nothing is running".to_owned()));
+            }
+            // Queued after the first stop: for the turn after it.
             TurnState::Stopping => {
                 return CommandResult::ok(id, Some("already stopping".to_owned()));
             }
             TurnState::Running | TurnState::AwaitingApproval => {}
         }
+        self.discard_queue(sid, "the turn was stopped");
+        let s = self.sessions.get_mut(sid).expect("checked");
         // Requests still answerable from devices are denied with the stop message.
         let mut resolved = Vec::new();
         let mut stop_denials = Vec::new();

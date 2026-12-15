@@ -74,7 +74,31 @@ pub fn tool_diff(tool: &str, input: &Value, mask: &dyn Fn(&str) -> String) -> Op
         }
         _ => return None,
     };
-    Some(unified(path, &mask(&old), &mask(&new)))
+    let (masked_old, masked_new) = (mask(&old), mask(&new));
+    // A change only within masked text would not show: say the diff isn't available.
+    if changed_lines(&old, &new) != changed_lines(&masked_old, &masked_new) {
+        return Some(unavailable(path));
+    }
+    Some(unified(path, &masked_old, &masked_new))
+}
+
+/// How many lines a change adds and removes.
+fn changed_lines(old: &str, new: &str) -> (usize, usize) {
+    let (mut add, mut del) = (0, 0);
+    for op in TextDiff::from_lines(old, new).ops() {
+        match op {
+            similar::DiffOp::Insert { new_len, .. } => add += new_len,
+            similar::DiffOp::Delete { old_len, .. } => del += old_len,
+            similar::DiffOp::Replace {
+                old_len, new_len, ..
+            } => {
+                add += new_len;
+                del += old_len;
+            }
+            similar::DiffOp::Equal { .. } => {}
+        }
+    }
+    (add, del)
 }
 
 /// A unified diff of two texts, or a size summary when it is too large to show.
@@ -256,6 +280,21 @@ mod tests {
         };
         assert!(edit.apply(&"a".repeat(1 << 20)).is_none());
         assert_eq!(edit.apply("xa").unwrap().len(), 1001);
+    }
+
+    #[test]
+    fn a_change_only_within_masked_text_is_not_shown_as_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.env");
+        std::fs::write(&path, "KEY=secret1\nother\n").unwrap();
+        let mask = |s: &str| s.replace("secret1", "****").replace("secret2", "****");
+        let input = json!({"file_path": path.to_str().unwrap(), "old_string": "secret1", "new_string": "secret2"});
+        let d = tool_diff("Edit", &input, &mask).unwrap();
+        assert!(is_summary(&d), "{d}");
+        // A visible change is shown, masked.
+        let input = json!({"file_path": path.to_str().unwrap(), "old_string": "other", "new_string": "more"});
+        let d = tool_diff("Edit", &input, &mask).unwrap();
+        assert!(d.contains("+more"), "{d}");
     }
 
     #[test]

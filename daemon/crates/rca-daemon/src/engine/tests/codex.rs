@@ -729,6 +729,11 @@ fn an_allow_checked_while_the_session_moved_on_doesnt_go_through() {
             want,
             "{meanwhile}"
         );
+        // Nothing is left pending in the store for a restart to load.
+        assert!(
+            e.store.pending_approvals().unwrap().is_empty(),
+            "{meanwhile}"
+        );
         let evs = drain(&mut events);
         assert!(
             !evs.iter().any(|b| matches!(
@@ -1409,4 +1414,23 @@ fn an_interrupt_of_a_newer_turn_counts_whatever_generation_it_came_in() {
     let s = &e.sessions[&lab.sid].rec;
     assert_eq!(s.turn_prompt_id.as_deref(), Some(newer));
     assert_eq!(s.turn, TurnState::Idle);
+}
+
+#[test]
+fn a_turn_ended_without_the_instruction_gives_no_reply_to_it() {
+    let lab = Lab::new();
+    let mut e = engine();
+    let mut events = e.subscribe();
+    let mut w = lab.on_and_wait(&mut e);
+    lab.deliver(&mut e, &mut w, "go on").unwrap();
+    drain(&mut events);
+    // Another hook ended the turn: the Stop isn't a continuation, and repeats the reply.
+    lab.hook_with(&mut e, "stop_done", json!({"stop_hook_active": false}));
+    let evs = drain(&mut events);
+    assert_eq!(prompt_states(&evs), vec![PromptState::Discarded]);
+    assert!(
+        !evs.iter()
+            .any(|b| matches!(b, EventBody::MessageAssistant { is_final: true, .. })),
+        "{evs:?}"
+    );
 }
