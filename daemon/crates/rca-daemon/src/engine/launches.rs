@@ -119,6 +119,10 @@ impl Engine {
         let Some(l) = self.launches.get_mut(id) else {
             return;
         };
+        // A Codex launch's only process is its `exec`: once that is gone, nothing is left.
+        if l.rec.agent == Agent::Codex && !l.exec_running {
+            return;
+        }
         l.rec.stop_pending = true;
         let (agent, short_id) = (l.rec.agent, l.rec.short_id.clone());
         self.act(Action::Stop {
@@ -825,8 +829,8 @@ impl Engine {
         };
         if !self.rc_is_on(sid)
             || s.waiter.is_some()
-            || (!force
-                && (s.queue.is_empty() || s.turn_active() || s.rec.turn == TurnState::Stopping))
+            || s.rec.turn == TurnState::Stopping
+            || (!force && (s.queue.is_empty() || s.turn_active()))
         {
             return false;
         }

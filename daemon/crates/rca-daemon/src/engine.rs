@@ -3016,6 +3016,8 @@ impl Engine {
         if !ours || s.queue.front().map(|p| p.command_id.as_str()) != Some(d.command_id.as_str()) {
             if s.waiter.as_ref().is_some_and(|w| w.id == d.waiter) {
                 s.waiter = None;
+                // The thread is no longer held: a launched one may need waking for its queue.
+                self.maybe_wake(sid, false);
             }
             return None;
         }

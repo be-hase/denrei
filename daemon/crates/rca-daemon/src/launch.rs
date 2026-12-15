@@ -645,10 +645,11 @@ impl Runner {
                         .unwrap_or_else(|e| e.into_inner())
                         .get(&id)
                         .cloned();
-                    match stop {
-                        Some(stop) => stop.notify_one(),
-                        // Not running (any more): its task reported or will report the exit.
-                        None => self.report.stopped(&id),
+                    // Without an entry, whatever confirms the exit is elsewhere: the task of
+                    // an `exec` that just ended, an `exec` about to start (its start is
+                    // checked again), or the cleanup of one left from before a restart.
+                    if let Some(stop) = stop {
+                        stop.notify_one();
                     }
                 }
             },
@@ -849,34 +850,44 @@ impl Runner {
                 unsafe { libc::kill(-g, sig) };
             }
         };
-        let status = tokio::select! {
-            st = child.wait() => st,
-            () = stop.notified() => {
-                signal_group(libc::SIGTERM);
-                let deadline = tokio::time::Instant::now() + STOP_GRACE;
-                let st = match tokio::time::timeout_at(deadline, child.wait()).await {
-                    Ok(st) => st,
-                    Err(_) => {
-                        tracing::warn!(launch = %id, "codex exec didn't stop; killing it");
-                        signal_group(libc::SIGKILL);
-                        let _ = child.start_kill();
-                        child.wait().await
-                    }
-                };
-                // The rest of its group, until the same deadline.
-                if let Some(g) = group {
-                    while unsafe { libc::kill(-g, 0) } == 0 {
-                        if tokio::time::Instant::now() >= deadline {
-                            tracing::warn!(launch = %id, "what codex exec started didn't stop; killing it");
-                            signal_group(libc::SIGKILL);
-                            break;
-                        }
-                        tokio::time::sleep(Duration::from_millis(100)).await;
-                    }
-                }
-                st
-            }
+        let mut status = tokio::select! {
+            st = child.wait() => Some(st),
+            () = stop.notified() => None,
         };
+        // A stop that came as `exec` ended still ends what it started.
+        let stopping = status.is_none()
+            || tokio::time::timeout(Duration::ZERO, stop.notified())
+                .await
+                .is_ok();
+        if stopping {
+            signal_group(libc::SIGTERM);
+            let deadline = tokio::time::Instant::now() + STOP_GRACE;
+            if status.is_none() {
+                status = Some(
+                    match tokio::time::timeout_at(deadline, child.wait()).await {
+                        Ok(st) => st,
+                        Err(_) => {
+                            tracing::warn!(launch = %id, "codex exec didn't stop; killing it");
+                            signal_group(libc::SIGKILL);
+                            let _ = child.start_kill();
+                            child.wait().await
+                        }
+                    },
+                );
+            }
+            // The rest of its group, until the same deadline.
+            if let Some(g) = group {
+                while unsafe { libc::kill(-g, 0) } == 0 {
+                    if tokio::time::Instant::now() >= deadline {
+                        tracing::warn!(launch = %id, "what codex exec started didn't stop; killing it");
+                        signal_group(libc::SIGKILL);
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            }
+        }
+        let status = status.expect("waited for");
         self.execs
             .lock()
             .unwrap_or_else(|e| e.into_inner())

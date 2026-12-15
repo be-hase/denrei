@@ -1166,9 +1166,97 @@ fn ending_a_resident_codex_turn_waits_for_codex() {
     });
     assert!(e.command("phone", &end).ok);
     assert_eq!(turn_of(&e, CSID), TurnState::Stopping);
-    // No exec to end: the runner reports the stop done, but the turn is Codex's to end.
+    // No exec to end: nothing is left for the runner, and the turn is Codex's to end.
+    assert!(
+        !e.take_launch_actions()
+            .iter()
+            .any(|a| matches!(a, Action::Stop { .. }))
+    );
+    assert!(!e.launches[&id].rec.stop_pending);
     e.launch_stopped(&id);
     assert_eq!(turn_of(&e, CSID), TurnState::Stopping);
+}
+
+/// A bound Codex launch whose exec has ended, its session resident and idle.
+fn resident_codex(lab: &Lab, e: &mut Engine, rollout: &str) -> String {
+    let id = launch_id(&lab.start(e, Agent::Codex, &lab.repo, ""));
+    e.launch_started(&id, None, Some(4242));
+    done(codex_hook(
+        e,
+        rollout,
+        "UserPromptSubmit",
+        json!({"prompt": launch_prompt(&id)}),
+    ));
+    done(codex_hook(
+        e,
+        rollout,
+        "Stop",
+        json!({"stop_hook_active": false}),
+    ));
+    e.launch_exec_exited(&id, None);
+    e.take_launch_actions();
+    id
+}
+
+#[test]
+fn a_wake_waits_for_a_stop_in_progress() {
+    let lab = Lab::new();
+    let rollout = lab.root.join("rollout.jsonl");
+    std::fs::copy(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/codex/rollout.jsonl"),
+        &rollout,
+    )
+    .unwrap();
+    let rollout = rollout.to_str().unwrap().to_owned();
+    let mut e = lab.engine(Config::default());
+    resident_codex(&lab, &mut e, &rollout);
+    e.sessions.get_mut(CSID).unwrap().rec.turn = TurnState::Stopping;
+    assert!(!e.maybe_wake(CSID, true));
+    e.sessions.get_mut(CSID).unwrap().rec.turn = TurnState::Idle;
+    assert!(e.maybe_wake(CSID, true));
+}
+
+#[test]
+fn a_stale_offer_lets_the_next_instruction_wake() {
+    let lab = Lab::new();
+    let rollout = lab.root.join("rollout.jsonl");
+    std::fs::copy(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/codex/rollout.jsonl"),
+        &rollout,
+    )
+    .unwrap();
+    let rollout = rollout.to_str().unwrap().to_owned();
+    let mut e = lab.engine(Config::default());
+    resident_codex(&lab, &mut e, &rollout);
+    assert!(lab_send(&mut e, CSID, "first").ok);
+    let Action::Wake { wake, .. } = e.take_launch_actions().remove(0) else {
+        panic!("expected a wake")
+    };
+    let turn =
+        json!({"prompt": wake_prompt(&wake), "turn_id": "01a27877-0000-7000-8000-00000000000a"});
+    done(codex_hook(&mut e, &rollout, "UserPromptSubmit", turn));
+    let HookReply::Deliver(offer) = codex_hook(
+        &mut e,
+        &rollout,
+        "Stop",
+        json!({"turn_id": "01a27877-0000-7000-8000-00000000000a", "stop_hook_active": false}),
+    ) else {
+        panic!("expected the instruction")
+    };
+    // The phone stops it before Codex takes it, and sends another.
+    let stop = cmd(CommandOp::TurnStop {
+        s: CSID.into(),
+        generation: None,
+    });
+    assert!(e.command("phone", &stop).ok);
+    assert!(lab_send(&mut e, CSID, "second").ok);
+    assert!(e.take_launch_actions().is_empty());
+    // The offer comes back unused: the thread is free, so the second wakes it.
+    assert!(e.confirm_delivery(&offer).is_none());
+    assert!(matches!(
+        &e.take_launch_actions()[..],
+        [Action::Wake { .. }]
+    ));
 }
 
 #[test]
