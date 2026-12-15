@@ -235,6 +235,10 @@ public struct ReplayGuard: Sendable, Codable, Equatable {
     /// How many ids are kept.
     public var count: Int { seen.count }
 
+    func contains(_ id: Data) -> Bool { seen[id] != nil }
+
+    mutating func insert(_ id: Data, until: UInt64) { seen[id] = until }
+
     /// Whether a message with `id` and `expires` is new and not expired; remembers its id.
     public mutating func accept(id: Data, expires: UInt64, now: UInt64) -> Bool {
         guard expires > now, expires <= now + Self.window + Self.clockSkew else { return false }

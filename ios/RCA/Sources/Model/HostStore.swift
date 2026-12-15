@@ -19,16 +19,35 @@ struct KeychainStore: SecretStore {
 /// public keys, names). What finds and reaches a host, its discovery key, last address and
 /// the Mac app's push address for this device, stays in a Keychain item per host that never
 /// leaves this device: not synced, and not restored onto another device from a backup. Both
-/// are readable after the first unlock, so a background push can use them. (The file moves
-/// to the App Group container with the extensions.)
+/// are readable after the first unlock, so a background push can use them. The file is in
+/// the App Group container, shared with the extensions.
 ///
 /// The file holds a host's locator only when it couldn't be written to the Keychain (or
 /// from before locators moved there). Each copy carries a revision, raised whenever the
 /// locator changes, and the higher one wins: which copy is newer never depends on where it
 /// is, since a save can fail halfway (the Keychain written, the file not).
 struct HostStore {
-    static let standard = HostStore(
-        url: URL.applicationSupportDirectory.appending(path: "hosts.json"), secrets: KeychainStore())
+    /// In the App Group container, where the Notification Service Extension reads the hosts'
+    /// keys. A file from before the extensions moves there; if it can't, it stays in use
+    /// where it is (the extension then can't verify alerts) and the move is tried again at
+    /// the next launch.
+    static let standard: HostStore = {
+        let url = SharedPaths.hosts
+        let old = URL.applicationSupportDirectory.appending(path: "hosts.json")
+        let files = FileManager.default
+        if url != old, !files.fileExists(atPath: url.path(percentEncoded: false)),
+           files.fileExists(atPath: old.path(percentEncoded: false))
+        {
+            do {
+                try files.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try files.moveItem(at: old, to: url)
+            } catch {
+                Log.shared.add("cannot move the hosts to the App Group: \(error)")
+                return HostStore(url: old, secrets: KeychainStore())
+            }
+        }
+        return HostStore(url: url, secrets: KeychainStore())
+    }()
 
     let url: URL
     let secrets: any SecretStore

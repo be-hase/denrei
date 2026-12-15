@@ -3,3 +3,5 @@
 /build/
 xcuserdata/
 /RCA/Info.plist
+/RCANotificationService/Info.plist
+/RCANotificationContent/Info.plist

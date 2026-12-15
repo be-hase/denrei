@@ -525,6 +525,24 @@ final class PushService {
         }
     }
 
+    /// Posts a notification action's sealed command (urgent), from the background: short
+    /// timeouts. `nil` when the build names no gateway. A Mac address the gateway refuses
+    /// for good is marked gone, as for offers.
+    var actionPost: (@Sendable (PushBody) async throws(GatewayError) -> Void)? {
+        guard let quick else { return nil }
+        return { [weak self] body throws(GatewayError) in
+            do throws(GatewayError) {
+                try await quick.push(body)
+            } catch .unregistered {
+                await self?.addressGone(body)
+                throw .unregistered
+            } catch .refused(403, let reason) where reason.hasPrefix("binding") {
+                await self?.addressGone(body)
+                throw .refused(status: 403, message: reason)
+            }
+        }
+    }
+
     /// The gateway refused a host's address for good, for an offer pushed with it.
     private func addressGone(_ body: PushBody) {
         guard let connection = model?.hosts.first(where: { $0.host.hostPush?.sig == body.address.sig }) else { return }

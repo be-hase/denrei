@@ -712,7 +712,13 @@ nonisolated final class LoopbackDaemon: Sendable {
     }
     let channels = Channels()
 
-    init(hostKey: P256.Signing.PrivateKey, device: P256.Signing.PublicKey, welcome: Data) async throws {
+    /// With `answering`, the daemon also sends `caught_up` after the welcome and answers
+    /// every command `ok` (`push.prefs` with the preferences it was given), sending
+    /// `afterCaughtUp` right after `caught_up`.
+    init(
+        hostKey: P256.Signing.PrivateKey, device: P256.Signing.PublicKey, welcome: Data, answering: Bool = false,
+        afterCaughtUp: [Data] = []
+    ) async throws {
         self.welcome = welcome
         let params = NWParameters.tcp
         params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
@@ -721,7 +727,11 @@ nonisolated final class LoopbackDaemon: Sendable {
         let channels = channels
         listener.newConnectionHandler = { nw in
             let accepted = Accepted(nw: nw)
-            Task { await Self.serve(accepted, hostKey: hostKey, device: device, welcome: welcome, channels: channels) }
+            Task {
+                await Self.serve(
+                    accepted, hostKey: hostKey, device: device, welcome: welcome, answering: answering,
+                    afterCaughtUp: afterCaughtUp, channels: channels)
+            }
         }
         listener.stateUpdateHandler = { state in
             switch state {
@@ -742,7 +752,7 @@ nonisolated final class LoopbackDaemon: Sendable {
 
     private static func serve(
         _ accepted: Accepted, hostKey: P256.Signing.PrivateKey, device: P256.Signing.PublicKey, welcome: Data,
-        channels: Channels
+        answering: Bool, afterCaughtUp: [Data], channels: Channels
     ) async {
         let nw = accepted.nw
         nw.start(queue: DispatchQueue(label: "rca.test.daemon.connection"))
@@ -760,7 +770,18 @@ nonisolated final class LoopbackDaemon: Sendable {
                       let message = try? JSONDecoder().decode([String: JSONValue].self, from: plain)
                 else { continue }
                 channels.withLock { $0[index].messages.append(message) }
-                if message["t"] == .string("hello") { send(nw, try channel.seal(welcome)) }
+                if message["t"] == .string("hello") {
+                    send(nw, try channel.seal(welcome))
+                    if answering {
+                        send(nw, try channel.seal(Data(#"{"t":"caught_up"}"#.utf8)))
+                        for message in afterCaughtUp { send(nw, try channel.seal(message)) }
+                    }
+                }
+                if answering, message["t"] == .string("cmd"), case .string(let id)? = message["id"] {
+                    var result: [String: JSONValue] = ["t": .string("result"), "id": .string(id), "ok": .bool(true)]
+                    if let prefs = message["prefs"] { result["data"] = .object(["prefs": prefs]) }
+                    send(nw, try channel.seal(JSONEncoder().encode(result)))
+                }
             }
         } catch {}
     }
@@ -790,6 +811,9 @@ nonisolated final class LoopbackDaemon: Sendable {
     /// The channels so far.
     var count: Int { channels.withLock { $0.count } }
     func ended(_ index: Int) -> Bool { channels.withLock { $0.count > index && $0[index].ended } }
+    func commands(on index: Int, op: String) -> [[String: JSONValue]] {
+        channels.withLock { $0.count > index ? $0[index].messages : [] }.filter { $0["op"] == .string(op) }
+    }
     func acks(on index: Int) -> [[String: JSONValue]] {
         channels.withLock { $0.count > index ? $0[index].messages : [] }.filter { $0["op"] == .string("address.ack") }
     }

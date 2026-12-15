@@ -222,9 +222,15 @@ public struct Command: Encodable, Sendable {
     public var op: Op
 
     public enum Op: Sendable {
-        case promptSend(session: String, text: String, attachments: [String] = [])
-        case approvalDecide(session: String, n: Int64, decision: Decision, reason: String? = nil)
-        case turnStop(session: String)
+        /// `epoch` and `afterSeq` bind a reply to what the user saw (required in sealed
+        /// messages).
+        case promptSend(
+            session: String, text: String, attachments: [String] = [], epoch: Int64? = nil, afterSeq: Int64? = nil)
+        /// `digest`, from `approval.requested`, binds the decision to the exact input
+        /// (required in sealed messages).
+        case approvalDecide(session: String, n: Int64, decision: Decision, reason: String? = nil, digest: String? = nil)
+        /// With `gen`, only that turn is stopped (required in sealed messages).
+        case turnStop(session: String, gen: Int64? = nil)
         case sessionRcOff(session: String)
         case sessionRename(session: String, label: String)
         /// The device's current push addresses, by slot. The result's `data.acks`
@@ -232,6 +238,10 @@ public struct Command: Encodable, Sendable {
         case pushAddresses([String: Signed])
         /// Acknowledges the host's push address of generation `gen` in `slot` (`mac`).
         case addressAck(slot: String, gen: UInt64)
+        /// This device's notification preferences (docs/spec/08-notifications.md#quiet-hours-and-preferences).
+        case pushPrefs(NotificationPrefs)
+        /// Whether the app is in the foreground: alerts reach the device only when it isn't.
+        case appState(foreground: Bool)
     }
 
     public init(_ op: Op, id: String? = UUIDv7.make(), commandID: String = UUIDv7.make(), sentAt: Date = .now) {
@@ -248,20 +258,24 @@ public struct Command: Encodable, Sendable {
         try c.put(commandID, "command_id")
         try c.put(sentAt, "sent_at")
         switch op {
-        case .promptSend(let s, let text, let attachments):
+        case .promptSend(let s, let text, let attachments, let epoch, let afterSeq):
             try c.put("prompt.send", "op")
             try c.put(s, "s")
             try c.put(text, "text")
             if !attachments.isEmpty { try c.put(attachments, "attachments") }
-        case .approvalDecide(let s, let n, let decision, let reason):
+            try c.put(epoch, "epoch")
+            try c.put(afterSeq, "after_seq")
+        case .approvalDecide(let s, let n, let decision, let reason, let digest):
             try c.put("approval.decide", "op")
             try c.put(s, "s")
             try c.put(n, "n")
             try c.put(decision, "decision")
             try c.put(reason, "reason")
-        case .turnStop(let s):
+            try c.put(digest, "digest")
+        case .turnStop(let s, let gen):
             try c.put("turn.stop", "op")
             try c.put(s, "s")
+            try c.put(gen, "gen")
         case .sessionRcOff(let s):
             try c.put("session.rc_off", "op")
             try c.put(s, "s")
@@ -276,6 +290,12 @@ public struct Command: Encodable, Sendable {
             try c.put("address.ack", "op")
             try c.put(slot, "slot")
             try c.put(gen, "gen")
+        case .pushPrefs(let prefs):
+            try c.put("push.prefs", "op")
+            try c.put(prefs, "prefs")
+        case .appState(let foreground):
+            try c.put("app.state", "op")
+            try c.put(foreground, "foreground")
         }
     }
 }
@@ -663,5 +683,5 @@ public enum UUIDv7 {
 }
 
 extension Date {
-    var unixMilliseconds: Int64 { Int64((timeIntervalSince1970 * 1000).rounded(.down)) }
+    public var unixMilliseconds: Int64 { Int64((timeIntervalSince1970 * 1000).rounded(.down)) }
 }

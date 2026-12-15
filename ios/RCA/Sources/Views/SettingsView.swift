@@ -1,4 +1,5 @@
 import SwiftUI
+import RCAKit
 
 struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
@@ -25,6 +26,9 @@ struct SettingsView: View {
                     Toggle("Face ID for approvals",
                            isOn: guarded($faceIDForApprovals, \.faceIDForApprovals, weakens: { $0 && !$1 },
                                          needsPasscode: { $0 }))
+                }
+                Section {
+                    NavigationLink("Notifications") { NotificationSettingsView() }
                 }
                 Section {
                     LabeledContent("Push", value: model.push.summary)
@@ -88,13 +92,31 @@ struct SettingsView: View {
 }
 
 private struct DebugLogView: View {
+    /// The notification extensions' lines (why an alert kept the generic text, for example).
+    @State private var extensions: [String] = []
+
     var body: some View {
-        List(Log.shared.lines.reversed(), id: \.self) { line in
-            Text(line).font(.caption.monospaced())
+        List {
+            Section {
+                ForEach(Array(Log.shared.lines.reversed().enumerated()), id: \.offset) { _, line in
+                    Text(line).font(.caption.monospaced())
+                }
+            }
+            if !extensions.isEmpty {
+                Section("Notifications") {
+                    ForEach(Array(extensions.reversed().enumerated()), id: \.offset) { _, line in
+                        Text(line).font(.caption.monospaced())
+                    }
+                }
+            }
         }
         .navigationTitle("Debug log")
+        .task {
+            let text = (try? String(contentsOf: SharedPaths.extensionLog, encoding: .utf8)) ?? ""
+            extensions = text.split(separator: "\n").map(String.init)
+        }
         .toolbar {
-            ShareLink(item: Log.shared.lines.joined(separator: "\n"))
+            ShareLink(item: (Log.shared.lines + ["", "Notifications:"] + extensions).joined(separator: "\n"))
         }
     }
 }

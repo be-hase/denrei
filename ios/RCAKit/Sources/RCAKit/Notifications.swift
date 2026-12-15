@@ -1,0 +1,546 @@
+import CryptoKit
+import Foundation
+
+// Alerts from a host (docs/spec/08-notifications.md): what the Notification Service Extension
+// opens and shows, the verified records the actions are taken on, and the commands those
+// actions send.
+
+/// The sealed content of an alert, opened and checked against its host's key
+/// (docs/spec/08-notifications.md#alert-content).
+public struct AlertContent: Sendable {
+    public enum Kind: String, Sendable {
+        case approval
+        case approvalResolved = "approval.resolved"
+        case question
+        case turn
+        case connection
+        case problem
+    }
+
+    public var id: Data
+    public var kind: Kind
+    public var session: String
+    public var agent: Agent
+    public var label: String?
+    public var dir: String?
+    /// `passive`, `active` or `time-sensitive`.
+    public var level: String
+    public var title: String
+    public var body: String
+    /// The event that caused the alert, if it fit.
+    public var event: Event?
+    /// `approval`: the event carries the whole input and digest, and is displayable.
+    public var complete: Bool
+    public var epoch: Int64?
+    public var gen: Int64?
+    public var running: Bool
+
+    /// Longest title and body shown: the daemon composes them shorter.
+    static let maxTitle = 200
+    static let maxBody = 400
+
+    /// Reads an opened alert. `nil` if it isn't one, or lacks what every alert has.
+    public init?(json: Data) {
+        guard let message = try? JSONDecoder().decode(Message.self, from: json), message.t == "alert",
+              let idText = message.id, let id = try? Base64URL.decode(idText), id.count == 16,
+              let kindText = message.kind, let kind = Kind(rawValue: kindText),
+              let session = message.s, !session.isEmpty, let title = message.title, let body = message.body
+        else { return nil }
+        self.id = id
+        self.kind = kind
+        self.session = session
+        agent = Agent(rawValue: message.agent ?? "")
+        label = message.label
+        dir = message.dir
+        level = message.level ?? "active"
+        self.title = String(title.prefix(Self.maxTitle))
+        self.body = String(body.prefix(Self.maxBody))
+        // An event for another session isn't this alert's.
+        event = message.event.flatMap { $0.s == session ? $0 : nil }
+        complete = message.complete ?? false
+        epoch = message.epoch
+        gen = message.gen
+        running = message.running ?? false
+    }
+
+    /// Whether `t` names an alert (rather than a signaling message).
+    public static func isAlert(json: Data) -> Bool {
+        (try? JSONDecoder().decode(Kindless.self, from: json))?.t == "alert"
+    }
+
+    private struct Kindless: Decodable {
+        let t: String?
+    }
+
+    private struct Message: Decodable {
+        let t: String
+        let id: String?
+        let kind: String?
+        let s: String?
+        let agent: String?
+        let label: String?
+        let dir: String?
+        let level: String?
+        let title: String?
+        let body: String?
+        let event: Event?
+        let complete: Bool?
+        let epoch: Int64?
+        let gen: Int64?
+        let running: Bool?
+
+        enum CodingKeys: String, CodingKey {
+            case t, id, kind, s, agent, label, dir, level, title, body, event, complete, epoch, gen, running
+        }
+
+        init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            t = try c.decode(String.self, forKey: .t)
+            id = try? c.decodeIfPresent(String.self, forKey: .id)
+            kind = try? c.decodeIfPresent(String.self, forKey: .kind)
+            s = try? c.decodeIfPresent(String.self, forKey: .s)
+            agent = try? c.decodeIfPresent(String.self, forKey: .agent)
+            label = try? c.decodeIfPresent(String.self, forKey: .label)
+            dir = try? c.decodeIfPresent(String.self, forKey: .dir)
+            level = try? c.decodeIfPresent(String.self, forKey: .level)
+            title = try? c.decodeIfPresent(String.self, forKey: .title)
+            body = try? c.decodeIfPresent(String.self, forKey: .body)
+            // An event this version can't read is left out, as one that didn't fit.
+            event = try? c.decodeIfPresent(Event.self, forKey: .event)
+            complete = try? c.decodeIfPresent(Bool.self, forKey: .complete)
+            epoch = try? c.decodeIfPresent(Int64.self, forKey: .epoch)
+            gen = try? c.decodeIfPresent(Int64.self, forKey: .gen)
+            running = try? c.decodeIfPresent(Bool.self, forKey: .running)
+        }
+    }
+}
+
+/// The notification categories (docs/spec/08-notifications.md#actions).
+public enum AlertCategory {
+    /// Allow, Deny (and Allow for session, for Claude), set by the Content Extension next to
+    /// the full input.
+    public static let approval = "RCA_APPROVAL"
+    /// Open: the approval's full input isn't in the push, or isn't displayable.
+    public static let approvalOpen = "RCA_APPROVAL_OPEN"
+    /// Reply.
+    public static let turn = "RCA_TURN"
+    public static let question = "RCA_QUESTION"
+    /// Reply and Stop, while the turn still runs.
+    public static let turnRunning = "RCA_TURN_RUNNING"
+    public static let questionRunning = "RCA_QUESTION_RUNNING"
+    /// Open.
+    public static let problem = "RCA_PROBLEM"
+}
+
+/// The actions' identifiers.
+public enum AlertAction: String, Sendable, CaseIterable {
+    case allow = "rca.allow"
+    case allowSession = "rca.allow_session"
+    case deny = "rca.deny"
+    case reply = "rca.reply"
+    case stop = "rca.stop"
+    case open = "rca.open"
+}
+
+/// What a verified alert lets the device act on, kept in the App Group as an immutable
+/// record under the SHA-256 of its exact sealed payload (`AlertRecords.key`). Actions sign
+/// commands from this, never from what the notification says.
+public struct AlertRecord: Codable, Sendable, Equatable {
+    public struct Approval: Codable, Sendable, Equatable {
+        public var n: Int64
+        public var tool: String
+        public var summary: String
+        public var input: JSONValue
+        public var digest: String
+        public var diff: String?
+        public var command: String?
+        /// The directory the tool would run in, when the agent sends it.
+        public var cwd: String?
+        public var options: [Decision]
+        /// Daemon time (ms) after which the request goes back to the Mac.
+        public var waitUntil: Int64
+        /// The full input is here and displayable: only then is Allow offered.
+        public var complete: Bool
+
+        enum CodingKeys: String, CodingKey {
+            case n, tool, summary, input, digest, diff, command, cwd, options, complete
+            case waitUntil = "wait_until"
+        }
+    }
+
+    /// What a Reply and a Stop bind to.
+    public struct Turn: Codable, Sendable, Equatable {
+        public var epoch: Int64
+        /// The seq of the event the alert is about.
+        public var afterSeq: Int64
+        public var gen: Int64?
+        public var running: Bool
+
+        enum CodingKeys: String, CodingKey {
+            case epoch, gen, running
+            case afterSeq = "after_seq"
+        }
+    }
+
+    /// The host's id.
+    public var host: String
+    public var session: String
+    public var agent: Agent
+    public var title: String
+    public var body: String
+    /// When it was made (Unix seconds): records are kept for `AlertRecords.lifetime`.
+    public var created: UInt64
+    public var approval: Approval?
+    public var turn: Turn?
+
+    /// Whether a notification showing `title`, `subtitle` and `body` shows this record:
+    /// what the extension set after verifying it (it clears the subtitle). A notification
+    /// the extension didn't handle (the payload of a verified alert with other text) gets no
+    /// action from the record.
+    public func isShown(title: String, subtitle: String, body: String) -> Bool {
+        title == self.title && subtitle.isEmpty && body == self.body
+    }
+}
+
+/// How the extension shows an alert.
+public struct AlertPresentation: Sendable, Equatable {
+    public enum Level: String, Sendable {
+        case passive
+        case active
+        case timeSensitive = "time-sensitive"
+    }
+
+    public var title: String
+    public var body: String
+    public var thread: String?
+    public var category: String?
+    public var level: Level?
+    public var sound: Bool
+    /// What the actions act on, to store before showing.
+    public var record: AlertRecord?
+
+    /// The gateway's text stays, with no actions.
+    public static let generic = AlertPresentation(
+        title: "rca", body: "New activity", thread: nil, category: nil, level: nil, sound: false, record: nil)
+}
+
+public enum AlertPlan {
+    /// The thread (and collapse id suffix) of a session: the first 16 bytes of SHA-256 over
+    /// the host id's text and the session id, in lowercase base32.
+    public static func thread(host: KeyID, session: String) -> String {
+        let digest = SHA256.hash(data: Data(host.text.utf8) + Data(session.utf8))
+        return Base32.encode(Data(digest.prefix(16)))
+    }
+
+    /// How a verified alert from `host` is shown, received at `now` (Unix seconds).
+    /// `approvalsOpenApp`: the user wants approvals answered in the app (with Face ID).
+    public static func present(_ alert: AlertContent, host: KeyID, now: UInt64, approvalsOpenApp: Bool) -> AlertPresentation {
+        let level = AlertPresentation.Level(rawValue: alert.level) ?? .active
+        var p = AlertPresentation(
+            title: alert.title, body: alert.body, thread: thread(host: host, session: alert.session), category: nil,
+            level: level, sound: level != .passive, record: nil)
+        var record = AlertRecord(
+            host: host.text, session: alert.session, agent: alert.agent, title: alert.title, body: alert.body,
+            created: now, approval: nil, turn: nil)
+        switch alert.kind {
+        case .approval:
+            guard case .approvalRequested(let request)? = alert.event?.body, let digest = request.digest else {
+                p.category = AlertCategory.approvalOpen
+                return p
+            }
+            let complete = alert.complete && request.displayable
+            record.approval = AlertRecord.Approval(
+                n: request.n, tool: request.tool, summary: request.summary, input: request.input, digest: digest,
+                diff: request.diff, command: request.command, cwd: request.cwd, options: request.options,
+                waitUntil: request.waitUntil,
+                complete: complete)
+            p.record = record
+            p.category = complete && !approvalsOpenApp ? AlertCategory.approval : AlertCategory.approvalOpen
+        case .question, .turn:
+            // A reply binds to the rc epoch and the event it answers.
+            guard let epoch = alert.epoch, let event = alert.event else { return p }
+            let running = alert.running && alert.gen != nil
+            record.turn = AlertRecord.Turn(epoch: epoch, afterSeq: event.seq, gen: alert.gen, running: running)
+            p.record = record
+            p.category = switch (alert.kind == .question, running) {
+            case (true, true): AlertCategory.questionRunning
+            case (true, false): AlertCategory.question
+            case (false, true): AlertCategory.turnRunning
+            case (false, false): AlertCategory.turn
+            }
+        case .problem:
+            p.category = AlertCategory.problem
+        case .approvalResolved, .connection:
+            break
+        }
+        return p
+    }
+}
+
+/// The verified records, one file each in a directory of the App Group, never changed once
+/// written.
+public struct AlertRecords: Sendable {
+    public let directory: URL
+    /// Set in `userInfo` by the extension on an alert it verified and showed.
+    public static let shownKey = "rca-shown"
+    /// How long a record is kept: past any approval's wait and any alert's relevance.
+    public static let lifetime: UInt64 = 2 * 86_400
+
+    public init(directory: URL) {
+        self.directory = directory
+    }
+
+    /// The key of a notification: the SHA-256 of its exact sealed payload, in hex.
+    public static func key(sealed: Data) -> String {
+        SHA256.hash(data: sealed).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// The key of a delivered notification, from its `userInfo`.
+    public static func key(userInfo: [AnyHashable: Any]) -> String? {
+        guard case .sealed(_, let sealed)? = PushPayload(userInfo) else { return nil }
+        return key(sealed: sealed)
+    }
+
+    private func url(_ key: String) -> URL { directory.appending(path: "\(key).json") }
+
+    /// Stores `record` under `key`, unless one is there already (the same payload again).
+    public func put(_ record: AlertRecord, key: String) throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        // What a Mac sent this device stays on it: out of backups.
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        var dir = directory
+        try? dir.setResourceValues(values)
+        let data = try JSONEncoder().encode(record)
+        let path = url(key).path(percentEncoded: false)
+        let fd = open(path, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0o600)
+        if fd < 0, errno == EEXIST { return }
+        guard fd >= 0 else { throw CocoaError(.fileWriteUnknown) }
+        defer { close(fd) }
+        let written = data.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
+        guard written == data.count else {
+            unlink(path)
+            throw CocoaError(.fileWriteUnknown)
+        }
+        #if os(iOS)
+        try? FileManager.default.setAttributes(
+            [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: path)
+        #endif
+    }
+
+    public func get(_ key: String) -> AlertRecord? {
+        guard key.count == 64, key.allSatisfy(\.isHexDigit) else { return nil }
+        return (try? Data(contentsOf: url(key))).flatMap { try? JSONDecoder().decode(AlertRecord.self, from: $0) }
+    }
+
+    /// Removes records older than `lifetime`, by their files' dates (a record is never
+    /// changed once written), without reading them.
+    public func prune(now: UInt64) {
+        let files = FileManager.default
+        guard let urls = try? files.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.contentModificationDateKey])
+        else { return }
+        let cutoff = Date(timeIntervalSince1970: TimeInterval(now) - TimeInterval(Self.lifetime))
+        for url in urls where url.pathExtension == "json" {
+            let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+            if let date, date < cutoff { try? files.removeItem(at: url) }
+        }
+    }
+
+    /// Prunes at most once per `every` seconds, the last time kept in a file beside the
+    /// records: the extension has little time for each alert.
+    public func pruneNow(now: UInt64, every: UInt64 = 6 * 3600) {
+        let marker = directory.appending(path: ".pruned")
+        let last = (try? String(contentsOf: marker, encoding: .utf8)).flatMap { UInt64($0) }
+        if let last, last <= now, now < last + every { return }
+        prune(now: now)
+        try? String(now).write(to: marker, atomically: true, encoding: .utf8)
+    }
+}
+
+/// The alert ids seen, shared by every process that opens alerts.
+public struct SeenAlerts: Sendable {
+    public let file: SharedFile<ReplayGuard>
+    /// Ids are remembered this long, well past an alert push's expiry.
+    public static let keep: UInt64 = 86_400
+    /// An alert whose event is older than this is not shown: its id may be forgotten.
+    public static let maxAge: UInt64 = 12 * 3600
+
+    public init(url: URL) {
+        file = SharedFile(url: url)
+    }
+
+    /// Whether `id` is new; remembers it. Throws if that can't be stored.
+    public func accept(_ id: Data, now: UInt64) throws -> Bool {
+        try file.update(initial: ReplayGuard()) { guard_ in
+            let new = guard_.remember(id: id, until: now + Self.keep, now: now)
+            return (new, new)
+        }
+    }
+}
+
+extension ReplayGuard {
+    /// Remembers `id` until `until`, for messages without an expiry of their own. False if
+    /// it was seen.
+    public mutating func remember(id: Data, until: UInt64, now: UInt64) -> Bool {
+        prune(now: now)
+        guard !contains(id), count < Self.maxSeen else { return false }
+        insert(id, until: until)
+        return true
+    }
+}
+
+/// What the Notification Service Extension does with a push: opens it, checks it, and decides
+/// how it shows.
+public struct AlertReceiver {
+    public enum Outcome: Sendable, Equatable {
+        /// A verified alert.
+        case alert(AlertPresentation, key: String)
+        /// A signaling message shown as an alert (the Mac's answer, which the app handles).
+        case signaling
+        /// Shown with the gateway's text, no actions; `why` goes to the debug log.
+        case generic(why: String)
+    }
+
+    public var hosts: [PairedHost]
+    public var deviceID: KeyID?
+    public var box: P256.KeyAgreement.PrivateKey?
+    public var records: AlertRecords
+    public var seen: SeenAlerts
+    public var approvalsOpenApp: Bool
+
+    public init(
+        hosts: [PairedHost], deviceID: KeyID?, box: P256.KeyAgreement.PrivateKey?, records: AlertRecords, seen: SeenAlerts,
+        approvalsOpenApp: Bool
+    ) {
+        self.hosts = hosts
+        self.deviceID = deviceID
+        self.box = box
+        self.records = records
+        self.seen = seen
+        self.approvalsOpenApp = approvalsOpenApp
+    }
+
+    public func receive(_ userInfo: [AnyHashable: Any], now: UInt64 = unixNow()) -> Outcome {
+        guard case .sealed(let from, let sealed)? = PushPayload(userInfo) else { return .generic(why: "not a sealed push") }
+        guard let host = hosts.first(where: { $0.id.text == from }) else { return .generic(why: "from no paired Mac") }
+        guard let box, let deviceID else { return .generic(why: "no device keys") }
+        let json: Data
+        do {
+            json = try SealedPush.fromHost(sealed, host: host, deviceID: deviceID, box: box)
+        } catch {
+            return .generic(why: "cannot open: \(error)")
+        }
+        guard AlertContent.isAlert(json: json) else { return .signaling }
+        guard let alert = AlertContent(json: json) else { return .generic(why: "an alert that can't be read") }
+        // Ids are remembered for a day: an older alert, replayed, would show again.
+        if let at = alert.event?.at, at < 0 || UInt64(at / 1000) + SeenAlerts.maxAge < now {
+            return .generic(why: "an alert from long ago")
+        }
+        do {
+            guard try seen.accept(alert.id, now: now) else { return .generic(why: "an alert seen before") }
+        } catch {
+            return .generic(why: "cannot keep the alert's id: \(error)")
+        }
+        var presentation = AlertPlan.present(alert, host: host.id, now: now, approvalsOpenApp: approvalsOpenApp)
+        let key = AlertRecords.key(sealed: sealed)
+        if let record = presentation.record {
+            do {
+                try records.put(record, key: key)
+            } catch {
+                // Without its record, nothing can be acted on: no actions (an approval can
+                // still be opened in the app).
+                presentation.category = record.approval != nil ? AlertCategory.approvalOpen : nil
+                presentation.record = nil
+            }
+        }
+        return .alert(presentation, key: key)
+    }
+}
+
+/// Why an action can't be taken.
+public enum ActionRefusal: Error, Equatable, Sendable, CustomStringConvertible {
+    /// No verified record for the notification.
+    case noRecord
+    /// The approval went back to the Mac.
+    case expired
+    /// This device already answered it.
+    case answered
+    /// The action isn't offered for what the record holds.
+    case notOffered
+    case emptyReply
+
+    public var description: String {
+        switch self {
+        case .noRecord: "nothing verified to act on"
+        case .expired: "the request went back to the Mac"
+        case .answered: "already answered from this device"
+        case .notOffered: "not offered for this notification"
+        case .emptyReply: "an empty reply"
+        }
+    }
+}
+
+public enum AlertCommand {
+    /// The command an action sends, bound to what the record holds. `nowMS` is the time of
+    /// the user's action (ms).
+    public static func make(
+        _ action: AlertAction, record: AlertRecord?, text: String? = nil, nowMS: Int64, commandID: String = UUIDv7.make()
+    ) throws(ActionRefusal) -> Command {
+        guard let record else { throw .noRecord }
+        let sentAt = Date(timeIntervalSince1970: TimeInterval(nowMS) / 1000)
+        let op: Command.Op
+        switch action {
+        case .allow, .allowSession, .deny:
+            guard let a = record.approval else { throw .notOffered }
+            guard nowMS < a.waitUntil else { throw .expired }
+            let decision: Decision
+            switch action {
+            case .allow:
+                guard a.complete, a.options.contains(.allow) else { throw .notOffered }
+                decision = .allow
+            case .allowSession:
+                guard a.complete, record.agent == .claude, a.options.contains(.allowSession) else { throw .notOffered }
+                decision = .allowSession
+            default:
+                guard a.options.contains(.deny) else { throw .notOffered }
+                decision = .deny
+            }
+            op = .approvalDecide(session: record.session, n: a.n, decision: decision, digest: a.digest)
+        case .reply:
+            guard let t = record.turn else { throw .notOffered }
+            let text = (text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { throw .emptyReply }
+            op = .promptSend(session: record.session, text: text, epoch: t.epoch, afterSeq: t.afterSeq)
+        case .stop:
+            guard let t = record.turn, t.running, let gen = t.gen else { throw .notOffered }
+            op = .turnStop(session: record.session, gen: gen)
+        case .open:
+            throw .notOffered
+        }
+        // The same id as the command: a result over a channel names it.
+        return Command(op, id: commandID, commandID: commandID, sentAt: sentAt)
+    }
+}
+
+extension AlertAction {
+    /// The actions offered next to a verified record (the Content Extension's): Allow only
+    /// next to the complete input, Allow for this session only for Claude, and Open when
+    /// there is nothing verified to act on here or the user answers approvals in the app.
+    public static func offered(for record: AlertRecord?, approvalsOpenApp: Bool, nowMS: Int64) -> [AlertAction] {
+        guard let a = record?.approval, !approvalsOpenApp, a.complete, nowMS < a.waitUntil else { return [.open] }
+        var actions: [AlertAction] = []
+        if a.options.contains(.allow) { actions.append(.allow) }
+        if record?.agent == .claude, a.options.contains(.allowSession) { actions.append(.allowSession) }
+        if a.options.contains(.deny) { actions.append(.deny) }
+        return actions.isEmpty ? [.open] : actions
+    }
+}
+
+extension JSONValue {
+    /// Indented, with sorted keys, for showing a tool's input.
+    public var prettyJSON: String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        return (try? encoder.encode(self)).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+    }
+}

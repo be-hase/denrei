@@ -1,0 +1,121 @@
+import CryptoKit
+import Foundation
+import RCAKit
+import Testing
+@testable import RCA
+
+/// The app's side of notifications: the device outbox goes out over the next channel, and
+/// the preferences reach each Mac (docs/spec/08-notifications.md).
+@MainActor
+struct NotificationModelTests {
+    let dir = FileManager.default.temporaryDirectory.appending(path: "rca-app-notify-\(UUID().uuidString)")
+    let welcome = Data(#"{"t":"welcome","clock":1,"sessions":[],"host":{"name":"mac","version":"1"}}"#.utf8)
+
+    func connected(_ hosts: FakeHosts, _ daemon: LoopbackDaemon) {
+        let endpoint = daemon.endpoint
+        hosts.connection.connect = { host, keys, hello, _ throws(ConnectionError) in
+            try await ChannelSession.connect(to: host, keys: keys, hello: hello, at: endpoint)
+        }
+    }
+
+    func entry(_ id: String, host: String, createdMS: Int64, n: Int64) throws -> OutboxEntry {
+        let command = Command(
+            .approvalDecide(session: "claude:1", n: n, decision: .deny, digest: "ZGlnZXN0"), id: id, commandID: id,
+            sentAt: Date(timeIntervalSince1970: TimeInterval(createdMS) / 1000))
+        return try OutboxEntry(command: command, host: host, session: "claude:1", summary: "Deny Bash", approval: n)
+    }
+
+    @Test func theOutboxGoesOutAfterCaughtUpAndLeavesWithItsResult() async throws {
+        let hosts = FakeHosts()
+        let daemon = try await LoopbackDaemon(
+            hostKey: hosts.hostKey, device: hosts.device.signing.publicKey, welcome: welcome, answering: true)
+        let outbox = Outbox(url: dir.appending(path: "outbox.json"))
+        let now = Date.now.unixMilliseconds
+        #expect(try outbox.add(entry("fresh", host: hosts.connection.id, createdMS: now, n: 4)))
+        #expect(try outbox.add(entry("old", host: hosts.connection.id, createdMS: now - OutboxEntry.staleAfter - 1000, n: 3)))
+        #expect(try outbox.add(entry("other", host: "another-host", createdMS: now, n: 4)))
+        hosts.connection.outbox = outbox
+        connected(hosts, daemon)
+        hosts.connection.start()
+        defer { hosts.connection.stop() }
+        #expect(await eventually { !outbox.entries.contains { $0.commandID == "fresh" } })
+        let sent = daemon.commands(on: 0, op: "approval.decide")
+        #expect(sent.count == 1 && sent.first?["command_id"] == .string("fresh") && sent.first?["id"] == .string("fresh"))
+        #expect(sent.first?["digest"] == .string("ZGlnZXN0"))
+        // Too old to send without asking, and another Mac's: still there.
+        #expect(outbox.entries.map(\.commandID) == ["old", "other"])
+    }
+
+    @Test func theResultOfASealedCommandSettlesItsEntry() async throws {
+        // A command sent as a push: its result comes after `caught_up`, by `command_id` only.
+        let hosts = FakeHosts()
+        let daemon = try await LoopbackDaemon(
+            hostKey: hosts.hostKey, device: hosts.device.signing.publicKey, welcome: welcome, answering: true,
+            afterCaughtUp: [Data(#"{"t":"result","command_id":"pushed","ok":true}"#.utf8)])
+        let outbox = Outbox(url: dir.appending(path: "outbox.json"))
+        let now = Date.now.unixMilliseconds
+        #expect(try outbox.add(entry("pushed", host: hosts.connection.id, createdMS: now - OutboxEntry.staleAfter - 1000, n: 4)))
+        hosts.connection.outbox = outbox
+        connected(hosts, daemon)
+        hosts.connection.start()
+        defer { hosts.connection.stop() }
+        #expect(await eventually { outbox.entries.isEmpty })
+        #expect(daemon.commands(on: 0, op: "approval.decide").isEmpty)
+    }
+
+    @Test func leavingTheForegroundTellsTheMacBeforeTheChannelCloses() async throws {
+        let hosts = FakeHosts()
+        let daemon = try await LoopbackDaemon(
+            hostKey: hosts.hostKey, device: hosts.device.signing.publicKey, welcome: welcome, answering: true)
+        connected(hosts, daemon)
+        hosts.connection.start()
+        #expect(await eventually { hosts.connection.state == .online })
+        await hosts.connection.stop()?.value
+        #expect(await eventually { daemon.ended(0) })
+        let states = daemon.commands(on: 0, op: "app.state")
+        #expect(states.count == 1 && states.first?["foreground"] == .bool(false))
+    }
+
+    @Test func preferencesGoToTheMacWhenItStoredOthers() async throws {
+        let hosts = FakeHosts()
+        let daemon = try await LoopbackDaemon(
+            hostKey: hosts.hostKey, device: hosts.device.signing.publicKey, welcome: welcome, answering: true)
+        var wanted = NotificationPrefs()
+        wanted.turn = .all
+        wanted.quiet = .init(start: 1320, end: 420, utcOffset: 32400)
+        var stored: NotificationPrefs?
+        hosts.connection.preferences = { (wanted, stored) }
+        hosts.connection.preferencesStored = { stored = $0 }
+        connected(hosts, daemon)
+        hosts.connection.start()
+        defer { hosts.connection.stop() }
+        #expect(await eventually { stored == wanted })
+        let sent = daemon.commands(on: 0, op: "push.prefs")
+        #expect(sent.count == 1)
+        guard case .object(let prefs)? = sent.first?["prefs"] else {
+            Issue.record("no prefs")
+            return
+        }
+        #expect(prefs["turn"] == .string("all"))
+        #expect(prefs["quiet"] == .object(["start": .integer(1320), "end": .integer(420), "utc_offset": .integer(32400)]))
+        // Stored: not sent again.
+        hosts.connection.sendPreferences()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(daemon.commands(on: 0, op: "push.prefs").count == 1)
+    }
+
+    @Test func quietHoursGoInTheCurrentOffset() {
+        let defaults = UserDefaults(suiteName: "rca-test-\(UUID().uuidString)")!
+        let settings = Settings(defaults: defaults)
+        var prefs = NotificationPrefs()
+        prefs.quiet = .init(start: 1320, end: 420, utcOffset: 0)
+        settings.notificationPrefs = prefs
+        let tokyo = TimeZone(identifier: "Asia/Tokyo")!
+        #expect(settings.prefsToSend(timeZone: tokyo).quiet == .init(start: 1320, end: 420, utcOffset: 32400))
+        prefs.quiet = .init(start: 600, end: 600, utcOffset: 0)
+        settings.notificationPrefs = prefs
+        #expect(settings.prefsToSend(timeZone: tokyo).quiet == nil)
+        settings.setPrefsSent(prefs, to: "h")
+        #expect(settings.prefsSent(to: "h") == prefs && settings.prefsSent(to: "other") == nil)
+    }
+}

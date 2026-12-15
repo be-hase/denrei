@@ -17,6 +17,7 @@ struct SessionsView: View {
                     StateLabel(host: host).foregroundStyle(.secondary)
                 }
             }
+            OutboxSection(host: host)
             ForEach(SessionSection.allCases) { section in
                 let rows = host.sessions(in: section)
                 if !rows.isEmpty {
@@ -148,5 +149,36 @@ private struct SessionRow: View {
         default: String(localized: "idle")
         }
         return "\(place) · \(turn)"
+    }
+}
+
+/// Commands from notifications the Mac hasn't confirmed (docs/spec/04-transport.md#connection-lifecycle-device):
+/// sent and waiting for its result, waiting to be sent, or too old to send without asking.
+private struct OutboxSection: View {
+    let host: HostConnection
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 5)) { context in
+            let entries = model.notifier.waiting(host: host.id)
+            if !entries.isEmpty {
+                Section("From notifications") {
+                    ForEach(entries) { entry in
+                        let stale = entry.stale(nowMS: context.date.unixMilliseconds)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(entry.summary)
+                            Text(entry.pushed != nil ? "Sent, not confirmed yet" : stale ? "Not sent" : "Waiting to be sent")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        .swipeActions {
+                            Button("Discard", role: .destructive) { model.notifier.discard(entry) }
+                            if stale, entry.renewable(nowMS: context.date.unixMilliseconds) {
+                                Button("Send Again") { Task { await model.notifier.sendAgain(entry, via: host) } }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

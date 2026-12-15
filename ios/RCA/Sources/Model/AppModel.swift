@@ -17,6 +17,8 @@ final class AppModel: PushHosts {
     var openHost: String?
     /// APNs, the gateway binding and the push addresses.
     let push: PushService
+    /// Notifications: the permission, the actions and the device outbox.
+    let notifier: Notifier
     /// The internet path, when the build has a gateway: offers go out through it.
     let internet: InternetPath?
 
@@ -29,10 +31,11 @@ final class AppModel: PushHosts {
     private var network: (satisfied: Bool, interfaces: [String])?
 
     init(
-        push: PushService = PushService(), store: HostStore = .standard,
+        push: PushService = PushService(), store: HostStore = .standard, notifier: Notifier = Notifier(),
         identity: @escaping @MainActor () throws -> DeviceKeys = DeviceIdentity.load
     ) {
         self.push = push
+        self.notifier = notifier
         self.store = store
         self.identity = identity
         internet = push.offers.map { InternetPath(post: $0) }
@@ -43,12 +46,20 @@ final class AppModel: PushHosts {
             store.excludeFromBackup()
         }
         push.model = self
+        // Quiet hours go to the Macs as local times with this offset: a new time zone or a
+        // daylight saving change sends them again.
+        for name in [Notification.Name.NSSystemTimeZoneDidChange, UIApplication.significantTimeChangeNotification] {
+            _ = NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.preferencesChanged() }
+            }
+        }
     }
 
     private func loadKeys() {
         do {
             keys = try identity()
             keyError = nil
+            if let keys, SharedPaths.deviceID != keys.id { SharedPaths.deviceID = keys.id }
         } catch {
             keyError = String(describing: error)
             Log.shared.add("cannot load the device keys: \(error)")
@@ -85,7 +96,16 @@ final class AppModel: PushHosts {
         monitor?.cancel()
         monitor = nil
         network = nil
-        for h in hosts { h.stop() }
+        // Each Mac is told the app left the foreground, so alerts reach it again, and the
+        // channel closes: in the time iOS gives a suspending app.
+        let closing = hosts.compactMap { $0.stop() }
+        if !closing.isEmpty {
+            let task = BackgroundTask(name: "rca.close")
+            Task {
+                for c in closing { await c.value }
+                task.end()
+            }
+        }
         push.enteredBackground()
     }
 
@@ -115,6 +135,12 @@ final class AppModel: PushHosts {
         for h in hosts { h.networkChanged(interfaces: before.interfaces != interfaces) }
     }
 
+    /// The user changed the notification preferences: each connected Mac gets them now,
+    /// the others on their next channel.
+    func preferencesChanged() {
+        for h in hosts { h.sendPreferences() }
+    }
+
     // MARK: Pairing
 
     struct SaveFailed: Error, CustomStringConvertible {
@@ -140,6 +166,7 @@ final class AppModel: PushHosts {
         }
         old?.stop()
         openHost = connection.id
+        notifier.paired()
         if active { connection.start() }
         // The address sent with the pairing request is acknowledged over the first channel,
         // or else given again.
@@ -167,6 +194,14 @@ final class AppModel: PushHosts {
             guard let self, let connection else { return }
             push.acknowledged(host: connection.host.id, acks)
         }
+        connection.outbox = notifier.outbox
+        connection.outboxRefused = { [weak self] entry, result in
+            guard let self else { return }
+            Task { await self.notifier.refused(entry, result) }
+        }
+        let id = connection.id
+        connection.preferences = { (Settings.shared.prefsToSend(), Settings.shared.prefsSent(to: id)) }
+        connection.preferencesStored = { Settings.shared.setPrefsSent($0, to: id) }
         return connection
     }
 
@@ -183,5 +218,24 @@ final class AppModel: PushHosts {
             String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self)
         }
         return machine.isEmpty ? UIDevice.current.model : machine
+    }
+}
+
+/// Time to finish some work after the app moves to the background; ended when the work is
+/// done or iOS runs out of time for it.
+@MainActor
+final class BackgroundTask {
+    private var id: UIBackgroundTaskIdentifier = .invalid
+
+    init(name: String) {
+        id = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
+            MainActor.assumeIsolated { self?.end() }
+        }
+    }
+
+    func end() {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
     }
 }

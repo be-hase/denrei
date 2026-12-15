@@ -1,0 +1,411 @@
+import CryptoKit
+import Foundation
+import Synchronization
+import Testing
+
+@testable import RCAKit
+
+@Suite struct NotificationTests {
+    let device = SoftwareDeviceKeys()
+    let hostSign = P256.Signing.PrivateKey()
+    let hostBox = P256.KeyAgreement.PrivateKey()
+    let now: UInt64 = 1_765_700_000
+    let dir = FileManager.default.temporaryDirectory.appending(path: "rca-notify-\(UUID().uuidString)")
+
+    var nowMS: Int64 { Int64(now) * 1000 }
+
+    func pairedHost() throws -> PairedHost {
+        var host = PairedHost(key: hostSign.publicKey, name: "mac", boxKey: hostBox.publicKey, discoveryKey: nil)
+        let b = binding(owner: hostSign.publicKey, app: "mac", topic: "com.example.rca.mac", issued: now)
+        let a = try Address.issue(
+            owner: hostSign, binding: b, sender: device.signing.publicKey, purpose: .peer, gen: 2, expires: now + 86_400)
+        _ = host.update(hostPush: a, device: device.signing.publicKey, now: now)
+        return host
+    }
+
+    var hostID: KeyID { KeyID(publicKey: hostSign.publicKey) }
+
+    func approvalEvent(input: String = #"{"command":"ls"}"#, digest: String? = "ZGlnZXN0", displayable: Bool = true) -> String {
+        let d = digest.map { #","digest":"\#($0)""# } ?? ""
+        return #"{"s":"claude:1","seq":812,"at":1765700000123,"kind":"approval.requested","n":4,"tool":"Bash","summary":"ls","input":\#(input),"command":"ls","cwd":"/work/my-repo","options":["allow","allow_session","deny"],"wait_until":\#(nowMS + 60_000),"displayable":\#(displayable)\#(d)}"#
+    }
+
+    func alert(
+        kind: String = "approval", event: String? = nil, complete: Bool = true, level: String = "time-sensitive",
+        running: Bool = true, agent: String = "claude", session: String = "claude:1", id: Data = Data(repeating: 7, count: 16)
+    ) -> Data {
+        let e = event.map { #","event":\#($0)"# } ?? ""
+        return Data(#"{"t":"alert","id":"\#(Base64URL.encode(id))","kind":"\#(kind)","s":"\#(session)","agent":"\#(agent)","label":"Session 1","dir":"my-repo","level":"\#(level)","title":"Claude · my-repo needs approval","body":"Bash: ls"\#(e),"complete":\#(complete),"epoch":3,"gen":12,"running":\#(running)}"#.utf8)
+    }
+
+    func push(_ message: Data, from host: PairedHost? = nil) throws -> [AnyHashable: Any] {
+        let sealed = try Sealed.seal(
+            .push, hostID: hostID, deviceID: device.deviceKeys.id, signer: hostSign, recipient: device.box.publicKey,
+            payload: message)
+        return ["aps": ["alert": ["title": "rca", "body": "New activity"]],
+                "rca": ["v": 1, "f": hostID.text, "s": Base64URL.encode(sealed)]]
+    }
+
+    func receiver(openApp: Bool = false) throws -> AlertReceiver {
+        AlertReceiver(
+            hosts: [try pairedHost()], deviceID: device.deviceKeys.id, box: device.box,
+            records: AlertRecords(directory: dir.appending(path: "alerts")),
+            seen: SeenAlerts(url: dir.appending(path: "alerts-seen.json")), approvalsOpenApp: openApp)
+    }
+
+    // MARK: Reading and showing alerts
+
+    @Test func aCompleteApprovalOffersItsActionsAndKeepsARecord() throws {
+        let r = try receiver()
+        let userInfo = try push(alert(event: approvalEvent()))
+        guard case .alert(let p, let key) = r.receive(userInfo, now: now) else {
+            Issue.record("not shown as an alert")
+            return
+        }
+        #expect(p.title == "Claude · my-repo needs approval" && p.body == "Bash: ls")
+        #expect(p.category == AlertCategory.approval && p.level == .timeSensitive && p.sound)
+        #expect(p.thread == AlertPlan.thread(host: hostID, session: "claude:1") && p.thread?.count == 26)
+        #expect(key == AlertRecords.key(userInfo: userInfo))
+        let record = try #require(r.records.get(key))
+        #expect(record.approval?.n == 4 && record.approval?.digest == "ZGlnZXN0" && record.approval?.complete == true)
+        #expect(record.approval?.input == .object(["command": .string("ls")]))
+        #expect(record.approval?.cwd == "/work/my-repo")
+        #expect(record.host == hostID.text && record.session == "claude:1")
+        #expect(record.isShown(title: p.title, subtitle: "", body: p.body))
+    }
+
+    @Test(arguments: [
+        (false, true, true, false),  // shortened: not complete
+        (true, false, true, false),  // not displayable
+        (true, true, false, false),  // no digest
+        (true, true, true, true),  // answered in the app
+    ])
+    func anApprovalThatCantBeAllowedHereOnlyOpens(complete: Bool, displayable: Bool, digest: Bool, openApp: Bool) throws {
+        let r = try receiver(openApp: openApp)
+        let event = approvalEvent(digest: digest ? "ZGlnZXN0" : nil, displayable: displayable)
+        guard case .alert(let p, _) = r.receive(try push(alert(event: event, complete: complete)), now: now) else {
+            Issue.record("not shown as an alert")
+            return
+        }
+        #expect(p.category == AlertCategory.approvalOpen)
+        #expect(p.record?.approval?.complete != true || openApp)
+    }
+
+    @Test func anApprovalWithoutItsEventOnlyOpens() throws {
+        guard case .alert(let p, _) = try receiver().receive(try push(alert(complete: false)), now: now) else {
+            Issue.record("not shown as an alert")
+            return
+        }
+        #expect(p.category == AlertCategory.approvalOpen && p.record == nil)
+    }
+
+    @Test func repliesAndStopsBindToTheEpochTheEventAndTheTurn() throws {
+        let event = #"{"s":"claude:1","seq":900,"at":1765700000123,"kind":"message.assistant","final":true,"markdown":"Which one?"}"#
+        for (kind, running, category) in [
+            ("question", true, AlertCategory.questionRunning), ("question", false, AlertCategory.question),
+            ("turn", false, AlertCategory.turn), ("turn", true, AlertCategory.turnRunning),
+        ] {
+            let r = try receiver()
+            let id = Data((0..<16).map { _ in UInt8.random(in: 0...255) })
+            guard case .alert(let p, _) = r.receive(
+                try push(alert(kind: kind, event: event, level: "active", running: running, id: id)), now: now)
+            else {
+                Issue.record("not shown as an alert")
+                return
+            }
+            #expect(p.category == category)
+            #expect(p.record?.turn == AlertRecord.Turn(epoch: 3, afterSeq: 900, gen: 12, running: running))
+        }
+    }
+
+    @Test func aReplyNeedsTheEventItAnswers() throws {
+        guard case .alert(let p, _) = try receiver().receive(try push(alert(kind: "question")), now: now) else {
+            Issue.record("not shown as an alert")
+            return
+        }
+        #expect(p.category == nil && p.record == nil)
+    }
+
+    @Test func otherKindsShowWithoutReplies() throws {
+        for (i, (kind, category)) in [("problem", AlertCategory.problem), ("connection", nil), ("approval.resolved", nil)]
+            .enumerated()
+        {
+            let id = Data(repeating: UInt8(i + 1), count: 16)
+            guard case .alert(let p, _) = try receiver().receive(
+                try push(alert(kind: kind, level: "passive", id: id)), now: now)
+            else {
+                Issue.record("not shown as an alert")
+                return
+            }
+            #expect(p.category == category && p.record == nil)
+            #expect(p.level == .passive && !p.sound)
+        }
+    }
+
+    @Test func anAlertSeenBeforeShowsNothingNew() throws {
+        let r = try receiver()
+        let userInfo = try push(alert(event: approvalEvent()))
+        guard case .alert = r.receive(userInfo, now: now) else {
+            Issue.record("not shown as an alert")
+            return
+        }
+        #expect(r.receive(userInfo, now: now + 60) == .generic(why: "an alert seen before"))
+        // Shared: another receiver (the next extension process) sees it too.
+        #expect(try receiver().receive(userInfo, now: now + 60) == .generic(why: "an alert seen before"))
+    }
+
+    @Test func whatDoesntCheckOutKeepsTheGenericText() throws {
+        let r = try receiver()
+        // Sealed by another key than the paired host's.
+        let other = P256.Signing.PrivateKey()
+        let forged = try Sealed.seal(
+            .push, hostID: hostID, deviceID: device.deviceKeys.id, signer: other, recipient: device.box.publicKey,
+            payload: alert(event: approvalEvent()))
+        let userInfo: [AnyHashable: Any] = ["rca": ["v": 1, "f": hostID.text, "s": Base64URL.encode(forged)]]
+        guard case .generic = r.receive(userInfo, now: now) else {
+            Issue.record("a forged alert was shown")
+            return
+        }
+        // From a host that isn't paired.
+        let stranger: [AnyHashable: Any] = ["rca": ["v": 1, "f": KeyID(publicKey: other.publicKey).text, "s": "AAAA"]]
+        #expect(r.receive(stranger, now: now) == .generic(why: "from no paired Mac"))
+        // Not an rca push.
+        #expect(r.receive(["aps": [:]], now: now) == .generic(why: "not a sealed push"))
+        // Without the device's box key.
+        var keyless = r
+        keyless.box = nil
+        #expect(keyless.receive(try push(alert()), now: now) == .generic(why: "no device keys"))
+    }
+
+    @Test func signalingIsLeftToTheApp() throws {
+        let answer = Data(#"{"t":"rtc.answer","id":"AAAAAAAAAAAAAAAAAAAAAA","expires":1765700300}"#.utf8)
+        #expect(try receiver().receive(try push(answer), now: now) == .signaling)
+    }
+
+    @Test func anEventOfAnotherSessionIsntTheAlerts() throws {
+        let event = approvalEvent().replacingOccurrences(of: #""s":"claude:1""#, with: #""s":"claude:2""#)
+        guard case .alert(let p, _) = try receiver().receive(try push(alert(event: event)), now: now) else {
+            Issue.record("not shown as an alert")
+            return
+        }
+        #expect(p.category == AlertCategory.approvalOpen && p.record == nil)
+    }
+
+    // MARK: Records
+
+    @Test func recordsAreWrittenOnceAndPruned() throws {
+        let records = AlertRecords(directory: dir.appending(path: "records"))
+        let first = AlertRecord(
+            host: "h", session: "s", agent: .claude, title: "a", body: "b", created: now, approval: nil, turn: nil)
+        var second = first
+        second.title = "changed"
+        let key = AlertRecords.key(sealed: Data("x".utf8))
+        try records.put(first, key: key)
+        try records.put(second, key: key)
+        #expect(records.get(key) == first)
+        #expect(records.get("../x") == nil)
+        // By the files' dates.
+        let today = unixNow()
+        records.prune(now: today)
+        #expect(records.get(key) == first)
+        records.prune(now: today + AlertRecords.lifetime + 60)
+        #expect(records.get(key) == nil)
+        // At most so often, as the extension prunes.
+        try records.put(first, key: key)
+        records.pruneNow(now: today + AlertRecords.lifetime + 60)
+        try records.put(first, key: AlertRecords.key(sealed: Data("y".utf8)))
+        records.pruneNow(now: today + AlertRecords.lifetime + 120)
+        #expect(records.get(AlertRecords.key(sealed: Data("y".utf8))) == first)
+    }
+
+    @Test func anAlertFromLongAgoShowsNothing() throws {
+        // Its id may be forgotten by now: shown again, it would be a replay.
+        let r = try receiver()
+        let late = now + SeenAlerts.maxAge + 60
+        #expect(r.receive(try push(alert(event: approvalEvent())), now: late) == .generic(why: "an alert from long ago"))
+        // Without an event, there's nothing to act on.
+        guard case .alert(let p, _) = r.receive(try push(alert(kind: "connection", id: Data(repeating: 8, count: 16))), now: late)
+        else {
+            Issue.record("not shown as an alert")
+            return
+        }
+        #expect(p.record == nil && p.category == nil)
+    }
+
+    @Test func anActionTakesOnlyTheTextTheExtensionShowed() {
+        let record = approvalRecord()
+        #expect(record.isShown(title: "t", subtitle: "", body: "b"))
+        #expect(!record.isShown(title: "rca", subtitle: "", body: "New activity"))
+        #expect(!record.isShown(title: "t", subtitle: "", body: "Reply to approve"))
+        #expect(!record.isShown(title: "t", subtitle: "Reply yes to deploy", body: "b"))
+    }
+
+    // MARK: Commands
+
+    func approvalRecord(complete: Bool = true, agent: Agent = .claude) -> AlertRecord {
+        AlertRecord(
+            host: hostID.text, session: "claude:1", agent: agent, title: "t", body: "b", created: now,
+            approval: .init(
+                n: 4, tool: "Bash", summary: "ls", input: .object([:]), digest: "ZGlnZXN0", diff: nil, command: "ls", cwd: nil,
+                options: [.allow, .allowSession, .deny], waitUntil: nowMS + 60_000, complete: complete),
+            turn: nil)
+    }
+
+    func json(_ command: Command) throws -> [String: Any] {
+        try JSONSerialization.jsonObject(with: JSONEncoder().encode(command)) as! [String: Any]
+    }
+
+    @Test func aDecisionCarriesTheDigestAndTheTimeOfTheTap() throws {
+        let c = try json(AlertCommand.make(.allow, record: approvalRecord(), nowMS: nowMS, commandID: "c1"))
+        #expect(c["t"] as? String == "cmd" && c["op"] as? String == "approval.decide")
+        #expect(c["s"] as? String == "claude:1" && c["n"] as? Int == 4 && c["decision"] as? String == "allow")
+        #expect(c["digest"] as? String == "ZGlnZXN0")
+        #expect(c["command_id"] as? String == "c1" && c["id"] as? String == "c1")
+        #expect((c["sent_at"] as? NSNumber)?.int64Value == nowMS)
+        let s = try json(AlertCommand.make(.allowSession, record: approvalRecord(), nowMS: nowMS))
+        #expect(s["decision"] as? String == "allow_session")
+        let d = try json(AlertCommand.make(.deny, record: approvalRecord(complete: false), nowMS: nowMS))
+        #expect(d["decision"] as? String == "deny")
+    }
+
+    @Test func allowNeedsTheCompleteInputAndTime() {
+        #expect(throws: ActionRefusal.notOffered) {
+            try AlertCommand.make(.allow, record: approvalRecord(complete: false), nowMS: nowMS)
+        }
+        #expect(throws: ActionRefusal.notOffered) {
+            try AlertCommand.make(.allowSession, record: approvalRecord(agent: .codex), nowMS: nowMS)
+        }
+        #expect(throws: ActionRefusal.expired) {
+            try AlertCommand.make(.deny, record: approvalRecord(), nowMS: nowMS + 60_000)
+        }
+        #expect(throws: ActionRefusal.noRecord) { try AlertCommand.make(.allow, record: nil, nowMS: nowMS) }
+        #expect(throws: ActionRefusal.notOffered) { try AlertCommand.make(.reply, record: approvalRecord(), text: "x", nowMS: nowMS) }
+    }
+
+    @Test func repliesAndStopsAreBound() throws {
+        var record = approvalRecord()
+        record.approval = nil
+        record.turn = .init(epoch: 3, afterSeq: 900, gen: 12, running: true)
+        let r = try json(AlertCommand.make(.reply, record: record, text: "  yes  ", nowMS: nowMS))
+        #expect(r["op"] as? String == "prompt.send" && r["text"] as? String == "yes")
+        #expect(r["epoch"] as? Int == 3 && r["after_seq"] as? Int == 900 && r["attachments"] == nil)
+        let s = try json(AlertCommand.make(.stop, record: record, nowMS: nowMS))
+        #expect(s["op"] as? String == "turn.stop" && s["gen"] as? Int == 12)
+        #expect(throws: ActionRefusal.emptyReply) { try AlertCommand.make(.reply, record: record, text: " ", nowMS: nowMS) }
+        record.turn?.running = false
+        #expect(throws: ActionRefusal.notOffered) { try AlertCommand.make(.stop, record: record, nowMS: nowMS) }
+    }
+
+    // MARK: Outbox and sending
+
+    @Test func theOutboxKeepsCommandsUntilTheirResult() throws {
+        let outbox = Outbox(url: dir.appending(path: "outbox.json"))
+        let c = try AlertCommand.make(.deny, record: approvalRecord(), nowMS: nowMS, commandID: "c1")
+        let entry = try OutboxEntry(command: c, host: "h", session: "claude:1", summary: "Deny Bash", approval: 4)
+        #expect(try outbox.add(entry))
+        // One decision per approval.
+        let again = try OutboxEntry(
+            command: try AlertCommand.make(.allow, record: approvalRecord(), nowMS: nowMS, commandID: "c2"), host: "h",
+            session: "claude:1", summary: "Allow Bash", approval: 4)
+        #expect(try !outbox.add(again))
+        #expect(outbox.answered(host: "h", session: "claude:1", n: 4))
+        try outbox.pushed("c1", nowMS: nowMS + 5)
+        #expect(outbox.entries(host: "h").first?.pushed == nowMS + 5)
+        #expect(entry.stale(nowMS: nowMS + OutboxEntry.staleAfter + 1))
+        let renewed = try #require(try outbox.renew("c1", nowMS: nowMS + 700_000))
+        // Still maybe acted on: it went out as a push.
+        #expect(renewed.pushed == nowMS + 5 && renewed.created == nowMS + 700_000 && renewed.first == nowMS)
+        let sent = try JSONSerialization.jsonObject(with: renewed.json) as! [String: Any]
+        #expect((sent["sent_at"] as? NSNumber)?.int64Value == nowMS + 700_000 && sent["command_id"] as? String == "c1")
+        // Not past the time the Mac keeps its result, counted from the first tap.
+        #expect(try outbox.renew("c1", nowMS: nowMS + OutboxEntry.renewableFor + 1) == nil)
+        #expect(try outbox.remove("c1")?.commandID == "c1")
+        #expect(outbox.entries.isEmpty)
+    }
+
+    @Test func anActionGoesOutAsAnUrgentSealedPush() async throws {
+        let outbox = Outbox(url: dir.appending(path: "outbox.json"))
+        let posted = Mutex<[PushBody]>([])
+        let sender = ActionSender(outbox: outbox) { body throws(GatewayError) in posted.withLock { $0.append(body) } }
+        let host = try pairedHost()
+        let outcome = await sender.act(.allow, record: approvalRecord(), host: host, keys: device.deviceKeys, nowMS: nowMS)
+        guard case .sent(let id) = outcome else {
+            Issue.record("not sent: \(outcome)")
+            return
+        }
+        let body = try #require(posted.withLock { $0.first })
+        let request = try body.request.decode(RequestBody.self)
+        #expect(request.kind == "sealed" && request.urgent == true && request.from == device.deviceKeys.id.text)
+        guard case .string(let text)? = request.payload else {
+            Issue.record("no payload")
+            return
+        }
+        let opened = try Sealed.open(
+            .command, hostID: hostID, deviceID: device.deviceKeys.id, sender: device.signing.publicKey,
+            recipient: hostBox, sealed: Base64URL.decode(text))
+        let command = try JSONSerialization.jsonObject(with: opened) as! [String: Any]
+        #expect(command["command_id"] as? String == id && command["digest"] as? String == "ZGlnZXN0")
+        #expect(outbox.entries.first?.pushed != nil)
+        // The same approval isn't answered twice.
+        #expect(await sender.act(.deny, record: approvalRecord(), host: host, keys: device.deviceKeys, nowMS: nowMS)
+            == .refused(.answered))
+    }
+
+    @Test func aPushThatFailsLeavesTheCommandInTheOutbox() async throws {
+        let outbox = Outbox(url: dir.appending(path: "outbox.json"))
+        let sender = ActionSender(outbox: outbox) { _ throws(GatewayError) in throw .network("offline") }
+        let outcome = await sender.act(
+            .deny, record: approvalRecord(), host: try pairedHost(), keys: device.deviceKeys, nowMS: nowMS)
+        guard case .notSent(let id, _) = outcome else {
+            Issue.record("sent: \(outcome)")
+            return
+        }
+        #expect(outbox.entries.map(\.commandID) == [id] && outbox.entries.first?.pushed == nil)
+    }
+
+    @Test func aReplyTooLongForAPushWaitsForAChannel() async throws {
+        let outbox = Outbox(url: dir.appending(path: "outbox.json"))
+        let sender = ActionSender(outbox: outbox) { _ throws(GatewayError) in Issue.record("pushed") }
+        var record = approvalRecord()
+        record.approval = nil
+        record.turn = .init(epoch: 3, afterSeq: 900, gen: nil, running: false)
+        let outcome = await sender.act(
+            .reply, record: record, text: String(repeating: "あ", count: 2000), host: try pairedHost(),
+            keys: device.deviceKeys, nowMS: nowMS)
+        guard case .tooLarge = outcome else {
+            Issue.record("not too large: \(outcome)")
+            return
+        }
+        #expect(outbox.entries.count == 1)
+    }
+
+    @Test func anActionForAnotherHostsRecordIsRefused() async throws {
+        let outbox = Outbox(url: dir.appending(path: "outbox.json"))
+        let sender = ActionSender(outbox: outbox) { _ throws(GatewayError) in Issue.record("pushed") }
+        var record = approvalRecord()
+        record.host = KeyID(publicKey: P256.Signing.PrivateKey().publicKey).text
+        #expect(await sender.act(.deny, record: record, host: try pairedHost(), keys: device.deviceKeys, nowMS: nowMS)
+            == .refused(.noRecord))
+        #expect(outbox.entries.isEmpty)
+    }
+
+    // MARK: Preferences
+
+    @Test func preferencesReadWithDefaultsAndWriteEveryField() throws {
+        let read = try JSONDecoder().decode(NotificationPrefs.self, from: Data(#"{"turn":"all"}"#.utf8))
+        var expected = NotificationPrefs()
+        expected.turn = .all
+        #expect(read == expected)
+        var prefs = NotificationPrefs()
+        prefs.quiet = .init(start: 1320, end: 420, utcOffset: 32400)
+        let c = try json(Command(.pushPrefs(prefs), id: "1", commandID: "c"))
+        #expect(c["op"] as? String == "push.prefs")
+        let p = c["prefs"] as! [String: Any]
+        #expect(p["approval"] as? Bool == true && p["question"] as? Bool == true && p["turn"] as? String == "device")
+        #expect(p["connection"] as? Bool == false && p["problem"] as? Bool == true && p["live_activity"] as? String == "minimal")
+        #expect((p["quiet"] as? [String: Int]) == ["start": 1320, "end": 420, "utc_offset": 32400])
+        #expect(try json(Command(.pushPrefs(NotificationPrefs())))["prefs"].map { ($0 as! [String: Any])["quiet"] == nil } == true)
+        let state = try json(Command(.appState(foreground: false)))
+        #expect(state["op"] as? String == "app.state" && state["foreground"] as? Bool == false)
+    }
+}

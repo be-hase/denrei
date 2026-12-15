@@ -35,6 +35,16 @@ final class HostConnection: Identifiable {
     var addressesAcked: (([(slot: String, gen: UInt64)]) -> Void)?
     /// The internet path, when the build has a gateway.
     var internet: InternetPath?
+    /// The device outbox: its commands for this host go out after `caught_up`, and leave it
+    /// once their result is seen.
+    var outbox: Outbox?
+    /// The notification preferences this device wants, and those this host last stored:
+    /// sent after `caught_up` when they differ.
+    var preferences: (() -> (wanted: NotificationPrefs, stored: NotificationPrefs?))?
+    /// The host stored these preferences (`nil`: unknown, while some are out).
+    var preferencesStored: ((NotificationPrefs?) -> Void)?
+    /// The host refused a command from the outbox.
+    var outboxRefused: ((OutboxEntry, CommandResult) -> Void)?
     typealias Connect = (PairedHost, DeviceKeys, Hello, @escaping @Sendable (InternetProgress) -> Void) async throws(
         ConnectionError
     ) -> ChannelSession.Connected
@@ -45,7 +55,10 @@ final class HostConnection: Identifiable {
     private let keys: DeviceKeys
     private var session: ChannelSession?
     private var loop: Task<Void, Never>?
-    private var pending: [String: CheckedContinuation<CommandResult, any Error>] = [:]
+    /// Commands waiting for their result, by id; `attempt` tells a retry of the same command
+    /// from an earlier try.
+    private var pending: [String: (attempt: UInt64, waiter: CheckedContinuation<CommandResult, any Error>)] = [:]
+    private var attempts: UInt64 = 0
     private var hostCursor: Int64?
     /// Between `welcome` and `caught_up`: events are history and don't change state.
     private var replaying = false
@@ -58,9 +71,19 @@ final class HostConnection: Identifiable {
 
     /// How long a command waits for its result.
     private static let resultTimeout: Duration = .seconds(30)
+    /// How long a channel may take to tell the host the app left the foreground.
+    private static let drainTime: Duration = .seconds(2)
     /// An address the host hasn't acknowledged is offered again this often over a channel.
     private static let offerAgain: Duration = .seconds(300)
     private var offering = false
+    private var flushing = false
+    /// The outbox changed during a flush: another one follows.
+    private var flushAgain = false
+    private var sendingPrefs = false
+    /// The generation whose channel is telling the host the app left the foreground: its
+    /// reader stays (ignoring what comes) until that is written, as stopping it closes the
+    /// channel.
+    private var draining: Int?
     /// Host details from the channel couldn't be stored, and were rolled back.
     private var unstored = false
 
@@ -94,19 +117,38 @@ final class HostConnection: Identifiable {
         loop = Task { await run(generation) }
     }
 
-    /// Closes the connection (the app went to the background, or the host was removed).
-    func stop() {
+    /// Closes the connection (the app went to the background, or the host was removed). The
+    /// task ends once the host was told and the channel closed.
+    @discardableResult
+    func stop() -> Task<Void, Never>? {
         wanted = false
         lastSend = nil
-        generation += 1
-        loop?.cancel()
+        let reader = loop
         loop = nil
-        if let session { Task { await session.close() } }
+        var closing: Task<Void, Never>?
+        if let session {
+            // Alerts reach the device again once the host has this (or the channel closed).
+            let drained = generation
+            draining = drained
+            closing = Task {
+                await withDeadline(Self.drainTime, fallback: ()) {
+                    try? await session.send(Command(.appState(foreground: false)))
+                    try? await session.flush()
+                }
+                reader?.cancel()
+                await session.close()
+                if self.draining == drained { self.draining = nil }
+            }
+        } else {
+            reader?.cancel()
+        }
+        generation += 1
         session = nil
         failPending(ConnectionError.closed)
         state = .offline
         path = nil
         note = nil
+        return closing
     }
 
     private func current(_ generation: Int) -> Bool {
@@ -286,6 +328,13 @@ final class HostConnection: Identifiable {
         }
         defer { reoffer.cancel() }
         for try await data in session.messages {
+            if draining == generation, !Task.isCancelled {
+                // Only results of outbox commands: one sent as a push is confirmed once, here.
+                if case .result(let r)? = try? ServerMessage(json: data), let id = r.id ?? (r.commandID.isEmpty ? nil : r.commandID) {
+                    settled(id, r)
+                }
+                continue
+            }
             guard current(generation) else { throw ConnectionError.closed }
             handle(data)
             try endIfUnstored(&online)
@@ -353,14 +402,21 @@ final class HostConnection: Identifiable {
             replaying = false
             for model in sessions.values { model.caughtUp() }
             offerAddress()
+            flushOutbox()
+            // Every channel: one the host took earlier may have been overtaken by another.
+            sendPreferences(always: true)
         case .host(let update):
             // A device was revoked at the Mac (its tags change), or the Mac app has a new
             // address for this device.
             let (push, changed) = applyHostDetails(discoveryKey: update.discoveryKey, push: update.push)
             acknowledge(stored(push, changed: changed))
         case .result(let r):
-            if let id = r.id, let waiter = pending.removeValue(forKey: id) {
+            if let id = r.id, let waiter = pending.removeValue(forKey: id)?.waiter {
                 waiter.resume(returning: r)
+            } else if let id = r.id ?? (r.commandID.isEmpty ? nil : r.commandID) {
+                // The result of a command sent from a notification as a sealed push, given
+                // once after `caught_up`: it names the command by `command_id` only.
+                settled(id, r)
             }
         case .unknown:
             break
@@ -448,6 +504,100 @@ final class HostConnection: Identifiable {
         }
     }
 
+    // MARK: Outbox and preferences
+
+    /// Sends the outbox's commands for this host, in order, each with its own command id:
+    /// the host runs a command once, however it arrives. Those older than the host takes
+    /// wait for the user to send them again or discard them.
+    func flushOutbox() {
+        guard let outbox, state == .online else { return }
+        guard !flushing else {
+            flushAgain = true
+            return
+        }
+        let due = outbox.entries(host: id).filter { !$0.stale(nowMS: Date.now.unixMilliseconds) }.map(\.commandID)
+        guard !due.isEmpty else { return }
+        flushing = true
+        flushAgain = false
+        Task { [weak self] in
+            for commandID in due {
+                guard let self else { return }
+                // As the outbox has it when its turn comes: discarded, settled, gone stale or
+                // sent again meanwhile.
+                let current: @MainActor () -> Data? = { [id] in
+                    outbox.entries(host: id)
+                        .first { $0.commandID == commandID && !$0.stale(nowMS: Date.now.unixMilliseconds) }?.json
+                }
+                // Written: from now on it may have run (sent, not confirmed).
+                let written: @MainActor () -> Void = {
+                    if outbox.entries.first(where: { $0.commandID == commandID })?.pushed == nil {
+                        try? outbox.pushed(commandID, nowMS: Date.now.unixMilliseconds)
+                    }
+                }
+                do {
+                    settled(commandID, try await send(json: current, id: commandID, written: written))
+                } catch is Skipped {
+                    continue
+                } catch {
+                    // The channel ended, or no result came: the rest wait for the next flush.
+                    Log.shared.add("host \(id.prefix(6)): outbox not sent: \(error)")
+                    break
+                }
+            }
+            guard let self else { return }
+            flushing = false
+            if flushAgain {
+                flushAgain = false
+                flushOutbox()
+            }
+        }
+    }
+
+    /// An outbox command that wasn't there any more when its turn came.
+    private struct Skipped: Error {}
+
+    /// A command from the outbox has its result.
+    private func settled(_ commandID: String, _ result: CommandResult) {
+        guard let entry = try? outbox?.remove(commandID) else { return }
+        if result.ok {
+            Log.shared.add("host \(id.prefix(6)): \(entry.summary) done")
+        } else {
+            Log.shared.add("host \(id.prefix(6)): \(entry.summary) refused (\(result.code ?? "error"))")
+            outboxRefused?(entry, result)
+        }
+    }
+
+    /// Gives the host this device's notification preferences if it stored others, or
+    /// `always`.
+    func sendPreferences(always: Bool = false) {
+        guard let (wanted, stored) = preferences?(), always || wanted != stored, !sendingPrefs, state == .online else {
+            return
+        }
+        sendingPrefs = true
+        // Until the result comes, the host may have these or the ones before: a channel that
+        // ends meanwhile leaves them to be sent again.
+        preferencesStored?(nil)
+        Task { [weak self] in
+            defer {
+                self?.sendingPrefs = false
+                // Changed again while these were out: the latest go too.
+                if let self, let now = preferences?().wanted, now != wanted { sendPreferences() }
+            }
+            do {
+                guard let result = try await self?.send(.pushPrefs(wanted)) else { return }
+                let stored = result.data.flatMap { data -> NotificationPrefs? in
+                    guard case .object(let fields) = data, let prefs = fields["prefs"],
+                          let json = try? JSONEncoder().encode(prefs)
+                    else { return nil }
+                    return try? JSONDecoder().decode(NotificationPrefs.self, from: json)
+                }
+                self?.preferencesStored?(stored ?? wanted)
+            } catch {
+                Log.shared.add("cannot give the Mac the notification preferences: \(error)")
+            }
+        }
+    }
+
     // MARK: Commands
 
     struct CommandFailed: Error, CustomStringConvertible {
@@ -459,36 +609,54 @@ final class HostConnection: Identifiable {
     /// Sends a command and waits for its result; throws when it fails or the connection ends.
     @discardableResult
     func send(_ op: Command.Op) async throws -> CommandResult {
-        guard let session, state == .online else { throw ConnectionError.notConnected }
         let command = Command(op)
-        let id = command.id ?? command.commandID
-        let result = try await withCheckedThrowingContinuation { (c: CheckedContinuation<CommandResult, any Error>) in
-            pending[id] = c
+        let json = try JSONEncoder().encode(command)
+        let result = try await send(json: { json }, id: command.id ?? command.commandID)
+        guard result.ok else { throw CommandFailed(code: result.code, message: result.message) }
+        return result
+    }
+
+    /// Sends a command as JSON, whose `id` is `id`, and waits for its result, ok or not. The
+    /// JSON is taken when the command's turn comes; without it, nothing is sent (`Skipped`).
+    private func send(
+        json: @escaping @MainActor () -> Data?, id: String, written: @escaping @MainActor () -> Void = {}
+    ) async throws -> CommandResult {
+        guard let session, state == .online else { throw ConnectionError.notConnected }
+        return try await withCheckedThrowingContinuation { (c: CheckedContinuation<CommandResult, any Error>) in
+            attempts += 1
+            let attempt = attempts
+            pending[id] = (attempt, c)
             // After the previous command, so a Stop never overtakes an instruction sent before it.
             let previous = lastSend
             lastSend = Task {
                 await previous?.value
                 // Given up meanwhile (timed out, or the connection stopped): not sent.
-                guard self.pending[id] != nil else { return }
+                guard self.pending[id]?.attempt == attempt else { return }
+                guard let json = json() else {
+                    self.pending.removeValue(forKey: id)?.waiter.resume(throwing: Skipped())
+                    return
+                }
                 do {
-                    try await session.send(command)
+                    try await session.send(json: json)
+                    written()
                 } catch {
-                    self.pending.removeValue(forKey: id)?.resume(throwing: error)
+                    guard self.pending[id]?.attempt == attempt else { return }
+                    self.pending.removeValue(forKey: id)?.waiter.resume(throwing: error)
                 }
             }
             Task {
                 try? await Task.sleep(for: Self.resultTimeout)
-                self.pending.removeValue(forKey: id)?.resume(throwing: ConnectionError.timeout("the result"))
+                // This try's, not a later one's of the same command.
+                guard self.pending[id]?.attempt == attempt else { return }
+                self.pending.removeValue(forKey: id)?.waiter.resume(throwing: ConnectionError.timeout("the result"))
             }
         }
-        guard result.ok else { throw CommandFailed(code: result.code, message: result.message) }
-        return result
     }
 
     private func failPending(_ error: any Error) {
         let waiters = pending
         pending.removeAll()
-        for (_, w) in waiters { w.resume(throwing: error) }
+        for (_, w) in waiters { w.waiter.resume(throwing: error) }
     }
 }
 

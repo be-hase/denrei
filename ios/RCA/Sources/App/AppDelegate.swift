@@ -14,8 +14,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         // the app below without permission to show notifications.
         application.registerForRemoteNotifications()
         // The Mac's answer to an internet attempt is also an alert ("Your Mac answered"),
-        // which a foreground app must not show.
+        // which a foreground app must not show; and actions on alerts come here, also when
+        // iOS launches the app in the background for them.
         UNUserNotificationCenter.current().delegate = self
+        model.notifier.start()
         return true
     }
 
@@ -44,7 +46,34 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     ) async -> UNNotificationPresentationOptions {
         let userInfo = notification.request.content.userInfo
         guard PushPayload(userInfo) != nil else { return [.banner, .list] }
+        // An alert the extension verified: shown, as it may have left before the Mac saw
+        // this app in the foreground, or it withdraws one already shown.
+        // A withdrawal (passive) corrects the list quietly.
+        if userInfo[AlertRecords.shownKey] as? Bool == true {
+            return notification.request.content.interruptionLevel == .passive ? [.list] : [.banner, .list]
+        }
         _ = await model.push.received(userInfo)
         return []
+    }
+
+    /// An action on a notification, or a tap on it. Actions that act don't open the app
+    /// (docs/spec/07-ios-app.md#lifecycle): iOS runs the app in the background for them.
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+        let content = response.notification.request.content
+        let userInfo = content.userInfo
+        switch response.actionIdentifier {
+        case UNNotificationDismissActionIdentifier:
+            return
+        case UNNotificationDefaultActionIdentifier, AlertAction.open.rawValue:
+            // Opens the Mac it came from.
+            if case .sealed(let from, _)? = PushPayload(userInfo), model.host(from) != nil { model.openHost = from }
+        default:
+            guard let action = AlertAction(rawValue: response.actionIdentifier) else { return }
+            let text = (response as? UNTextInputNotificationResponse)?.userText
+            let model = model
+            await withDeadline(PushService.backgroundBudget, fallback: ()) {
+                await model.notifier.perform(action, content: content, text: text, model: model)
+            }
+        }
     }
 }

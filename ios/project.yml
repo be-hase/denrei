@@ -28,6 +28,8 @@ targets:
       - RCA/Resources
     dependencies:
       - package: RCAKit
+      - target: RCANotificationService
+      - target: RCANotificationContent
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(RCA_BUNDLE_PREFIX)
@@ -59,6 +61,70 @@ targets:
         # Set by Config/Debug.xcconfig and Config/Release.xcconfig.
         RCAPushEnvironment: $(RCA_PUSH_ENVIRONMENT)
         RCAGatewayURL: $(RCA_GATEWAY_URL)
+        # Shared with the extensions (Config/Base.xcconfig).
+        RCAAppGroup: $(RCA_APP_GROUP)
+        RCAKeychainGroup: $(RCA_KEYCHAIN_GROUP)
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+  # Opens and checks each alert, and builds the notification (docs/spec/08-notifications.md).
+  RCANotificationService:
+    type: app-extension
+    platform: iOS
+    sources: [RCANotificationService]
+    dependencies:
+      - package: RCAKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(RCA_BUNDLE_PREFIX).NotificationService
+        PRODUCT_NAME: RCANotificationService
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_ENTITLEMENTS: RCANotificationService/RCANotificationService.entitlements
+        # Extensions run outside the app: the default isolation stays nonisolated.
+        SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
+    info:
+      path: RCANotificationService/Info.plist
+      properties:
+        CFBundleDisplayName: rca
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        RCAAppGroup: $(RCA_APP_GROUP)
+        RCAKeychainGroup: $(RCA_KEYCHAIN_GROUP)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.usernotifications.service
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService
+  # The expanded approval: the full command or diff, and the actions it offers.
+  RCANotificationContent:
+    type: app-extension
+    platform: iOS
+    sources: [RCANotificationContent]
+    dependencies:
+      - package: RCAKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(RCA_BUNDLE_PREFIX).NotificationContent
+        PRODUCT_NAME: RCANotificationContent
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_ENTITLEMENTS: RCANotificationContent/RCANotificationContent.entitlements
+    info:
+      path: RCANotificationContent/Info.plist
+      properties:
+        CFBundleDisplayName: rca
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        RCAAppGroup: $(RCA_APP_GROUP)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.usernotifications.content-extension
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationViewController
+          NSExtensionAttributes:
+            UNNotificationExtensionCategory: [RCA_APPROVAL, RCA_APPROVAL_OPEN]
+            UNNotificationExtensionInitialContentSizeRatio: 0.8
+            UNNotificationExtensionDefaultContentHidden: true
+            # The view scrolls: a long command or diff can be read in full before Allow.
+            UNNotificationExtensionUserInteractionEnabled: true
   RCATests:
     type: bundle.unit-test
     platform: iOS

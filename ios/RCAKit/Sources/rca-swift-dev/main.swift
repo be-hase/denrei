@@ -48,6 +48,21 @@
 //       line. Keeps a new address of the Mac app's (host.address) and an acknowledgement of
 //       the device's own (address.ack). Exits non-zero for a push that doesn't check out,
 //       an expired message, or one whose id it has seen.
+//   rca-swift-dev notify <push-json> --dir <dir>
+//       Handles an alert as the Notification Service Extension does: opens and checks it,
+//       keeps its id (<dir>/alerts-seen.json) and the verified record its actions act on
+//       (<dir>/alerts), and prints how it shows as one JSON line: title, body, thread,
+//       category, level, sound, key (the record's), the actions the Content Extension offers,
+//       and what the record binds them to (approval: n, digest, complete; turn: epoch,
+//       after_seq, running). Exits non-zero, printing {"generic": true, "why": ...}, when it
+//       would keep the gateway's generic text.
+//   rca-swift-dev act <push-json> <allow|allow_session|deny|reply|stop> --dir <dir>
+//                 [--text <reply>] [--gateway <url>]
+//       Takes an action on an alert that notify kept, as the app does: signs the command
+//       from the verified record (never from the push's text), keeps it in the device outbox
+//       (<dir>/outbox.json) and sends it as an urgent sealed push. Prints {"ok": true,
+//       "command_id": ...}; without --gateway, prints the request body for POST /v1/push
+//       instead. Exits non-zero when it is refused or not sent.
 //
 // Without --addr, the daemon is found with Bonjour, as the app finds it.
 
@@ -86,6 +101,9 @@ let usage = """
            rca-swift-dev push <message-json> --dir <dir> [--gateway <url>] [--urgent true|false]
                          [--address <body.sig>]
            rca-swift-dev receive <push-json> --dir <dir>
+           rca-swift-dev notify <push-json> --dir <dir>
+           rca-swift-dev act <push-json> <allow|allow_session|deny|reply|stop> --dir <dir>
+                         [--text <reply>] [--gateway <url>]
     """
 
 /// The device, as kept in <dir>/device.json: its keys, the host once paired, and its push
@@ -491,6 +509,10 @@ case "bind" where positional.count == 1:
                topic: options["topic"] ?? "com.example.rca")
 case "receive" where positional.count == 2:
     receive(positional[1], dir: dir)
+case "notify" where positional.count == 2:
+    notify(positional[1], dir: dir)
+case "act" where positional.count == 3:
+    await act(positional[1], action: positional[2], reply: options["text"], dir: dir, gateway: options["gateway"])
 default:
     fail(usage)
 }
