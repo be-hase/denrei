@@ -240,7 +240,7 @@ def switch_paths(daemon, gateway, dev_env, token):
     read_until(client, lambda l: l.startswith('{"welcome"'), "the welcome", seconds=40)
     hook(daemon, "UserPromptExpansion", {"command_name": "rca:on", "prompt": "/rca:on", "prompt_id": "p0"})
     hook(daemon, "UserPromptSubmit", {"prompt": "/rca:on", "prompt_id": "p0"})
-    seqs = []
+    seqs, finished = [], []
 
     def tools(names):
         for n in names:
@@ -253,6 +253,8 @@ def switch_paths(daemon, gateway, dev_env, token):
                 msg = json.loads(line)
                 if msg.get("t") == "event" and msg.get("s") == "claude:e2e-session":
                     seqs.append(msg["seq"])
+                    if msg.get("kind") == "tool.finished":
+                        finished.append(msg.get("tool_use_id"))
                 return done(msg)
             return False
         return pred
@@ -277,6 +279,7 @@ def switch_paths(daemon, gateway, dev_env, token):
     read_until(client, collect(lambda m: m.get("t") == "event" and m.get("tool_use_id") == "tlast"),
                "the last event")
     assert seqs == list(range(seqs[0], seqs[0] + len(seqs))), seqs
+    assert finished == [f"t{n}" for n in range(30)] + ["tlast"], finished
     log = daemon.log_text()
     assert log.count("device channel resumed") >= 2, log[-3000:]
     assert log.count("device connected") == handshakes + 1, "a handshake besides the first"

@@ -164,9 +164,21 @@ def resume_mid_stream(daemon, device):
     new connection, and every event arrives once, in order."""
     handshakes = daemon.log_text().count("device connected")
     client = spawn(device.connect_args() + ["--raw"], device.env)
-    read_until(client, device.connected, "the connection")
+    read_until(client, lambda l: l.startswith("connected to") and "/help" in l, "the welcome")
     hook(daemon, "UserPromptExpansion", {"command_name": "rca:on", "prompt": "/rca:on", "prompt_id": "p0"})
     hook(daemon, "UserPromptSubmit", {"prompt": "/rca:on", "prompt_id": "p0"})
+    seqs, tools, seen = [], [], {"resumed": False}
+
+    def session_event(line):
+        if line.startswith("{"):
+            msg = json.loads(line)
+            if msg.get("s") == "claude:e2e-session" and "seq" in msg:
+                seqs.append(msg["seq"])
+                return True
+        return False
+
+    # The device follows the session from here (it asked for no history).
+    read_until(client, session_event, "the session's first event")
 
     def command(text):
         client.stdin.write(text + "\n")
@@ -182,7 +194,6 @@ def resume_mid_stream(daemon, device):
             command("/resume")
     hook(daemon, "PostToolUse", {"tool_name": "Read", "tool_input": {"file_path": "/tmp/e2e-last"},
                                  "tool_use_id": "t-last"})
-    seqs, seen = [], {"resumed": False}
 
     def until_last(line):
         if not line.startswith("{"):
@@ -193,11 +204,14 @@ def resume_mid_stream(daemon, device):
             seen["resumed"] = True
         if msg.get("s") == "claude:e2e-session" and "seq" in msg:
             seqs.append(msg["seq"])
+            if msg.get("kind") == "tool.finished":
+                tools.append(msg.get("tool_use_id"))
             return seen["resumed"] and msg.get("tool_use_id") == "t-last"
         return False
 
     read_until(client, until_last, "the events after the resumption")
     assert seqs == list(range(seqs[0], seqs[0] + len(seqs))), seqs
+    assert tools == [f"t{n}" for n in range(30)] + ["t-last"], tools
     log = daemon.log_text()
     assert "device channel resumed" in log, log[-2000:]
     assert log.count("device connected") == handshakes + 1, "a handshake besides the first"

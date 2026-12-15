@@ -369,12 +369,20 @@ impl DeviceConn {
         match &self.pipe {
             // Room first, so a record is never sealed and then dropped by a cancelled caller.
             Some(pipe) => {
-                let permit = pipe
-                    .tx
-                    .reserve()
-                    .await
-                    .map_err(|_| anyhow::anyhow!("the connection closed"))?;
-                permit.send(self.channel.seal(plaintext)?);
+                let gone = match pipe.tx.reserve().await {
+                    Ok(permit) => {
+                        permit.send(self.channel.seal(plaintext)?);
+                        false
+                    }
+                    Err(_) => true,
+                };
+                // The transport is gone; the channel stays, and keeps the record.
+                if gone {
+                    self.pipe = None;
+                    if !plaintext.is_empty() {
+                        self.channel.seal(plaintext)?;
+                    }
+                }
             }
             // Kept, and sent again once the channel is resumed.
             None if !plaintext.is_empty() => {
@@ -426,9 +434,10 @@ impl DeviceConn {
         Ok(next_h)
     }
 
-    /// The next application message, or `None` once the transport ended. Without a
-    /// transport it waits forever. Cancel-safe while waiting; a due acknowledgement or
-    /// keepalive is written in full before reading on.
+    /// The next application message, or `None` once the transport ended; the channel stays,
+    /// for [`Self::resume`]. Without a transport it waits forever. An error ends the channel.
+    /// Cancel-safe while waiting; a due acknowledgement or keepalive is written in full
+    /// before reading on.
     pub async fn next(&mut self) -> anyhow::Result<Option<String>> {
         loop {
             let due = self.ack_due.unwrap_or(self.last_sent + KEEPALIVE);
@@ -442,11 +451,20 @@ impl DeviceConn {
                     continue;
                 }
             };
-            let frame = match frame {
-                Some(f) => f?,
-                None => return Ok(None),
+            let Some(Ok(frame)) = frame else {
+                self.pipe = None;
+                return Ok(None);
             };
-            if let Some(pt) = self.channel.open(&frame)?
+            let opened = match self.channel.open(&frame) {
+                Ok(o) => o,
+                // A record that isn't the daemon's ends the transport, not the channel.
+                Err(e) if e.is_unauthenticated() => {
+                    self.pipe = None;
+                    return Ok(None);
+                }
+                Err(e) => return Err(e.into()),
+            };
+            if let Some(pt) = opened
                 && !pt.is_empty()
             {
                 self.unacked += 1;

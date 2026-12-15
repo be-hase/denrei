@@ -1356,6 +1356,10 @@ pub trait ClientIo: Send {
     ) -> impl std::future::Future<Output = anyhow::Result<()>> + Send;
     /// The engine's number for the channel, once it has one.
     fn opened(&mut self, _engine_channel: u64) {}
+    /// For a channel that can move to another transport: counts the moves.
+    fn resumptions(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        None
+    }
     /// Sends `msg` and runs `then` once the client has it: for a device channel, once the
     /// device acknowledged it. If it never does (the channel ends first), `then` is dropped
     /// without running.
@@ -1719,6 +1723,30 @@ fn too_long(id: &str) -> bool {
     id.chars().count() > MAX_COMMAND_ID
 }
 
+/// Sends the stored results of the device's sealed commands that this channel hasn't sent.
+async fn send_sealed_results<I: ClientIo>(
+    engine: &SharedEngine,
+    client: &Client,
+    io: &mut I,
+    sent: &mut std::collections::HashSet<String>,
+) -> anyhow::Result<()> {
+    let Some(id) = &client.paired_id else {
+        return Ok(());
+    };
+    let results = lock(engine).sealed_results(id);
+    for r in results {
+        if !sent.insert(r.command_id.clone()) {
+            continue;
+        }
+        let (command_id, device_id) = (r.command_id.clone(), id.clone());
+        let engine = engine.clone();
+        let done = move || lock(&engine).sealed_result_sent(&device_id, &command_id);
+        io.send_then(&ServerMessage::Result(r), Box::new(done))
+            .await?;
+    }
+    Ok(())
+}
+
 /// Runs the application protocol for one client: `hello`, the welcome and backlog, then
 /// live events and commands (docs/spec/05-protocol.md#application-messages).
 pub async fn serve_client<I: ClientIo>(
@@ -1799,18 +1827,12 @@ pub async fn serve_client<I: ClientIo>(
         Box::new(move || lock(&caught_up).channel_caught_up(channel)),
     )
     .await?;
-    if let Some(id) = &client.paired_id {
-        // Results of commands the device sent as sealed pushes. Each is forgotten once the
-        // device has it; one the channel loses goes to the next channel.
-        let results = lock(&engine).sealed_results(id);
-        for r in results {
-            let (command_id, device_id) = (r.command_id.clone(), id.clone());
-            let engine = engine.clone();
-            let sent = move || lock(&engine).sealed_result_sent(&device_id, &command_id);
-            io.send_then(&ServerMessage::Result(r), Box::new(sent))
-                .await?;
-        }
-    }
+    // Results of commands the device sent as sealed pushes. Each is forgotten once the
+    // device has it; one the channel loses goes to the next channel. Those stored while the
+    // channel had no transport go out once it is resumed.
+    let mut results_sent = std::collections::HashSet::new();
+    send_sealed_results(&engine, &client, &mut io, &mut results_sent).await?;
+    let mut resumptions = io.resumptions();
     // An address the device hasn't acknowledged is offered again now and then.
     let mut offer_again = tokio::time::interval_at(
         tokio::time::Instant::now() + ADDRESS_OFFER_AGAIN,
@@ -1818,6 +1840,14 @@ pub async fn serve_client<I: ClientIo>(
     );
     loop {
         tokio::select! {
+            Some(Ok(())) = async {
+                match resumptions.as_mut() {
+                    Some(r) => Some(r.changed().await),
+                    None => std::future::pending().await,
+                }
+            } => {
+                send_sealed_results(&engine, &client, &mut io, &mut results_sent).await?;
+            }
             _ = offer_again.tick(), if client.paired_id.is_some() => {
                 let update = {
                     let mut e = lock(&engine);

@@ -27,8 +27,6 @@ pub struct Attach {
     pub release: oneshot::Sender<()>,
     /// The device's `next_d`: where the records sent again start.
     pub next: u64,
-    /// The host's `r4`, sent first.
-    pub r4: Vec<u8>,
 }
 
 /// The kept channels of the daemon.
@@ -48,6 +46,9 @@ struct Entry {
     attach: mpsc::Sender<Attach>,
     /// Since when it has no transport.
     detached_at: Option<Instant>,
+    /// A resumption moved it, and its task hasn't taken the new transport yet: the old one
+    /// ending meanwhile doesn't detach it.
+    adopting: bool,
     /// The number of the latest resumption answered, and of the latest that moved the
     /// channel: one answered before that can't move it any more.
     generation: u64,
@@ -101,6 +102,7 @@ impl Channels {
                 channel,
                 attach: attach_tx,
                 detached_at: None,
+                adopting: false,
                 generation: 0,
                 committed: 0,
                 _alive: alive_tx,
@@ -118,12 +120,25 @@ impl Channels {
         self.lock().by_id.remove(id);
     }
 
-    /// A resumption of channel `id` by `device` starts: the channel and the number of this
-    /// resumption. `None` if no such channel is kept.
-    pub fn answer(&self, id: &[u8; 16], device: &str) -> Option<(Arc<Mutex<Channel>>, u64)> {
+    /// A resumption of channel `id` starts, by the device `enrollment` names (still paired
+    /// with it: call it with the engine locked): the channel and the number of this
+    /// resumption. `None` if no such channel is kept; a channel of an earlier enrollment of
+    /// the device ends.
+    pub fn answer(
+        &self,
+        id: &[u8; 16],
+        enrollment: Enrollment<'_>,
+    ) -> Option<(Arc<Mutex<Channel>>, u64)> {
         let mut r = self.lock();
         let e = r.by_id.get_mut(id)?;
-        if e.device != device || e.detached_at.is_some_and(|t| t.elapsed() > RESUME_WINDOW) {
+        if e.device != enrollment.device {
+            return None;
+        }
+        if e.sign_key != enrollment.sign_key || e.added_at != enrollment.added_at {
+            r.by_id.remove(id);
+            return None;
+        }
+        if e.detached_at.is_some_and(|t| t.elapsed() > RESUME_WINDOW) {
             return None;
         }
         e.generation += 1;
@@ -132,14 +147,17 @@ impl Channels {
 
     /// Moves channel `id` to the transport in `attach`, if no resumption answered after
     /// `generation` has moved it already, the channel is kept and within its window, and it
-    /// was made with the device's current enrollment. Call it with the engine locked, after checking the device
-    /// is still paired with `enrollment`. Gives `attach` back otherwise.
+    /// was made with the device's current enrollment. Call it with the engine locked, after
+    /// checking the device is still paired with `enrollment`. Once all that holds, `confirm`
+    /// writes `r4` (before the channel's task can write anything there); if it can't, the
+    /// channel stays where it was. Gives `attach` back when the channel wasn't moved.
     pub fn commit(
         &self,
         id: &[u8; 16],
         generation: u64,
         enrollment: Enrollment<'_>,
         attach: Attach,
+        confirm: impl FnOnce() -> bool,
     ) -> Result<(), Attach> {
         let mut r = self.lock();
         let Some(e) = r.by_id.get_mut(id) else {
@@ -153,9 +171,13 @@ impl Channels {
         {
             return Err(attach);
         }
+        if e.attach.capacity() == 0 || e.attach.is_closed() || !confirm() {
+            return Err(attach);
+        }
         match e.attach.try_send(attach) {
             Ok(()) => {
                 e.detached_at = None;
+                e.adopting = true;
                 e.committed = generation;
                 Ok(())
             }
@@ -165,6 +187,18 @@ impl Channels {
         }
     }
 
+    /// Channel `id`'s task took the transport a resumption moved it to. False if the
+    /// channel was ended meanwhile.
+    pub fn attached(&self, id: &[u8; 16]) -> bool {
+        let mut r = self.lock();
+        let Some(e) = r.by_id.get_mut(id) else {
+            return false;
+        };
+        e.adopting = false;
+        e.detached_at = None;
+        true
+    }
+
     /// Channel `id` lost its transport. When the device now has more than
     /// [`MAX_DETACHED`] channels without one, the one that lost it first ends.
     pub fn detached(&self, id: &[u8; 16]) {
@@ -172,6 +206,10 @@ impl Channels {
         let Some(e) = r.by_id.get_mut(id) else {
             return;
         };
+        if e.adopting {
+            // The transport that ended is the old one: the channel has a new one already.
+            return;
+        }
         e.detached_at = Some(Instant::now());
         let device = e.device.clone();
         let mut waiting: Vec<([u8; 16], Instant)> = r
@@ -271,7 +309,6 @@ pub(crate) mod tests {
                 out,
                 release,
                 next: 0,
-                r4: Vec::new(),
             },
             released,
         )
@@ -282,37 +319,80 @@ pub(crate) mod tests {
         let channels = Channels::default();
         let (_, hc) = channel_pair();
         let mut m = channels.add([1; 16], enrollment("d"), Arc::new(Mutex::new(hc)));
-        assert!(channels.answer(&[1; 16], "other").is_none());
-        let (_, first) = channels.answer(&[1; 16], "d").unwrap();
-        let (_, second) = channels.answer(&[1; 16], "d").unwrap();
+        assert!(channels.answer(&[1; 16], enrollment("other")).is_none());
+        let (_, first) = channels.answer(&[1; 16], enrollment("d")).unwrap();
+        let (_, second) = channels.answer(&[1; 16], enrollment("d")).unwrap();
         let changed = Enrollment {
             added_at: 2,
             ..enrollment("d")
         };
         assert!(
             channels
-                .commit(&[1; 16], second, changed, attach().0)
+                .commit(&[1; 16], second, changed, attach().0, || true)
                 .is_err()
         );
         assert!(
             channels
-                .commit(&[1; 16], second, enrollment("d"), attach().0)
+                .commit(&[1; 16], second, enrollment("d"), attach().0, || true)
                 .is_ok()
         );
         assert!(m.attach.try_recv().is_ok());
         // The first one's late R3.
         assert!(
             channels
-                .commit(&[1; 16], first, enrollment("d"), attach().0)
+                .commit(&[1; 16], first, enrollment("d"), attach().0, || true)
                 .is_err()
         );
         // A later one still can.
-        let (_, third) = channels.answer(&[1; 16], "d").unwrap();
+        let (_, third) = channels.answer(&[1; 16], enrollment("d")).unwrap();
         assert!(
             channels
-                .commit(&[1; 16], third, enrollment("d"), attach().0)
+                .commit(&[1; 16], third, enrollment("d"), attach().0, || true)
                 .is_ok()
         );
+    }
+
+    #[tokio::test]
+    async fn a_device_paired_again_cant_resume_its_old_channels() {
+        let channels = Channels::default();
+        let (_, hc) = channel_pair();
+        let mut m = channels.add([1; 16], enrollment("d"), Arc::new(Mutex::new(hc)));
+        let again = Enrollment {
+            sign_key: b"new key",
+            ..enrollment("d")
+        };
+        assert!(channels.answer(&[1; 16], again).is_none());
+        assert!(m.alive.changed().await.is_err(), "ended");
+        assert!(channels.answer(&[1; 16], enrollment("d")).is_none());
+    }
+
+    #[tokio::test]
+    async fn the_old_transport_ending_after_a_move_leaves_the_channel_attached() {
+        let channels = Channels::default();
+        let (_, hc) = channel_pair();
+        let mut m = channels.add([1; 16], enrollment("d"), Arc::new(Mutex::new(hc)));
+        let (_, g) = channels.answer(&[1; 16], enrollment("d")).unwrap();
+        // R4 couldn't be written: nothing moves.
+        assert!(
+            channels
+                .commit(&[1; 16], g, enrollment("d"), attach().0, || false)
+                .is_err()
+        );
+        assert!(m.attach.try_recv().is_err());
+        channels.detached(&[1; 16]);
+        let (_, g) = channels.answer(&[1; 16], enrollment("d")).unwrap();
+        assert!(
+            channels
+                .commit(&[1; 16], g, enrollment("d"), attach().0, || true)
+                .is_ok()
+        );
+        // The channel's task notices the old transport's end before it takes the new one.
+        channels.detached(&[1; 16]);
+        assert_eq!(channels.counts(), (1, 0));
+        assert!(m.attach.try_recv().is_ok());
+        assert!(channels.attached(&[1; 16]));
+        channels.detached(&[1; 16]);
+        assert_eq!(channels.counts(), (1, 1));
     }
 
     #[tokio::test(start_paused = true)]
@@ -324,7 +404,7 @@ pub(crate) mod tests {
         assert!(!channels.expire(&[1; 16]));
         channels.detached(&[1; 16]);
         tokio::time::advance(RESUME_WINDOW + Duration::from_secs(1)).await;
-        assert!(channels.answer(&[1; 16], "d").is_none());
+        assert!(channels.answer(&[1; 16], enrollment("d")).is_none());
         assert!(channels.expire(&[1; 16]));
         assert!(m.alive.changed().await.is_err(), "ended");
     }

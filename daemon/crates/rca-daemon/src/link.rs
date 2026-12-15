@@ -16,7 +16,7 @@ use rca_proto::handshake::{
 };
 use rca_proto::ids::{Id, b64, encode_id, id_of, parse_pub, unb64};
 use rca_proto::{ProtoError, ServerMessage, fingerprint};
-use tokio::sync::{OwnedSemaphorePermit, mpsc, oneshot};
+use tokio::sync::{OwnedSemaphorePermit, mpsc, oneshot, watch};
 use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::channels::{Attach, Channels, Enrollment, Membership, RESUME_WINDOW};
@@ -324,14 +324,24 @@ impl PeerTask {
         let device_text = encode_id(&device_id);
         let mut n_h = [0u8; 32];
         rand_core::RngCore::fill_bytes(&mut OsRng, &mut n_h);
-        let answered = self
-            .ctx
-            .channels
-            .answer(&channel_id, &device_text)
-            .and_then(|(channel, generation)| {
-                let r = HostResume::respond(&lock_channel(&channel), r1, n_h).ok()?;
-                Some((channel, generation, r))
-            });
+        // Only for the device's current enrollment: a channel of an earlier one ends here.
+        let answered = {
+            let e = lock(&self.ctx.engine);
+            e.active_device(&device_text)
+                .filter(|_| !self.ctx.pairing.is_staged(&device_text))
+                .and_then(|d| {
+                    let enrollment = Enrollment {
+                        device: &device_text,
+                        sign_key: &d.sign_key,
+                        added_at: d.added_at,
+                    };
+                    self.ctx.channels.answer(&channel_id, enrollment)
+                })
+        }
+        .and_then(|(channel, generation)| {
+            let r = HostResume::respond(&lock_channel(&channel), r1, n_h).ok()?;
+            Some((channel, generation, r))
+        });
         let Some((channel, generation, (resumption, r2))) = answered else {
             self.send(abort("unknown channel")).await?;
             return Ok(Some(rx));
@@ -361,8 +371,11 @@ impl PeerTask {
             out: self.out.clone(),
             release,
             next,
-            r4,
         };
+        // R4 is written as part of the move, so it reaches the device however long the
+        // channel's task takes to come to the new transport.
+        let out = self.out.clone();
+        let confirm = move || out.try_send(Out::Frame(r4)).is_ok();
         // As for a new channel: a revocation either comes first, and the resumption is
         // refused, or finds the channel on this connection.
         let committed = {
@@ -380,7 +393,7 @@ impl PeerTask {
                     let ok = self
                         .ctx
                         .channels
-                        .commit(&channel_id, generation, enrollment, attach)
+                        .commit(&channel_id, generation, enrollment, attach, confirm)
                         .is_ok();
                     if ok {
                         if let Some(register) = self.register.take() {
@@ -503,8 +516,11 @@ impl PeerTask {
         // Confirmed by the writer right after the answer is written. If it isn't written in
         // time, or at all, dropping `enrolled` takes the enrollment back, and the answer is
         // never written later.
+        let channels = self.ctx.channels.clone();
         let confirm = move || {
             let mut en = enrolled;
+            // Channels of the enrollment this one replaces end.
+            channels.end_device(&en.rec.id);
             en.confirmed = true;
         };
         let written = io
@@ -716,6 +732,8 @@ pub struct ChannelIo {
     last_sent: Instant,
     /// Run once the peer acknowledges the record with that seq.
     on_ack: BTreeMap<u64, Box<dyn FnOnce() + Send>>,
+    /// Counts the resumptions, for the application protocol.
+    resumed: watch::Sender<u64>,
 }
 
 impl ChannelIo {
@@ -732,6 +750,7 @@ impl ChannelIo {
             ack_due: None,
             last_sent: Instant::now(),
             on_ack: BTreeMap::new(),
+            resumed: watch::Sender::new(0),
         }
     }
 
@@ -935,9 +954,15 @@ impl ChannelIo {
         }
     }
 
-    /// Takes the transport a resumption hands over: `r4`, then the records the device is
-    /// missing, byte for byte. The transport the channel had is let go. Never awaits.
+    /// Takes the transport a resumption hands over (which has `r4` already), and sends the
+    /// records the device is missing, byte for byte. The transport the channel had is let
+    /// go. Never awaits.
     fn adopt(&mut self, a: Attach) -> anyhow::Result<()> {
+        if let Some(m) = &self.member
+            && !m.membership.channels.attached(&m.membership.id)
+        {
+            bail!("the channel was ended");
+        }
         let records = self.channel().resend(a.next)?;
         let old = self.link.replace(Link {
             rx: a.rx,
@@ -945,11 +970,12 @@ impl ChannelIo {
             _release: Some(a.release),
         });
         self.backlog.clear();
-        self.backlog.push_back(Out::Frame(a.r4));
         self.backlog.extend(records.into_iter().map(Out::Frame));
         drop(old);
-        // The device learns this side's ack soon, from a record if not from the resent ones.
-        self.ack_due = Some(Instant::now());
+        // The device learns this side's ack soon, once its own acknowledgements had a chance
+        // to make room for an ack-only record.
+        self.ack_due = Some(Instant::now() + ACK_DELAY);
+        self.resumed.send_modify(|n| *n += 1);
         let acked = self.channel().peer_ack();
         while let Some(entry) = self.on_ack.first_entry() {
             if *entry.key() >= acked {
@@ -1073,6 +1099,10 @@ impl ClientIo for ChannelIo {
         if let Some(m) = &mut self.member {
             m.engine_channel = Some(engine_channel);
         }
+    }
+
+    fn resumptions(&self) -> Option<watch::Receiver<u64>> {
+        self.member.as_ref().map(|_| self.resumed.subscribe())
     }
 
     async fn recv(&mut self) -> anyhow::Result<Option<String>> {

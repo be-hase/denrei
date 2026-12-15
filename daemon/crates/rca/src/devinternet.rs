@@ -320,8 +320,7 @@ pub async fn connect(dir: &Path, token: &str, switch: Option<SocketAddr>) -> any
         tokio::select! {
             m = conn.next() => {
                 let Some(m) = m? else {
-                    println!("{}", json!({"closed": conn.transport()}));
-                    conn.drop_transport();
+                    println!("{}", json!({"closed": true}));
                     continue;
                 };
                 println!("{m}");
@@ -336,13 +335,23 @@ pub async fn connect(dir: &Path, token: &str, switch: Option<SocketAddr>) -> any
                     }
                     "/resume local" | "/resume internet" => {
                         let pipe = if line.trim().ends_with("local") {
-                            Pipe::tcp(addr).await?
+                            Pipe::tcp(addr).await
                         } else {
-                            open_attempt(&k, token, &mut lines).await?
+                            open_attempt(&k, token, &mut lines).await
                         };
-                        let kind = pipe.kind;
-                        let next = conn.resume(pipe).await?;
-                        println!("{}", json!({"resumed": kind, "next_h": next}));
+                        let resumed = match pipe {
+                            Ok(pipe) => {
+                                let kind = pipe.kind;
+                                conn.resume(pipe).await.map(|next| (kind, next))
+                            }
+                            Err(e) => Err(e),
+                        };
+                        match resumed {
+                            Ok((kind, next)) => {
+                                println!("{}", json!({"resumed": kind, "next_h": next}));
+                            }
+                            Err(e) => println!("{}", json!({"resume_failed": format!("{e:#}")})),
+                        }
                     }
                     // A push meanwhile (an acknowledgement of the reply address).
                     other if other.starts_with('{') => {}
