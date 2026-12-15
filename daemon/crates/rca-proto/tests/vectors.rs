@@ -13,8 +13,12 @@ use rca_proto::handshake::{
     Channel, DeviceAuth, DeviceHandshake, Ephemeral, HostCheck, HostHandshake, Mode, derive_keys,
     pairing_proof, verify_pairing_proof,
 };
-use rca_proto::ids::{encode_id, id_of, pub_bytes, sha256, verify};
+use rca_proto::ids::{b64, encode_id, id_of, pub_bytes, sha256, sign, unb64, verify};
 use rca_proto::local;
+use rca_proto::push::{
+    self, Address, BindingBody, CTX_ADDRESS, CTX_BINDING, CTX_REQUEST, Purpose, PushBody,
+    RequestBody, Signed,
+};
 use rca_proto::sealed::{self, Kind, box_public};
 use serde_json::{Value, json};
 
@@ -302,6 +306,114 @@ fn check_invalid_headers(v: &Value) {
     }
 }
 
+/// Gateway objects (docs/spec/04-transport.md#canonical-forms). The binding's Ed25519
+/// signature is deterministic; the P-256 ones are checked with verify.
+fn push_vectors() -> Value {
+    use ed25519_dalek::Signer as _;
+    let host = signing("host");
+    let device = signing("device");
+    let seed = bytes32("gateway");
+    let gateway = ed25519_dalek::SigningKey::from_bytes(&seed);
+    let k_bind = push::bind_key(&seed);
+    let token = hex(&bytes32("apns-token"));
+    let host_pub = b64(&pub_bytes(host.verifying_key()));
+    let t = 1_765_700_000u64;
+
+    let input =
+        push::challenge_input("sandbox", "example.rca.mac", &token, "mac", &host_pub, t).unwrap();
+    let c = push::challenge(&k_bind, &input);
+    let confirm = push::confirm_message(&c);
+    let confirm_sig = sign(&host, &confirm);
+
+    let binding_body = BindingBody {
+        v: 1,
+        token: token.clone(),
+        app: "mac".into(),
+        env: "sandbox".into(),
+        topic: "example.rca.mac".into(),
+        owner: host_pub.clone(),
+        issued: t,
+        expires: t + push::BINDING_LIFETIME,
+    };
+    let body = b64(&serde_json::to_vec(&binding_body).unwrap());
+    let binding = Signed {
+        sig: b64(&gateway
+            .sign(&[CTX_BINDING, body.as_bytes()].concat())
+            .to_bytes()),
+        body,
+    };
+    let renew = push::renew_message(&binding.sig, t + 60).unwrap();
+    let renew_sig = sign(&host, &renew);
+
+    let address = Address::issue(
+        &host,
+        binding.clone(),
+        device.verifying_key(),
+        Purpose::Peer,
+        7,
+        t + 30 * 86_400,
+    )
+    .unwrap();
+    let ticket = bytes32("ticket");
+    let pair_key = push::pair_push_key(&ticket);
+    let pair_address = Address::issue(
+        &host,
+        binding.clone(),
+        pair_key.verifying_key(),
+        Purpose::Pair,
+        8,
+        t + 300,
+    )
+    .unwrap();
+    let request = RequestBody {
+        address_sig: String::new(),
+        id: b64(&bytes32("request-id")[..16]),
+        kind: "sealed".into(),
+        urgent: Some(true),
+        from: Some(encode_id(&id_of(device.verifying_key()))),
+        expires: t + 600,
+        collapse: None,
+        alert: None,
+        payload: Some(Value::String(b64(b"sealed message"))),
+    };
+    let push_body = PushBody::new(&device, &address, request).unwrap();
+
+    // Checked as a reader would.
+    let opened = Address::open(&address).unwrap();
+    assert_eq!(opened.sender_key().unwrap(), *device.verifying_key());
+    let r: RequestBody = push_body
+        .request
+        .open(device.verifying_key(), CTX_REQUEST)
+        .unwrap();
+    assert_eq!(r.address_sig, address.sig);
+    let _: push::AddressBody = address.open(host.verifying_key(), CTX_ADDRESS).unwrap();
+
+    json!({
+        "gateway_seed": hex(&seed),
+        "gateway_public": hex(gateway.verifying_key().as_bytes()),
+        "k_bind": hex(&k_bind),
+        "challenge": {
+            "env": "sandbox", "topic": "example.rca.mac", "token": token, "app": "mac",
+            "owner": host_pub, "t": t,
+            "input": hex(&input), "c": hex(&c),
+            "confirm_message": hex(&confirm), "confirm_sig": b64(&confirm_sig),
+        },
+        "binding": serde_json::to_value(&binding).unwrap(),
+        "binding_json": String::from_utf8(unb64(&binding.body).unwrap()).unwrap(),
+        "renew": {"t": t + 60, "message": hex(&renew), "sig": b64(&renew_sig)},
+        "address": serde_json::to_value(&address).unwrap(),
+        "address_json": String::from_utf8(unb64(&address.body).unwrap()).unwrap(),
+        "pair_push": {
+            "ticket": hex(&ticket),
+            "secret": hex(&pair_key.to_bytes()),
+            "public": hex(&pub_bytes(pair_key.verifying_key())),
+        },
+        "pair_address": serde_json::to_value(&pair_address).unwrap(),
+        "push": serde_json::to_value(&push_body).unwrap(),
+        "request_json": String::from_utf8(unb64(&push_body.request.body).unwrap()).unwrap(),
+    })
+}
+
 fn build() -> Value {
     json!({
         "about": "rca/1 test vectors. Keys: secret = SHA-256(\"rca-test-vector/\" || label). ECDSA signatures here are deterministic (RFC 6979), but implementations may sign with random k: check them with verify, not by comparison. HPKE encapsulation is randomized: open the sealed vectors, don't recreate them.",
@@ -309,6 +421,7 @@ fn build() -> Value {
         "handshakes": [handshake(Mode::Device), handshake(Mode::Pairing)],
         "sealed": sealed_vectors(),
         "local": local_vectors(),
+        "push": push_vectors(),
     })
 }
 

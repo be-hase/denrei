@@ -177,6 +177,20 @@ The rate limit is 30 pushes per minute per token. Cloudflare's rate-limit bindin
 
 `GET /v1/healthz` answers `ok`.
 
+### Canonical forms
+
+What is signed or MACed, byte for byte. The vectors cover each ([05-protocol](05-protocol.md#test-vectors)).
+
+- **Signed objects.** Bindings, push addresses and push requests travel as `{"body": B, "sig": S}`, where `B` is the base64url text (no padding) of a UTF-8 JSON object and `S` the base64url signature. The signature covers the ASCII bytes of `B` as sent, after a context string: receivers verify before they decode `B`, and never re-encode it. Fields a reader doesn't know are ignored.
+- **Keys and tokens in bodies.** Public keys are base64url of the 65-byte SEC1 uncompressed point. APNs tokens are lowercase hex. Times are Unix seconds.
+- **Bindings.** `S = Ed25519(GATEWAY_KEY, "rca-binding/1" || B)`. The body is `{"v": 1, "token", "app", "env", "topic", "owner", "issued", "expires"}`, with `issued` the challenge's `t` and `expires = issued + 400 days`, so confirming the same challenge again returns the same bytes. Only the gateway checks this signature; the apps read the body for `expires` and pass the binding on as received.
+- **Length-prefixed strings.** `lp(x)` is the length of the UTF-8 bytes of `x` as a 2-byte big-endian number, then the bytes; `u64(t)` is `t` as 8 bytes big-endian.
+- **Challenges.** `K_bind = HKDF-SHA-256(salt = "rca-bind-key/1", ikm = the 32-byte Ed25519 seed of GATEWAY_KEY, info = "", 32)`, and `c = HMAC-SHA-256(K_bind, "rca-bind/1" || lp(env) || lp(topic) || lp(token) || lp(app) || lp(owner) || u64(t))`, with `owner` as the base64url text. The challenge push is `{"aps": {"content-available": 1}, "rca": {"v": 1, "bind": {"c": "<base64url>", "t": t}}}`.
+- **Bind requests.** `POST /v1/bind` takes `{"token", "app", "owner"}` and answers `202 {"ok": true}` once the challenge is sent. A renewal adds `"renew": {"binding": {...}, "t": t, "sig": Sign(owner, "rca-bind-renew/1" || lp(binding.sig) || u64(t))}`, with the current binding for the same token, app and owner, and `t` less than 10 minutes old. `POST /v1/bind/confirm` takes `{"token", "app", "owner", "t", "c", "sig"}` with `sig = Sign(owner, "rca-bind-confirm/1" || c)` over the 32 raw bytes of `c`, and answers `200 {"binding": {...}}`.
+- **Push addresses.** `S = Sign(owner, "rca-push-address/1" || B)`, with the body shown above (`binding` is the binding object as received).
+- **Push requests.** `S = Sign(sender, "rca-push-request/1" || B)`, with the fields in the table above. Absent optional fields are left out, not `null`.
+- `Sign` is P-256 ECDSA with SHA-256, 64 bytes `r || s` ([06-security](06-security.md#keys)).
+
 ### What the gateway checks, and what it can do
 
 - A push needs a binding, which only the token's app can get, and an address its owner signed for the sender. Knowing a token isn't enough to push to it, and a leaked address is useless without the sender's key.
