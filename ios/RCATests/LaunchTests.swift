@@ -68,6 +68,9 @@ struct LaunchTests {
         #expect(host.hostNotices.first?.level == .warn)
         host.dismissNotice(7)
         #expect(host.hostNotices.isEmpty)
+        // End taken again: until a new notice says it failed again, no longer flagged.
+        try await host.end(session: "claude:s")
+        #expect(host.sessions["claude:s"]?.stopFailed == false)
         // Disconnected (rc off), so not in welcome.launches, yet still running: End stays.
         #expect(host.launches["k9"] == nil && host.sessions["claude:r"]?.endable(in: host) == true)
     }

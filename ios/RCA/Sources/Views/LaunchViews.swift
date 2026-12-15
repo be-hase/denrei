@@ -162,15 +162,11 @@ struct NewSessionView: View {
                 // Reconnected after a failed load: try again.
                 if state == .online, loadError != nil { generation += 1 }
             }
-            .onChange(of: host.settledLaunch, initial: true) { _, settled in
+            .onChange(of: SettledShown(settled: host.settledLaunch, openable: settledOpenable), initial: true) { _, now in
                 // The answer to a launch whose wait was given up (also while this was closed):
                 // a send under way takes it when it ends. A launch not known here yet (the
                 // app restarted, the Mac not reached) waits until it can be opened.
-                guard let settled, !launching else { return }
-                if let id = settled.launch, host.launches[id] == nil,
-                   !host.sessions.values.contains(where: { $0.summary.launchID == id }) {
-                    return
-                }
+                guard let settled = now.settled, !launching, settled.launch == nil || now.openable else { return }
                 show(settled)
             }
             .onChange(of: selected) { _, c in
@@ -331,6 +327,17 @@ struct NewSessionView: View {
                 self.error = LaunchRefusal.text(error)
             }
         }
+    }
+
+    private struct SettledShown: Equatable {
+        var settled: SettledLaunch?
+        var openable: Bool
+    }
+
+    /// Whether the launch of a late acceptance can be opened: known as a launch or a session.
+    private var settledOpenable: Bool {
+        guard let id = host.settledLaunch?.launch else { return false }
+        return host.launches[id] != nil || host.sessions.values.contains { $0.summary.launchID == id }
     }
 
     /// The alert shown was acknowledged: what it showed is done with, and anything else to

@@ -36,6 +36,9 @@ final class SessionModel: Identifiable {
     private(set) var items: [TimelineItem] = []
     /// A launched session whose agent rca couldn't stop (`launch.stop_failed`).
     private(set) var stopFailed = false
+
+    /// An End was taken: a new `launch.stop_failed` says if it failed again.
+    func endTaken() { stopFailed = false }
     /// The open approval, if any (only the latest can be answered).
     private(set) var approval: Event.ApprovalRequest?
     /// How recent approvals were resolved, by number (a later `approval.resolved` for the

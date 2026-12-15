@@ -55,6 +55,8 @@ final class HostConnection: Identifiable {
     private func unseenHere(_ id: String) -> Bool { startedHere.contains(id) && !seenFailures.contains(id) }
     /// Launches shown ended only because nothing said otherwise (`acceptedLaunch`).
     private var inferredEnded: Set<String> = []
+    /// Replayed bindings of launches last seen starting: they started, whatever came next.
+    private var replayedBound: [String: Launch] = [:]
     /// The launch New session sent last, while its answer is unknown: kept here, beyond the
     /// sheet, so a new try reuses its command id.
     var unansweredLaunch: UnansweredLaunch? {
@@ -487,6 +489,7 @@ final class HostConnection: Identifiable {
             // The welcome lists the active ones; one missing has ended meanwhile, and the
             // replay may say how (`caughtUp` settles it otherwise).
             // A bound launch whose session is open but rc off isn't listed, yet still runs.
+            replayedBound = [:]
             welcomedLaunches = Set(w.launches.map(\.id))
                 .union(w.sessions.filter { $0.status != .closed }.compactMap(\.launchID))
             startedSinceWelcome = []
@@ -538,6 +541,12 @@ final class HostConnection: Identifiable {
             // Active when last seen, but not any more, and the replay didn't say how it ended.
             for (id, launch) in launches
             where launch.active && !welcomedLaunches.contains(id) && !startedSinceWelcome.contains(id) {
+                // One whose binding was replayed started: it has ended since.
+                if let bound = replayedBound[id] {
+                    launches[id] = bound
+                    launches[id]?.state = .ended
+                    continue
+                }
                 launches[id]?.state = launch.state == .starting ? .failed : .ended
                 if launch.state == .starting {
                     launches[id]?.reason = String(localized: "It ended while this device wasn't connected.")
@@ -857,7 +866,10 @@ final class HostConnection: Identifiable {
     private func applyLaunch(_ launch: Launch) {
         // Replayed history can't make a launch active: the welcome's snapshot is newer for
         // one it lists, and one it doesn't list has ended since.
-        if replaying, launch.active, !startedSinceWelcome.contains(launch.id) { return }
+        if replaying, launch.active, !startedSinceWelcome.contains(launch.id) {
+            if launch.state == .bound, launches[launch.id] != nil { replayedBound[launch.id] = launch }
+            return
+        }
         inferredEnded.remove(launch.id)
         if launch.state == .failed, unseenHere(launch.id), launches[launch.id]?.state != .failed {
             unseenFailureRecords[launch.id] = UnseenFailure(launch)
@@ -889,6 +901,12 @@ final class HostConnection: Identifiable {
             return json
         }, id: command.id ?? command.commandID)
         guard result.ok else { throw CommandFailed(code: result.code, message: result.message) }
+        if case .sessionEnd(let target) = op {
+            switch target {
+            case .session(let sid): sessions[sid]?.endTaken()
+            case .launch(let lid): launches[lid]?.session.flatMap { sessions[$0] }?.endTaken()
+            }
+        }
         return result
     }
 
