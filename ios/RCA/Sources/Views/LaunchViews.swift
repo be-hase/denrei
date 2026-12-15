@@ -182,6 +182,8 @@ struct NewSessionView: View {
             .onChange(of: host.state) { _, state in
                 // Reconnected after a failed load: try again.
                 if state == .online, loadError != nil { generation += 1 }
+                // Uploads cut off by the connection go on.
+                if state == .online { images.resume(to: host) }
             }
             .onChange(of: SettledShown(settled: host.settledLaunch, openable: settledOpenable), initial: true) { _, now in
                 // The form as the lock left it first, whichever comes first.
@@ -192,17 +194,31 @@ struct NewSessionView: View {
                 guard let settled = now.settled, !launching, settled.launch == nil || now.openable else { return }
                 show(settled)
             }
-            .task(id: selected?.path) {
-                // Words of the chosen directory, for dictation.
-                guard let path = selected?.path, host.state == .online else { return }
-                if let vocabulary = try? await host.vocabulary(.path(path)) { voice.vocabulary = vocabulary.terms }
+            .task(id: VocabularyFor(path: selected?.path, online: host.state == .online)) {
+                // Words of the chosen directory, for dictation: none of another one meanwhile,
+                // and asked again once connected.
+                voice.vocabulary = []
+                guard let path = selected?.path, host.state == .online,
+                      let vocabulary = try? await host.vocabulary(.path(path)),
+                      !Task.isCancelled, selected?.path == path
+                else { return }
+                voice.vocabulary = vocabulary.terms
+            }
+            .onChange(of: voice.leftover) { _, _ in
+                // Cut short: what was heard, to look at.
+                if let heard = voice.takeLeftover() { prompt = prompt.appending(dictation: heard) }
             }
             .onAppear { takeDraft() }
             .onDisappear {
                 quiet()
                 // Closed by the lock (not by Cancel or a launch): kept for the next opening.
                 // Whatever it holds, even emptied: the agent and Worktree chosen are part of it.
-                if lock.locked, !taken { host.launchDraft = (prompt, images, editing, agent, worktrees) }
+                host.launchDraft = form.kept(locked: lock.locked, taken: taken)
+                // Given up (Cancel): its own uploads are discarded on the Mac, but not those of
+                // the unanswered request, which may still be sent again.
+                if host.launchDraft == nil, !taken {
+                    images.clear(keeping: Set(host.unansweredLaunch?.request.attachments ?? []))
+                }
             }
             .onChange(of: scenePhase) { _, phase in
                 // Nothing is heard once the app isn't in front.
@@ -374,15 +390,20 @@ struct NewSessionView: View {
     }
 
     private func start(_ attempt: UnansweredLaunch, resent: Bool) {
+        let wasEditing = editing
         editing = false
         // Kept until the Mac answers, also if the sheet closes or the app ends meanwhile.
         let previous = host.unansweredLaunch
         host.unansweredLaunch = attempt
         launching = true
-        Task { await send(attempt, resent: resent, previous: previous) }
+        Task { await send(attempt, resent: resent, previous: previous, editing: wasEditing) }
     }
 
-    private func send(_ attempt: UnansweredLaunch, resent: Bool, previous: UnansweredLaunch?) async {
+    /// `editing`: the form was a change of `previous`, which it is again if this is never
+    /// handed to the channel (so Launch sends the form, not `previous`).
+    private func send(
+        _ attempt: UnansweredLaunch, resent: Bool, previous: UnansweredLaunch?, editing wasEditing: Bool
+    ) async {
         let handed = Flag()
         var sent = false
         // Taken: the sheet closes, and nothing more is sent from it meanwhile.
@@ -395,7 +416,8 @@ struct NewSessionView: View {
             if host.unansweredLaunch == attempt { host.unansweredLaunch = nil }
             sent = true
             taken = true
-            images.clear()
+            // Used by the launch: the Mac keeps them, and this device its copies.
+            images.removeAll()
             dismiss()
             launched(id)
         } catch let failed as HostConnection.CommandFailed {
@@ -421,6 +443,7 @@ struct NewSessionView: View {
             // have. Once given, it may have gone out.
             if !handed.value, previous != attempt, host.unansweredLaunch == attempt {
                 host.unansweredLaunch = previous
+                if wasEditing { editing = true }
             }
             // An earlier send's answer may have come meanwhile: it is this one's.
             if let settled = host.settledLaunch, settled.commandID == attempt.commandID {
@@ -480,6 +503,16 @@ struct NewSessionView: View {
 
     private static func key(_ agent: Agent, _ path: String) -> String { agent.rawValue + "\u{0}" + path }
 
+    private struct VocabularyFor: Equatable {
+        var path: String?
+        var online: Bool
+    }
+
+    /// The form's own state, as the lock keeps it.
+    private var form: LaunchForm {
+        LaunchForm(prompt: prompt, images: images, editing: editing, agent: agent, worktrees: worktrees)
+    }
+
     private func remember() {
         if let selected { worktrees[Self.key(agent, selected.path)] = worktree }
     }
@@ -488,15 +521,15 @@ struct NewSessionView: View {
     private func takeDraft() {
         guard let draft = host.launchDraft else { return }
         host.launchDraft = nil
-        if prompt.isEmpty { prompt = draft.prompt }
-        if images.isEmpty { images = draft.images }
-        // The agent, and the directory and Worktree to pick again from the list as it is now.
-        agent = draft.agent
-        worktrees.merge(draft.worktrees) { _, saved in saved }
         // Still changing the request it was changing (the form as saved, nothing put back
         // from the request): if the Mac took that one meanwhile, its answer says so without
-        // closing the change.
-        if draft.editing { editing = true }
+        // closing the change. The directory and Worktree are picked again from the list.
+        let given = draft.given(over: form)
+        prompt = given.prompt
+        images = given.images
+        editing = given.editing
+        agent = given.agent
+        worktrees = given.worktrees
     }
 
     /// Listening ends; what was heard so far stays in the prompt, to look at.

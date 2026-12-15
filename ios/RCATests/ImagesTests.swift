@@ -235,4 +235,94 @@ struct ImagesTests {
         #expect(await cache.data(for: "d", host: other) != nil)
         #expect(await cache.data(for: "a", host: mac) != nil)
     }
+
+    @Test func theCacheLetsGoOfWhatIsGivenUpOrLongUnused() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("rca-cache-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let mac = try KeyID(bytes: Data(repeating: 1, count: 16))
+        let other = try KeyID(bytes: Data(repeating: 2, count: 16))
+        let cache = ImageCache(directory: dir, limit: 1000, maxAge: 3600)
+        await cache.store(Data([1]), for: "a", host: mac)
+        await cache.store(Data([2]), for: "a", host: other)
+        await cache.evict("a", host: mac)
+        #expect(await cache.data(for: "a", host: mac) == nil)
+        #expect(await cache.data(for: "a", host: other) != nil, "each Mac's own")
+        // Unused for longer than its age: gone at the next store, or the next start.
+        await cache.store(Data([3]), for: "old", host: mac)
+        let file = dir.appendingPathComponent(String(repeating: "01", count: 16)).appendingPathComponent("old")
+        try FileManager.default.setAttributes([.modificationDate: Date.now.addingTimeInterval(-7200)], ofItemAtPath: file.path)
+        await cache.store(Data([4]), for: "new", host: mac)
+        #expect(await cache.data(for: "old", host: mac) == nil)
+        #expect(await cache.data(for: "new", host: mac) != nil)
+        try FileManager.default.setAttributes([.modificationDate: Date.now.addingTimeInterval(-7200)], ofItemAtPath: file.deletingLastPathComponent().appendingPathComponent("new").path)
+        let started = ImageCache(directory: dir, limit: 1000, maxAge: 3600)
+        #expect(await started.data(for: "new", host: mac) == nil)
+        #expect(await started.data(for: "a", host: other) != nil)
+    }
+
+    @Test func slotsLetSoManyAtATime() async {
+        let slots = Slots(2)
+        let held = Counter()
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<6 {
+                group.addTask {
+                    await slots.take()
+                    await held.change(+1)
+                    try? await Task.sleep(for: .milliseconds(20))
+                    await held.change(-1)
+                    await slots.give()
+                }
+            }
+        }
+        #expect(await held.most == 2)
+        #expect(await held.now == 0)
+    }
+
+    @Test func anUploadGivenUpIsDiscardedOnTheMac() async throws {
+        let hosts = FakeHosts()
+        let welcome = Data(#"{"t":"welcome","clock":1,"sessions":[],"host":{"name":"mac","version":"1"}}"#.utf8)
+        let uploads = Uploads()
+        let daemon = try await LoopbackDaemon(
+            hostKey: hosts.hostKey, device: hosts.device.signing.publicKey, welcome: welcome, answering: true,
+            answer: { uploads.answer($0) })
+        connected(hosts, daemon)
+        let host = hosts.connection
+        host.start()
+        defer { host.stop() }
+        #expect(await eventually { host.state == .online })
+
+        let draft = ImageDraft()
+        draft.add(Self.png())
+        #expect(await eventually { !draft.busy })
+        let id = try #require(try await draft.upload(to: host).ids.first)
+        #expect(await ImageCache.shared.data(for: id, host: host.host.id) != nil)
+        // Kept from an unanswered request: not discarded, as that request may still be run.
+        let kept = ImageDraft()
+        kept.keep([id], from: host.host.id)
+        _ = try await kept.upload(to: host)
+        kept.clear()
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(daemon.commands(on: 0, op: "attach.discard").isEmpty)
+        // This draft's own upload, removed: discarded there, and its copy here goes.
+        let own = id
+        draft.remove(try #require(draft.chips.first))
+        #expect(await eventually { daemon.commands(on: 0, op: "attach.discard").count == 1 })
+        #expect(daemon.commands(on: 0, op: "attach.discard").first?["attachment_id"] == .string(own))
+        var cached = true
+        for _ in 0..<100 where cached {
+            cached = await ImageCache.shared.data(for: own, host: host.host.id) != nil
+            if cached { try await Task.sleep(for: .milliseconds(20)) }
+        }
+        #expect(!cached)
+    }
+}
+
+/// How many hold something at once, and the most that did.
+private actor Counter {
+    private(set) var now = 0
+    private(set) var most = 0
+    func change(_ by: Int) {
+        now += by
+        most = max(most, now)
+    }
 }

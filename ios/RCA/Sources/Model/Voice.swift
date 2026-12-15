@@ -27,8 +27,12 @@ final class VoiceInput {
     private(set) var error: String?
     /// Words that help recognition (the session's files, identifiers, branches).
     var vocabulary: [String] = []
-    /// Called once when the speaker has been quiet a while after saying something (hands-free).
+    /// Called once when the speaker has been quiet a while after saying something (hands-free);
+    /// cleared once called, and when listening ends.
     var onSilence: (() -> Void)?
+    /// What was heard before listening was cut short (an interruption, the route changing),
+    /// to put in the draft for review; taken with `takeLeftover()`.
+    private(set) var leftover: String?
 
     private var finalized = ""
     private var volatile = ""
@@ -50,8 +54,16 @@ final class VoiceInput {
     /// Set, from any thread, once this run's audio can't be trusted for hands-free: the
     /// headset went, the audio was interrupted or the engine's configuration changed.
     private var broken = Latch()
-    /// The last stop's run kept its headset to the end (hands-free may send what it heard).
-    private(set) var handsFreeIntact = false
+    /// The last stop's words are whole and sure, so they may be sent without review: the
+    /// analyzer finished, recognition didn't fail, no audio was lost, and (hands-free) the
+    /// headset stayed to the end.
+    private(set) var lastStopSendable = false
+    /// This run's recognition failed.
+    private var recognitionFailed = false
+    /// This run is hands-free.
+    private var handsFree = false
+    /// This run lost audio (frames skipped, or not converted), set from the audio thread.
+    private var gapped = Latch()
     /// Moves on with every start, so a stale start or stop can't touch a newer one.
     private var generation = 0
 
@@ -98,8 +110,11 @@ final class VoiceInput {
             guard generation == self.generation else { return }
             // Watched from before the session is taken, so that no change of route goes unseen.
             let engine = AVAudioEngine()
-            let broken = Latch(), checked = Latch()
+            let broken = Latch(), checked = Latch(), gapped = Latch()
             self.broken = broken
+            self.gapped = gapped
+            recognitionFailed = false
+            handsFree = watchSilence
             watchRoute(generation, headset: watchSilence, engine: engine, broken: broken, checked: checked)
             lease = try AudioRoute.forRecording()
             if watchSilence, !AudioRoute.headset { throw VoiceError.noHeadphones }
@@ -107,7 +122,7 @@ final class VoiceInput {
             let (stream, continuation) = AsyncStream<AnalyzerInput>.makeStream()
             let node = engine.inputNode
             let inputFormat = node.outputFormat(forBus: 0)
-            let heard = VoiceActivity()
+            let heard = VoiceActivity(gapped: gapped)
             node.installTap(onBus: 0, bufferSize: 4096, format: inputFormat,
                             block: AudioFeed.tap(from: inputFormat, to: format, into: continuation, heard: heard,
                                                  drop: watchSilence ? broken : nil))
@@ -140,6 +155,7 @@ final class VoiceInput {
                     }
                 } catch {
                     guard let self, self.generation == generation else { return }
+                    self.recognitionFailed = true
                     self.error = String(describing: error)
                 }
             }
@@ -173,20 +189,38 @@ final class VoiceInput {
         engine?.stop()
         engine?.inputNode.removeTap(onBus: 0)
         input?.finish()
-        try? await analyzer?.finalizeAndFinishThroughEndOfInput()
+        var finished = true
+        do { try await analyzer?.finalizeAndFinishThroughEndOfInput() } catch { finished = false }
         await results?.value
         guard generation == self.generation else { return "" }
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         // Before the session is let go, while its route is this run's.
-        handsFreeIntact = !broken.isSet && AudioRoute.headset
+        lastStopSendable = finished && !recognitionFailed && !gapped.isSet && !broken.isSet
+            && (!handsFree || AudioRoute.headset)
         await teardown()
         state = .idle
         return text
     }
 
+    /// Ends listening cut short, keeping what was heard as `leftover` (for review, never to be
+    /// sent as it is), and says why.
+    func interrupt(_ reason: String) {
+        let heard = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        cancel()
+        if !heard.isEmpty { leftover = heard }
+        error = reason
+    }
+
+    /// What was heard before listening was cut short, once.
+    func takeLeftover() -> String? {
+        defer { leftover = nil }
+        return leftover
+    }
+
     /// Stops listening and drops what was said.
     func cancel() {
         generation += 1
+        onSilence = nil
         let analyzer = analyzer
         Task { await analyzer?.cancelAndFinishNow() }
         engine?.stop()
@@ -201,6 +235,7 @@ final class VoiceInput {
     }
 
     private func teardown() async {
+        onSilence = nil
         engine?.stop()
         engine?.inputNode.removeTap(onBus: 0)
         input?.finish()
@@ -225,27 +260,35 @@ final class VoiceInput {
     /// leaves no headset, so that the phone's own microphone never takes over.
     private func watchRoute(_ generation: Int, headset: Bool, engine: AVAudioEngine, broken: Latch, checked: Latch) {
         let center = NotificationCenter.default
-        // Latched where it is posted, so that nothing is sent on this run meanwhile.
-        let end: @Sendable () -> Void = { [weak self] in
+        // Latched where it is posted, so that nothing is sent on this run meanwhile; what was
+        // heard stays, for review.
+        let end: @Sendable (String) -> Void = { [weak self] reason in
             broken.set()
             Task { @MainActor in
                 guard let self, self.generation == generation else { return }
-                self.cancel()
+                self.interrupt(reason)
             }
         }
+        let interrupted = String(localized: "Listening stopped: the audio was interrupted.")
+        let moved = String(localized: "Listening stopped: the headset was disconnected.")
+        let changed = String(localized: "Listening stopped: the audio device changed.")
         routeWatch = [
-            center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: nil) { _ in end() },
+            center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: nil) { note in
+                let type = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt)
+                    .flatMap(AVAudioSession.InterruptionType.init(rawValue:))
+                if type != .ended { end(interrupted) }
+            },
             center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: nil) { note in
                 guard headset else { return }
                 // Once the headset was checked, any change of device ends it, even one that
                 // came back by the time this is posted (only taking the session is ours).
                 let reason = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt)
                     .flatMap(AVAudioSession.RouteChangeReason.init(rawValue:))
-                if !AudioRoute.headset || (checked.isSet && reason != .categoryChange) { end() }
+                if !AudioRoute.headset || (checked.isSet && reason != .categoryChange) { end(moved) }
             },
-            // The engine stopped for a new route: hands-free would take the gap for a pause.
+            // The engine stopped for a new route: no more audio comes in this run.
             center.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { _ in
-                if headset { end() }
+                end(changed)
             },
         ]
     }
@@ -264,7 +307,9 @@ final class VoiceInput {
                 let heard = self.voiceHeard.snapshot
                 let settled = max(started, self.textChanged)
                 if said, heard.quiet >= Self.silence, let at = heard.at, at - settled >= Self.silence {
-                    self.onSilence?()
+                    let call = self.onSilence
+                    self.onSilence = nil
+                    call?()
                     return
                 }
             }
@@ -327,7 +372,10 @@ final class VoiceActivity: Sendable {
     nonisolated static let quietMargin: Float = 3
     nonisolated static let least: Float = -60
 
-    nonisolated init() {}
+    /// Set when audio was lost: frames skipped, or a buffer the recognizer couldn't take.
+    private let gapped: Latch
+
+    nonisolated init(gapped: Latch = Latch()) { self.gapped = gapped }
 
     nonisolated var last: ContinuousClock.Instant? { lock.withLock { $0.last } }
     /// Contiguous clearly quiet audio up to the last buffer, and when that came; nothing if
@@ -343,6 +391,7 @@ final class VoiceActivity: Sendable {
 
     /// Audio that didn't reach the recognizer: a gap.
     nonisolated func lost() {
+        gapped.set()
         lock.withLock { $0.quiet = .zero }
     }
 
@@ -354,9 +403,13 @@ final class VoiceActivity: Sendable {
         lock.withLock {
             // A gap (frames skipped, or the engine paused) isn't quiet that was heard.
             // A buffer that came late (newer audio may be waiting behind it) also starts it again.
-            if let at = sampleTime, let next = $0.nextSample, abs(at - next) > Int64(buffer.frameLength / 2) {
-                $0.quiet = .zero
+            // Audio whose continuity can't be checked counts as having a gap too: what was
+            // said then may have been cut, so it isn't sent by itself.
+            if let at = sampleTime, let next = $0.nextSample, at != next {
+                gapped.set()
+                if abs(at - next) > Int64(buffer.frameLength / 2) { $0.quiet = .zero }
             }
+            if sampleTime == nil { gapped.set() }
             if let previous = $0.buffer, now - previous > length * 1.5 { $0.quiet = .zero }
             $0.nextSample = sampleTime.map { $0 + Int64(buffer.frameLength) }
             $0.buffer = now
@@ -561,6 +614,9 @@ final class ReplyReader: NSObject, AVSpeechSynthesizerDelegate {
     /// The utterance being read: callbacks about any other are late.
     private var current: AVSpeechUtterance?
     private var lease: AudioRoute.Lease?
+    /// Stops reading when the headphones it began on go (not to go on through the speaker),
+    /// or the audio is interrupted.
+    private var routeWatch: [any NSObjectProtocol] = []
 
     override init() {
         super.init()
@@ -582,7 +638,25 @@ final class ReplyReader: NSObject, AVSpeechSynthesizerDelegate {
         }
         speaking = true
         current = utterance
+        watchRoute(headphones: AudioRoute.headphones)
         synthesizer.speak(utterance)
+    }
+
+    private func watchRoute(headphones: Bool) {
+        let center = NotificationCenter.default
+        let end: @Sendable () -> Void = { [weak self] in
+            Task { @MainActor in self?.stop() }
+        }
+        routeWatch = [
+            center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: nil) { _ in
+                if headphones, !AudioRoute.headphones { end() }
+            },
+            center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: nil) { note in
+                let type = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt)
+                    .flatMap(AVAudioSession.InterruptionType.init(rawValue:))
+                if type != .ended { end() }
+            },
+        ]
     }
 
     func stop() {
@@ -593,7 +667,10 @@ final class ReplyReader: NSObject, AVSpeechSynthesizerDelegate {
         letGo()
     }
 
+    /// Stopped this way, `finished` isn't called: hands-free doesn't listen after it.
     private func letGo() {
+        for observer in routeWatch { NotificationCenter.default.removeObserver(observer) }
+        routeWatch = []
         if let lease { AudioRoute.release(lease) }
         lease = nil
     }

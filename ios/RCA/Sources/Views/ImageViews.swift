@@ -47,7 +47,18 @@ struct ImageSourceButtons: View {
                 .disabled(full)
                 .accessibilityLabel("Camera")
                 .fullScreenCover(isPresented: $camera) {
-                    CameraPicker { data in draft.add(data) }.ignoresSafeArea()
+                    CameraPicker { photo in
+                        guard let chip = draft.reserve() else { return }
+                        Task {
+                            // Written with its orientation, which preparing applies; off the
+                            // main thread, as a full-size encode takes a while.
+                            let data = await Task.detached(priority: .userInitiated) {
+                                photo.jpegData(compressionQuality: 0.95)
+                            }.value
+                            if let data { draft.prepare(data, into: chip) } else { draft.unreadable(chip) }
+                        }
+                    }
+                    .ignoresSafeArea()
                 }
         }
         PasteButton(payloadType: ImageData.self) { images in
@@ -136,7 +147,7 @@ private struct ChipView: View {
 
 /// The camera, for a photo to send.
 struct CameraPicker: UIViewControllerRepresentable {
-    let taken: (Data) -> Void
+    let taken: (UIImage) -> Void
     @Environment(\.dismiss) private var dismiss
 
     func makeUIViewController(context: Context) -> UIImagePickerController {
@@ -157,10 +168,7 @@ struct CameraPicker: UIViewControllerRepresentable {
         func imagePickerController(
             _ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]
         ) {
-            // Written with its orientation, which preparing applies.
-            if let image = info[.originalImage] as? UIImage, let data = image.jpegData(compressionQuality: 0.95) {
-                parent.taken(data)
-            }
+            if let image = info[.originalImage] as? UIImage { parent.taken(image) }
             parent.dismiss()
         }
 

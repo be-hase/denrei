@@ -290,3 +290,34 @@ enum LaunchRefusal {
         return String(localized: "On the Mac, open Claude Code in this folder once and accept the trust prompt. Then launch again from here.")
     }
 }
+
+/// What the New session form holds beyond its directory list: kept when the lock closes it,
+/// and given back when it opens again.
+@MainActor
+struct LaunchForm {
+    var prompt = ""
+    var images = ImageDraft()
+    /// Changing the unanswered launch.
+    var editing = false
+    var agent: Agent = .claude
+    /// Worktree as chosen for each agent and directory.
+    var worktrees: [String: Bool] = [:]
+
+    /// What is kept as the form closes: all of it when the lock closed it (even emptied: an
+    /// emptied change of a request is still a change), nothing after Cancel or a launch.
+    func kept(locked: Bool, taken: Bool) -> LaunchForm? {
+        locked && !taken ? self : nil
+    }
+
+    /// `self`, kept, given back over the form as it opens: what is written in the form
+    /// stays; nothing is put back from the unanswered request.
+    func given(over form: LaunchForm) -> LaunchForm {
+        var out = form
+        if out.prompt.isEmpty { out.prompt = prompt }
+        if out.images.isEmpty { out.images = images }
+        out.agent = agent
+        out.worktrees.merge(worktrees) { _, saved in saved }
+        if editing { out.editing = true }
+        return out
+    }
+}

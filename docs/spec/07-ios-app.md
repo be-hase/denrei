@@ -75,22 +75,25 @@ A chat timeline, newest at the bottom:
 
 - Sources: Photos (`PhotosPicker`), Camera, Paste, the share extension, drag and drop on iPad.
 - Before upload: downscale to the configured long edge, apply the EXIF orientation, and strip location metadata. Screenshots and PNGs without transparency become JPEG (quality 0.85) unless that is larger; PNG is kept when the image has transparency. HEIC is always converted.
-- Upload over the channel with `attach.begin`, `attach.chunk` (128 KiB at a time) and `attach.end` ([05-protocol](05-protocol.md#attachments)) before the instruction is sent. Progress is shown in the chip. After a reconnect, `attach.begin` again resumes from what the Mac has. An image larger than 10 MiB after downscaling, or more than the Mac holds unused for this device (12 images, 64 MiB), can't be sent; the chip says so.
-- Images in the timeline (a device's instruction in `message.user.attachments`, the agent's in `tool.finished.image`) show the daemon's preview (`thumb`) at once, and the full image, fetched with `attach.get` when opened (and kept in the app's cache), in a zoomable viewer. The device that sent an image shows its own copy.
+- Upload over the channel with `attach.begin`, `attach.chunk` (128 KiB at a time) and `attach.end` ([05-protocol](05-protocol.md#attachments)) before the instruction is sent. Progress is shown in the chip. An upload cut off by the connection is taken up again by itself once the channel is back: `attach.begin` again resumes from what the Mac has. An image removed from the composer, or a draft given up, before it was sent is discarded on the Mac with `attach.discard`, so it no longer counts against this device's share there. An image larger than 10 MiB after downscaling, or more than the Mac holds unused for this device (12 images, 64 MiB) or in all, can't be sent; the chip says so, and that the Mac lets unsent images go an hour after their upload. An instruction the Mac drops because an image is no longer kept (`prompt.state` `rejected` with `attachment_gone`) says so in the timeline, and its text goes back into the composer.
+- At most two images are prepared at a time, off the main thread.
+- Images in the timeline (a device's instruction in `message.user.attachments`, the agent's in `tool.finished.image`) show the daemon's preview (`thumb`) at once, and the full image, fetched with `attach.get` when opened (and kept in the app's cache), in a zoomable viewer. The device that sent an image shows its own copy. The cache is kept per Mac and limited to 200 MB; an image not shown for 7 days goes, as do the copies of an upload given up and the images of a session once it closes (opened again, they are fetched from the Mac while it keeps them).
 
 ## Voice input
 
 On-device speech recognition with `SpeechAnalyzer` and `SpeechTranscriber` (iOS 26) ([ADR-0007](../adr/0007-on-device-speech.md)):
 
 - The mic button starts recording. Text streams into a draft area above the composer. The user stops by tapping again, or by holding the button and releasing it.
-- **Review first** (default): the draft goes into the composer for editing. **Send directly**: the draft is sent when recording stops.
+- **Review first** (default): the draft goes into the composer for editing. **Send directly**: the draft is sent when recording stops, but only when the composer was empty when dictation started, recognition finished cleanly with no audio lost, and, at the moment it is handed to the channel, the app is in front, unlocked, with the session shown. Otherwise it stays in the composer, which says it wasn't sent by itself.
+- An interruption (a call, the input route lost, the audio engine reconfigured) ends dictation: what was heard goes into the composer for review, and the reason is shown.
+- An instruction whose result was lost (the channel dropped after it was handed over) is sent again, unchanged, with the same `command_id` and `sent_at`, so the Mac runs it once.
 - Vocabulary: when a session is opened, the app asks the daemon for `vocab.get` ([05-protocol](05-protocol.md#vocabulary)); in the launch sheet, for the chosen directory (`path`), and dictation goes into the first prompt. The daemon returns up to 500 terms: file and directory names from `git ls-files`, identifiers from recently mirrored diffs, and branch names. The app passes them to the analyzer as contextual strings (`AnalysisContext`), which helps with mixed Japanese and code terms.
 - The recognition language follows the setting. When it is automatic, the keyboard's current language decides.
 - Audio never leaves the device.
 
 ## Reading replies aloud
 
-When it is on, final replies are read with `AVSpeechSynthesizer` while the session is open. Code blocks are summarized ("code block, 12 lines") and Markdown symbols are removed. With **hands-free mode** (headphones connected and the setting on), the app starts listening after the reply has been read, and sends what was said once the speaker pauses for two seconds, so a whole exchange works without touching the phone. Reading and listening stop when the screen locks, the app goes to the background or the session closes.
+When it is on, final replies are read with `AVSpeechSynthesizer` while the session is open. Code blocks are summarized ("code block, 12 lines") and Markdown symbols are removed. With **hands-free mode** (headphones connected and the setting on), the app starts listening after the reply has been read, and sends what was said once the speaker pauses for two seconds, so a whole exchange works without touching the phone. It sends by itself under the same conditions as **Send directly**, and the headset must still be the input. Reading and listening stop when the screen locks, the app goes to the background or the session closes. Reading on headphones stops when they are disconnected (it never moves to the speaker), and hands-free doesn't listen again after that.
 
 ## Rendering
 

@@ -121,4 +121,59 @@ struct SessionModelTests {
         try model.apply(event(21, at: 900, #""kind":"message.user","origin":"pc","text":"hi""#), live: false)
         #expect(model.summary.status != .closed, "no longer gone")
     }
+
+    @Test func anInstructionSentAgainKeepsItsCommandUntilAnswered() throws {
+        let model = SessionModel(summary: try summary(lastSeq: 0))
+        let first = model.promptAttempt(text: "run it", attachments: [], now: Date(timeIntervalSince1970: 1))
+        // Its answer lost: the same instruction is the same command, at the same time.
+        let again = model.promptAttempt(text: "run it", attachments: [], now: Date(timeIntervalSince1970: 9))
+        #expect(again == first)
+        // Changed (text or images): a new one.
+        let changed = model.promptAttempt(text: "run it", attachments: ["a1"])
+        #expect(changed.commandID != first.commandID)
+        #expect(model.promptAttempt(text: "run it", attachments: ["a1"]) == changed)
+        // Answered: a new one from then on.
+        model.promptSettled(changed)
+        #expect(model.unansweredPrompt == nil)
+        #expect(model.promptAttempt(text: "run it", attachments: ["a1"]).commandID != changed.commandID)
+        // Settling an older attempt leaves the current one.
+        let current = try #require(model.unansweredPrompt)
+        model.promptSettled(first)
+        #expect(model.unansweredPrompt == current)
+    }
+
+    @Test func anInstructionDroppedForAGoneImageComesBackToTheComposer() throws {
+        let model = SessionModel(summary: try summary(lastSeq: 0))
+        let sent = model.promptAttempt(text: "what is in this photo?", attachments: ["a1"])
+        model.promptHanded(sent)
+        model.promptSettled(sent)
+        model.draft = "and then"
+        let other = #""kind":"prompt.state","command_id":"someone-else","state":"rejected","reason":"attachment_gone""#
+        try model.apply(event(1, at: 1, other), live: true)
+        #expect(model.draft == "and then", "only this device's own instruction")
+        let mine = #""kind":"prompt.state","command_id":"\#(sent.commandID)","state":"rejected","reason":"attachment_gone""#
+        try model.apply(event(2, at: 2, mine), live: true)
+        #expect(model.draft == "and then what is in this photo?")
+        guard case let .notice(text, level)? = model.items.last?.kind else { Issue.record("a notice"); return }
+        #expect(level == .warn && text.contains("nothing reached the agent"))
+        // Once.
+        try model.apply(event(3, at: 3, mine), live: true)
+        #expect(model.draft == "and then what is in this photo?")
+        #expect(model.dropped(sent.commandID))
+        // Said before the result: the words are still in the composer, and stay once.
+        let early = model.promptAttempt(text: "and this one", attachments: ["a2"])
+        model.promptHanded(early)
+        model.draft = "and this one"
+        let gone = #""kind":"prompt.state","command_id":"\#(early.commandID)","state":"rejected","reason":"attachment_gone""#
+        try model.apply(event(4, at: 4, gone), live: true)
+        #expect(model.draft == "and this one" && model.dropped(early.commandID))
+    }
+
+    @Test func aSessionNamesTheImagesItShows() throws {
+        let model = SessionModel(summary: try summary(lastSeq: 0))
+        try model.apply(event(1, at: 1, #""kind":"message.user","origin":"device","text":"","attachments":[{"id":"a1","mime":"image/png","bytes":3,"width":2,"height":1}]"#), live: true)
+        try model.apply(event(2, at: 2, #""kind":"tool.started","tool_use_id":"t1","name":"Read","summary":"x.png","input":{}"#), live: true)
+        try model.apply(event(3, at: 3, #""kind":"tool.finished","tool_use_id":"t1","ok":true,"image":{"id":"a2","mime":"image/jpeg","bytes":9,"width":4,"height":4}"#), live: true)
+        #expect(model.imageIDs == ["a1", "a2"])
+    }
 }

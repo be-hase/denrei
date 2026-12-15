@@ -268,4 +268,27 @@ struct LaunchTests {
         #expect(LaunchRefusal.advice(agent: .codex, reason: "hooks are not trusted") == nil)
         #expect(LaunchRefusal.advice(agent: .claude, reason: nil) == nil)
     }
+
+    @Test func aLaunchFormClosedByTheLockComesBackAsItWas() {
+        var form = LaunchForm()
+        form.prompt = "fix the tests"
+        form.agent = .codex
+        form.worktrees = ["codex|/w/r": true]
+        // Cancelled, or launched: nothing kept.
+        #expect(form.kept(locked: false, taken: false) == nil)
+        #expect(form.kept(locked: true, taken: true) == nil)
+        // A change of the unanswered request, emptied (its photo removed): still a change.
+        var editing = LaunchForm()
+        editing.editing = true
+        let kept = editing.kept(locked: true, taken: false)
+        #expect(kept != nil)
+        let opened = kept?.given(over: LaunchForm())
+        #expect(opened?.editing == true && opened?.prompt == "" && opened?.images.isEmpty == true)
+        // What is written in the form as it opens stays.
+        var fresh = LaunchForm()
+        fresh.prompt = "typed since"
+        let back = form.given(over: fresh)
+        #expect(back.prompt == "typed since" && back.agent == .codex && back.worktrees["codex|/w/r"] == true)
+        #expect(form.given(over: LaunchForm()).prompt == "fix the tests")
+    }
 }

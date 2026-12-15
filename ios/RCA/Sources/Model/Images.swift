@@ -38,9 +38,17 @@ final class ImageChip: Identifiable {
 
     fileprivate func set(_ state: State) { self.state = state }
 
-    fileprivate func ready(_ image: PreparedImage) {
+    /// Its upload was cut off by the connection: taken up again once connected.
+    fileprivate(set) var interrupted = false
+
+    /// The chip's small copy, made off the main thread.
+    nonisolated static func preview(_ data: Data) -> UIImage? {
+        UIImage(data: data)?.preparingThumbnail(of: CGSize(width: 160, height: 160))
+    }
+
+    fileprivate func ready(_ image: PreparedImage, preview: UIImage?) {
         prepared = image
-        preview = UIImage(data: image.data)?.preparingThumbnail(of: CGSize(width: 160, height: 160))
+        self.preview = preview
         state = .ready
     }
 
@@ -56,11 +64,11 @@ final class ImageChip: Identifiable {
 
     /// A kept upload's bytes, from this device's cache: uploaded again from them if the Mac
     /// no longer takes the id.
-    fileprivate func restore(_ image: PreparedImage) {
+    fileprivate func restore(_ image: PreparedImage, preview: UIImage?) {
         prepared = image
         // Refused meanwhile: it can be uploaded again now.
         if keptID == nil, case .failed = state { state = .ready }
-        preview = UIImage(data: image.data)?.preparingThumbnail(of: CGSize(width: 160, height: 160))
+        self.preview = preview
     }
 
     /// The Mac no longer takes the upload (used elsewhere, or expired): uploaded again next.
@@ -81,6 +89,11 @@ final class ImageChip: Identifiable {
 @Observable
 final class ImageDraft {
     private(set) var chips: [ImageChip] = []
+    /// The Mac uploads went to: uploads given up are discarded there, and their cached
+    /// copies here.
+    private weak var uploadedTo: HostConnection?
+    /// At most two images are prepared at a time: each takes a lot of memory.
+    nonisolated private static let preparing = Slots(2)
 
     var remaining: Int { max(0, AttachmentTransfer.maxPerMessage - chips.count) }
     var isEmpty: Bool { chips.isEmpty }
@@ -132,12 +145,15 @@ final class ImageDraft {
             chip.kept(id)
             chips.append(chip)
             Task {
-                guard let data = await ImageCache.shared.data(for: id, host: host),
-                      let image = UIImage(data: data), let cg = image.cgImage
-                else { return }
-                // The cache holds what was uploaded: a PNG or a JPEG.
-                let mime = data.starts(with: [0x89, 0x50, 0x4E, 0x47]) ? "image/png" : "image/jpeg"
-                chip.restore(PreparedImage(data: data, mime: mime, width: cg.width, height: cg.height))
+                guard let data = await ImageCache.shared.data(for: id, host: host) else { return }
+                let read = await Task.detached(priority: .userInitiated) { () -> (PreparedImage, UIImage?)? in
+                    guard let image = UIImage(data: data), let cg = image.cgImage else { return nil }
+                    // The cache holds what was uploaded: a PNG or a JPEG.
+                    let mime = data.starts(with: [0x89, 0x50, 0x4E, 0x47]) ? "image/png" : "image/jpeg"
+                    return (PreparedImage(data: data, mime: mime, width: cg.width, height: cg.height),
+                            ImageChip.preview(data))
+                }.value
+                if let (image, preview) = read { chip.restore(image, preview: preview) }
             }
         }
     }
@@ -147,24 +163,71 @@ final class ImageDraft {
         let format = Settings.shared.imageFormat
         Task {
             let result = await Task.detached(priority: .userInitiated) {
-                Result { () throws(ImagePreparation.Failure) in
-                    try ImagePreparation.prepare(data, longEdge: longEdge, format: format)
+                await Self.preparing.take()
+                let result = Result { () throws(ImagePreparation.Failure) in
+                    let image = try ImagePreparation.prepare(data, longEdge: longEdge, format: format)
+                    return (image, ImageChip.preview(image.data))
                 }
+                await Self.preparing.give()
+                return result
             }.value
             switch result {
-            case .success(let image): chip.ready(image)
+            case .success(let (image, preview)): chip.ready(image, preview: preview)
             case .failure(let failure): chip.set(.failed(Self.describe(failure)))
             }
         }
     }
 
+    /// Removed before it was sent: its upload is discarded on the Mac (so it no longer counts
+    /// against this device's share there), and its cached copy goes.
     func remove(_ chip: ImageChip) {
         chips.removeAll { $0.id == chip.id }
+        letGo([chip])
     }
 
-    func clear() { chips = [] }
+    /// Given up (not sent), but for the uploads in `keeping` (a request that may be sent
+    /// again has them).
+    func clear(keeping: Set<String> = []) {
+        let gone = chips
+        chips = []
+        letGo(gone, keeping: keeping)
+    }
 
-    /// The chips sent go; any added meanwhile stay.
+    /// All sent: they go from the draft, and stay on the Mac and in the cache.
+    func removeAll() {
+        chips = []
+    }
+
+    private func letGo(_ gone: [ImageChip], keeping: Set<String> = []) {
+        guard let host = uploadedTo else { return }
+        // Only this draft's own uploads: a kept id may belong to a request still unanswered.
+        let ids = gone.compactMap(\.attachment?.id).filter { id in
+            !keeping.contains(id) && !chips.contains { $0.uploadedID == id }
+        }
+        guard !ids.isEmpty else { return }
+        Task {
+            for id in ids {
+                // Not reached (offline): the Mac lets it go an hour after its upload.
+                _ = try? await host.send(.attachDiscard(id: id))
+                await ImageCache.shared.evict(id, host: host.host.id)
+            }
+        }
+    }
+
+    /// Uploads cut off by the connection, taken up again (a new attach.begin goes on from
+    /// what the Mac has). Nothing is sent.
+    func resume(to host: HostConnection) {
+        let cut = chips.filter(\.interrupted)
+        guard !busy, resuming == nil, !cut.isEmpty else { return }
+        resuming = Task {
+            _ = try? await upload(cut, to: host)
+            resuming = nil
+        }
+    }
+
+    private var resuming: Task<Void, Never>?
+
+    /// The chips sent go (their cached copies stay, to show); any added meanwhile stay.
     func clear(_ sent: Uploaded) {
         chips.removeAll { sent.chips.contains($0.id) }
     }
@@ -172,8 +235,14 @@ final class ImageDraft {
     /// Uploads those not uploaded yet, one at a time: their ids, in order, each once (the same
     /// image twice is the same upload). A chip that can't be uploaded says why, and this throws.
     func upload(to host: HostConnection) async throws -> Uploaded {
+        // After uploads being taken up again, which these may include.
+        await resuming?.value
+        return try await upload(chips, to: host)
+    }
+
+    private func upload(_ sending: [ImageChip], to host: HostConnection) async throws -> Uploaded {
         var ids: [String] = []
-        let sending = chips
+        uploadedTo = host
         func use(_ id: String) { if !ids.contains(id) { ids.append(id) } }
         for chip in sending {
             if let id = chip.uploadedID {
@@ -183,6 +252,7 @@ final class ImageDraft {
             guard let image = chip.prepared else { throw ImageDraftError.notReady }
             let total = image.data.count
             chip.set(.uploading(0, of: total))
+            chip.interrupted = false
             do {
                 let attachment = try await host.upload(image) { received in
                     Task { @MainActor in
@@ -192,6 +262,7 @@ final class ImageDraft {
                 chip.uploaded(attachment)
                 use(attachment.id)
             } catch {
+                chip.interrupted = error is ConnectionError
                 chip.set(.failed(Self.describe(error)))
                 throw error
             }
@@ -223,7 +294,7 @@ final class ImageDraft {
             return String(describing: error)
         }
         let text: String = switch code {
-        case "limit": String(localized: "The Mac holds no more unsent images from this device (12 images, 64 MB). Send or remove some first.")
+        case "limit": String(localized: "The Mac holds no more images for now (this device's unsent images, or all it keeps, are at their limit). Send or remove some, or wait: the Mac lets images that aren't sent go an hour after their upload.")
         case "checksum": String(localized: "The image didn't arrive intact. Send again.")
         case "bad_image": String(localized: "The Mac couldn't read this image.")
         case "not_found": String(localized: "The Mac no longer has this upload. Send again to upload it anew.")
@@ -298,14 +369,17 @@ actor ImageCache {
 
     private let directory: URL
     private let limit: Int
+    /// An image not shown or sent for this long goes, whatever the room.
+    private let maxAge: TimeInterval
     /// Moves on when a host is forgotten: a transfer begun before stores nothing.
     private var epochs: [KeyID: Int] = [:]
 
-    init(directory: URL? = nil, limit: Int = 200 * 1024 * 1024) {
+    init(directory: URL? = nil, limit: Int = 200 * 1024 * 1024, maxAge: TimeInterval = 7 * 24 * 3600) {
         let directory = directory
             ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("attachments")
         self.directory = directory
         self.limit = limit
+        self.maxAge = maxAge
         let files = FileManager.default
         try? files.createDirectory(at: directory, withIntermediateDirectories: true)
         // Only hosts' folders belong here.
@@ -313,6 +387,7 @@ actor ImageCache {
         where (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) != true {
             try? files.removeItem(at: url)
         }
+        Self.trim(directory, limit: limit, maxAge: maxAge)
     }
 
     private func folder(_ host: KeyID) -> URL {
@@ -326,7 +401,14 @@ actor ImageCache {
     }
 
     func data(for id: String, host: KeyID) -> Data? {
-        guard let url = url(id, host: host), let data = try? Data(contentsOf: url) else { return nil }
+        guard let url = url(id, host: host) else { return nil }
+        // Past its age: gone, even before the next trim.
+        if let used = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+           used < Date.now.addingTimeInterval(-maxAge) {
+            try? FileManager.default.removeItem(at: url)
+            return nil
+        }
+        guard let data = try? Data(contentsOf: url) else { return nil }
         // Used: the newest.
         try? FileManager.default.setAttributes([.modificationDate: Date.now], ofItemAtPath: url.path)
         return data
@@ -339,7 +421,13 @@ actor ImageCache {
         guard epoch.map({ $0 == self.epoch(host) }) ?? true, let url = url(id, host: host) else { return }
         try? FileManager.default.createDirectory(at: folder(host), withIntermediateDirectories: true)
         try? data.write(to: url, options: [.atomic, .completeFileProtection])
-        trim()
+        Self.trim(directory, limit: limit, maxAge: maxAge)
+    }
+
+    /// An image no longer wanted here (an upload given up, a session closed).
+    func evict(_ id: String, host: KeyID) {
+        guard let url = url(id, host: host) else { return }
+        try? FileManager.default.removeItem(at: url)
     }
 
     /// A host forgotten on this device: its images go.
@@ -348,7 +436,8 @@ actor ImageCache {
         try? FileManager.default.removeItem(at: folder(host))
     }
 
-    private func trim() {
+    /// Lets go of images unused for `maxAge`, then the least recently used past `limit` bytes.
+    private static func trim(_ directory: URL, limit: Int, maxAge: TimeInterval) {
         let keys: [URLResourceKey] = [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey]
         guard let walk = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: keys) else { return }
         var entries: [(URL, Int, Date)] = []
@@ -356,12 +445,42 @@ actor ImageCache {
             guard let v = try? url.resourceValues(forKeys: Set(keys)), v.isRegularFile == true else { continue }
             entries.append((url, v.fileSize ?? 0, v.contentModificationDate ?? .distantPast))
         }
+        let oldest = Date.now.addingTimeInterval(-maxAge)
+        entries.removeAll { url, _, used in
+            guard used < oldest else { return false }
+            try? FileManager.default.removeItem(at: url)
+            return true
+        }
         var total = entries.reduce(0) { $0 + $1.1 }
         guard total > limit else { return }
         entries.sort { $0.2 < $1.2 }
         for (url, size, _) in entries where total > limit {
             try? FileManager.default.removeItem(at: url)
             total -= size
+        }
+    }
+}
+
+/// At most `count` holders at a time; the others wait their turn.
+actor Slots {
+    private var free: Int
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    init(_ count: Int) { free = count }
+
+    func take() async {
+        if free > 0 {
+            free -= 1
+            return
+        }
+        await withCheckedContinuation { waiting.append($0) }
+    }
+
+    func give() {
+        if waiting.isEmpty {
+            free += 1
+        } else {
+            waiting.removeFirst().resume()
         }
     }
 }

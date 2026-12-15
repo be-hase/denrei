@@ -18,9 +18,7 @@ final class HostConnection: Identifiable {
     nonisolated let id: String
     /// The New session form's first prompt and images when the lock closed it: given back
     /// when it opens again.
-    /// `editing`: it was changing the unanswered launch; `agent` as chosen, and the Worktree
-    /// choices by agent and directory.
-    var launchDraft: (prompt: String, images: ImageDraft, editing: Bool, agent: Agent, worktrees: [String: Bool])?
+    var launchDraft: LaunchForm?
     private(set) var host: PairedHost
     /// `host` as last stored (or as given), which a change that can't be stored reverts to.
     private var storedHost: PairedHost
@@ -524,7 +522,9 @@ final class HostConnection: Identifiable {
             }
             // The Mac lists open sessions only: one missing has closed meanwhile.
             for (id, model) in sessions where !listed.contains(id) {
+                let open = model.summary.status != .closed
                 model.markClosed()
+                if open { closed(model) }
             }
             for (sid, reason) in w.gaps {
                 sessions[sid]?.noteGap(reason)
@@ -580,7 +580,9 @@ final class HostConnection: Identifiable {
                 sessions[e.s] = model
             }
             if case let .notice(_, code, _, launch) = e.body { launchNotice(code, launch) }
+            let open = sessions[e.s].map { $0.summary.status != .closed } ?? false
             sessions[e.s]?.apply(e, live: !replaying)
+            if open, let model = sessions[e.s], model.summary.status == .closed { closed(model) }
             if case .approvalResolved(let n, _, _) = e.body { approvalResolved?(e.s, n) }
         case .caughtUp:
             replaying = false
@@ -588,6 +590,9 @@ final class HostConnection: Identifiable {
             // starts in the foreground; this also corrects one that didn't).
             tellForeground()
             for model in sessions.values { model.caughtUp() }
+            // Uploads cut off by the connection go on, also of drafts not shown now.
+            for model in sessions.values { model.images.resume(to: self) }
+            launchDraft?.images.resume(to: self)
             // One whose binding was replayed, and that isn't listed, started and has ended since
             // (unless the replay said how it ended).
             for (id, bound) in replayedBound
@@ -788,6 +793,8 @@ final class HostConnection: Identifiable {
 
     /// An outbox command that wasn't there any more when its turn came.
     private struct Skipped: Error {}
+    /// A command not sent because it was no longer allowed when its turn came.
+    struct NotSent: Error {}
 
     /// A command from the outbox has its result.
     private func settled(_ commandID: String, _ result: CommandResult) {
@@ -897,6 +904,16 @@ final class HostConnection: Identifiable {
     func dismissNotice(_ id: Int64) {
         hostNotices.removeAll { $0.id == id }
         if !dismissedNotices.contains(id) { dismissedNotices = Array((dismissedNotices + [id]).suffix(100)) }
+    }
+
+    /// A session that closed: the images it showed leave this device's cache (shown again,
+    /// they come from the Mac while it keeps them).
+    private func closed(_ model: SessionModel) {
+        let ids = model.imageIDs
+        guard !ids.isEmpty else { return }
+        Task { [host = host.id] in
+            for id in ids { await ImageCache.shared.evict(id, host: host) }
+        }
     }
 
     /// What was kept about launches, when the host is forgotten.
@@ -1041,21 +1058,28 @@ final class HostConnection: Identifiable {
     /// A retry with the same `commandID` gets the same result, and isn't run again.
     @discardableResult
     /// `handedOff` is called when the command is given to the channel: a command that failed
-    /// without it was never sent.
+    /// without it was never sent. `allowed` is asked right before that: without it, nothing
+    /// is sent (`NotSent`).
     func send(
         _ op: Command.Op, commandID: String = UUIDv7.make(), sentAt: Date = .now,
-        handedOff: @escaping @MainActor () -> Void = {}
+        handedOff: @escaping @MainActor () -> Void = {}, allowed: @escaping @MainActor () -> Bool = { true }
     ) async throws -> CommandResult {
         let command = Command(op, commandID: commandID, sentAt: sentAt)
         let json = try JSONEncoder().encode(command)
         if case .launchStart = op, let rid = command.id, commandID == unansweredLaunch?.commandID {
             launchAttempts[rid] = commandID
         }
-        let result = try await send(json: {
-            handedOff()
-            if case .launchStart = op { self.sentLaunch(commandID) }
-            return json
-        }, id: command.id ?? command.commandID)
+        let result: CommandResult
+        do {
+            result = try await send(json: {
+                guard allowed() else { return nil }
+                handedOff()
+                if case .launchStart = op { self.sentLaunch(commandID) }
+                return json
+            }, id: command.id ?? command.commandID)
+        } catch is Skipped {
+            throw NotSent()
+        }
         guard result.ok else { throw CommandFailed(code: result.code, message: result.message, data: result.data) }
         return result
     }

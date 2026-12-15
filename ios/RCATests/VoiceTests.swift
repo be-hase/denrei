@@ -89,6 +89,20 @@ struct VoiceTests {
         #expect(activity.quiet > .milliseconds(150))
         activity.hear(try buffer(0.001), sampleTime: 14400)
         #expect(activity.quiet < .milliseconds(150))
+        // What was said around a gap may have been cut: not sent by itself. Any frame
+        // missing counts, as does audio whose continuity can't be checked.
+        let gapped = Latch(), contiguous = VoiceActivity(gapped: gapped)
+        contiguous.hear(try buffer(0.001), sampleTime: 0)
+        contiguous.hear(try buffer(0.001), sampleTime: 4800)
+        #expect(!gapped.isSet)
+        contiguous.hear(try buffer(0.001), sampleTime: 9601)
+        #expect(gapped.isSet)
+        let unknown = Latch()
+        VoiceActivity(gapped: unknown).hear(try buffer(0.001))
+        #expect(unknown.isSet)
+        let lost = Latch()
+        VoiceActivity(gapped: lost).lost()
+        #expect(lost.isSet)
         // A gap in the audio isn't quiet heard.
         try await Task.sleep(for: .milliseconds(400))
         activity.hear(try buffer(0.001))

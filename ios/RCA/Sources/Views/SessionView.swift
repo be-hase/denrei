@@ -43,9 +43,7 @@ struct SessionView: View {
                     .padding(.bottom, 8)
                 }
                 Composer(session: session, host: host, online: host.state == .online && session.summary.rc, voice: voice,
-                         handsFree: handsFree) { text, ids in
-                    try await host.send(.promptSend(session: session.id, text: text, attachments: ids))
-                }
+                         handsFree: handsFree)
             }
             .background(.bar)
         }

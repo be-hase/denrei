@@ -40,6 +40,55 @@ final class SessionModel: Identifiable {
     private(set) var latestReply: Reply?
     /// The images of the instruction being written.
     let images = ImageDraft()
+    /// The instruction sent last, while its answer is unknown: sent again unchanged, it keeps
+    /// its command id (and time), so the Mac runs it once.
+    private(set) var unansweredPrompt: UnansweredPrompt?
+
+    struct UnansweredPrompt: Equatable {
+        var text: String
+        var attachments: [String]
+        var commandID: String
+        var sentAt: Date
+    }
+
+    /// The command for this instruction: the unanswered one if it is the same, else a new one
+    /// (the earlier one is given up).
+    func promptAttempt(text: String, attachments: [String], now: Date = .now) -> UnansweredPrompt {
+        if let u = unansweredPrompt, u.text == text, u.attachments == attachments { return u }
+        let attempt = UnansweredPrompt(text: text, attachments: attachments, commandID: UUIDv7.make(), sentAt: now)
+        unansweredPrompt = attempt
+        return attempt
+    }
+
+    /// Answered (or never handed to the channel): a new instruction from now on.
+    func promptSettled(_ attempt: UnansweredPrompt) {
+        if unansweredPrompt == attempt { unansweredPrompt = nil }
+    }
+
+    /// Handed to the channel: its text is kept a while, for the composer to have it back if
+    /// the Mac drops it (`attachment_gone`), which may be said before or after its result.
+    func promptHanded(_ attempt: UnansweredPrompt) {
+        guard !handed.contains(where: { $0.id == attempt.commandID }) else { return }
+        handed.append((attempt.commandID, attempt.text))
+        if handed.count > 32 { handed.removeFirst(handed.count - 32) }
+    }
+
+    /// The Mac dropped the instruction (its words went back into the composer).
+    func dropped(_ commandID: String) -> Bool { droppedIDs.contains(commandID) }
+
+    private var handed: [(id: String, text: String)] = []
+    private var droppedIDs: [String] = []
+
+    /// The ids of the images its timeline shows.
+    var imageIDs: [String] {
+        items.flatMap { item -> [String] in
+            switch item.kind {
+            case .user(_, _, let attachments): attachments.map(\.id)
+            case .tool(let tool): tool.image.map { [$0.id] } ?? []
+            default: []
+            }
+        }
+    }
 
     struct Reply: Equatable {
         var id: String
@@ -193,7 +242,17 @@ final class SessionModel: Identifiable {
                                 kind: .notice(text: Self.describe(decision), level: .info)))
         case let .turnUpdated(state, _, _):
             if live { summary.turn = state }
-        case let .promptState(_, state, reason, position):
+        case let .promptState(commandID, state, reason, position):
+            if state == .rejected, reason == "attachment_gone",
+               let i = handed.firstIndex(where: { $0.id == commandID }) {
+                // Nothing reached the agent: the words go back into the composer, once (still
+                // there when this comes before the result).
+                let text = handed.remove(at: i).text
+                droppedIDs = Array((droppedIDs + [commandID]).suffix(32))
+                if draft.trimmingCharacters(in: .whitespacesAndNewlines) != text {
+                    draft = draft.appending(dictation: text)
+                }
+            }
             if let text = Self.describe(state, reason: reason, position: position) {
                 append(TimelineItem(id: id, at: at, kind: .notice(text: text, level: state == .rejected ? .warn : .info)))
             }
@@ -240,6 +299,8 @@ final class SessionModel: Identifiable {
             nil  // the message itself appears
         case .discarded:
             String(localized: "Discarded") + (reason.map { ": \($0)" } ?? "")
+        case .rejected where reason == "attachment_gone":
+            String(localized: "Not sent: an image was no longer kept on the Mac, so nothing reached the agent.")
         case .rejected:
             String(localized: "Not sent") + (reason.map { ": \($0)" } ?? "")
         default:
