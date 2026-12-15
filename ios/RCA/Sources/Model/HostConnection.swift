@@ -934,7 +934,7 @@ final class HostConnection: Identifiable {
             model?.endNotTaken(attempt)
             throw CommandFailed(code: result.code, message: result.message)
         }
-        model?.endAnswered()
+        model?.endAnswered(attempt)
         return result
     }
 

@@ -50,8 +50,11 @@ final class SessionModel: Identifiable {
         endsSent += 1
         return endsSent
     }
-    /// An End was taken: the Mac tried the stop again.
-    func endAnswered() { stopFailureHeld = false }
+    /// End `attempt` was taken: the Mac tried the stop again. One overtaken by a later End
+    /// leaves the failure to that End (it may have been told meanwhile).
+    func endAnswered(_ attempt: Int) {
+        if attempt == endsSent { stopFailureHeld = false }
+    }
     /// End `attempt` was refused, or its answer was lost: unless a later End was sent, a
     /// failed stop is as it was.
     func endNotTaken(_ attempt: Int) {
