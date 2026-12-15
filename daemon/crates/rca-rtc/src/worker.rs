@@ -5,8 +5,13 @@
 //! flag and enqueues under that one lock, and shutdown sets the flag under it, so a command is
 //! either admitted before the cutoff, and then processed during shutdown, or refused with
 //! `closed`. Every attempt ends with exactly one `closed` event, so no admitted command is
-//! lost without one. `close` doesn't use the queue: it sets a flag on the attempt and wakes
-//! the thread, which acts on the flags before it takes the next command.
+//! lost without one. `close` and `consumed` don't use the queue: they set a flag or add to a
+//! counter on the attempt, which the thread reads before the next command and before every
+//! batch of datagrams.
+//!
+//! An attempt's events wait until `begin` has handed its id to the caller: `begin` sets the
+//! attempt's `published` flag after that and wakes the thread, and the thread holds the
+//! attempt's events until it sees the flag. An id `begin` never returned gets no event.
 
 use std::collections::{HashMap, VecDeque};
 use std::io;
@@ -51,10 +56,6 @@ pub(crate) enum Cmd {
         id: AttemptId,
         frame: Vec<u8>,
     },
-    Consumed {
-        id: AttemptId,
-        n: u32,
-    },
     SetInterfaces(Vec<String>),
     #[cfg(test)]
     Probe(Box<dyn FnOnce(&mut Worker) + Send>),
@@ -75,20 +76,10 @@ pub(crate) struct AttemptFlags {
     pub close: AtomicBool,
     pub open: AtomicBool,
     pub applied: AtomicBool,
-    /// `begin` has handed the id to its caller.
-    pub returned: AtomicBool,
-}
-
-impl AttemptFlags {
-    /// Waits, briefly, until `begin` has returned the attempt's id, so that no event for the
-    /// attempt reaches the caller before the id does. `begin` sets the flag right after it
-    /// enqueues, so this is a short wait at most; it is bounded in case the caller stalls.
-    fn await_returned(&self) {
-        let until = Instant::now() + Duration::from_secs(1);
-        while !self.returned.load(Ordering::Acquire) && Instant::now() < until {
-            std::thread::yield_now();
-        }
-    }
+    /// Frames the caller has consumed that the thread hasn't applied yet.
+    pub consumed: AtomicU64,
+    /// `begin` has handed the id to its caller: the attempt's events may go out.
+    pub published: AtomicBool,
 }
 
 struct Queue {
@@ -122,6 +113,11 @@ impl Shared {
 
     /// Checks `closing` and enqueues under the same lock.
     fn admit(&self, cmd: Cmd) -> Result<(), Error> {
+        self.admit_with(cmd, || {})
+    }
+
+    /// `admit`, running `then` under the lock once the command is accepted.
+    fn admit_with(&self, cmd: Cmd, then: impl FnOnce()) -> Result<(), Error> {
         let mut q = lock(&self.queue);
         if q.closing {
             return Err(Error::Closed);
@@ -132,6 +128,7 @@ impl Shared {
         if q.cmds.len() >= COMMAND_QUEUE {
             return Err(Error::Busy);
         }
+        then();
         q.cmds.push_back(cmd);
         drop(q);
         let _ = self.waker.wake();
@@ -149,7 +146,9 @@ impl Shared {
     }
 
     /// Starts an attempt. `publish` hands the id to the caller; the thread delivers no event
-    /// for the attempt before it has returned.
+    /// for the attempt before it has returned. The attempt becomes known to calls and to
+    /// shutdown in the same step as its admission, under the queue's lock, so an attempt is
+    /// either admitted, and then gets its `closed`, or refused and never seen.
     pub fn begin(
         &self,
         role: Role,
@@ -163,13 +162,12 @@ impl Shared {
             .unwrap_or(now + Duration::from_secs(86_400));
         let id = NEXT_ATTEMPT.fetch_add(1, Ordering::Relaxed);
         let flags: Arc<AttemptFlags> = Arc::default();
-        lock(&self.attempts).insert(id, flags.clone());
-        if let Err(e) = self.admit(Cmd::Begin { id, role, open_by }) {
-            lock(&self.attempts).remove(&id);
-            return Err(e);
-        }
+        self.admit_with(Cmd::Begin { id, role, open_by }, || {
+            lock(&self.attempts).insert(id, flags.clone());
+        })?;
         publish(id);
-        flags.returned.store(true, Ordering::Release);
+        flags.published.store(true, Ordering::Release);
+        let _ = self.waker.wake();
         Ok(id)
     }
 
@@ -212,10 +210,13 @@ impl Shared {
         self.admit(Cmd::Send { id, frame })
     }
 
+    /// Adds to the attempt's counter: the thread applies it before it counts the next frame,
+    /// without waiting behind the command queue. Works when the queue is full.
     pub fn consumed(&self, id: AttemptId, n: u32) -> Result<(), Error> {
         self.check()?;
-        self.flags(id)?;
-        self.admit(Cmd::Consumed { id, n })
+        let f = self.flags(id)?;
+        f.consumed.fetch_add(u64::from(n), Ordering::AcqRel);
+        Ok(())
     }
 
     pub fn close(&self, id: AttemptId) -> Result<(), Error> {
@@ -271,6 +272,8 @@ pub(crate) struct Worker {
     pub(crate) budget: Budget,
     last_prune: Instant,
     out: Vec<Event>,
+    /// Attempts whose `begin` hasn't returned yet, with the events held for them.
+    unpublished: HashMap<AttemptId, (Arc<AttemptFlags>, Vec<Event>)>,
     internal_tx: mpsc::Sender<Internal>,
     internal_rx: mpsc::Receiver<Internal>,
     readable: Vec<Token>,
@@ -299,9 +302,10 @@ pub(crate) fn spawn(config: Config, sink: Sink) -> io::Result<Arc<Shared>> {
         attempts: HashMap::new(),
         tokens: HashMap::new(),
         next_token: 1,
-        budget: Budget::new(now),
+        budget: Budget::new(),
         last_prune: now,
         out: Vec::new(),
+        unpublished: HashMap::new(),
         internal_tx,
         internal_rx,
         readable: Vec::new(),
@@ -322,15 +326,20 @@ impl Worker {
 
     /// After a panic: every attempt closes with `internal`, and only shutdown still acts.
     fn poisoned(&mut self) {
-        self.shared.poisoned.store(true, Ordering::Release);
+        // Under the queue's lock, as admission checks it: every attempt `begin` admitted is in
+        // the table now, and no later one will be.
+        {
+            let _q = lock(&self.shared.queue);
+            self.shared.poisoned.store(true, Ordering::Release);
+        }
         let ids: Vec<(AttemptId, Arc<AttemptFlags>)> =
             lock(&self.shared.attempts).drain().collect();
         let _ = catch_unwind(AssertUnwindSafe(|| self.attempts.clear()));
         self.tokens.clear();
         self.out.clear();
         for (id, flags) in ids {
-            flags.await_returned();
-            self.deliver(Event {
+            self.track(id, flags);
+            self.dispatch(Event {
                 attempt: id,
                 kind: EventKind::Closed {
                     reason: Reason::Internal,
@@ -347,6 +356,7 @@ impl Worker {
             {
                 std::thread::sleep(Duration::from_millis(100));
             }
+            self.release_published();
         }
         lock(&self.shared.queue).cmds.clear();
     }
@@ -355,6 +365,48 @@ impl Worker {
     fn deliver(&mut self, e: Event) {
         let sink = &mut self.sink;
         let _ = catch_unwind(AssertUnwindSafe(|| sink(e)));
+    }
+
+    /// Holds the attempt's events until `begin` has returned its id.
+    fn track(&mut self, id: AttemptId, flags: Arc<AttemptFlags>) {
+        if !flags.published.load(Ordering::Acquire) {
+            self.unpublished
+                .entry(id)
+                .or_insert_with(|| (flags, Vec::new()));
+        }
+    }
+
+    /// Delivers an event now, or holds it while its attempt is unpublished.
+    fn dispatch(&mut self, e: Event) {
+        if let Some((flags, held)) = self.unpublished.get_mut(&e.attempt) {
+            if !flags.published.load(Ordering::Acquire) {
+                held.push(e);
+                return;
+            }
+            if let Some((_, held)) = self.unpublished.remove(&e.attempt) {
+                for h in held {
+                    self.deliver(h);
+                }
+            }
+        }
+        self.deliver(e);
+    }
+
+    /// Delivers what was held for attempts that are published now, in order.
+    fn release_published(&mut self) {
+        let ready: Vec<AttemptId> = self
+            .unpublished
+            .iter()
+            .filter(|(_, (f, _))| f.published.load(Ordering::Acquire))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ready {
+            if let Some((_, held)) = self.unpublished.remove(&id) {
+                for e in held {
+                    self.deliver(e);
+                }
+            }
+        }
     }
 
     fn flush(&mut self) {
@@ -374,9 +426,10 @@ impl Worker {
             lock(&self.shared.attempts).remove(&id);
         }
         // Events go out only from here: after the table is updated, and never under a lock.
+        self.release_published();
         let out = std::mem::take(&mut self.out);
         for e in out {
-            (self.sink)(e);
+            self.dispatch(e);
         }
     }
 
@@ -424,11 +477,12 @@ impl Worker {
     fn finish(&mut self) {
         let _ = catch_unwind(AssertUnwindSafe(|| {
             while let Some(cmd) = self.shared.pop() {
-                if let Some(id) = cmd.begins()
-                    && !self.attempts.contains_key(&id)
-                    && let Some(flags) = lock(&self.shared.attempts).remove(&id)
-                {
-                    flags.await_returned();
+                let Some(id) = cmd.begins().filter(|id| !self.attempts.contains_key(id)) else {
+                    continue;
+                };
+                let flags = lock(&self.shared.attempts).remove(&id);
+                if let Some(flags) = flags {
+                    self.track(id, flags);
                     self.out.push(Event {
                         attempt: id,
                         kind: EventKind::Closed {
@@ -450,8 +504,8 @@ impl Worker {
         let left: Vec<(AttemptId, Arc<AttemptFlags>)> =
             lock(&self.shared.attempts).drain().collect();
         for (id, flags) in left {
-            flags.await_returned();
-            self.deliver(Event {
+            self.track(id, flags);
+            self.dispatch(Event {
                 attempt: id,
                 kind: EventKind::Closed {
                     reason: Reason::Local,
@@ -459,25 +513,42 @@ impl Worker {
                 },
             });
         }
+        // Every attempt held here was admitted, so its `begin` is about to return.
+        while !self.unpublished.is_empty() {
+            self.release_published();
+            if !self.unpublished.is_empty() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
         self.deliver(Event {
             attempt: 0,
             kind: EventKind::Released,
         });
     }
 
+    /// Runs one step of an attempt at the current time, after its deadlines.
     pub(crate) fn with_attempt(&mut self, id: AttemptId, f: impl FnOnce(&mut Attempt, &mut Ctx)) {
+        self.with_attempt_at(id, Instant::now(), f);
+    }
+
+    pub(crate) fn with_attempt_at(
+        &mut self,
+        id: AttemptId,
+        now: Instant,
+        f: impl FnOnce(&mut Attempt, &mut Ctx),
+    ) {
         let Some(a) = self.attempts.get_mut(&id) else {
             return;
         };
-        if a.closed {
-            return;
-        }
         let mut ctx = Ctx {
-            now: Instant::now(),
+            now,
             budget: &mut self.budget,
             out: &mut self.out,
             registry: self.poll.registry(),
         };
+        if a.expire(&mut ctx) {
+            return;
+        }
         f(a, &mut ctx);
     }
 
@@ -505,7 +576,6 @@ impl Worker {
                 self.with_attempt(id, |a, ctx| a.apply_remote(ctx, ice, open_by));
             }
             Cmd::Send { id, frame } => self.with_attempt(id, |a, ctx| a.send(ctx, frame)),
-            Cmd::Consumed { id, n } => self.with_attempt(id, |a, _| a.consumed(n)),
             Cmd::SetInterfaces(names) => self.order = names,
             #[cfg(test)]
             Cmd::Probe(f) => f(self),
@@ -516,7 +586,7 @@ impl Worker {
         let Some(flags) = lock(&self.shared.attempts).get(&id).cloned() else {
             return;
         };
-        flags.await_returned();
+        self.track(id, flags.clone());
         let closed = |reason, detail: String| Event {
             attempt: id,
             kind: EventKind::Closed { reason, detail },
@@ -637,9 +707,7 @@ impl Worker {
             immediate.push((i, lits));
         }
         self.attempts.insert(id, a);
-        for (i, lits) in immediate {
-            self.with_attempt(id, |a, ctx| a.add_servers(ctx, i, lits));
-        }
+        self.with_attempt(id, |a, ctx| a.start(ctx, immediate));
     }
 
     fn internal(&mut self, i: Internal) {
@@ -684,6 +752,8 @@ impl Worker {
     fn read_sockets(&mut self, buf: &mut [u8]) {
         let tokens = std::mem::take(&mut self.readable);
         for token in tokens {
+            // The caller's `close` acts before more input; `consumed` is applied per frame.
+            self.check_close_flags();
             let Some(&(id, i)) = self.tokens.get(&token) else {
                 continue;
             };

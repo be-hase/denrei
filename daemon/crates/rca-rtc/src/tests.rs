@@ -231,6 +231,56 @@ fn wrong_fingerprint_fails() {
 }
 
 #[test]
+fn datagrams_from_unvalidated_sources_never_reach_dtls() {
+    let (mut dev, mut host) = pair(test_config(), test_config());
+    let d = dev.rtc.begin(Role::Device, WAIT).unwrap();
+    let offer = dev.gathered(d);
+    let h = host.rtc.begin(Role::Host, WAIT).unwrap();
+    host.rtc.apply_remote(h, &offer, WAIT).unwrap();
+    let answer = host.gathered(h);
+    let targets: Vec<SocketAddr> = offer
+        .usable_candidates(true)
+        .into_iter()
+        .chain(answer.usable_candidates(true))
+        .map(|c| c.addr)
+        .collect();
+    // Plaintext DTLS alerts, fatal and close_notify, from sockets that never ran a check,
+    // before and during both handshakes.
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let spray = {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            let v4 = UdpSocket::bind("127.0.0.1:0").unwrap();
+            let v6 = UdpSocket::bind("[::1]:0").unwrap();
+            let alerts: [&[u8]; 2] = [
+                &[21, 0xfe, 0xfd, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 2, 40],
+                &[21, 0xfe, 0xfd, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 1, 0],
+            ];
+            let mut sent = 0;
+            while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                for t in &targets {
+                    let s = if t.is_ipv6() { &v6 } else { &v4 };
+                    for a in alerts {
+                        let _ = s.send_to(a, t);
+                        sent += 1;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            sent
+        })
+    };
+    std::thread::sleep(Duration::from_millis(200));
+    dev.rtc.apply_remote(d, &answer, WAIT).unwrap();
+    dev.open(d);
+    host.open(h);
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(spray.join().unwrap() > 100);
+    dev.rtc.send(d, b"still here".to_vec()).unwrap();
+    assert_eq!(host.frame(h), b"still here");
+}
+
+#[test]
 fn deadlines() {
     let mut dev = Side::new(test_config());
     // No answer.
@@ -665,4 +715,337 @@ fn keepalive_refreshes_the_mapping_until_the_answer() {
         })
         .unwrap();
     assert_eq!(rx.recv_timeout(WAIT).unwrap(), Some(None));
+}
+
+#[test]
+fn gathering_waits_for_every_socket_s_servers() {
+    // One STUN server, a literal of the family of the attempt's second socket: the first
+    // socket has none, and must not end gathering before the second has sent to it.
+    let probe = Side::new(test_config());
+    let a = probe.rtc.begin(Role::Device, WAIT).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    probe
+        .rtc
+        .shared()
+        .probe(move |w| {
+            let att = w.attempts.get(&a).unwrap();
+            let _ = tx.send(
+                att.socks
+                    .iter()
+                    .map(|s| s.local.is_ipv6())
+                    .collect::<Vec<_>>(),
+            );
+        })
+        .unwrap();
+    let families = rx.recv_timeout(WAIT).unwrap();
+    assert_eq!(families.len(), 2, "lo0 has 127.0.0.1 and ::1");
+    let v6 = families[1];
+    let (bind, mapped, url) = if v6 {
+        ("[::1]:0", "[2606:4700::1]:4242", "[::1]")
+    } else {
+        ("127.0.0.1:0", "8.8.4.4:4242", "127.0.0.1")
+    };
+    let server = UdpSocket::bind(bind).unwrap();
+    let port = server.local_addr().unwrap().port();
+    let mapped: SocketAddr = mapped.parse().unwrap();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 1500];
+        while let Ok((n, from)) = server.recv_from(&mut buf) {
+            if let Some((_, id)) = crate::stun::header(&buf[..n]) {
+                let _ = server.send_to(&crate::stun::binding_success(id, mapped), from);
+            }
+        }
+    });
+    let mut cfg = test_config();
+    cfg.stun = vec![crate::StunServer::parse(&format!("stun:{url}:{port}")).unwrap()];
+    let mut dev = Side::new(cfg);
+    let a = dev.rtc.begin(Role::Device, WAIT).unwrap();
+    let ice = dev.gathered(a);
+    let want = format!(" {} {} srflx", mapped.ip(), mapped.port());
+    assert!(
+        ice.candidates.iter().any(|c| c.ends_with(&want)),
+        "{:?}",
+        ice.candidates
+    );
+}
+
+/// The events of `a` from now until its `closed`, which must come within `WAIT`.
+fn events_until_closed(side: &mut Side, a: AttemptId) -> Vec<EventKind> {
+    let mut seen = Vec::new();
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let e = side.rx.recv_timeout(left).expect("no closed");
+        if e.attempt != a {
+            continue;
+        }
+        let done = matches!(e.kind, EventKind::Closed { .. });
+        seen.push(e.kind);
+        if done {
+            return seen;
+        }
+    }
+}
+
+#[test]
+fn nothing_follows_closed() {
+    // A silent STUN server keeps gathering open; then the last socket fails fatally in the
+    // middle of a gathering step.
+    let silent = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = silent.local_addr().unwrap().port();
+    let mut cfg = test_config();
+    cfg.stun = vec![crate::StunServer::parse(&format!("stun:127.0.0.1:{port}")).unwrap()];
+    let mut dev = Side::new(cfg);
+    let a = dev.rtc.begin(Role::Device, WAIT).unwrap();
+    dev.rtc
+        .shared()
+        .probe(move |w| {
+            w.with_attempt(a, |att, ctx| {
+                let v6 = att.socks.iter().position(|s| s.local.is_ipv6()).unwrap();
+                let v4 = att.socks.iter().position(|s| s.local.is_ipv4()).unwrap();
+                att.drop_socket(ctx, v6, "test");
+                // A send to the limited broadcast address fails with EACCES, a socket error.
+                att.dns_done(ctx, v4, vec!["255.255.255.255:9".parse().unwrap()]);
+            })
+        })
+        .unwrap();
+    let seen = events_until_closed(&mut dev, a);
+    assert!(
+        matches!(
+            seen.last(),
+            Some(EventKind::Closed {
+                reason: Reason::NoCandidates,
+                ..
+            })
+        ),
+        "{seen:?}"
+    );
+    std::thread::sleep(Duration::from_millis(2500));
+    assert!(
+        dev.rx.try_iter().all(|e| e.attempt != a),
+        "an event after closed"
+    );
+}
+
+#[test]
+fn a_channel_that_opens_after_the_deadline_is_refused() {
+    let mut dev = Side::new(test_config());
+    let silent = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = silent.local_addr().unwrap().port();
+    let ice = Ice {
+        ufrag: "abcd".into(),
+        pwd: "abcdefghijklmnopqrstuv".into(),
+        fingerprint: [1; 32],
+        candidates: vec![format!("1 1 2130706431 127.0.0.1 {port} host")],
+    };
+    let a = dev.rtc.begin(Role::Device, WAIT).unwrap();
+    dev.gathered(a);
+    dev.rtc.apply_remote(a, &ice, WAIT).unwrap();
+    let t = Instant::now();
+    // str0m reports the open while the thread handles input that arrived just in time, but is
+    // processed after the deadline.
+    dev.rtc
+        .shared()
+        .probe(move |w| {
+            w.with_attempt(a, |att, ctx| {
+                let chan = att.test_rtc().1.unwrap();
+                ctx.now += WAIT + Duration::from_secs(1);
+                att.test_event(ctx, str0m::Event::ChannelOpen(chan, "rca/1".into()));
+            })
+        })
+        .unwrap();
+    let seen = events_until_closed(&mut dev, a);
+    assert!(
+        matches!(
+            seen.as_slice(),
+            [EventKind::Closed {
+                reason: Reason::NotConnected,
+                ..
+            }]
+        ),
+        "{seen:?}"
+    );
+    assert!(t.elapsed() < Duration::from_secs(3));
+    // Input processed after the deadline doesn't reach the attempt at all.
+    let a = dev.rtc.begin(Role::Device, WAIT).unwrap();
+    dev.gathered(a);
+    let (tx, rx) = std::sync::mpsc::channel();
+    dev.rtc
+        .shared()
+        .probe(move |w| {
+            let mut ran = false;
+            w.with_attempt_at(a, Instant::now() + WAIT + Duration::from_secs(1), |_, _| {
+                ran = true
+            });
+            let _ = tx.send(ran);
+        })
+        .unwrap();
+    assert!(!rx.recv_timeout(WAIT).unwrap());
+    assert_eq!(dev.closed(a).0, Reason::NotConnected);
+}
+
+#[test]
+fn a_path_back_after_the_limit_comes_too_late() {
+    use str0m::IceConnectionState::{Connected, Disconnected};
+    let (mut dev, mut host) = pair(test_config(), test_config());
+    let (d, _h) = connect(&mut dev, &mut host);
+    ice_state(&dev, d, Disconnected);
+    let t = Instant::now();
+    dev.rtc
+        .shared()
+        .probe(move |w| {
+            w.with_attempt(d, |att, ctx| {
+                ctx.now += Duration::from_secs(11);
+                att.test_event(ctx, str0m::Event::IceConnectionStateChange(Connected));
+            })
+        })
+        .unwrap();
+    assert_eq!(dev.closed(d).0, Reason::Disconnected);
+    assert!(t.elapsed() < Duration::from_secs(3));
+}
+
+#[test]
+fn destination_errors_count_and_drop_the_socket() {
+    // Both sockets are bound to lo0: a send to 8.8.8.8 or 2001:db8::1 fails with a
+    // destination error (EADDRNOTAVAIL, EHOSTUNREACH) every time.
+    let mut dev = Side::new(test_config());
+    dev.timeout = Duration::from_secs(20);
+    let a = dev
+        .rtc
+        .begin(Role::Device, Duration::from_secs(30))
+        .unwrap();
+    let good = dev.gathered(a);
+    let ice = Ice {
+        candidates: vec![
+            "1 1 2130706431 8.8.8.8 9 host".into(),
+            "2 1 2130706431 2001:db8::1 9 host".into(),
+        ],
+        ..good
+    };
+    let t = Instant::now();
+    dev.rtc
+        .apply_remote(a, &ice, Duration::from_secs(30))
+        .unwrap();
+    let (reason, detail) = dev.closed(a);
+    assert_eq!(reason, Reason::NoCandidates, "{detail}");
+    assert!(detail.contains("every destination failed"), "{detail}");
+    // The fifth of str0m's checks to each, at about 3.75 s.
+    assert!(t.elapsed() < Duration::from_secs(6), "{:?}", t.elapsed());
+}
+
+#[test]
+fn a_failed_destination_leaves_str0m_s_pairs() {
+    // One destination fails, another (silent) takes datagrams: the socket stays, and str0m
+    // stops checking the failed one after 5 failures.
+    let silent = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = silent.local_addr().unwrap().port();
+    let mut dev = Side::new(test_config());
+    let a = dev
+        .rtc
+        .begin(Role::Device, Duration::from_secs(30))
+        .unwrap();
+    let good = dev.gathered(a);
+    let bad: SocketAddr = "8.8.8.8:9".parse().unwrap();
+    let ice = Ice {
+        candidates: vec![
+            "1 1 2130706431 8.8.8.8 9 host".into(),
+            format!("2 1 2130706431 127.0.0.1 {port} host"),
+        ],
+        ..good
+    };
+    dev.rtc
+        .apply_remote(a, &ice, Duration::from_secs(30))
+        .unwrap();
+    let read = |dev: &Side| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        dev.rtc
+            .shared()
+            .probe(move |w| {
+                let att = w.attempts.get(&a).unwrap();
+                let v4 = att.socks.iter().position(|s| s.local.is_ipv4()).unwrap();
+                let _ = tx.send((
+                    att.socks[v4].dead,
+                    att.test_failures(v4, bad),
+                    att.test_forgotten(bad),
+                ));
+            })
+            .unwrap();
+        rx.recv_timeout(WAIT).unwrap()
+    };
+    // str0m's checks go out at 0, 0.25, 0.75, 1.75 and 3.75 s, and again at 6.75 s.
+    std::thread::sleep(Duration::from_millis(5000));
+    assert_eq!(read(&dev), (false, Some(5), true));
+    std::thread::sleep(Duration::from_millis(3000));
+    assert_eq!(read(&dev), (false, Some(5), true), "no more checks to it");
+    dev.rtc.close(a).unwrap();
+}
+
+#[test]
+fn consumed_needs_no_room_in_the_command_queue() {
+    let (mut dev, mut host) = pair(test_config(), test_config());
+    let (d, h) = connect(&mut dev, &mut host);
+    for i in 0..250u32 {
+        host.rtc.send(h, i.to_be_bytes().to_vec()).unwrap();
+    }
+    for i in 0..250u32 {
+        assert_eq!(dev.frame(d), i.to_be_bytes());
+    }
+    // The thread is busy and its queue full when the caller acknowledges.
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel::<()>();
+    dev.rtc
+        .shared()
+        .probe(move |_| {
+            let _ = ready_tx.send(());
+            let _ = release_rx.recv_timeout(WAIT);
+        })
+        .unwrap();
+    ready_rx.recv_timeout(WAIT).unwrap();
+    while dev.rtc.set_interfaces(vec![]) != Err(Error::Busy) {}
+    dev.rtc.consumed(d, 250).unwrap();
+    for i in 0..100u32 {
+        host.rtc.send(h, (1000 + i).to_be_bytes().to_vec()).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    release_tx.send(()).unwrap();
+    for i in 0..100u32 {
+        assert_eq!(dev.frame(d), (1000 + i).to_be_bytes());
+    }
+}
+
+#[test]
+fn no_event_before_begin_returns_even_when_it_stalls() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let published = std::sync::Arc::new(AtomicBool::new(false));
+    let early = std::sync::Arc::new(AtomicBool::new(false));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let rtc = {
+        let (published, early) = (published.clone(), early.clone());
+        Rtc::with_sink(test_config(), move |e: Event| {
+            if e.attempt != 0 && !published.load(Ordering::SeqCst) {
+                early.store(true, Ordering::SeqCst);
+            }
+            let _ = tx.send(e);
+        })
+        .unwrap()
+    };
+    // The attempt closes at once (its deadline is now), while `begin` takes 1.5 s to return.
+    let p = published.clone();
+    let a = rtc
+        .shared()
+        .begin(Role::Device, Duration::ZERO, move |_| {
+            std::thread::sleep(Duration::from_millis(1500));
+            p.store(true, Ordering::SeqCst);
+        })
+        .unwrap();
+    let e = rx.recv_timeout(WAIT).unwrap();
+    assert_eq!(e.attempt, a);
+    assert!(matches!(
+        e.kind,
+        EventKind::Closed {
+            reason: Reason::NotConnected,
+            ..
+        }
+    ));
+    assert!(!early.load(Ordering::SeqCst));
 }

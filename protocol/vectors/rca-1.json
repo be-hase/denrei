@@ -339,6 +339,50 @@
       {
         "ip": "2001:db8::1",
         "signaled": false
+      },
+      {
+        "ip": "192.0.0.9",
+        "signaled": false
+      },
+      {
+        "ip": "192.31.196.1",
+        "signaled": false
+      },
+      {
+        "ip": "192.52.193.1",
+        "signaled": false
+      },
+      {
+        "ip": "192.175.48.1",
+        "signaled": false
+      },
+      {
+        "ip": "198.18.0.1",
+        "signaled": false
+      },
+      {
+        "ip": "2001:3::1",
+        "signaled": false
+      },
+      {
+        "ip": "2001:20::1",
+        "signaled": false
+      },
+      {
+        "ip": "2002:808:808::1",
+        "signaled": false
+      },
+      {
+        "ip": "2620:4f:8000::1",
+        "signaled": false
+      },
+      {
+        "ip": "2620:4f:8001::1",
+        "signaled": true
+      },
+      {
+        "ip": "3fff::1",
+        "signaled": false
       }
     ],
     "fragments": {

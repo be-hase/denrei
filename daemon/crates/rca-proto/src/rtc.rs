@@ -219,14 +219,53 @@ impl fmt::Display for Candidate {
 
 /// Global unicast: the class of addresses that may be signaled and paired
 /// (docs/spec/04-transport.md#ice). Private, unique local, loopback, link-local, shared
-/// (100.64/10), multicast, broadcast, unspecified, documentation, benchmarking and other
-/// special-purpose addresses are not.
+/// (100.64/10), multicast, broadcast, unspecified, documentation, benchmarking and every other
+/// special-purpose address are not.
 pub fn is_signaled_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => is_global_v4(v4),
         IpAddr::V6(v6) => is_global_v6(v6),
     }
 }
+
+/// Every block of the IANA IPv4 Special-Purpose Address Registry, and multicast. A block is
+/// left out whatever its "Globally Reachable" column says: the reachable ones are anycast
+/// service addresses (PCP, TURN, AS112, AMT), never a host's own address.
+const SPECIAL_V4: &[([u8; 4], u32)] = &[
+    ([0, 0, 0, 0], 8),          // "this network"
+    ([10, 0, 0, 0], 8),         // private use
+    ([100, 64, 0, 0], 10),      // shared address space (carrier NAT)
+    ([127, 0, 0, 0], 8),        // loopback
+    ([169, 254, 0, 0], 16),     // link local
+    ([172, 16, 0, 0], 12),      // private use
+    ([192, 0, 0, 0], 24),       // IETF protocol assignments (PCP and TURN anycast, NAT64 discovery)
+    ([192, 0, 2, 0], 24),       // documentation
+    ([192, 31, 196, 0], 24),    // AS112-v4
+    ([192, 52, 193, 0], 24),    // AMT
+    ([192, 88, 99, 0], 24),     // deprecated 6to4 relay anycast, 6a44 relay anycast
+    ([192, 168, 0, 0], 16),     // private use
+    ([192, 175, 48, 0], 24),    // direct delegation AS112 service
+    ([198, 18, 0, 0], 15),      // benchmarking
+    ([198, 51, 100, 0], 24),    // documentation
+    ([203, 0, 113, 0], 24),     // documentation
+    ([224, 0, 0, 0], 4),        // multicast (its own registry)
+    ([240, 0, 0, 0], 4),        // reserved
+    ([255, 255, 255, 255], 32), // limited broadcast
+];
+
+/// The blocks of the IANA IPv6 Special-Purpose Address Registry inside global unicast
+/// (2000::/3), left out whatever their "Globally Reachable" column says, as for IPv4. The
+/// registry's other blocks (loopback, unspecified, IPv4-mapped, the IPv4-IPv6 translation
+/// prefixes, discard-only, the dummy prefix, SRv6 SIDs, unique local, link-local) and multicast
+/// lie outside 2000::/3.
+const SPECIAL_V6: &[([u16; 3], u32)] = &[
+    ([0x2001, 0x0000, 0], 23), // IETF protocol assignments: Teredo, PCP, TURN and DNS-SD
+    //                            anycast, benchmarking, AMT, AS112-v6, ORCHID, ORCHIDv2, DETs
+    ([0x2001, 0x0db8, 0], 32),      // documentation
+    ([0x2002, 0x0000, 0], 16),      // 6to4
+    ([0x2620, 0x004f, 0x8000], 48), // direct delegation AS112 service
+    ([0x3fff, 0x0000, 0], 20),      // documentation
+];
 
 fn in_v4(ip: Ipv4Addr, net: [u8; 4], bits: u32) -> bool {
     let mask = if bits == 0 {
@@ -238,46 +277,18 @@ fn in_v4(ip: Ipv4Addr, net: [u8; 4], bits: u32) -> bool {
 }
 
 fn is_global_v4(ip: Ipv4Addr) -> bool {
-    const NOT_GLOBAL: &[([u8; 4], u32)] = &[
-        ([0, 0, 0, 0], 8),       // "this network", unspecified
-        ([10, 0, 0, 0], 8),      // private
-        ([100, 64, 0, 0], 10),   // shared address space (carrier NAT)
-        ([127, 0, 0, 0], 8),     // loopback
-        ([169, 254, 0, 0], 16),  // link-local
-        ([172, 16, 0, 0], 12),   // private
-        ([192, 0, 0, 0], 24),    // IETF protocol assignments
-        ([192, 0, 2, 0], 24),    // documentation
-        ([192, 88, 99, 0], 24),  // 6to4 relay anycast
-        ([192, 168, 0, 0], 16),  // private
-        ([198, 18, 0, 0], 15),   // benchmarking
-        ([198, 51, 100, 0], 24), // documentation
-        ([203, 0, 113, 0], 24),  // documentation
-        ([224, 0, 0, 0], 4),     // multicast
-        ([240, 0, 0, 0], 4),     // reserved, and the limited broadcast address
-    ];
-    !NOT_GLOBAL.iter().any(|&(net, bits)| in_v4(ip, net, bits))
+    !SPECIAL_V4.iter().any(|&(net, bits)| in_v4(ip, net, bits))
 }
 
-fn in_v6(ip: Ipv6Addr, net: [u16; 2], bits: u32) -> bool {
+fn in_v6(ip: Ipv6Addr, net: [u16; 3], bits: u32) -> bool {
     let a = u128::from(ip);
-    let n = (u128::from(net[0]) << 112) | (u128::from(net[1]) << 96);
+    let n = (u128::from(net[0]) << 112) | (u128::from(net[1]) << 96) | (u128::from(net[2]) << 80);
     let mask = u128::MAX << (128 - bits);
     a & mask == n & mask
 }
 
 fn is_global_v6(ip: Ipv6Addr) -> bool {
-    // Global unicast is 2000::/3; everything else (loopback, unspecified, mapped and
-    // translated IPv4, unique local, link-local, multicast) lies outside it.
-    if !in_v6(ip, [0x2000, 0], 3) {
-        return false;
-    }
-    const NOT_GLOBAL: &[([u16; 2], u32)] = &[
-        ([0x2001, 0x0000], 23), // IETF protocol assignments (Teredo, ORCHID, ...)
-        ([0x2001, 0x0db8], 32), // documentation
-        ([0x2002, 0x0000], 16), // 6to4
-        ([0x3fff, 0x0000], 20), // documentation
-    ];
-    !NOT_GLOBAL.iter().any(|&(net, bits)| in_v6(ip, net, bits))
+    in_v6(ip, [0x2000, 0, 0], 3) && !SPECIAL_V6.iter().any(|&(net, bits)| in_v6(ip, net, bits))
 }
 
 /// A data channel message is at most this many bytes, the flags byte included.
@@ -468,6 +479,22 @@ mod tests {
             "2606:4700:4700::1111",
             "2a00:1450::1",
             "2001:200::1",
+            // Just outside special-purpose blocks.
+            "192.0.1.255",
+            "192.0.3.0",
+            "192.31.195.255",
+            "192.31.197.0",
+            "192.52.192.255",
+            "192.52.194.0",
+            "192.175.47.255",
+            "192.175.49.0",
+            "198.20.0.0",
+            "223.255.255.255",
+            "2001:200::",
+            "2620:4f:7fff:ffff::1",
+            "2620:4f:8001::1",
+            "3fff:1000::1",
+            "3ffe::1",
         ] {
             assert!(is_signaled_ip(ip.parse().unwrap()), "{ip}");
         }
@@ -497,6 +524,34 @@ mod tests {
             "2001::1",
             "2002:808:808::1",
             "3fff::1",
+            // The rest of both registries.
+            "192.0.0.9",
+            "192.0.0.10",
+            "192.0.0.170",
+            "192.31.196.1",
+            "192.52.193.1",
+            "192.88.99.2",
+            "192.175.48.1",
+            "198.19.255.255",
+            "198.51.100.1",
+            "203.0.113.1",
+            "240.0.0.1",
+            "64:ff9b:1::1",
+            "100::1",
+            "100:0:0:1::1",
+            "2001:1::1",
+            "2001:1::2",
+            "2001:1::3",
+            "2001:2::1",
+            "2001:3::1",
+            "2001:4:112::1",
+            "2001:10::1",
+            "2001:20::1",
+            "2001:30::1",
+            "2001:1ff:ffff::1",
+            "2620:4f:8000::1",
+            "3fff:fff::1",
+            "5f00::1",
         ] {
             assert!(!is_signaled_ip(ip.parse().unwrap()), "{ip}");
         }

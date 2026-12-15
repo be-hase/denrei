@@ -331,14 +331,15 @@ pub unsafe extern "C" fn rca_rtc_set_interfaces(
 #[unsafe(no_mangle)]
 pub extern "C" fn rca_rtc_free(instance: u64) -> i32 {
     guard(RCA_RTC_POISONED, || {
-        let removed = table().remove(&instance);
-        match removed {
-            Some(s) => {
-                s.shutdown();
-                RCA_RTC_OK
-            }
-            None => RCA_RTC_CLOSED,
-        }
+        let mut t = table();
+        let Some(s) = t.get(&instance) else {
+            return RCA_RTC_CLOSED;
+        };
+        // One cutoff: `closing` is set first, under the queue's lock, so a call that still
+        // holds the instance is refused from the same moment as one that no longer finds it.
+        s.shutdown();
+        t.remove(&instance);
+        RCA_RTC_OK
     })
 }
 

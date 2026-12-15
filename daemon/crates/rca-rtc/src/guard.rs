@@ -1,7 +1,7 @@
 //! The bounds `rca-rtc` enforces at the datagram layer, below str0m
 //! (docs/spec/04-transport.md#ice, Bounds): destination classes, the pair cap, the tuple
-//! check and the per-destination outbound budget. Every datagram str0m emits or receives
-//! passes through here.
+//! check, the per-destination outbound budget, and which sources may reach DTLS. Every
+//! datagram str0m emits or receives passes through here.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::Hash;
@@ -16,7 +16,7 @@ use crate::stun::{self, BINDING_ERROR, BINDING_REQUEST, BINDING_SUCCESS, TxId};
 pub const MAX_PAIRS: usize = 16;
 /// Outgoing datagrams per destination address per rolling minute, before a channel opens.
 pub const BUDGET_PER_MINUTE: u32 = 1280;
-const BUDGET_WINDOW: u64 = 60;
+const BUDGET_WINDOW: Duration = Duration::from_secs(60);
 /// Transactions remembered for the tuple check and for peer-reflexive answers.
 const MAX_TRANSACTIONS: usize = 512;
 
@@ -68,49 +68,38 @@ impl<K: Hash + Eq + Copy, V> Recent<K, V> {
     }
 }
 
-/// The rolling budget of one instance, per destination IP address, across its attempts.
-#[derive(Debug)]
+/// The rolling budget of one instance, per destination IP address, across its attempts. It is
+/// exact: it keeps the send time of each datagram counted in the last minute, at most
+/// [`BUDGET_PER_MINUTE`] per destination, so no 60-second window ever holds more.
+#[derive(Debug, Default)]
 pub struct Budget {
-    start: Instant,
-    /// Per destination: (second, datagrams in that second), oldest first.
-    windows: HashMap<IpAddr, VecDeque<(u64, u32)>>,
+    /// Per destination: when each counted datagram went out, oldest first.
+    windows: HashMap<IpAddr, VecDeque<Instant>>,
 }
 
 impl Budget {
-    pub fn new(start: Instant) -> Self {
-        Self {
-            start,
-            windows: HashMap::new(),
-        }
+    pub fn new() -> Self {
+        Self::default()
     }
 
-    fn second(&self, now: Instant) -> u64 {
-        now.saturating_duration_since(self.start).as_secs()
-    }
-
-    /// Counts one datagram toward `ip`, or refuses it when the last minute is full.
+    /// Counts one datagram toward `ip`, or refuses it when the last minute is full: the
+    /// window is (now - 60 s, now].
     pub fn allow(&mut self, ip: IpAddr, now: Instant) -> bool {
-        let sec = self.second(now);
         let w = self.windows.entry(ip).or_default();
-        while w.front().is_some_and(|&(s, _)| s + BUDGET_WINDOW <= sec) {
+        while w.front().is_some_and(|&t| t + BUDGET_WINDOW <= now) {
             w.pop_front();
         }
-        let used: u32 = w.iter().map(|&(_, n)| n).sum();
-        if used >= BUDGET_PER_MINUTE {
+        if w.len() >= BUDGET_PER_MINUTE as usize {
             return false;
         }
-        match w.back_mut() {
-            Some((s, n)) if *s == sec => *n += 1,
-            _ => w.push_back((sec, 1)),
-        }
+        w.push_back(now);
         true
     }
 
     /// Forgets destinations with nothing in the last minute.
     pub fn prune(&mut self, now: Instant) {
-        let sec = self.second(now);
         self.windows
-            .retain(|_, w| w.back().is_some_and(|&(s, _)| s + BUDGET_WINDOW > sec));
+            .retain(|_, w| w.back().is_some_and(|&t| t + BUDGET_WINDOW > now));
     }
 
     pub const PRUNE_EVERY: Duration = Duration::from_secs(10);
@@ -127,6 +116,10 @@ pub struct Guard {
     incoming: Recent<TxId, (SocketAddr, SocketAddr)>,
     /// Addresses outside the signaled classes that sent an authenticated Binding request.
     peer_reflexive: HashSet<SocketAddr>,
+    /// (local socket, remote address) tuples that completed an authenticated check: a Binding
+    /// request or success response that str0m's agent accepted, with its integrity. Only
+    /// these may send this attempt anything but STUN.
+    validated: HashSet<(SocketAddr, SocketAddr)>,
     /// The attempt's channel is open: DTLS records are outside the budget.
     pub open: bool,
     /// A Binding response passed the tuple check (for the `not_connected` detail).
@@ -141,6 +134,7 @@ impl Guard {
             requests: Recent::new(),
             incoming: Recent::new(),
             peer_reflexive: HashSet::new(),
+            validated: HashSet::new(),
             open: false,
             answered: false,
         }
@@ -189,7 +183,10 @@ impl Guard {
         Verdict::Send
     }
 
-    /// Whether a datagram received on socket `local` from `remote` may reach str0m.
+    /// Whether a datagram received on socket `local` from `remote` may reach str0m. STUN that
+    /// passes still needs str0m's acceptance; anything else (DTLS) passes only from a validated
+    /// tuple, so a datagram from any other source can't reach the DTLS session, whose
+    /// plaintext alerts before the handshake ends are unauthenticated.
     pub fn inbound(&mut self, local: SocketAddr, remote: SocketAddr, data: &[u8]) -> bool {
         match stun::header(data) {
             Some((BINDING_SUCCESS | BINDING_ERROR, id)) => {
@@ -204,8 +201,15 @@ impl Guard {
                 self.incoming.insert(id, (local, remote));
                 true
             }
-            _ => true,
+            Some(_) => true,
+            None => self.validated.contains(&(local, remote)),
         }
+    }
+
+    /// str0m's agent accepted a Binding request or success response from `remote` on socket
+    /// `local`, which checks its `MESSAGE-INTEGRITY`.
+    pub fn authenticated(&mut self, local: SocketAddr, remote: SocketAddr) {
+        self.validated.insert((local, remote));
     }
 
     #[cfg(test)]
@@ -230,7 +234,7 @@ mod tests {
     #[test]
     fn pair_cap() {
         let now = Instant::now();
-        let mut b = Budget::new(now);
+        let mut b = Budget::new();
         let mut g = Guard::new(false);
         let local = a("8.8.4.4:5000");
         let req = binding_request([1; 12]);
@@ -255,7 +259,7 @@ mod tests {
     #[test]
     fn budget_is_per_destination_and_rolls() {
         let t0 = Instant::now();
-        let mut b = Budget::new(t0);
+        let mut b = Budget::new();
         let ip: IpAddr = "1.1.1.1".parse().unwrap();
         for _ in 0..BUDGET_PER_MINUTE {
             assert!(b.allow(ip, t0));
@@ -268,9 +272,42 @@ mod tests {
     }
 
     #[test]
+    fn budget_has_no_boundary_burst() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        let mut b = Budget::new();
+        let ip: IpAddr = "1.1.1.1".parse().unwrap();
+        for _ in 0..BUDGET_PER_MINUTE {
+            assert!(b.allow(ip, ms(999)));
+        }
+        // A minute after the start of the second the burst went out in, but not after the
+        // burst itself: still full.
+        assert!(!b.allow(ip, ms(60_000)));
+        assert!(!b.allow(ip, ms(60_998)));
+        // A minute after the burst, all of it has left the window.
+        for _ in 0..BUDGET_PER_MINUTE {
+            assert!(b.allow(ip, ms(60_999)));
+        }
+        assert!(!b.allow(ip, ms(61_000)));
+        // Spread out: never more than the limit in any 60 s.
+        let mut b = Budget::new();
+        let mut sent: Vec<u64> = Vec::new();
+        for t in (0..180_000).step_by(7) {
+            if b.allow(ip, ms(t)) {
+                sent.push(t);
+            }
+        }
+        for (i, &t) in sent.iter().enumerate() {
+            let in_window = sent[i..].iter().take_while(|&&u| u < t + 60_000).count();
+            assert!(in_window <= BUDGET_PER_MINUTE as usize, "at {t} ms");
+        }
+        assert!(sent.len() >= 3 * BUDGET_PER_MINUTE as usize);
+    }
+
+    #[test]
     fn budget_covers_every_datagram_until_open_and_stun_after() {
         let now = Instant::now();
-        let mut b = Budget::new(now);
+        let mut b = Budget::new();
         let mut g = Guard::new(false);
         let (l, r) = (a("8.8.4.4:5000"), a("1.1.1.1:6000"));
         let dtls = [22u8, 0xfe, 0xfd, 0, 0];
@@ -301,7 +338,7 @@ mod tests {
     #[test]
     fn tuple_check() {
         let now = Instant::now();
-        let mut b = Budget::new(now);
+        let mut b = Budget::new();
         let mut g = Guard::new(false);
         let (l1, l2) = (a("8.8.4.4:5000"), a("8.8.4.4:5001"));
         let (r1, r2) = (a("1.1.1.1:6000"), a("1.1.1.1:6001"));
@@ -317,16 +354,27 @@ mod tests {
         assert!(!g.answered);
         assert!(g.inbound(l1, r1, &resp));
         assert!(g.answered);
-        assert!(
-            g.inbound(l1, r2, &[22, 0xfe, 0xfd]),
-            "DTLS is str0m's to judge"
-        );
+    }
+
+    #[test]
+    fn only_validated_tuples_reach_dtls() {
+        let mut g = Guard::new(false);
+        let (l1, l2) = (a("8.8.4.4:5000"), a("8.8.4.4:5001"));
+        let (r1, r2) = (a("1.1.1.1:6000"), a("1.1.1.1:6001"));
+        let alert = [21u8, 0xfe, 0xfd, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 2, 40];
+        assert!(!g.inbound(l1, r1, &alert));
+        g.authenticated(l1, r1);
+        assert!(g.inbound(l1, r1, &alert));
+        assert!(!g.inbound(l1, r2, &alert), "another source");
+        assert!(!g.inbound(l2, r1, &alert), "another socket");
+        // STUN goes on to str0m's own checks.
+        assert!(g.inbound(l2, r2, &binding_request([1; 12])));
     }
 
     #[test]
     fn unsignaled_destinations_only_as_peer_reflexive() {
         let now = Instant::now();
-        let mut b = Budget::new(now);
+        let mut b = Budget::new();
         let mut g = Guard::new(false);
         let l = a("8.8.4.4:5000");
         let lan = a("192.168.1.20:7000");

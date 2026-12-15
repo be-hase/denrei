@@ -45,8 +45,12 @@ const GATHER_RETRANSMITS: [Duration; 3] = [
 pub const KEEPALIVE: Duration = Duration::from_secs(10);
 /// A path lost after open must be back within this.
 pub const RECONNECT_LIMIT: Duration = Duration::from_secs(10);
-/// Consecutive failed sends toward every destination that drop a socket.
+/// Consecutive failed sends toward every destination that drop a socket. A destination
+/// that fails this many times in a row also leaves str0m's pairs.
 const MAX_SEND_FAILURES: u32 = 5;
+/// A destination that failed on a socket is tried again this often; the datagrams in between
+/// aren't sent, and each still counts as a failed send.
+const RETRY_FAILED: Duration = Duration::from_secs(1);
 /// Candidates taken from the peer, and the pairs they may make.
 const MAX_REMOTE: usize = wire::MAX_CANDIDATES;
 const MAX_PAIRS: usize = crate::guard::MAX_PAIRS;
@@ -84,8 +88,11 @@ pub(crate) struct Sock {
     /// Server addresses of this socket's family, once resolved.
     servers: Vec<SocketAddr>,
     pub dns_pending: usize,
+    /// Failed sends in a row, per destination.
     failures: HashMap<SocketAddr, u32>,
-    failed: HashSet<SocketAddr>,
+    /// Destinations an error marked as failed on this socket, with the last real try.
+    failed: HashMap<SocketAddr, Instant>,
+    last_error: String,
     pub dead: bool,
 }
 
@@ -103,7 +110,8 @@ impl Sock {
             servers: Vec::new(),
             dns_pending: 0,
             failures: HashMap::new(),
-            failed: HashSet::new(),
+            failed: HashMap::new(),
+            last_error: String::new(),
             dead: false,
         })
     }
@@ -134,8 +142,13 @@ pub(crate) struct Attempt {
     rtc_timeout: Instant,
     local_ice: (String, String, [u8; 32]),
     remote: Vec<Compact>,
+    /// Remote addresses whose candidates str0m was told to drop.
+    forgotten: HashSet<SocketAddr>,
     remote_applied: bool,
     gather_until: Option<Instant>,
+    /// Every socket has its literal STUN servers and its resolutions under way: only then can
+    /// gathering be complete.
+    gather_started: bool,
     gather_tx: HashMap<TxId, GatherTx>,
     keepalive_at: Option<Instant>,
     disconnected_at: Option<Instant>,
@@ -205,8 +218,10 @@ impl Attempt {
             rtc_timeout: now,
             local_ice: (creds.ufrag, creds.pass, fp),
             remote: Vec::new(),
+            forgotten: HashSet::new(),
             remote_applied: false,
             gather_until: Some(now + GATHER_LIMIT),
+            gather_started: false,
             gather_tx: HashMap::new(),
             keepalive_at: None,
             disconnected_at: None,
@@ -222,7 +237,11 @@ impl Attempt {
         }
     }
 
+    /// No event follows an attempt's `closed`.
     fn emit(&self, ctx: &mut Ctx, kind: EventKind) {
+        if self.closed && !matches!(kind, EventKind::Closed { .. }) {
+            return;
+        }
         ctx.out.push(Event {
             attempt: self.id,
             kind,
@@ -256,8 +275,17 @@ impl Attempt {
 
     // Gathering.
 
-    /// Adds resolved STUN server addresses for a socket, and sends to them at once.
-    pub fn add_servers(&mut self, ctx: &mut Ctx, sock: usize, addrs: Vec<SocketAddr>) {
+    /// Starts gathering with each socket's literal STUN servers; names are being resolved.
+    pub fn start(&mut self, ctx: &mut Ctx, literals: Vec<(usize, Vec<SocketAddr>)>) {
+        for (sock, addrs) in literals {
+            self.add_servers(ctx, sock, addrs);
+        }
+        self.gather_started = true;
+        self.gather_step(ctx);
+    }
+
+    /// Adds STUN server addresses for a socket; the next step sends to them.
+    fn add_servers(&mut self, ctx: &mut Ctx, sock: usize, addrs: Vec<SocketAddr>) {
         let Some(s) = self.socks.get_mut(sock) else {
             return;
         };
@@ -279,14 +307,15 @@ impl Attempt {
                 );
             }
         }
-        self.gather_step(ctx);
     }
 
+    /// A resolution for socket `sock` finished: its servers are of that socket's family.
     pub fn dns_done(&mut self, ctx: &mut Ctx, sock: usize, addrs: Vec<SocketAddr>) {
         if let Some(s) = self.socks.get_mut(sock) {
             s.dns_pending = s.dns_pending.saturating_sub(1);
         }
         self.add_servers(ctx, sock, addrs);
+        self.gather_step(ctx);
     }
 
     /// Sends what is due and ends gathering when it is complete.
@@ -303,10 +332,10 @@ impl Attempt {
         for (id, sock, server) in due {
             self.send_stun(ctx, sock, server, &stun::binding_request(id));
         }
-        let Some(until) = self.gather_until else {
+        let Some(until) = self.gather_until.filter(|_| !self.closed) else {
             return;
         };
-        if now >= until || self.socks.iter().all(Sock::gathered) {
+        if now >= until || (self.gather_started && self.socks.iter().all(Sock::gathered)) {
             self.finish_gathering(ctx);
         }
     }
@@ -484,21 +513,7 @@ impl Attempt {
                 break;
             }
             pairs += n;
-            let kind = match c.kind {
-                CandidateType::Host => CandidateKind::Host,
-                CandidateType::Srflx => CandidateKind::ServerReflexive,
-            };
-            self.rtc.add_remote_candidate(Candidate::from_parts(
-                c.foundation.clone(),
-                1,
-                Protocol::Udp,
-                c.priority,
-                c.addr,
-                kind,
-                None,
-                None,
-                None,
-            ));
+            self.rtc.add_remote_candidate(remote_candidate(&c));
             self.remote.push(c);
         }
         self.drain(ctx);
@@ -518,7 +533,7 @@ impl Attempt {
         let Ok(contents) = data.try_into() else {
             return;
         };
-        let r = self.rtc.handle_input(Input::Receive(
+        let input = Input::Receive(
             ctx.now,
             Receive {
                 proto: Protocol::Udp,
@@ -526,8 +541,18 @@ impl Attempt {
                 destination: local,
                 contents,
             },
-        ));
-        match r {
+        );
+        if let Some((kind, _)) = stun::header(data) {
+            // str0m's agent checks the username and MESSAGE-INTEGRITY of a request or
+            // response here. What it accepts validates the tuple for DTLS.
+            if !self.rtc.accepts(&input) {
+                return;
+            }
+            if kind == stun::BINDING_REQUEST || kind == stun::BINDING_SUCCESS {
+                self.guard.authenticated(local, from);
+            }
+        }
+        match self.rtc.handle_input(input) {
             Ok(()) => self.drain(ctx),
             Err(e) => self.fail(ctx, e),
         }
@@ -575,9 +600,6 @@ impl Attempt {
         let Some(i) = self.socks.iter().position(|s| s.local == src && !s.dead) else {
             return;
         };
-        if self.socks[i].failed.contains(&dst) {
-            return;
-        }
         match self.guard.outbound(src, dst, data, ctx.now, ctx.budget) {
             Verdict::Send => {}
             Verdict::Drop(_) => return,
@@ -600,24 +622,73 @@ impl Attempt {
     }
 
     fn send_raw(&mut self, ctx: &mut Ctx, i: usize, to: SocketAddr, data: &[u8]) {
+        let now = ctx.now;
         let s = &mut self.socks[i];
+        if s.failed.get(&to).is_some_and(|&t| now < t + RETRY_FAILED) {
+            // Not sent: the destination failed on this socket. It counts as another failure.
+            return self.send_failed(ctx, i, to);
+        }
         match s.io.send_to(data, to) {
             Ok(_) => {
                 s.failures.insert(to, 0);
+                s.failed.remove(&to);
             }
             Err(e) => {
                 let kind = classify(&e);
+                s.last_error = e.to_string();
                 if kind == SendError::Socket {
                     return self.drop_socket(ctx, i, &e.to_string());
                 }
-                *s.failures.entry(to).or_insert(0) += 1;
                 if kind == SendError::Destination {
-                    s.failed.insert(to);
+                    s.failed.insert(to, now);
                 }
-                if s.failures.values().all(|&n| n >= MAX_SEND_FAILURES) {
-                    self.drop_socket(ctx, i, &e.to_string());
-                }
+                self.send_failed(ctx, i, to);
             }
+        }
+    }
+
+    /// Counts a failed send. 5 in a row toward a failed destination take its pairs out of
+    /// str0m; 5 in a row toward every destination the socket tried drop the socket.
+    fn send_failed(&mut self, ctx: &mut Ctx, i: usize, to: SocketAddr) {
+        let s = &mut self.socks[i];
+        let n = s.failures.entry(to).or_insert(0);
+        *n += 1;
+        if *n >= MAX_SEND_FAILURES && s.failed.contains_key(&to) {
+            self.forget_if_unreachable(to);
+        }
+        let s = &self.socks[i];
+        if s.failures.values().all(|&n| n >= MAX_SEND_FAILURES) {
+            let why = format!("every destination failed: {}", s.last_error);
+            self.drop_socket(ctx, i, &why);
+        }
+    }
+
+    /// A destination's own errors stop it on a socket. Once no live socket of its family can
+    /// reach it, str0m drops its candidate and every pair toward it, so ICE moves on at once
+    /// instead of waiting for those checks to time out.
+    fn forget_if_unreachable(&mut self, to: SocketAddr) {
+        if self.forgotten.contains(&to) {
+            return;
+        }
+        let mut family = self
+            .socks
+            .iter()
+            .filter(|s| !s.dead && s.local.is_ipv6() == to.is_ipv6())
+            .peekable();
+        // Without a live socket of its family, its pairs left with their local candidates.
+        let unreachable = family.peek().is_some()
+            && family.all(|s| {
+                s.failed.contains_key(&to)
+                    && s.failures.get(&to).is_some_and(|&n| n >= MAX_SEND_FAILURES)
+            });
+        if !unreachable {
+            return;
+        }
+        self.forgotten.insert(to);
+        for c in self.remote.iter().filter(|c| c.addr == to) {
+            self.rtc
+                .direct_api()
+                .invalidate_candidate(&remote_candidate(c));
         }
     }
 
@@ -640,6 +711,11 @@ impl Attempt {
         {
             api.invalidate_candidate(&c);
         }
+        // The sockets left may now have failed some destination between them.
+        let remotes: Vec<SocketAddr> = self.remote.iter().map(|c| c.addr).collect();
+        for to in remotes {
+            self.forget_if_unreachable(to);
+        }
         if self.socks.iter().all(|s| s.dead) {
             self.close(
                 ctx,
@@ -653,6 +729,11 @@ impl Attempt {
 
     fn on_event(&mut self, ctx: &mut Ctx, e: str0m::Event) {
         use str0m::Event as E;
+        // Deadlines hold at the time of processing: a channel that opens after `open_by`, or a
+        // path back after the reconnect limit, comes too late.
+        if self.expire(ctx) {
+            return;
+        }
         match e {
             E::IceConnectionStateChange(s) => match s {
                 IceConnectionState::Connected | IceConnectionState::Completed => {
@@ -709,6 +790,7 @@ impl Attempt {
     // Frames.
 
     fn on_message(&mut self, ctx: &mut Ctx, data: &[u8]) {
+        self.take_consumed();
         match self.reasm.push(data, ctx.now) {
             Err(e) => self.close(ctx, Reason::Protocol, e.to_string()),
             Ok(None) => {}
@@ -729,7 +811,10 @@ impl Attempt {
         }
     }
 
-    pub fn consumed(&mut self, n: u32) {
+    /// Applies the caller's acknowledgements: `consumed` adds to a counter the thread reads
+    /// before it counts each new frame, without waiting behind the command queue.
+    fn take_consumed(&mut self) {
+        let n = self.flags.consumed.swap(0, Ordering::AcqRel);
         for _ in 0..n {
             match self.unconsumed.pop_front() {
                 Some(len) => self.unconsumed_bytes -= len,
@@ -780,13 +865,15 @@ impl Attempt {
                 self.offset = next;
             }
         }
+        // SCTP has taken these frames: `written` goes out before anything the drain may end
+        // the attempt with.
+        if self.written != before {
+            self.emit(ctx, EventKind::Written(self.written));
+        }
         if let Some(e) = error {
             return self.close(ctx, Reason::Protocol, e);
         }
         self.drain(ctx);
-        if self.written != before && !self.closed {
-            self.emit(ctx, EventKind::Written(self.written));
-        }
     }
 
     // Timers.
@@ -807,28 +894,39 @@ impl Attempt {
         d
     }
 
-    pub fn on_timeout(&mut self, ctx: &mut Ctx) {
+    /// Closes the attempt if one of its deadlines has passed at `ctx.now`. The worker calls it
+    /// before every step, so input that comes after a deadline never counts.
+    pub fn expire(&mut self, ctx: &mut Ctx) -> bool {
         let now = ctx.now;
+        if self.closed {
+            return true;
+        }
         if !self.open && now >= self.open_by {
             let detail = self.not_connected_detail();
-            return self.close(ctx, Reason::NotConnected, detail);
-        }
-        if self
+            self.close(ctx, Reason::NotConnected, detail);
+        } else if self
             .disconnected_at
             .is_some_and(|t| now >= t + RECONNECT_LIMIT)
         {
-            return self.close(
+            self.close(
                 ctx,
                 Reason::Disconnected,
                 "the path didn't come back within 10 s",
             );
-        }
-        if self.reasm.check(now).is_err() {
-            return self.close(
+        } else if self.reasm.check(now).is_err() {
+            self.close(
                 ctx,
                 Reason::Protocol,
                 "a frame was left unfinished for 10 s",
             );
+        }
+        self.closed
+    }
+
+    pub fn on_timeout(&mut self, ctx: &mut Ctx) {
+        let now = ctx.now;
+        if self.expire(ctx) {
+            return;
         }
         if self.gather_until.is_some() || self.gather_tx.values().any(|t| t.next.is_some()) {
             self.gather_step(ctx);
@@ -883,6 +981,35 @@ impl Attempt {
     pub fn test_guard_mut(&mut self) -> &mut Guard {
         &mut self.guard
     }
+
+    #[cfg(test)]
+    pub fn test_failures(&self, sock: usize, to: SocketAddr) -> Option<u32> {
+        self.socks[sock].failures.get(&to).copied()
+    }
+
+    #[cfg(test)]
+    pub fn test_forgotten(&self, to: SocketAddr) -> bool {
+        self.forgotten.contains(&to)
+    }
+}
+
+/// A signaled candidate as str0m takes it, and as it is matched again to drop it.
+fn remote_candidate(c: &Compact) -> Candidate {
+    let kind = match c.kind {
+        CandidateType::Host => CandidateKind::Host,
+        CandidateType::Srflx => CandidateKind::ServerReflexive,
+    };
+    Candidate::from_parts(
+        c.foundation.clone(),
+        1,
+        Protocol::Udp,
+        c.priority,
+        c.addr,
+        kind,
+        None,
+        None,
+        None,
+    )
 }
 
 /// The compact form of a str0m candidate: its foundation and priority as str0m computes them.
