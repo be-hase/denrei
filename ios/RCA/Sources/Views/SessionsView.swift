@@ -56,7 +56,7 @@ struct SessionsView: View {
                 ContentUnavailableView(
                     "No sessions",
                     systemImage: "terminal",
-                    description: Text("Run /rca:on in a Claude Code session, or $rca:on in a Codex session, on the Mac.")
+                    description: Text("On the Mac, run /rca:on in a Claude Code session or $rca:on in a Codex session.")
                 )
             }
         }
