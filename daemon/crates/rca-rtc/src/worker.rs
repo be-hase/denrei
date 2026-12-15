@@ -599,11 +599,12 @@ impl Worker {
         }
         #[cfg(test)]
         let (allow_any, controlling) = (
-            self.config.test.allow_unsignaled_classes_for_tests,
+            self.config.test.allow_unsignaled_classes_for_tests
+                || self.config.e2e_allows_any_class(),
             self.config.test.ice_controlling,
         );
         #[cfg(not(test))]
-        let (allow_any, controlling) = (false, None);
+        let (allow_any, controlling) = (self.config.e2e_allows_any_class(), None);
         let all = iface::enumerate();
         let default_route = iface::default_route_addresses();
         let addrs = iface::select(

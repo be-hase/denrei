@@ -22,6 +22,8 @@ pub(crate) fn test_config() -> Config {
             allow_unsignaled_classes_for_tests: true,
             ice_controlling: None,
         },
+        #[cfg(feature = "e2e-unsignaled-classes")]
+        e2e_allow_unsignaled_classes: false,
     }
 }
 

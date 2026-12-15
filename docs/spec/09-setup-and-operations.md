@@ -64,7 +64,7 @@ CLI:
 
 | Command | Purpose |
 | --- | --- |
-| `rca status [--all]` | Connected sessions (and disconnected ones with `--all`) |
+| `rca status [--all]` | Connected sessions (and disconnected ones with `--all`), the push state and the internet path's state |
 | `rca off` | Disconnect all sessions |
 | `rca pair` | Pair a new device, in the terminal |
 | `rca devices [list\|revoke <name>\|rename]` | Manage paired devices |
@@ -109,6 +109,8 @@ extra_patterns = []
 level = "info"
 ```
 
+Builds with the `e2e-unsignaled-classes` Cargo feature, for end-to-end tests on one machine, also take `e2e_allow_unsignaled_classes = true` in `[transport]`: the internet path then uses loopback and private candidates. Other builds refuse the key as unknown, and `scripts/check-release-build.sh` checks that a release build has no such switch.
+
 ## `rca doctor`
 
 Checks the following and prints OK, WARN or FAIL with a fix for each. It never changes anything. The Mac app shows the same checks.
@@ -121,6 +123,7 @@ Checks the following and prints OK, WARN or FAIL with a fix for each. It never c
 | Daemon | the control socket doesn't answer within 5 s |
 | Mac app | not running, or without an APNs token: only the local path works (WARN) |
 | Local path | the listener or the Bonjour registration failed |
+| Internet path | off, because the Mac app has no push binding (WARN: only the local path works), or its last attempt failed or was rejected (WARN), with the reason |
 | Gateway | `/v1/healthz` fails (WARN: only the local path works) |
 | Devices | none paired (WARN) |
 | Claude plugin | not installed, or older than this binary (WARN) |

@@ -239,6 +239,7 @@ async fn serve_conn(
                 c.device = Some(device.to_owned());
             }
         })),
+        expect: None,
     };
     // At the end of the stream the reader drops its sender, and the peer sees the end of
     // input. A silent or broken connection ends at once.

@@ -7,6 +7,7 @@ pub mod config;
 pub mod control;
 pub mod diff;
 pub mod engine;
+pub mod internet;
 pub mod keys;
 pub mod link;
 pub mod local;
@@ -64,21 +65,31 @@ pub async fn run(
         }
     };
     let push_worker = push.clone().map(|p| tokio::spawn(p.run()));
-    let local = match &keys {
-        Some(k) if transport.local => {
-            let ctx = Arc::new(link::LinkCtx {
-                engine: engine.clone(),
-                keys: k.clone(),
-                pairing: pairing.clone(),
-            });
-            match local::start(ctx, transport.listen_port) {
-                Ok(l) => Some(l),
-                Err(e) => {
-                    tracing::error!(error = %format!("{e:#}"), "the local path failed to start");
-                    None
-                }
+    let ctx = keys.as_ref().map(|k| {
+        Arc::new(link::LinkCtx {
+            engine: engine.clone(),
+            keys: k.clone(),
+            pairing: pairing.clone(),
+        })
+    });
+    // Offers come as pushes: without the push service there is no internet path.
+    let internet = match (&ctx, &push) {
+        (Some(ctx), Some(push)) => Some(internet::Internet::start(
+            ctx.clone(),
+            push.clone(),
+            transport.rtc_config(),
+            transport.allows_any_class(),
+        )),
+        _ => None,
+    };
+    let local = match &ctx {
+        Some(ctx) if transport.local => match local::start(ctx.clone(), transport.listen_port) {
+            Ok(l) => Some(l),
+            Err(e) => {
+                tracing::error!(error = %format!("{e:#}"), "the local path failed to start");
+                None
             }
-        }
+        },
         None if transport.local => {
             tracing::warn!("no host keys; run rca init to accept devices");
             None
@@ -86,11 +97,13 @@ pub async fn run(
         _ => None,
     };
     let local_path = local.clone();
+    let internet_path = internet.clone();
     let services = control::Services {
         local,
         keys,
         pairing,
         push,
+        internet,
     };
 
     let maint = engine.clone();
@@ -115,6 +128,9 @@ pub async fn run(
     }
     if let Some(l) = &local_path {
         l.shutdown().await;
+    }
+    if let Some(i) = &internet_path {
+        i.shutdown();
     }
     // Connection tasks may still run: stop all writes before another daemon can start.
     engine.lock().unwrap_or_else(|e| e.into_inner()).shutdown();

@@ -2,6 +2,8 @@
 
 mod devclient;
 mod devdevice;
+#[cfg(feature = "e2e-unsignaled-classes")]
+mod devinternet;
 mod hook;
 mod logfile;
 
@@ -72,6 +74,16 @@ enum Cmd {
         /// Device name to pair with.
         #[arg(long, default_value = "dev-client")]
         name: String,
+        /// End-to-end test builds only: connect as the paired dev device over the internet
+        /// path on the loopback interface. Prints the gateway request with the offer, reads
+        /// the answer push from standard input, and exits after the welcome.
+        #[cfg(feature = "e2e-unsignaled-classes")]
+        #[arg(long)]
+        internet: bool,
+        /// The device's APNs token, for the address its offer carries (with --internet).
+        #[cfg(feature = "e2e-unsignaled-classes")]
+        #[arg(long, value_name = "HEX", default_value = "")]
+        token: String,
     },
     /// Create the host keys.
     Init,
@@ -165,7 +177,16 @@ fn run(cmd: Cmd) -> anyhow::Result<ExitCode> {
             addr,
             pair,
             name,
+            #[cfg(feature = "e2e-unsignaled-classes")]
+            internet,
+            #[cfg(feature = "e2e-unsignaled-classes")]
+            token,
         } => {
+            #[cfg(feature = "e2e-unsignaled-classes")]
+            if internet {
+                runtime()?.block_on(devinternet::connect(&paths.data, &token))?;
+                return Ok(ExitCode::SUCCESS);
+            }
             let local_addr = || match addr {
                 Some(a) => Ok(a),
                 None => local_port(&paths)
@@ -462,6 +483,22 @@ fn doctor(paths: &Paths) -> ExitCode {
                 .map(|port| format!("listening on TCP port {port}"))
                 .map_err(|e| format!("{e:#}; see the daemon log")),
         );
+    }
+    // Not a failure: without it, the local path still works.
+    if let Ok((Some(out), message)) = cli_request(paths, "internet", json!({})) {
+        let message = message.unwrap_or_default();
+        let enabled = out.get("enabled").and_then(Value::as_bool) == Some(true);
+        let last = out
+            .pointer("/last/result")
+            .and_then(Value::as_str)
+            .unwrap_or("connected");
+        if enabled && last == "connected" {
+            println!("ok    internet path: {message}");
+        } else if enabled {
+            println!("WARN  internet path: {message}");
+        } else {
+            println!("WARN  internet path: {message}; only the local path works");
+        }
     }
     for (name, args) in [("claude", ["--version"]), ("codex", ["--version"])] {
         let r = std::process::Command::new(name).args(args).output();

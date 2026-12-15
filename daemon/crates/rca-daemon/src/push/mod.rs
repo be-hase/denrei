@@ -5,8 +5,9 @@
 //! - binds the token at the gateway, and renews the binding before it ends;
 //! - issues push addresses to the paired devices, and resends each new one as a quiet
 //!   sealed push until the device acknowledges it;
-//! - opens sealed pushes from devices: commands, and signaling messages that carry push
-//!   addresses and acknowledgements.
+//! - opens sealed pushes from devices: commands, signaling messages that carry push
+//!   addresses and acknowledgements, and offers for the internet path, which go to
+//!   [`crate::internet`].
 //!
 //! A worker task does the binding and the resending; it wakes when the push state changes,
 //! and at least hourly. Everything in a received push is untrusted until its seal and
@@ -14,11 +15,11 @@
 
 pub mod gateway;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::Duration;
 
 use rand_core::{OsRng, RngCore};
@@ -135,9 +136,27 @@ struct Resend {
     next_at: u64,
 }
 
+/// Who a push goes to: a paired device, or a device pairing over the internet path.
+#[derive(Debug, Clone)]
+pub(crate) struct Recipient {
+    /// The device id, base64url.
+    pub id: String,
+    /// For logs.
+    pub name: String,
+    /// The device's box key (65-byte SEC1).
+    pub box_key: Vec<u8>,
+    /// The device's app address.
+    pub address: Signed,
+    /// A paired device, whose address a `410` drops.
+    pub paired: bool,
+}
+
+/// A push request, sealed and within the budgets.
+pub(crate) struct Prepared(Vec<u8>);
+
 /// Why a push to a device wasn't sent.
 #[derive(Debug)]
-enum SendFailure {
+pub(crate) enum SendFailure {
     /// The device has no usable address, or there is no gateway.
     NoRoute,
     /// The device was revoked or paired anew since the push was prepared.
@@ -149,6 +168,14 @@ enum SendFailure {
     Failed(String),
 }
 
+/// A sealed push, opened as far as its sender allows.
+enum Opened {
+    /// From a paired device, checked against its key.
+    Paired(DeviceRec, Value),
+    /// From a device the host doesn't know: not opened yet.
+    Unknown,
+}
+
 fn bind_backoff(attempts: u32) -> u64 {
     (60u64 << attempts.min(10)).min(BIND_BACKOFF_MAX)
 }
@@ -157,7 +184,7 @@ fn resend_backoff(attempts: u32) -> u64 {
     (RESEND_FIRST << attempts.min(12)).min(RESEND_MAX)
 }
 
-fn random_id() -> String {
+pub(crate) fn random_id() -> String {
     let mut id = [0u8; 16];
     OsRng.fill_bytes(&mut id);
     b64(&id)
@@ -228,9 +255,15 @@ fn parse_token(args: &Value, overridden: bool) -> anyhow::Result<PushToken> {
     })
 }
 
-/// The APNs payload the gateway builds for a sealed push, as far as its size goes.
-fn apns_payload_len(from: &str, sealed_text: &str) -> usize {
-    json!({"aps": {"content-available": 1}, "rca": {"v": 1, "f": from, "s": sealed_text}})
+/// The APNs payload the gateway builds for a sealed push to the iOS app, as far as its size
+/// goes: a background push, or for an urgent one an alert with a fixed text.
+fn apns_payload_len(from: &str, sealed_text: &str, urgent: bool) -> usize {
+    let aps = if urgent {
+        json!({"alert": {"title": "rca", "body": "Your Mac answered"}, "mutable-content": 1})
+    } else {
+        json!({"content-available": 1})
+    };
+    json!({"aps": aps, "rca": {"v": 1, "f": from, "s": sealed_text}})
         .to_string()
         .len()
 }
@@ -253,6 +286,8 @@ struct Inner {
     /// The read position of the last `push_token` kept. Read and written only with the
     /// engine locked, so it orders commits.
     token_read: AtomicU64,
+    /// The internet path, which takes the offers.
+    internet: OnceLock<Weak<crate::internet::Inner>>,
 }
 
 impl PushService {
@@ -281,10 +316,24 @@ impl PushService {
             seen: Mutex::new(HashMap::new()),
             in_flight: Arc::new(tokio::sync::Semaphore::new(MAX_IN_FLIGHT)),
             token_read: AtomicU64::new(0),
+            internet: OnceLock::new(),
         })))
     }
 
-    fn now(&self) -> u64 {
+    /// Hands offers for the internet path to `internet`, from now on.
+    pub(crate) fn set_internet(&self, internet: &crate::internet::Internet) {
+        let _ = self.0.internet.set(internet.downgrade());
+    }
+
+    fn internet(&self) -> Option<crate::internet::Internet> {
+        self.0
+            .internet
+            .get()
+            .and_then(crate::internet::Internet::upgrade)
+    }
+
+    /// Unix seconds, from the service's clock.
+    pub(crate) fn now(&self) -> u64 {
         (self.0.clock)()
     }
 
@@ -679,68 +728,103 @@ impl PushService {
         msg: &Value,
         still: impl FnOnce(&Engine) -> bool,
     ) -> Result<(), SendFailure> {
+        let to = self.recipient_if(device, still)?;
+        let prepared = self.prepare(&to, msg, false, self.now() + PUSH_EXPIRES_IN)?;
+        self.post(&to, prepared).await
+    }
+
+    /// Where pushes to a paired device go: its app address, checked with the engine locked
+    /// against the enrollment the caller has and `still`.
+    pub(crate) fn recipient_if(
+        &self,
+        device: &DeviceRec,
+        still: impl FnOnce(&Engine) -> bool,
+    ) -> Result<Recipient, SendFailure> {
+        let now = self.now();
+        let e = self.engine();
+        if !self.same_enrollment(&e, device) || !still(&e) {
+            return Err(SendFailure::NotPaired);
+        }
+        let address = e
+            .device_address(&device.id, "ios", now)
+            .ok_or(SendFailure::NoRoute)?;
+        Ok(Recipient {
+            id: device.id.clone(),
+            name: device.name.clone(),
+            box_key: device.box_key.clone(),
+            address,
+            paired: true,
+        })
+    }
+
+    /// Seals `msg` to the recipient and builds the gateway request, checking both budgets
+    /// ([`SendFailure::TooLarge`] if it doesn't fit). `expires` is the push's expiry.
+    pub(crate) fn prepare(
+        &self,
+        to: &Recipient,
+        msg: &Value,
+        urgent: bool,
+        expires: u64,
+    ) -> Result<Prepared, SendFailure> {
         let keys = self.0.keys.clone().ok_or(SendFailure::NoRoute)?;
         let now = self.now();
-        {
-            let mut st = self.state();
-            st.limited.retain(|_, until| *until > now);
-            if let Some(until) = st.limited.get(&device.id) {
-                return Err(SendFailure::RateLimited(until - now));
-            }
-        }
-        let (gw, address) = {
-            let e = self.engine();
-            if !self.same_enrollment(&e, device) || !still(&e) {
-                return Err(SendFailure::NotPaired);
-            }
-            (e.gateway_url(), e.device_address(&device.id, "ios", now))
-        };
-        let (Some(gw), Some(address)) = (gw, address) else {
-            return Err(SendFailure::NoRoute);
-        };
-        let device_id = decode_id(&device.id).map_err(|_| SendFailure::NoRoute)?;
+        let device_id = decode_id(&to.id).map_err(|_| SendFailure::NoRoute)?;
         let plaintext = serde_json::to_vec(msg).map_err(|_| SendFailure::TooLarge)?;
         let sealed = sealed::seal(
             Kind::Push,
             &keys.id,
             &device_id,
             &keys.sign,
-            &device.box_key,
+            &to.box_key,
             &plaintext,
             &mut OsRng,
         )
         .map_err(|e| SendFailure::Failed(e.to_string()))?;
         let sealed_text = b64(&sealed);
         let from = keys.id_text();
-        if apns_payload_len(&from, &sealed_text) > MAX_APNS_PAYLOAD {
+        if apns_payload_len(&from, &sealed_text, urgent) > MAX_APNS_PAYLOAD {
             return Err(SendFailure::TooLarge);
         }
         let request = RequestBody {
             address_sig: String::new(),
             id: random_id(),
             kind: "sealed".into(),
-            urgent: Some(false),
+            urgent: Some(urgent),
             from: Some(from),
-            expires: now + PUSH_EXPIRES_IN,
+            expires: expires.clamp(now + 1, now + PUSH_EXPIRES_IN),
             collapse: None,
             alert: None,
             payload: Some(Value::String(sealed_text)),
         };
-        let body = PushBody::new(&keys.sign, &address, request)
+        let body = PushBody::new(&keys.sign, &to.address, request)
             .map_err(|e| SendFailure::Failed(e.to_string()))?;
         let bytes = serde_json::to_vec(&body).map_err(|_| SendFailure::TooLarge)?;
         if bytes.len() > MAX_REQUEST {
             return Err(SendFailure::TooLarge);
         }
-        match self.0.gateway.push(&gw, bytes).await {
+        Ok(Prepared(bytes))
+    }
+
+    /// Sends a prepared push through the gateway. A `410` drops a paired device's address;
+    /// a `429` holds back every push to the recipient until `Retry-After`.
+    pub(crate) async fn post(&self, to: &Recipient, prepared: Prepared) -> Result<(), SendFailure> {
+        let now = self.now();
+        {
+            let mut st = self.state();
+            st.limited.retain(|_, until| *until > now);
+            if let Some(until) = st.limited.get(&to.id) {
+                return Err(SendFailure::RateLimited(until - now));
+            }
+        }
+        let gw = self.engine().gateway_url().ok_or(SendFailure::NoRoute)?;
+        match self.0.gateway.push(&gw, prepared.0).await {
             Ok(()) => Ok(()),
             Err(e) if e.status() == Some(410) => {
-                tracing::info!(
-                    device = device.name,
-                    "the gateway dropped a device's address"
-                );
-                self.engine()
-                    .device_address_gone(&device.id, "ios", &address.sig);
+                tracing::info!(device = to.name, "the gateway dropped a device's address");
+                if to.paired {
+                    self.engine()
+                        .device_address_gone(&to.id, "ios", &to.address.sig);
+                }
                 Err(SendFailure::Gone)
             }
             Err(GatewayError::TooLarge) => Err(SendFailure::TooLarge),
@@ -748,7 +832,7 @@ impl PushService {
                 Some(after) => {
                     // The limit is the recipient's: every push to the device waits.
                     let until = self.now() + after;
-                    self.state().limited.insert(device.id.clone(), until);
+                    self.state().limited.insert(to.id.clone(), until);
                     Err(SendFailure::RateLimited(after))
                 }
                 None => Err(SendFailure::Failed(e.to_string())),
@@ -784,22 +868,49 @@ impl PushService {
             tracing::warn!("ignored an oversized push");
             return;
         }
-        let Some((device, msg)) = self.open(from, text) else {
+        let Some(opened) = self.open(from, text) else {
             return;
+        };
+        let (device, msg) = match opened {
+            Opened::Paired(device, msg) => (device, msg),
+            // Only a `pair.offer` comes from a device the host doesn't know yet.
+            Opened::Unknown => {
+                let internet = self.internet().filter(|i| i.pairs_over_internet());
+                match internet {
+                    Some(i) => i.unknown_sender(from, text).await,
+                    None => {
+                        tracing::info!("ignored a sealed push from a device that isn't paired")
+                    }
+                }
+                return;
+            }
         };
         let t = msg.get("t").and_then(Value::as_str).unwrap_or_default();
         match t {
             "cmd" => self.sealed_command(&device, &msg),
             "push.addresses" | "address.ack" => {
-                if self.fresh_signal(&device, &msg) {
+                if self.fresh_signal(&device.name, &msg) {
                     self.signal(&device, t, &msg).await;
                 }
             }
-            "rtc.offer" | "pair.offer" => tracing::info!(
-                device = device.name,
-                t,
-                "ignored a connection offer: the internet path is not available yet"
-            ),
+            "rtc.offer" => match self.internet() {
+                Some(i) => {
+                    if self.fresh_signal(&device.name, &msg) {
+                        i.rtc_offer(device, msg).await;
+                    }
+                }
+                None => tracing::info!(
+                    device = device.name,
+                    "ignored an offer: the internet path is not running"
+                ),
+            },
+            "pair.offer" => match self.internet().filter(|i| i.pairs_over_internet()) {
+                Some(i) => i.pair_offer(&device.id, &device.sign_key, msg).await,
+                None => tracing::info!(
+                    device = device.name,
+                    "ignored a pairing offer: pairing over the internet is off"
+                ),
+            },
             _ => tracing::debug!(
                 device = device.name,
                 "ignored a sealed message of unknown type"
@@ -824,10 +935,10 @@ impl PushService {
         self.0.wake.notify_one();
     }
 
-    /// Opens a sealed message from a paired device (`f` names it). `None`, logged, for
-    /// anything else: an unknown, revoked or pairing device, or a seal or signature that
-    /// doesn't check out.
-    fn open(&self, from: &str, text: &str) -> Option<(DeviceRec, Value)> {
+    /// Opens a sealed message from a paired device (`f` names it). [`Opened::Unknown`] for
+    /// an unknown, revoked or pairing device, whose message only the internet path's
+    /// pairing may open. `None`, logged, for a seal or signature that doesn't check out.
+    fn open(&self, from: &str, text: &str) -> Option<Opened> {
         let keys = self.0.keys.as_ref()?;
         let Ok(device_id) = decode_id(from) else {
             tracing::debug!("ignored a sealed push from a malformed sender");
@@ -838,8 +949,7 @@ impl PushService {
             .active_device(from)
             .filter(|_| !self.0.pairing.is_staged(from));
         let Some(device) = device else {
-            tracing::info!("ignored a sealed push from a device that isn't paired");
-            return None;
+            return Some(Opened::Unknown);
         };
         let key = parse_pub(&device.sign_key).ok()?;
         let sealed = unb64(text).ok()?;
@@ -858,7 +968,7 @@ impl PushService {
             }
         };
         match serde_json::from_slice::<Value>(&plaintext) {
-            Ok(msg) if msg.is_object() => Some((device, msg)),
+            Ok(msg) if msg.is_object() => Some(Opened::Paired(device, msg)),
             _ => {
                 tracing::warn!(device = device.name, "a sealed push held no message");
                 None
@@ -868,7 +978,7 @@ impl PushService {
 
     /// Whether `device` is still the enrollment its push was opened with, and not one being
     /// paired anew.
-    fn same_enrollment(&self, e: &Engine, device: &DeviceRec) -> bool {
+    pub(crate) fn same_enrollment(&self, e: &Engine, device: &DeviceRec) -> bool {
         e.active_device(&device.id)
             .is_some_and(|d| d.added_at == device.added_at && d.sign_key == device.sign_key)
             && !self.0.pairing.is_staged(&device.id)
@@ -930,8 +1040,9 @@ impl PushService {
         );
     }
 
-    /// Whether a signaling message is new and not expired; remembers its id.
-    fn fresh_signal(&self, device: &DeviceRec, msg: &Value) -> bool {
+    /// Whether a signaling message is new and not expired; remembers its id. `device` names
+    /// the sender in logs.
+    pub(crate) fn fresh_signal(&self, device: &str, msg: &Value) -> bool {
         let id = msg
             .get("id")
             .and_then(Value::as_str)
@@ -939,28 +1050,22 @@ impl PushService {
             .and_then(|b| <[u8; 16]>::try_from(b).ok());
         let expires = msg.get("expires").and_then(Value::as_u64);
         let (Some(id), Some(expires)) = (id, expires) else {
-            tracing::warn!(
-                device = device.name,
-                "ignored a signaling message without id or expiry"
-            );
+            tracing::warn!(device, "ignored a signaling message without id or expiry");
             return false;
         };
         let now = self.now();
         if expires <= now {
-            tracing::info!(device = device.name, "ignored an expired signaling message");
+            tracing::info!(device, "ignored an expired signaling message");
             return false;
         }
         if expires > now + SIGNAL_WINDOW + CLOCK_SKEW {
-            tracing::warn!(
-                device = device.name,
-                "ignored a signaling message that expires too late"
-            );
+            tracing::warn!(device, "ignored a signaling message that expires too late");
             return false;
         }
         let mut seen = self.0.seen.lock().unwrap_or_else(|e| e.into_inner());
         seen.retain(|_, until| *until > now);
         if seen.contains_key(&id) {
-            tracing::info!(device = device.name, "ignored a replayed signaling message");
+            tracing::info!(device, "ignored a replayed signaling message");
             return false;
         }
         if seen.len() >= MAX_SEEN {
@@ -1002,6 +1107,24 @@ impl PushService {
             }
             e.accept_device_addresses(&device.id, &addresses, now)
         };
+        self.acknowledge(device, acks).await;
+    }
+
+    /// Takes a device's app address from an offer's `reply`, as from `push.addresses`.
+    /// Returns the acknowledgements due.
+    pub(crate) fn take_reply(&self, device: &DeviceRec, reply: &Value) -> Vec<(String, u64)> {
+        let now = self.now();
+        let mut e = self.engine();
+        if !self.same_enrollment(&e, device) {
+            return Vec::new();
+        }
+        let addresses = BTreeMap::from([("ios".to_owned(), reply.clone())]);
+        e.accept_device_addresses(&device.id, &addresses, now)
+    }
+
+    /// Acknowledges addresses received as a push, one `address.ack` per slot.
+    pub(crate) async fn acknowledge(&self, device: &DeviceRec, acks: Vec<(String, u64)>) {
+        let now = self.now();
         for (slot, generation) in acks {
             let ack = json!({
                 "t": "address.ack", "id": random_id(), "expires": now + PUSH_EXPIRES_IN,

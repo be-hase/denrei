@@ -103,7 +103,40 @@ impl Default for Config {
 pub struct Transport {
     pub local: bool,
     pub listen_port: u16,
+    /// The internet path's STUN servers (`stun:host[:port]`); empty leaves only host
+    /// candidates.
     pub stun: Vec<String>,
+    /// End-to-end tests only: the internet path may use loopback and private candidates.
+    #[cfg(feature = "e2e-unsignaled-classes")]
+    pub e2e_allow_unsignaled_classes: bool,
+}
+
+impl Transport {
+    /// The configuration of the internet path's `rca-rtc` instance.
+    pub fn rtc_config(&self) -> rca_rtc::Config {
+        rca_rtc::Config {
+            stun: self
+                .stun
+                .iter()
+                .filter_map(|s| rca_rtc::StunServer::parse(s))
+                .collect(),
+            // The end-to-end switch: both sides on this machine's loopback interface.
+            interfaces: self
+                .allows_any_class()
+                .then(|| vec!["lo0".to_owned(), "lo".to_owned()]),
+            #[cfg(feature = "e2e-unsignaled-classes")]
+            e2e_allow_unsignaled_classes: self.e2e_allow_unsignaled_classes,
+        }
+    }
+
+    /// Whether candidates of every class may be used: only with the end-to-end switch,
+    /// which only an `e2e-unsignaled-classes` build has.
+    pub fn allows_any_class(&self) -> bool {
+        #[cfg(feature = "e2e-unsignaled-classes")]
+        return self.e2e_allow_unsignaled_classes;
+        #[cfg(not(feature = "e2e-unsignaled-classes"))]
+        false
+    }
 }
 
 impl Default for Transport {
@@ -111,7 +144,9 @@ impl Default for Transport {
         Self {
             local: true,
             listen_port: 0,
-            stun: vec!["stun:stun.cloudflare.com:3478".to_owned()],
+            stun: vec![rca_rtc::DEFAULT_STUN.to_owned()],
+            #[cfg(feature = "e2e-unsignaled-classes")]
+            e2e_allow_unsignaled_classes: false,
         }
     }
 }
@@ -157,6 +192,10 @@ struct RawTransport {
     local: Option<bool>,
     listen_port: Option<u16>,
     stun: Option<Vec<String>>,
+    /// Only a build with the `e2e-unsignaled-classes` feature knows it; others refuse it as
+    /// an unknown key.
+    #[cfg(feature = "e2e-unsignaled-classes")]
+    e2e_allow_unsignaled_classes: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -284,8 +323,8 @@ impl Config {
         let hour = Duration::from_secs(3600);
         let stun = raw.transport.stun.unwrap_or(d.transport.stun);
         for url in &stun {
-            if !url.starts_with("stun:") || url.contains('@') {
-                bail!("transport.stun: each entry is a stun: URL without credentials");
+            if url.contains('@') || rca_rtc::StunServer::parse(url).is_none() {
+                bail!("transport.stun: each entry is stun:host[:port], without credentials");
             }
         }
         for p in &raw.redact.extra_patterns {
@@ -308,6 +347,11 @@ impl Config {
                 local: raw.transport.local.unwrap_or(d.transport.local),
                 listen_port: raw.transport.listen_port.unwrap_or(d.transport.listen_port),
                 stun,
+                #[cfg(feature = "e2e-unsignaled-classes")]
+                e2e_allow_unsignaled_classes: raw
+                    .transport
+                    .e2e_allow_unsignaled_classes
+                    .unwrap_or(false),
             },
             approval_wait: duration(
                 "attach.approval_wait",
@@ -386,6 +430,35 @@ mod tests {
             .transport;
         assert!(!t.local && t.listen_port == 4567 && t.stun.is_empty());
         assert!(Config::parse("[relay]\nurl = \"https://x\"\n").is_err());
+    }
+
+    #[test]
+    fn stun_servers_and_the_test_switch() {
+        let t = Config::parse(
+            "[transport]\nstun = [\"stun:a.example:19302\", \"stun:[2001:db8::1]\"]\n",
+        )
+        .unwrap()
+        .transport;
+        let servers = t.rtc_config().stun;
+        assert_eq!(servers.len(), 2);
+        assert_eq!(
+            (servers[0].host.as_str(), servers[0].port),
+            ("a.example", 19302)
+        );
+        assert!(Config::parse("[transport]\nstun = [\"stun:\"]\n").is_err());
+        assert!(Config::parse("[transport]\nstun = [\"stun:2001:db8::1\"]\n").is_err());
+        assert_eq!(Config::default().transport.rtc_config().stun.len(), 1);
+        let switch = "[transport]\ne2e_allow_unsignaled_classes = true\n";
+        // A build without the e2e feature doesn't know the key at all.
+        #[cfg(not(feature = "e2e-unsignaled-classes"))]
+        assert!(Config::parse(switch).is_err());
+        #[cfg(feature = "e2e-unsignaled-classes")]
+        assert!(
+            Config::parse(switch)
+                .unwrap()
+                .transport
+                .e2e_allow_unsignaled_classes
+        );
     }
 
     #[test]

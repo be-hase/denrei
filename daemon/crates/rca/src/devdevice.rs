@@ -40,13 +40,24 @@ pub struct Identity {
     pub name: String,
     sign_secret: String,
     box_secret: String,
+    /// The host's box key, for sealed messages to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_box: Option<String>,
+    /// The Mac app's push address for this device, from the pairing answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_push: Option<rca_proto::push::Signed>,
 }
 
 impl Identity {
-    fn sign_key(&self) -> anyhow::Result<SigningKey> {
+    pub(crate) fn sign_key(&self) -> anyhow::Result<SigningKey> {
         Ok(SigningKey::from(SecretKey::from_slice(&unb64(
             &self.sign_secret,
         )?)?))
+    }
+
+    #[cfg_attr(not(feature = "e2e-unsignaled-classes"), allow(dead_code))]
+    pub(crate) fn box_secret(&self) -> anyhow::Result<SecretKey> {
+        Ok(SecretKey::from_slice(&unb64(&self.box_secret)?)?)
     }
 
     pub fn load(dir: &Path) -> anyhow::Result<Self> {
@@ -339,6 +350,8 @@ pub async fn pair(dir: &Path, addr: SocketAddr, link: &str, name: &str) -> anyho
         name: name.into(),
         sign_secret: b64(&sign_key.to_bytes()),
         box_secret: b64(&box_key.to_bytes()),
+        host_box: Some(b64(&l.box_key)),
+        host_push: host.push.clone(),
     }
     .save(dir)?;
     println!("Paired with {} as {name}.", host.name);

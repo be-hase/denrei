@@ -6,6 +6,12 @@ edition.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+[features]
+# Lets a configuration accept and signal candidates of every class, loopback and private
+# ones included, so two processes on one machine can connect in an end-to-end test. Never
+# enabled by a release build.
+e2e-unsignaled-classes = []
+
 [dependencies]
 getrandom.workspace = true
 libc.workspace = true

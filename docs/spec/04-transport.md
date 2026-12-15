@@ -84,13 +84,13 @@ device                         gateway               Mac app ─ daemon
 ```
 
 - The offer and the answer are sealed messages ([06-security](06-security.md#sealed-messages)), with the contents described in [05-protocol](05-protocol.md#signaling-messages). Each attempt has a random 16-byte `attempt` id and an expiry 60 s ahead. The daemon ignores offers that are expired, already seen, or from a device that isn't paired.
-- The daemon answers at most 4 offers per device per minute, and keeps at most 8 attempts open at once. The device keeps at most 8 attempts open too.
+- The daemon answers at most 4 offers per device per minute, and keeps at most 8 attempts open at once. The device keeps at most 8 attempts open too. A repeated offer counts against the first limit, and offers beyond it are dropped without an answer; an offer beyond the second gets `rtc.reject` with `busy`.
 - **Attempt binding.** Each side keys an attempt by the authenticated peer, the mode and the attempt id. The peer is the device that signed the offer, or for a `pair.offer` the device named by its `sign_key`. The mode is `device` or `pairing`.
   - The remote `ice` is applied exactly once.
   - **Repeated offers.** A later offer for the same attempt, with a new message `id` and the same `ice`, gets the cached answer again. The cached answer goes out as a new message with a fresh `id` and the original `expires`, and the attempt keeps its sockets, credentials and deadline. A later offer with a different `ice` is dropped.
   - **Answers.** The device applies an `rtc.answer` only if it is signed by the pinned host (during pairing, the host key from the QR code) and names an attempt the device has pending, in that attempt's mode. Other answers are dropped.
   - On the data channel, `m1` must match the attempt. In device mode, its `device_id` must be the offer's device. In pairing mode, the pairing handshake must use the `pair.offer`'s keys. Otherwise the attempt closes.
-  - Revoking a device closes its open and pending attempts.
+  - Revoking a device closes its open and pending attempts. A pending one (its channel not open yet) gets `rtc.reject` with `revoked`, at the address its offer was answered with: the revocation drops the device's addresses, so this is the last push the device gets.
   - Attempt ids that are done (opened, failed or closed) are kept until their expiry, and messages for them are dropped.
   - **Retries.** While no answer has come and the attempt's deadline holds, the device retries by sending the same attempt again: the same attempt id and `ice`, with a new message `id`. Once the attempt has failed or its deadline has passed, a retry is a new attempt. For pairing over the internet, any new attempt also needs a new ticket, whether or not the old one is still open ([05-protocol](05-protocol.md#signaling-messages)), so there is a single rule.
   - **The winner** is the first channel to finish its handshake, on either path ([Choosing a path](#choosing-a-path)). Once one does, the device closes its other attempts to that host. Opening a data channel alone decides nothing.

@@ -84,14 +84,31 @@ pub enum Out {
 /// connection is refused, or finds the connection registered.
 pub type Register = Box<dyn FnOnce(&str) + Send + Sync>;
 
+/// What the channel of an internet attempt must be: its `m1` must match the offer that
+/// started the attempt (docs/spec/04-transport.md#signaling).
+#[derive(Debug, Clone)]
+pub enum Expect {
+    /// Device mode, for the device that signed the `rtc.offer`.
+    Device(Id),
+    /// Pairing mode, with the ticket and the keys of the `pair.offer` that reserved it.
+    Pairing {
+        ticket: [u8; 32],
+        attempt: [u8; 16],
+        sign_key: Vec<u8>,
+        box_key: Vec<u8>,
+    },
+}
+
 /// Runs one connection: `rx` yields its frames, `out` takes what to send. The handshake
 /// must finish by `deadline`; the `unauthenticated` permit is released once it has.
+/// `expect` binds the channel to an internet attempt; local connections have none.
 pub struct PeerTask {
     pub ctx: Arc<LinkCtx>,
     pub out: mpsc::Sender<Out>,
     pub deadline: Instant,
     pub unauthenticated: Option<OwnedSemaphorePermit>,
     pub register: Option<Register>,
+    pub expect: Option<Expect>,
 }
 
 impl PeerTask {
@@ -121,6 +138,19 @@ impl PeerTask {
             }
             Err(_) => return self.refuse("malformed handshake").await,
         };
+        let bound = match (&self.expect, mode) {
+            (None, _) => true,
+            (Some(Expect::Device(id)), Mode::Device) => *id == device_id,
+            (Some(Expect::Pairing { sign_key, .. }), Mode::Pairing) => {
+                parse_pub(sign_key).is_ok_and(|k| id_of(&k) == device_id)
+            }
+            _ => false,
+        };
+        if !bound {
+            return self
+                .refuse("this connection was offered for another device")
+                .await;
+        }
         let device_text = encode_id(&device_id);
         match mode {
             Mode::Device => {
@@ -163,8 +193,22 @@ impl PeerTask {
                 .await
             }
             Mode::Pairing => {
-                let Some((ticket, _)) = self.ctx.pairing.open_ticket() else {
-                    return self.refuse("no pairing is waiting; run rca pair").await;
+                // An internet attempt uses the ticket its offer reserved.
+                let reserved = match &self.expect {
+                    Some(Expect::Pairing {
+                        ticket,
+                        attempt,
+                        sign_key,
+                        box_key,
+                    }) => Some((*ticket, *attempt, sign_key.clone(), box_key.clone())),
+                    _ => None,
+                };
+                let ticket = match &reserved {
+                    Some((ticket, ..)) => *ticket,
+                    None => match self.ctx.pairing.open_ticket() {
+                        Some((ticket, _)) => ticket,
+                        None => return self.refuse("no pairing is waiting; run rca pair").await,
+                    },
                 };
                 let channel = self
                     .handshake(&m1, &mut rx, HostCheck::Ticket(&ticket))
@@ -175,9 +219,14 @@ impl PeerTask {
                 }
                 // Knowledge of the ticket is proven: from here on it is used up, however the
                 // pairing ends, even if this task is dropped when the connection fails.
-                let Some(events) = self.ctx.pairing.claim(&ticket) else {
+                let claimed = match &reserved {
+                    Some((_, attempt, ..)) => self.ctx.pairing.claim_reserved(&ticket, *attempt),
+                    None => self.ctx.pairing.claim(&ticket),
+                };
+                let Some(events) = claimed else {
                     return self.refuse("another device is pairing").await;
                 };
+                let keys = reserved.map(|(_, _, sign_key, box_key)| (sign_key, box_key));
                 let mut claim = Claim {
                     pairing: self.ctx.pairing.clone(),
                     ticket,
@@ -185,7 +234,7 @@ impl PeerTask {
                     outcome: None,
                 };
                 let result = self
-                    .pairing(channel, rx, device_id, &ticket, &claim.events)
+                    .pairing(channel, rx, device_id, &ticket, keys, &claim.events)
                     .await;
                 claim.outcome = Some(match &result {
                     Ok(name) => (true, format!("paired {name}")),
@@ -225,17 +274,21 @@ impl PeerTask {
     }
 
     /// The pairing exchange on a channel made with the ticket. Returns the new device's name;
-    /// the device has been answered either way.
+    /// the device has been answered either way. `keys`, the signing and box keys of a
+    /// `pair.offer`, are the ones the request must carry.
     async fn pairing(
         &self,
         channel: Channel,
         rx: mpsc::Receiver<Vec<u8>>,
         device_id: Id,
         ticket: &[u8; 32],
+        keys: Option<(Vec<u8>, Vec<u8>)>,
         events: &mpsc::Sender<PairEvent>,
     ) -> anyhow::Result<String> {
         let mut io = ChannelIo::new(channel, rx, self.out.clone());
-        let mut result = self.pair_inner(&mut io, device_id, ticket, events).await;
+        let mut result = self
+            .pair_inner(&mut io, device_id, ticket, keys, events)
+            .await;
         // The answer is made in the same critical section that checks the enrollment still
         // stands: a device revoked meanwhile doesn't get the discovery key.
         // Without the discovery key the device couldn't find the host: no `ok` without it.
@@ -312,6 +365,7 @@ impl PeerTask {
         io: &mut ChannelIo,
         device_id: Id,
         ticket: &[u8; 32],
+        keys: Option<(Vec<u8>, Vec<u8>)>,
         events: &mpsc::Sender<PairEvent>,
     ) -> anyhow::Result<Enrolled> {
         let first = timeout(PAIR_REQUEST_TIMEOUT, io.recv())
@@ -337,6 +391,12 @@ impl PeerTask {
             .context("bad proof of possession")?;
         let box_key = unb64(&req.box_key)?;
         parse_pub(&box_key).context("bad box key")?;
+        if let Some((offered_sign, offered_box)) = &keys {
+            anyhow::ensure!(
+                *offered_sign == sign_key && *offered_box == box_key,
+                "the keys differ from the pairing offer's"
+            );
+        }
 
         let words = fingerprint::words(&io.channel.th3).map(str::to_owned);
         let (reply, decision) = oneshot::channel();

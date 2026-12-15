@@ -34,9 +34,30 @@ pub struct PairSlot {
     pub ticket: [u8; 32],
     pub expires: Instant,
     claimed: bool,
+    /// The internet attempt a `pair.offer` reserved the ticket for.
+    reservation: Option<Reservation>,
     /// `rca pair` went away while a device was pairing: the device isn't added.
     cancelled: bool,
     pub events: mpsc::Sender<PairEvent>,
+}
+
+/// A ticket reserved by a `pair.offer` (docs/spec/05-protocol.md#signaling-messages): only
+/// a valid `m3` on that attempt's data channel, or a local pairing that proves the ticket
+/// first, uses the ticket up.
+struct Reservation {
+    attempt: [u8; 16],
+    sign_key: Vec<u8>,
+    /// Closes the reserved attempt when the ticket goes another way.
+    closer: Option<Box<dyn FnOnce() + Send>>,
+}
+
+/// What [`Pairing::reserve`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reserved {
+    /// The ticket is now reserved for the attempt.
+    New,
+    /// It already was, for the same attempt and key: a repeated offer.
+    Again,
 }
 
 /// At most one pairing at a time.
@@ -91,15 +112,24 @@ impl Pairing {
         OsRng.fill_bytes(&mut ticket);
         let (tx, rx) = mpsc::channel(4);
         let mut slot = self.lock();
-        let old = slot.replace(PairSlot {
+        let mut old = slot.replace(PairSlot {
             ticket,
             expires: Instant::now() + TICKET_TTL,
             claimed: false,
+            reservation: None,
             cancelled: false,
             events: tx,
         });
         drop(slot);
         self.changed();
+        // An attempt reserved for the replaced ticket can't use it any more.
+        if let Some(closer) = old
+            .as_mut()
+            .and_then(|o| o.reservation.as_mut())
+            .and_then(|r| r.closer.take())
+        {
+            closer();
+        }
         if let Some(old) = old {
             let _ = old.events.try_send(PairEvent::Done {
                 ok: false,
@@ -109,8 +139,10 @@ impl Pairing {
         (ticket, rx)
     }
 
-    /// Claims the slot for a connection that proved knowledge of `ticket`, once: a second
-    /// device gets nothing, and neither does a connection made with a replaced ticket.
+    /// Claims the slot for a local connection that proved knowledge of `ticket`, once: a
+    /// second device gets nothing, and neither does a connection made with a replaced ticket.
+    /// A local pairing that proves the ticket first wins over a reservation: the reserved
+    /// attempt is closed.
     pub fn claim(&self, ticket: &[u8; 32]) -> Option<mpsc::Sender<PairEvent>> {
         let mut slot = self.lock();
         let s = slot.as_mut()?;
@@ -118,10 +150,135 @@ impl Pairing {
             return None;
         }
         s.claimed = true;
+        let closer = s.reservation.take().and_then(|mut r| r.closer.take());
+        let events = s.events.clone();
+        drop(slot);
+        self.changed();
+        if let Some(close) = closer {
+            close();
+        }
+        Some(events)
+    }
+
+    /// Reserves the open ticket for an internet attempt, after its `pair.offer` checked out.
+    /// The live ticket has at most one reservation, for one `(attempt, sign_key)`: the same
+    /// pair again is [`Reserved::Again`]; anything else is refused.
+    pub fn reserve(
+        &self,
+        ticket: &[u8; 32],
+        attempt: [u8; 16],
+        sign_key: &[u8],
+    ) -> Result<Reserved, &'static str> {
+        let mut slot = self.lock();
+        let Some(s) = slot.as_mut() else {
+            return Err("no pairing is open");
+        };
+        if &s.ticket != ticket {
+            return Err("not the open ticket");
+        }
+        if s.claimed || Instant::now() > s.expires || s.events.is_closed() {
+            return Err("the ticket is used up or expired");
+        }
+        match &s.reservation {
+            Some(r) if r.attempt == attempt && r.sign_key == sign_key => Ok(Reserved::Again),
+            Some(_) => Err("the ticket is reserved for another attempt"),
+            None => {
+                s.reservation = Some(Reservation {
+                    attempt,
+                    sign_key: sign_key.to_vec(),
+                    closer: None,
+                });
+                Ok(Reserved::New)
+            }
+        }
+    }
+
+    /// Sets what closes the reserved attempt, once it exists. If the reservation is gone
+    /// meanwhile, `closer` runs at once.
+    pub fn set_reservation_closer(
+        &self,
+        ticket: &[u8; 32],
+        attempt: [u8; 16],
+        closer: Box<dyn FnOnce() + Send>,
+    ) {
+        let mut slot = self.lock();
+        match slot
+            .as_mut()
+            .filter(|s| &s.ticket == ticket && !s.claimed)
+            .and_then(|s| s.reservation.as_mut())
+            .filter(|r| r.attempt == attempt)
+        {
+            Some(r) => r.closer = Some(closer),
+            None => {
+                drop(slot);
+                closer();
+            }
+        }
+    }
+
+    /// Releases the reservation of `ticket` for `attempt`, which closed before its `m3` or
+    /// whose answer couldn't be sent: the ticket is open again. Concerns only that ticket and
+    /// attempt. Returns whether it released anything.
+    pub fn release(&self, ticket: &[u8; 32], attempt: [u8; 16]) -> bool {
+        let mut slot = self.lock();
+        match slot.as_mut() {
+            Some(s)
+                if &s.ticket == ticket
+                    && !s.claimed
+                    && s.reservation.as_ref().is_some_and(|r| r.attempt == attempt) =>
+            {
+                s.reservation = None;
+                drop(slot);
+                self.changed();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Claims the slot for the reserved attempt, whose `m3` proved the ticket.
+    pub fn claim_reserved(
+        &self,
+        ticket: &[u8; 32],
+        attempt: [u8; 16],
+    ) -> Option<mpsc::Sender<PairEvent>> {
+        let mut slot = self.lock();
+        let s = slot.as_mut()?;
+        if s.claimed
+            || Instant::now() > s.expires
+            || s.events.is_closed()
+            || &s.ticket != ticket
+            || s.reservation.as_ref().is_none_or(|r| r.attempt != attempt)
+        {
+            return None;
+        }
+        s.claimed = true;
+        // It is this attempt's now: nothing closes it on the ticket's behalf.
+        if let Some(r) = s.reservation.as_mut() {
+            r.closer = None;
+        }
         let events = s.events.clone();
         drop(slot);
         self.changed();
         Some(events)
+    }
+
+    /// The attempt and key the open ticket is reserved for, if any.
+    pub fn reservation(&self, ticket: &[u8; 32]) -> Option<([u8; 16], Vec<u8>)> {
+        self.lock()
+            .as_ref()
+            .filter(|s| &s.ticket == ticket)
+            .and_then(|s| s.reservation.as_ref())
+            .map(|r| (r.attempt, r.sign_key.clone()))
+    }
+
+    /// The ticket of the current slot, claimed or expired as it may be, while `rca pair`
+    /// waits: what a `pair.offer`'s proof is checked against.
+    pub fn current_ticket(&self) -> Option<[u8; 32]> {
+        self.lock()
+            .as_ref()
+            .filter(|s| !s.events.is_closed())
+            .map(|s| s.ticket)
     }
 
     /// The open, unclaimed ticket and its remaining lifetime.
@@ -142,13 +299,20 @@ impl Pairing {
             .is_some_and(|s| !s.events.is_closed() && (s.claimed || Instant::now() <= s.expires))
     }
 
-    /// Ends the slot if it still belongs to `ticket`. Returns whether it did.
+    /// Ends the slot if it still belongs to `ticket`. Returns whether it did. An attempt still
+    /// holding a reservation of it is closed.
     pub fn close(&self, ticket: &[u8; 32]) -> bool {
         let mut slot = self.lock();
         if slot.as_ref().is_some_and(|s| &s.ticket == ticket) {
-            *slot = None;
+            let closer = slot
+                .take()
+                .and_then(|s| s.reservation)
+                .and_then(|mut r| r.closer.take());
             drop(slot);
             self.changed();
+            if let Some(close) = closer {
+                close();
+            }
             return true;
         }
         false
@@ -179,9 +343,15 @@ impl Pairing {
                 false
             }
             Some(s) if &s.ticket == ticket => {
-                *slot = None;
+                let closer = slot
+                    .take()
+                    .and_then(|s| s.reservation)
+                    .and_then(|mut r| r.closer.take());
                 drop(slot);
                 self.changed();
+                if let Some(close) = closer {
+                    close();
+                }
                 true
             }
             _ => false,
@@ -380,5 +550,96 @@ mod tests {
         assert!(p.open_ticket().is_none());
         p.close(&t);
         assert!(p.claim(&t).is_none());
+    }
+
+    /// A closer that counts its runs.
+    fn counter() -> (Arc<std::sync::atomic::AtomicU32>, Box<dyn FnOnce() + Send>) {
+        let n = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let c = n.clone();
+        (
+            n,
+            Box::new(move || {
+                c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }),
+        )
+    }
+
+    fn runs(n: &Arc<std::sync::atomic::AtomicU32>) -> u32 {
+        n.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    #[test]
+    fn one_reservation_per_ticket_released_only_by_its_attempt() {
+        let p = Pairing::default();
+        let (t, _rx) = p.open();
+        let (a, b) = ([1u8; 16], [2u8; 16]);
+        assert_eq!(p.reserve(&t, a, b"key"), Ok(Reserved::New));
+        assert_eq!(p.reserve(&t, a, b"key"), Ok(Reserved::Again));
+        assert!(p.reserve(&t, b, b"key").is_err());
+        assert!(p.reserve(&t, a, b"other key").is_err());
+        assert!(p.reserve(&[9; 32], a, b"key").is_err());
+        // Neither another attempt nor another ticket releases it.
+        assert!(!p.release(&t, b));
+        assert!(!p.release(&[9; 32], a));
+        assert_eq!(p.reservation(&t), Some((a, b"key".to_vec())));
+        // A reserved ticket is still open, for the local path too.
+        assert!(p.open_ticket().is_some());
+        assert!(p.release(&t, a));
+        assert_eq!(p.reservation(&t), None);
+        assert_eq!(p.reserve(&t, b, b"key"), Ok(Reserved::New));
+    }
+
+    #[test]
+    fn only_the_reserved_attempt_claims_the_ticket() {
+        let p = Pairing::default();
+        let (t, _rx) = p.open();
+        let (a, b) = ([1u8; 16], [2u8; 16]);
+        assert!(p.claim_reserved(&t, a).is_none(), "nothing reserved");
+        p.reserve(&t, a, b"key").unwrap();
+        let (closes, closer) = counter();
+        p.set_reservation_closer(&t, a, closer);
+        assert!(p.claim_reserved(&t, b).is_none());
+        assert!(p.claim_reserved(&t, a).is_some());
+        assert!(p.is_claimed(&t));
+        // Used up: no second claim, no release, and the attempt isn't closed on its behalf.
+        assert!(p.claim_reserved(&t, a).is_none());
+        assert!(p.claim(&t).is_none());
+        assert!(!p.release(&t, a));
+        assert!(p.reserve(&t, b, b"key").is_err());
+        p.close(&t);
+        assert_eq!(runs(&closes), 0);
+    }
+
+    #[test]
+    fn a_local_claim_or_the_end_of_the_ticket_closes_the_reserved_attempt() {
+        let p = Pairing::default();
+        let a = [1u8; 16];
+        // A local pairing that proves the ticket first.
+        let (t, _rx) = p.open();
+        p.reserve(&t, a, b"key").unwrap();
+        let (closes, closer) = counter();
+        p.set_reservation_closer(&t, a, closer);
+        assert!(p.claim(&t).is_some());
+        assert_eq!(runs(&closes), 1);
+        assert!(p.claim_reserved(&t, a).is_none());
+        // A newer ticket.
+        let (t, _rx) = p.open();
+        p.reserve(&t, a, b"key").unwrap();
+        let (closes, closer) = counter();
+        p.set_reservation_closer(&t, a, closer);
+        let (t2, _rx2) = p.open();
+        assert_eq!(runs(&closes), 1);
+        assert!(p.reserve(&t, a, b"key").is_err());
+        // `rca pair` giving up.
+        p.reserve(&t2, a, b"key").unwrap();
+        let (closes, closer) = counter();
+        p.set_reservation_closer(&t2, a, closer);
+        assert!(p.cancel(&t2));
+        assert_eq!(runs(&closes), 1);
+        // A closer for a reservation already gone runs at once.
+        let (t3, _rx3) = p.open();
+        let (closes, closer) = counter();
+        p.set_reservation_closer(&t3, a, closer);
+        assert_eq!(runs(&closes), 1);
     }
 }

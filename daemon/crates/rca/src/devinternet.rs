@@ -1,0 +1,246 @@
+//! The device side of the internet path, for end-to-end tests on one machine
+//! (`rca dev-client --internet`). Only an `e2e-unsignaled-classes` build has it: both sides
+//! use `rca-rtc` on the loopback interface, which no other build can.
+//!
+//! As the paired dev device it gathers its candidates, prints the gateway request that
+//! carries its `rtc.offer` (sealed to the host, sent with the Mac app's address from the
+//! pairing answer), and reads the push that carries the answer from standard input, as the
+//! APNs payload the app would receive. It then runs the channel handshake and `hello` on
+//! the data channel, prints the `welcome` and exits.
+
+use std::io::BufRead;
+use std::path::Path;
+use std::time::Duration;
+
+use anyhow::{Context, bail};
+use rand_core::{OsRng, RngCore};
+use rca_proto::handshake::{DeviceAuth, DeviceHandshake, Ephemeral, Mode};
+use rca_proto::ids::{b64, decode_id, encode_id, id_of, parse_pub, pub_bytes, unb64};
+use rca_proto::push::{
+    Address, BINDING_LIFETIME, BindingBody, Purpose, PushBody, RequestBody, Signed,
+};
+use rca_proto::rtc::Ice;
+use rca_proto::sealed::{self, Kind};
+use rca_proto::{AppInfo, ClientMessage, Hello, Resume, Want};
+use rca_rtc::{AttemptId, Event, EventKind, Role, Rtc};
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+use tokio::time::timeout;
+
+use crate::devdevice::Identity;
+
+const WAIT: Duration = Duration::from_secs(20);
+
+struct Side {
+    rtc: Rtc,
+    rx: mpsc::UnboundedReceiver<Event>,
+    id: AttemptId,
+}
+
+impl Side {
+    async fn next(&mut self) -> anyhow::Result<EventKind> {
+        loop {
+            let ev = timeout(WAIT, self.rx.recv())
+                .await
+                .context("rca-rtc went quiet")?
+                .context("rca-rtc stopped")?;
+            if ev.attempt != self.id {
+                continue;
+            }
+            if let EventKind::Closed { reason, detail } = &ev.kind {
+                bail!("the attempt closed: {} ({detail})", reason.as_str());
+            }
+            return Ok(ev.kind);
+        }
+    }
+
+    async fn frame(&mut self) -> anyhow::Result<Vec<u8>> {
+        loop {
+            if let EventKind::Frame(f) = self.next().await? {
+                self.rtc.consumed(self.id, 1)?;
+                return Ok(f);
+            }
+        }
+    }
+}
+
+fn random16() -> [u8; 16] {
+    let mut a = [0u8; 16];
+    OsRng.fill_bytes(&mut a);
+    a
+}
+
+/// The device's app address for the host, for the offer's `reply`. Its binding is made up:
+/// the end-to-end gateway routes by token and doesn't check bindings.
+fn reply_address(
+    sign: &p256::ecdsa::SigningKey,
+    host_key: &p256::ecdsa::VerifyingKey,
+    token: &str,
+    now: u64,
+) -> anyhow::Result<Signed> {
+    let body = BindingBody {
+        v: 1,
+        token: token.into(),
+        app: "ios".into(),
+        env: "sandbox".into(),
+        topic: "com.example.rca".into(),
+        owner: b64(&pub_bytes(sign.verifying_key())),
+        issued: now,
+        expires: now + BINDING_LIFETIME,
+    };
+    let binding = Signed {
+        body: b64(&serde_json::to_vec(&body)?),
+        sig: b64(&[0u8; 64]),
+    };
+    // A higher generation each run.
+    Ok(Address::issue(
+        sign,
+        binding,
+        host_key,
+        Purpose::Peer,
+        now,
+        now + 30 * 86_400,
+    )?)
+}
+
+pub async fn connect(dir: &Path, token: &str) -> anyhow::Result<()> {
+    let id = Identity::load(dir)?;
+    let sign = id.sign_key()?;
+    let boxk = id.box_secret()?;
+    let host_key = parse_pub(&unb64(&id.host_key)?)?;
+    let host_id = decode_id(&id.host_id)?;
+    let host_box = unb64(
+        id.host_box
+            .as_deref()
+            .context("no host box key; pair again")?,
+    )?;
+    let host_push = id
+        .host_push
+        .clone()
+        .context("no address of the Mac app; pair again while it has a push binding")?;
+    let device_id = id_of(sign.verifying_key());
+
+    let (tx, rx) = mpsc::unbounded_channel();
+    let rtc = Rtc::with_sink(
+        rca_rtc::Config {
+            stun: Vec::new(),
+            interfaces: Some(vec!["lo0".into(), "lo".into()]),
+            e2e_allow_unsignaled_classes: true,
+        },
+        move |e| {
+            let _ = tx.send(e);
+        },
+    )?;
+    let a = rtc.begin(Role::Device, Duration::from_secs(60))?;
+    let mut side = Side { rtc, rx, id: a };
+    let EventKind::Gathered(ice) = side.next().await? else {
+        bail!("expected the candidates first")
+    };
+    let now = rca_daemon::util::now_secs();
+    let attempt = random16();
+    let offer = json!({
+        "t": "rtc.offer", "id": b64(&random16()), "expires": now + 60,
+        "attempt": b64(&attempt), "ice": serde_json::from_str::<Value>(&ice)?,
+        "reply": reply_address(&sign, &host_key, token, now)?,
+    });
+    let sealed = sealed::seal(
+        Kind::Command,
+        &host_id,
+        &device_id,
+        &sign,
+        &host_box,
+        &serde_json::to_vec(&offer)?,
+        &mut OsRng,
+    )?;
+    let request = RequestBody {
+        address_sig: String::new(),
+        id: b64(&random16()),
+        kind: "sealed".into(),
+        urgent: Some(true),
+        from: Some(encode_id(&device_id)),
+        expires: now + 60,
+        collapse: None,
+        alert: None,
+        payload: Some(Value::String(b64(&sealed))),
+    };
+    let body = PushBody::new(&sign, &host_push, request)?;
+    println!("{}", json!({"push": body}));
+
+    // The answer, as the APNs payload the app gets. Other pushes (an acknowledgement of
+    // the reply address) are passed over.
+    let (lines_tx, mut lines) = mpsc::unbounded_channel::<String>();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines() {
+            let Ok(line) = line else { break };
+            if lines_tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let answer = loop {
+        let line = timeout(WAIT, lines.recv())
+            .await
+            .context("no answer")?
+            .context("standard input ended before the answer")?;
+        let payload: Value = serde_json::from_str(&line).context("a push payload")?;
+        let s = payload["rca"]["s"].as_str().context("not a sealed push")?;
+        let msg = sealed::open(
+            Kind::Push,
+            &host_id,
+            &device_id,
+            &host_key,
+            &boxk.to_bytes(),
+            &unb64(s)?,
+        )
+        .context("a push from the host doesn't check out")?;
+        let msg: Value = serde_json::from_slice(&msg)?;
+        if msg["t"] == "rtc.answer" && msg["attempt"] == b64(&attempt) {
+            break msg;
+        }
+        println!("{}", json!({"skipped": msg["t"]}));
+    };
+    let host_ice = Ice::from_value(&answer["ice"])?;
+    side.rtc
+        .apply_remote(a, &host_ice, Duration::from_secs(10))?;
+    let path = loop {
+        if let EventKind::Open(p) = side.next().await? {
+            break p;
+        }
+    };
+    println!("{}", json!({"open": path}));
+
+    let (hs, m1) = DeviceHandshake::start(
+        Mode::Device,
+        host_key,
+        device_id,
+        Ephemeral::random(&mut OsRng),
+    );
+    side.rtc.send(a, m1)?;
+    let m2 = side.frame().await?;
+    let (m3, mut channel) = hs.finish(&m2, DeviceAuth::Key(&sign))?;
+    side.rtc.send(a, m3)?;
+    let hello = ClientMessage::Hello(Hello {
+        app: AppInfo {
+            version: env!("CARGO_PKG_VERSION").into(),
+            build: None,
+        },
+        clock: rca_daemon::util::now_ms(),
+        resume: Resume::default(),
+        want: Want::default(),
+    });
+    side.rtc
+        .send(a, channel.seal(&serde_json::to_vec(&hello)?)?)?;
+    let welcome: Value = loop {
+        let f = side.frame().await?;
+        if let Some(pt) = channel.open(&f)?
+            && !pt.is_empty()
+        {
+            break serde_json::from_slice(&pt)?;
+        }
+    };
+    if welcome["t"] != "welcome" {
+        bail!("expected welcome, got {welcome}");
+    }
+    println!("{}", json!({"welcome": welcome}));
+    Ok(())
+}

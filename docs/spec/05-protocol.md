@@ -157,7 +157,7 @@ Sealed messages that set up the internet path or carry push addresses, sent as `
 
 | `t` | Direction | Fields |
 | --- | --- | --- |
-| `rtc.offer` | device → host | `attempt` (16 bytes), `ice` (below), `reply?` (the device's push address for answers, when the host may not have the latest) |
+| `rtc.offer` | device → host | `attempt` (16 bytes), `ice` (below), `reply?` (the device's push address for answers, when the host may not have the latest; the host keeps and acknowledges it as one in `push.addresses`) |
 | `rtc.answer` | host → device | `attempt`, `ice` |
 | `rtc.reject` | host → device | `attempt`, `code`: `busy` (too many attempts), `revoked`, `pairing_closed` |
 | `pair.offer` | device → host, during pairing | `attempt`, `ice`, `reply`, `ticket` (`SHA-256(T)`), `sign_key`, `box_key`, `proof`. Sent with the pairing address from the QR code |
@@ -182,6 +182,7 @@ A candidate that is well formed but of a class that isn't signaled is dropped wi
 
 - The daemon answers an `rtc.offer` only from a paired, non-revoked device.
 - The daemon answers a `pair.offer` only for the open ticket, and only if `proof = HMAC-SHA-256(T, "rca-pair-offer/1" || attempt || sign_key || box_key || SHA-256(reply.body || "." || reply.sig))` is valid, where `attempt` is the 16 raw bytes, the keys are 65-byte SEC1, and `reply.body` and `reply.sig` are the base64url strings as sent. **Reservation.** One rule, applied atomically per ticket: the live ticket has at most one reservation, for one `(attempt, sign_key)`.
+  - An offer that passes every check below but finds the live ticket used up, expired or reserved for another attempt gets `rtc.reject` with `pairing_closed` at its `reply`, and one beyond the limit on open attempts gets `busy`; neither reserves anything.
   - Before reserving, the daemon checks that the message opens as sealed to the host, that `proof` is valid, and that `reply` is a valid address. A valid `reply` has a valid signature, its owner is `sign_key`, its sender is the host signing key, it hasn't expired, its binding's `app` is `ios` and its `purpose` is `peer`. The daemon also checks that `ice` is well formed (Limits above). Candidates dropped by their class ([04-transport](04-transport.md#ice)) aren't errors, but an `ice` with no usable candidate is. A message that fails any check is dropped without reserving anything.
   - Only a valid `m3` on the data channel of that same attempt consumes the ticket. After that, a pairing that fails or drops needs a new ticket.
   - The reservation is released only for that same ticket and attempt, when the attempt closes before that `m3` or the answer can't be sent (the gateway refuses it). The ticket is then open again. A late close of an attempt never releases or consumes another reservation or another ticket.

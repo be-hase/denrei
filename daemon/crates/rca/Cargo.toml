@@ -25,6 +25,12 @@ tracing-subscriber.workspace = true
 uuid.workspace = true
 rca-daemon.workspace = true
 rca-proto.workspace = true
+rca-rtc.workspace = true
+
+[features]
+# End-to-end tests of the internet path on one machine (see rca-daemon's feature of the same
+# name), and the device side for them (`rca dev-client --internet`).
+e2e-unsignaled-classes = ["rca-daemon/e2e-unsignaled-classes", "rca-rtc/e2e-unsignaled-classes"]
 
 [dev-dependencies]
 tempfile.workspace = true

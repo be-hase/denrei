@@ -1,5 +1,5 @@
 //! The push side against a fake gateway: a small HTTP server in the test that records each
-//! request and answers as the test says.
+//! request and answers as the test says. The internet path's tests use the same fixture.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -16,16 +16,16 @@ use crate::config::Config;
 use crate::engine::HOST_ADDRESS_LIFETIME;
 use crate::store::Store;
 
-const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+pub(crate) const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const TOPIC: &str = "com.example.rca.mac";
 
 /// What the fake gateway answers: status, `Retry-After`, JSON body.
-type Answer = (u16, Option<u64>, Value);
+pub(crate) type Answer = (u16, Option<u64>, Value);
 type Responder = Arc<dyn Fn(&str, &Value) -> Option<Answer> + Send + Sync>;
 
 #[derive(Clone)]
-struct FakeGateway {
-    url: String,
+pub(crate) struct FakeGateway {
+    pub url: String,
     requests: Arc<Mutex<Vec<(String, Value)>>>,
     /// Answers that override the default ones, while set.
     respond: Arc<Mutex<Option<Responder>>>,
@@ -33,7 +33,7 @@ struct FakeGateway {
 
 /// A binding as the gateway would sign it (its signature isn't checked by the daemon, but
 /// differs per body).
-fn binding(token: &str, app: &str, owner: &str, issued: u64) -> Signed {
+pub(crate) fn binding(token: &str, app: &str, owner: &str, issued: u64) -> Signed {
     let body = BindingBody {
         v: 1,
         token: token.into(),
@@ -142,26 +142,29 @@ impl FakeGateway {
     }
 
     /// Requests to `path` received so far, and forgets them.
-    fn take(&self, path: &str) -> Vec<Value> {
+    pub(crate) fn take(&self, path: &str) -> Vec<Value> {
         let mut all = self.requests.lock().unwrap();
         let (hit, rest): (Vec<_>, Vec<_>) = all.drain(..).partition(|(p, _)| p == path);
         *all = rest;
         hit.into_iter().map(|(_, v)| v).collect()
     }
 
-    fn answer(&self, f: impl Fn(&str, &Value) -> Option<Answer> + Send + Sync + 'static) {
+    pub(crate) fn answer(
+        &self,
+        f: impl Fn(&str, &Value) -> Option<Answer> + Send + Sync + 'static,
+    ) {
         *self.respond.lock().unwrap() = Some(Arc::new(f));
     }
 }
 
-struct Device {
-    rec: DeviceRec,
-    sign: SigningKey,
-    boxk: SecretKey,
+pub(crate) struct Device {
+    pub rec: DeviceRec,
+    pub sign: SigningKey,
+    pub boxk: SecretKey,
 }
 
 impl Device {
-    fn new(name: &str) -> Self {
+    pub(crate) fn new(name: &str) -> Self {
         let sign = SigningKey::random(&mut OsRng);
         let boxk = SecretKey::random(&mut OsRng);
         let rec = DeviceRec {
@@ -178,7 +181,7 @@ impl Device {
     }
 
     /// One of the device's addresses for the host.
-    fn address(&self, host: &HostKeys, slot: &str, generation: u64, now: u64) -> Signed {
+    pub(crate) fn address(&self, host: &HostKeys, slot: &str, generation: u64, now: u64) -> Signed {
         let owner = b64(&pub_bytes(self.sign.verifying_key()));
         Address::issue(
             &self.sign,
@@ -192,7 +195,7 @@ impl Device {
     }
 
     /// A push carrying `msg` sealed to the host, as the Mac app would hand it over.
-    fn push(&self, host: &HostKeys, msg: &Value) -> Value {
+    pub(crate) fn push(&self, host: &HostKeys, msg: &Value) -> Value {
         let sealed = sealed::seal(
             Kind::Command,
             &host.id,
@@ -207,7 +210,7 @@ impl Device {
     }
 
     /// Opens a push request the host sent to this device: the request and the message.
-    fn open(&self, host: &HostKeys, push: &Value) -> (RequestBody, Value) {
+    pub(crate) fn open(&self, host: &HostKeys, push: &Value) -> (RequestBody, Value) {
         let body: PushBody = serde_json::from_value(push.clone()).unwrap();
         let req: RequestBody = body
             .request
@@ -228,17 +231,18 @@ impl Device {
     }
 }
 
-struct Fixture {
-    push: PushService,
-    engine: SharedEngine,
-    keys: Arc<HostKeys>,
+pub(crate) struct Fixture {
+    pub push: PushService,
+    pub engine: SharedEngine,
+    pub keys: Arc<HostKeys>,
+    pub pairing: Pairing,
     clock: Arc<AtomicU64>,
-    gw: FakeGateway,
+    pub gw: FakeGateway,
     _dir: tempfile::TempDir,
 }
 
 impl Fixture {
-    async fn new() -> Self {
+    pub(crate) async fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let keys = Arc::new(HostKeys::create(dir.path()).unwrap());
         let gw = FakeGateway::start().await;
@@ -250,10 +254,11 @@ impl Fixture {
         let engine: SharedEngine = Arc::new(Mutex::new(engine));
         let clock = Arc::new(AtomicU64::new(now_secs()));
         let c = clock.clone();
+        let pairing = Pairing::default();
         let push = PushService::with_clock(
             engine.clone(),
             Some(keys.clone()),
-            Pairing::default(),
+            pairing.clone(),
             Arc::new(move || c.load(Ordering::SeqCst)),
         )
         .unwrap();
@@ -261,21 +266,22 @@ impl Fixture {
             push,
             engine,
             keys,
+            pairing,
             clock,
             gw,
             _dir: dir,
         }
     }
 
-    fn e(&self) -> MutexGuard<'_, Engine> {
+    pub(crate) fn e(&self) -> MutexGuard<'_, Engine> {
         self.engine.lock().unwrap()
     }
 
-    fn now(&self) -> u64 {
+    pub(crate) fn now(&self) -> u64 {
         self.clock.load(Ordering::SeqCst)
     }
 
-    fn advance(&self, secs: u64) {
+    pub(crate) fn advance(&self, secs: u64) {
         self.clock.fetch_add(secs, Ordering::SeqCst);
     }
 
@@ -301,7 +307,7 @@ impl Fixture {
     }
 
     /// Registers and completes a binding.
-    async fn bound(self) -> Self {
+    pub(crate) async fn bound(self) -> Self {
         self.register();
         self.push.tick().await;
         assert_eq!(self.gw.take("/v1/bind").len(), 1);
@@ -312,13 +318,13 @@ impl Fixture {
         self
     }
 
-    fn pair(&self, name: &str) -> Device {
+    pub(crate) fn pair(&self, name: &str) -> Device {
         let d = Device::new(name);
         self.e().add_device(d.rec.clone()).unwrap();
         d
     }
 
-    fn give_address(&self, d: &Device, generation: u64) -> Signed {
+    pub(crate) fn give_address(&self, d: &Device, generation: u64) -> Signed {
         let a = d.address(&self.keys, "ios", generation, self.now());
         let acks = self.e().accept_device_addresses(
             &d.rec.id,
@@ -336,7 +342,7 @@ impl Fixture {
     }
 }
 
-fn signal(t: &str, expires: u64, extra: Value) -> Value {
+pub(crate) fn signal(t: &str, expires: u64, extra: Value) -> Value {
     let mut id = [0u8; 16];
     OsRng.fill_bytes(&mut id);
     let mut m = json!({"t": t, "id": b64(&id), "expires": expires});
@@ -1235,6 +1241,7 @@ async fn push_token_needs_a_not_after_a_few_seconds_ahead() {
         keys: Some(fx.keys.clone()),
         pairing: Pairing::default(),
         push: Some(fx.push.clone()),
+        internet: None,
     };
     let ask = |not_after: Option<i64>| {
         let mut args = json!({"token": TOKEN, "env": "sandbox", "topic": TOPIC});
@@ -1309,6 +1316,7 @@ async fn a_superseded_push_token_is_reported() {
         keys: Some(fx.keys.clone()),
         pairing: Pairing::default(),
         push: Some(fx.push.clone()),
+        internet: None,
     };
     let args =
         json!({"token": TOKEN, "env": "sandbox", "topic": TOPIC, "not_after": now_ms() + 5_000});
@@ -1566,6 +1574,7 @@ async fn the_push_request_is_bounded() {
         keys: Some(fx.keys.clone()),
         pairing: Pairing::default(),
         push: Some(fx.push.clone()),
+        internet: None,
     };
     let ask = |payload: Value| {
         let reply = crate::control::app(

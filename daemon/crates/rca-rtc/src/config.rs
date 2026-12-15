@@ -12,6 +12,10 @@ pub struct Config {
     pub stun: Vec<StunServer>,
     /// Interfaces to use instead of the default selection, by name, in order.
     pub interfaces: Option<Vec<String>>,
+    /// End-to-end tests only: accept, signal and pair candidates of every class, and use
+    /// loopback interfaces. Exists only with the `e2e-unsignaled-classes` feature.
+    #[cfg(feature = "e2e-unsignaled-classes")]
+    pub e2e_allow_unsignaled_classes: bool,
     #[cfg(test)]
     pub(crate) test: TestOptions,
 }
@@ -31,6 +35,8 @@ impl Default for Config {
         Self {
             stun: vec![StunServer::parse(DEFAULT_STUN).expect("valid default")],
             interfaces: None,
+            #[cfg(feature = "e2e-unsignaled-classes")]
+            e2e_allow_unsignaled_classes: false,
             #[cfg(test)]
             test: TestOptions::default(),
         }
@@ -77,6 +83,15 @@ struct Wire {
 }
 
 impl Config {
+    /// Whether candidates of every class are allowed: never, without the
+    /// `e2e-unsignaled-classes` feature.
+    pub(crate) fn e2e_allows_any_class(&self) -> bool {
+        #[cfg(feature = "e2e-unsignaled-classes")]
+        return self.e2e_allow_unsignaled_classes;
+        #[cfg(not(feature = "e2e-unsignaled-classes"))]
+        false
+    }
+
     /// `{"stun": ["stun:host:port", ...], "interfaces": ["en0", ...]}`, both optional.
     pub fn from_json(json: &[u8]) -> Result<Config, String> {
         let w: Wire = serde_json::from_slice(json).map_err(|e| e.to_string())?;

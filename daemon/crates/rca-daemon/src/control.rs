@@ -111,6 +111,8 @@ pub struct Services {
     pub pairing: Pairing,
     /// The push side of the Mac app.
     pub push: Option<PushService>,
+    /// The internet path, when the host keys and the push service are there.
+    pub internet: Option<crate::internet::Internet>,
 }
 
 pub type SharedEngine = Arc<Mutex<Engine>>;
@@ -597,10 +599,15 @@ fn devices_cli(engine: &SharedEngine, services: &Services, cmd: &str, args: &Val
         Ok(reply) => {
             // Still with the engine locked: a connection that passed its device check
             // before the revocation is registered by now (see link::Register).
-            if let (Some(id), Some(local)) = (revoked, &services.local) {
-                local.disconnect(&id);
-                // The discovery key was replaced.
-                local.retag();
+            if let Some(id) = &revoked {
+                if let Some(local) = &services.local {
+                    local.disconnect(id);
+                    // The discovery key was replaced.
+                    local.retag();
+                }
+                if let Some(internet) = &services.internet {
+                    internet.revoke(id);
+                }
             }
             reply
         }
@@ -629,10 +636,14 @@ async fn pair(
     };
     let (ticket, mut events) = services.pairing.open();
     // With a binding, devices can also pair over the internet path (from M6).
+    let over_internet = services
+        .internet
+        .as_ref()
+        .is_some_and(crate::internet::Internet::pairs_over_internet);
     let pa = services
         .push
         .as_ref()
-        .filter(|_| PAIR_OVER_INTERNET)
+        .filter(|_| over_internet)
         .and_then(|p| p.pairing_address(&ticket, crate::pairing::TICKET_TTL));
     let link = crate::pairing::link(
         &keys.id_text(),
@@ -760,6 +771,7 @@ pub(crate) fn app(
                         json!({"state": "failed", "reason": "the push service is not running"}),
                         |p| serde_json::to_value(p.status()).unwrap_or_default(),
                     ),
+                    "internet": serde_json::to_value(internet_status(services)).unwrap_or_default(),
                 })),
                 message: None,
             }
@@ -794,7 +806,35 @@ pub(crate) fn app(
     }
 }
 
+/// The internet path's state, or why it doesn't run.
+fn internet_status(services: &Services) -> crate::internet::InternetStatus {
+    match &services.internet {
+        Some(i) => i.status(),
+        None => crate::internet::InternetStatus {
+            enabled: false,
+            reason: Some(
+                if services.keys.is_none() {
+                    "this Mac has no host keys"
+                } else {
+                    "the push service is not running"
+                }
+                .into(),
+            ),
+            attempts: 0,
+            pairing: false,
+            last: None,
+        },
+    }
+}
+
 fn cli(engine: &SharedEngine, services: &Services, cmd: &str, args: &Value) -> LocalReply {
+    if cmd == "internet" {
+        let status = internet_status(services);
+        return LocalReply::Result {
+            message: Some(status.to_string()),
+            output: Some(serde_json::to_value(status).unwrap_or_default()),
+        };
+    }
     let mut e = lock(engine);
     match cmd {
         "ping" => LocalReply::Result {
@@ -814,6 +854,8 @@ fn cli(engine: &SharedEngine, services: &Services, cmd: &str, args: &Value) -> L
             if let Some(p) = &push {
                 text.push_str(&format!("push: {p}\n"));
             }
+            let internet = internet_status(services);
+            text.push_str(&format!("internet path: {internet}\n"));
             if sessions.is_empty() {
                 text.push_str("no sessions\n");
             }
@@ -833,7 +875,7 @@ fn cli(engine: &SharedEngine, services: &Services, cmd: &str, args: &Value) -> L
                 ));
             }
             LocalReply::Result {
-                output: Some(json!({"sessions": sessions, "push": push})),
+                output: Some(json!({"sessions": sessions, "push": push, "internet": internet})),
                 message: Some(text),
             }
         }
@@ -969,10 +1011,6 @@ pub struct Client {
     /// The engine's device epoch when the device was last found authorized.
     checked: Option<u64>,
 }
-
-/// Whether pairing links carry a pairing push address (`pa`), so devices can pair over the
-/// internet path. Off until the daemon answers `pair.offer` (M6).
-const PAIR_OVER_INTERNET: bool = false;
 
 /// How often an open channel offers an unacknowledged host address again.
 pub(crate) const ADDRESS_OFFER_AGAIN: Duration = Duration::from_secs(300);
