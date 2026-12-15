@@ -546,6 +546,10 @@ final class HostConnection: Identifiable {
                 launches[id] = bound
                 launches[id]?.state = .ended
             }
+            // Listed through its open session only (rc off): bound, as replayed.
+            for (id, bound) in replayedBound where welcomedLaunches.contains(id) && launches[id] == nil {
+                launches[id] = bound
+            }
             replayedBound = [:]
             // Active when last seen, but not any more, and the replay didn't say how it ended.
             for (id, launch) in launches
@@ -910,12 +914,14 @@ final class HostConnection: Identifiable {
             case .launch(let lid): return launches[lid]?.session.flatMap { sessions[$0] }
             }
         }
-        let model = ending
+        var model: SessionModel?
         var stopHadFailed = false
         let result: CommandResult
         do {
             result = try await send(json: {
                 handedOff()
+                // As it is when sent: a launch may have bound while the End waited its turn.
+                model = ending
                 if let model {
                     stopHadFailed = model.stopFailed
                     model.endTaken()

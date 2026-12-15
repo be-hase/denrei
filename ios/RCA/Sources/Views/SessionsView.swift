@@ -166,9 +166,8 @@ struct SessionsView: View {
             titleVisibility: .visible, presenting: endingLaunch
         ) { launch in
             Button("End", role: .destructive) {
-                // Its page shows how it ends, and offers End again if the stop fails.
-                watching = launch.id
-                run(.sessionEnd(.launch(launch.id)))
+                // Taken: its page shows how it ends, and offers End again if the stop fails.
+                run(.sessionEnd(.launch(launch.id))) { watching = launch.id }
             }
         } message: { _ in
             Text(LaunchView.endMessage)
@@ -202,12 +201,13 @@ struct SessionsView: View {
         }
     }
 
-    private func run(_ op: Command.Op) {
+    private func run(_ op: Command.Op, then: @escaping () -> Void = {}) {
         Task {
             do {
                 // A stop with nothing to stop, or one already under way, says so.
                 let result = try await host.send(op)
                 if let message = result.message { info = message }
+                then()
             } catch {
                 self.error = op.channelOnly ? LaunchRefusal.text(error) : String(describing: error)
             }
