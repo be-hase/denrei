@@ -874,8 +874,8 @@ final class HostConnection: Identifiable {
         // Replayed history can't make a launch active: the welcome's snapshot is newer for
         // one it lists, and one it doesn't list has ended since.
         if replaying, launch.active, !startedSinceWelcome.contains(launch.id) {
-            let known = launches[launch.id] != nil || startedHere.contains(launch.id)
-                || settledLaunch?.launch == launch.id
+            let known = launches[launch.id] != nil || welcomedLaunches.contains(launch.id)
+                || startedHere.contains(launch.id) || settledLaunch?.launch == launch.id
             if launch.state == .bound, known { replayedBound[launch.id] = launch }
             return
         }
@@ -916,6 +916,7 @@ final class HostConnection: Identifiable {
         }
         var model: SessionModel?
         var stopHadFailed = false
+        var attempt = 0
         let result: CommandResult
         do {
             result = try await send(json: {
@@ -924,17 +925,17 @@ final class HostConnection: Identifiable {
                 model = ending
                 if let model {
                     stopHadFailed = model.stopFailed
-                    model.endTaken()
+                    attempt = model.endTaken()
                 }
                 return json
             }, id: command.id ?? command.commandID)
         } catch {
             // Not taken, as far as this device knows: the stop is still failed.
-            if stopHadFailed { model?.stopFailedAgain() }
+            model?.endNotTaken(attempt, stopHadFailed: stopHadFailed)
             throw error
         }
         guard result.ok else {
-            if stopHadFailed { model?.stopFailedAgain() }
+            model?.endNotTaken(attempt, stopHadFailed: stopHadFailed)
             throw CommandFailed(code: result.code, message: result.message)
         }
         return result

@@ -37,10 +37,21 @@ final class SessionModel: Identifiable {
     /// A launched session whose agent rca couldn't stop (`launch.stop_failed`).
     private(set) var stopFailed = false
 
-    /// An End was taken: a new `launch.stop_failed` says if it failed again.
-    func endTaken() { stopFailed = false }
-    /// An End that was refused, or whose answer was lost, didn't change a failed stop.
-    func stopFailedAgain() { stopFailed = true }
+    /// Counts the Ends sent: only the latest decides what a failed stop reads.
+    private var endsSent = 0
+
+    /// An End was sent: a new `launch.stop_failed` says if it failed again. Returns which.
+    @discardableResult
+    func endTaken() -> Int {
+        stopFailed = false
+        endsSent += 1
+        return endsSent
+    }
+    /// End `attempt` was refused, or its answer was lost: unless a later End was sent, a
+    /// failed stop is as it was.
+    func endNotTaken(_ attempt: Int, stopHadFailed: Bool) {
+        if stopHadFailed, attempt == endsSent { stopFailed = true }
+    }
     /// The open approval, if any (only the latest can be answered).
     private(set) var approval: Event.ApprovalRequest?
     /// How recent approvals were resolved, by number (a later `approval.resolved` for the
