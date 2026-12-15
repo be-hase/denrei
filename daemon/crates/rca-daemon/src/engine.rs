@@ -3188,7 +3188,8 @@ impl Engine {
         let text = if shortened {
             let mut keep = masked.chars().count();
             let mut short = masked.clone();
-            while keep > 0 && size(&short) > MESSAGE_WITH_PREVIEWS {
+            // Sized as it is sent: masked once more.
+            while keep > 0 && size(&self.redactor.text(&short)) > MESSAGE_WITH_PREVIEWS {
                 keep /= 2;
                 short = truncate_chars(&masked, keep);
             }

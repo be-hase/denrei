@@ -27,18 +27,26 @@ const MIGRATIONS: &[&str] = &[
 
 /// The index of migration 0012, which adds `attachments.shown`.
 const SHOWN_MIGRATION: usize = 11;
-/// Marks the attachments that stored events name; an event that isn't JSON names none.
+/// Marks the attachments that stored events name: an id string in an object of a
+/// `message.user`'s `attachments` array, or a `tool.finished`'s `image.id`. Anything else
+/// (an event that isn't JSON, other shapes) names none. CASE is evaluated lazily, so the
+/// JSON functions only see what the earlier checks let through.
 const SHOWN_BACKFILL: &str = "UPDATE attachments SET shown = 1 WHERE kind = 'agent'
    OR EXISTS (SELECT 1 FROM events e,
-                json_each(CASE WHEN json_valid(e.body_json) THEN e.body_json ELSE '{}' END,
-                          '$.attachments') j
+                json_each(COALESCE(CASE WHEN json_valid(e.body_json) THEN
+                            CASE WHEN json_type(e.body_json, '$.attachments') = 'array'
+                                 THEN e.body_json END END,
+                          '{\"attachments\": []}'), '$.attachments') j
               WHERE e.session_id = attachments.session_id AND e.kind = 'message.user'
-                AND CASE WHEN j.type = 'object' THEN json_extract(j.value, '$.id') END
-                    = attachments.id)
+                AND CASE WHEN j.type = 'object' THEN
+                      CASE WHEN json_type(j.value, '$.id') = 'text'
+                           THEN json_extract(j.value, '$.id') END END = attachments.id)
    OR EXISTS (SELECT 1 FROM events e
               WHERE e.session_id = attachments.session_id AND e.kind = 'tool.finished'
-                AND json_extract(CASE WHEN json_valid(e.body_json) THEN e.body_json
-                                      ELSE '{}' END, '$.image.id') = attachments.id)";
+                AND CASE WHEN json_valid(e.body_json) THEN
+                      CASE WHEN json_type(e.body_json, '$.image.id') = 'text'
+                           THEN json_extract(e.body_json, '$.image.id') END END
+                    = attachments.id)";
 
 fn has_column(conn: &rusqlite::Connection, table: &str, column: &str) -> rusqlite::Result<bool> {
     let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
@@ -1468,6 +1476,8 @@ mod shown_tests {
                     ('claude:s', 3, 'message.user', '', 0),
                     ('claude:s', 5, 'message.user', '{\"attachments\":[\"queued\",3]}', 0),
                     ('claude:s', 6, 'message.user', '{\"attachments\":\"queued\"}', 0),
+                    ('claude:s', 7, 'message.user', '{\"attachments\":{\"x\":{\"id\":\"queued\"}}}', 0),
+                    ('claude:s', 8, 'tool.finished', '{\"image\":\"queued\"}', 0),
                     ('claude:s', 4, 'tool.finished', 'not json', 0)",
             [],
         )

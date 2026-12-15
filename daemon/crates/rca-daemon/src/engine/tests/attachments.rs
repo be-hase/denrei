@@ -258,7 +258,8 @@ fn images_are_not_masked() {
 fn a_long_message_keeps_its_images() {
     // Masking makes the text longer than a message holds.
     let config = Config {
-        redact_extra_patterns: vec!["x".into()],
+        // (Matching inside what it is masked with too.)
+        redact_extra_patterns: vec!["x|[A-Z]".into()],
         ..Config::default()
     };
     let tmp = tempfile::tempdir().unwrap();
