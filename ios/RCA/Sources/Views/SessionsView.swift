@@ -165,7 +165,11 @@ struct SessionsView: View {
             isPresented: Binding(get: { endingLaunch != nil }, set: { if !$0 { endingLaunch = nil } }),
             titleVisibility: .visible, presenting: endingLaunch
         ) { launch in
-            Button("End", role: .destructive) { run(.sessionEnd(.launch(launch.id))) }
+            Button("End", role: .destructive) {
+                // Its page shows how it ends, and offers End again if the stop fails.
+                watching = launch.id
+                run(.sessionEnd(.launch(launch.id)))
+            }
         } message: { _ in
             Text(LaunchView.endMessage)
         }

@@ -39,6 +39,8 @@ final class SessionModel: Identifiable {
 
     /// An End was taken: a new `launch.stop_failed` says if it failed again.
     func endTaken() { stopFailed = false }
+    /// An End that was refused, or whose answer was lost, didn't change a failed stop.
+    func stopFailedAgain() { stopFailed = true }
     /// The open approval, if any (only the latest can be answered).
     private(set) var approval: Event.ApprovalRequest?
     /// How recent approvals were resolved, by number (a later `approval.resolved` for the

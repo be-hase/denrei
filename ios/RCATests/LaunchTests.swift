@@ -34,6 +34,8 @@ struct LaunchTests {
             replay: [
                 // History: no longer active (the welcome doesn't list it), however it last read.
                 Self.launchEvent(seq: 1, #""launch":"old","state":"bound","session":"claude:o""#),
+                // This device's, not in memory: it started, then ended unseen.
+                Self.launchEvent(seq: 1, #""launch":"k6","state":"bound","session":"claude:x""#),
                 Self.launchEvent(seq: 2, #""launch":"gone","state":"failed","reason":"not confirmed in time""#),
                 Self.launchEvent(seq: 3, #""launch":"k1","state":"starting""#),
                 // Older than the welcome's snapshot, which says bound.
@@ -48,13 +50,20 @@ struct LaunchTests {
                 // Recent: shown. (One older than a day isn't.)
                 Data(#"{"t":"event","s":"","seq":7,"at":\#(Date.now.unixMilliseconds),"kind":"notice","level":"warn","code":"launch.stop_failed","text":"rca couldn't stop the codex exec this launch started (y)."}"#.utf8),
                 Data(#"{"t":"event","s":"","seq":8,"at":1,"kind":"notice","level":"warn","code":"launch.stop_failed","text":"old"}"#.utf8),
-            ])
+            ],
+            ahead: { message in
+                // This End's stop fails too.
+                guard message["command_id"] == .string("fails") else { return [] }
+                return [Data(#"{"t":"event","s":"claude:s","seq":4,"at":1,"kind":"notice","level":"warn","code":"launch.stop_failed","text":"again"}"#.utf8)]
+            })
         connected(hosts, daemon)
         let host = hosts.connection
+        host.settledLaunch = SettledLaunch(commandID: "c6", launch: "k6")
         host.start()
         defer { host.stop() }
         #expect(await eventually { host.hostNotices.count == 1 })
         #expect(host.launches["old"] == nil)
+        #expect(host.launches["k6"]?.state == .ended && host.launches["k6"]?.session == "claude:x")
         #expect(host.launches["gone"]?.state == .failed && host.launches["gone"]?.reason == "not confirmed in time")
         #expect(host.launches["k1"]?.state == .bound && host.launches["k1"]?.session == "claude:n")
         #expect(host.launches["k1"]?.attachHint == "claude attach n")
@@ -68,6 +77,9 @@ struct LaunchTests {
         #expect(host.hostNotices.first?.level == .warn)
         host.dismissNotice(7)
         #expect(host.hostNotices.isEmpty)
+        // A failure of the End sent is told before its answer: still flagged.
+        try await host.send(.sessionEnd(.session("claude:s")), commandID: "fails")
+        #expect(host.sessions["claude:s"]?.stopFailed == true)
         // End taken again: until a new notice says it failed again, no longer flagged.
         try await host.end(session: "claude:s")
         #expect(host.sessions["claude:s"]?.stopFailed == false)

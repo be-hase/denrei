@@ -55,7 +55,8 @@ final class HostConnection: Identifiable {
     private func unseenHere(_ id: String) -> Bool { startedHere.contains(id) && !seenFailures.contains(id) }
     /// Launches shown ended only because nothing said otherwise (`acceptedLaunch`).
     private var inferredEnded: Set<String> = []
-    /// Replayed bindings of launches last seen starting: they started, whatever came next.
+    /// Replayed bindings of launches this device knows of: they started, whatever came next.
+    /// Kept until a replay is caught up, through one cut short.
     private var replayedBound: [String: Launch] = [:]
     /// The launch New session sent last, while its answer is unknown: kept here, beyond the
     /// sheet, so a new try reuses its command id.
@@ -489,7 +490,6 @@ final class HostConnection: Identifiable {
             // The welcome lists the active ones; one missing has ended meanwhile, and the
             // replay may say how (`caughtUp` settles it otherwise).
             // A bound launch whose session is open but rc off isn't listed, yet still runs.
-            replayedBound = [:]
             welcomedLaunches = Set(w.launches.map(\.id))
                 .union(w.sessions.filter { $0.status != .closed }.compactMap(\.launchID))
             startedSinceWelcome = []
@@ -538,15 +538,18 @@ final class HostConnection: Identifiable {
             // starts in the foreground; this also corrects one that didn't).
             tellForeground()
             for model in sessions.values { model.caughtUp() }
+            // One whose binding was replayed, and that isn't listed, started and has ended since
+            // (unless the replay said how it ended).
+            for (id, bound) in replayedBound
+            where !welcomedLaunches.contains(id) && !startedSinceWelcome.contains(id) && launches[id]?.active != false {
+                inferredEnded.remove(id)
+                launches[id] = bound
+                launches[id]?.state = .ended
+            }
+            replayedBound = [:]
             // Active when last seen, but not any more, and the replay didn't say how it ended.
             for (id, launch) in launches
             where launch.active && !welcomedLaunches.contains(id) && !startedSinceWelcome.contains(id) {
-                // One whose binding was replayed started: it has ended since.
-                if let bound = replayedBound[id] {
-                    launches[id] = bound
-                    launches[id]?.state = .ended
-                    continue
-                }
                 launches[id]?.state = launch.state == .starting ? .failed : .ended
                 if launch.state == .starting {
                     launches[id]?.reason = String(localized: "It ended while this device wasn't connected.")
@@ -867,9 +870,12 @@ final class HostConnection: Identifiable {
         // Replayed history can't make a launch active: the welcome's snapshot is newer for
         // one it lists, and one it doesn't list has ended since.
         if replaying, launch.active, !startedSinceWelcome.contains(launch.id) {
-            if launch.state == .bound, launches[launch.id] != nil { replayedBound[launch.id] = launch }
+            let known = launches[launch.id] != nil || startedHere.contains(launch.id)
+                || settledLaunch?.launch == launch.id
+            if launch.state == .bound, known { replayedBound[launch.id] = launch }
             return
         }
+        replayedBound[launch.id] = nil
         inferredEnded.remove(launch.id)
         if launch.state == .failed, unseenHere(launch.id), launches[launch.id]?.state != .failed {
             unseenFailureRecords[launch.id] = UnseenFailure(launch)
@@ -896,16 +902,34 @@ final class HostConnection: Identifiable {
     ) async throws -> CommandResult {
         let command = Command(op, commandID: commandID, sentAt: sentAt)
         let json = try JSONEncoder().encode(command)
-        let result = try await send(json: {
-            handedOff()
-            return json
-        }, id: command.id ?? command.commandID)
-        guard result.ok else { throw CommandFailed(code: result.code, message: result.message) }
-        if case .sessionEnd(let target) = op {
+        // An End clears a failed stop as it's sent: a failure of this attempt is told after.
+        var ending: SessionModel? {
+            guard case .sessionEnd(let target) = op else { return nil }
             switch target {
-            case .session(let sid): sessions[sid]?.endTaken()
-            case .launch(let lid): launches[lid]?.session.flatMap { sessions[$0] }?.endTaken()
+            case .session(let sid): return sessions[sid]
+            case .launch(let lid): return launches[lid]?.session.flatMap { sessions[$0] }
             }
+        }
+        let model = ending
+        var stopHadFailed = false
+        let result: CommandResult
+        do {
+            result = try await send(json: {
+                handedOff()
+                if let model {
+                    stopHadFailed = model.stopFailed
+                    model.endTaken()
+                }
+                return json
+            }, id: command.id ?? command.commandID)
+        } catch {
+            // Not taken, as far as this device knows: the stop is still failed.
+            if stopHadFailed { model?.stopFailedAgain() }
+            throw error
+        }
+        guard result.ok else {
+            if stopHadFailed { model?.stopFailedAgain() }
+            throw CommandFailed(code: result.code, message: result.message)
         }
         return result
     }
