@@ -21,7 +21,11 @@
 //   rca-swift-dev connect --dir <dir> [--addr <host:port>] [--session <id>]
 //       Connects as the paired device and sends hello. Every message from the daemon is
 //       printed as one JSON line. Each line read from stdin is sent as prompt.send to the
-//       session given with --session; "/quit" or the end of stdin exits. Exits non-zero
+//       session given with --session, except for these, which launch sessions:
+//         /candidates <agent> [<query>] [--cursor <cursor>]    launch.candidates
+//         /launch <agent> <path> [--worktree] [<prompt>]      launch.start
+//         /end launch <id>   or   /end session <id>           session.end
+//       "/quit" or the end of stdin exits. Exits non-zero
 //       when the connection ends otherwise (the daemon closes it, the device is revoked).
 //       The Mac app's push address for the device (welcome and host updates) is kept and
 //       acknowledged.
@@ -315,6 +319,14 @@ func connect(dir: String, at endpoint: NWEndpoint?, session target: String?) asy
                 let text = line.trimmingCharacters(in: .whitespaces)
                 if text.isEmpty { continue }
                 if text == "/quit" { break }
+                if text.hasPrefix("/") {
+                    guard let op = launchOp(text) else {
+                        warn("unknown command: \(text)")
+                        continue
+                    }
+                    try await session.send(Command(op))
+                    continue
+                }
                 guard let target else {
                     warn("no session to send to (use --session <id>)")
                     continue
@@ -345,6 +357,41 @@ func connect(dir: String, at endpoint: NWEndpoint?, session target: String?) asy
         fail("connection closed: \(error)")
     }
     exit(0)
+}
+
+/// A launch command typed at `connect` (see the usage), or nil.
+func launchOp(_ text: String) -> Command.Op? {
+    var words = text.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
+    let name = words.removeFirst()
+    func flag(_ f: String) -> Bool {
+        guard let i = words.firstIndex(of: f) else { return false }
+        words.remove(at: i)
+        return true
+    }
+    func value(_ f: String) -> String? {
+        guard let i = words.firstIndex(of: f), i + 1 < words.count else { return nil }
+        let v = words[i + 1]
+        words.removeSubrange(i...i + 1)
+        return v
+    }
+    switch name {
+    case "/candidates" where !words.isEmpty:
+        let cursor = value("--cursor")
+        let agent = Agent(rawValue: words.removeFirst())
+        return .launchCandidates(agent: agent, query: words.isEmpty ? nil : words.joined(separator: " "), cursor: cursor)
+    case "/launch" where words.count >= 2:
+        let worktree = flag("--worktree")
+        let agent = Agent(rawValue: words.removeFirst())
+        let path = words.removeFirst()
+        return .launchStart(
+            agent: agent, path: path, worktree: worktree, prompt: words.isEmpty ? nil : words.joined(separator: " "))
+    case "/end" where words.count == 2 && words[0] == "launch":
+        return .sessionEnd(launch: words[1])
+    case "/end" where words.count == 2 && words[0] == "session":
+        return .sessionEnd(session: words[1])
+    default:
+        return nil
+    }
 }
 
 /// The message with what makes it fresh, where absent: `id` and `expires` for signaling,

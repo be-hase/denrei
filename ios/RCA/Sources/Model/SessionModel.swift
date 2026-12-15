@@ -181,7 +181,8 @@ final class SessionModel: Identifiable {
             }
         case let .notice(level, _, text):
             append(TimelineItem(id: id, at: at, kind: .notice(text: text, level: level)))
-        case .unknown:
+        case .unknown, .launchUpdated:
+            // Host-wide: HostConnection keeps launches.
             break
         }
         if gone {

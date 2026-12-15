@@ -28,8 +28,10 @@ The Xcode project is generated from `ios/project.yml` with XcodeGen, so its conf
 
 - Sections: **Needs you** (awaiting approval, or asking a question), **Running**, **Waiting for you** (idle, rc on), **Disconnected** (rc off), **Closed** (collapsed).
 - Each row: the agent icon, the label (default: the directory's name), where it runs (terminal, desktop app, launched), the state and time, and the last line of the reply.
-- Swipe actions: Stop, Disconnect (rc off), Rename. End, for launched sessions.
+- Swipe actions: Stop, Disconnect (rc off), Rename. End, for launched sessions, after a confirmation.
 - A "+" button opens New session.
+- Launches still starting, from any device, are listed above the sections; each opens its "Starting…" view.
+- A "Launched" button, while any launched session runs, lists them with the launches still starting, to End several at once.
 
 ### Session
 
@@ -55,6 +57,8 @@ A chat timeline, newest at the bottom:
 - Pick Claude Code or Codex, then a directory from the recent candidates (searchable, newest first, with a git badge). Optionally turn on Worktree. Write the first prompt with the same composer, images and voice included.
 - When it launches, the app opens the new session. It shows "Starting…" until `launch.updated` says the launch is bound, then the session it names. A failed launch shows its reason, and End cancels one that is still starting. Launches are sent only over a channel.
 - Candidates without a Git badge offer no Worktree.
+- A refused launch or End says why in plain words (`not_found`: pick another directory, `limit`: end a launched session first, `stale`: try again). A launch that failed because Claude Code doesn't trust the directory yet says to accept the trust prompt on the Mac and launch again.
+- A launch this device last saw active, which the next `welcome` no longer lists and whose end the replay doesn't show, is shown as ended (or failed, if it was still starting).
 
 ### Settings
 

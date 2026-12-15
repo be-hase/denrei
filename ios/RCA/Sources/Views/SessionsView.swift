@@ -12,6 +12,11 @@ struct SessionsView: View {
     /// What the Mac said about a command that went through (a stop with nothing to stop).
     @State private var info: String?
     @State private var opened: SessionModel?
+    /// A launch from this device, shown until its session is (`LaunchView`).
+    @State private var watching: String?
+    @State private var newSession = false
+    @State private var launchedList = false
+    @State private var ending: SessionModel?
 
     /// Opens the session a notification named, once it is listed.
     private func openTarget() {
@@ -34,6 +39,7 @@ struct SessionsView: View {
                 }
             }
             OutboxSection(host: host)
+            StartingSection(host: host, watching: $watching) { run($0) }
             ForEach(SessionSection.allCases) { section in
                 let rows = host.sessions(in: section)
                 if !rows.isEmpty {
@@ -69,7 +75,7 @@ struct SessionsView: View {
                     }
                 }
             }
-            if host.state == .online, host.sessions.isEmpty {
+            if host.state == .online, host.sessions.isEmpty, !host.launches.values.contains(where: { $0.state == .starting }) {
                 ContentUnavailableView(
                     "No sessions",
                     systemImage: "terminal",
@@ -80,6 +86,33 @@ struct SessionsView: View {
         .navigationTitle(host.hostName)
         .navigationDestination(item: $opened) { s in
             SessionView(host: host, session: s)
+        }
+        .navigationDestination(item: $watching) { id in
+            LaunchView(host: host, launchID: id)
+        }
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if !LaunchedListView.items(host).isEmpty {
+                    Button("Launched", systemImage: "square.stack.3d.up") { launchedList = true }
+                }
+                Button("New Session", systemImage: "plus") { newSession = true }
+                    .disabled(host.state != .online)
+            }
+        }
+        .sheet(isPresented: $newSession) {
+            NewSessionView(host: host) { id in watching = id }
+        }
+        .sheet(isPresented: $launchedList) {
+            LaunchedListView(host: host)
+        }
+        .confirmationDialog(
+            "End this session?",
+            isPresented: Binding(get: { ending != nil }, set: { if !$0 { ending = nil } }),
+            titleVisibility: .visible, presenting: ending
+        ) { s in
+            Button("End", role: .destructive) { run(.sessionEnd(session: s.id)) }
+        } message: { _ in
+            Text("This stops its current turn and its agent on the Mac.")
         }
         .onChange(of: model.openSession, initial: true) { _, _ in openTarget() }
         .onChange(of: host.sessions.count) { _, _ in
@@ -116,6 +149,9 @@ struct SessionsView: View {
         if s.summary.rc {
             Button("Disconnect") { run(.sessionRcOff(session: s.id)) }.tint(.orange)
         }
+        if s.endable(in: host) {
+            Button("End", role: .destructive) { ending = s }
+        }
         Button("Rename") {
             newLabel = s.title
             renaming = s
@@ -129,7 +165,45 @@ struct SessionsView: View {
                 let result = try await host.send(op)
                 if let message = result.message { info = message }
             } catch {
-                self.error = String(describing: error)
+                self.error = op.channelOnly ? LaunchRefusal.text(error) : String(describing: error)
+            }
+        }
+    }
+}
+
+/// Launches still starting, from any device: each opens its `LaunchView`.
+private struct StartingSection: View {
+    let host: HostConnection
+    @Binding var watching: String?
+    let run: (Command.Op) -> Void
+
+    var body: some View {
+        let starting = host.launches.values.filter { $0.state == .starting }.sorted { $0.id < $1.id }
+        if !starting.isEmpty {
+            Section("Starting") {
+                ForEach(starting) { launch in
+                    Button {
+                        watching = launch.id
+                    } label: {
+                        HStack {
+                            ProgressView()
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(URL(fileURLWithPath: launch.path).lastPathComponent).font(.headline)
+                                Text("\(launch.agent.displayName) · \(launch.device)")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.footnote.bold())
+                                .foregroundStyle(.tertiary)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .swipeActions {
+                        Button("End", role: .destructive) { run(.sessionEnd(launch: launch.id)) }
+                    }
+                }
             }
         }
     }

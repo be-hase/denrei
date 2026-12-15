@@ -37,6 +37,116 @@ public struct Surface: OpenEnum {
     public static let launched: Self = "launched"
 }
 
+/// Where a launch is (docs/spec/05-protocol.md#launching).
+public struct LaunchState: OpenEnum {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+    /// The agent was started; its first prompt hasn't reached the daemon yet.
+    public static let starting: Self = "starting"
+    /// `session` names the new session.
+    public static let bound: Self = "bound"
+    public static let failed: Self = "failed"
+    /// Ended from a device before it was bound.
+    public static let cancelled: Self = "cancelled"
+    /// Ended from a device after it was bound.
+    public static let ended: Self = "ended"
+}
+
+/// A session started from a device: `launch.updated` events and `welcome.launches`.
+public struct Launch: Decodable, Sendable, Equatable, Identifiable {
+    /// The launch id.
+    public var id: String
+    public var agent: Agent
+    public var path: String
+    public var worktree: Bool
+    public var state: LaunchState
+    /// The name of the device that asked for it.
+    public var device: String
+    /// Once bound: the new session.
+    public var session: String?
+    /// Why it failed or was cancelled.
+    public var reason: String?
+    /// The command that continues the session at the PC.
+    public var attachHint: String?
+
+    public init(
+        id: String, agent: Agent, path: String, worktree: Bool = false, state: LaunchState, device: String = "",
+        session: String? = nil, reason: String? = nil, attachHint: String? = nil
+    ) {
+        self.id = id
+        self.agent = agent
+        self.path = path
+        self.worktree = worktree
+        self.state = state
+        self.device = device
+        self.session = session
+        self.reason = reason
+        self.attachHint = attachHint
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: JSONKey.self)
+        id = try c.req("launch")
+        agent = c.get("agent", "")
+        path = c.get("path", "")
+        worktree = c.get("worktree", false)
+        state = c.get("state", "")
+        device = c.get("device", "")
+        session = c.opt("session")
+        reason = c.opt("reason")
+        attachHint = c.opt("attach_hint")
+    }
+
+    /// Starting, or bound: it can still be ended.
+    public var active: Bool { state == .starting || state == .bound }
+}
+
+/// A directory a launch can start in: one the agent was already used in.
+public struct LaunchCandidate: Sendable, Equatable, Identifiable, Decodable {
+    public var name: String
+    public var path: String
+    /// ms since the Unix epoch.
+    public var lastUsed: Int64
+    /// In a Git work tree: only then is Worktree offered.
+    public var git: Bool
+
+    public var id: String { path }
+
+    public init(name: String, path: String, lastUsed: Int64, git: Bool) {
+        self.name = name
+        self.path = path
+        self.lastUsed = lastUsed
+        self.git = git
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: JSONKey.self)
+        path = try c.req("path")
+        name = c.get("name", URL(fileURLWithPath: path).lastPathComponent)
+        lastUsed = c.get("last_used", 0)
+        git = c.get("git", false)
+    }
+}
+
+/// A page of `launch.candidates`: newest first, with the cursor of the next page if any.
+public struct LaunchCandidates: Sendable, Equatable {
+    public var candidates: [LaunchCandidate]
+    public var cursor: String?
+
+    /// From a result's `data`; an entry that can't be read is skipped.
+    public init(data: JSONValue?) {
+        guard case .object(let fields)? = data else {
+            candidates = []
+            cursor = nil
+            return
+        }
+        let list = fields["candidates"].flatMap { try? JSONEncoder().encode($0) }
+            .flatMap { try? JSONDecoder().decode([Lenient<LaunchCandidate>].self, from: $0) } ?? []
+        candidates = list.compactMap(\.value)
+        if case .string(let c)? = fields["cursor"] { cursor = c } else { cursor = nil }
+    }
+}
+
 public struct SessionStatus: OpenEnum {
     public let rawValue: String
     public init(rawValue: String) { self.rawValue = rawValue }
@@ -328,6 +438,21 @@ public struct Command: Encodable, Sendable {
         case pushPrefs(NotificationPrefs)
         /// Whether the app is in the foreground: alerts reach the device only when it isn't.
         case appState(foreground: Bool)
+        /// Recent directories of `agent` (docs/spec/05-protocol.md#launching): the result's
+        /// `data` reads as `LaunchCandidates`.
+        case launchCandidates(agent: Agent, query: String? = nil, cursor: String? = nil)
+        /// Starts `agent` in `path` (a candidate). The result's `data.launch` names it.
+        case launchStart(agent: Agent, path: String, worktree: Bool = false, prompt: String? = nil)
+        /// Ends a launched session, or a launch (one still starting is cancelled).
+        case sessionEnd(session: String? = nil, launch: String? = nil)
+
+        /// Commands that go only over a channel, never in a sealed push.
+        public var channelOnly: Bool {
+            switch self {
+            case .launchCandidates, .launchStart, .sessionEnd: true
+            default: false
+            }
+        }
     }
 
     public init(_ op: Op, id: String? = UUIDv7.make(), commandID: String = UUIDv7.make(), sentAt: Date = .now) {
@@ -382,6 +507,21 @@ public struct Command: Encodable, Sendable {
         case .appState(let foreground):
             try c.put("app.state", "op")
             try c.put(foreground, "foreground")
+        case .launchCandidates(let agent, let query, let cursor):
+            try c.put("launch.candidates", "op")
+            try c.put(agent, "agent")
+            try c.put(query, "query")
+            try c.put(cursor, "cursor")
+        case .launchStart(let agent, let path, let worktree, let prompt):
+            try c.put("launch.start", "op")
+            try c.put(agent, "agent")
+            try c.put(path, "path")
+            if worktree { try c.put(true, "worktree") }
+            try c.put(prompt, "prompt")
+        case .sessionEnd(let s, let launch):
+            try c.put("session.end", "op")
+            try c.put(s, "s")
+            try c.put(launch, "launch")
         }
     }
 }
@@ -497,6 +637,8 @@ public struct Welcome: Decodable, Sendable {
     public var sessions: [SessionSummary]
     /// Sessions whose resume cursor is older than the retained log: earlier history is gone.
     public var gaps: [String: String]
+    /// Launches starting, and those bound whose session is still active.
+    public var launches: [Launch]
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: JSONKey.self)
@@ -505,6 +647,7 @@ public struct Welcome: Decodable, Sendable {
         // A summary this version can't read is skipped, not fatal.
         sessions = (c.opt("sessions") as [Lenient<SessionSummary>]?)?.compactMap(\.value) ?? []
         gaps = c.get("gaps", [:])
+        launches = (c.opt("launches") as [Lenient<Launch>]?)?.compactMap(\.value) ?? []
     }
 }
 
@@ -532,6 +675,8 @@ public struct SessionSummary: Decodable, Sendable, Identifiable {
     public var lastSeq: Int64
     /// For launched sessions: the command that attaches to it at the PC.
     public var attachHint: String?
+    /// For launched sessions: the launch id.
+    public var launchID: String?
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: JSONKey.self)
@@ -548,6 +693,7 @@ public struct SessionSummary: Decodable, Sendable, Identifiable {
         lastSeq = c.get("last_seq", 0)
         let launch: [String: JSONValue]? = c.opt("launch")
         if case .string(let hint) = launch?["attach_hint"] { attachHint = hint }
+        if case .string(let id) = launch?["id"] { launchID = id }
     }
 }
 
@@ -570,6 +716,8 @@ public struct Event: Decodable, Sendable {
         case toolFinished(toolUseID: String?, ok: Bool, excerpt: String?, image: String?)
         case approvalRequested(ApprovalRequest)
         case approvalResolved(n: Int64, decision: Decision, by: String?)
+        /// Host-wide (`s` is `""`).
+        case launchUpdated(Launch)
         case turnUpdated(state: TurnState, generation: Int64, origin: Origin)
         case promptState(commandID: String, state: PromptState, reason: String?, position: Int?)
         case notice(level: NoticeLevel, code: String, text: String)
@@ -657,6 +805,8 @@ public struct Event: Decodable, Sendable {
                 diffPartial: c.get("diff_partial", false), command: c.opt("command"),
                 cwd: c.opt("cwd"), options: c.get("options", []), waitUntil: c.get("wait_until", 0),
                 displayable: c.get("displayable", false), digest: c.opt("digest")))
+        case "launch.updated":
+            return .launchUpdated(try Launch(from: decoder))
         case "approval.resolved":
             return .approvalResolved(n: try c.req("n"), decision: c.get("decision", ""), by: c.opt("by"))
         case "turn.updated":

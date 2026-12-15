@@ -714,12 +714,16 @@ nonisolated final class LoopbackDaemon: Sendable {
     }
     let channels = Channels()
 
+    /// What a command is answered with, in place of `ok`: nil for `ok`.
+    typealias Answer = @Sendable ([String: JSONValue]) -> [String: JSONValue]?
+
     /// With `answering`, the daemon also sends `caught_up` after the welcome and answers
-    /// every command `ok` (`push.prefs` with the preferences it was given), sending
-    /// `afterCaughtUp` right after `caught_up`.
+    /// every command `ok` (`push.prefs` with the preferences it was given) or as `answer`
+    /// says, sending `replay` between the welcome and `caught_up` and `afterCaughtUp` right
+    /// after `caught_up`.
     init(
         hostKey: P256.Signing.PrivateKey, device: P256.Signing.PublicKey, welcome: Data, answering: Bool = false,
-        afterCaughtUp: [Data] = [], barePrefs: Int = 0
+        replay: [Data] = [], afterCaughtUp: [Data] = [], barePrefs: Int = 0, answer: Answer? = nil
     ) async throws {
         self.welcome = welcome
         channels.barePrefs.withLock { $0 = barePrefs }
@@ -733,7 +737,7 @@ nonisolated final class LoopbackDaemon: Sendable {
             Task {
                 await Self.serve(
                     accepted, hostKey: hostKey, device: device, welcome: welcome, answering: answering,
-                    afterCaughtUp: afterCaughtUp, channels: channels)
+                    replay: replay, afterCaughtUp: afterCaughtUp, answer: answer, channels: channels)
             }
         }
         listener.stateUpdateHandler = { state in
@@ -755,7 +759,7 @@ nonisolated final class LoopbackDaemon: Sendable {
 
     private static func serve(
         _ accepted: Accepted, hostKey: P256.Signing.PrivateKey, device: P256.Signing.PublicKey, welcome: Data,
-        answering: Bool, afterCaughtUp: [Data], channels: Channels
+        answering: Bool, replay: [Data], afterCaughtUp: [Data], answer: Answer?, channels: Channels
     ) async {
         let nw = accepted.nw
         nw.start(queue: DispatchQueue(label: "rca.test.daemon.connection"))
@@ -776,12 +780,14 @@ nonisolated final class LoopbackDaemon: Sendable {
                 if message["t"] == .string("hello") {
                     send(nw, try channel.seal(welcome))
                     if answering {
+                        for message in replay { send(nw, try channel.seal(message)) }
                         send(nw, try channel.seal(Data(#"{"t":"caught_up"}"#.utf8)))
                         for message in afterCaughtUp { send(nw, try channel.seal(message)) }
                     }
                 }
                 if answering, message["t"] == .string("cmd"), case .string(let id)? = message["id"] {
                     var result: [String: JSONValue] = ["t": .string("result"), "id": .string(id), "ok": .bool(true)]
+                    if let fields = answer?(message) { result.merge(fields) { $1 } }
                     if let prefs = message["prefs"] {
                         let bare = channels.barePrefs.withLock { n -> Bool in
                             guard n > 0 else { return false }

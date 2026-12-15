@@ -6,6 +6,8 @@ struct SessionView: View {
     let host: HostConnection
     let session: SessionModel
     @State private var error: String?
+    @State private var openOnMac = false
+    @State private var confirmingEnd = false
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -61,13 +63,27 @@ struct SessionView: View {
                     ProgressView()
                 }
             }
-            if let hint = session.summary.attachHint {
+            if session.summary.attachHint != nil {
                 ToolbarItem(placement: .secondaryAction) {
-                    Button("Copy the command to open it on the Mac", systemImage: "doc.on.doc") {
-                        UIPasteboard.general.string = hint
-                    }
+                    Button("Open on Mac", systemImage: "desktopcomputer") { openOnMac = true }
                 }
             }
+            if session.endable(in: host) {
+                ToolbarItem(placement: .secondaryAction) {
+                    Button("End Session", systemImage: "xmark.circle", role: .destructive) { confirmingEnd = true }
+                        .disabled(host.state != .online)
+                }
+            }
+        }
+        .sheet(isPresented: $openOnMac) {
+            if let hint = session.summary.attachHint {
+                OpenOnMacSheet(agent: session.summary.agent, hint: hint)
+            }
+        }
+        .confirmationDialog("End this session?", isPresented: $confirmingEnd, titleVisibility: .visible) {
+            Button("End", role: .destructive) { run(.sessionEnd(session: session.id)) }
+        } message: {
+            Text("This stops its current turn and its agent on the Mac.")
         }
         .alert("Couldn't do that", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
             Button("OK") {}
@@ -117,7 +133,7 @@ struct SessionView: View {
                 let result = try await host.send(op)
                 if let message = result.message { session.localNotice(message) }
             } catch {
-                self.error = String(describing: error)
+                self.error = op.channelOnly ? LaunchRefusal.text(error) : String(describing: error)
             }
         }
     }

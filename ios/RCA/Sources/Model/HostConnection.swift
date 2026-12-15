@@ -25,6 +25,13 @@ final class HostConnection: Identifiable {
     /// How far connecting has got, while `connecting` (an internet attempt waits for the Mac).
     private(set) var note: String?
     private(set) var sessions: [String: SessionModel] = [:]
+    /// Launches from devices, by id: those the welcome listed (starting, or bound to an
+    /// active session) and every one updated since.
+    private(set) var launches: [String: Launch] = [:]
+    /// The active launches the last welcome listed, and those this device started since:
+    /// a replayed event can't make another one active again.
+    private var welcomedLaunches: Set<String> = []
+    private var startedSinceWelcome: Set<String> = []
     private(set) var hostName: String
     /// Called when `host` changed in a way worth storing (a new discovery key or push
     /// address). False if it couldn't be stored.
@@ -427,9 +434,15 @@ final class HostConnection: Identifiable {
             for (sid, reason) in w.gaps {
                 sessions[sid]?.noteGap(reason)
             }
+            // The welcome lists the active ones; one missing has ended meanwhile, and the
+            // replay may say how (`caughtUp` settles it otherwise).
+            welcomedLaunches = Set(w.launches.map(\.id))
+            startedSinceWelcome = []
+            for launch in w.launches { launches[launch.id] = launch }
         case .event(let e):
             if e.s.isEmpty {
                 hostCursor = max(hostCursor ?? 0, e.seq)
+                if case .launchUpdated(let launch) = e.body { applyLaunch(launch) }
                 return
             }
             if case .sessionUpdated(let s) = e.body, sessions[e.s] == nil {
@@ -446,6 +459,14 @@ final class HostConnection: Identifiable {
             // starts in the foreground; this also corrects one that didn't).
             tellForeground()
             for model in sessions.values { model.caughtUp() }
+            // Active when last seen, but not any more, and the replay didn't say how it ended.
+            for (id, launch) in launches
+            where launch.active && !welcomedLaunches.contains(id) && !startedSinceWelcome.contains(id) {
+                launches[id]?.state = launch.state == .starting ? .failed : .ended
+                if launch.state == .starting {
+                    launches[id]?.reason = String(localized: "It ended while this device wasn't connected.")
+                }
+            }
             offerAddress()
             flushOutbox()
             // Every channel: one the host took earlier may have been overtaken by another.
@@ -690,6 +711,21 @@ final class HostConnection: Identifiable {
             guard let self, !Task.isCancelled, self.generation == generation, state == .online else { return }
             sendPreferences(always: true)
         }
+    }
+
+    /// A launch this device just started, until its first `launch.updated` arrives (which
+    /// may already have).
+    func noteLaunch(_ launch: Launch) {
+        startedSinceWelcome.insert(launch.id)
+        if launches[launch.id] == nil { launches[launch.id] = launch }
+    }
+
+    private func applyLaunch(_ launch: Launch) {
+        // Replayed history: a launch the welcome didn't list as active has ended since.
+        if replaying, launch.active, !welcomedLaunches.contains(launch.id), !startedSinceWelcome.contains(launch.id) {
+            return
+        }
+        launches[launch.id] = launch
     }
 
     // MARK: Commands

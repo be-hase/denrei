@@ -23,9 +23,13 @@ public struct OutboxEntry: Codable, Sendable, Identifiable, Equatable {
 
     public var id: String { commandID }
 
+    /// A command that goes only over a channel (a launch) is never kept here.
+    public struct ChannelOnly: Error {}
+
     public init(
         command: Command, host: String, session: String, summary: String, approval: Int64? = nil
     ) throws {
+        guard !command.op.channelOnly else { throw ChannelOnly() }
         commandID = command.commandID
         self.host = host
         self.session = session

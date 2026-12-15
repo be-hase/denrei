@@ -241,6 +241,76 @@ import Testing
         #expect(w.gaps == ["claude:a": "truncated"])
     }
 
+    @Test func launching() throws {
+        guard case .welcome(let bare) = try decode(#"{"t":"welcome","host":{"name":"mac","version":"1"},"clock":1}"#) else {
+            Issue.record("not welcome"); return
+        }
+        #expect(bare.launches.isEmpty, "absent when there are none")
+        guard case .welcome(let w) = try decode("""
+            {"t":"welcome","host":{"name":"mac","version":"1"},"clock":1,
+             "sessions":[{"id":"claude:n","agent":"claude","surface":"launched","launch":{"id":"k3","attach_hint":"claude attach n"}}],
+             "launches":[{"launch":"k3","agent":"claude","path":"/w/r","worktree":true,"state":"bound","device":"phone",
+                          "session":"claude:n","attach_hint":"claude attach n","later":1},
+                         {"launch":"k4","agent":"codex","path":"/w/s","state":"starting","device":"pad"},
+                         {"agent":"codex"}]}
+            """) else { Issue.record("not welcome"); return }
+        #expect(w.launches.count == 2, "one without an id is skipped")
+        #expect(w.launches[0] == Launch(
+            id: "k3", agent: .claude, path: "/w/r", worktree: true, state: .bound, device: "phone",
+            session: "claude:n", attachHint: "claude attach n"))
+        #expect(w.launches[0].active && w.launches[1].active && w.launches[1].state == .starting && !w.launches[1].worktree)
+        #expect(w.sessions.first?.launchID == "k3" && w.sessions.first?.surface == .launched)
+
+        guard case .event(let e) = try decode(#"""
+            {"t":"event","s":"","seq":5,"at":10,"kind":"launch.updated","launch":"k4","agent":"codex","path":"/w/s",
+             "state":"failed","device":"pad","reason":"not confirmed in time"}
+            """#), case .launchUpdated(let l) = e.body
+        else { Issue.record("launch.updated"); return }
+        #expect(e.s.isEmpty && l.id == "k4" && l.state == .failed && l.reason == "not confirmed in time" && !l.active)
+        guard case .event(let odd) = try decode(#"{"t":"event","s":"","seq":6,"at":10,"kind":"launch.updated","state":"x"}"#),
+              case .unknown = odd.body
+        else { Issue.record("a launch.updated without an id is unknown"); return }
+
+        let page = LaunchCandidates(data: .object([
+            "candidates": .array([
+                .object(["name": .string("r"), "path": .string("/w/r"), "last_used": .integer(1765700000123), "git": .bool(true)]),
+                .object(["path": .string("/w/plain")]),
+                .object(["name": .string("no path")]),
+            ]),
+            "cursor": .string("50"),
+        ]))
+        #expect(page.candidates == [
+            LaunchCandidate(name: "r", path: "/w/r", lastUsed: 1765700000123, git: true),
+            LaunchCandidate(name: "plain", path: "/w/plain", lastUsed: 0, git: false),
+        ])
+        #expect(page.cursor == "50")
+        #expect(LaunchCandidates(data: .object(["candidates": .array([])])) == LaunchCandidates(data: nil))
+    }
+
+    @Test func launchCommands() throws {
+        let at = Date(timeIntervalSince1970: 5)
+        #expect(try json(Command(.launchCandidates(agent: .codex), id: "1", commandID: "c", sentAt: at)) as NSDictionary == [
+            "t": "cmd", "id": "1", "command_id": "c", "sent_at": 5000, "op": "launch.candidates", "agent": "codex",
+        ] as NSDictionary)
+        let page = try json(Command(.launchCandidates(agent: .claude, query: "rc", cursor: "50")))
+        #expect(page["query"] as? String == "rc" && page["cursor"] as? String == "50")
+        #expect(try json(Command(.launchStart(agent: .claude, path: "/w/r"), id: "2", commandID: "d", sentAt: at)) as NSDictionary == [
+            "t": "cmd", "id": "2", "command_id": "d", "sent_at": 5000, "op": "launch.start", "agent": "claude", "path": "/w/r",
+        ] as NSDictionary)
+        let start = try json(Command(.launchStart(agent: .codex, path: "/w/r", worktree: true, prompt: "go")))
+        #expect(start["worktree"] as? Bool == true && start["prompt"] as? String == "go")
+        let end = try json(Command(.sessionEnd(launch: "k3")))
+        #expect(end["op"] as? String == "session.end" && end["launch"] as? String == "k3" && end["s"] == nil)
+        #expect(try json(Command(.sessionEnd(session: "claude:n")))["s"] as? String == "claude:n")
+        #expect(Command.Op.launchStart(agent: .claude, path: "/").channelOnly)
+        #expect(Command.Op.launchCandidates(agent: .claude).channelOnly && Command.Op.sessionEnd(launch: "k").channelOnly)
+        #expect(!Command.Op.turnStop(session: "s").channelOnly)
+        // Never in the outbox, so never in a sealed push.
+        #expect(throws: OutboxEntry.ChannelOnly.self) {
+            try OutboxEntry(command: Command(.sessionEnd(session: "claude:n")), host: "h", session: "claude:n", summary: "End")
+        }
+    }
+
     @Test func events() throws {
         func event(_ fields: String) throws -> Event {
             guard case .event(let e) = try decode(#"{"t":"event","s":"claude:a","seq":3,"at":10,"# + fields + "}") else {

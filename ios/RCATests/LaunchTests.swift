@@ -1,0 +1,122 @@
+import Foundation
+import RCAKit
+import Testing
+@testable import RCA
+
+/// Launching sessions from the app (docs/spec/05-protocol.md#launching).
+@MainActor
+struct LaunchTests {
+    func connected(_ hosts: FakeHosts, _ daemon: LoopbackDaemon) {
+        let endpoint = daemon.endpoint
+        hosts.connection.connect = { host, keys, hello, _ throws(ConnectionError) in
+            try await ChannelSession.connect(to: host, keys: keys, hello: hello, at: endpoint)
+        }
+    }
+
+    static func launchEvent(seq: Int, _ fields: String) -> Data {
+        Data(#"{"t":"event","s":"","seq":\#(seq),"at":1,"kind":"launch.updated","agent":"claude","path":"/w/r","device":"pad",\#(fields)}"#.utf8)
+    }
+
+    @Test func launchesFollowTheWelcomeTheReplayAndLiveEvents() async throws {
+        let hosts = FakeHosts()
+        let welcome = Data(#"""
+            {"t":"welcome","clock":1,"sessions":[],"host":{"name":"mac","version":"1"},
+             "launches":[{"launch":"k1","agent":"claude","path":"/w/r","state":"starting","device":"phone"}]}
+            """#.utf8)
+        let daemon = try await LoopbackDaemon(
+            hostKey: hosts.hostKey, device: hosts.device.signing.publicKey, welcome: welcome, answering: true,
+            replay: [
+                // History: no longer active (the welcome doesn't list it), however it last read.
+                Self.launchEvent(seq: 1, #""launch":"old","state":"bound","session":"claude:o""#),
+                Self.launchEvent(seq: 2, #""launch":"gone","state":"failed","reason":"not confirmed in time""#),
+                Self.launchEvent(seq: 3, #""launch":"k1","state":"starting""#),
+            ],
+            afterCaughtUp: [
+                Self.launchEvent(seq: 4, #""launch":"k1","state":"bound","session":"claude:n","attach_hint":"claude attach n""#),
+                Self.launchEvent(seq: 5, #""launch":"k2","state":"starting""#),
+            ])
+        connected(hosts, daemon)
+        let host = hosts.connection
+        host.start()
+        defer { host.stop() }
+        #expect(await eventually { host.launches["k2"] != nil })
+        #expect(host.launches["old"] == nil)
+        #expect(host.launches["gone"]?.state == .failed && host.launches["gone"]?.reason == "not confirmed in time")
+        #expect(host.launches["k1"]?.state == .bound && host.launches["k1"]?.session == "claude:n")
+        #expect(host.launches["k1"]?.attachHint == "claude attach n")
+        #expect(host.launch(of: "claude:n")?.id == "k1")
+        #expect(host.launches["k2"]?.state == .starting && host.launches["k2"]?.device == "pad")
+        #expect(host.sessions.isEmpty, "host-wide events open no session")
+    }
+
+    @Test func launchCommandsGoOverTheChannel() async throws {
+        let hosts = FakeHosts()
+        let welcome = Data(#"{"t":"welcome","clock":1,"sessions":[],"host":{"name":"mac","version":"1"}}"#.utf8)
+        let daemon = try await LoopbackDaemon(
+            hostKey: hosts.hostKey, device: hosts.device.signing.publicKey, welcome: welcome, answering: true
+        ) { message in
+            switch message["op"] {
+            case .string("launch.candidates"):
+                return ["data": .object([
+                    "candidates": .array([.object([
+                        "name": .string("r"), "path": .string("/w/r"), "last_used": .integer(1765700000123), "git": .bool(true),
+                    ])]),
+                    "cursor": .string("50"),
+                ])]
+            case .string("launch.start"):
+                return ["data": .object(["launch": .string("k7")])]
+            case .string("session.end") where message["launch"] == .string("nope"):
+                return ["ok": .bool(false), "code": .string("no_session")]
+            default:
+                return nil
+            }
+        }
+        connected(hosts, daemon)
+        let host = hosts.connection
+        host.start()
+        defer { host.stop() }
+        #expect(await eventually { host.state == .online })
+
+        let page = try await host.candidates(agent: .claude, query: "", cursor: nil)
+        #expect(page.candidates.map(\.path) == ["/w/r"] && page.candidates.first?.git == true && page.cursor == "50")
+        let asked = try #require(daemon.commands(on: 0, op: "launch.candidates").first)
+        #expect(asked["agent"] == .string("claude") && asked["query"] == nil && asked["cursor"] == nil)
+        _ = try await host.candidates(agent: .codex, query: "w", cursor: "50")
+        let next = daemon.commands(on: 0, op: "launch.candidates").last
+        #expect(next?["query"] == .string("w") && next?["cursor"] == .string("50") && next?["agent"] == .string("codex"))
+
+        // Worktree only for a Git candidate.
+        let plain = LaunchCandidate(name: "p", path: "/w/p", lastUsed: 0, git: false)
+        let id = try await host.launch(agent: .claude, in: plain, worktree: true, prompt: "go")
+        #expect(id == "k7")
+        #expect(host.launches["k7"]?.state == .starting && host.launches["k7"]?.path == "/w/p")
+        let started = try #require(daemon.commands(on: 0, op: "launch.start").first)
+        #expect(started["path"] == .string("/w/p") && started["worktree"] == nil && started["prompt"] == .string("go"))
+
+        await #expect(throws: HostConnection.CommandFailed.self) { try await host.end(launch: "nope") }
+        do {
+            try await host.end(launch: "nope")
+        } catch {
+            #expect(LaunchRefusal.text(error) == "The Mac doesn't know that session or launch any more.")
+        }
+        try await host.end(session: "claude:n")
+        #expect(daemon.commands(on: 0, op: "session.end").last?["s"] == .string("claude:n"))
+    }
+
+    @Test func refusalsReadClearly() {
+        for code in ["not_found", "bad_request", "unsupported", "stale", "limit", "not_launched", "no_session", "not_allowed"] {
+            let text = LaunchRefusal.text(HostConnection.CommandFailed(code: code, message: nil))
+            #expect(!text.contains(code) && !text.isEmpty, "\(code)")
+        }
+        let limit = LaunchRefusal.text(HostConnection.CommandFailed(
+            code: "limit", message: "3 launched sessions are already running; end one first"))
+        #expect(limit.contains("3 launched sessions"))
+        // An unknown code: the Mac's own words.
+        #expect(LaunchRefusal.text(HostConnection.CommandFailed(code: "odd", message: "odd thing")) == "odd thing")
+        #expect(LaunchRefusal.advice(
+            agent: .claude,
+            reason: "Workspace not trusted. Run `claude` in /w/r once and accept the trust prompt, then retry.") != nil)
+        #expect(LaunchRefusal.advice(agent: .claude, reason: "not confirmed in time") == nil)
+        #expect(LaunchRefusal.advice(agent: .claude, reason: nil) == nil)
+    }
+}
