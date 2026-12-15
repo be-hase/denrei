@@ -16,8 +16,6 @@ import os
     enum TokenDelivery: Equatable {
         case notSent
         case sent
-        /// Another copy of the app registered with the daemon after this one.
-        case superseded
         /// The daemon doesn't take the app's requests yet.
         case unsupported
         case failed(String)
@@ -73,9 +71,8 @@ import os
         relayEvents = continuation
         weak var weakSelf: AppModel?
         relay = PushRelay(
-            sendToken: { r, seq in await client.attemptPushToken(r, seq: seq) },
+            sendToken: { r in await client.attemptPushToken(r) },
             sendPush: { p, peer throws(ControlError) in try await client.sendPush(p, to: peer) },
-            nextSeq: { AppModel.nextPushSeq() },
             onToken: { outcome in await MainActor.run { weakSelf?.tokenSent(outcome) } },
             note: { log.notice("\($0, privacy: .public)") })
         weakSelf = self
@@ -95,23 +92,6 @@ import os
         }
         supervisor.onReachable = { [weak self] in self?.daemonReachable() }
         supervisor.onUnreachable = { [weak self] in self?.relayEvents.yield(.lost) }
-    }
-
-    nonisolated static let pushSeqKey = "RCAPushTokenSeq"
-
-    /// The next `push_token` seq, kept so that it keeps growing across launches. Only the
-    /// relay calls it, one request at a time.
-    nonisolated static func nextPushSeq() -> Int64? {
-        let defaults = UserDefaults.standard
-        let (last, reset) = PushSequence.load(Int64(defaults.integer(forKey: pushSeqKey)))
-        if reset {
-            Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.example.rca.mac", category: "app")
-                .notice("the push_token seq was more than a day ahead of the clock; starting again from the clock")
-        }
-        guard let seq = PushSequence.next(last: last) else { return nil }
-        // Kept before the request goes out.
-        defaults.set(Int(seq), forKey: pushSeqKey)
-        return seq
     }
 
     var client: ControlClient { supervisor.client }
@@ -242,9 +222,6 @@ import os
         case .sent:
             log.info("sent push_token")
             tokenDelivery = .sent
-        case .superseded:
-            log.notice("another copy of RCA for Mac registered with this daemon")
-            tokenDelivery = .superseded
         case .unsupported:
             log.notice("the daemon doesn't take push_token yet")
             tokenDelivery = .unsupported
@@ -338,8 +315,6 @@ import os
             return String(localized: "Push: unavailable in this build (local network only)")
         }
         switch tokenDelivery {
-        case .superseded:
-            return String(localized: "Push: another copy of RCA for Mac registered with this daemon")
         case .unsupported:
             return String(localized: "Push: not supported by this daemon yet")
         case .failed(let why):

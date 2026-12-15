@@ -826,78 +826,46 @@ fn binding_fields_that_cannot_be_checked_are_refused() {
 }
 
 #[test]
-fn push_tokens_apply_in_seq_order_and_the_order_survives_a_restart() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("rca.db");
+fn a_push_token_is_committed_only_before_its_not_after() {
+    let mut e = engine();
     let token = |t: &str| PushToken {
         token: Some(t.repeat(16)),
         env: "sandbox".into(),
         topic: "com.example.rca.mac".into(),
         gateway: None,
     };
-    {
-        let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
-        assert_eq!(
-            e.set_push_token(&token("a1"), 10).unwrap(),
-            TokenApplied::Applied { changed: true }
-        );
-        // A higher seq is applied, even with the same registration.
-        assert_eq!(
-            e.set_push_token(&token("a1"), 11).unwrap(),
-            TokenApplied::Applied { changed: false }
-        );
-        assert_eq!(
-            e.set_push_token(&token("b2"), 12).unwrap(),
-            TokenApplied::Applied { changed: true }
-        );
-        // An equal or lower one is refused, and changes nothing.
-        for seq in [12, 3] {
-            assert_eq!(
-                e.set_push_token(&token("a1"), seq).unwrap(),
-                TokenApplied::Stale { applied: 12 }
-            );
-        }
-        assert_eq!(e.push_token(), Some(token("b2")));
-    }
-    let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
-    assert_eq!(e.push_token(), Some(token("b2")));
     assert_eq!(
-        e.set_push_token(&token("a1"), 11).unwrap(),
-        TokenApplied::Stale { applied: 12 }
-    );
-    assert_eq!(
-        e.set_push_token(&token("c3"), 13).unwrap(),
+        e.set_push_token(&token("a1"), 1_000, || 999).unwrap(),
         TokenApplied::Applied { changed: true }
     );
+    // At not_after itself, still in time.
+    assert_eq!(
+        e.set_push_token(&token("b2"), 1_000, || 1_000).unwrap(),
+        TokenApplied::Applied { changed: true }
+    );
+    // The clock read right before the write has passed it: nothing is written, even though
+    // the request was in time when it was read.
+    assert_eq!(
+        e.set_push_token(&token("c3"), 1_000, || 1_001).unwrap(),
+        TokenApplied::Expired
+    );
+    assert_eq!(e.push_token(), Some(token("b2")));
+    // The same registration again changes nothing.
+    assert_eq!(
+        e.set_push_token(&token("b2"), 2_000, || 1_500).unwrap(),
+        TokenApplied::Applied { changed: false }
+    );
 }
 
 #[test]
-fn a_push_token_stored_without_seq_reads_as_seq_zero() {
+fn a_push_token_stored_with_a_seq_reads_the_same() {
     let mut e = engine();
-    let old =
-        json!({"token": null, "env": "sandbox", "topic": "com.example.rca.mac", "gateway": null});
+    let old = json!({"token": null, "env": "sandbox", "topic": "com.example.rca.mac", "gateway": null, "seq": u64::MAX});
     e.store.set_meta("push_token", &old.to_string()).unwrap();
-    assert_eq!(e.push_token().unwrap().env, "sandbox");
     let t = e.push_token().unwrap();
+    assert_eq!(t.env, "sandbox");
     assert_eq!(
-        e.set_push_token(&t, 1).unwrap(),
+        e.set_push_token(&t, 10, || 5).unwrap(),
         TokenApplied::Applied { changed: false }
-    );
-}
-
-#[test]
-fn a_stored_push_token_seq_out_of_range_is_replaced_by_the_next_valid_one() {
-    let mut e = engine();
-    let stored = json!({"token": null, "env": "sandbox", "topic": "com.example.rca.mac", "gateway": null, "seq": u64::MAX});
-    e.store.set_meta("push_token", &stored.to_string()).unwrap();
-    let t = e.push_token().unwrap();
-    assert_eq!(
-        e.set_push_token(&t, 5).unwrap(),
-        TokenApplied::Applied { changed: false }
-    );
-    // From then on the order holds again.
-    assert_eq!(
-        e.set_push_token(&t, 4).unwrap(),
-        TokenApplied::Stale { applied: 5 }
     );
 }

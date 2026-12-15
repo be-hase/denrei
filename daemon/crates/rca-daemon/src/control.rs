@@ -764,11 +764,9 @@ pub(crate) fn app(
         }
         ("push_token", Some(push)) => match push.set_token(args) {
             Ok(crate::engine::TokenApplied::Applied { .. }) => ok(),
-            Ok(crate::engine::TokenApplied::Stale { applied }) => LocalReply::Result {
-                output: Some(json!({"ok": false, "code": "stale", "applied": applied})),
-                message: Some(format!(
-                    "a newer push_token (seq {applied}) was applied already"
-                )),
+            Ok(crate::engine::TokenApplied::Expired) => LocalReply::Result {
+                output: Some(json!({"ok": false, "code": "expired"})),
+                message: Some("the push_token came after its not_after".into()),
             },
             Err(e) => failed(format!("{e:#}")),
         },

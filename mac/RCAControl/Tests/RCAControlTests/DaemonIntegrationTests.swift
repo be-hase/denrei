@@ -46,12 +46,15 @@ struct DaemonIntegrationTests {
         let registration = PushRegistration(
             token: nil, environment: .sandbox, topic: "com.example.rca.mac",
             gateway: "https://gateway.example.invalid")
-        // The app's push registration: taken once per seq, in order.
-        let seq = try #require(PushSequence.next(last: 0))
-        #expect(await pushTokenError(client, registration, seq: seq) == nil)
-        #expect(await pushTokenError(client, registration, seq: seq) == .stale(applied: seq))
-        #expect(await pushTokenError(client, registration, seq: seq - 1) == .stale(applied: seq))
-        #expect(await pushTokenError(client, registration, seq: seq + 1) == nil)
+        // The app's push registration: taken within its window only.
+        #expect(await pushTokenError(client, registration) == nil)
+        #expect(await pushTokenError(client, registration, now: .now.addingTimeInterval(-10)) == .expired)
+        let tooFar = await pushTokenError(client, registration, now: .now.addingTimeInterval(120))
+        guard case .failed(let why)? = tooFar else {
+            Issue.record("a not_after far ahead: \(String(describing: tooFar))")
+            return
+        }
+        #expect(why.hasPrefix("not_after:"))
 
         let session = try await client.pair()
         var events = session.events.makeAsyncIterator()
@@ -101,11 +104,11 @@ struct DaemonIntegrationTests {
         }
     }
 
-    private func pushTokenError(_ client: ControlClient, _ r: PushRegistration, seq: Int64) async
+    private func pushTokenError(_ client: ControlClient, _ r: PushRegistration, now: Date = .now) async
         -> ControlError?
     {
         do {
-            try await client.sendPushToken(r, seq: seq)
+            try await client.sendPushToken(r, now: now)
             return nil
         } catch {
             return error

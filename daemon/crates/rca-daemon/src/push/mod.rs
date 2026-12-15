@@ -162,8 +162,8 @@ fn random_id() -> String {
     b64(&id)
 }
 
-/// The highest `seq` a `push_token` may carry.
-pub const MAX_TOKEN_SEQ: u64 = i64::MAX as u64;
+/// How far ahead of the daemon's clock a `push_token`'s `not_after` may be, in ms.
+pub const MAX_TOKEN_WINDOW_MS: i64 = 60_000;
 
 /// Checks the arguments of `push_token`. The app's `gateway` must be a public `https` URL;
 /// with `push.gateway` in the config (`overridden`) it isn't used, and one that isn't is
@@ -281,17 +281,28 @@ impl PushService {
     // ------------------------------------------------------------ requests from the Mac app
 
     /// `push_token`: keeps the Mac app's registration and binds it if needed. A request
-    /// whose `seq` isn't higher than the last applied one is refused as stale.
+    /// whose `not_after` has passed is refused as expired, when it is read and again right
+    /// before it is committed.
+    ///
+    /// Accepted: the app and the daemon share the Mac's wall clock, so a jump of that clock
+    /// backwards by more than the window while a request is in flight (a few seconds) could
+    /// still let it be committed after the app gave up on it.
     pub fn set_token(&self, args: &Value) -> anyhow::Result<TokenApplied> {
         let overridden = self.engine().config().push.gateway.is_some();
         let token = parse_token(args, overridden)?;
-        // At most i64::MAX, which the app's 64-bit signed integers hold.
-        let seq = args
-            .get("seq")
-            .and_then(Value::as_u64)
-            .filter(|s| (1..=MAX_TOKEN_SEQ).contains(s))
-            .ok_or_else(|| anyhow::anyhow!("seq: 1 to 2^63 - 1, higher with every push_token"))?;
-        let applied = self.engine().set_push_token(&token, seq)?;
+        let not_after = args
+            .get("not_after")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| anyhow::anyhow!("not_after: Unix ms, a few seconds from now"))?;
+        let now = now_ms();
+        anyhow::ensure!(
+            not_after <= now.saturating_add(MAX_TOKEN_WINDOW_MS),
+            "not_after: at most 60 seconds from now"
+        );
+        if now > not_after {
+            return Ok(TokenApplied::Expired);
+        }
+        let applied = self.engine().set_push_token(&token, not_after, now_ms)?;
         let TokenApplied::Applied { changed } = applied else {
             return Ok(applied);
         };

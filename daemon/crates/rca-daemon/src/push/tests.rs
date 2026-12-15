@@ -233,7 +233,6 @@ struct Fixture {
     engine: SharedEngine,
     keys: Arc<HostKeys>,
     clock: Arc<AtomicU64>,
-    seq: AtomicU64,
     gw: FakeGateway,
     _dir: tempfile::TempDir,
 }
@@ -263,7 +262,6 @@ impl Fixture {
             engine,
             keys,
             clock,
-            seq: AtomicU64::new(0),
             gw,
             _dir: dir,
         }
@@ -277,11 +275,6 @@ impl Fixture {
         self.clock.load(Ordering::SeqCst)
     }
 
-    /// The next `push_token` sequence number, as the app would send it.
-    fn next_seq(&self) -> u64 {
-        self.seq.fetch_add(1, Ordering::SeqCst) + 1
-    }
-
     fn advance(&self, secs: u64) {
         self.clock.fetch_add(secs, Ordering::SeqCst);
     }
@@ -289,7 +282,7 @@ impl Fixture {
     fn register(&self) {
         self.push
             .set_token(
-                &json!({"token": TOKEN, "env": "sandbox", "topic": TOPIC, "gateway": self.gw.url, "seq": self.next_seq()}),
+                &json!({"token": TOKEN, "env": "sandbox", "topic": TOPIC, "gateway": self.gw.url, "not_after": now_ms() + 5_000}),
             )
             .unwrap();
     }
@@ -438,7 +431,7 @@ async fn binds_the_token_and_renews_the_binding() {
 
     // A new token needs a new binding.
     fx.push
-        .set_token(&json!({"token": "ab".repeat(32), "env": "sandbox", "topic": TOPIC, "gateway": fx.gw.url, "seq": fx.next_seq()}))
+        .set_token(&json!({"token": "ab".repeat(32), "env": "sandbox", "topic": TOPIC, "gateway": fx.gw.url, "not_after": now_ms() + 5_000}))
         .unwrap();
     assert_eq!(fx.push.status(), PushStatus::Binding);
     fx.push.tick().await;
@@ -1234,7 +1227,7 @@ async fn a_pairing_address_needs_a_binding() {
 }
 
 #[tokio::test]
-async fn push_token_needs_a_growing_seq() {
+async fn push_token_needs_a_not_after_a_few_seconds_ahead() {
     let fx = Fixture::new().await;
     let services = crate::control::Services {
         local: None,
@@ -1242,41 +1235,36 @@ async fn push_token_needs_a_growing_seq() {
         pairing: Pairing::default(),
         push: Some(fx.push.clone()),
     };
-    let ask = |seq: Option<u64>| {
+    let ask = |not_after: Option<i64>| {
         let mut args = json!({"token": TOKEN, "env": "sandbox", "topic": TOPIC});
-        if let Some(seq) = seq {
-            args["seq"] = json!(seq);
+        if let Some(t) = not_after {
+            args["not_after"] = json!(t);
         }
         let reply = crate::control::app(&fx.engine, &services, "push_token", &args);
         serde_json::to_value(reply).unwrap()["output"].clone()
     };
-    assert!(ask(None)["error"].as_str().unwrap().starts_with("seq:"));
-    assert_eq!(ask(Some(5)), json!({"ok": true}));
-    // Equal or lower: refused, and the daemon says which one it has.
-    assert_eq!(
-        ask(Some(5)),
-        json!({"ok": false, "code": "stale", "applied": 5})
+    assert!(
+        ask(None)["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("not_after:")
     );
+    // Past: expired, and nothing is kept.
     assert_eq!(
-        ask(Some(4)),
-        json!({"ok": false, "code": "stale", "applied": 5})
+        ask(Some(now_ms() - 1)),
+        json!({"ok": false, "code": "expired"})
     );
-    assert_eq!(ask(Some(6)), json!({"ok": true}));
-    // Out of range: invalid, not stale, and nothing changes.
-    for bad in [0, MAX_TOKEN_SEQ + 1, u64::MAX] {
-        assert!(
-            ask(Some(bad))["error"]
-                .as_str()
-                .unwrap()
-                .starts_with("seq:"),
-            "{bad}"
-        );
-    }
-    assert_eq!(ask(Some(MAX_TOKEN_SEQ)), json!({"ok": true}));
-    assert_eq!(
-        ask(Some(MAX_TOKEN_SEQ)),
-        json!({"ok": false, "code": "stale", "applied": MAX_TOKEN_SEQ})
+    assert!(fx.e().push_token().is_none());
+    // Too far ahead: invalid.
+    assert!(
+        ask(Some(now_ms() + MAX_TOKEN_WINDOW_MS + 5_000))["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("not_after:")
     );
+    assert!(fx.e().push_token().is_none());
+    assert_eq!(ask(Some(now_ms() + 5_000)), json!({"ok": true}));
+    assert_eq!(fx.e().push_token().unwrap().token.as_deref(), Some(TOKEN));
 }
 
 #[test]

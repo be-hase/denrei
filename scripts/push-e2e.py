@@ -436,7 +436,7 @@ def main(work):
         # The Mac app's token: the daemon binds it with the challenge the "Mac app" delivers.
         reply = daemon.control({"type": "app", "cmd": "push_token",
                                 "args": {"token": gateway.mac_token, "env": ENV, "topic": TOPICS["mac"],
-                                         "seq": 1}})
+                                         "not_after": int(time.time() * 1000) + 5000}})
         assert reply.get("output") == {"ok": True}, reply
         with deadline(30, "the Mac app's binding"):
             while True:

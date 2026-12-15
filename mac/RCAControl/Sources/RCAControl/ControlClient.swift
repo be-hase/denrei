@@ -124,50 +124,56 @@ public struct ControlClient: Sendable {
         _ = try await cli("devices.revoke", args: ["device": .string(id)])
     }
 
-    /// Hands the APNs registration to the daemon; returns the process that took it.
-    /// `seq` must be higher than in any earlier request (`PushSequence`); the daemon
-    /// refuses one that isn't with `ControlError.stale`. Unlike `app`, a connection closed
-    /// before the result stays `ControlError.closed`: the daemon may have ended during the
-    /// request.
+    /// How long a `push_token` is good for, by the Mac's wall clock: it carries
+    /// `not_after` = now + this, and the daemon commits it only until then.
+    ///
+    /// Accepted: the app and the daemon share that clock, so only a jump of it backwards by
+    /// more than the window while a request is in flight could let a request the app gave
+    /// up on be committed after all.
+    public static let pushTokenWindow: Duration = .seconds(5)
+    /// How long the app waits for a `push_token`: longer than the window, so a request the
+    /// app has given up on can't be committed afterwards, and the next one can't be
+    /// overtaken by it.
+    public static let pushTokenTimeout: Duration = pushTokenWindow + .seconds(1)
+
+    /// Hands the APNs registration to the daemon; returns the process that took it. One
+    /// the daemon reads or would commit after its `not_after` fails with
+    /// `ControlError.expired`. Unlike `app`, a connection closed before the result stays
+    /// `ControlError.closed`: the daemon may have ended during the request.
     @discardableResult
-    public func sendPushToken(_ registration: PushRegistration, seq: Int64) async throws(ControlError)
+    public func sendPushToken(_ registration: PushRegistration, now: Date = .now) async throws(ControlError)
         -> ProcessIdentity?
     {
-        let (peer, error) = await attemptPushToken(registration, seq: seq)
+        let (peer, error) = await attemptPushToken(registration, now: now)
         if let error { throw error }
         return peer
     }
 
     /// `sendPushToken`, telling also which daemon process answered when it fails.
-    public func attemptPushToken(_ registration: PushRegistration, seq: Int64) async
+    public func attemptPushToken(_ registration: PushRegistration, now: Date = .now) async
         -> (peer: ProcessIdentity?, error: ControlError?)
     {
         var args: [String: JSONValue] = [:]
         if case .object(let base) = registration.args { args = base }
-        args["seq"] = .int(seq)
+        args["not_after"] = .int(Self.notAfter(now))
         let request: JSONValue = ["type": "app", "cmd": "push_token", "args": .object(args)]
-        let (peer, result) = await attempt(request)
+        var client = self
+        client.timeout = Self.pushTokenTimeout
+        let (peer, result) = await client.attempt(request)
         do throws(ControlError) {
             let reply = try Self.checked(result.get(), what: "push_token")
-            if reply.output?["code"]?.stringValue == "stale" {
-                guard let applied = reply.output?["applied"].flatMap(Self.seq) else {
-                    throw .badReply("a stale push_token without the applied seq")
-                }
-                throw .stale(applied: applied)
-            }
+            if reply.output?["code"]?.stringValue == "expired" { throw .expired }
             return (peer, nil)
         } catch {
             return (peer, error)
         }
     }
 
-    /// A `seq` as the daemon reports it: one past the app's range reads as the highest.
-    static func seq(_ value: JSONValue) -> Int64? {
-        switch value {
-        case .int(let i) where i >= 0: i
-        case .double(let d) where d >= 0 && d.rounded() == d: d >= 9.2e18 ? .max : Int64(d)
-        default: nil
-        }
+    /// `not_after` for a `push_token` sent at `now`: Unix ms, a window ahead.
+    static func notAfter(_ now: Date) -> Int64 {
+        let (sec, atto) = pushTokenWindow.components
+        let window = sec * 1000 + atto / 1_000_000_000_000_000
+        return Int64((now.timeIntervalSince1970 * 1000).rounded(.down)) + window
     }
 
     /// Hands a received push to the daemon, as received. With `peer`, only that daemon

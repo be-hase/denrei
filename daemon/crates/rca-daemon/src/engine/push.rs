@@ -55,23 +55,13 @@ pub struct PushToken {
     pub gateway: Option<String>,
 }
 
-/// The registration as stored, with the `seq` of the request that set it.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct StoredToken {
-    #[serde(flatten)]
-    token: PushToken,
-    /// Stored with the token, in one write, so neither is ever kept without the other.
-    #[serde(default)]
-    seq: u64,
-}
-
 /// What became of a `push_token`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenApplied {
     /// Kept; `changed` when the registration differs from the one before.
     Applied { changed: bool },
-    /// Refused: a request with this `seq` or a higher one was applied already.
-    Stale { applied: u64 },
+    /// Refused: its `not_after` had passed. The app has given up on it by then.
+    Expired,
 }
 
 /// The binding as received, and the gateway that issued it.
@@ -151,40 +141,29 @@ impl Engine {
     }
 
     pub fn push_token(&self) -> Option<PushToken> {
-        self.meta_json::<StoredToken>(PUSH_TOKEN).map(|s| s.token)
+        // A value stored with a `seq` by an earlier build reads the same: the field is
+        // ignored, and dropped at the next write.
+        self.meta_json(PUSH_TOKEN)
     }
 
-    /// Keeps the Mac app's registration, unless a request with this `seq` or a higher one
-    /// was applied already: the app numbers its requests, so one that was delayed (it timed
-    /// out on the app's side, and the app sent a newer one) never replaces a newer token.
-    pub fn set_push_token(&mut self, token: &PushToken, seq: u64) -> anyhow::Result<TokenApplied> {
-        let stored: Option<StoredToken> = self.meta_json(PUSH_TOKEN);
-        // One outside the range requests may carry can't have come from a valid request
-        // (an earlier build stored it, or it is corrupt): it reads as 0, so the next valid
-        // request replaces it instead of every one being refused.
-        let applied = match stored.as_ref().map(|s| s.seq) {
-            Some(q) if q > crate::push::MAX_TOKEN_SEQ => {
-                tracing::warn!(
-                    seq = q,
-                    "the stored push_token seq is out of range; the next one replaces it"
-                );
-                0
-            }
-            Some(q) => q,
-            None => 0,
-        };
-        if stored.is_some() && seq <= applied {
-            return Ok(TokenApplied::Stale { applied });
-        }
+    /// Keeps the Mac app's registration, unless the request's `not_after` (Unix ms) has
+    /// passed by `now` (Unix ms), which is read right before the write, under the engine's
+    /// lock: a request the app has given up on (its timeout is longer than the window) is
+    /// never committed after it, so a delayed one can't replace a newer token.
+    pub fn set_push_token(
+        &mut self,
+        token: &PushToken,
+        not_after: i64,
+        now: impl Fn() -> i64,
+    ) -> anyhow::Result<TokenApplied> {
+        let changed = self.push_token().as_ref() != Some(token);
         anyhow::ensure!(self.push_writable(), "the daemon is stopping");
-        let changed = stored.map(|s| s.token).as_ref() != Some(token);
-        let record = StoredToken {
-            token: token.clone(),
-            seq,
-        };
-        self.store
-            .set_meta(PUSH_TOKEN, &serde_json::to_string(&record)?)?;
+        if now() > not_after {
+            return Ok(TokenApplied::Expired);
+        }
         if changed {
+            self.store
+                .set_meta(PUSH_TOKEN, &serde_json::to_string(token)?)?;
             self.push_changed();
         }
         Ok(TokenApplied::Applied { changed })

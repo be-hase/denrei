@@ -181,59 +181,58 @@ import Testing
         var registration = PushRegistration(
             token: Data([0x00, 0xAB, 0x7F, 0xFF]), environment: .sandbox,
             topic: "com.example.rca.mac", gateway: "https://gateway.example.invalid")
-        #expect(try await daemon.client.sendPushToken(registration, seq: 7) == ProcessIdentity.of(getpid()))
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        #expect(try await daemon.client.sendPushToken(registration, now: now) == ProcessIdentity.of(getpid()))
         #expect(
             await requests.next()
                 == [
                     "type": "app", "cmd": "push_token",
                     "args": [
                         "token": "00ab7fff", "env": "sandbox", "topic": "com.example.rca.mac",
-                        "gateway": "https://gateway.example.invalid", "seq": 7,
+                        "gateway": "https://gateway.example.invalid", "not_after": 1_800_000_005_000,
                     ],
                 ])
         // A failed registration: no token at all.
         registration.token = nil
-        try await daemon.client.sendPushToken(registration, seq: 8)
+        try await daemon.client.sendPushToken(registration)
         let args = try #require(await requests.next()?["args"]?.objectValue)
         #expect(args["token"] == nil)
         #expect(args["env"] == "sandbox")
     }
 
-    @Test func aStalePushTokenIsReported() async throws {
+    @Test func anExpiredPushTokenIsReported() async throws {
         let daemon = try FakeDaemon { conn in
             _ = conn.readLine()
-            conn.result(output: ["ok": false, "code": "stale", "applied": 42])
+            conn.result(output: ["ok": false, "code": "expired"])
         }
         let registration = PushRegistration(
             token: nil, environment: .sandbox, topic: "com.example.rca.mac",
             gateway: "https://gateway.example.invalid")
-        await #expect(throws: ControlError.stale(applied: 42)) {
-            try await daemon.client.sendPushToken(registration, seq: 41)
+        await #expect(throws: ControlError.expired) {
+            try await daemon.client.sendPushToken(registration)
         }
     }
 
-    @Test func theAppliedSeqIsReadSafely() {
-        #expect(ControlClient.seq(.int(42)) == 42)
-        // Past Int64 (JSON gives a double): the highest, not 0.
-        #expect(ControlClient.seq(.double(1.8e19)) == .max)
-        #expect(ControlClient.seq(.int(-1)) == nil)
-        #expect(ControlClient.seq(.double(1.5)) == nil)
-        #expect(ControlClient.seq(.string("7")) == nil)
-    }
-
-    @Test func aStaleReplyWithoutTheAppliedSeqIsABadReply() async throws {
+    @Test func thePushTokenWaitOutlastsItsWindow() async throws {
+        #expect(ControlClient.pushTokenTimeout > ControlClient.pushTokenWindow)
+        // A daemon that never answers: the app waits past the window, whatever its own
+        // timeout, so the request has expired by the time it gives up.
         let daemon = try FakeDaemon { conn in
             _ = conn.readLine()
-            conn.result(output: ["ok": false, "code": "stale"])
+            usleep(8_000_000)
         }
+        var client = daemon.client
+        client.timeout = .milliseconds(100)
         let registration = PushRegistration(
             token: nil, environment: .sandbox, topic: "com.example.rca.mac",
             gateway: "https://gateway.example.invalid")
-        await #expect {
-            try await daemon.client.sendPushToken(registration, seq: 41)
-        } throws: { error in
-            if case ControlError.badReply = error { true } else { false }
+        let start = ContinuousClock.now
+        await #expect(throws: ControlError.timedOut) {
+            try await client.sendPushToken(registration)
         }
+        let waited = ContinuousClock.now - start
+        #expect(waited > ControlClient.pushTokenWindow)
+        #expect(waited < ControlClient.pushTokenTimeout + .seconds(1))
     }
 
     @Test func pushPassesTheUserInfoAsReceived() async throws {

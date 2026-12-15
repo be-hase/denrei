@@ -14,8 +14,8 @@ public enum ControlError: Error, Equatable, Sendable {
     case closed
     /// A different daemon process answered than the one the request was meant for.
     case daemonChanged
-    /// The daemon applied a `push_token` with this `seq` or a higher one already.
-    case stale(applied: Int64)
+    /// The daemon got the `push_token` after its `not_after`.
+    case expired
     case timedOut
     case badReply(String)
     /// The daemon answered with an error.
@@ -31,7 +31,7 @@ extension ControlError: LocalizedError {
         case .unsupported(let what): "This rca daemon doesn't support \(what) yet."
         case .closed: "The rca daemon closed the connection."
         case .daemonChanged: "A different rca daemon answered."
-        case .stale: "The rca daemon has a newer push registration."
+        case .expired: "The push registration reached the rca daemon too late."
         case .timedOut: "The rca daemon didn't answer in time."
         case .badReply(let why): "The rca daemon sent a reply the app can't read: \(why)"
         case .failed(let message): message
