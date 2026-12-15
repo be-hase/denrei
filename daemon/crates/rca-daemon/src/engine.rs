@@ -1107,8 +1107,12 @@ impl Engine {
             summary: a.summary.clone(),
             input: a.input.clone(),
             diff: a.diff.clone(),
-            // Told before masking, which could alter the marker.
-            diff_partial: a.diff.as_deref().is_some_and(crate::diff::is_summary),
+            // Told before masking, which could alter the marker; and a diff masking changes
+            // (Codex's patch, not masked yet) hides part of what it does.
+            diff_partial: a
+                .diff
+                .as_deref()
+                .is_some_and(|d| crate::diff::is_summary(d) || self.redactor.text(d) != d),
             command: a.command.clone(),
             cwd: a.cwd.clone(),
             options,
@@ -1244,6 +1248,10 @@ impl Engine {
         // session moved on may describe a file another turn has changed: drop it.
         if diff.is_some() && diff_token != self.diff_token(&sid) {
             diff = None;
+        }
+        // An end handled after the session moved on (resumed meanwhile) is of the earlier run.
+        if event == "SessionEnd" && self.stop_from_before(&sid) {
+            return HookReply::Done(None);
         }
         if self.sessions.contains_key(&sid) {
             self.touch(&sid);
@@ -2289,7 +2297,9 @@ impl Engine {
         };
         // Devices answer only what they can show in full, within one message.
         let omitted_input = omitted(input).iter().any(|p| p.starts_with("/tool_input"));
-        if omitted_input || size > MAX_APPROVAL_INPUT {
+        // Requests waiting on devices are bounded too: past that, the PC asks.
+        let crowded = s.approvals.iter().filter(|a| a.device_open).count() >= MAX_WAITING;
+        if omitted_input || size > MAX_APPROVAL_INPUT || crowded {
             // Kept, never shown: a stop requested meanwhile waits for the PC's answer.
             if let Some(rec) = s.make_room() {
                 self.ops.push(StoreOp::Approval(rec));
@@ -2312,8 +2322,13 @@ impl Engine {
                 tx: None,
                 digest: None,
             });
+            let why = if crowded {
+                "too many requests waiting on devices"
+            } else {
+                "too large to show on a device"
+            };
             let text = self.clip(
-                &format!("Approval needed at the PC (too large to show on a device): {summary}"),
+                &format!("Approval needed at the PC ({why}): {summary}"),
                 500,
             );
             self.emit(
@@ -2339,10 +2354,6 @@ impl Engine {
             .flatten();
         if let Some(rec) = s.make_room() {
             self.ops.push(StoreOp::Approval(rec));
-        }
-        // Requests waiting behind the one shown are bounded too: past that, the PC asks.
-        if s.approvals.iter().filter(|a| a.device_open).count() >= MAX_WAITING {
-            return HookReply::Done(None);
         }
         s.approvals.push(Approval {
             key,

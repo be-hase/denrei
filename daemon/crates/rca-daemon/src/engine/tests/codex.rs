@@ -1434,3 +1434,52 @@ fn a_turn_ended_without_the_instruction_gives_no_reply_to_it() {
         "{evs:?}"
     );
 }
+
+#[test]
+fn a_patch_that_masking_changes_is_partial() {
+    let lab = Lab::new();
+    let mut e = engine();
+    let mut events = e.subscribe();
+    let mut w = lab.on_and_wait(&mut e);
+    lab.deliver(&mut e, &mut w, "go").unwrap();
+    let patch = "*** Begin Patch\n*** Add File: a.env\n+TOKEN=ghp_0123456789abcdefghijklmnopqrstuvwxyzAB\n*** End Patch\n";
+    let HookReply::PermWait(_p) = lab.hook_with(
+        &mut e,
+        "permission_request",
+        json!({"tool_name": "apply_patch", "tool_input": {"command": patch}}),
+    ) else {
+        panic!("expected an approval wait")
+    };
+    assert!(drain(&mut events).iter().any(|b| matches!(
+        b,
+        EventBody::ApprovalRequested {
+            diff_partial: true,
+            ..
+        }
+    )));
+}
+
+#[test]
+fn an_end_handled_after_the_session_resumed_ends_nothing() {
+    let lab = Lab::new();
+    let mut e = engine();
+    let _w = lab.on_and_wait(&mut e);
+    let arrived = e.sessions[&lab.sid].rec.turn_gen;
+    // Resumed meanwhile: a new turn.
+    done(lab.hook_with(
+        &mut e,
+        "pre_tool_use_bash",
+        json!({"turn_id": "01a27877-0000-7000-8000-00000000000e"}),
+    ));
+    e.hook(HookCall {
+        agent: Agent::Codex,
+        event: "SessionEnd".into(),
+        input: lab.input("session_end"),
+        diff: None,
+        diff_token: None,
+        sandbox: None,
+        transcript: None,
+        turn_gen: Some(arrived),
+    });
+    assert!(e.session(&lab.sid).unwrap().rc);
+}

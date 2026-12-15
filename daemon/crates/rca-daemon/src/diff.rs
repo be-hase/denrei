@@ -85,14 +85,26 @@ pub fn tool_diff(tool: &str, input: &Value, mask: &dyn Fn(&str) -> String) -> Op
     Some(unified(path, &masked_old, &masked_new))
 }
 
-/// Whether a line the change removes or adds holds text the masker hides.
+/// Whether a line the change removes or adds holds text the masker hides, masked as part
+/// of the whole text (a pattern can span lines).
 fn touches_masked(old: &str, new: &str, mask: &dyn Fn(&str) -> String) -> bool {
+    let (masked_old, masked_new) = (mask(old), mask(new));
+    let lines = |t: &str| {
+        t.split_inclusive('\n')
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let (old_lines, new_lines) = (lines(old), lines(new));
+    let (mo, mn) = (lines(&masked_old), lines(&masked_new));
+    if old_lines.len() != mo.len() || new_lines.len() != mn.len() {
+        return true;
+    }
     TextDiff::from_lines(old, new)
         .iter_all_changes()
-        .filter(|c| c.tag() != similar::ChangeTag::Equal)
-        .any(|c| {
-            let line = c.value();
-            mask(line) != line
+        .any(|c| match c.tag() {
+            similar::ChangeTag::Delete => c.old_index().is_some_and(|i| old_lines[i] != mo[i]),
+            similar::ChangeTag::Insert => c.new_index().is_some_and(|i| new_lines[i] != mn[i]),
+            similar::ChangeTag::Equal => false,
         })
 }
 
@@ -308,6 +320,16 @@ mod tests {
         // Nor one beside a visible change on the same line.
         let input = json!({"file_path": path.to_str().unwrap(), "old_string": "KEY=secret1", "new_string": "KEY2=secret2"});
         let d = tool_diff("Edit", &input, &mask).unwrap();
+        assert!(is_summary(&d), "{d}");
+        // Nor one whose masked text spans lines.
+        let pem = dir.path().join("b.txt");
+        std::fs::write(&pem, "BEGIN\nabc\nmode=dev\n").unwrap();
+        let ml = |s: &str| {
+            s.replace("BEGIN\nabc", "BEGIN\n***")
+                .replace("BEGIN\nxyz", "BEGIN\n***")
+        };
+        let input = json!({"file_path": pem.to_str().unwrap(), "old_string": "abc\nmode=dev", "new_string": "xyz\nmode=prod"});
+        let d = tool_diff("Edit", &input, &ml).unwrap();
         assert!(is_summary(&d), "{d}");
         // A visible change is shown.
         let input = json!({"file_path": path.to_str().unwrap(), "old_string": "other", "new_string": "more"});

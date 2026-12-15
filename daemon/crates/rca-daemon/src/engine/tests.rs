@@ -1372,6 +1372,8 @@ fn requests_waiting_on_devices_are_bounded() {
         json!({"tool_name": "Bash", "tool_input": {"command": "ls"}}),
     );
     assert!(matches!(reply, HookReply::Done(None)), "left to the PC");
+    // Kept, so a stop waits for the PC's answer to it.
+    assert!(e.sessions[SID].approvals.iter().any(|a| !a.device_open));
 }
 
 #[test]
