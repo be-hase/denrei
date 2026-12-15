@@ -30,7 +30,7 @@ The Xcode project is generated from `ios/project.yml` with XcodeGen, so its conf
 - Each row: the agent icon, the label (default: the directory's name), where it runs (terminal, desktop app, launched), the state and time, and the last line of the reply.
 - Swipe actions: Stop, Disconnect (rc off), Rename. End, for launched sessions, after a confirmation.
 - A "+" button opens New session.
-- Launches still starting, from any device, are listed above the sections; each opens its "Starting…" view.
+- Launches still starting, from any device, are listed above the sections; each opens its "Starting…" view. A launch from this device that failed stays there until its reason was seen or it was dismissed.
 - A "Launched" button, while any launched session runs, lists them with the launches still starting, to End several at once.
 
 ### Session

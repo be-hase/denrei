@@ -207,18 +207,27 @@ private struct StartingSection: View {
     let end: (Launch) -> Void
 
     var body: some View {
-        let starting = host.launches.values.filter { $0.state == .starting }.sorted { $0.id < $1.id }
+        // Starting, and those started here that failed before their reason was seen.
+        let starting = host.launches.values
+            .filter { $0.state == .starting || ($0.state == .failed && host.unseenFailures.contains($0.id)) }
+            .sorted { $0.id < $1.id }
         if !starting.isEmpty {
-            Section("Starting") {
+            Section(starting.contains { $0.state == .failed } ? "Launches" : "Starting") {
                 ForEach(starting) { launch in
                     Button {
                         watching = launch.id
                     } label: {
                         HStack {
-                            ProgressView()
+                            if launch.state == .failed {
+                                Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+                            } else {
+                                ProgressView()
+                            }
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(URL(fileURLWithPath: launch.path).lastPathComponent).font(.headline)
-                                Text("\(launch.agent.displayName) · \(launch.device)")
+                                Text(launch.state == .failed
+                                     ? String(localized: "\(launch.agent.displayName) · failed")
+                                     : "\(launch.agent.displayName) · \(launch.device)")
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()
@@ -230,7 +239,11 @@ private struct StartingSection: View {
                     }
                     .buttonStyle(.plain)
                     .swipeActions {
-                        Button("End", role: .destructive) { end(launch) }
+                        if launch.state == .failed {
+                            Button("Dismiss") { host.sawFailure(launch.id) }
+                        } else {
+                            Button("End", role: .destructive) { end(launch) }
+                        }
                     }
                 }
             }

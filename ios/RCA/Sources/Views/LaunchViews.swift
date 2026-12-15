@@ -38,6 +38,8 @@ struct NewSessionView: View {
     /// request is sent: one sent unchanged keeps its command id, so the Mac doesn't start it
     /// twice.
     @State private var editing = false
+    /// The request put back in the form: picking its directory again brings back its Worktree.
+    @State private var restored: LaunchRequest?
 
     private struct ListKey: Equatable {
         var agent: Agent
@@ -151,7 +153,11 @@ struct NewSessionView: View {
                 show(settled)
             }
             .onChange(of: selected) { _, c in
-                if c?.git != true { worktree = false }
+                if let c, let restored, c.path == restored.candidate.path {
+                    worktree = restored.worktree && c.git
+                } else if c?.git != true {
+                    worktree = false
+                }
             }
             .alert("Couldn't launch", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
                 Button("OK") {}
@@ -256,6 +262,7 @@ struct NewSessionView: View {
         }
         editing = false
         // Kept until the Mac answers, also if the sheet closes or the app ends meanwhile.
+        let previous = host.unansweredLaunch
         host.unansweredLaunch = attempt
         launching = true
         defer { launching = false }
@@ -280,6 +287,10 @@ struct NewSessionView: View {
                 generation += 1
             }
         } catch {
+            // Not sent at all: a request it replaced is still the one the Mac may have.
+            if error as? ConnectionError == .notConnected, previous != attempt, host.unansweredLaunch == attempt {
+                host.unansweredLaunch = previous
+            }
             // An earlier send's answer may have come meanwhile: it is this one's.
             if let settled = host.settledLaunch, settled.commandID == attempt.commandID {
                 show(settled)
@@ -293,6 +304,12 @@ struct NewSessionView: View {
     private func show(_ settled: SettledLaunch) {
         host.settledLaunch = nil
         if let id = settled.launch {
+            if editing {
+                // Not to lose what is being written: the launch is listed meanwhile.
+                editing = false
+                error = String(localized: "The Mac took the earlier request after all; it is listed with the sessions.")
+                return
+            }
             dismiss()
             launched(id)
         } else {
@@ -304,6 +321,7 @@ struct NewSessionView: View {
     /// Puts a request given up back in the form, to change and send anew: the agent and the
     /// prompt (the directory is picked again from the list as it is now).
     private func restore(_ attempt: UnansweredLaunch) {
+        restored = attempt.request
         agent = attempt.request.agent
         if prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { prompt = attempt.request.prompt }
     }
@@ -377,6 +395,9 @@ struct LaunchView: View {
         }
         .onChange(of: lock.locked) { _, locked in
             if locked { confirming = false }
+        }
+        .onChange(of: launch?.state, initial: true) { _, state in
+            if state == .failed { host.sawFailure(launchID) }
         }
         // Here, so it stays if the launch binds while it is shown: End by launch id then ends
         // its session.

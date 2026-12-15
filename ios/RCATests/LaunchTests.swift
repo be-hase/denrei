@@ -70,6 +70,9 @@ struct LaunchTests {
             hostKey: hosts.hostKey, device: hosts.device.signing.publicKey, welcome: welcome, answering: true,
             ahead: { message in
                 // A new launch's first event comes before the answer; a stored answer has none.
+                if message["op"] == .string("session.end"), message["launch"] == .string("k7") {
+                    return [Self.launchEvent(seq: 2, #""launch":"k7","state":"failed","reason":"Workspace not trusted.""#)]
+                }
                 guard message["op"] == .string("launch.start"), message["command_id"] != .string("retry") else { return [] }
                 return [Self.launchEvent(seq: 1, #""launch":"k7","state":"starting""#)]
             }
@@ -128,6 +131,11 @@ struct LaunchTests {
         } catch {
             #expect(LaunchRefusal.text(error) == "The Mac doesn't know that session or launch any more.")
         }
+        // A launch started here that failed: kept in view until its reason was seen.
+        try await host.end(launch: "k7")
+        #expect(host.launches["k7"]?.state == .failed && host.unseenFailures == ["k7"])
+        host.sawFailure("k7")
+        #expect(host.unseenFailures.isEmpty)
         try await host.end(session: "claude:n")
         #expect(daemon.commands(on: 0, op: "session.end").last?["s"] == .string("claude:n"))
     }

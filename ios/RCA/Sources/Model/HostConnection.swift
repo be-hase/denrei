@@ -32,6 +32,9 @@ final class HostConnection: Identifiable {
     /// a replayed event can't make another one active again.
     private var welcomedLaunches: Set<String> = []
     private var startedSinceWelcome: Set<String> = []
+    /// Launches this device started that failed, until their reason was seen (`LaunchView`).
+    private(set) var unseenFailures: Set<String> = []
+    private var startedHere: Set<String> = []
     /// Launches shown ended only because nothing said otherwise (`acceptedLaunch`).
     private var inferredEnded: Set<String> = []
     /// The launch New session sent last, while its answer is unknown: kept here, beyond the
@@ -500,6 +503,7 @@ final class HostConnection: Identifiable {
             where launch.active && !welcomedLaunches.contains(id) && !startedSinceWelcome.contains(id) {
                 launches[id]?.state = launch.state == .starting ? .failed : .ended
                 if launch.state == .starting {
+                    if startedHere.contains(id) { unseenFailures.insert(id) }
                     launches[id]?.reason = String(localized: "It ended while this device wasn't connected.")
                 }
             }
@@ -757,6 +761,7 @@ final class HostConnection: Identifiable {
     /// until an event says otherwise.
     func acceptedLaunch(_ launch: Launch, resent: Bool = false) {
         startedSinceWelcome.insert(launch.id)
+        startedHere.insert(launch.id)
         guard launches[launch.id] == nil else { return }
         var launch = launch
         if let s = sessions.values.first(where: { $0.summary.launchID == launch.id && $0.summary.status != .closed }) {
@@ -773,6 +778,11 @@ final class HostConnection: Identifiable {
     }
 
     /// The result of the unanswered launch, come after its wait was given up.
+    /// The reason of a failed launch was shown, or dismissed.
+    func sawFailure(_ id: String) {
+        unseenFailures.remove(id)
+    }
+
     private func lateLaunchResult(_ r: CommandResult) {
         guard let unanswered = unansweredLaunch, r.commandID == unanswered.commandID else { return }
         unansweredLaunch = nil
@@ -793,6 +803,9 @@ final class HostConnection: Identifiable {
         // one it lists, and one it doesn't list has ended since.
         if replaying, launch.active, !startedSinceWelcome.contains(launch.id) { return }
         inferredEnded.remove(launch.id)
+        if launch.state == .failed, startedHere.contains(launch.id), launches[launch.id]?.state != .failed {
+            unseenFailures.insert(launch.id)
+        }
         launches[launch.id] = launch
     }
 
