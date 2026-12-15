@@ -26,19 +26,43 @@ public enum AppGroup {
 }
 
 /// An advisory lock on a file beside `url`, held across processes (the app and its
-/// extensions) while `body` runs.
+/// extensions) while `body` runs. Each holder keeps it only for a read and a write, so it is
+/// waited for at most `timeout` seconds: the extensions have little time.
 public enum FileLock {
-    public static func with<T>(_ url: URL, _ body: () throws -> T) throws -> T {
+    public static func with<T>(_ url: URL, timeout: Duration = .seconds(2), _ body: () throws -> T) throws -> T {
         let path = url.path(percentEncoded: false) + ".lock"
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let fd = open(path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
         guard fd >= 0 else { throw CocoaError(.fileWriteUnknown) }
         defer { close(fd) }
-        while flock(fd, LOCK_EX) != 0 {
-            guard errno == EINTR else { throw CocoaError(.fileLocking) }
+        let deadline = ContinuousClock.now + timeout
+        while flock(fd, LOCK_EX | LOCK_NB) != 0 {
+            guard errno == EWOULDBLOCK || errno == EINTR, ContinuousClock.now < deadline else {
+                throw CocoaError(.fileLocking)
+            }
+            usleep(20_000)
         }
         defer { flock(fd, LOCK_UN) }
         return try body()
+    }
+}
+
+/// A shared file that exists but can't be used.
+public enum SharedFileError: Error, CustomStringConvertible {
+    /// It couldn't be read (for example, before the first unlock): left as it is.
+    case unreadable(String)
+    /// It doesn't hold what it should: moved aside, to `keptAt`, and the next change starts
+    /// afresh.
+    case invalid(keptAt: String)
+    /// The change would make it larger than it may grow.
+    case full
+
+    public var description: String {
+        switch self {
+        case .unreadable(let why): "the file can't be read: \(why)"
+        case .invalid(let keptAt): "the file couldn't be read, and was kept aside as \(keptAt)"
+        case .full: "the file is full"
+        }
     }
 }
 
@@ -56,20 +80,52 @@ public struct SharedFile<Value: Codable>: Sendable {
         (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(Value.self, from: $0) }
     }
 
-    /// Changes the stored value (`initial` if there is none) with `change`, and writes it
-    /// back if `change` returned true. Throws if the file can't be locked or written.
+    /// The stored value, `nil` only if there is no file. One that can't be read throws, and
+    /// one that doesn't decode is moved aside (kept, for a look) and throws.
+    func load() throws(SharedFileError) -> Value? {
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return nil
+        } catch {
+            throw .unreadable(String(describing: error))
+        }
+        do {
+            return try JSONDecoder().decode(Value.self, from: data)
+        } catch {
+            let aside = url.appendingPathExtension("invalid-\(unixNow())")
+            do {
+                try FileManager.default.moveItem(at: url, to: aside)
+            } catch {
+                throw .unreadable("invalid, and can't be moved aside: \(error)")
+            }
+            throw .invalid(keptAt: aside.lastPathComponent)
+        }
+    }
+
+    /// Changes the stored value (`initial` if there is no file) with `change`, and writes it
+    /// back if `change` returned true. Throws if the file can't be locked, read or written,
+    /// never replacing one it couldn't read, or if it would grow past `maxBytes`.
     @discardableResult
-    public func update<T>(initial: @autoclosure () -> Value, _ change: (inout Value) throws -> (save: Bool, result: T)) throws -> T {
+    public func update<T>(
+        initial: @autoclosure () -> Value, maxBytes: Int? = nil, _ change: (inout Value) throws -> (save: Bool, result: T)
+    ) throws -> T {
         try FileLock.with(url) {
-            var value = read() ?? initial()
+            var value = try load() ?? initial()
             let (save, result) = try change(&value)
-            if save { try write(value) }
+            if save { try write(value, maxBytes: maxBytes) }
             return result
         }
     }
 
-    private func write(_ value: Value) throws {
+    private func write(_ value: Value, maxBytes: Int?) throws {
         let data = try JSONEncoder().encode(value)
+        if let maxBytes, data.count > maxBytes {
+            // Shrinking is always allowed: only growth past the cap is refused.
+            let current = (try? FileManager.default.attributesOfItem(atPath: url.path(percentEncoded: false))[.size] as? Int) ?? 0
+            if data.count > current { throw SharedFileError.full }
+        }
         // Read by pushes and actions in the background, after the first unlock.
         #if os(iOS)
         try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])

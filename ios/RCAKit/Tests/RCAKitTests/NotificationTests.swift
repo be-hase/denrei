@@ -40,9 +40,9 @@ import Testing
     func alert(
         kind: String = "approval", event: String? = nil, complete: Bool = true, level: String = "time-sensitive",
         running: Bool = true, agent: String = "claude", session: String = "claude:1", id: Data = Data(repeating: 7, count: 16),
-        body: String = "Bash: ls"
+        body: String = "Bash: ls", extra: String = ""
     ) -> Data {
-        let e = event.map { #","event":\#($0)"# } ?? ""
+        let e = (event.map { #","event":\#($0)"# } ?? "") + extra
         return Data(#"{"t":"alert","id":"\#(Base64URL.encode(id))","kind":"\#(kind)","s":"\#(session)","agent":"\#(agent)","label":"Session 1","dir":"my-repo","level":"\#(level)","title":"Claude · my-repo needs approval","body":"\#(body)"\#(e),"complete":\#(complete),"epoch":3,"gen":12,"running":\#(running)}"#.utf8)
     }
 
@@ -330,7 +330,8 @@ import Testing
 
     @Test func anAlertSeenBeforeShowsNothingNew() throws {
         let r = try receiver()
-        let userInfo = try push(alert(event: approvalEvent()))
+        let event = #"{"s":"claude:1","seq":900,"at":1765700000123,"kind":"message.assistant","final":true,"markdown":"Which one?"}"#
+        let userInfo = try push(alert(kind: "question", event: event, level: "active"))
         guard case .alert = r.receive(userInfo, now: now) else {
             Issue.record("not shown as an alert")
             return
@@ -338,6 +339,32 @@ import Testing
         #expect(r.receive(userInfo, now: now + 60) == .generic(why: "an alert seen before"))
         // Shared: another receiver (the next extension process) sees it too.
         #expect(try receiver().receive(userInfo, now: now + 60) == .generic(why: "an alert seen before"))
+    }
+
+    @Test func aReplayedApprovalShowsTheLatestAgain() throws {
+        // Under the same collapse id: its own text, or generic text, would replace the
+        // withdrawal shown.
+        let r = try receiver()
+        let request = try push(alert(event: approvalEvent()))
+        guard case .alert(let first, _) = r.receive(request, now: now) else {
+            Issue.record("not shown as an alert")
+            return
+        }
+        guard case .alert(let again, _) = try receiver().receive(request, now: now + 30) else {
+            Issue.record("not shown as an alert")
+            return
+        }
+        #expect(again.body == first.body && again.record == first.record && !again.sound && again.level == .passive)
+        let resolved = #"{"s":"claude:1","seq":813,"at":1765700000200,"kind":"approval.resolved","n":4,"decision":"allow"}"#
+        _ = r.receive(try push(alert(kind: "approval.resolved", event: resolved, level: "passive",
+                                     id: Data(repeating: 1, count: 16), body: "Allowed from iPhone")), now: now + 40)
+        guard case .alert(let replayed, _) = r.receive(request, now: now + 60) else {
+            Issue.record("not shown as an alert")
+            return
+        }
+        #expect(replayed.body == "Allowed from iPhone" && replayed.record == nil && replayed.category == nil)
+        // The withdrawal told this device the request is no longer open.
+        #expect(r.records.isResolved(host: hostID.text, session: "claude:1", n: 4))
     }
 
     @Test func whatDoesntCheckOutKeepsTheGenericText() throws {
@@ -408,7 +435,8 @@ import Testing
         // Its id may be forgotten by now: shown again, it would be a replay.
         let r = try receiver()
         let late = now + SeenAlerts.maxAge + 60
-        #expect(r.receive(try push(alert(event: approvalEvent())), now: late) == .generic(why: "an alert from long ago"))
+        #expect(r.receive(try push(alert(event: approvalEvent())), now: late)
+            == .generic(why: "an alert seen before, or from long ago"))
         // Without an event, there's nothing to act on.
         guard case .alert(let p, _) = r.receive(try push(alert(kind: "connection", id: Data(repeating: 8, count: 16))), now: late)
         else {
@@ -486,7 +514,118 @@ import Testing
         #expect(throws: ActionRefusal.notOffered) { try AlertCommand.make(.stop, record: record, nowMS: nowMS) }
     }
 
+    @Test func aShortenedApprovalIsOrderedByItsNumberAndSeq() throws {
+        let r = try receiver()
+        let resolved = #"{"s":"claude:1","seq":813,"at":1765700000200,"kind":"approval.resolved","n":4,"decision":"allow"}"#
+        _ = r.receive(try push(alert(kind: "approval.resolved", event: resolved, level: "passive",
+                                     id: Data(repeating: 1, count: 16), body: "Allowed from iPhone")), now: now)
+        // The request, without its event, late.
+        guard case .alert(let late, _) = r.receive(
+            try push(alert(complete: false, id: Data(repeating: 2, count: 16), extra: #","n":4,"seq":812"#)), now: now + 1)
+        else {
+            Issue.record("not shown as an alert")
+            return
+        }
+        #expect(late.body == "Allowed from iPhone" && late.record == nil && !late.sound)
+        // Its number must agree with its event.
+        #expect(r.receive(try push(alert(event: approvalEvent(), id: Data(repeating: 3, count: 16), extra: #","n":5"#)), now: now)
+            == .generic(why: "an alert that can't be read"))
+    }
+
+    @Test func aWithdrawalLongAfterItsEventStillShows() throws {
+        let r = try receiver()
+        let resolved = #"{"s":"claude:1","seq":813,"at":1765700000200,"kind":"approval.resolved","n":4,"decision":"expired"}"#
+        guard case .alert(let p, _) = r.receive(
+            try push(alert(kind: "approval.resolved", event: resolved, level: "passive", body: "No longer waiting")),
+            now: now + SeenAlerts.maxAge + 3600)
+        else {
+            Issue.record("not shown as an alert")
+            return
+        }
+        #expect(p.body == "No longer waiting")
+    }
+
+    @Test func numbersShowAsSentOrAllowIsWithheld() throws {
+        #expect(JSONNumbers.exact(Data(#"{"a":[1,-2,0.5,1e-7,3.25E+2,true,false,null,"x 1e999 \" 18446744073709551616"]}"#.utf8)))
+        for inexact in ["18446744073709551616", "9223372036854775808", "0.10000000000000000001", "1e400", "123456789012345678.5"] {
+            #expect(!JSONNumbers.exact(Data(#"{"a":\#(inexact)}"#.utf8)), "\(inexact)")
+        }
+        let input = #"{"command":"ls","count":18446744073709551616}"#
+        guard case .alert(let p, _) = try receiver().receive(try push(alert(event: approvalEvent(input: input))), now: now) else {
+            Issue.record("not shown as an alert")
+            return
+        }
+        #expect(p.record?.approval?.complete == false && p.category == AlertCategory.approvalOpen)
+        // In the app too: a request whose text was at hand.
+        let frame = Data(#"{"t":"event",\#(approvalEvent(input: input).dropFirst())"#.utf8)
+        guard case .event(let e) = try ServerMessage(json: frame), case .approvalRequested(let a) = e.body else {
+            Issue.record("not an approval")
+            return
+        }
+        #expect(!a.exactNumbers)
+    }
+
+    @Test func partlyMaskedSessionRulesWithholdAllow() throws {
+        let event = approvalEvent().replacingOccurrences(of: #""n":4,"#, with: #""n":4,"session_rules_partial":true,"#)
+        guard case .alert(let p, _) = try receiver().receive(try push(alert(event: event)), now: now) else {
+            Issue.record("not shown as an alert")
+            return
+        }
+        #expect(p.record?.approval?.complete == false && p.record?.approval?.hasSessionRules == false)
+    }
+
+    @Test func aRecordLeftHalfWrittenIsReplaced() throws {
+        let records = AlertRecords(directory: dir.appending(path: "alerts"))
+        let key = AlertRecords.key(sealed: Data("x".utf8))
+        try FileManager.default.createDirectory(at: records.directory, withIntermediateDirectories: true)
+        try Data("{\"host".utf8).write(to: records.directory.appending(path: "\(key).json"))
+        try records.put(approvalRecord(), key: key)
+        #expect(records.get(key) == approvalRecord())
+        // A whole one stays.
+        var other = approvalRecord()
+        other.body = "other"
+        try records.put(other, key: key)
+        #expect(records.get(key) == approvalRecord())
+    }
+
     // MARK: Outbox and sending
+
+    @Test func theOutboxNeverDropsWhatWaits() throws {
+        let url = dir.appending(path: "outbox.json")
+        let outbox = Outbox(url: url)
+        func entry(_ i: Int) throws -> OutboxEntry {
+            try OutboxEntry(
+                command: try AlertCommand.make(.deny, record: approvalRecord(), nowMS: nowMS, commandID: "c\(i)"),
+                host: "h", session: "s\(i)", summary: "Deny Bash", approval: 4)
+        }
+        for i in 0..<Outbox.maxEntries { #expect(try outbox.add(entry(i))) }
+        #expect(throws: SharedFileError.self) { try outbox.add(entry(Outbox.maxEntries)) }
+        #expect(outbox.entries.count == Outbox.maxEntries && outbox.entries.first?.commandID == "c0")
+        // A file that doesn't decode is kept aside, not written over.
+        try Data("not json".utf8).write(to: url)
+        #expect(throws: SharedFileError.self) { try outbox.add(entry(0)) }
+        let aside = try FileManager.default.contentsOfDirectory(atPath: dir.path(percentEncoded: false))
+            .filter { $0.hasPrefix("outbox.json.invalid-") }
+        #expect(aside.count == 1)
+        #expect(try outbox.add(entry(0)))
+    }
+
+    @Test func aResolvedRequestOrAnOverlongReplyIsNotKept() async throws {
+        let outbox = Outbox(url: dir.appending(path: "outbox.json"))
+        let records = AlertRecords(directory: dir.appending(path: "alerts"))
+        let sender = ActionSender(outbox: outbox, records: records) { _ throws(GatewayError) in Issue.record("pushed") }
+        let host = try pairedHost()
+        records.markResolved(host: host.id.text, session: "claude:1", n: 4)
+        #expect(await sender.act(.allow, record: approvalRecord(), host: host, keys: device.deviceKeys, nowMS: nowMS)
+            == .refused(.resolved))
+        var record = approvalRecord()
+        record.approval = nil
+        record.turn = .init(epoch: 3, afterSeq: 900, gen: nil, running: false)
+        let text = String(repeating: "x", count: Channel.maxPlaintext)
+        #expect(await sender.act(.reply, record: record, text: text, host: host, keys: device.deviceKeys, nowMS: nowMS)
+            == .refused(.tooLong))
+        #expect(outbox.entries.isEmpty)
+    }
 
     @Test func theOutboxKeepsCommandsUntilTheirResult() throws {
         let outbox = Outbox(url: dir.appending(path: "outbox.json"))

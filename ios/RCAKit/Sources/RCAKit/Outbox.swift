@@ -54,6 +54,8 @@ public struct OutboxEntry: Codable, Sendable, Identifiable, Equatable {
 public struct Outbox: Sendable {
     public let file: SharedFile<[OutboxEntry]>
     static let maxEntries = 200
+    /// The file's size cap: a few long replies, many decisions.
+    static let maxBytes = 2 * 1024 * 1024
 
     public init(url: URL) {
         file = SharedFile(url: url)
@@ -64,17 +66,18 @@ public struct Outbox: Sendable {
     public func entries(host: String) -> [OutboxEntry] { entries.filter { $0.host == host } }
 
     /// Adds `entry`. False (and nothing added) if a decision on the same approval is already
-    /// there: it is answered once from this device.
+    /// there: it is answered once from this device. Throws `SharedFileError.full` rather than
+    /// let a waiting command go: the user discards some in the app.
     @discardableResult
     public func add(_ entry: OutboxEntry) throws -> Bool {
-        try file.update(initial: []) { list in
+        try file.update(initial: [], maxBytes: Self.maxBytes) { list in
             if let n = entry.approval,
                list.contains(where: { $0.host == entry.host && $0.session == entry.session && $0.approval == n })
             {
                 return (false, false)
             }
+            guard list.count < Self.maxEntries else { throw SharedFileError.full }
             list.append(entry)
-            if list.count > Self.maxEntries { list.removeFirst(list.count - Self.maxEntries) }
             return (true, true)
         }
     }
@@ -136,10 +139,15 @@ public struct ActionSender: Sendable {
     }
 
     public var outbox: Outbox
+    /// Where requests known to be resolved are noted: one is not answered again.
+    public var records: AlertRecords?
     public var post: @Sendable (PushBody) async throws(GatewayError) -> Void
 
-    public init(outbox: Outbox, post: @escaping @Sendable (PushBody) async throws(GatewayError) -> Void) {
+    public init(
+        outbox: Outbox, records: AlertRecords? = nil, post: @escaping @Sendable (PushBody) async throws(GatewayError) -> Void
+    ) {
         self.outbox = outbox
+        self.records = records
         self.post = post
     }
 
@@ -155,11 +163,17 @@ public struct ActionSender: Sendable {
         }
         guard let record else { return .refused(.noRecord) }
         guard let host, host.id.text == record.host else { return .refused(.noRecord) }
+        if action.decides, let n = record.approval?.n,
+           records?.isResolved(host: record.host, session: record.session, n: n) == true {
+            return .refused(.resolved)
+        }
         let entry: OutboxEntry
         do {
             entry = try OutboxEntry(
                 command: command, host: record.host, session: record.session,
                 summary: Self.summary(action, record: record), approval: action.decides ? record.approval?.n : nil)
+            // One that no channel takes would hold up those after it: never kept.
+            guard entry.json.count <= Channel.maxPlaintext else { return .refused(.tooLong) }
             guard try outbox.add(entry) else { return .refused(.answered) }
         } catch {
             return .notKept(why: "cannot keep the command: \(error)")
@@ -196,5 +210,5 @@ public struct ActionSender: Sendable {
 
 extension AlertAction {
     /// A decision on an approval.
-    var decides: Bool { self == .allow || self == .allowSession || self == .deny }
+    public var decides: Bool { self == .allow || self == .allowSession || self == .deny }
 }

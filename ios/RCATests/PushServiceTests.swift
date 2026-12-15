@@ -706,6 +706,8 @@ nonisolated final class LoopbackDaemon: Sendable {
     /// Per channel: the messages the device sent, and whether the channel has ended.
     final class Channels: Sendable {
         let list = Mutex<[(messages: [[String: JSONValue]], ended: Bool)]>([])
+        /// `push.prefs` results still to send without the preferences stored.
+        let barePrefs = Mutex(0)
         func withLock<R>(_ body: (inout [(messages: [[String: JSONValue]], ended: Bool)]) -> R) -> R {
             list.withLock { body(&$0) }
         }
@@ -717,9 +719,10 @@ nonisolated final class LoopbackDaemon: Sendable {
     /// `afterCaughtUp` right after `caught_up`.
     init(
         hostKey: P256.Signing.PrivateKey, device: P256.Signing.PublicKey, welcome: Data, answering: Bool = false,
-        afterCaughtUp: [Data] = []
+        afterCaughtUp: [Data] = [], barePrefs: Int = 0
     ) async throws {
         self.welcome = welcome
+        channels.barePrefs.withLock { $0 = barePrefs }
         let params = NWParameters.tcp
         params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         listener = try NWListener(using: params)
@@ -779,7 +782,14 @@ nonisolated final class LoopbackDaemon: Sendable {
                 }
                 if answering, message["t"] == .string("cmd"), case .string(let id)? = message["id"] {
                     var result: [String: JSONValue] = ["t": .string("result"), "id": .string(id), "ok": .bool(true)]
-                    if let prefs = message["prefs"] { result["data"] = .object(["prefs": prefs]) }
+                    if let prefs = message["prefs"] {
+                        let bare = channels.barePrefs.withLock { n -> Bool in
+                            guard n > 0 else { return false }
+                            n -= 1
+                            return true
+                        }
+                        if !bare { result["data"] = .object(["prefs": prefs]) }
+                    }
                     send(nw, try channel.seal(JSONEncoder().encode(result)))
                 }
             }

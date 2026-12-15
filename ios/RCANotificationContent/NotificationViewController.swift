@@ -13,23 +13,44 @@ final class NotificationViewController: UIViewController, UNNotificationContentE
 
     func didReceive(_ notification: UNNotification) {
         let content = notification.request.content
+        // Open only, until the shared files are read (off the main thread).
+        extensionContext?.notificationActions = [AlertAction.open.notificationAction]
+        let key = AlertRecords.key(userInfo: content.userInfo)
+        let (title, subtitle, body) = (content.title, content.subtitle, content.body)
+        Task { [weak self] in
+            let (record, actions) = await Task.detached(priority: .userInitiated) {
+                Self.actions(key: key, title: title, subtitle: subtitle, body: body)
+            }.value
+            guard let self else { return }
+            self.extensionContext?.notificationActions = actions.map(\.notificationAction)
+            self.show(ApprovalDetail(title: title, text: body, approval: record?.approval) { [weak self] in
+                self?.extensionContext?.performNotificationDefaultAction()
+            })
+        }
+    }
+
+    /// The verified record the notification shows, and the actions it allows now.
+    nonisolated private static func actions(
+        key: String?, title: String, subtitle: String, body: String
+    ) -> (AlertRecord?, [AlertAction]) {
+        let records = AlertRecords(directory: SharedPaths.alerts)
         // Only the record the extension showed: a payload of a verified alert under other
         // text offers nothing.
-        let record = AlertRecords.key(userInfo: content.userInfo)
-            .flatMap { AlertRecords(directory: SharedPaths.alerts).get($0) }
-            .flatMap { $0.isShown(title: content.title, subtitle: content.subtitle, body: content.body) ? $0 : nil }
+        let record = key
+            .flatMap { records.get($0) }
+            .flatMap { $0.isShown(title: title, subtitle: subtitle, body: body) ? $0 : nil }
         // Answered from this device already (from this alert, or one sent again for the
-        // same request): Open only.
-        let answered = record.flatMap { r in
-            r.approval.map { Outbox(url: SharedPaths.outbox).answered(host: r.host, session: r.session, n: $0.n) }
+        // same request), or known to be resolved: Open only.
+        let done = record.flatMap { r in
+            r.approval.map {
+                records.isResolved(host: r.host, session: r.session, n: $0.n)
+                    || Outbox(url: SharedPaths.outbox).answered(host: r.host, session: r.session, n: $0.n)
+            }
         } ?? false
-        let actions = answered ? [AlertAction.open] : AlertAction.offered(
+        let actions = done ? [AlertAction.open] : AlertAction.offered(
             for: record, approvalsOpenApp: SharedPaths.defaults.bool(forKey: SharedPaths.faceIDForApprovals),
             nowMS: Date.now.unixMilliseconds)
-        extensionContext?.notificationActions = actions.map(\.notificationAction)
-        show(ApprovalDetail(title: content.title, text: content.body, approval: record?.approval) { [weak self] in
-            self?.extensionContext?.performNotificationDefaultAction()
-        })
+        return (record, actions)
     }
 
     private func show(_ detail: ApprovalDetail) {

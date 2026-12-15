@@ -48,6 +48,8 @@ final class HostConnection: Identifiable {
     var outboxSettled: ((OutboxEntry, CommandResult) -> Void)?
     /// Whether the app is in the foreground: the host is told after `caught_up`.
     var foreground: (() -> Bool)?
+    /// An approval of a session was resolved: a notification of it can't answer it again.
+    var approvalResolved: ((String, Int64) -> Void)?
     typealias Connect = (PairedHost, DeviceKeys, Hello, @escaping @Sendable (InternetProgress) -> Void) async throws(
         ConnectionError
     ) -> ChannelSession.Connected
@@ -74,8 +76,9 @@ final class HostConnection: Identifiable {
 
     /// How long a command waits for its result.
     private static let resultTimeout: Duration = .seconds(30)
-    /// How long a channel may take to tell the host the app left the foreground.
-    private static let drainTime: Duration = .seconds(2)
+    /// How long a closing channel may take to tell the host the app left the foreground,
+    /// and to send the outbox and read its results.
+    private static let drainTime: Duration = .seconds(5)
     /// An address the host hasn't acknowledged is offered again this often over a channel.
     private static let offerAgain: Duration = .seconds(300)
     private var offering = false
@@ -83,6 +86,10 @@ final class HostConnection: Identifiable {
     /// The outbox changed during a flush: another one follows.
     private var flushAgain = false
     private var sendingPrefs = false
+    /// Preferences the host didn't confirm (no result, or none it stored) go again after
+    /// this, doubling, while the channel is up.
+    private var prefsRetry: Duration = .seconds(2)
+    private var prefsRetryTask: Task<Void, Never>?
     /// The generation whose channel is telling the host the app left the foreground: its
     /// reader stays (ignoring what comes) until that is written, as stopping it closes the
     /// channel.
@@ -126,6 +133,8 @@ final class HostConnection: Identifiable {
     func stop() -> Task<Void, Never>? {
         wanted = false
         lastSend = nil
+        prefsRetryTask?.cancel()
+        prefsRetry = .seconds(2)
         let reader = loop
         loop = nil
         var closing: Task<Void, Never>?
@@ -133,10 +142,24 @@ final class HostConnection: Identifiable {
             // Alerts reach the device again once the host has this (or the channel closed).
             let drained = generation
             draining = drained
+            let outbox = outbox
+            let host = id
             closing = Task {
                 await withDeadline(Self.drainTime, fallback: ()) {
                     try? await session.send(Command(.appState(foreground: false)))
+                    // Commands from notifications still waiting (a decision behind another
+                    // send, say) go too: their results are read until the channel closes.
+                    let due: () -> [OutboxEntry] = {
+                        outbox?.entries(host: host).filter { !$0.stale(nowMS: Date.now.unixMilliseconds) } ?? []
+                    }
+                    for entry in due() where entry.json.count <= Channel.maxPlaintext {
+                        guard (try? await session.send(json: entry.json)) != nil else { break }
+                        if entry.pushed == nil { try? outbox?.pushed(entry.commandID, nowMS: Date.now.unixMilliseconds) }
+                    }
                     try? await session.flush()
+                    while !due().isEmpty, !Task.isCancelled {
+                        try? await Task.sleep(for: .milliseconds(100))
+                    }
                 }
                 reader?.cancel()
                 await session.close()
@@ -401,6 +424,7 @@ final class HostConnection: Identifiable {
                 sessions[e.s] = model
             }
             sessions[e.s]?.apply(e, live: !replaying)
+            if case .approvalResolved(let n, _, _) = e.body { approvalResolved?(e.s, n) }
         case .caughtUp:
             replaying = false
             // The host counts the app as showing events from here: said at once (a channel
@@ -552,6 +576,13 @@ final class HostConnection: Identifiable {
                     settled(commandID, try await send(json: current, id: commandID, written: written))
                 } catch is Skipped {
                     continue
+                } catch ConnectionError.channel(.tooLarge) {
+                    // No channel takes it: it is taken out, and the user told, so it doesn't
+                    // hold up the rest.
+                    settled(commandID, CommandResult(
+                        commandID: commandID, ok: false, code: "too_large",
+                        message: String(localized: "too long to send")))
+                    continue
                 } catch {
                     // The channel ended, or no result came: the rest wait for the next flush.
                     Log.shared.add("host \(id.prefix(6)): outbox not sent: \(error)")
@@ -612,10 +643,30 @@ final class HostConnection: Identifiable {
                     else { return nil }
                     return try? JSONDecoder().decode(NotificationPrefs.self, from: json)
                 }
-                self?.preferencesStored?(stored ?? wanted)
+                guard let stored else {
+                    Log.shared.add("the Mac didn't say which notification preferences it stored")
+                    self?.retryPreferences()
+                    return
+                }
+                self?.prefsRetry = .seconds(2)
+                self?.preferencesStored?(stored)
             } catch {
                 Log.shared.add("cannot give the Mac the notification preferences: \(error)")
+                self?.retryPreferences()
             }
+        }
+    }
+
+    /// Sends the preferences again after a while, on the same channel, with backoff.
+    private func retryPreferences() {
+        let generation = generation
+        let delay = prefsRetry
+        prefsRetry = min(prefsRetry * 2, .seconds(60))
+        prefsRetryTask?.cancel()
+        prefsRetryTask = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard let self, !Task.isCancelled, self.generation == generation, state == .online else { return }
+            sendPreferences(always: true)
         }
     }
 

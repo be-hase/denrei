@@ -68,7 +68,11 @@ struct ApprovalCard: View {
                 .frame(maxHeight: 260)
                 .fixedSize(horizontal: false, vertical: true)
                 if agent == .claude, approval.options.contains(.allowSession) {
-                    SessionRulesText(rules: approval.sessionRules)
+                    SessionRulesText(rules: approval.sessionRules, partial: approval.sessionRulesPartial)
+                }
+                if !approval.exactNumbers {
+                    Text("A number in this request can't be shown exactly as the Mac sent it. Answer it at the Mac, or deny it.")
+                        .font(.caption).foregroundStyle(.orange)
                 }
                 if !showsInputByDefault {
                     Button(showInput ? "Hide the full input" : "Show the full input") { showInput.toggle() }
@@ -94,11 +98,13 @@ struct ApprovalCard: View {
                             Button("Allow for this session") { send(.allowSession, nil) }
                                 .buttonStyle(.bordered)
                                 // Not next to a rule that can't be shown exactly (masked).
-                                .disabled(!SessionRules.allKnown(approval.sessionRules))
+                                .disabled(!SessionRules.allKnown(approval.sessionRules) || approval.sessionRulesPartial
+                                          || !approval.exactNumbers)
                         }
                         if approval.options.contains(.allow) {
                             Button("Allow") { send(.allow, nil) }
                                 .buttonStyle(.borderedProminent)
+                                .disabled(!approval.exactNumbers)
                         }
                     }
                 }
@@ -142,11 +148,15 @@ struct ApprovalCard: View {
 /// What Allow for this session grants besides this request (Claude's suggested rules).
 struct SessionRulesText: View {
     let rules: JSONValue?
+    /// Masking changed them: not all of what they grant is shown.
+    var partial = false
 
     var body: some View {
         let lines = SessionRules.lines(rules)
         Group {
-            if lines.isEmpty {
+            if partial {
+                Text("Allow for this session would also add rules that masking changed, so they can't be shown in full here: \(lines.joined(separator: "; ")). Answer at the Mac to grant them.")
+            } else if lines.isEmpty {
                 Text("Allow for this session adds no rule here: it allows this request only.")
             } else if !SessionRules.allKnown(rules) {
                 Text("Allow for this session would also change rules that can't be shown in full here: \(lines.joined(separator: "; ")). Answer at the Mac to grant them.")

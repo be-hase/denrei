@@ -15,6 +15,9 @@ final class AppModel: PushHosts {
     var pendingLink: String?
     /// A host to show, such as one just paired.
     var openHost: String?
+    /// A session to show, from a notification: its host's sessions open it once it is
+    /// listed, showing until then what the notification's verified record holds.
+    var openSession: OpenTarget?
     /// APNs, the gateway binding and the push addresses.
     let push: PushService
     /// Notifications: the permission, the actions and the device outbox.
@@ -224,6 +227,9 @@ final class AppModel: PushHosts {
             guard let self else { return }
             Task { await self.notifier.settled(entry, result) }
         }
+        connection.approvalResolved = { [weak self, id = connection.id] session, n in
+            self?.notifier.resolved(host: id, session: session, n: n)
+        }
         connection.foreground = { [weak self] in
             guard let self else { return false }
             return shown && !locked
@@ -266,5 +272,32 @@ final class BackgroundTask {
         guard id != .invalid else { return }
         UIApplication.shared.endBackgroundTask(id)
         id = .invalid
+    }
+}
+
+/// A session that a notification opens: from the verified record of an alert, or from a
+/// notification this app posted about one.
+struct OpenTarget: Equatable {
+    var host: String
+    var session: String
+    /// What the alert showed, to show until the Mac's own state is in.
+    var record: AlertRecord?
+
+    private static let key = "rca-open"
+
+    var userInfo: [AnyHashable: Any] { [Self.key: ["host": host, "session": session]] }
+
+    init(host: String, session: String, record: AlertRecord? = nil) {
+        self.host = host
+        self.session = session
+        self.record = record
+    }
+
+    /// From a notification this app posted (local notifications only carry what it set).
+    init?(userInfo: [AnyHashable: Any]) {
+        guard let fields = userInfo[Self.key] as? [String: String], let host = fields["host"],
+              let session = fields["session"]
+        else { return nil }
+        self.init(host: host, session: session)
     }
 }

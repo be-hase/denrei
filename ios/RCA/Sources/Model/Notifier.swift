@@ -80,12 +80,20 @@ final class Notifier {
             Log.shared.add("notification action: the notification doesn't show what was verified")
             return
         }
+        // Face ID for approvals may have been turned on after the notification showed its
+        // buttons: then nothing is sent, and the request is answered in the app.
+        if action.decides, SharedPaths.defaults.bool(forKey: SharedPaths.faceIDForApprovals) {
+            Log.shared.add("notification action: approvals need Face ID; not sent")
+            await tell(String(localized: "Not sent: approvals are answered in rca, with Face ID. Tap to open the request."),
+                       id: UUIDv7.make(), opening: record)
+            return
+        }
         guard let keys = try? model.deviceKeys(), let post = model.push.actionPost else {
             Log.shared.add("notification action: no device keys or gateway")
             await tell(String(localized: "Not sent — open rca to retry"), id: UUIDv7.make())
             return
         }
-        let sender = ActionSender(outbox: outbox, post: post)
+        let sender = ActionSender(outbox: outbox, records: records, post: post)
         let outcome = await sender.act(action, record: record, text: text, host: model.host(record.host)?.host, keys: keys)
         switch outcome {
         case .sent(let id):
@@ -97,15 +105,24 @@ final class Notifier {
             await tell(String(localized: "Not sent — open rca to retry"), id: id)
         case .notKept(let why):
             Log.shared.add("notification action: \(action.rawValue) not kept: \(why)")
-            await tell(String(localized: "Not sent — try again"), id: UUIDv7.make())
+            await tell(String(localized: "Not sent: the outbox can't take it. Open rca to send it there."),
+                       id: UUIDv7.make(), opening: record)
         case .tooLarge(let id):
             Log.shared.add("notification action: \(action.rawValue) too large for a push")
             guard waits(id), !sendsNow(id, record.host, model) else { return }
             await tell(String(localized: "Too long to send from a notification — open rca to send it"), id: id)
         case .refused(let why):
             Log.shared.add("notification action: \(action.rawValue) refused: \(why)")
-            if why == .expired {
+            switch why {
+            case .expired:
                 await tell(String(localized: "Not sent: the request went back to the Mac"), id: UUIDv7.make())
+            case .resolved:
+                await tell(String(localized: "Not sent: the request is no longer open"), id: UUIDv7.make())
+            case .tooLong:
+                await tell(String(localized: "Not sent: too long. Open rca to write it there."), id: UUIDv7.make(),
+                           opening: record)
+            default:
+                break
             }
         }
     }
@@ -129,12 +146,13 @@ final class Notifier {
         return true
     }
 
-    /// A local notification about an action.
-    private func tell(_ text: String, id: String) async {
+    /// A local notification about an action; a tap on it opens `opening`'s session.
+    private func tell(_ text: String, id: String, opening: AlertRecord? = nil) async {
         guard let center else { return }
         let content = UNMutableNotificationContent()
         content.title = "rca"
         content.body = text
+        if let opening { content.userInfo = OpenTarget(host: opening.host, session: opening.session).userInfo }
         do {
             try await center.add(UNNotificationRequest(identifier: "rca.outbox.\(id)", content: content, trigger: nil))
         } catch {
@@ -142,21 +160,51 @@ final class Notifier {
         }
     }
 
+    /// Approval `n` of `session` was resolved: a notification still showing it offers only
+    /// Open, and an action on it isn't sent.
+    func resolved(host: String, session: String, n: Int64) {
+        let records = records
+        Task.detached(priority: .utility) { records.markResolved(host: host, session: session, n: n) }
+    }
+
+    /// The session a tapped notification opens: the verified record's, when the
+    /// notification shows it; one this app posted names its own.
+    func target(of content: UNNotificationContent) -> OpenTarget? {
+        if PushPayload(content.userInfo) == nil { return OpenTarget(userInfo: content.userInfo) }
+        guard let record = AlertRecords.key(userInfo: content.userInfo).flatMap(records.get),
+              record.isShown(title: content.title, subtitle: content.subtitle, body: content.body)
+        else { return nil }
+        return OpenTarget(host: record.host, session: record.session, record: record)
+    }
+
     // MARK: The outbox, for the user
 
     /// The commands for `host` that the Mac hasn't confirmed.
-    func waiting(host: String) -> [OutboxEntry] { outbox.entries(host: host) }
+    func waiting(host: String) -> [OutboxEntry] { waitingEntries.filter { $0.host == host } }
 
-    func discard(_ entry: OutboxEntry) {
-        _ = try? outbox.remove(entry.commandID)
+    /// The outbox as last read, off the main thread (`refreshOutbox`).
+    private(set) var waitingEntries: [OutboxEntry] = []
+
+    /// Reads the outbox again, off the main thread.
+    func refreshOutbox() async {
+        let outbox = outbox
+        waitingEntries = await Task.detached(priority: .utility) { outbox.entries }.value
+    }
+
+    func discard(_ entry: OutboxEntry) async {
+        let outbox = outbox
+        await Task.detached(priority: .userInitiated) { _ = try? outbox.remove(entry.commandID) }.value
+        await refreshOutbox()
     }
 
     /// Sends a stale command again, as of now: a decision with Face ID, when the user wants
     /// it for approvals.
     func sendAgain(_ entry: OutboxEntry, via connection: HostConnection?) async {
         if entry.approval != nil, !(await AppLock.confirmApproval()) { return }
-        _ = try? outbox.renew(entry.commandID, nowMS: Date.now.unixMilliseconds)
+        let outbox = outbox
+        await Task.detached(priority: .userInitiated) { _ = try? outbox.renew(entry.commandID, nowMS: Date.now.unixMilliseconds) }.value
         connection?.flushOutbox()
+        await refreshOutbox()
     }
 
     /// The Mac answered a command sent from a notification with a refusal, or with a

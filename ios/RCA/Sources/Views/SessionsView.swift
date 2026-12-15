@@ -4,6 +4,7 @@ import SwiftUI
 /// The sessions of one Mac, by section.
 struct SessionsView: View {
     let host: HostConnection
+    @Environment(AppModel.self) private var model
     @State private var renaming: SessionModel?
     @State private var newLabel = ""
     @State private var showClosed = false
@@ -12,11 +13,24 @@ struct SessionsView: View {
     @State private var info: String?
     @State private var opened: SessionModel?
 
+    /// Opens the session a notification named, once it is listed.
+    private func openTarget() {
+        guard let target = model.openSession, target.host == host.id, let s = host.sessions[target.session] else { return }
+        model.openSession = nil
+        opened = s
+    }
+
     var body: some View {
         List {
             if host.state != .online {
                 Section {
                     StateLabel(host: host).foregroundStyle(.secondary)
+                }
+            }
+            if let target = model.openSession, target.host == host.id, let record = target.record {
+                // Opened from a notification: what it showed, until the Mac lists the session.
+                Section("From the notification") {
+                    AlertPreview(record: record)
                 }
             }
             OutboxSection(host: host)
@@ -67,7 +81,9 @@ struct SessionsView: View {
         .navigationDestination(item: $opened) { s in
             SessionView(host: host, session: s)
         }
+        .onChange(of: model.openSession, initial: true) { _, _ in openTarget() }
         .onChange(of: host.sessions.count) { _, _ in
+            openTarget()
             #if DEBUG
             // For trying the app in the simulator: open the first session.
             if opened == nil, ProcessInfo.processInfo.environment["RCA_OPEN_SESSION"] != nil {
@@ -182,7 +198,7 @@ private struct OutboxSection: View {
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         .swipeActions {
-                            Button("Discard", role: .destructive) { model.notifier.discard(entry) }
+                            Button("Discard", role: .destructive) { Task { await model.notifier.discard(entry) } }
                             if stale, entry.renewable(nowMS: context.date.unixMilliseconds) {
                                 Button("Send Again") { Task { await model.notifier.sendAgain(entry, via: host) } }
                             }
@@ -190,6 +206,34 @@ private struct OutboxSection: View {
                     }
                 }
             }
+        }
+        .task {
+            // Read off the main thread, every few seconds while shown.
+            while !Task.isCancelled {
+                await model.notifier.refreshOutbox()
+                try? await Task.sleep(for: .seconds(5))
+            }
+        }
+    }
+}
+
+/// What an alert showed, from its verified record: read only.
+private struct AlertPreview: View {
+    let record: AlertRecord
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(record.title).font(.headline)
+            Text(record.body)
+            if let approval = record.approval {
+                if let command = approval.command {
+                    Text(command).font(.system(.footnote, design: .monospaced)).textSelection(.enabled)
+                } else {
+                    Text(approval.summary).font(.footnote)
+                }
+            }
+            Text("The session opens once the Mac has sent its current state; answer it there.")
+                .font(.caption).foregroundStyle(.secondary)
         }
     }
 }

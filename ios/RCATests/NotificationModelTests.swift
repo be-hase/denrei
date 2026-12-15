@@ -132,6 +132,64 @@ struct NotificationModelTests {
         #expect(daemon.commands(on: 0, op: "push.prefs").count == 1)
     }
 
+    @Test func preferencesTheMacDidntConfirmGoAgain() async throws {
+        let hosts = FakeHosts()
+        let daemon = try await LoopbackDaemon(
+            hostKey: hosts.hostKey, device: hosts.device.signing.publicKey, welcome: welcome, answering: true, barePrefs: 1)
+        var wanted = NotificationPrefs()
+        wanted.turn = .all
+        var stored: NotificationPrefs?
+        hosts.connection.preferences = { (wanted, stored) }
+        hosts.connection.preferencesStored = { stored = $0 }
+        connected(hosts, daemon)
+        hosts.connection.start()
+        defer { hosts.connection.stop() }
+        // An ok without the preferences stored isn't taken as stored: they go again.
+        #expect(await eventually { stored == wanted })
+        #expect(daemon.commands(on: 0, op: "push.prefs").count == 2)
+    }
+
+    @Test func leavingTheForegroundSendsWhatWaitsInTheOutbox() async throws {
+        let hosts = FakeHosts()
+        let daemon = try await LoopbackDaemon(
+            hostKey: hosts.hostKey, device: hosts.device.signing.publicKey, welcome: welcome, answering: true)
+        let outbox = Outbox(url: dir.appending(path: "outbox.json"))
+        hosts.connection.outbox = outbox
+        connected(hosts, daemon)
+        hosts.connection.start()
+        #expect(await eventually { daemon.commands(on: 0, op: "app.state").count == 1 })
+        // Arrived while the channel was up, not sent yet.
+        #expect(try outbox.add(entry("late", host: hosts.connection.id, createdMS: Date.now.unixMilliseconds, n: 4)))
+        await hosts.connection.stop()?.value
+        let states = daemon.commands(on: 0, op: "app.state").map { $0["foreground"] }
+        #expect(states == [.bool(true), .bool(false)])
+        #expect(daemon.commands(on: 0, op: "approval.decide").first?["command_id"] == .string("late"))
+        #expect(outbox.entries.isEmpty)
+    }
+
+    @Test func aCommandTooLongForAChannelDoesntHoldUpTheRest() async throws {
+        let hosts = FakeHosts()
+        let daemon = try await LoopbackDaemon(
+            hostKey: hosts.hostKey, device: hosts.device.signing.publicKey, welcome: welcome, answering: true)
+        let outbox = Outbox(url: dir.appending(path: "outbox.json"))
+        let now = Date.now.unixMilliseconds
+        let long = Command(
+            .approvalDecide(session: "claude:1", n: 3, decision: .deny, reason: String(repeating: "x", count: 300_000),
+                            digest: "ZGlnZXN0"),
+            id: "long", commandID: "long", sentAt: Date(timeIntervalSince1970: TimeInterval(now) / 1000))
+        #expect(try outbox.add(OutboxEntry(command: long, host: hosts.connection.id, session: "claude:1", summary: "Deny Bash", approval: 3)))
+        #expect(try outbox.add(entry("next", host: hosts.connection.id, createdMS: now, n: 4)))
+        var told: [(String, CommandResult)] = []
+        hosts.connection.outbox = outbox
+        hosts.connection.outboxSettled = { entry, result in told.append((entry.commandID, result)) }
+        connected(hosts, daemon)
+        hosts.connection.start()
+        defer { hosts.connection.stop() }
+        #expect(await eventually { outbox.entries.isEmpty })
+        #expect(daemon.commands(on: 0, op: "approval.decide").map { $0["command_id"] } == [.string("next")])
+        #expect(told.map(\.0) == ["long"] && told.first?.1.code == "too_large")
+    }
+
     @Test func quietHoursGoInTheCurrentOffset() {
         let defaults = UserDefaults(suiteName: "rca-test-\(UUID().uuidString)")!
         let settings = Settings(defaults: defaults)

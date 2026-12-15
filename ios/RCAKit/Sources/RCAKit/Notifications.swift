@@ -34,6 +34,12 @@ public struct AlertContent: Sendable {
     public var epoch: Int64?
     public var gen: Int64?
     public var running: Bool
+    /// `approval` and `approval.resolved`: the request's number and the event's `seq`, also
+    /// when the event was dropped to fit.
+    public var n: Int64?
+    public var seq: Int64?
+    /// Every number in the alert reads back as written: what is shown is what was sent.
+    public var exactNumbers: Bool
 
     /// Longest title and body shown: the daemon composes them shorter.
     static let maxTitle = 200
@@ -61,6 +67,24 @@ public struct AlertContent: Sendable {
         epoch = message.epoch
         gen = message.gen
         running = message.running ?? false
+        // The place of an approval alert, which must agree with its event when it has one.
+        var n = message.n
+        var seq = message.seq
+        if let event {
+            let eventN: Int64? = switch (kind, event.body) {
+            case (.approval, .approvalRequested(let a)): a.n
+            case (.approvalResolved, .approvalResolved(let n, _, _)): n
+            default: nil
+            }
+            if kind == .approval || kind == .approvalResolved {
+                guard let eventN, n == nil || n == eventN, seq == nil || seq == event.seq else { return nil }
+                n = eventN
+                seq = event.seq
+            }
+        }
+        self.n = n
+        self.seq = seq
+        exactNumbers = JSONNumbers.exact(json)
     }
 
     /// Whether `t` names an alert (rather than a signaling message).
@@ -88,9 +112,11 @@ public struct AlertContent: Sendable {
         let epoch: Int64?
         let gen: Int64?
         let running: Bool?
+        let n: Int64?
+        let seq: Int64?
 
         enum CodingKeys: String, CodingKey {
-            case t, id, kind, s, agent, label, dir, level, title, body, event, complete, epoch, gen, running
+            case t, id, kind, s, agent, label, dir, level, title, body, event, complete, epoch, gen, running, n, seq
         }
 
         init(from decoder: any Decoder) throws {
@@ -111,6 +137,8 @@ public struct AlertContent: Sendable {
             epoch = try? c.decodeIfPresent(Int64.self, forKey: .epoch)
             gen = try? c.decodeIfPresent(Int64.self, forKey: .gen)
             running = try? c.decodeIfPresent(Bool.self, forKey: .running)
+            n = try? c.decodeIfPresent(Int64.self, forKey: .n)
+            seq = try? c.decodeIfPresent(Int64.self, forKey: .seq)
         }
     }
 }
@@ -153,6 +181,8 @@ public struct AlertRecord: Codable, Sendable, Equatable {
         public var input: JSONValue
         /// What Allow for this session adds (Claude), if anything.
         public var sessionRules: JSONValue?
+        /// Masking changed the session rules.
+        public var sessionRulesPartial: Bool?
         public var digest: String
         public var diff: String?
         /// The diff doesn't show the whole change.
@@ -169,6 +199,7 @@ public struct AlertRecord: Codable, Sendable, Equatable {
         enum CodingKeys: String, CodingKey {
             case n, tool, summary, input, digest, diff, command, cwd, options, complete
             case sessionRules = "session_rules"
+            case sessionRulesPartial = "session_rules_partial"
             case diffPartial = "diff_partial"
             case waitUntil = "wait_until"
         }
@@ -254,11 +285,14 @@ public enum AlertPlan {
                 p.category = AlertCategory.approvalOpen
                 return p
             }
-            // All of it is here and shown: what Allow would allow.
-            let complete = alert.complete && request.displayable && !request.diffPartial
+            // All of it is here and shown as sent: what Allow would allow.
+            let complete = alert.complete && request.displayable && !request.diffPartial && !request.sessionRulesPartial
+                && alert.exactNumbers
             record.approval = AlertRecord.Approval(
                 n: request.n, tool: request.tool, summary: request.summary, input: request.input,
-                sessionRules: request.sessionRules, digest: digest, diff: request.diff, diffPartial: request.diffPartial, command: request.command, cwd: request.cwd, options: request.options,
+                sessionRules: request.sessionRules, sessionRulesPartial: request.sessionRulesPartial, digest: digest,
+                diff: request.diff, diffPartial: request.diffPartial, command: request.command, cwd: request.cwd,
+                options: request.options,
                 waitUntil: request.waitUntil,
                 complete: complete)
             p.record = record
@@ -324,6 +358,25 @@ public struct AlertRecords: Sendable {
         return true
     }
 
+    /// Notes that approval `n` of `session` is no longer open: answered from this device or
+    /// elsewhere, as a withdrawal or the app's channel said. Kept as long as records are,
+    /// apart from the outbox, whose entry goes once the Mac confirms it.
+    public func markResolved(host: String, session: String, n: Int64) {
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let fd = open(resolvedURL(host: host, session: session, n: n).path(percentEncoded: false),
+                      O_CREAT | O_WRONLY | O_CLOEXEC, 0o600)
+        if fd >= 0 { close(fd) }
+    }
+
+    /// Whether approval `n` of `session` is known to be no longer open.
+    public func isResolved(host: String, session: String, n: Int64) -> Bool {
+        FileManager.default.fileExists(atPath: resolvedURL(host: host, session: session, n: n).path(percentEncoded: false))
+    }
+
+    private func resolvedURL(host: String, session: String, n: Int64) -> URL {
+        directory.appending(path: "\(Self.key(sealed: Data("\(host)\n\(session)\n\(n)\nresolved".utf8))).done")
+    }
+
     /// The latest approval alert, or its withdrawal, shown for a session (they share the
     /// collapse id `appr:`), with the record its actions act on.
     public struct Latest: Codable, Sendable, Equatable {
@@ -371,7 +424,10 @@ public struct AlertRecords: Sendable {
         return try body()
     }
 
-    /// Stores `record` under `key`, unless one is there already (the same payload again).
+    /// Stores `record` under `key`, unless a valid one is there already (the same payload
+    /// again). It is written in full aside, then linked into place, which never replaces a
+    /// file: a reader finds a whole record or none. One there that can't be read (left by an
+    /// interrupted write before this) is replaced.
     public func put(_ record: AlertRecord, key: String) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         // What a Mac sent this device stays on it: out of backups.
@@ -381,19 +437,18 @@ public struct AlertRecords: Sendable {
         try? dir.setResourceValues(values)
         let data = try JSONEncoder().encode(record)
         let path = url(key).path(percentEncoded: false)
-        let fd = open(path, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0o600)
-        if fd < 0, errno == EEXIST { return }
-        guard fd >= 0 else { throw CocoaError(.fileWriteUnknown) }
-        defer { close(fd) }
-        let written = data.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
-        guard written == data.count else {
-            unlink(path)
-            throw CocoaError(.fileWriteUnknown)
-        }
+        let temp = directory.appending(path: ".\(key).\(UUID().uuidString).tmp")
         #if os(iOS)
-        try? FileManager.default.setAttributes(
-            [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: path)
+        try data.write(to: temp, options: [.withoutOverwriting, .completeFileProtectionUntilFirstUserAuthentication])
+        #else
+        try data.write(to: temp, options: .withoutOverwriting)
         #endif
+        let tempPath = temp.path(percentEncoded: false)
+        defer { unlink(tempPath) }
+        if link(tempPath, path) == 0 { return }
+        guard errno == EEXIST else { throw CocoaError(.fileWriteUnknown) }
+        if get(key) != nil { return }
+        guard rename(tempPath, path) == 0 else { throw CocoaError(.fileWriteUnknown) }
     }
 
     public func get(_ key: String) -> AlertRecord? {
@@ -408,7 +463,7 @@ public struct AlertRecords: Sendable {
         guard let urls = try? files.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.contentModificationDateKey])
         else { return }
         let cutoff = Date(timeIntervalSince1970: TimeInterval(now) - TimeInterval(Self.lifetime))
-        for url in urls where ["json", "seen", "latest"].contains(url.pathExtension) {
+        for url in urls where ["json", "seen", "latest", "done", "tmp"].contains(url.pathExtension) {
             let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
             if let date, date < cutoff { try? files.removeItem(at: url) }
         }
@@ -500,12 +555,14 @@ public struct AlertReceiver {
         switch opened(userInfo, now: now) {
         case .done(let outcome):
             deliver(outcome)
-        case let .ordered(alert, host, presentation, key, order):
-            let delivered: Void? = records.locked { deliver(ordered(alert, host: host, presentation, key: key, order: order)) }
+        case let .ordered(alert, host, presentation, key, order, replay):
+            let delivered: Void? = records.locked {
+                deliver(ordered(alert, host: host, presentation, key: key, order: order, replay: replay))
+            }
             if delivered == nil {
                 // Out of order for all it can tell: shown quietly, with nothing to act on
                 // (an approval opens the app), and the order left as it was.
-                var p = presentation
+                var p = replay ? AlertPresentation.generic : presentation
                 p.category = presentation.record?.approval != nil ? AlertCategory.approvalOpen : nil
                 p.record = nil
                 p.sound = false
@@ -517,7 +574,10 @@ public struct AlertReceiver {
 
     private enum Step {
         case done(Outcome)
-        case ordered(AlertContent, host: String, AlertPresentation, key: String, order: (n: Int64, seq: Int64))
+        /// A session's approval alert or withdrawal: shown in its order. `replay`: one seen
+        /// before, or too old to tell, which only shows the latest again.
+        case ordered(
+            AlertContent, host: String, AlertPresentation, key: String, order: (n: Int64, seq: Int64), replay: Bool)
     }
 
     /// Opens and checks the alert, and what it shows; an approval alert's order is left
@@ -535,19 +595,28 @@ public struct AlertReceiver {
         }
         guard AlertContent.isAlert(json: json) else { return .done(.signaling) }
         guard let alert = AlertContent(json: json) else { return generic("an alert that can't be read") }
-        // Ids are remembered for a day: an older alert, replayed, would show again.
-        if let at = alert.event?.at, at < 0 || UInt64(at / 1000) + SeenAlerts.maxAge < now {
-            return generic("an alert from long ago")
+        let presentation = AlertPlan.present(alert, host: host.id, now: now, approvalsOpenApp: approvalsOpenApp)
+        let key = AlertRecords.key(sealed: sealed)
+        let order = Self.approvalOrder(alert)
+        // Under the same collapse id as the right notification, a replay mustn't show its
+        // own text: one of the session's approval alerts shows the latest again instead.
+        func replay(_ why: String) -> Step {
+            guard let order else { return generic(why) }
+            return .ordered(alert, host: host.id.text, presentation, key: key, order: order, replay: true)
+        }
+        // Ids are remembered for a day: an older alert, replayed, would show again. A
+        // withdrawal may come long after its event (tried again while the gateway was out
+        // of reach), and is judged by its order alone.
+        if alert.kind != .approvalResolved, let at = alert.event?.at, at < 0 || UInt64(at / 1000) + SeenAlerts.maxAge < now {
+            return replay("an alert from long ago")
         }
         do {
-            guard try seen.accept(alert.id, now: now) else { return generic("an alert seen before") }
+            guard try seen.accept(alert.id, now: now) else { return replay("an alert seen before") }
         } catch {
             return generic("cannot keep the alert's id: \(error)")
         }
-        let presentation = AlertPlan.present(alert, host: host.id, now: now, approvalsOpenApp: approvalsOpenApp)
-        let key = AlertRecords.key(sealed: sealed)
-        guard let order = Self.approvalOrder(alert) else { return .done(.alert(file(presentation, key: key), key: key)) }
-        return .ordered(alert, host: host.id.text, presentation, key: key, order: order)
+        guard let order else { return .done(.alert(file(presentation, key: key), key: key)) }
+        return .ordered(alert, host: host.id.text, presentation, key: key, order: order, replay: false)
     }
 
     /// The session's approval alerts share a collapse id, and APNs keeps no order: one about
@@ -555,10 +624,12 @@ public struct AlertReceiver {
     /// newer approval. Then the latest one shows again, quietly, with its actions on its
     /// verified record (filed under this payload too).
     private func ordered(
-        _ alert: AlertContent, host: String, _ presentation: AlertPresentation, key: String, order: (n: Int64, seq: Int64)
+        _ alert: AlertContent, host: String, _ presentation: AlertPresentation, key: String, order: (n: Int64, seq: Int64),
+        replay: Bool
     ) -> Outcome {
-        if let latest = records.latestApproval(host: host, session: alert.session),
-           (latest.n, latest.seq) > (order.n, order.seq) {
+        if alert.kind == .approvalResolved { records.markResolved(host: host, session: alert.session, n: order.n) }
+        let latest = records.latestApproval(host: host, session: alert.session)
+        if let latest, replay || (latest.n, latest.seq) > (order.n, order.seq) {
             var p = presentation
             let record = latest.record.flatMap(records.get)
             if let record { try? records.put(record, key: key) }
@@ -571,23 +642,31 @@ public struct AlertReceiver {
             p.level = .passive
             return .alert(p, key: key)
         }
-        let p = file(presentation, key: key)
-        let latest = AlertRecords.Latest(
+        if replay { return .generic(why: "an alert seen before, or from long ago") }
+        var p = file(presentation, key: key)
+        // The same approval again (sent again after a delivery whose outcome was unknown): it
+        // replaces the first quietly (same collapse id). A marker that can't be kept only
+        // costs the quiet.
+        if alert.kind == .approval,
+           (try? records.firstAlert(host: host, session: alert.session, n: order.n)) == false {
+            p.sound = false
+            p.level = .passive
+        }
+        let shown = AlertRecords.Latest(
             n: order.n, seq: order.seq, title: p.title, body: p.body, category: p.category,
             record: p.record != nil ? key : nil)
         // Without it, only the order of a late alert is lost.
-        try? records.setLatestApproval(host: host, session: alert.session, latest)
+        try? records.setLatestApproval(host: host, session: alert.session, shown)
         return .alert(p, key: key)
     }
 
-    /// An approval alert's or withdrawal's place: the request, then the event.
+    /// An approval alert's or withdrawal's place: the request, then the event (from the
+    /// alert's `n` and `seq`, which agree with its event when it has one).
     static func approvalOrder(_ alert: AlertContent) -> (n: Int64, seq: Int64)? {
-        guard let event = alert.event else { return nil }
-        switch (alert.kind, event.body) {
-        case (.approval, .approvalRequested(let a)): return (a.n, event.seq)
-        case (.approvalResolved, .approvalResolved(let n, _, _)): return (n, event.seq)
-        default: return nil
+        guard alert.kind == .approval || alert.kind == .approvalResolved, let n = alert.n, let seq = alert.seq else {
+            return nil
         }
+        return (n, seq)
     }
 
     /// Stores the record of what `presentation` shows; without it, no actions.
@@ -595,13 +674,6 @@ public struct AlertReceiver {
         var presentation = presentation
         if let record = presentation.record {
             do {
-                // The same approval again: it replaces the first quietly (same collapse id).
-                // A marker that can't be kept only costs the quiet.
-                if let a = record.approval,
-                   (try? records.firstAlert(host: record.host, session: record.session, n: a.n)) == false {
-                    presentation.sound = false
-                    presentation.level = .passive
-                }
                 try records.put(record, key: key)
             } catch {
                 // Without its record, nothing can be acted on: no actions (an approval can
@@ -622,6 +694,10 @@ public enum ActionRefusal: Error, Equatable, Sendable, CustomStringConvertible {
     case expired
     /// This device already answered it.
     case answered
+    /// It is known to be answered or withdrawn already.
+    case resolved
+    /// Too long for a channel's message, let alone a push.
+    case tooLong
     /// The action isn't offered for what the record holds.
     case notOffered
     case emptyReply
@@ -631,6 +707,8 @@ public enum ActionRefusal: Error, Equatable, Sendable, CustomStringConvertible {
         case .noRecord: "nothing verified to act on"
         case .expired: "the request went back to the Mac"
         case .answered: "already answered from this device"
+        case .resolved: "the request is no longer open"
+        case .tooLong: "too long to send"
         case .notOffered: "not offered for this notification"
         case .emptyReply: "an empty reply"
         }
@@ -708,7 +786,9 @@ extension JSONValue {
 extension AlertRecord.Approval {
     /// Whether Allow for this session adds rules, and all of them can be shown exactly:
     /// only then is it offered on the notification.
-    public var hasSessionRules: Bool { !SessionRules.lines(sessionRules).isEmpty && SessionRules.allKnown(sessionRules) }
+    public var hasSessionRules: Bool {
+        sessionRulesPartial != true && !SessionRules.lines(sessionRules).isEmpty && SessionRules.allKnown(sessionRules)
+    }
 }
 
 /// What Allow for this session grants, for showing: Claude's permission suggestions

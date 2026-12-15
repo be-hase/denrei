@@ -642,7 +642,12 @@ def main(work):
         assert shown["approval"]["digest"] == event["digest"] and shown["approval"]["complete"] is True, shown
         assert shown["approval"]["session_rules"] == ["Bash(make dist)"], shown
         assert shown["actions"] == ["allow", "allow_session", "deny"], shown
-        assert device.notify(alert_payload).get("generic") is True, "a replayed alert showed again"
+        # A replay under the same collapse id shows the latest of the session's approval
+        # alerts again, quietly: here, the same one.
+        replayed = device.notify(alert_payload)
+        assert replayed.get("generic") is not True and replayed["title"] == alert["title"], replayed
+        assert replayed["level"] == "passive" and replayed["sound"] is False, replayed
+        assert alert["n"] == event["n"] and alert["seq"] == event["seq"], alert
         print("the approval reached the device as a sealed time-sensitive alert, shown with its actions once verified")
 
         # A decision for another input than the one shown is refused; the one shown is taken.
@@ -678,6 +683,9 @@ def main(work):
         shown = device.notify(withdrawal_payload)
         assert shown["body"] == withdrawal["body"] and shown["thread"] == thread, shown
         assert shown["level"] == "passive" and shown["sound"] is False and "category" not in shown, shown
+        # The request, replayed late, doesn't replace it, and can't be answered again.
+        late = device.notify(alert_payload)
+        assert late["body"] == withdrawal["body"] and late["actions"] == ["open"], late
         print("the notification was replaced by a passive withdrawal: " + withdrawal["body"])
         print("push e2e: ok")
     finally:

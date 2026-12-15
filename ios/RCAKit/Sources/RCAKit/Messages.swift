@@ -140,6 +140,55 @@ public enum JSONValue: Codable, Hashable, Sendable {
     }
 }
 
+/// Whether JSON text's numbers all read back as written: an integer that fits in 64 bits,
+/// or another number a `Double` holds exactly enough that it shows with the same value.
+/// What doesn't (`18446744073709551616`, `0.10000000000000000001`) would be shown other than
+/// it was sent, so an approval holding one isn't allowed from a summary of it.
+public enum JSONNumbers {
+    public static func exact(_ json: Data) -> Bool {
+        var inString = false
+        var escaped = false
+        var token: [UInt8] = []
+        func check() -> Bool {
+            defer { token.removeAll(keepingCapacity: true) }
+            return token.isEmpty || exact(token: String(decoding: token, as: UTF8.self))
+        }
+        for byte in json {
+            if inString {
+                if escaped {
+                    escaped = false
+                } else if byte == UInt8(ascii: "\\") {
+                    escaped = true
+                } else if byte == UInt8(ascii: "\"") {
+                    inString = false
+                }
+                continue
+            }
+            // A number starts with a digit or a minus (not the e of true or false).
+            let starts = (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(byte) || byte == UInt8(ascii: "-")
+            let goesOn = [UInt8(ascii: "+"), UInt8(ascii: "."), UInt8(ascii: "e"), UInt8(ascii: "E")].contains(byte)
+            if starts || (goesOn && !token.isEmpty) {
+                token.append(byte)
+            } else {
+                guard check() else { return false }
+                if byte == UInt8(ascii: "\"") { inString = true }
+            }
+        }
+        return check()
+    }
+
+    static func exact(token: String) -> Bool {
+        if !token.contains(where: { $0 == "." || $0 == "e" || $0 == "E" }) { return Int64(token) != nil }
+        guard let value = Double(token), value.isFinite else { return false }
+        // More significant digits than a Double keeps can't all be kept.
+        let mantissa = token.prefix { $0 != "e" && $0 != "E" }.filter(\.isNumber)
+        let significant = mantissa.drop { $0 == "0" }.reversed().drop { $0 == "0" }
+        guard significant.count <= 17 else { return false }
+        guard let written = Decimal(string: token), let shown = Decimal(string: "\(value)") else { return false }
+        return written == shown
+    }
+}
+
 /// A JSON key, for containers whose keys are spelled out where they are read.
 struct JSONKey: CodingKey {
     let stringValue: String
@@ -317,6 +366,12 @@ public enum ServerMessage: Decodable, Sendable {
 
     public init(json: Data) throws {
         self = try JSONDecoder().decode(Self.self, from: json)
+        // Whether the request shows as it was sent: only then may it be allowed.
+        if case .event(var event) = self, case .approvalRequested(var request) = event.body {
+            request.exactNumbers = JSONNumbers.exact(json)
+            event.body = .approvalRequested(request)
+            self = .event(event)
+        }
     }
 
     public init(from decoder: any Decoder) throws {
@@ -504,6 +559,8 @@ public struct Event: Decodable, Sendable {
         /// Claude: the permission rules Allow for this session adds, masked like the input.
         /// Absent when there are none: then Allow for this session allows once.
         public var sessionRules: JSONValue?
+        /// Masking changed the session rules: what Allow for this session adds isn't all shown.
+        public var sessionRulesPartial: Bool = false
         public var diff: String?
         /// The diff doesn't show the whole change (too large, or not available).
         public var diffPartial: Bool
@@ -519,6 +576,9 @@ public struct Event: Decodable, Sendable {
         /// Binds a decision to what was shown (the input and the session rules), opaque:
         /// sent back as it is.
         public var digest: String?
+        /// Every number in the message reads back as written (`JSONNumbers`); set where the
+        /// message's text is at hand. A request that doesn't is answered at the Mac or denied.
+        public var exactNumbers: Bool = true
     }
 
     public init(from decoder: any Decoder) throws {
@@ -555,7 +615,8 @@ public struct Event: Decodable, Sendable {
         case "approval.requested":
             return .approvalRequested(ApprovalRequest(
                 n: try c.req("n"), tool: c.get("tool", ""), summary: c.get("summary", ""),
-                input: c.get("input", .null), sessionRules: c.opt("session_rules"), diff: c.opt("diff"),
+                input: c.get("input", .null), sessionRules: c.opt("session_rules"),
+                sessionRulesPartial: c.get("session_rules_partial", false), diff: c.opt("diff"),
                 diffPartial: c.get("diff_partial", false), command: c.opt("command"),
                 cwd: c.opt("cwd"), options: c.get("options", []), waitUntil: c.get("wait_until", 0),
                 displayable: c.get("displayable", false), digest: c.opt("digest")))
@@ -583,6 +644,16 @@ public struct CommandResult: Decodable, Sendable {
     public var code: String?
     public var message: String?
     public var data: JSONValue?
+
+    /// A result made on this device, for a command that couldn't be sent at all.
+    public init(commandID: String, ok: Bool, code: String?, message: String?) {
+        id = commandID
+        self.commandID = commandID
+        self.ok = ok
+        self.code = code
+        self.message = message
+        data = nil
+    }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: JSONKey.self)
