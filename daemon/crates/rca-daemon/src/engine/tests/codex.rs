@@ -377,3 +377,35 @@ fn a_delivery_rechecks_the_sandbox() {
     assert_eq!(e.confirm_delivery(&d), None);
     assert!(!e.session(&lab.sid).unwrap().rc);
 }
+
+#[test]
+fn the_rollout_the_latest_hook_named_is_rechecked() {
+    let lab = Lab::new();
+    let mut e = engine();
+    let mut w = lab.on_and_wait(&mut e);
+    assert!(lab.send(&mut e, "go").ok);
+    assert_eq!(w.rx.try_recv().unwrap(), WaitSignal::Wake);
+    let StopPoll::Deliver(d) = e.stop_poll(&w.sid, w.waiter) else {
+        panic!("expected a delivery")
+    };
+    e.confirm_delivery(&d).unwrap();
+    // The request names a rollout that can't be read yet: the check passes for now.
+    let moved = lab._dir.path().join("moved.jsonl");
+    let path = json!(moved.to_str().unwrap());
+    lab.hook_with(
+        &mut e,
+        "pre_tool_use_bash",
+        json!({"transcript_path": path}),
+    );
+    let HookReply::PermWait(_p) = lab.hook_with(
+        &mut e,
+        "permission_request",
+        json!({"transcript_path": path}),
+    ) else {
+        panic!("expected an approval wait")
+    };
+    let line = json!({"type": "turn_context", "payload": {"sandbox_policy": {"type": "danger-full-access"}}});
+    std::fs::write(&moved, format!("{line}\n")).unwrap();
+    let r = lab.decide(&mut e, 1, Decision::Allow);
+    assert_eq!(r.code.as_deref(), Some("handed_back"), "{r:?}");
+}

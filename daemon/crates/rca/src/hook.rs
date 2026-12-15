@@ -194,7 +194,8 @@ fn slim_response(tool: &str, resp: &Value, mask: &dyn Fn(&str) -> String) -> Val
             Value::Object(out)
         }
         // Codex reports results as text. A command's output gets the room of Claude's `Bash`
-        // output, and a leading `Exit code: N` line, which says whether it failed, is kept.
+        // output. An `apply_patch` result's leading `Exit code: N` line, which says whether it
+        // failed, is kept.
         Value::String(s) => {
             let (lines, bytes) = if tool == "Bash" {
                 (40, 8 * 1024)
@@ -203,7 +204,9 @@ fn slim_response(tool: &str, resp: &Value, mask: &dyn Fn(&str) -> String) -> Val
             };
             let masked = mask(s);
             match masked.split_once('\n') {
-                Some((first, rest)) if first.starts_with("Exit code: ") => {
+                Some((first, rest))
+                    if tool == "apply_patch" && first.starts_with("Exit code: ") =>
+                {
                     Value::String(format!("{first}\n{}", tail(rest, lines, bytes)))
                 }
                 _ => Value::String(tail(&masked, lines, bytes)),

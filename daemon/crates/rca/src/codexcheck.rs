@@ -140,6 +140,19 @@ fn judge(listed: &Value) -> Result<String, String> {
         return Err("the rca plugin is not installed; run `codex plugin marketplace add be-hase/rca`, then `codex plugin add rca@rca`".into());
     };
     let plugin = first["pluginId"].as_str().unwrap_or("rca");
+    // Two copies would both wait in `Stop`.
+    let mut ids: Vec<&str> = hooks
+        .iter()
+        .filter_map(|h| h.get("pluginId").and_then(Value::as_str))
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    if ids.len() > 1 {
+        return Err(format!(
+            "more than one rca plugin is installed ({}); remove all but one with `codex plugin remove`",
+            ids.join(", ")
+        ));
+    }
     let missing: Vec<&str> = EVENTS
         .into_iter()
         .filter(|e| {
@@ -225,6 +238,16 @@ mod tests {
             .truncate(5);
         let e = judge(&partial).unwrap_err();
         assert!(e.contains("no hooks for interrupt, sessionEnd"), "{e}");
+        let mut two = listed("rca@rca", &[]);
+        let other = listed("rca@fork", &[]);
+        two["data"][0]["hooks"].as_array_mut().unwrap().truncate(4);
+        two["data"][0]["hooks"].as_array_mut().unwrap().extend(
+            other["data"][0]["hooks"].as_array().unwrap()[4..]
+                .iter()
+                .cloned(),
+        );
+        let e = judge(&two).unwrap_err();
+        assert!(e.contains("more than one rca plugin"), "{e}");
         assert_eq!(
             judge(&listed("rca@rca", &["managed"])).unwrap(),
             "rca@rca installed, its 7 hooks trusted"

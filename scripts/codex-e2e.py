@@ -26,7 +26,7 @@ import sys
 import tempfile
 
 sys.dont_write_bytecode = True  # no __pycache__ next to the scripts
-from e2e_support import Daemon, deadline, spawn
+from e2e_support import Daemon, deadline, read_until, spawn
 
 parser = argparse.ArgumentParser(description="End-to-end check of the Codex plugin.")
 parser.add_argument("rca", help="the rca binary")
@@ -129,6 +129,8 @@ def main(work):
         sid = ev["s"]
         assert sid.startswith("codex:"), sid
         print(f"rc on for {sid}")
+        # The client takes typed text for the session it has selected.
+        read_until(client, lambda l: l.startswith("using "), "the client to select the session", 60)
         client.stdin.write(INSTRUCTION + "\n")
         client.stdin.flush()
 

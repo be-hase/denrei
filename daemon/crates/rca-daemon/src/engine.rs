@@ -154,6 +154,8 @@ pub struct Session {
     on_turn: bool,
     last_final: Option<String>,
     sent_summary: Option<SessionSummary>,
+    /// Codex: the rollout the latest hook named, whether or not it could be read.
+    rollout: Option<String>,
     /// Codex: the sandbox last read from the rollout, and the file version it was read from.
     sandbox: Option<(codex::Stamp, codex::Sandbox)>,
 }
@@ -169,6 +171,7 @@ impl Session {
             on_turn: false,
             last_final: None,
             sent_summary: None,
+            rollout: None,
             sandbox: None,
         }
     }
@@ -1082,21 +1085,24 @@ impl Engine {
     }
 
     /// Codex: why the session runs without a sandbox, from the latest `turn_context` in its
-    /// rollout: `path` (the current hook's), else the one read last, else the one recorded
-    /// at rc on. `None` when it has one, when unsafe modes are allowed, and when the rollout
+    /// rollout: `path` (the current hook's), else the one the latest hook named, else the one
+    /// recorded at rc on. `None` when it has one, when unsafe modes are allowed, and when the rollout
     /// can't be read (logged as `codex.sandbox_unknown`).
     fn codex_unsafe(&mut self, agent: Agent, sid: &str, path: Option<&str>) -> Option<String> {
         if agent != Agent::Codex || self.cfg.allow_unsafe_modes {
             return None;
         }
         let path = match path {
-            Some(p) => Some(p.to_owned()),
-            None => self.sessions.get(sid).and_then(|s| {
-                s.sandbox
-                    .as_ref()
-                    .map(|(stamp, _)| stamp.0.clone())
-                    .or_else(|| s.rec.transcript_path.clone())
-            }),
+            Some(p) => {
+                if let Some(s) = self.sessions.get_mut(sid) {
+                    s.rollout = Some(p.to_owned());
+                }
+                Some(p.to_owned())
+            }
+            None => self
+                .sessions
+                .get(sid)
+                .and_then(|s| s.rollout.clone().or_else(|| s.rec.transcript_path.clone())),
         };
         let Some(path) = path else {
             tracing::warn!(
@@ -1525,7 +1531,7 @@ impl Engine {
             sid,
             EventBody::ToolFinished {
                 tool_use_id,
-                ok: diff::tool_ok(&response),
+                ok: diff::tool_ok(&name, &response),
                 excerpt: diff::tool_excerpt(&name, &response),
             },
         );

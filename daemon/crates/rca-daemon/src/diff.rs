@@ -171,10 +171,13 @@ pub fn tool_excerpt(tool: &str, response: &Value) -> Option<String> {
     }
 }
 
-/// Whether a tool result reports success. Codex's text results may start with the
-/// command's exit code (`Exit code: N`); other text counts as success.
-pub fn tool_ok(response: &Value) -> bool {
+/// Whether a tool result reports success. Codex's `apply_patch` result starts with its exit
+/// code (`Exit code: N`); other text counts as success, as command output may say anything.
+pub fn tool_ok(tool: &str, response: &Value) -> bool {
     if let Value::String(s) = response {
+        if tool != "apply_patch" {
+            return true;
+        }
         return s
             .strip_prefix("Exit code: ")
             .and_then(|r| r.split_whitespace().next())
@@ -201,11 +204,13 @@ mod tests {
         let patch = json!(
             "Exit code: 0\nWall time: 0.1 seconds\nOutput:\nSuccess. Updated the following files:\nA hello.txt\n"
         );
-        assert!(tool_ok(&patch));
-        assert!(!tool_ok(&json!(
-            "Exit code: 1\nWall time: 0 seconds\nOutput:\n"
-        )));
-        assert!(tool_ok(&json!("HTTP/2 200 \r\n")));
+        assert!(tool_ok("apply_patch", &patch));
+        assert!(!tool_ok(
+            "apply_patch",
+            &json!("Exit code: 1\nWall time: 0 seconds\nOutput:\n")
+        ));
+        assert!(tool_ok("Bash", &json!("HTTP/2 200 \r\n")));
+        assert!(tool_ok("Bash", &json!("Exit code: 1\n")));
         assert_eq!(
             tool_excerpt("Bash", &json!("line\n")).as_deref(),
             Some("line")
@@ -293,6 +298,6 @@ mod tests {
             tool_excerpt("Bash", &json!({"stdout": "a\nb", "stderr": ""})).as_deref(),
             Some("a\nb")
         );
-        assert!(tool_ok(&json!({"interrupted": false})));
+        assert!(tool_ok("Bash", &json!({"interrupted": false})));
     }
 }

@@ -91,18 +91,24 @@ pub fn of_turn_context(tc: &Value) -> Sandbox {
 }
 
 /// rca's skill as the desktop app sends it: the whole prompt is a Markdown link to the
-/// skill's `SKILL.md` inside an `rca` plugin, such as
+/// skill's `SKILL.md`, an absolute local path inside an `rca` plugin under a `plugins`
+/// directory, such as
 /// `[$rca:on](/…/plugins/cache/rca/rca/0.1.0/skills/on/SKILL.md)`. Returns `rca:<name>`.
 pub fn skill_link(prompt: &str) -> Option<String> {
     let rest = prompt.trim().strip_prefix('[')?;
     let (label, rest) = rest.split_once("](")?;
     let target = rest.strip_suffix(')')?;
-    if target.contains(')') {
+    if target.contains(')') || !target.starts_with('/') {
         return None;
     }
     let mut parts = target.rsplit('/');
     let (file, name, skills) = (parts.next()?, parts.next()?, parts.next()?);
-    let in_rca = parts.any(|p| p == "rca");
+    let above: Vec<&str> = parts.collect();
+    // `…/plugins/…/rca/…`: an rca plugin below a plugins directory.
+    let in_rca = above
+        .iter()
+        .position(|p| *p == "rca")
+        .is_some_and(|i| above[i + 1..].contains(&"plugins"));
     if file != "SKILL.md" || skills != "skills" || !in_rca {
         return None;
     }
@@ -210,6 +216,11 @@ mod tests {
         // Only a link to the skill's file, and nothing else.
         assert_eq!(skill_link("[$rca:status](x)"), None);
         assert_eq!(skill_link("see [docs](https://example.com)"), None);
+        assert_eq!(
+            skill_link("[Review this skill](https://example.com/rca/skills/on/SKILL.md)"),
+            None
+        );
+        assert_eq!(skill_link("[on](/Users/u/rca/skills/on/SKILL.md)"), None);
         assert_eq!(
             skill_link(
                 "[$rca:on](/Users/u/.codex/plugins/cache/rca/rca/0.1.0/skills/on/SKILL.md) and more"
