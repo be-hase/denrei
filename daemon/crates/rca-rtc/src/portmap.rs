@@ -83,9 +83,10 @@ pub struct Mapping {
     asked: bool,
     /// The external address last granted, asked for again by renewals.
     granted: Option<SocketAddrV4>,
-    /// NAT-PMP: the router's external address and the mapped port, as their answers come.
+    /// NAT-PMP: the router's external address and the mapped port, as their answers come;
+    /// the port's lifetime counts from when its answer came.
     pmp_ip: Option<Ipv4Addr>,
-    pmp_port: Option<(u16, u32)>,
+    pmp_port: Option<(u16, u32, Instant)>,
 }
 
 impl Mapping {
@@ -219,8 +220,8 @@ impl Mapping {
             return Outcome::Ignored;
         }
         let answer = match data.first() {
-            Some(&PCP_VERSION) => self.pcp_answer(data),
-            Some(0) => self.pmp_answer(data),
+            Some(&PCP_VERSION) => self.pcp_answer(data, now),
+            Some(0) => self.pmp_answer(data, now),
             _ => Answer::Ignored,
         };
         match answer {
@@ -240,7 +241,7 @@ impl Mapping {
                 }
                 Outcome::Partial
             }
-            Answer::Mapped(external, lifetime) => {
+            Answer::Mapped(external, lifetime, at) => {
                 let lifetime = Duration::from_secs(u64::from(lifetime));
                 self.granted = Some(external);
                 let renewal = matches!(self.state, State::Mapped { .. });
@@ -249,12 +250,11 @@ impl Mapping {
                     self.state = State::Failed;
                     return Outcome::Failed;
                 }
-                let expires = now + lifetime;
-                let renew_at = if lifetime >= MIN_GRANT {
-                    now + lifetime / 2
-                } else {
-                    retry_at(now, expires)
-                };
+                // Renewed at half the lifetime granted, however short a renewal's grant; a
+                // second's wait at the least, so a router granting near nothing isn't asked
+                // again at once (the mapping is then given up at its expiry).
+                let expires = at + lifetime;
+                let renew_at = (at + lifetime / 2).max(now + Duration::from_secs(1));
                 self.state = State::Mapped {
                     external,
                     renew_at,
@@ -265,7 +265,7 @@ impl Mapping {
         }
     }
 
-    fn pcp_answer(&self, d: &[u8]) -> Answer {
+    fn pcp_answer(&self, d: &[u8], now: Instant) -> Answer {
         if d.len() < 4 || d[1] & PCP_RESPONSE == 0 {
             return Answer::Ignored;
         }
@@ -291,13 +291,13 @@ impl Mapping {
         let ip = std::net::Ipv6Addr::from(<[u8; 16]>::try_from(&d[44..60]).expect("16 bytes"));
         match ip.to_ipv4_mapped() {
             Some(v4) if port != 0 && lifetime != 0 => {
-                Answer::Mapped(SocketAddrV4::new(v4, port), lifetime)
+                Answer::Mapped(SocketAddrV4::new(v4, port), lifetime, now)
             }
             _ => Answer::Refused,
         }
     }
 
-    fn pmp_answer(&mut self, d: &[u8]) -> Answer {
+    fn pmp_answer(&mut self, d: &[u8], now: Instant) -> Answer {
         if d.len() < 4 {
             return Answer::Ignored;
         }
@@ -333,7 +333,7 @@ impl Mapping {
                 if port == 0 || lifetime == 0 {
                     return Answer::Refused;
                 }
-                self.pmp_port = Some((port, lifetime));
+                self.pmp_port = Some((port, lifetime, now));
                 self.pmp_done()
             }
             _ => Answer::Ignored,
@@ -342,8 +342,8 @@ impl Mapping {
 
     fn pmp_done(&self) -> Answer {
         match (self.pmp_ip, self.pmp_port) {
-            (Some(ip), Some((port, lifetime))) if !ip.is_unspecified() => {
-                Answer::Mapped(SocketAddrV4::new(ip, port), lifetime)
+            (Some(ip), Some((port, lifetime, at))) if !ip.is_unspecified() => {
+                Answer::Mapped(SocketAddrV4::new(ip, port), lifetime, at)
             }
             (Some(ip), Some(_)) if ip.is_unspecified() => Answer::Refused,
             _ => Answer::Partial,
@@ -363,7 +363,8 @@ enum Answer {
     Partial,
     Refused,
     UseNatPmp,
-    Mapped(SocketAddrV4, u32),
+    /// The external address, the lifetime granted and when it was granted.
+    Mapped(SocketAddrV4, u32, Instant),
 }
 
 fn pmp_map(internal: u16, external: u16, lifetime: u32) -> Vec<u8> {
@@ -439,7 +440,10 @@ mod sys {
     pub fn default_gateway() -> Option<Ipv4Addr> {
         let hdr = std::mem::size_of::<RtMsghdr>();
         let sin = std::mem::size_of::<libc::sockaddr_in>();
-        let seq = 1;
+        // Lookups can overlap (one thread each): each has its own sequence number, to tell
+        // its answer from another's.
+        static SEQ: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(1);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut msg = RtMsghdr {
             rtm_msglen: (hdr + 2 * sin) as u16,
             rtm_version: RTM_VERSION,
@@ -723,6 +727,12 @@ pub(crate) mod tests {
             Outcome::Mapped(ext)
         );
         assert_eq!(m.deadline(), Some(at(35)));
+        // And again with a shorter one: still renewed at half of it, before it ends.
+        let renew = m.poll(at(35)).remove(0);
+        m.input(0, gateway(), &pcp_answer(&renew, 0, ext, 4), at(35));
+        assert_eq!(m.deadline(), Some(at(37)));
+        assert_eq!(m.poll(at(37)).len(), 1);
+        assert_eq!(m.external(), Some(ext));
     }
 
     #[test]
@@ -750,14 +760,21 @@ pub(crate) mod tests {
         let reqs = m.poll(t0);
         assert_eq!(reqs.len(), 2);
         let ext = SocketAddrV4::new(Ipv4Addr::new(198, 51, 100, 7), 61001);
+        // The port's answer first, the address's later: the lifetime counts from the port's.
         assert_eq!(
-            m.input(0, gateway(), &pmp_answer(&reqs[0], ext, 3600), t0),
+            m.input(0, gateway(), &pmp_answer(&reqs[1], ext, 3600), t0),
             Outcome::Partial
         );
         assert_eq!(
-            m.input(0, gateway(), &pmp_answer(&reqs[1], ext, 3600), t0),
+            m.input(
+                0,
+                gateway(),
+                &pmp_answer(&reqs[0], ext, 3600),
+                t0 + Duration::from_secs(2)
+            ),
             Outcome::Mapped(ext)
         );
+        assert_eq!(m.deadline(), Some(t0 + Duration::from_secs(1800)));
         let del = m.delete();
         assert_eq!(del, vec![pmp_map(INTERNAL.port(), 0, 0)]);
         // Others answer an unknown version with opcode 0, or 129.

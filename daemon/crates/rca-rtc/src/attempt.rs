@@ -511,7 +511,12 @@ impl Attempt {
         let Some((sock, local)) = self.map_pending.take() else {
             return;
         };
-        if self.closed || self.gather_until.is_none() {
+        // An answer after gathering's limit comes too late to be signaled.
+        let Some(until) = self.gather_until.filter(|_| !self.closed) else {
+            return;
+        };
+        if ctx.now >= until {
+            self.gather_step(ctx);
             return;
         }
         if let Some(g) = gateway.filter(std::net::Ipv4Addr::is_private)
@@ -881,6 +886,10 @@ impl Attempt {
         if self.mapping.as_ref().is_some_and(|m| m.sock == i) {
             // Its socket can't renew it, nor delete it: it lapses at the end of its lifetime.
             self.mapping = None;
+        }
+        if self.map_pending.is_some_and(|(sock, _)| sock == i) {
+            // Nothing to map on it, and gathering needn't wait for the gateway.
+            self.map_pending = None;
         }
         let mut api = self.rtc.direct_api();
         if let Ok(c) = Candidate::host(local, "udp") {
