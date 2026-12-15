@@ -454,14 +454,16 @@ final class MemoryTransport: FrameTransport {
 
     @Test func sendsAKeepaliveWhenQuiet() async throws {
         let timers = ChannelTimers(keepalive: .milliseconds(100), silence: .seconds(30))
-        let (session, host, t) = try await open(timers: timers)
+        // Each instant is read before what the keepalive counts from (the handshake's last
+        // send, then the message's), so the bounds hold however slowly the test runs.
         let start = ContinuousClock.now
+        let (session, host, t) = try await open(timers: timers)
         #expect(try host.open(try await t.next()) == Data(), "an empty record")
         #expect(ContinuousClock.now - start >= .milliseconds(90))
         // A message sent meanwhile puts the next keepalive off.
+        let sent = ContinuousClock.now
         try await session.send(json: Data("{}".utf8))
         #expect(try host.open(try await t.next()) == Data("{}".utf8))
-        let sent = ContinuousClock.now
         #expect(try host.open(try await t.next()) == Data())
         #expect(ContinuousClock.now - sent >= .milliseconds(90))
         await session.close()

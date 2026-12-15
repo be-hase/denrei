@@ -74,12 +74,11 @@ final class Offers: Sendable {
         { [self] body throws(GatewayError) in
             count.withLock { $0 += 1 }
             times.withLock { $0.append(.now) }
+            // The gate is there before the body is seen, so a test can release it at once.
+            let gate = hang.withLock { $0 } ? Inbox<Void>() : nil
+            if let gate { held.withLock { $0.append(gate) } }
             bodies.append(body)
-            if hang.withLock({ $0 }) {
-                let h = Inbox<Void>()
-                held.withLock { $0.append(h) }
-                _ = try? await h.next()
-            }
+            if let gate { _ = try? await gate.next() }
             let answer = answers.withLock { $0.isEmpty ? nil : $0.removeFirst() }
             if let answer { throw answer }
         }
@@ -615,7 +614,7 @@ final class Offers: Sendable {
         #expect(offers.count.withLock { $0 } == 2)
     }
 
-    @Test func aCallThatGaveUpLeavesTheAttemptToTheCallThatResumedIt() async throws {
+    @Test func aRetryWaitsForTheCallItReplacesToKeepItsAttempt() async throws {
         let ticket = Data((0..<32).map { _ in UInt8.random(in: 0...255) })
         let link = try pairingLink(ticket: ticket)
         let (rtc, offers) = (FakeRtc(ice: ice), Offers())
@@ -625,26 +624,29 @@ final class Offers: Sendable {
         let sender = PushBytes.pairPushKey(ticket: ticket).publicKey
         let first = Task { try await path.pair(link, keys: keys, name: "phone", model: "t", reply: reply) }
         let offer = try open(try await offers.bodies.next(), signer: sender)
-        // The first call, given up, has kept its attempt; before it settles, a second call
-        // takes the attempt over and sends it again.
+        // The first call is being given up and hasn't kept its attempt yet when a retry starts.
         let second = Mutex<Task<Pairing, any Error>?>(nil)
-        let resent = Inbox<Void>()
-        path.settlingForTests.withLock {
+        let postedMeanwhile = Mutex<Int?>(nil)
+        path.givingUpForTests.withLock {
             $0 = {
                 second.withLock { $0 = Task { try await path.pair(link, keys: keys, name: "phone", model: "t", reply: reply) } }
-                // The first call is cancelled: the wait for the resend runs apart from it.
-                await Task { _ = try? await offers.bodies.next() }.value
-                resent.append(())
+                // The first call is cancelled: the wait runs apart from it.
+                await Task { try? await Task.sleep(for: .milliseconds(200)) }.value
+                postedMeanwhile.withLock { $0 = offers.count.withLock { $0 } }
             }
         }
         first.cancel()
         _ = await first.result
-        try await resent.next()
-        // The first call left the ticket alone: the second, given up in turn, keeps the
-        // attempt, and a third resumes it.
-        let resumed = try #require(second.withLock { $0 })
-        resumed.cancel()
-        _ = await resumed.result
+        // The retry waited for the first call to settle, then resumed its attempt.
+        #expect(postedMeanwhile.withLock { $0 } == 1)
+        let retry = try #require(second.withLock { $0 })
+        let again = try open(try await offers.bodies.next(), signer: sender)
+        #expect(again["attempt"] as? String == offer["attempt"] as? String)
+        #expect(rtc.attempts.withLock { $0.count } == 1)
+        // The ticket isn't spent: the retry, given up in turn, keeps the attempt, and a third
+        // call resumes it.
+        retry.cancel()
+        _ = await retry.result
         let ended = Mutex(false)
         let third = Task {
             defer { ended.withLock { $0 = true } }
@@ -653,6 +655,25 @@ final class Offers: Sendable {
         defer { third.cancel() }
         while offers.count.withLock({ $0 }) < 3, !ended.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(5)) }
         try #require(!ended.withLock { $0 }, "the third call was refused")
+        let resumed = try open(try await offers.bodies.next(), signer: sender)
+        #expect(resumed["attempt"] as? String == offer["attempt"] as? String)
+        #expect(rtc.attempts.withLock { $0.count } == 1)
+    }
+
+    @Test func aRetryStartedWhileTheLastCallRunsReplacesIt() async throws {
+        let ticket = Data((0..<32).map { _ in UInt8.random(in: 0...255) })
+        let link = try pairingLink(ticket: ticket)
+        let (rtc, offers) = (FakeRtc(ice: ice), Offers())
+        let path = InternetPath(rtc: rtc, timing: timing(), post: offers.post)
+        let reply = Signed(body: "e30", sig: "AAAA")
+        let keys = deviceKeys.deviceKeys
+        let sender = PushBytes.pairPushKey(ticket: ticket).publicKey
+        let first = Task { try await path.pair(link, keys: keys, name: "phone", model: "t", reply: reply) }
+        let offer = try open(try await offers.bodies.next(), signer: sender)
+        // Not cancelled by its caller: the new call ends it.
+        let second = Task { try await path.pair(link, keys: keys, name: "phone", model: "t", reply: reply) }
+        defer { second.cancel() }
+        _ = await first.result
         let again = try open(try await offers.bodies.next(), signer: sender)
         #expect(again["attempt"] as? String == offer["attempt"] as? String)
         #expect(rtc.attempts.withLock { $0.count } == 1)
