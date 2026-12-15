@@ -442,12 +442,21 @@ async fn agent_image(source: crate::engine::ImageSource, dir: PathBuf) -> crate:
     let read = image_work(crate::attach::AGENT_TIME, true, move || {
         let dir = dir2;
         match source {
-            ImageSource::File { path, cwd } => {
+            ImageSource::File { path, cwd, inline } => {
                 let resolved = crate::attach::resolve(&path, cwd.as_deref());
-                let made = resolved
-                    .as_ref()
-                    .filter(|r| !r.starts_with(&dir))
-                    .and_then(|r| crate::attach::agent_image_from_file(r));
+                // rca's own files are named as they are, never copied.
+                let ours = resolved.as_ref().is_some_and(|r| r.starts_with(&dir));
+                let made = if ours {
+                    None
+                } else {
+                    resolved
+                        .as_ref()
+                        .and_then(|r| crate::attach::agent_image_from_file(r))
+                        .or_else(|| {
+                            let bytes = crate::attach::decode_inline(inline.as_deref()?)?;
+                            crate::attach::agent_image_from_bytes(&bytes)
+                        })
+                };
                 (resolved, made)
             }
             ImageSource::Inline(data) => (
@@ -1507,11 +1516,12 @@ fn is_offlock_command(op: &rca_proto::CommandOp) -> bool {
 
 /// Runs an `is_offlock_command` for `owner` (a paired device's id, or `local:<name>`).
 async fn offlock_command(
-    engine: &SharedEngine,
-    owner: &str,
-    cmd: &rca_proto::Command,
+    engine: SharedEngine,
+    owner: String,
+    cmd: rca_proto::Command,
 ) -> rca_proto::CommandResult {
     use rca_proto::CommandOp;
+    let (engine, owner, cmd) = (&engine, owner.as_str(), &cmd);
     let id = cmd.command_id.as_str();
     match &cmd.op {
         CommandOp::AttachChunk { .. } => {
@@ -1549,7 +1559,13 @@ async fn offlock_command(
             })
             .await
             .unwrap_or(Err(crate::attach::EndError::NotRun));
-            lock(engine).attach_end_done(id, &plan, checked)
+            let r = lock(engine).attach_end_done(id, &plan, checked);
+            // Recorded as ended: the partial file isn't needed any more.
+            if r.ok {
+                let part = plan.part.clone();
+                let _ = tokio::task::spawn_blocking(move || std::fs::remove_file(part)).await;
+            }
+            r
         }
         CommandOp::AttachGet { .. } => {
             let plan = match lock(engine).attach_get_plan(owner, cmd) {
@@ -1596,7 +1612,8 @@ async fn offlock_command(
                 },
             };
             let (terms, partial) =
-                crate::vocab::terms(dir.as_deref().map(Path::new), &plan.diffs).await;
+                crate::vocab::terms(dir.as_deref().map(Path::new), &plan.diffs, plan.diffs_cut)
+                    .await;
             let mut r = rca_proto::CommandResult::ok(id, None);
             r.data = Some(if partial {
                 json!({"terms": terms, "partial": true})
@@ -1808,7 +1825,13 @@ pub async fn serve_client<I: ClientIo>(
                             .paired_id
                             .clone()
                             .unwrap_or_else(|| format!("local:{device}"));
-                        let mut r = offlock_command(&engine, &owner, &cmd).await;
+                        // Run to the end even if this connection goes: the upload's record is
+                        // taken while it runs.
+                        let task = offlock_command(engine.clone(), owner, cmd.clone());
+                        let mut r = tokio::spawn(task).await.unwrap_or_else(|_| {
+                            let text = "the rca daemon couldn't finish the command";
+                            rca_proto::CommandResult::err(&cmd.command_id, "storage", text)
+                        });
                         r.id = cmd.id.clone();
                         r
                     }

@@ -70,7 +70,11 @@ fn end(e: &mut Engine, owner: &str, aid: &str) -> Result<rca_proto::AttachmentRe
         Ok(plan) => {
             let checked =
                 attach::finish_upload(&plan.part, &plan.done, plan.bytes, &plan.sha256, &plan.mime);
-            e.attach_end_done(&c.command_id, &plan, checked)
+            let r = e.attach_end_done(&c.command_id, &plan, checked);
+            if r.ok {
+                std::fs::remove_file(&plan.part).unwrap();
+            }
+            r
         }
         Err(r) => r,
     };
@@ -171,6 +175,21 @@ fn an_upload_is_resumed_checked_and_sent() {
     // Sent with an instruction: the block lists its file, and the message shows it.
     let mut events = e.subscribe();
     assert!(send_with(&mut e, "dev1", "what is this?", std::slice::from_ref(&aid)).ok);
+    // Other devices get it only once an event names it.
+    let get = || {
+        cmd(CommandOp::AttachGet {
+            attachment_id: aid.clone(),
+            offset: 0,
+        })
+    };
+    assert!(e.attach_get_plan("dev1", &get()).is_ok());
+    assert_eq!(
+        e.attach_get_plan("dev9", &get())
+            .unwrap_err()
+            .code
+            .as_deref(),
+        Some("not_found")
+    );
     assert_eq!(w.rx.try_recv().unwrap(), WaitSignal::Wake);
     let StopPoll::Deliver(d) = e.stop_poll(&w.sid, w.waiter) else {
         panic!("expected a delivery")
@@ -189,6 +208,15 @@ fn an_upload_is_resumed_checked_and_sent() {
         _ => None,
     });
     assert_eq!(shown.unwrap(), [obj]);
+    assert!(e.attach_get_plan("dev9", &get()).is_ok());
+    // Ended: chunks are still checked.
+    assert_eq!(
+        chunk(&mut e, "dev1", &aid, data.len() as u64 + 5, b"x")
+            .unwrap_err()
+            .code
+            .as_deref(),
+        Some("bad_offset")
+    );
     let _ = &mut w;
 }
 
@@ -337,12 +365,14 @@ fn reads_of_attachments_are_their_session_s_alone() {
         decision(&read_hook(&mut e, "s1", file.to_str().unwrap())),
         Some("allow")
     );
-    // Through a link, by its resolved path: the same file.
+    // Through a link, by its resolved path: the same file, and the tool reads that.
     let link = _tmp.path().join("link.png");
     std::os::unix::fs::symlink(&file, &link).unwrap();
+    let out = read_hook(&mut e, "s1", link.to_str().unwrap());
+    assert_eq!(decision(&out), Some("allow"));
     assert_eq!(
-        decision(&read_hook(&mut e, "s1", link.to_str().unwrap())),
-        Some("allow")
+        out.unwrap()["hookSpecificOutput"]["updatedInput"],
+        json!({"file_path": file.to_str().unwrap()})
     );
     // Another session, rc on or not, and other files there: denied.
     assert_eq!(

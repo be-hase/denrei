@@ -201,6 +201,8 @@ pub struct AttachmentRec {
     pub source_sha256: Option<String>,
     pub created_at: i64,
     pub touched_at: i64,
+    /// A session's events name it: paired devices may get it.
+    pub shown: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -323,12 +325,12 @@ impl Store {
                 StoreOp::Attachment(a) => {
                     tx.execute(
                         "INSERT INTO attachments (id, kind, device_id, session_id, launch_id, file, mime, bytes,
-                           sha256, received, state, width, height, thumb, source_sha256, created_at, touched_at)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+                           sha256, received, state, width, height, thumb, source_sha256, created_at, touched_at, shown)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
                          ON CONFLICT (id) DO UPDATE SET session_id = excluded.session_id,
                            launch_id = excluded.launch_id, received = excluded.received,
                            state = excluded.state, width = excluded.width, height = excluded.height,
-                           thumb = excluded.thumb, touched_at = excluded.touched_at",
+                           thumb = excluded.thumb, touched_at = excluded.touched_at, shown = excluded.shown",
                         params![
                             a.id,
                             a.kind,
@@ -346,7 +348,8 @@ impl Store {
                             a.thumb,
                             a.source_sha256,
                             a.created_at,
-                            a.touched_at
+                            a.touched_at,
+                            a.shown
                         ],
                     )?;
                 }
@@ -492,7 +495,7 @@ impl Store {
     pub fn load_attachments(&self) -> rusqlite::Result<Vec<AttachmentRec>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, kind, device_id, session_id, launch_id, file, mime, bytes, sha256, received,
-                    state, width, height, thumb, source_sha256, created_at, touched_at
+                    state, width, height, thumb, source_sha256, created_at, touched_at, shown
              FROM attachments ORDER BY created_at, rowid",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -514,6 +517,7 @@ impl Store {
                 source_sha256: r.get(14)?,
                 created_at: r.get(15)?,
                 touched_at: r.get(16)?,
+                shown: r.get(17)?,
             })
         })?;
         rows.collect()
@@ -628,16 +632,23 @@ impl Store {
     /// caller hasn't seen were already pruned.
     /// The diffs of session `session`'s last `limit` mirrored edits, newest first, at most
     /// `max_bytes` in all.
-    pub fn recent_diffs(&self, session: &str, limit: usize, max_bytes: usize) -> Vec<String> {
+    /// The diffs of a session's latest `limit` edits, newest first, at most `max_bytes` in
+    /// all, and whether that cut them short.
+    pub fn recent_diffs(
+        &self,
+        session: &str,
+        limit: usize,
+        max_bytes: usize,
+    ) -> (Vec<String>, bool) {
         let Ok(mut stmt) = self.conn.prepare(
             "SELECT body_json FROM events WHERE session_id = ?1 AND kind = 'tool.started'
              AND body_json LIKE '%\"diff\"%' ORDER BY seq DESC LIMIT ?2",
         ) else {
-            return Vec::new();
+            return (Vec::new(), false);
         };
         let Ok(rows) = stmt.query_map(params![session, limit as i64], |r| r.get::<_, String>(0))
         else {
-            return Vec::new();
+            return (Vec::new(), false);
         };
         let mut out = Vec::new();
         let mut total = 0;
@@ -648,12 +659,12 @@ impl Store {
             if let Some(d) = diff {
                 total += d.len();
                 if total > max_bytes {
-                    break;
+                    return (out, true);
                 }
                 out.push(d);
             }
         }
-        out
+        (out, false)
     }
 
     pub fn events_after(

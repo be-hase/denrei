@@ -42,6 +42,8 @@ pub const THUMB_EDGE: u32 = 256;
 pub const THUMB_MAX: usize = 16 * 1024;
 /// How much a decoder may hold at once.
 const MAX_ALLOC: u64 = 300 * 1024 * 1024;
+/// How large a decoded image may be: 8,192 pixels square of 8-bit RGBA.
+const MAX_DECODED: u64 = 8192 * 8192 * 4;
 
 /// A new attachment id: 16 random characters of lowercase base32 (80 bits).
 pub fn new_id() -> String {
@@ -205,9 +207,14 @@ pub fn finish_upload(
     })();
     match checked {
         Ok(c) => {
-            // Never over another file: a link, then the partial file goes.
+            // A link, never a copy: the partial file is removed only once the upload is
+            // recorded as ended, so a crash before that leaves it to end again. A link left
+            // by such an earlier end is replaced.
+            match std::fs::remove_file(done) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(EndError::Io(e)),
+                _ => {}
+            }
             std::fs::hard_link(part, done).map_err(EndError::Io)?;
-            let _ = std::fs::remove_file(part);
             Ok(c)
         }
         Err(e @ (EndError::Io(_) | EndError::NotRun)) => Err(e),
@@ -290,6 +297,10 @@ fn decode(bytes: &[u8], formats: &[ImageFormat]) -> Option<DynamicImage> {
     limits.max_alloc = Some(MAX_ALLOC);
     reader.limits(limits);
     let mut decoder = reader.into_decoder().ok()?;
+    // Decoding this way doesn't check the size of what it decodes to.
+    if decoder.total_bytes() > MAX_DECODED {
+        return None;
+    }
     let orientation = decoder.orientation().ok();
     let mut img = DynamicImage::from_decoder(decoder).ok()?;
     if let Some(o) = orientation {
@@ -510,7 +521,17 @@ pub(crate) mod tests {
             .unwrap();
         let t = image::load_from_memory(&thumb).unwrap();
         assert_eq!((t.width(), t.height()), (256, 171));
-        assert!(!part.exists());
+        // The partial file stays until the end is recorded; ended again, the same.
+        assert!(part.exists());
+        assert_eq!(read_chunk(&dir.join("a.png"), 0, 1 << 20).unwrap(), data);
+        finish_upload(
+            &part,
+            &dir.join("a.png"),
+            data.len() as u64,
+            &sha,
+            "image/png",
+        )
+        .unwrap();
         assert_eq!(read_chunk(&dir.join("a.png"), 0, 1 << 20).unwrap(), data);
         assert_eq!(read_chunk(&dir.join("a.png"), 10, 5).unwrap(), data[10..15]);
         // Never written over, never read through a link.

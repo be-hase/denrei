@@ -399,14 +399,19 @@ fn launch_start_checks() {
     let mut old = worktree(&lab.repo);
     old.sent_at -= 11 * 60 * 1000;
     assert_eq!(code(lab.command(&mut e, &old)), "stale");
-    let with_files = cmd(CommandOp::LaunchStart {
-        agent: Agent::Claude,
-        path: lab.repo.clone(),
-        worktree: false,
-        prompt: None,
-        attachments: vec!["a1".into()],
-    });
-    assert_eq!(code(lab.command(&mut e, &with_files)), "bad_attachment");
+    let with_files = || {
+        cmd(CommandOp::LaunchStart {
+            agent: Agent::Claude,
+            path: lab.repo.clone(),
+            worktree: false,
+            prompt: None,
+            attachments: vec!["a1".into()],
+        })
+    };
+    // Without a place for them, then without them.
+    assert_eq!(code(lab.command(&mut e, &with_files())), "storage");
+    e.set_attachments_dir(crate::attach::ensure_dir(&lab.root.join("attachments")).unwrap());
+    assert_eq!(code(lab.command(&mut e, &with_files())), "bad_attachment");
     assert!(lab.command(&mut e, &worktree(&lab.repo)).ok);
     // One is starting: the limit is reached.
     assert_eq!(

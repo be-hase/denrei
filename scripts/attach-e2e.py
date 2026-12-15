@@ -156,7 +156,9 @@ def main(work):
 
         # The session's Read of it is allowed; another session's isn't, nor a stray file.
         read = {"tool_name": "Read", "tool_input": {"file_path": path}}
-        assert s.decision(s.hook("PreToolUse", tool_use_id="t1", **read)) == "allow"
+        out = s.hook("PreToolUse", tool_use_id="t1", **read)
+        assert s.decision(out) == "allow", out
+        assert out["hookSpecificOutput"]["updatedInput"] == {"file_path": path}, out
         s.hook("PostToolUse", tool_use_id="t1", tool_response={"type": "image"}, **read)
         until(lambda l: f"]   image {upload_id} " in l, "its own image on the tool's result")
         other = Session(daemon, OTHER, project)

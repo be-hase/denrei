@@ -508,16 +508,30 @@ fn block(reason: impl Into<String>) -> Option<Value> {
     Some(json!({"decision": "block", "reason": reason.into()}))
 }
 
+/// How large an instruction and its previews may be together in a `message.user`, below
+/// the 256 KiB of an application message.
+const MESSAGE_WITH_PREVIEWS: usize = 192 * 1024;
+
 /// A `Read` of an attachment of the session, and of any other file in the attachments
 /// directory.
 const READ_ALLOWED: &str = "rca: an image attached to this session";
 const READ_DENIED: &str = "rca: this file isn't an attachment of this session";
 
-fn allow_tool(reason: &str) -> Option<Value> {
+/// Allows a `Read` of `file` (resolved), the input otherwise as it was: the tool reads the
+/// file that was checked even if a link on the way changes.
+fn allow_read(reason: &str, input: &Value, file: &std::path::Path) -> Option<Value> {
+    let mut tool_input = input
+        .get("tool_input")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    if let Some(m) = tool_input.as_object_mut() {
+        m.insert("file_path".into(), json!(file.display().to_string()));
+    }
     Some(json!({"hookSpecificOutput": {
         "hookEventName": "PreToolUse",
         "permissionDecision": "allow",
         "permissionDecisionReason": reason,
+        "updatedInput": tool_input,
     }}))
 }
 
@@ -1564,11 +1578,12 @@ impl Engine {
             "PreToolUse" => {
                 // Reads of rca's attachment files: only a session's own.
                 match self.attachment_read(agent, &sid, &input) {
-                    Some(false) => HookReply::Done(deny_tool(READ_DENIED)),
+                    Some(Err(())) => HookReply::Done(deny_tool(READ_DENIED)),
                     allowed => {
                         let out = self.on_pre_tool(&sid, &input, diff);
-                        HookReply::Done(out.or_else(|| {
-                            (allowed == Some(true)).then(|| allow_tool(READ_ALLOWED))?
+                        HookReply::Done(out.or_else(|| match allowed {
+                            Some(Ok(file)) => allow_read(READ_ALLOWED, &input, &file),
+                            _ => None,
                         }))
                     }
                 }
@@ -3163,13 +3178,25 @@ impl Engine {
                 position: None,
             },
         );
+        let mut attachments = self.show_attachments(&p.attachments);
+        // A long instruction keeps its images' ids but not their previews, so the event
+        // still fits in a message.
+        let previews: usize = attachments
+            .iter()
+            .filter_map(|a| a.thumb.as_ref().map(String::len))
+            .sum();
+        if p.text.len() + previews > MESSAGE_WITH_PREVIEWS {
+            for a in &mut attachments {
+                a.thumb = None;
+            }
+        }
         self.emit(
             sid,
             EventBody::MessageUser {
                 origin: Origin::Device,
                 device: Some(p.device_id.clone()),
                 text: p.text.clone(),
-                attachments: self.attachment_refs(&p.attachments),
+                attachments,
             },
         );
         self.set_turn(sid, TurnState::Running, Some(Origin::Device));
@@ -4418,6 +4445,10 @@ impl Engine {
         }
         let files = self.purge_attachments(now);
         self.commit();
+        // Files go only once their records are gone for good.
+        if self.store_failed {
+            return Vec::new();
+        }
         files
     }
 }

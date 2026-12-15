@@ -58,8 +58,13 @@ pub struct ReadPath {
 /// Where an image a `PostToolUse` names is to come from.
 #[derive(Debug, Clone)]
 pub enum ImageSource {
-    /// A file the tool read, as named (relative to `cwd`).
-    File { path: String, cwd: Option<String> },
+    /// A file the tool read, as named (relative to `cwd`), and the image of its result
+    /// to fall back on.
+    File {
+        path: String,
+        cwd: Option<String>,
+        inline: Option<String>,
+    },
     /// An image in the tool's result, base64, as the hook client hands it over
     /// (`rca_image`).
     Inline(String),
@@ -82,7 +87,13 @@ pub struct VocabPlan {
     /// A path to check as a launch candidate of either agent first.
     pub candidate: Option<String>,
     pub diffs: Vec<String>,
+    /// Not all of the last diffs fit.
+    pub diffs_cut: bool,
     pub locations: crate::launch::Locations,
+}
+
+fn storage(id: &str) -> CommandResult {
+    CommandResult::err(id, "storage", "the rca daemon can't store attachments")
 }
 
 pub(crate) fn ok_data(id: &str, data: Value) -> CommandResult {
@@ -115,16 +126,15 @@ impl Engine {
 
     /// The files of the attachments the daemon has: everything else in the directory goes.
     pub fn attachment_files(&self) -> HashSet<String> {
-        self.attachments
-            .values()
-            .map(|a| {
-                if a.rec.state == "ready" {
-                    a.rec.file.clone()
-                } else {
-                    part_name(&a.rec.id)
-                }
-            })
-            .collect()
+        let mut files = HashSet::new();
+        for a in self.attachments.values() {
+            files.insert(a.rec.file.clone());
+            // An upload being ended may have both.
+            if a.rec.state != "ready" {
+                files.insert(part_name(&a.rec.id));
+            }
+        }
+        files
     }
 
     /// Who an attachment of a device or local client belongs to.
@@ -224,6 +234,7 @@ impl Engine {
             source_sha256: None,
             created_at: now,
             touched_at: now,
+            shown: false,
         };
         self.attachments
             .insert(aid.clone(), Attachment { rec, busy: false });
@@ -269,16 +280,7 @@ impl Engine {
         }
         let a = self.own_upload(owner, id, attachment_id)?;
         let (bytes, received) = (a.rec.bytes, a.rec.received);
-        if a.rec.state == "ready" {
-            return Err(ok_data(id, json!({"received": bytes})));
-        }
-        if a.busy {
-            return Err(CommandResult::err(
-                id,
-                "busy",
-                "the upload is being written; try again",
-            ));
-        }
+        let busy = a.busy;
         let end = offset.saturating_add(data.len() as u64);
         if *offset > received {
             let mut r = CommandResult::err(id, "bad_offset", "send the upload from `received`");
@@ -293,12 +295,20 @@ impl Engine {
             ));
         }
         if end <= received {
+            // All of it is there already (also once the upload has ended).
+            self.touch_upload(attachment_id);
             return Err(ok_data(id, json!({"received": received})));
         }
-        let dir = self
-            .attachments_dir
-            .clone()
-            .expect("set when uploads begin");
+        if busy {
+            return Err(CommandResult::err(
+                id,
+                "busy",
+                "the upload is being written; try again",
+            ));
+        }
+        let Some(dir) = self.attachments_dir.clone() else {
+            return Err(storage(id));
+        };
         let skip = (received - offset) as usize;
         let a = self.attachments.get_mut(attachment_id).expect("checked");
         a.busy = true;
@@ -331,6 +341,9 @@ impl Engine {
         let received = a.rec.received;
         self.put_attachment(&plan.id);
         self.commit();
+        if self.store_failed {
+            return storage(id);
+        }
         ok_data(id, json!({"received": received}))
     }
 
@@ -347,10 +360,9 @@ impl Engine {
         };
         let a = self.own_upload(owner, id, attachment_id)?;
         if a.rec.state == "ready" {
-            return Err(ok_data(
-                id,
-                json!({"attachment": Self::attachment_ref(&a.rec)}),
-            ));
+            let r = ok_data(id, json!({"attachment": Self::attachment_ref(&a.rec)}));
+            self.touch_upload(attachment_id);
+            return Err(r);
         }
         if a.busy {
             return Err(CommandResult::err(
@@ -364,10 +376,9 @@ impl Engine {
             r.data = Some(json!({"received": a.rec.received}));
             return Err(r);
         }
-        let dir = self
-            .attachments_dir
-            .clone()
-            .expect("set when uploads begin");
+        let Some(dir) = self.attachments_dir.clone() else {
+            return Err(storage(id));
+        };
         let plan = EndPlan {
             id: attachment_id.clone(),
             part: dir.join(part_name(attachment_id)),
@@ -433,6 +444,9 @@ impl Engine {
             }
         };
         self.commit();
+        if self.store_failed {
+            return storage(id);
+        }
         r
     }
 
@@ -451,7 +465,7 @@ impl Engine {
         let not_found = || CommandResult::err(id, "not_found", "unknown attachment");
         let a = self.attachments.get(attachment_id).ok_or_else(not_found)?;
         // A session's events name it, or it is the device's own.
-        let visible = a.rec.session_id.is_some() || a.rec.device_id.as_deref() == Some(owner);
+        let visible = a.rec.shown || a.rec.device_id.as_deref() == Some(owner);
         if a.rec.state != "ready" || !visible {
             return Err(not_found());
         }
@@ -495,6 +509,9 @@ impl Engine {
                 "bad_request",
                 "at most 6 images go with an instruction",
             ));
+        }
+        if !ids.is_empty() && self.attachments_dir.is_none() {
+            return Err(storage(id));
         }
         let distinct: HashSet<&String> = ids.iter().collect();
         if distinct.len() != ids.len() {
@@ -548,12 +565,32 @@ impl Engine {
         }
     }
 
-    pub(super) fn attachment_refs(&self, ids: &[String]) -> Vec<AttachmentRef> {
-        ids.iter()
-            .filter_map(|aid| self.attachments.get(aid))
-            .filter(|a| a.rec.state == "ready")
-            .map(|a| Self::attachment_ref(&a.rec))
-            .collect()
+    /// The attachments `ids` as an event names them: from then on, paired devices may get
+    /// them.
+    pub(super) fn show_attachments(&mut self, ids: &[String]) -> Vec<AttachmentRef> {
+        let mut refs = Vec::new();
+        for aid in ids {
+            let Some(a) = self.attachments.get_mut(aid) else {
+                continue;
+            };
+            if a.rec.state != "ready" {
+                continue;
+            }
+            refs.push(Self::attachment_ref(&a.rec));
+            if !a.rec.shown {
+                a.rec.shown = true;
+                self.put_attachment(aid);
+            }
+        }
+        refs
+    }
+
+    /// An upload was asked about again: it isn't unused yet.
+    fn touch_upload(&mut self, aid: &str) {
+        if let Some(a) = self.attachments.get_mut(aid) {
+            a.rec.touched_at = now_ms();
+            self.put_attachment(aid);
+        }
     }
 
     /// The block that lists an instruction's images for the agent (empty without any).
@@ -600,15 +637,15 @@ impl Engine {
         self.hook_read = read;
     }
 
-    /// Whether a `PreToolUse` of session `sid` that reads a file is allowed (`Some(true)`:
-    /// Claude reading one of the session's attachments) or denied (`Some(false)`: another
-    /// file in the attachments directory). `None`: not rca's to decide.
+    /// Whether a `PreToolUse` of session `sid` that reads a file is allowed (Claude reading
+    /// one of the session's attachments: the file, resolved) or denied (another file in the
+    /// attachments directory). `None`: not rca's to decide.
     pub(super) fn attachment_read(
         &mut self,
         agent: Agent,
         sid: &str,
         input: &Value,
-    ) -> Option<bool> {
+    ) -> Option<Result<PathBuf, ()>> {
         let (given, cwd) = Self::read_check_wanted("PreToolUse", input)?;
         let read = self.hook_read.take();
         let resolved = match read {
@@ -625,9 +662,9 @@ impl Engine {
                 && dir.join(&a.rec.file) == resolved
         });
         match (own, agent) {
-            (true, Agent::Claude) => Some(true),
+            (true, Agent::Claude) => Some(Ok(resolved)),
             (true, Agent::Codex) => None,
-            (false, _) => Some(false),
+            (false, _) => Some(Err(())),
         }
     }
 
@@ -650,13 +687,15 @@ impl Engine {
             Some("view_image") => tool_input.and_then(|t| s_str(t, "path")),
             _ => None,
         };
-        if let Some(path) = file {
-            return Some(ImageSource::File {
+        let inline = s_str(input, "rca_image").map(str::to_owned);
+        match file {
+            Some(path) => Some(ImageSource::File {
                 path: path.to_owned(),
                 cwd: s_str(input, "cwd").map(str::to_owned),
-            });
+                inline,
+            }),
+            None => inline.map(ImageSource::Inline),
         }
-        s_str(input, "rca_image").map(|d| ImageSource::Inline(d.to_owned()))
     }
 
     /// Hands over what `image_wanted` asked to read, for the next hook.
@@ -678,13 +717,17 @@ impl Engine {
         let dir = self.attachments_dir.clone()?;
         // One of the session's own attachments: that one.
         if let Some(resolved) = &read.resolved
-            && let Some(a) = self.attachments.values().find(|a| {
-                a.rec.state == "ready"
-                    && a.rec.session_id.as_deref() == Some(sid)
-                    && &dir.join(&a.rec.file) == resolved
-            })
+            && let Some(aid) = self
+                .attachments
+                .values()
+                .find(|a| {
+                    a.rec.state == "ready"
+                        && a.rec.session_id.as_deref() == Some(sid)
+                        && &dir.join(&a.rec.file) == resolved
+                })
+                .map(|a| a.rec.id.clone())
         {
-            return Some(Self::attachment_ref(&a.rec));
+            return self.show_attachments(&[aid]).pop();
         }
         let (_, made) = read.made.as_ref()?;
         let source = made.source_sha256.clone();
@@ -727,6 +770,7 @@ impl Engine {
             source_sha256: Some(made.source_sha256.clone()),
             created_at: now,
             touched_at: now,
+            shown: true,
         };
         let r = Self::attachment_ref(&rec);
         self.attachments
@@ -751,14 +795,14 @@ impl Engine {
                     .sessions
                     .get(sid)
                     .ok_or_else(|| CommandResult::err(id, "no_session", "unknown session"))?;
+                let (diffs, diffs_cut) =
+                    self.store
+                        .recent_diffs(sid, crate::vocab::DIFFS, crate::vocab::DIFF_BYTES);
                 Ok(VocabPlan {
                     dir: Some(s.rec.cwd.clone()).filter(|c| !c.is_empty()),
                     candidate: None,
-                    diffs: self.store.recent_diffs(
-                        sid,
-                        crate::vocab::DIFFS,
-                        crate::vocab::DIFF_BYTES,
-                    ),
+                    diffs,
+                    diffs_cut,
                     locations: self.locations.clone(),
                 })
             }
@@ -766,6 +810,7 @@ impl Engine {
                 dir: None,
                 candidate: Some(path.clone()),
                 diffs: Vec::new(),
+                diffs_cut: false,
                 locations: self.locations.clone(),
             }),
             _ => Err(CommandResult::err(

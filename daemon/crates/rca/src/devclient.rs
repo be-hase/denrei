@@ -468,7 +468,9 @@ pub async fn run(opts: Options) -> anyhow::Result<()> {
                     Op::Attach(file) => match upload(&mut conn, &mut st, &file).await {
                         Ok(a) => {
                             println!("  attached {}; it goes with the next instruction or launch", image_line(&a));
-                            st.staged.push(a.id);
+                            if !st.staged.contains(&a.id) {
+                                st.staged.push(a.id);
+                            }
                         }
                         Err(e) => println!("  upload failed: {e:#}"),
                     },

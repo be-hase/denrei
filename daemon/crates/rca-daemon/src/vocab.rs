@@ -20,15 +20,23 @@ pub const DIFF_BYTES: usize = 2 * 1024 * 1024;
 const GIT_TIME: Duration = Duration::from_secs(3);
 const GIT_OUTPUT: usize = 8 * 1024 * 1024;
 
-/// The terms for `dir` (a Git work tree or not) and `diffs`, most useful first, and whether
-/// a limit cut them short.
-pub async fn terms(dir: Option<&Path>, diffs: &[String]) -> (Vec<String>, bool) {
+/// The terms for `dir` (a Git work tree or not) and `diffs` (`diffs_cut`: not all of the
+/// last ones), most useful first, and whether a limit cut them short.
+pub async fn terms(dir: Option<&Path>, diffs: &[String], diffs_cut: bool) -> (Vec<String>, bool) {
     let mut out = Terms::default();
-    let mut partial = false;
+    let mut partial = diffs_cut;
+    let mut timed_out = |r: &Result<(String, bool), Failed>| {
+        partial |= matches!(r, Err(Failed::Time)) || matches!(r, Ok((_, true)));
+    };
     let tracked = match dir {
         Some(dir) => {
-            let current = git(dir, &["rev-parse", "--abbrev-ref", "HEAD"]).await;
-            if let Some((text, _)) = &current {
+            let inside = git(dir, &["rev-parse", "--is-inside-work-tree"]).await;
+            timed_out(&inside);
+            let inside = matches!(&inside, Ok((text, _)) if text.trim() == "true");
+            // The branch, also before the first commit; none when detached.
+            let current = git(dir, &["symbolic-ref", "--short", "-q", "HEAD"]).await;
+            timed_out(&current);
+            if let Ok((text, _)) = &current {
                 out.push(text.trim());
             }
             let branches = git(
@@ -42,15 +50,16 @@ pub async fn terms(dir: Option<&Path>, diffs: &[String]) -> (Vec<String>, bool) 
                 ],
             )
             .await;
-            if let Some((text, _)) = &branches {
+            timed_out(&branches);
+            if let Ok((text, _)) = &branches {
                 for b in text.lines().take(MAX_BRANCHES) {
                     out.push(b);
                 }
             }
-            if current.is_some() {
+            if inside {
                 let files = git(dir, &["ls-files", "-z"]).await;
-                partial |= files.as_ref().is_none_or(|(_, cut)| *cut);
-                files.map(|(text, _)| text)
+                timed_out(&files);
+                files.ok().map(|(text, _)| text)
             } else {
                 None
             }
@@ -100,7 +109,15 @@ impl Terms {
 /// Runs `git args` in `dir`, without running anything the repository configures: the text
 /// of its output (at most `GIT_OUTPUT` bytes) and whether it was cut there. `None`: it failed
 /// or took too long.
-async fn git(dir: &Path, args: &[&str]) -> Option<(String, bool)> {
+/// Why a Git command gave nothing.
+enum Failed {
+    Error,
+    /// It took too long.
+    Time,
+}
+
+/// Runs Git in `dir`: its output, and whether it was cut at `GIT_OUTPUT`.
+async fn git(dir: &Path, args: &[&str]) -> Result<(String, bool), Failed> {
     let mut child = tokio::process::Command::new("git")
         .args([
             "-c",
@@ -118,8 +135,8 @@ async fn git(dir: &Path, args: &[&str]) -> Option<(String, bool)> {
         .stderr(Stdio::null())
         .kill_on_drop(true)
         .spawn()
-        .ok()?;
-    let mut stdout = child.stdout.take()?;
+        .map_err(|_| Failed::Error)?;
+    let mut stdout = child.stdout.take().ok_or(Failed::Error)?;
     let run = async {
         let mut buf = Vec::new();
         (&mut stdout)
@@ -135,7 +152,10 @@ async fn git(dir: &Path, args: &[&str]) -> Option<(String, bool)> {
         let status = child.wait().await.ok()?;
         (cut || status.success()).then(|| (String::from_utf8_lossy(&buf).into_owned(), cut))
     };
-    tokio::time::timeout(GIT_TIME, run).await.ok()?
+    tokio::time::timeout(GIT_TIME, run)
+        .await
+        .map_err(|_| Failed::Time)?
+        .ok_or(Failed::Error)
 }
 
 /// Identifier-like words of the changed lines of `diffs` (with an underscore, or both cases),
@@ -243,6 +263,11 @@ mod tests {
         std::fs::create_dir(dir.path().join("Sources")).unwrap();
         std::fs::write(dir.path().join("Sources/SpeechView.swift"), "x").unwrap();
         run(&["add", "."]);
+        // Before the first commit: the branch and the files already.
+        let (list, partial) = terms(Some(dir.path()), &[], false).await;
+        assert!(!partial);
+        assert_eq!(list[0], "feature/voice-input");
+        assert!(list.contains(&"SpeechView".to_owned()));
         run(&[
             "-c",
             "user.name=t",
@@ -253,7 +278,7 @@ mod tests {
             "i",
         ]);
         let diffs = vec!["+let recognizer_task = 1\n".to_owned()];
-        let (list, partial) = terms(Some(dir.path()), &diffs).await;
+        let (list, partial) = terms(Some(dir.path()), &diffs, false).await;
         assert!(!partial);
         assert_eq!(list[0], "feature/voice-input");
         let pos = |t: &str| list.iter().position(|x| x == t).unwrap();
@@ -261,7 +286,10 @@ mod tests {
         assert!(list.contains(&"Sources".to_owned()));
         // Not a repository: only identifiers.
         let plain = tempfile::tempdir().unwrap();
-        let (list, _) = terms(Some(plain.path()), &diffs).await;
+        let (list, partial) = terms(Some(plain.path()), &diffs, false).await;
         assert_eq!(list, ["recognizer_task"]);
+        assert!(!partial);
+        // Diffs cut short.
+        assert!(terms(None, &diffs, true).await.1);
     }
 }

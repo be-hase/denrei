@@ -1010,13 +1010,14 @@ impl Engine {
         let Some(sid) = rec.session_id.as_deref() else {
             return;
         };
+        // Its images now belong to the session too (its `Read` of them is allowed), and go
+        // with it, also when the prompt is dropped.
+        self.bind_attachments(&rec.attachments, Some(sid), None);
         let bind_epoch = self.launches[id].bind_epoch;
         if !self.rc_is_on(sid) || self.sessions[sid].rec.rc_epoch != bind_epoch {
             return;
         }
         if !rec.prompt.trim().is_empty() || !rec.attachments.is_empty() {
-            // Its images now belong to the session too: its `Read` of them is allowed.
-            self.bind_attachments(&rec.attachments, Some(sid), None);
             let p = PromptRec {
                 command_id: rec.command_id.clone(),
                 session_id: sid.to_owned(),
