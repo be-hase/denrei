@@ -369,16 +369,15 @@ pub(crate) async fn base_check(
     engine: &SharedEngine,
     cmd: &rca_proto::Command,
 ) -> Option<BaseCheck> {
-    let mut check = lock(engine).base_to_check(cmd)?;
+    let check = lock(engine).base_to_check(cmd)?;
     let mut work = check.clone();
-    let done = tokio::task::spawn_blocking(move || {
+    // Bounded like the other reads: one check of a request at a time.
+    let done = bounded_read(format!("base:{}", check.key()), DIFF_TIMEOUT, move || {
         work.run();
         work
-    });
-    if let Ok(Ok(done)) = timeout(DIFF_TIMEOUT, done).await {
-        check = done;
-    }
-    Some(check)
+    })
+    .await;
+    Some(done.unwrap_or(check))
 }
 
 /// Blocking reads of rollouts and transcripts at once, overall.

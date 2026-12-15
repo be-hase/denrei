@@ -89,20 +89,34 @@ pub enum FileBase {
 }
 
 impl FileBase {
+    /// What the digest binds: the files' states keyed with a secret of this daemon run, so
+    /// a device can't test guesses about masked file contents against the digest.
     fn digest_value(&self) -> Value {
-        match self {
+        use rand_core::RngCore;
+        use sha2::Digest;
+        static KEY: std::sync::LazyLock<[u8; 32]> = std::sync::LazyLock::new(|| {
+            let mut k = [0u8; 32];
+            rand_core::OsRng.fill_bytes(&mut k);
+            k
+        });
+        let plain = match self {
             FileBase::Files(b) => json!(b),
             FileBase::Unknown => json!("unknown"),
-        }
+        };
+        let mut h = sha2::Sha256::new();
+        h.update(*KEY);
+        h.update(plain.to_string().as_bytes());
+        json!(rca_proto::ids::b64(&h.finalize()))
     }
 
     /// Whether every file is still as it was. Reads them: done outside the engine lock
     /// (`Engine::base_to_check`).
     pub fn holds(&self) -> bool {
         match self {
-            FileBase::Files(b) => b
-                .iter()
-                .all(|(path, state)| crate::diff::file_state(path) == *state),
+            // Only files whose content was told can vouch for an allow.
+            FileBase::Files(b) => b.iter().all(|(path, state)| {
+                crate::diff::state_binds(state) && crate::diff::file_state(path) == *state
+            }),
             FileBase::Unknown => false,
         }
     }
@@ -119,6 +133,11 @@ pub struct BaseCheck {
 }
 
 impl BaseCheck {
+    /// The request it is for.
+    pub fn key(&self) -> String {
+        format!("{}:{}", self.sid, self.n)
+    }
+
     /// Reads the files (blocking).
     pub fn run(&mut self) {
         self.holds = self.base.holds();
@@ -304,9 +323,6 @@ pub struct Session {
     conn_seq: i64,
     /// Codex: the turn an `Interrupt` ended (in memory), whose late `Stop` ends nothing.
     interrupted: Option<String>,
-    /// The latest rc off typed at the PC (in memory): an rc on typed before it, handled
-    /// late, doesn't undo it.
-    rc_off_typed: Option<CmdStamp>,
 }
 
 impl Session {
@@ -330,7 +346,6 @@ impl Session {
             bound: HashSet::new(),
             conn_seq: 0,
             interrupted: None,
-            rc_off_typed: None,
         }
     }
 
@@ -424,6 +439,9 @@ pub struct Engine {
     approval_base: Option<Value>,
     /// The current command's check of an approval's files (`set_base_check`).
     base_checked: Option<BaseCheck>,
+    /// The latest rc off typed at the PC in each session, known or not yet (in memory):
+    /// an rc on typed before it, handled late, doesn't undo it.
+    rc_off_typed: HashMap<String, CmdStamp>,
     /// Device decisions on their way to their hooks, by approval key: what was recorded,
     /// until the hook took it (`decision_delivered`, `decision_undelivered`).
     handed_over: VecDeque<(u64, i64, ApprovalRec)>,
@@ -661,6 +679,7 @@ impl Engine {
             approval_base: None,
             base_checked: None,
             handed_over: VecDeque::new(),
+            rc_off_typed: HashMap::new(),
             recovered: Vec::new(),
             channels: notify::Channels::default(),
             store_failed: false,
@@ -1968,31 +1987,37 @@ impl Engine {
             // Hooks of commands typed one after the other can be handled out of order (an
             // rc on reads the sandbox first): an rc on typed before the latest rc off, or
             // that can't be told to be after it, leaves rc off.
+            // An rc off of a session not known yet counts too: its first rc on may still be
+            // under way.
             let stamp = (pid.clone(), self.hook_arrival);
-            if let Some(s) = self.sessions.get_mut(sid) {
-                match cmd {
-                    RcaCommand::Off => {
-                        if s.rc_off_typed
-                            .as_ref()
-                            .is_none_or(|o| typed_after(o, &stamp))
-                        {
-                            s.rc_off_typed = Some(stamp);
-                        }
+            match cmd {
+                RcaCommand::Off => {
+                    if self.rc_off_typed.len() >= 1024 {
+                        let known = &self.sessions;
+                        self.rc_off_typed.retain(|k, _| known.contains_key(k));
                     }
-                    RcaCommand::On => {
-                        if s.rc_off_typed
-                            .as_ref()
-                            .is_some_and(|o| !typed_after(o, &stamp))
-                        {
-                            tracing::info!(sid, "ignored an rc on typed before an rc off");
-                            return block(format!(
-                                "rca: still off: {} was typed after this.",
-                                spelled(agent, "off")
-                            ));
-                        }
+                    let newer = self
+                        .rc_off_typed
+                        .get(sid)
+                        .is_none_or(|o| typed_after(o, &stamp));
+                    if newer {
+                        self.rc_off_typed.insert(sid.to_owned(), stamp);
                     }
-                    RcaCommand::Status => {}
                 }
+                RcaCommand::On => {
+                    if self
+                        .rc_off_typed
+                        .get(sid)
+                        .is_some_and(|o| !typed_after(o, &stamp))
+                    {
+                        tracing::info!(sid, "ignored an rc on typed before an rc off");
+                        return block(format!(
+                            "rca: still off: {} was typed after this.",
+                            spelled(agent, "off")
+                        ));
+                    }
+                }
+                RcaCommand::Status => {}
             }
             return match cmd {
                 RcaCommand::On => self.cmd_on(agent, sid, event, input),
@@ -3639,7 +3664,8 @@ impl Engine {
         }
         // An allow of a file edit holds only for the files as they were shown: the diff of
         // one changed since is not what the user saw. Checked outside the lock right before
-        // this command (`base_to_check`); read here only if it wasn't.
+        // this command (`base_to_check`), never under it: without that check (the request
+        // opened meanwhile), the allow is refused and can be sent again.
         let checked = self.base_checked.take();
         let s = self.sessions.get_mut(sid).expect("checked");
         if decision != Decision::Deny
@@ -3648,7 +3674,13 @@ impl Engine {
         {
             let holds = match checked {
                 Some(c) if c.sid == sid && c.n == n && c.base == base => c.holds,
-                _ => base.holds(),
+                _ => {
+                    return CommandResult::err(
+                        id,
+                        "changed",
+                        "this request isn't the one you answered; look at it again",
+                    );
+                }
             };
             if !holds {
                 self.hand_back_approvals(sid);

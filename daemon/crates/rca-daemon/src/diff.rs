@@ -31,11 +31,18 @@ fn read_found(path: &str) -> Found {
     {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            // A dangling link is "there" too.
+            // A dangling link is "there" too. An absent file is told with the directory
+            // it would be created in, which a moved link could change.
             let state = if std::fs::symlink_metadata(path).is_ok() {
                 "link".to_owned()
             } else {
-                "absent".to_owned()
+                let dir = std::path::Path::new(path)
+                    .parent()
+                    .and_then(|d| std::fs::metadata(d).ok());
+                match dir {
+                    Some(d) => format!("absent:{}:{}", d.dev(), d.ino()),
+                    None => "absent".to_owned(),
+                }
             };
             return Found { text: None, state };
         }
@@ -83,11 +90,17 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// What a file holds now, as far as an approval is bound to it: `absent`, the SHA-256 of
-/// its bytes, or for one not read (too large, not a regular file) its identity, size and
-/// modification time.
+/// What a file holds now, as far as an approval is bound to it: `absent` (with the
+/// directory it would be created in), the SHA-256 of its bytes, or for one not read (too
+/// large, not a regular file, unreadable) a description that can't vouch for it.
 pub fn file_state(path: &str) -> String {
     read_found(path).state
+}
+
+/// Whether a state (`file_state`) tells what the file holds, so an allow can be bound to
+/// it. A file that wasn't read can change without its metadata showing it.
+pub fn state_binds(state: &str) -> bool {
+    state.starts_with("sha256:") || state.starts_with("absent")
 }
 
 /// The files an approved edit would change, each with its state when the request was
@@ -421,7 +434,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.txt");
         let file = path.to_str().unwrap();
-        assert_eq!(file_state(file), "absent");
+        assert!(file_state(file).starts_with("absent:"));
+        assert!(state_binds(&file_state(file)));
         std::fs::write(&path, "a\n").unwrap();
         let input = json!({"file_path": file, "old_string": "a", "new_string": "b"});
         let (diff, base) = tool_diff_based("Edit", &input, &|s| s.to_owned());
@@ -440,7 +454,9 @@ mod tests {
                 .unwrap()
                 .success()
         );
-        assert!(file_state(fifo.to_str().unwrap()).starts_with("other:"));
+        let fifo_state = file_state(fifo.to_str().unwrap());
+        assert!(fifo_state.starts_with("other:"));
+        assert!(!state_binds(&fifo_state), "a file not read binds nothing");
     }
 
     #[test]
@@ -456,7 +472,10 @@ mod tests {
             &json!({"command": patch}),
             Some("/nonexistent-rca"),
         );
-        assert!(base.values().all(|s| s == "absent"), "{base:?}");
+        assert!(
+            base.values().all(|s| s == "absent"),
+            "no such directory: {base:?}"
+        );
         assert_eq!(
             edited_paths(
                 "NotebookEdit",

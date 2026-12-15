@@ -533,6 +533,20 @@ fn a_decision_that_never_reached_the_agent_corrects_its_withdrawal_once() {
     // Nothing more for it.
     p.enqueue("d", &c, 201);
     assert!(p.take_due(300).is_empty());
+    // Behind a newer approval that is resolved before it leaves, it still goes.
+    let mut p = Planner::default();
+    p.shown("d", S, 1);
+    p.enqueue("d", &w, 100);
+    let t = p.take_due(100).remove(0).1;
+    p.sent("d", &t, 100);
+    let b = p.observe(&approval(4, 2), true).unwrap();
+    p.enqueue("d", &b, 101);
+    p.enqueue("d", &c, 102);
+    let wb = p.observe(&resolved(5, 2), true).unwrap();
+    p.enqueue("d", &wb, 103);
+    let due = p.take_due(200);
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].1.event.seq, 3, "the correction");
     // Nor after a newer approval was shown.
     let mut p = Planner::default();
     p.shown("d", S, 1);

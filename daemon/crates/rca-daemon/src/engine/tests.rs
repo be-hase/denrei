@@ -1658,6 +1658,46 @@ fn a_decision_whose_hook_went_away_is_shown_as_no_longer_waiting() {
 }
 
 #[test]
+fn a_first_rc_on_handled_after_a_later_rc_off_leaves_rc_off() {
+    let mut e = engine();
+    let typed = |name: &str, prompt_id: &str, arrival: u64| HookCall {
+        agent: Agent::Claude,
+        event: "UserPromptExpansion".into(),
+        input: input(
+            json!({"command_name": name, "prompt": format!("/{name}"), "prompt_id": prompt_id}),
+        ),
+        diff: None,
+        diff_token: None,
+        sandbox: None,
+        transcript: None,
+        turn_gen: None,
+        base: None,
+        arrival: Some(arrival),
+    };
+    let first = next_arrival();
+    let second = next_arrival();
+    // The session isn't known yet when the rc off is handled.
+    e.hook(typed("rca:off", "p2", second));
+    let out = done(e.hook(typed("rca:on", "p1", first))).unwrap();
+    assert_eq!(out["decision"], "block", "{out}");
+    assert!(e.sessions.get(SID).is_none_or(|s| !s.rec.rc));
+}
+
+#[test]
+fn an_allow_of_an_edit_of_a_file_too_large_to_read_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("big.bin");
+    std::fs::write(&path, vec![b'a'; 4 * 1024 * 1024 + 1]).unwrap();
+    let mut e = engine();
+    let mut events = e.subscribe();
+    let mut w = on_and_wait(&mut e);
+    deliver(&mut e, &mut w, "go");
+    let (_p, digest) = edit_request(&mut e, &mut events, path.to_str().unwrap());
+    // Its metadata can't tell whether it changed.
+    assert_eq!(allow(&mut e, 1, &digest).code.as_deref(), Some("changed"));
+}
+
+#[test]
 fn an_allow_of_an_edit_whose_file_was_not_read_fails() {
     let mut e = engine();
     let mut events = e.subscribe();

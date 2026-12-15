@@ -308,7 +308,8 @@ impl Planner {
                 }
                 // A newer approval replaces the notification, if it leaves.
                 Some((AlertKind::Approval, m)) if m > n => {
-                    if slot.shown == n {
+                    // Its withdrawal, or a correction of the one sent.
+                    if slot.shown == n || (slot.shown.is_none() && slot.withdrawn == n) {
                         slot.displaced = Some(t.clone());
                     }
                     return;
