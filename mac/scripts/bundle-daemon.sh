@@ -38,6 +38,18 @@ if [ -n "$missing" ]; then
     echo "warning: $msg"
 fi
 
+# A binary built with an end-to-end test feature never ships: Release builds fail,
+# others warn.
+here=$(cd "$(dirname "$0")" && pwd)
+if ! "$here/../../scripts/check-release-build.sh" "$src" >/dev/null; then
+    msg="$src was built with an end-to-end test feature. Build it without features."
+    if [ "${CONFIGURATION:-}" = "Release" ]; then
+        echo "error: $msg"
+        exit 1
+    fi
+    echo "warning: $msg"
+fi
+
 mkdir -p "$helpers"
 cp -f "$src" "$dest"
 chmod 755 "$dest"
