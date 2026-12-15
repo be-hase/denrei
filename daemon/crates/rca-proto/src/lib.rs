@@ -276,6 +276,10 @@ pub enum EventBody {
         input: Value,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         diff: Option<String>,
+        /// `diff` only stands for one not shown (too large, or not available), so what the
+        /// tool changes isn't all shown.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        diff_partial: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         command: Option<String>,
         /// The directory the agent runs the tool in, when the hook says.

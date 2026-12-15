@@ -1309,3 +1309,37 @@ fn a_stop_of_a_turn_an_interrupt_ended_ends_nothing() {
             .any(|b| matches!(b, EventBody::MessageAssistant { .. }))
     );
 }
+
+#[test]
+fn a_permission_request_of_an_interrupted_turn_opens_nothing() {
+    let lab = Lab::new();
+    let mut e = engine();
+    let mut w = lab.on_and_wait(&mut e);
+    lab.deliver(&mut e, &mut w, "go").unwrap();
+    lab.hook(&mut e, "pre_tool_use_bash");
+    lab.hook(&mut e, "interrupt");
+    let reply = lab.hook(&mut e, "permission_request");
+    assert!(matches!(reply, HookReply::Done(None)));
+    assert!(e.sessions[&lab.sid].approvals.is_empty());
+}
+
+#[test]
+fn with_rc_off_an_interrupt_ends_a_deferred_stop() {
+    let lab = Lab::new();
+    let mut e = engine();
+    let mut w = lab.on_and_wait(&mut e);
+    lab.deliver(&mut e, &mut w, "go").unwrap();
+    lab.hook(&mut e, "pre_tool_use_bash");
+    let HookReply::PermWait(_p) = lab.hook(&mut e, "permission_request") else {
+        panic!("expected an approval wait")
+    };
+    let r = e.command("dev", &cmd(CommandOp::SessionRcOff { s: lab.sid.clone() }));
+    assert!(r.ok, "{r:?}");
+    // Handed back to the PC; a stop asked before rc went off waits behind it.
+    e.sessions.get_mut(&lab.sid).unwrap().rec.stop_requested = true;
+    lab.hook(&mut e, "interrupt");
+    let s = &e.sessions[&lab.sid];
+    assert!(!s.rec.stop_requested);
+    assert_eq!(s.rec.turn, TurnState::Idle);
+    assert!(s.approvals.is_empty());
+}

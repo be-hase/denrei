@@ -136,6 +136,13 @@ impl Edit {
         if self.old.is_empty() || !text.contains(&self.old) {
             return None;
         }
+        // Not computed when the result would be far larger than any file read.
+        if self.all && self.new.len() > self.old.len() {
+            let grows = text.matches(self.old.as_str()).count() * (self.new.len() - self.old.len());
+            if text.len() + grows > 2 * MAX_FILE_BYTES as usize {
+                return None;
+            }
+        }
         Some(if self.all {
             text.replace(&self.old, &self.new)
         } else {
@@ -235,6 +242,17 @@ mod tests {
         // Whatever the path holds.
         assert!(is_summary(&format!("/w/a\nb: x {TOO_LARGE}")));
         assert!(is_summary(&unavailable("/w/a\nb")));
+    }
+
+    #[test]
+    fn a_replace_all_that_would_grow_past_any_file_read_isnt_computed() {
+        let edit = Edit {
+            old: "a".into(),
+            new: "b".repeat(1000),
+            all: true,
+        };
+        assert!(edit.apply(&"a".repeat(1 << 20)).is_none());
+        assert_eq!(edit.apply("xa").unwrap().len(), 1001);
     }
 
     #[test]

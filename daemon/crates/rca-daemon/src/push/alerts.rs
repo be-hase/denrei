@@ -581,15 +581,15 @@ fn compose(t: &Trigger, s: &AlertSession) -> (String, String) {
 pub(crate) fn content(t: &Trigger, s: &AlertSession, level: &str, step: u8) -> Value {
     let (title, body) = compose(t, s);
     let mut event = serde_json::to_value(&t.event).unwrap_or(Value::Null);
-    // A diff cut down to its size doesn't show what Allow would change.
-    let mut complete = match &t.event.body {
+    // A diff that only stands for one not shown doesn't show what Allow would change.
+    let mut complete = matches!(
+        t.event.body,
         EventBody::ApprovalRequested {
             displayable: true,
-            diff,
+            diff_partial: false,
             ..
-        } => !diff.as_deref().is_some_and(crate::diff::is_summary),
-        _ => false,
-    };
+        }
+    );
     if let Some(o) = event.as_object_mut() {
         // Whatever an approval loses, Allow is no longer offered on the notification: what
         // it would allow isn't all shown.

@@ -21,6 +21,7 @@ fn approval(seq: i64, n: i64) -> Event {
             summary: "rm -rf dist".into(),
             input: json!({"command": "rm -rf dist"}),
             diff: Some("x".repeat(100)),
+            diff_partial: false,
             command: Some("rm -rf dist".into()),
             cwd: None,
             options: vec![Decision::Allow, Decision::Deny],
@@ -500,18 +501,17 @@ fn an_approval_stays_complete_only_while_nothing_it_shows_is_dropped() {
 fn an_approval_whose_diff_is_only_its_size_is_not_complete() {
     let mut p = Planner::default();
     let mut ev = approval(7, 4);
-    if let EventBody::ApprovalRequested { diff, .. } = &mut ev.body {
-        *diff = Some(crate::diff::unified(
-            "/w/big.txt",
-            &"old line\n".repeat(40_000),
-            "new\n",
-        ));
-        assert!(crate::diff::is_summary(diff.as_deref().unwrap()));
+    if let EventBody::ApprovalRequested {
+        diff, diff_partial, ..
+    } = &mut ev.body
+    {
+        // As masking may have left it: only the flag tells.
+        *diff = Some("/w/big.txt: +1 -40000 ****".into());
+        *diff_partial = true;
     }
     let t = p.observe(&ev, true).unwrap();
     assert_eq!(
         content(&t, &session(), "time-sensitive", 0)["complete"],
         false
     );
-    assert!(!crate::diff::is_summary("--- a/x\n+++ b/x\n"));
 }

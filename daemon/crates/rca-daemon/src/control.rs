@@ -468,7 +468,9 @@ async fn stop_wait(
                     let reading = read_sandbox(recheck).await;
                     let poll = {
                         let mut e = lock(engine);
-                        if let Some(r) = reading {
+                        if let Some(r) = reading
+                            && e.waiter_current(&sid, waiter)
+                        {
                             e.note_sandbox(&sid, r);
                         }
                         e.stop_poll(&sid, waiter)
@@ -528,7 +530,10 @@ async fn deliver(
     let reading = read_sandbox(recheck).await;
     let output = {
         let mut e = lock(engine);
-        if let Some(r) = reading {
+        // Read for this waiter: once it is over, the reading may be older than the turn now.
+        if let Some(r) = reading
+            && e.waiter_current(&d.sid, d.waiter)
+        {
             e.note_sandbox(&d.sid, r);
         }
         e.confirm_delivery(&d)

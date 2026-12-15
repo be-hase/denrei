@@ -923,6 +923,10 @@ impl Engine {
     /// An instruction acknowledged by a hook process is confirmed by any later hook (Claude
     /// Code; Codex's are settled by `settle_sent`).
     fn hook_seen(&mut self, sid: &str) {
+        // A hook from before the instruction's turn began confirms nothing.
+        if self.stop_from_before(sid) {
+            return;
+        }
         if let Some(s) = self.sessions.get_mut(sid)
             && s.rec.agent == Agent::Claude
             && s.rec.delivery_command_id.take().is_some()
@@ -1081,6 +1085,8 @@ impl Engine {
             summary: a.summary.clone(),
             input: a.input.clone(),
             diff: a.diff.clone(),
+            // Told before masking, which could alter the marker.
+            diff_partial: a.diff.as_deref().is_some_and(crate::diff::is_summary),
             command: a.command.clone(),
             cwd: a.cwd.clone(),
             options,
@@ -1401,6 +1407,15 @@ impl Engine {
         s.rollout.clone()
     }
 
+    /// Whether the `Stop` hook waiting as `waiter` still waits (a reading taken for it is of
+    /// the current turn).
+    pub fn waiter_current(&self, sid: &str, waiter: u64) -> bool {
+        self.sessions
+            .get(sid)
+            .and_then(|s| s.waiter.as_ref())
+            .is_some_and(|w| w.id == waiter)
+    }
+
     /// Codex: records a sandbox read off the lock from the session's current rollout.
     pub fn note_sandbox(&mut self, sid: &str, reading: SandboxReading) {
         if let Some(s) = self.sessions.get_mut(sid)
@@ -1641,18 +1656,20 @@ impl Engine {
         let (Some(s), Some(pid)) = (self.sessions.get(sid), prompt_id(input)) else {
             return false;
         };
-        let stale = s.rec.turn_prompt_id.as_ref().is_some_and(|cur| {
-            *cur != pid
-                && match turn_newer(cur, &pid) {
-                    // Codex turn ids tell which turn is older, after a restart too.
-                    Some(newer) => !newer,
-                    None => {
-                        s.rec.synced
-                            && s.rec.turn_origin == Some(Origin::Pc)
-                            && s.rec.turn != TurnState::Idle
+        // A hook of a turn an interrupt already ended (handled late) ends or opens nothing.
+        let stale = s.interrupted.as_ref() == Some(&pid)
+            || s.rec.turn_prompt_id.as_ref().is_some_and(|cur| {
+                *cur != pid
+                    && match turn_newer(cur, &pid) {
+                        // Codex turn ids tell which turn is older, after a restart too.
+                        Some(newer) => !newer,
+                        None => {
+                            s.rec.synced
+                                && s.rec.turn_origin == Some(Origin::Pc)
+                                && s.rec.turn != TurnState::Idle
+                        }
                     }
-                }
-        });
+            });
         if stale {
             tracing::debug!(sid, "ignored a hook from an earlier turn");
         }
@@ -2026,20 +2043,25 @@ impl Engine {
     }
 
     fn on_pre_tool(&mut self, sid: &str, input: &Value, diff: Option<String>) -> Option<Value> {
-        if self.is_stale_hook(sid, input) || self.stale_gen(sid, input) {
-            // A late hook of an earlier turn must not change the current one.
-            return None;
-        }
+        // A late hook of an earlier turn must not change the current one; while a stop is
+        // underway it is denied all the same, since which turn it is may be unclear (a
+        // resync after a restart starts a generation within the same turn).
+        let stale = self.is_stale_hook(sid, input) || self.stale_gen(sid, input);
         let s = self.sessions.get_mut(sid)?;
-        if s.rec.stop_requested && s.open_or_handed_back() == 0 {
+        if !stale && s.rec.stop_requested && s.open_or_handed_back() == 0 {
             // A stop deferred behind a PC approval takes effect now, even if rc is off.
             s.rec.stop_requested = false;
             self.set_turn(sid, TurnState::Stopping, None);
         }
         let s = self.sessions.get(sid)?;
         if s.rec.turn == TurnState::Stopping {
-            self.hook_seen(sid);
+            if !stale {
+                self.hook_seen(sid);
+            }
             return deny_tool(STOP_REASON);
+        }
+        if stale {
+            return None;
         }
         if !self.rc_is_on(sid) {
             return None;
@@ -2139,20 +2161,20 @@ impl Engine {
         input: &Value,
         diff: Option<String>,
     ) -> HookReply {
-        // Of an earlier turn (or read while a newer one began): left to the PC, and no
-        // stop of the newer turn answers it.
-        if self.is_stale_hook(sid, input) || self.stale_gen(sid, input) {
-            return HookReply::Done(None);
-        }
         let Some(s) = self.sessions.get(sid) else {
             return HookReply::Done(None);
         };
         if s.rec.turn == TurnState::Stopping || s.rec.stop_requested {
             // A stop is underway (or waiting for the PC's answer to another request): nothing
-            // new is approved, from devices or by waiting.
+            // new is approved, from devices or by waiting; a request that may be of an
+            // earlier turn included, denying being the safe side.
             return HookReply::Done(Some(permission_output(&PermOutcome::Deny {
                 message: STOP_REASON.into(),
             })));
+        }
+        // Of an earlier turn (or read while a newer one began): left to the PC.
+        if self.is_stale_hook(sid, input) || self.stale_gen(sid, input) {
+            return HookReply::Done(None);
         }
         if !self.rc_is_on(sid) {
             return HookReply::Done(None);
@@ -2328,11 +2350,9 @@ impl Engine {
         };
         let was_stopping = s.rec.turn == TurnState::Stopping;
         let resync = !s.rec.synced;
-        // A Stop of an earlier turn ends nothing, whether rc is on or not; nor does one of a
-        // turn an interrupt already ended.
-        if self.is_stale_hook(sid, input)
-            || (prompt_id(input).is_some() && prompt_id(input) == s.interrupted)
-        {
+        // A Stop of an earlier turn (or of one an interrupt ended) ends nothing, whether rc
+        // is on or not.
+        if self.is_stale_hook(sid, input) {
             return HookReply::Done(None);
         }
         if self.stop_from_before(sid) {
@@ -2699,7 +2719,13 @@ impl Engine {
             s.interrupted = ended;
         }
         if !self.rc_is_on(sid) {
-            if was_stopping {
+            // The turn ended: a pending or deferred stop is over, and so are its approvals.
+            let deferred = self.sessions[sid].rec.stop_requested;
+            if was_stopping || deferred {
+                self.close_approvals(sid, ApprovalResolution::Pc);
+                if let Some(s) = self.sessions.get_mut(sid) {
+                    s.rec.stop_requested = false;
+                }
                 self.set_turn(sid, TurnState::Idle, None);
             }
             return;

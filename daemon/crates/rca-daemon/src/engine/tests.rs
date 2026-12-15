@@ -1165,15 +1165,6 @@ fn a_permission_request_read_while_a_newer_turn_began_is_left_to_the_pc() {
         "UserPromptSubmit",
         json!({"prompt": "at the pc", "prompt_id": "p5"}),
     );
-    // A stop of the newer turn doesn't answer it either.
-    let r = e.command(
-        "dev",
-        &cmd(CommandOp::TurnStop {
-            s: SID.into(),
-            generation: None,
-        }),
-    );
-    assert!(r.ok, "{r:?}");
     // Read in its own turn, in a mode that turns rc off: not current, so rc stays on.
     let mut old = input(
         json!({"tool_name": "Bash", "tool_input": {"command": "ls"}, "permission_mode": "bypassPermissions"}),
@@ -1206,11 +1197,51 @@ fn a_write_without_its_diff_is_shown_as_not_available() {
         json!({"tool_name": "Write", "tool_input": {"file_path": "/w/a.txt", "content": "x"}}),
     );
     assert!(matches!(reply, HookReply::PermWait(_)));
-    let diff = drain(&mut events).into_iter().find_map(|b| match b {
-        EventBody::ApprovalRequested { diff, .. } => diff,
+    let partial = drain(&mut events).into_iter().find_map(|b| match b {
+        EventBody::ApprovalRequested {
+            diff, diff_partial, ..
+        } => Some((diff, diff_partial)),
         _ => None,
     });
+    let (diff, partial) = partial.unwrap();
     assert!(crate::diff::is_summary(&diff.unwrap()));
+    assert!(partial);
+}
+
+#[test]
+fn a_stop_denies_a_tool_hook_whose_turn_is_unclear() {
+    let mut e = engine();
+    let mut w = on_and_wait(&mut e);
+    deliver(&mut e, &mut w, "go");
+    let arrived = e.sessions[SID].rec.turn_gen;
+    hook(
+        &mut e,
+        "UserPromptSubmit",
+        json!({"prompt": "at the pc", "prompt_id": "p5"}),
+    );
+    let r = e.command(
+        "dev",
+        &cmd(CommandOp::TurnStop {
+            s: SID.into(),
+            generation: None,
+        }),
+    );
+    assert!(r.ok, "{r:?}");
+    for event in ["PreToolUse", "PermissionRequest"] {
+        let reply = e.hook(HookCall {
+            agent: Agent::Claude,
+            event: event.into(),
+            input: input(json!({"tool_name": "Bash", "tool_input": {"command": "ls"}})),
+            diff: None,
+            diff_token: None,
+            sandbox: None,
+            transcript: None,
+            turn_gen: Some(arrived),
+        });
+        let out = done(reply).expect("denied");
+        assert!(out.to_string().contains("deny"), "{event}: {out}");
+    }
+    assert!(e.sessions[SID].approvals.is_empty());
 }
 
 #[test]
