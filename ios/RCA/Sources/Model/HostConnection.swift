@@ -33,8 +33,13 @@ final class HostConnection: Identifiable {
     private var welcomedLaunches: Set<String> = []
     private var startedSinceWelcome: Set<String> = []
     /// Launches this device started that failed, until their reason was seen (`LaunchView`).
-    private(set) var unseenFailures: Set<String> = []
-    private var startedHere: Set<String> = []
+    private(set) var unseenFailures: Set<String> = [] {
+        didSet { UserDefaults.standard.set(Array(unseenFailures), forKey: "unseenLaunchFailures." + id) }
+    }
+    /// The launches this device started (the latest 100), across restarts of the app.
+    private var startedHere: [String] = [] {
+        didSet { UserDefaults.standard.set(startedHere, forKey: "launchesStartedHere." + id) }
+    }
     /// Launches shown ended only because nothing said otherwise (`acceptedLaunch`).
     private var inferredEnded: Set<String> = []
     /// The launch New session sent last, while its answer is unknown: kept here, beyond the
@@ -128,6 +133,8 @@ final class HostConnection: Identifiable {
         self.keys = keys
         hostName = host.name
         unansweredLaunch = UnansweredLaunch.stored(UnansweredLaunch.key(host: id))
+        startedHere = UserDefaults.standard.stringArray(forKey: "launchesStartedHere." + id) ?? []
+        unseenFailures = Set(UserDefaults.standard.stringArray(forKey: "unseenLaunchFailures." + id) ?? [])
         settledLaunch = SettledLaunch.stored(SettledLaunch.key(host: id))
     }
 
@@ -761,7 +768,7 @@ final class HostConnection: Identifiable {
     /// until an event says otherwise.
     func acceptedLaunch(_ launch: Launch, resent: Bool = false) {
         startedSinceWelcome.insert(launch.id)
-        startedHere.insert(launch.id)
+        if !startedHere.contains(launch.id) { startedHere = Array((startedHere + [launch.id]).suffix(100)) }
         guard launches[launch.id] == nil else { return }
         var launch = launch
         if let s = sessions.values.first(where: { $0.summary.launchID == launch.id && $0.summary.status != .closed }) {
@@ -778,6 +785,12 @@ final class HostConnection: Identifiable {
     }
 
     /// The result of the unanswered launch, come after its wait was given up.
+    /// What was kept about launches, when the host is forgotten.
+    func forgetLaunches() {
+        startedHere = []
+        unseenFailures = []
+    }
+
     /// The reason of a failed launch was shown, or dismissed.
     func sawFailure(_ id: String) {
         unseenFailures.remove(id)
@@ -820,10 +833,14 @@ final class HostConnection: Identifiable {
     /// Sends a command and waits for its result; throws when it fails or the connection ends.
     /// A retry with the same `commandID` gets the same result, and isn't run again.
     @discardableResult
-    func send(_ op: Command.Op, commandID: String = UUIDv7.make(), sentAt: Date = .now) async throws -> CommandResult {
+    /// `written` is called once the command went out on the channel.
+    func send(
+        _ op: Command.Op, commandID: String = UUIDv7.make(), sentAt: Date = .now,
+        written: @escaping @MainActor () -> Void = {}
+    ) async throws -> CommandResult {
         let command = Command(op, commandID: commandID, sentAt: sentAt)
         let json = try JSONEncoder().encode(command)
-        let result = try await send(json: { json }, id: command.id ?? command.commandID)
+        let result = try await send(json: { json }, id: command.id ?? command.commandID, written: written)
         guard result.ok else { throw CommandFailed(code: result.code, message: result.message) }
         return result
     }

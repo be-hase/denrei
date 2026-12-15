@@ -264,11 +264,13 @@ struct NewSessionView: View {
         // Kept until the Mac answers, also if the sheet closes or the app ends meanwhile.
         let previous = host.unansweredLaunch
         host.unansweredLaunch = attempt
+        let wrote = Flag()
         launching = true
         defer { launching = false }
         do {
             let id = try await host.launch(
-                attempt.request, commandID: attempt.commandID, sentAt: attempt.sentAt, resent: resent)
+                attempt.request, commandID: attempt.commandID, sentAt: attempt.sentAt, resent: resent,
+                written: { wrote.value = true })
             if host.settledLaunch?.commandID == attempt.commandID { host.settledLaunch = nil }
             if host.unansweredLaunch == attempt { host.unansweredLaunch = nil }
             dismiss()
@@ -287,8 +289,9 @@ struct NewSessionView: View {
                 generation += 1
             }
         } catch {
-            // Not sent at all: a request it replaced is still the one the Mac may have.
-            if error as? ConnectionError == .notConnected, previous != attempt, host.unansweredLaunch == attempt {
+            // Never written to the channel: a request it replaced is still the one the Mac may
+            // have.
+            if !wrote.value, previous != attempt, host.unansweredLaunch == attempt {
                 host.unansweredLaunch = previous
             }
             // An earlier send's answer may have come meanwhile: it is this one's.
@@ -314,7 +317,9 @@ struct NewSessionView: View {
             launched(id)
         } else {
             if let refusal = settled.refusal { error = refusal }
-            if let request = settled.request { restore(UnansweredLaunch(request: request)) }
+            // What is being written stays as it is.
+            if !editing, let request = settled.request { restore(UnansweredLaunch(request: request)) }
+            editing = false
         }
     }
 
@@ -325,6 +330,11 @@ struct NewSessionView: View {
         agent = attempt.request.agent
         if prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { prompt = attempt.request.prompt }
     }
+}
+
+/// Set once, from a callback.
+private final class Flag {
+    var value = false
 }
 
 private struct CandidateRow: View {

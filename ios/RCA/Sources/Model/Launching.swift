@@ -127,9 +127,10 @@ extension HostConnection {
     /// events (`launches`). Sent again with the same `commandID` (`resent`, after a timeout
     /// say), it starts nothing more and gets the same id.
     func launch(
-        _ request: LaunchRequest, commandID: String = UUIDv7.make(), sentAt: Date = .now, resent: Bool = false
+        _ request: LaunchRequest, commandID: String = UUIDv7.make(), sentAt: Date = .now, resent: Bool = false,
+        written: @escaping @MainActor () -> Void = {}
     ) async throws -> String {
-        let result = try await send(Self.command(request), commandID: commandID, sentAt: sentAt)
+        let result = try await send(Self.command(request), commandID: commandID, sentAt: sentAt, written: written)
         guard let id = Self.launchID(result) else {
             throw CommandFailed(code: "bad_response", message: String(localized: "The Mac didn't say which launch it started."))
         }

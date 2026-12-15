@@ -210,6 +210,7 @@ final class AppModel: PushHosts {
         // What it held for a launch goes with it.
         connection.unansweredLaunch = nil
         connection.settledLaunch = nil
+        connection.forgetLaunches()
     }
 
     private func connection(for host: PairedHost, keys: DeviceKeys) -> HostConnection {
