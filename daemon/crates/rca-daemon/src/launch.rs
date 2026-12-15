@@ -854,7 +854,12 @@ impl Runner {
             st = child.wait() => Some(st),
             () = stop.notified() => None,
         };
-        // A stop that came as `exec` ended still ends what it started.
+        // No stop reaches this task from here on; one that came as `exec` ended still ends
+        // what it started.
+        self.execs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id);
         let stopping = status.is_none()
             || tokio::time::timeout(Duration::ZERO, stop.notified())
                 .await
@@ -888,10 +893,6 @@ impl Runner {
             }
         }
         let status = status.expect("waited for");
-        self.execs
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(id);
         // A process `exec` left behind may hold its error output open: don't wait for it.
         let tail = match stderr {
             Some(h) => {

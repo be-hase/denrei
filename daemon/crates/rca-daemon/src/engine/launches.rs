@@ -1035,16 +1035,33 @@ impl Engine {
         if !l.rec.stop_pending && l.rec.exec_pid.is_none() {
             return;
         }
-        // An exec that ran at a restart is gone: the turn an End stopped is over. (Without
-        // an exec, a resident turn's stop is confirmed by Codex, not here.)
+        // An exec that ran at a restart is gone: the turn an End stopped is over, and so is
+        // one it still ran for its launch, which a wake re-syncs. (Without an exec, a
+        // resident turn's stop is confirmed by Codex, not here.)
         l.exec_running = false;
+        let (state, sid) = (l.rec.state, l.rec.session_id.clone());
         if l.rec.agent == Agent::Codex
             && l.rec.exec_pid.is_some()
-            && !matches!(l.rec.state, LaunchState::Starting | LaunchState::Bound)
-            && let Some(sid) = l.rec.session_id.clone()
-            && self.sessions.get(&sid).is_some_and(|s| !s.rec.rc)
+            && let Some(sid) = sid
         {
-            self.settle_exec_turn(&sid);
+            match state {
+                LaunchState::Starting => {}
+                LaunchState::Bound => {
+                    let its_own = self
+                        .sessions
+                        .get(&sid)
+                        .is_some_and(|s| s.launch.as_ref().map(|l| l.id.as_str()) == Some(id));
+                    if its_own {
+                        self.settle_exec_turn(&sid);
+                        self.maybe_wake(&sid, true);
+                    }
+                }
+                _ => {
+                    if self.sessions.get(&sid).is_some_and(|s| !s.rec.rc) {
+                        self.settle_exec_turn(&sid);
+                    }
+                }
+            }
         }
         let Some(l) = self.launches.get_mut(id) else {
             return;

@@ -1177,6 +1177,52 @@ fn ending_a_resident_codex_turn_waits_for_codex() {
     assert_eq!(turn_of(&e, CSID), TurnState::Stopping);
 }
 
+#[test]
+fn a_turn_stopping_in_an_exec_from_before_a_restart_ends_with_it() {
+    let lab = Lab::new();
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("rca.db");
+    let rollout = lab.root.join("rollout.jsonl");
+    std::fs::copy(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/codex/rollout.jsonl"),
+        &rollout,
+    )
+    .unwrap();
+    let rollout = rollout.to_str().unwrap().to_owned();
+    let id = {
+        let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+        e.set_launch_locations(lab.locations());
+        let id = launch_id(&lab.start(&mut e, Agent::Codex, &lab.repo, "go"));
+        e.launch_started(&id, None, Some(4242));
+        done(codex_hook(
+            &mut e,
+            &rollout,
+            "UserPromptSubmit",
+            json!({"prompt": launch_prompt(&id)}),
+        ));
+        let stop = cmd(CommandOp::TurnStop {
+            s: CSID.into(),
+            generation: None,
+        });
+        assert!(e.command("phone", &stop).ok);
+        assert_eq!(turn_of(&e, CSID), TurnState::Stopping);
+        id
+    };
+    let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+    assert_eq!(turn_of(&e, CSID), TurnState::Stopping);
+    // No wake while the stop is unconfirmed; the cleanup ends the exec, and its turn.
+    match &e.take_launch_actions()[..] {
+        [Action::KillLeftovers { then, .. }] => assert!(then.is_empty()),
+        other => panic!("expected the cleanup, got {other:?}"),
+    }
+    e.launch_stopped(&id);
+    assert_eq!(turn_of(&e, CSID), TurnState::Idle);
+    assert!(matches!(
+        &e.take_launch_actions()[..],
+        [Action::Wake { .. }]
+    ));
+}
+
 /// A bound Codex launch whose exec has ended, its session resident and idle.
 fn resident_codex(lab: &Lab, e: &mut Engine, rollout: &str) -> String {
     let id = launch_id(&lab.start(e, Agent::Codex, &lab.repo, ""));
