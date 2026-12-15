@@ -212,11 +212,8 @@ struct NewSessionView: View {
                 if locked { quiet() }
             }
             .onChange(of: selected) { _, c in
-                if let c, let chosen = worktrees[Self.key(agent, c.path)] {
-                    worktree = chosen && c.git
-                } else if c?.git != true {
-                    worktree = false
-                }
+                // Each directory's own choice: off until chosen for it.
+                worktree = c.map { (worktrees[Self.key(agent, $0.path)] ?? false) && $0.git } ?? false
                 remember()
             }
             .onChange(of: worktree) { _, _ in remember() }
