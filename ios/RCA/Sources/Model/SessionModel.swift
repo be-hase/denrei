@@ -94,6 +94,7 @@ final class SessionModel: Identifiable {
             // Another history: what was applied belongs to the old one.
             items.removeAll()
             approval = nil
+            resolutions.removeAll()
             lastSeq = 0
             lastLine = nil
         }

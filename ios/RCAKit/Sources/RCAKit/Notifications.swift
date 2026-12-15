@@ -355,14 +355,20 @@ public struct AlertRecords: Sendable {
     }
 
     /// Runs `body` holding a lock that other processes (another extension instance) honor:
-    /// alerts can be handled at the same time. Without the lock, `body` runs all the same.
+    /// alerts can be handled at the same time. It is held only briefly; one not had within
+    /// about 2 s (the extension has little time) is gone without, and `body` runs all the
+    /// same, as it does when there is no lock to be had.
     public func locked<T>(_ body: () throws -> T) rethrows -> T {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let fd = open(directory.appending(path: ".lock").path(percentEncoded: false), O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
         guard fd >= 0 else { return try body() }
         defer { close(fd) }
-        flock(fd, LOCK_EX)
-        defer { flock(fd, LOCK_UN) }
+        var held = flock(fd, LOCK_EX | LOCK_NB) == 0
+        for _ in 0..<40 where !held {
+            usleep(50_000)
+            held = flock(fd, LOCK_EX | LOCK_NB) == 0
+        }
+        defer { if held { flock(fd, LOCK_UN) } }
         return try body()
     }
 
@@ -484,57 +490,85 @@ public struct AlertReceiver {
     }
 
     public func receive(_ userInfo: [AnyHashable: Any], now: UInt64 = unixNow()) -> Outcome {
-        guard case .sealed(let from, let sealed)? = PushPayload(userInfo) else { return .generic(why: "not a sealed push") }
-        guard let host = hosts.first(where: { $0.id.text == from }) else { return .generic(why: "from no paired Mac") }
-        guard let box, let deviceID else { return .generic(why: "no device keys") }
+        var outcome = Outcome.generic(why: "not handled")
+        receive(userInfo, now: now) { outcome = $0 }
+        return outcome
+    }
+
+    /// Hands what to show to `deliver`; for a session's approval alerts, while holding the
+    /// lock that orders them, so one is handed over before a later one is judged.
+    public func receive(_ userInfo: [AnyHashable: Any], now: UInt64 = unixNow(), deliver: (Outcome) -> Void) {
+        switch opened(userInfo, now: now) {
+        case .done(let outcome):
+            deliver(outcome)
+        case let .ordered(alert, host, presentation, key, order):
+            records.locked { deliver(ordered(alert, host: host, presentation, key: key, order: order)) }
+        }
+    }
+
+    private enum Step {
+        case done(Outcome)
+        case ordered(AlertContent, host: String, AlertPresentation, key: String, order: (n: Int64, seq: Int64))
+    }
+
+    /// Opens and checks the alert, and what it shows; an approval alert's order is left
+    /// for under the lock.
+    private func opened(_ userInfo: [AnyHashable: Any], now: UInt64) -> Step {
+        func generic(_ why: String) -> Step { .done(.generic(why: why)) }
+        guard case .sealed(let from, let sealed)? = PushPayload(userInfo) else { return generic("not a sealed push") }
+        guard let host = hosts.first(where: { $0.id.text == from }) else { return generic("from no paired Mac") }
+        guard let box, let deviceID else { return generic("no device keys") }
         let json: Data
         do {
             json = try SealedPush.fromHost(sealed, host: host, deviceID: deviceID, box: box)
         } catch {
-            return .generic(why: "cannot open: \(error)")
+            return generic("cannot open: \(error)")
         }
-        guard AlertContent.isAlert(json: json) else { return .signaling }
-        guard let alert = AlertContent(json: json) else { return .generic(why: "an alert that can't be read") }
+        guard AlertContent.isAlert(json: json) else { return .done(.signaling) }
+        guard let alert = AlertContent(json: json) else { return generic("an alert that can't be read") }
         // Ids are remembered for a day: an older alert, replayed, would show again.
         if let at = alert.event?.at, at < 0 || UInt64(at / 1000) + SeenAlerts.maxAge < now {
-            return .generic(why: "an alert from long ago")
+            return generic("an alert from long ago")
         }
         do {
-            guard try seen.accept(alert.id, now: now) else { return .generic(why: "an alert seen before") }
+            guard try seen.accept(alert.id, now: now) else { return generic("an alert seen before") }
         } catch {
-            return .generic(why: "cannot keep the alert's id: \(error)")
+            return generic("cannot keep the alert's id: \(error)")
         }
         let presentation = AlertPlan.present(alert, host: host.id, now: now, approvalsOpenApp: approvalsOpenApp)
         let key = AlertRecords.key(sealed: sealed)
-        guard let order = Self.approvalOrder(alert) else { return .alert(file(presentation, key: key), key: key) }
-        // The session's approval alerts share a collapse id, and APNs keeps no order: one about
-        // an earlier event, delivered late, would replace a withdrawal, its correction or a
-        // newer approval. Then the latest one shows again, quietly, with its actions on its
-        // verified record (filed under this payload too).
-        return records.locked {
-            let host = host.id.text
-            if let latest = records.latestApproval(host: host, session: alert.session),
-               (latest.n, latest.seq) > (order.n, order.seq) {
-                var p = presentation
-                let record = latest.record.flatMap(records.get)
-                if let record { try? records.put(record, key: key) }
-                let filed = record != nil && records.get(key) == record
-                p.title = latest.title
-                p.body = latest.body
-                p.category = filed ? latest.category : (latest.category != nil ? AlertCategory.approvalOpen : nil)
-                p.record = filed ? record : nil
-                p.sound = false
-                p.level = .passive
-                return .alert(p, key: key)
-            }
-            let p = file(presentation, key: key)
-            let latest = AlertRecords.Latest(
-                n: order.n, seq: order.seq, title: p.title, body: p.body, category: p.category,
-                record: p.record != nil ? key : nil)
-            // Without it, only the order of a late alert is lost.
-            try? records.setLatestApproval(host: host, session: alert.session, latest)
+        guard let order = Self.approvalOrder(alert) else { return .done(.alert(file(presentation, key: key), key: key)) }
+        return .ordered(alert, host: host.id.text, presentation, key: key, order: order)
+    }
+
+    /// The session's approval alerts share a collapse id, and APNs keeps no order: one about
+    /// an earlier event, delivered late, would replace a withdrawal, its correction or a
+    /// newer approval. Then the latest one shows again, quietly, with its actions on its
+    /// verified record (filed under this payload too).
+    private func ordered(
+        _ alert: AlertContent, host: String, _ presentation: AlertPresentation, key: String, order: (n: Int64, seq: Int64)
+    ) -> Outcome {
+        if let latest = records.latestApproval(host: host, session: alert.session),
+           (latest.n, latest.seq) > (order.n, order.seq) {
+            var p = presentation
+            let record = latest.record.flatMap(records.get)
+            if let record { try? records.put(record, key: key) }
+            let filed = record != nil && records.get(key) == record
+            p.title = latest.title
+            p.body = latest.body
+            p.category = filed ? latest.category : (latest.category != nil ? AlertCategory.approvalOpen : nil)
+            p.record = filed ? record : nil
+            p.sound = false
+            p.level = .passive
             return .alert(p, key: key)
         }
+        let p = file(presentation, key: key)
+        let latest = AlertRecords.Latest(
+            n: order.n, seq: order.seq, title: p.title, body: p.body, category: p.category,
+            record: p.record != nil ? key : nil)
+        // Without it, only the order of a late alert is lost.
+        try? records.setLatestApproval(host: host, session: alert.session, latest)
+        return .alert(p, key: key)
     }
 
     /// An approval alert's or withdrawal's place: the request, then the event.
