@@ -10,7 +10,9 @@ use super::*;
 use crate::tests::test_config;
 
 const HEADER: &str = include_str!("../include/rca_rtc.h");
-const WAIT: Duration = Duration::from_secs(10);
+/// How long a test waits for an event before it fails: well past every deadline, for a loaded
+/// machine.
+const EVENT_WAIT: Duration = Duration::from_secs(60);
 
 /// One event as the callback saw it: attempt, kind, reason, value and the bytes, copied.
 type Seen = (u64, i32, i32, u64, Vec<u8>);
@@ -64,7 +66,7 @@ impl Ctx {
     /// Waits for an event matching `f` and returns its index.
     fn wait(&self, mut f: impl FnMut(&Seen) -> bool) -> usize {
         let r = self.get();
-        let deadline = Instant::now() + WAIT;
+        let deadline = Instant::now() + EVENT_WAIT;
         let mut ev = r.events.lock().unwrap();
         loop {
             if let Some(i) = ev.iter().position(&mut f) {

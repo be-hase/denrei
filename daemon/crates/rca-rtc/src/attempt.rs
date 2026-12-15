@@ -1021,6 +1021,11 @@ impl Attempt {
     }
 
     #[cfg(test)]
+    pub fn test_open_by(&self) -> Instant {
+        self.open_by
+    }
+
+    #[cfg(test)]
     pub fn test_keepalive_due(&self) -> Option<Instant> {
         self.keepalive_at
     }

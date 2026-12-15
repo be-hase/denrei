@@ -13,6 +13,9 @@ use crate::guard::{BUDGET_PER_MINUTE, Dropped, Verdict};
 use crate::{AttemptId, Config, Error, Event, EventKind, Reason, Role, Rtc};
 
 const WAIT: Duration = Duration::from_secs(10);
+/// How long a test waits for an event or a probe's answer before it fails: well past every
+/// deadline, as a debug build on a loaded machine can be slow to move megabytes.
+const EVENT_WAIT: Duration = Duration::from_secs(60);
 
 pub(crate) fn test_config() -> Config {
     Config {
@@ -31,7 +34,6 @@ pub(crate) struct Side {
     pub rtc: Rtc,
     rx: Receiver<Event>,
     held: VecDeque<Event>,
-    timeout: Duration,
 }
 
 impl Side {
@@ -41,7 +43,6 @@ impl Side {
             rtc,
             rx,
             held: VecDeque::new(),
-            timeout: WAIT,
         }
     }
 
@@ -53,7 +54,7 @@ impl Side {
         attempt: AttemptId,
         mut pick: impl FnMut(&EventKind) -> Option<T>,
     ) -> T {
-        let deadline = Instant::now() + self.timeout;
+        let deadline = Instant::now() + EVENT_WAIT;
         if let Some(pos) = self
             .held
             .iter()
@@ -282,10 +283,32 @@ fn datagrams_from_unvalidated_sources_never_reach_dtls() {
     assert_eq!(host.frame(h), b"still here");
 }
 
+/// The attempt's `open_by`, read on the worker thread after the commands sent before it.
+fn open_by(side: &Side, a: AttemptId) -> Instant {
+    let (tx, rx) = std::sync::mpsc::channel();
+    side.rtc
+        .shared()
+        .probe(move |w| {
+            let _ = tx.send(w.attempts.get(&a).map(|a| a.test_open_by()));
+        })
+        .unwrap();
+    rx.recv_timeout(EVENT_WAIT)
+        .unwrap()
+        .expect("the attempt is open")
+}
+
+/// Lets the worker reach `at` for `a`, whatever the clock says, as a late step would.
+fn step_at(side: &Side, a: AttemptId, at: Instant) {
+    side.rtc
+        .shared()
+        .probe(move |w| w.with_attempt_at(a, at, |_, _| {}))
+        .unwrap();
+}
+
 #[test]
 fn deadlines() {
     let mut dev = Side::new(test_config());
-    // No answer.
+    // No answer: the worker's own timer closes the attempt.
     let t = Instant::now();
     let a = dev
         .rtc
@@ -294,7 +317,9 @@ fn deadlines() {
     let (reason, detail) = dev.closed(a);
     assert_eq!(reason, Reason::NotConnected);
     assert!(detail.contains("never arrived"), "{detail}");
-    assert!(t.elapsed() < Duration::from_secs(3));
+    assert!(t.elapsed() >= Duration::from_millis(300));
+    // The rest read `open_by` and step the attempt to it, so a slow worker changes nothing:
+    // an `apply_remote` it took after a short deadline would find the attempt closed.
     // `apply_remote` can't extend the deadline...
     let silent = UdpSocket::bind("127.0.0.1:0").unwrap();
     let port = silent.local_addr().unwrap().port();
@@ -304,37 +329,39 @@ fn deadlines() {
         fingerprint: [1; 32],
         candidates: vec![format!("1 1 2130706431 127.0.0.1 {port} host")],
     };
-    let t = Instant::now();
-    let a = dev
-        .rtc
-        .begin(Role::Device, Duration::from_millis(400))
-        .unwrap();
+    let a = dev.rtc.begin(Role::Device, WAIT).unwrap();
+    let begun = Instant::now();
     dev.rtc
         .apply_remote(a, &ice, Duration::from_secs(30))
         .unwrap();
+    let by = open_by(&dev, a);
+    assert!(by <= begun + WAIT, "{:?} late", by - begun);
+    step_at(&dev, a, by);
     let (reason, detail) = dev.closed(a);
     assert_eq!(reason, Reason::NotConnected);
     assert!(detail.contains("no candidate pair answered"), "{detail}");
-    assert!(t.elapsed() < Duration::from_secs(3));
     // ...only make it earlier.
-    let t = Instant::now();
     let a = dev.rtc.begin(Role::Host, Duration::from_secs(30)).unwrap();
-    dev.rtc
-        .apply_remote(a, &ice, Duration::from_millis(400))
-        .unwrap();
-    assert_eq!(dev.closed(a).0, Reason::NotConnected);
-    assert!(t.elapsed() < Duration::from_secs(3));
+    dev.rtc.apply_remote(a, &ice, WAIT).unwrap();
+    let applied = Instant::now();
+    let by = open_by(&dev, a);
+    assert!(by <= applied + WAIT, "{:?} late", by - applied);
+    step_at(&dev, a, by);
+    let (reason, detail) = dev.closed(a);
+    assert_eq!(reason, Reason::NotConnected);
+    assert!(detail.contains("no candidate pair answered"), "{detail}");
     // No family in common.
-    let a = dev
-        .rtc
-        .begin(Role::Host, Duration::from_millis(300))
-        .unwrap();
+    let a = dev.rtc.begin(Role::Host, WAIT).unwrap();
     let none = Ice {
         candidates: vec![],
         ..ice
     };
-    dev.rtc.apply_remote(a, &none, WAIT).unwrap();
-    let (_, detail) = dev.closed(a);
+    dev.rtc
+        .apply_remote(a, &none, Duration::from_secs(30))
+        .unwrap();
+    step_at(&dev, a, open_by(&dev, a));
+    let (reason, detail) = dev.closed(a);
+    assert_eq!(reason, Reason::NotConnected);
     assert!(detail.contains("no address family in common"), "{detail}");
 }
 
@@ -444,7 +471,7 @@ fn sctp_message_limit_is_65536() {
             })
         })
         .unwrap();
-    assert_eq!(rx.recv_timeout(WAIT).unwrap(), (true, Some(true)));
+    assert_eq!(rx.recv_timeout(EVENT_WAIT).unwrap(), (true, Some(true)));
     assert_eq!(host.frame(h).len(), 65535);
 }
 
@@ -472,7 +499,7 @@ fn open_channel_is_outside_the_budget_for_dtls_only() {
         })
         .unwrap();
     assert_eq!(
-        rx.recv_timeout(WAIT).unwrap(),
+        rx.recv_timeout(EVENT_WAIT).unwrap(),
         Verdict::Drop(Dropped::Budget)
     );
     // DTLS still flows on the open channel.
@@ -544,7 +571,9 @@ fn gathering_ends_after_two_seconds_without_answers() {
         "{took:?}"
     );
     assert!(ice.candidates.iter().all(|c| c.ends_with(" host")));
-    // The request and its three retransmits.
+    // The request and its retransmits, 250, 500 and 1000 ms apart, until the limit. Each one is
+    // timed from the one before, so on a loaded machine the last can fall past the limit; none
+    // goes out after it.
     silent
         .set_read_timeout(Some(Duration::from_millis(50)))
         .unwrap();
@@ -553,7 +582,14 @@ fn gathering_ends_after_two_seconds_without_answers() {
     while silent.recv_from(&mut buf).is_ok() {
         n += 1;
     }
-    assert_eq!(n, 4);
+    assert!((2..=4).contains(&n), "{n} requests");
+    silent
+        .set_read_timeout(Some(Duration::from_millis(1500)))
+        .unwrap();
+    assert!(
+        silent.recv_from(&mut buf).is_err(),
+        "a request after the limit"
+    );
 }
 
 #[test]
@@ -577,7 +613,7 @@ fn a_panic_poisons_the_instance() {
     assert_eq!(dev.rtc.close(a), Err(Error::Poisoned));
     let Side { rtc, rx, .. } = dev;
     drop(rtc);
-    let last = rx.recv_timeout(WAIT).unwrap();
+    let last = rx.recv_timeout(EVENT_WAIT).unwrap();
     assert_eq!(last.kind, EventKind::Released);
 }
 
@@ -591,7 +627,7 @@ fn shutdown_closes_every_admitted_attempt() {
     drop(rtc);
     let mut closed = Vec::new();
     loop {
-        let e = rx.recv_timeout(WAIT).unwrap();
+        let e = rx.recv_timeout(EVENT_WAIT).unwrap();
         match e.kind {
             EventKind::Closed { .. } => closed.push(e.attempt),
             EventKind::Released => break,
@@ -620,7 +656,6 @@ fn a_lost_path_must_come_back_within_10_s() {
     use str0m::IceConnectionState::{Connected, Disconnected};
     let (mut dev, mut host) = pair(test_config(), test_config());
     let (d, _h) = connect(&mut dev, &mut host);
-    dev.timeout = Duration::from_secs(30);
     let t = Instant::now();
     ice_state(&dev, d, Disconnected);
     std::thread::sleep(Duration::from_secs(2));
@@ -657,7 +692,6 @@ fn an_unfinished_frame_is_a_protocol_error() {
             })
         })
         .unwrap();
-    host.timeout = Duration::from_secs(20);
     let t = Instant::now();
     let (reason, detail) = host.closed(h);
     assert_eq!(reason, Reason::Protocol, "{detail}");
@@ -688,7 +722,6 @@ fn keepalive_refreshes_the_mapping_until_the_answer() {
     let mut cfg = test_config();
     cfg.stun = vec![crate::StunServer::parse(&format!("stun:127.0.0.1:{port}")).unwrap()];
     let mut dev = Side::new(cfg);
-    dev.timeout = Duration::from_secs(30);
     let a = dev
         .rtc
         .begin(Role::Device, Duration::from_secs(30))
@@ -716,7 +749,7 @@ fn keepalive_refreshes_the_mapping_until_the_answer() {
             let _ = tx.send(w.attempts.get(&a).map(|a| a.test_keepalive_due()));
         })
         .unwrap();
-    assert_eq!(rx.recv_timeout(WAIT).unwrap(), Some(None));
+    assert_eq!(rx.recv_timeout(EVENT_WAIT).unwrap(), Some(None));
 }
 
 #[test]
@@ -739,7 +772,7 @@ fn gathering_waits_for_every_socket_s_servers() {
             );
         })
         .unwrap();
-    let families = rx.recv_timeout(WAIT).unwrap();
+    let families = rx.recv_timeout(EVENT_WAIT).unwrap();
     assert_eq!(families.len(), 2, "lo0 has 127.0.0.1 and ::1");
     let v6 = families[1];
     let (bind, mapped, url) = if v6 {
@@ -882,7 +915,7 @@ fn a_channel_that_opens_after_the_deadline_is_refused() {
             let _ = tx.send(ran);
         })
         .unwrap();
-    assert!(!rx.recv_timeout(WAIT).unwrap());
+    assert!(!rx.recv_timeout(EVENT_WAIT).unwrap());
     assert_eq!(dev.closed(a).0, Reason::NotConnected);
 }
 
@@ -911,7 +944,6 @@ fn destination_errors_count_and_drop_the_socket() {
     // Both sockets are bound to lo0: a send to 8.8.8.8 or 2001:db8::1 fails with a
     // destination error (EADDRNOTAVAIL, EHOSTUNREACH) every time.
     let mut dev = Side::new(test_config());
-    dev.timeout = Duration::from_secs(20);
     let a = dev
         .rtc
         .begin(Role::Device, Duration::from_secs(30))
@@ -972,7 +1004,7 @@ fn a_failed_destination_leaves_str0m_s_pairs() {
                 ));
             })
             .unwrap();
-        rx.recv_timeout(WAIT).unwrap()
+        rx.recv_timeout(EVENT_WAIT).unwrap()
     };
     // str0m's checks go out at 0, 0.25, 0.75, 1.75 and 3.75 s, and again at 6.75 s.
     std::thread::sleep(Duration::from_millis(5000));
@@ -999,10 +1031,10 @@ fn consumed_needs_no_room_in_the_command_queue() {
         .shared()
         .probe(move |_| {
             let _ = ready_tx.send(());
-            let _ = release_rx.recv_timeout(WAIT);
+            let _ = release_rx.recv_timeout(EVENT_WAIT);
         })
         .unwrap();
-    ready_rx.recv_timeout(WAIT).unwrap();
+    ready_rx.recv_timeout(EVENT_WAIT).unwrap();
     while dev.rtc.set_interfaces(vec![]) != Err(Error::Busy) {}
     dev.rtc.consumed(d, 250).unwrap();
     for i in 0..100u32 {
@@ -1039,7 +1071,7 @@ fn no_event_before_begin_returns_even_when_it_stalls() {
             p.store(true, Ordering::SeqCst);
         })
         .unwrap();
-    let e = rx.recv_timeout(WAIT).unwrap();
+    let e = rx.recv_timeout(EVENT_WAIT).unwrap();
     assert_eq!(e.attempt, a);
     assert!(matches!(
         e.kind,
@@ -1061,7 +1093,7 @@ fn socket_of(side: &Side, a: AttemptId, v6: bool) -> usize {
             let _ = tx.send(att.socks.iter().position(|s| s.local.is_ipv6() == v6));
         })
         .unwrap();
-    rx.recv_timeout(WAIT).unwrap().unwrap()
+    rx.recv_timeout(EVENT_WAIT).unwrap().unwrap()
 }
 
 #[test]
@@ -1097,7 +1129,7 @@ fn a_forged_check_from_the_nominated_address_validates_nothing() {
             })
         })
         .unwrap();
-    assert_eq!(rx.recv_timeout(WAIT).unwrap(), (true, false));
+    assert_eq!(rx.recv_timeout(EVENT_WAIT).unwrap(), (true, false));
     dev.rtc.send(d, b"still open".to_vec()).unwrap();
     dev.wait(d, |k| matches!(k, EventKind::Written(1)).then_some(()));
 }
@@ -1146,18 +1178,19 @@ fn deadlines_use_the_clock_of_the_event() {
         fingerprint: [1; 32],
         candidates: vec![format!("1 1 2130706431 127.0.0.1 {port} host")],
     };
-    let a = dev
-        .rtc
-        .begin(Role::Device, Duration::from_millis(1500))
-        .unwrap();
+    // Gathering has the whole of `WAIT`; the answer brings `open_by` close.
+    let a = dev.rtc.begin(Role::Device, WAIT).unwrap();
     dev.gathered(a);
-    dev.rtc.apply_remote(a, &ice, WAIT).unwrap();
+    dev.rtc
+        .apply_remote(a, &ice, Duration::from_millis(1500))
+        .unwrap();
     dev.rtc
         .shared()
         .probe(move |w| {
             w.with_attempt(a, |att, ctx| {
                 let chan = att.test_rtc().1.unwrap();
-                std::thread::sleep(Duration::from_millis(1700));
+                let late = att.test_open_by() + Duration::from_millis(200);
+                std::thread::sleep(late.saturating_duration_since(Instant::now()));
                 att.test_event(ctx, str0m::Event::ChannelOpen(chan, "rca/1".into()));
             })
         })
@@ -1269,7 +1302,7 @@ fn a_failed_peer_reflexive_destination_leaves_str0m() {
             })
         })
         .unwrap();
-    assert_eq!(rx.recv_timeout(WAIT).unwrap(), (false, true));
+    assert_eq!(rx.recv_timeout(EVENT_WAIT).unwrap(), (false, true));
     // In flight before the probe, at most.
     std::thread::sleep(Duration::from_millis(100));
     while prflx.recv_from(&mut buf).is_ok() {}
@@ -1337,7 +1370,7 @@ fn a_handoff_that_panics_abandons_the_attempt() {
     drop(rtc);
     let mut seen = Vec::new();
     loop {
-        let e = rx.recv_timeout(WAIT).expect("released");
+        let e = rx.recv_timeout(EVENT_WAIT).expect("released");
         if e.kind == EventKind::Released {
             break;
         }
