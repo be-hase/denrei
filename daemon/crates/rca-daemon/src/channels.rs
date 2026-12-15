@@ -27,6 +27,8 @@ pub struct Attach {
     pub release: oneshot::Sender<()>,
     /// The device's `next_d`: where the records sent again start.
     pub next: u64,
+    /// The resumption's number; [`Channels::commit`] sets it.
+    pub generation: u64,
 }
 
 /// The kept channels of the daemon.
@@ -156,9 +158,10 @@ impl Channels {
         id: &[u8; 16],
         generation: u64,
         enrollment: Enrollment<'_>,
-        attach: Attach,
+        mut attach: Attach,
         confirm: impl FnOnce() -> bool,
     ) -> Result<(), Attach> {
+        attach.generation = generation;
         let mut r = self.lock();
         let Some(e) = r.by_id.get_mut(id) else {
             return Err(attach);
@@ -187,16 +190,18 @@ impl Channels {
         }
     }
 
-    /// Channel `id`'s task took the transport a resumption moved it to. False if the
-    /// channel was ended meanwhile.
-    pub fn attached(&self, id: &[u8; 16]) -> bool {
+    /// Channel `id`'s task takes the transport resumption `generation` moved it to:
+    /// `Some(true)` if it is the latest, `Some(false)` if a later one moved the channel again
+    /// (that transport is let go unused), `None` if the channel was ended meanwhile.
+    pub fn attached(&self, id: &[u8; 16], generation: u64) -> Option<bool> {
         let mut r = self.lock();
-        let Some(e) = r.by_id.get_mut(id) else {
-            return false;
-        };
+        let e = r.by_id.get_mut(id)?;
+        if generation < e.committed {
+            return Some(false);
+        }
         e.adopting = false;
         e.detached_at = None;
-        true
+        Some(true)
     }
 
     /// Channel `id` lost its transport. When the device now has more than
@@ -309,6 +314,7 @@ pub(crate) mod tests {
                 out,
                 release,
                 next: 0,
+                generation: 0,
             },
             released,
         )
@@ -389,10 +395,31 @@ pub(crate) mod tests {
         // The channel's task notices the old transport's end before it takes the new one.
         channels.detached(&[1; 16]);
         assert_eq!(channels.counts(), (1, 0));
-        assert!(m.attach.try_recv().is_ok());
-        assert!(channels.attached(&[1; 16]));
+        assert_eq!(m.attach.try_recv().unwrap().generation, g);
+        assert_eq!(channels.attached(&[1; 16], g), Some(true));
         channels.detached(&[1; 16]);
         assert_eq!(channels.counts(), (1, 1));
+
+        // Moved twice before the task takes either: the first is let go, and its end
+        // doesn't count as the channel's.
+        let (_, first) = channels.answer(&[1; 16], enrollment("d")).unwrap();
+        assert!(
+            channels
+                .commit(&[1; 16], first, enrollment("d"), attach().0, || true)
+                .is_ok()
+        );
+        let (_, second) = channels.answer(&[1; 16], enrollment("d")).unwrap();
+        assert!(
+            channels
+                .commit(&[1; 16], second, enrollment("d"), attach().0, || true)
+                .is_ok()
+        );
+        assert_eq!(channels.attached(&[1; 16], first), Some(false));
+        channels.detached(&[1; 16]);
+        assert_eq!(channels.counts(), (1, 0));
+        assert_eq!(channels.attached(&[1; 16], second), Some(true));
+        channels.end(&[1; 16]);
+        assert_eq!(channels.attached(&[1; 16], second), None);
     }
 
     #[tokio::test(start_paused = true)]

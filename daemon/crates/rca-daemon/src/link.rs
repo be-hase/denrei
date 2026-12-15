@@ -371,6 +371,7 @@ impl PeerTask {
             out: self.out.clone(),
             release,
             next,
+            generation: 0,
         };
         // R4 is written as part of the move, so it reaches the device however long the
         // channel's task takes to come to the new transport.
@@ -958,10 +959,17 @@ impl ChannelIo {
     /// records the device is missing, byte for byte. The transport the channel had is let
     /// go. Never awaits.
     fn adopt(&mut self, a: Attach) -> anyhow::Result<()> {
-        if let Some(m) = &self.member
-            && !m.membership.channels.attached(&m.membership.id)
-        {
-            bail!("the channel was ended");
+        if let Some(m) = &self.member {
+            match m
+                .membership
+                .channels
+                .attached(&m.membership.id, a.generation)
+            {
+                None => bail!("the channel was ended"),
+                // A later resumption moved the channel on: this transport is let go.
+                Some(false) => return Ok(()),
+                Some(true) => {}
+            }
         }
         let records = self.channel().resend(a.next)?;
         let old = self.link.replace(Link {

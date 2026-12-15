@@ -17,7 +17,7 @@ use rca_proto::handshake::{
 };
 use rca_proto::ids::{b64, id_of, parse_pub, pub_bytes, unb64};
 use rca_proto::local::{encode_frame, frame_len};
-use rca_proto::{ClientMessage, fingerprint, sealed::box_public};
+use rca_proto::{ClientMessage, ProtoError, fingerprint, sealed::box_public};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -365,36 +365,45 @@ impl DeviceConn {
         })
     }
 
+    /// Seals and sends a record; an empty one only acknowledges. Without a transport an
+    /// application record is kept, and sent again once the channel is resumed. Fails, and
+    /// the channel goes on, when the send window is full.
     async fn send_record(&mut self, plaintext: &[u8]) -> anyhow::Result<()> {
-        match &self.pipe {
+        if let Some(pipe) = &self.pipe {
             // Room first, so a record is never sealed and then dropped by a cancelled caller.
-            Some(pipe) => {
-                let gone = match pipe.tx.reserve().await {
-                    Ok(permit) => {
-                        permit.send(self.channel.seal(plaintext)?);
-                        false
+            let sent = match pipe.tx.reserve().await {
+                Ok(permit) => match self.channel.seal(plaintext) {
+                    Ok(record) => {
+                        permit.send(record);
+                        true
                     }
-                    Err(_) => true,
-                };
-                // The transport is gone; the channel stays, and keeps the record.
-                if gone {
-                    self.pipe = None;
-                    if !plaintext.is_empty() {
-                        self.channel.seal(plaintext)?;
-                    }
-                }
+                    // Acknowledgements the daemon doesn't take in: the transport is stuck,
+                    // not the channel.
+                    Err(ProtoError::Stalled) if plaintext.is_empty() => false,
+                    Err(e) => return Err(e.into()),
+                },
+                Err(_) => false,
+            };
+            if !sent {
+                self.pipe = None;
             }
-            // Kept, and sent again once the channel is resumed.
-            None if !plaintext.is_empty() => {
-                self.channel.seal(plaintext)?;
+            if sent || plaintext.is_empty() {
+                self.sent();
+                return Ok(());
             }
-            None => return Ok(()),
         }
+        if !plaintext.is_empty() {
+            self.channel.seal(plaintext)?;
+        }
+        self.sent();
+        Ok(())
+    }
+
+    fn sent(&mut self) {
         self.unacked = 0;
         self.unacked_bytes = 0;
         self.ack_due = None;
         self.last_sent = Instant::now();
-        Ok(())
     }
 
     pub async fn send(&mut self, msg: &ClientMessage) -> anyhow::Result<()> {
@@ -421,9 +430,14 @@ impl DeviceConn {
         pipe.send(r1).await?;
         let r2 = pipe.expect(Duration::from_secs(5)).await?;
         let (r3, next_h, confirm) = r.finish(&self.channel, &r2)?;
+        let permit = pipe
+            .tx
+            .reserve()
+            .await
+            .map_err(|_| anyhow::anyhow!("the connection closed"))?;
         // From R3 on the daemon may have moved the channel: the old transport is done.
         self.pipe = None;
-        pipe.send(r3).await?;
+        permit.send(r3);
         let r4 = pipe.expect(Duration::from_secs(5)).await?;
         confirm.check(&self.channel, &r4)?;
         for record in self.channel.resend(next_h)? {

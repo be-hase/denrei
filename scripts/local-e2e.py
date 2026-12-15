@@ -164,7 +164,7 @@ def resume_mid_stream(daemon, device):
     new connection, and every event arrives once, in order."""
     handshakes = daemon.log_text().count("device connected")
     client = spawn(device.connect_args() + ["--raw"], device.env)
-    read_until(client, lambda l: l.startswith("connected to") and "/help" in l, "the welcome")
+    read_until(client, device.welcomed, "the welcome")
     hook(daemon, "UserPromptExpansion", {"command_name": "rca:on", "prompt": "/rca:on", "prompt_id": "p0"})
     hook(daemon, "UserPromptSubmit", {"prompt": "/rca:on", "prompt_id": "p0"})
     seqs, tools, seen = [], [], {"resumed": False}
@@ -263,8 +263,7 @@ def main(work: str) -> None:
             device.check_connection(client)
             assert client.wait(timeout=10) == 0, client.stdout.read()
         print("connected over the local path")
-        if not ARGS.swift:
-            resume_mid_stream(daemon, device)
+        resume_mid_stream(daemon, device)
 
         live = spawn(device.connect_args(), device.env)
         with deadline(30, "the live connection", live):
@@ -276,6 +275,14 @@ def main(work: str) -> None:
         read_until(watcher, other.welcomed, "the other device's welcome")
         r = daemon.run(["devices", "revoke", "e2e-device"])
         assert r.returncode == 0, r.stderr
+        if not ARGS.swift:
+            # The dev client keeps its channel for a resumption, which is refused.
+            read_until(live, lambda l: l.startswith("the connection closed"), "the end of the connection", 10)
+            live.stdin.write("/resume\n")
+            live.stdin.flush()
+            read_until(live, lambda l: l.startswith("resuming failed"), "the refused resumption", 10)
+            live.stdin.write("/quit\n")
+            live.stdin.flush()
         try:
             code = live.wait(timeout=10)
         except subprocess.TimeoutExpired:
@@ -283,7 +290,7 @@ def main(work: str) -> None:
             raise SystemExit("the live connection survived the revocation")
         if ARGS.swift:
             assert code != 0, live.stdout.read()
-        print("revocation ended the live connection")
+        print("revocation ended the live connection" + ("" if ARGS.swift else ", and its channel"))
         read_until(watcher, other.host_changed, "the new discovery key on the other device")
         watcher.stdin.write("/quit\n")
         watcher.stdin.flush()

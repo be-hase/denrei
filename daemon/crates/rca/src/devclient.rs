@@ -471,6 +471,11 @@ pub async fn run(opts: Options) -> anyhow::Result<()> {
         tokio::select! {
             line = conn.next() => {
                 let Some(line) = line? else {
+                    if matches!(conn, Conn::Device(_)) {
+                        // The channel stays, for /resume.
+                        println!("the connection closed");
+                        continue;
+                    }
                     println!("the daemon closed the connection");
                     return Ok(());
                 };
@@ -506,7 +511,16 @@ pub async fn run(opts: Options) -> anyhow::Result<()> {
                 let Some(op) = parse_input(&mut st, input) else { continue };
                 match op {
                     Op::Quit => return Ok(()),
-                    Op::Cmd(op) => conn.send(&ClientMessage::Cmd(command(op))).await?,
+                    Op::Cmd(op) => {
+                        let sent = conn.send(&ClientMessage::Cmd(command(op))).await;
+                        match sent {
+                            // A full send window leaves the channel as it is.
+                            Err(e) if matches!(conn, Conn::Device(_)) => {
+                                println!("  sending failed: {e:#}");
+                            }
+                            r => r?,
+                        }
+                    }
                     Op::Attach(file) => match upload(&mut conn, &mut st, &file).await {
                         Ok(a) => {
                             println!("  attached {}; it goes with the next instruction or launch", image_line(&a));
