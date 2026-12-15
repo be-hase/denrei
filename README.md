@@ -2,7 +2,7 @@
 
 Remote control for **Claude Code** and **Codex** from your iPhone. Your iPhone talks to your Mac directly; no server carries your conversations, and notifications are end-to-end encrypted.
 
-> **Status: early development.** The host core for Claude Code (milestone M1) works: the daemon, the hook client, the Claude Code plugin and a terminal client that stands in for the phone. The end-to-end channel and pairing (M2) work, from that terminal client and from the Swift package `RCAKit`. A first version of the iOS app (M3) pairs, lists sessions, shows their timeline, answers approvals, stops turns and sends instructions. The daemon now accepts devices over the local path (M4: Bonjour and TCP on the same network); the iOS side of it, the Mac app with the push gateway (M5) and the internet path (M6) come next. The design is in [docs/spec/](docs/spec/), the plan in [docs/spec/10-roadmap.md](docs/spec/10-roadmap.md).
+> **Status: early development.** The host core for Claude Code (milestone M1) works: the daemon, the hook client, the Claude Code plugin and a terminal client that stands in for the phone. The end-to-end channel and pairing (M2) work, from that terminal client and from the Swift package `RCAKit`. A first version of the iOS app (M3) pairs, lists sessions, shows their timeline, answers approvals, stops turns and sends instructions. The app and the daemon connect over the local path (M4: Bonjour and TCP on the same network). RCA for Mac runs the daemon from the menu bar, and the push gateway carries sealed pushes between the device and the Mac (M5). The internet path (M6) comes next. The design is in [docs/spec/](docs/spec/), the plan in [docs/spec/10-roadmap.md](docs/spec/10-roadmap.md).
 
 ## What it does
 
@@ -55,7 +55,8 @@ The plugin can also be installed from this repository's marketplace: `claude plu
 | [docs/adr/](docs/adr/) | Architecture decision records |
 | [daemon/](daemon/) | Rust workspace: the `rca` binary (daemon, hook client, CLI) and the protocol crate |
 | [plugins/claude/](plugins/claude/), `plugins/codex/` | Claude Code and Codex (planned) plugins (hooks, `/rca:on`, `$rca:on`) |
-| `gateway/`, `mac/` | Push gateway (Cloudflare Worker) and RCA for Mac (planned) |
+| [gateway/](gateway/) | Push gateway (Cloudflare Worker, deployed with the `cf` CLI) |
+| [mac/](mac/) | RCA for Mac: the menu bar app that bundles and runs the daemon |
 | `ios/` | iOS app (`RCA`), the protocol package `RCAKit`; notification and share extensions and the Live Activity widget are planned |
-| `protocol/` | Wire format schemas and cross-language test vectors (planned) |
+| [protocol/](protocol/) | Cross-language test vectors and the fingerprint word list |
 | `formal/` | Formal model of the session lifecycle (planned) |
