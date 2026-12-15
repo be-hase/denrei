@@ -120,6 +120,27 @@ public struct GatewayClient: Sendable {
 
     private struct BindAnswer: Decodable { let binding: Signed }
 
+    /// `POST /v1/bind/child`: a binding of `token` (a Live Activity token: `app`
+    /// `ios-liveactivity` or `ios-start`) under `parent`, the app's own binding, signed at `t`
+    /// by its owner. Checked against the request before it is returned.
+    public func bindChild(
+        token: String, app: String, parent: Signed, owner: some MessageSigner, t: UInt64
+    ) async throws(GatewayError) -> Signed {
+        let sig: Data
+        do {
+            sig = try owner.signature(over: try PushBytes.childMessage(parentSig: parent.sig, app: app, token: token, t: t))
+        } catch { throw .malformed }
+        let body = JSONText.object([
+            ("token", .string(token)), ("app", .string(app)), ("parent", parent.json), ("t", .uint(t)),
+            ("sig", .string(Base64URL.encode(sig))),
+        ])
+        let answer = try await post("/v1/bind/child", Data(body.serialized.utf8))
+        guard let binding = try? JSONDecoder().decode(BindAnswer.self, from: answer).binding,
+              ChildBinding.fits(binding, app: app, token: token, parent: parent)
+        else { throw .malformed }
+        return binding
+    }
+
     // MARK: Pushes
 
     /// `POST /v1/push`. The body must fit the budgets (`PushBudget`); one over the request

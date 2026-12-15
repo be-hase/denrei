@@ -40,14 +40,20 @@ public struct NotificationPrefs: Codable, Equatable, Sendable {
     public var connection = false
     public var problem = true
     public var quiet: Quiet?
-    /// `minimal` or `standard`; used by Live Activities.
+    /// `off`, `minimal` or `standard`: the detail of Live Activities; `off` starts none.
     public var liveActivity = "minimal"
+    /// Whether the Mac may start a Live Activity for a session that needs you.
+    public var liveActivityStart = false
+
+    /// Live Activities are on.
+    public var liveActivitiesOn: Bool { liveActivity != "off" }
 
     public init() {}
 
     enum CodingKeys: String, CodingKey {
         case approval, question, turn, connection, problem, quiet
         case liveActivity = "live_activity"
+        case liveActivityStart = "live_activity_start"
     }
 
     /// Missing fields take their defaults, as the daemon reads them.
@@ -61,6 +67,7 @@ public struct NotificationPrefs: Codable, Equatable, Sendable {
         problem = try c.decodeIfPresent(Bool.self, forKey: .problem) ?? d.problem
         quiet = try c.decodeIfPresent(Quiet.self, forKey: .quiet)
         liveActivity = try c.decodeIfPresent(String.self, forKey: .liveActivity) ?? d.liveActivity
+        liveActivityStart = try c.decodeIfPresent(Bool.self, forKey: .liveActivityStart) ?? d.liveActivityStart
     }
 
     /// Every field, with `quiet` left out when there are no quiet hours.
@@ -73,5 +80,6 @@ public struct NotificationPrefs: Codable, Equatable, Sendable {
         try c.encode(problem, forKey: .problem)
         try c.encodeIfPresent(quiet, forKey: .quiet)
         try c.encode(liveActivity, forKey: .liveActivity)
+        try c.encode(liveActivityStart, forKey: .liveActivityStart)
     }
 }

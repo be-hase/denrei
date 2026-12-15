@@ -28,8 +28,15 @@ struct PushVectors: Decodable {
         let request: Signed
     }
 
+    struct Child: Decodable {
+        let app, token, message, sig, binding_json: String
+        let t: UInt64
+        let parent, binding: Signed
+    }
+
     let binding: Signed
     let binding_json: String
+    let child: Child
     let address: Signed
     let address_json: String
     let pair_address: Signed
@@ -61,6 +68,20 @@ struct PushVectors: Decodable {
         #expect(b.app == "mac" && b.env == "sandbox" && b.topic == "example.rca.mac")
         #expect(b.expires == b.issued + PushLifetime.binding)
         #expect(try b.ownerKey().sec1 == host.publicKey.sec1)
+    }
+
+    @Test func aChildBindingIsAskedForAsTheGatewayChecksIt() throws {
+        let c = v.child
+        let message = try PushBytes.childMessage(parentSig: c.parent.sig, app: c.app, token: c.token, t: c.t)
+        #expect(message == Data(hex: c.message))
+        let owner = try c.parent.decode(BindingBody.self).ownerKey()
+        let sig = try P256.Signing.ECDSASignature(rawRepresentation: Base64URL.decode(c.sig))
+        #expect(owner.isValidSignature(sig, for: message))
+        #expect(try text(c.binding) == c.binding_json)
+        #expect(ChildBinding.fits(c.binding, app: ChildBinding.activity, token: c.token, parent: c.parent))
+        #expect(!ChildBinding.fits(c.binding, app: ChildBinding.start, token: c.token, parent: c.parent))
+        #expect(!ChildBinding.fits(c.binding, app: c.app, token: "00" + c.token.dropFirst(2), parent: c.parent))
+        #expect(!ChildBinding.fits(c.binding, app: c.app, token: c.token, parent: v.binding))
     }
 
     @Test func addressesOpenWithTheirOwnersKey() throws {
@@ -191,6 +212,67 @@ func binding(owner: P256.Signing.PublicKey, token: String = String(repeating: "a
         _ = r.set(token: String(repeating: "cd", count: 32), env: "sandbox", topic: "com.example.rca", gateway: gw)
         #expect(r.currentBinding(owner: device.publicKey, now: t0) == nil)
         #expect(r.needsBinding(owner: device.publicKey, now: t0))
+    }
+
+    @Test func pushToStartHasItsOwnBindingAndAddresses() throws {
+        var r = registered()
+        let parent = binding(owner: device.publicKey, issued: t0)
+        try r.accept(binding: parent, owner: device.publicKey, now: t0)
+        #expect(!r.needsStartBinding(owner: device.publicKey, now: t0), "no push-to-start token yet")
+        let startToken = String(repeating: "5e", count: 32)
+        let first = r.set(startToken: startToken), second = r.set(startToken: startToken)
+        #expect(first && !second)
+        #expect(r.needsStartBinding(owner: device.publicKey, now: t0))
+        #expect(try r.startAddress(for: host.publicKey, signer: device, now: t0) == nil)
+        // Only a child binding of this token, under the current binding, is taken.
+        #expect(throws: RCAError.self) {
+            try r.accept(startBinding: binding(owner: device.publicKey, token: startToken, app: "ios-liveactivity", issued: t0),
+                         owner: device.publicKey, now: t0)
+        }
+        #expect(throws: RCAError.self) {
+            try r.accept(startBinding: binding(owner: device.publicKey, app: "ios-start", issued: t0),
+                         owner: device.publicKey, now: t0)
+        }
+        let child = binding(owner: device.publicKey, token: startToken, app: "ios-start", issued: t0)
+        try r.accept(startBinding: child, owner: device.publicKey, now: t0)
+        #expect(!r.needsStartBinding(owner: device.publicKey, now: t0))
+
+        // Its addresses take generations from the same counter as the app's.
+        let (app, _) = try #require(try r.address(for: host.publicKey, signer: device, now: t0))
+        let (start, fresh) = try #require(try r.startAddress(for: host.publicKey, signer: device, now: t0))
+        #expect(fresh && start.gen == app.gen + 1)
+        #expect(try Address(start.address).binding.app == "ios-start")
+        #expect(r.pendingStart(for: KeyID(publicKey: host.publicKey), owner: device.publicKey, now: t0) == start)
+        let acked = r.acknowledged(host: KeyID(publicKey: host.publicKey), slot: "ios-start", gen: start.gen)
+        #expect(acked)
+        #expect(r.pendingStart(for: KeyID(publicKey: host.publicKey), owner: device.publicKey, now: t0) == nil)
+        #expect(r.pending(for: KeyID(publicKey: host.publicKey), owner: device.publicKey, now: t0) == app)
+        let (again, anew) = try #require(try r.startAddress(for: host.publicKey, signer: device, now: t0))
+        #expect(!anew && again == r.startIssued[KeyID(publicKey: host.publicKey).text])
+
+        // A Live Activity's address: the next generation.
+        let activity = binding(owner: device.publicKey, token: "77", app: "ios-liveactivity", issued: t0)
+        let issued = try r.childAddress(binding: activity, for: host.publicKey, signer: device, now: t0)
+        #expect(issued.gen == start.gen + 1 && r.generation == issued.gen)
+
+        // Stored and read back.
+        let read = try JSONDecoder().decode(PushRegistration.self, from: JSONEncoder().encode(r))
+        #expect(read == r)
+        // The parent renewed: ask again.
+        let renewed = Signed(body: binding(owner: device.publicKey, issued: t0 + 10).body, sig: Base64URL.encode(Data(repeating: 1, count: 64)))
+        try r.accept(binding: renewed, owner: device.publicKey, now: t0 + 10)
+        #expect(r.needsStartBinding(owner: device.publicKey, now: t0 + 10))
+        // A new token too.
+        try r.accept(startBinding: child, owner: device.publicKey, now: t0 + 10)
+        #expect(!r.needsStartBinding(owner: device.publicKey, now: t0 + 10))
+        let changed = r.set(startToken: "00")
+        #expect(changed)
+        #expect(r.needsStartBinding(owner: device.publicKey, now: t0 + 10))
+        r.forget(host: KeyID(publicKey: host.publicKey))
+        #expect(r.startIssued.isEmpty)
+        // Older stored registrations read without any of it.
+        let old = try JSONDecoder().decode(PushRegistration.self, from: Data(#"{"env":"sandbox","topic":"t","generation":3,"issued":{}}"#.utf8))
+        #expect(old.startToken == nil && old.startIssued.isEmpty)
     }
 
     @Test func aBindingFromAnotherGatewayIsNone() throws {

@@ -259,6 +259,10 @@ public enum SharedPaths {
     public static var alerts: URL { AppGroup.directory.appending(path: "alerts", directoryHint: .isDirectory) }
     public static var seenAlerts: URL { AppGroup.directory.appending(path: "alerts-seen.json") }
     public static var extensionLog: URL { AppGroup.directory.appending(path: "extension-log.txt") }
+    /// The sessions the app last saw, for the extensions (`SharedSessions`).
+    public static var sessions: URL { AppGroup.directory.appending(path: "sessions.json") }
+    /// Instructions with images shared to a session, waiting for the app (`ShareQueue`).
+    public static var shares: ShareQueue { ShareQueue(directory: AppGroup.directory) }
 
     /// Settings in the App Group's suite (the process's own defaults without one).
     public static var defaults: UserDefaults {

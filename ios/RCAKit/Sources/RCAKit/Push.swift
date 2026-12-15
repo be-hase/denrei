@@ -11,6 +11,7 @@ public enum PushContext {
     public static let request = Data("rca-push-request/1".utf8)
     public static let bindConfirm = Data("rca-bind-confirm/1".utf8)
     public static let bindRenew = Data("rca-bind-renew/1".utf8)
+    public static let bindChild = Data("rca-bind-child/1".utf8)
     static let pairPush = Data("rca-pair-push/1".utf8)
 }
 
@@ -286,6 +287,12 @@ public enum PushBytes {
         PushContext.bindConfirm + c
     }
 
+    /// What the owner signs to ask for a child binding of `token` for `app` under its own
+    /// binding, whose `sig` text is `parentSig`.
+    public static func childMessage(parentSig: String, app: String, token: String, t: UInt64) throws(RCAError) -> Data {
+        PushContext.bindChild + (try lp(parentSig)) + (try lp(app)) + (try lp(token)) + u64(t)
+    }
+
     /// What the owner signs to renew a binding (`bindingSig` is the binding's `sig` text).
     public static func renewMessage(bindingSig: String, t: UInt64) throws(RCAError) -> Data {
         PushContext.bindRenew + (try lp(bindingSig)) + u64(t)
@@ -418,5 +425,24 @@ indirect enum JSONText: Sendable {
             }
         }
         out += "\""
+    }
+}
+
+/// Bindings the gateway issues under the app's own `ios` binding, for its Live Activity
+/// tokens (docs/spec/04-transport.md#bindings).
+public enum ChildBinding {
+    /// For one activity's update token.
+    public static let activity = "ios-liveactivity"
+    /// For the push-to-start token.
+    public static let start = "ios-start"
+
+    /// Whether `binding` is one of `token` for `app` under `parent`: the parent's owner,
+    /// environment and topic, expiring no later than the parent.
+    public static func fits(_ binding: Signed, app: String, token: String, parent: Signed) -> Bool {
+        guard let b = try? binding.decode(BindingBody.self), let p = try? parent.decode(BindingBody.self) else {
+            return false
+        }
+        return b.app == app && b.token == token && b.owner == p.owner && b.env == p.env && b.topic == p.topic
+            && b.expires <= p.expires && b.issued <= b.expires
     }
 }

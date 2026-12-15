@@ -438,6 +438,12 @@ public struct Command: Encodable, Sendable {
         case pushAddresses([String: Signed])
         /// Acknowledges the host's push address of generation `gen` in `slot` (`mac`).
         case addressAck(slot: String, gen: UInt64)
+        /// The push address of one Live Activity's update token; `ref` is the id of the
+        /// reference of an activity the daemon started. The result's `data` has `activity`
+        /// and `gen`.
+        case liveActivityToken(activity: String, session: String, address: Signed, ref: String? = nil)
+        /// The activity has ended on the device.
+        case liveActivityEnd(activity: String)
         /// This device's notification preferences (docs/spec/08-notifications.md#quiet-hours-and-preferences).
         case pushPrefs(NotificationPrefs)
         /// Whether the app is in the foreground: alerts reach the device only when it isn't.
@@ -550,6 +556,15 @@ public struct Command: Encodable, Sendable {
             try c.put("address.ack", "op")
             try c.put(slot, "slot")
             try c.put(gen, "gen")
+        case .liveActivityToken(let activity, let s, let address, let ref):
+            try c.put("liveactivity.token", "op")
+            try c.put(activity, "activity")
+            try c.put(s, "s")
+            try c.put(address, "address")
+            if let ref { try c.put(ref, "ref") }
+        case .liveActivityEnd(let activity):
+            try c.put("liveactivity.end", "op")
+            try c.put(activity, "activity")
         case .pushPrefs(let prefs):
             try c.put("push.prefs", "op")
             try c.put(prefs, "prefs")

@@ -25,6 +25,15 @@ public struct PushRegistration: Codable, Sendable, Equatable {
     public private(set) var generation: UInt64 = 0
     /// The address issued to each host, by host id.
     public private(set) var issued: [String: Issued] = [:]
+    /// The Live Activity push-to-start token, lowercase hex, and its child binding.
+    public private(set) var startToken: String?
+    public private(set) var startBinding: Signed?
+    /// The `sig` of the binding `startBinding` was issued under: a renewed one needs a new
+    /// child binding.
+    private var startParent: String?
+    /// The push-to-start address issued to each host (slot `ios-start`), by host id.
+    public var startIssued: [String: Issued] { startAddresses ?? [:] }
+    private var startAddresses: [String: Issued]?
 
     /// An address issued to one host.
     public struct Issued: Codable, Sendable, Equatable {
@@ -55,6 +64,10 @@ public struct PushRegistration: Codable, Sendable, Equatable {
     enum CodingKeys: String, CodingKey {
         case token, env, topic, gateway, binding, generation, issued
         case bindingGateway = "binding_gateway"
+        case startToken = "start_token"
+        case startBinding = "start_binding"
+        case startParent = "start_parent"
+        case startAddresses = "start_issued"
     }
 
     // MARK: Token and binding
@@ -140,6 +153,91 @@ public struct PushRegistration: Codable, Sendable, Equatable {
         return (rec, true)
     }
 
+    /// A new address of this device for `hostKey`, with `binding` (a child binding: a Live
+    /// Activity's), of the next generation. Stored with the registration by the caller
+    /// before it is used.
+    public mutating func childAddress(
+        binding: Signed, for hostKey: P256.Signing.PublicKey, signer: some MessageSigner, now: UInt64
+    ) throws(RCAError) -> (address: Signed, gen: UInt64, expires: UInt64) {
+        let body = try binding.decode(BindingBody.self)
+        guard now < body.expires else { throw .malformed("an expired binding") }
+        let gen = generation + 1
+        let expires = min(now + PushLifetime.binding, body.expires)
+        let address = try Address.issue(
+            owner: signer, binding: binding, sender: hostKey, purpose: .peer, gen: gen, expires: expires)
+        generation = gen
+        return (address, gen, expires)
+    }
+
+    // MARK: Push-to-start
+
+    /// The slot of the push-to-start address.
+    public static let startSlot = ChildBinding.start
+
+    /// Keeps the push-to-start token. True if it changed: a new one needs a new binding and
+    /// new addresses.
+    public mutating func set(startToken token: String?) -> Bool {
+        guard token != startToken else { return false }
+        startToken = token
+        startBinding = nil
+        return true
+    }
+
+    /// The push-to-start binding in use: one for the current token, under the current
+    /// binding, not expired.
+    public func currentStartBinding(owner: P256.Signing.PublicKey, now: UInt64) -> Signed? {
+        guard let startToken, let startBinding, let (parent, _) = currentBinding(owner: owner, now: now),
+              startParent == parent.sig, ChildBinding.fits(startBinding, app: ChildBinding.start, token: startToken, parent: parent),
+              let body = try? startBinding.decode(BindingBody.self), now < body.expires
+        else { return nil }
+        return startBinding
+    }
+
+    /// Whether to ask for a push-to-start binding: there is a token, and none for it under
+    /// the current binding (renewed since, say).
+    public func needsStartBinding(owner: P256.Signing.PublicKey, now: UInt64) -> Bool {
+        startToken != nil && currentBinding(owner: owner, now: now) != nil
+            && currentStartBinding(owner: owner, now: now) == nil
+    }
+
+    /// Keeps a push-to-start binding if it fits the token and the current binding.
+    public mutating func accept(startBinding binding: Signed, owner: P256.Signing.PublicKey, now: UInt64) throws(RCAError) {
+        guard let startToken, let (parent, _) = currentBinding(owner: owner, now: now),
+              ChildBinding.fits(binding, app: ChildBinding.start, token: startToken, parent: parent)
+        else { throw .malformed("a binding for another token or app") }
+        startBinding = binding
+        startParent = parent.sig
+    }
+
+    /// This device's push-to-start address for a host, issued anew as `address(for:)` does;
+    /// `nil` without a push-to-start binding.
+    public mutating func startAddress(
+        for hostKey: P256.Signing.PublicKey, signer: some MessageSigner, now: UInt64
+    ) throws(RCAError) -> (issued: Issued, fresh: Bool)? {
+        guard let binding = currentStartBinding(owner: signer.publicKey, now: now),
+              let body = try? binding.decode(BindingBody.self)
+        else { return nil }
+        let hostID = KeyID(publicKey: hostKey).text
+        let current = startIssued[hostID]
+        if let rec = current, !Self.needsReissue(rec, bindingSig: binding.sig, bindingExpires: body.expires, now: now) {
+            return (rec, false)
+        }
+        let (address, gen, expires) = try childAddress(binding: binding, for: hostKey, signer: signer, now: now)
+        let rec = Issued(
+            address: address, gen: gen, issuedAt: now, expires: expires, bindingSig: binding.sig,
+            acked: current?.acked ?? 0)
+        startAddresses = startIssued.merging([hostID: rec]) { _, new in new }
+        return (rec, true)
+    }
+
+    /// The push-to-start address for a host that it hasn't acknowledged, if still current.
+    public func pendingStart(for hostID: KeyID, owner: P256.Signing.PublicKey, now: UInt64) -> Issued? {
+        guard let rec = startIssued[hostID.text], rec.pending, now < rec.expires,
+              currentStartBinding(owner: owner, now: now)?.sig == rec.bindingSig
+        else { return nil }
+        return rec
+    }
+
     static func needsReissue(_ rec: Issued, bindingSig: String, bindingExpires: UInt64, now: UInt64) -> Bool {
         if rec.bindingSig != bindingSig || now >= rec.expires { return true }
         let life = rec.expires - min(rec.issuedAt, rec.expires)
@@ -158,6 +256,12 @@ public struct PushRegistration: Codable, Sendable, Equatable {
     /// The host acknowledged generation `gen` of this device's address in `slot`. True if
     /// that changed anything. A generation never issued acknowledges nothing.
     public mutating func acknowledged(host hostID: KeyID, slot: String, gen: UInt64) -> Bool {
+        if slot == Self.startSlot {
+            guard var rec = startIssued[hostID.text], gen <= rec.gen, gen > rec.acked else { return false }
+            rec.acked = gen
+            startAddresses = startIssued.merging([hostID.text: rec]) { _, new in new }
+            return true
+        }
         guard slot == Self.app, var rec = issued[hostID.text], gen <= rec.gen, gen > rec.acked else { return false }
         rec.acked = gen
         issued[hostID.text] = rec
@@ -167,6 +271,7 @@ public struct PushRegistration: Codable, Sendable, Equatable {
     /// Forgets the address issued to a host that is no longer paired.
     public mutating func forget(host hostID: KeyID) {
         issued[hostID.text] = nil
+        if startAddresses?[hostID.text] != nil { startAddresses?[hostID.text] = nil }
     }
 }
 
