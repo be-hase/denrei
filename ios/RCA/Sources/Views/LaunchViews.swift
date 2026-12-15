@@ -34,9 +34,10 @@ struct NewSessionView: View {
     @State private var prompt = ""
     @State private var launching = false
     @State private var error: String?
-    /// An unanswered launch given up to change it: sent unchanged, it keeps its command id,
-    /// so the Mac doesn't start it twice.
-    @State private var edited: UnansweredLaunch?
+    /// Changing the unanswered launch in the form. It stays kept on the host until another
+    /// request is sent: one sent unchanged keeps its command id, so the Mac doesn't start it
+    /// twice.
+    @State private var editing = false
 
     private struct ListKey: Equatable {
         var agent: Agent
@@ -45,7 +46,7 @@ struct NewSessionView: View {
 
     /// The choices can't change while a launch is under way or unanswered: Launch sends the
     /// unanswered one again.
-    private var locked: Bool { launching || host.unansweredLaunch != nil }
+    private var locked: Bool { launching || (host.unansweredLaunch != nil && !editing) }
 
     var body: some View {
         NavigationStack {
@@ -79,15 +80,20 @@ struct NewSessionView: View {
                         if !r.prompt.isEmpty {
                             Text(r.prompt).font(.footnote).foregroundStyle(.secondary).lineLimit(3)
                         }
-                        Button("Change the Request") {
-                            restore(unanswered)
-                            edited = unanswered
-                            host.unansweredLaunch = nil
+                        if editing {
+                            Button("Send It as It Was") { editing = false }
+                        } else {
+                            Button("Change the Request") {
+                                restore(unanswered)
+                                editing = true
+                            }
                         }
                     } header: {
                         Text("Not answered yet")
                     } footer: {
-                        Text("The Mac didn't answer this launch. Launch sends it again, so it won't start twice.")
+                        Text(editing
+                             ? "Launch sends the request as changed below; sent unchanged, it still won't start twice."
+                             : "The Mac didn't answer this launch. Launch sends it again, so it won't start twice.")
                     }
                     .disabled(launching)
                 }
@@ -113,7 +119,7 @@ struct NewSessionView: View {
                         ProgressView()
                     } else {
                         Button("Launch") { Task { await launch() } }
-                            .disabled((selected == nil && host.unansweredLaunch == nil) || host.state != .online)
+                            .disabled((selected == nil && (host.unansweredLaunch == nil || editing)) || host.state != .online)
                     }
                 }
             }
@@ -228,9 +234,10 @@ struct NewSessionView: View {
     private func launch() async {
         guard !launching else { return }
         let attempt: UnansweredLaunch
-        let resent = host.unansweredLaunch != nil
-        if let unanswered = host.unansweredLaunch {
+        var resent = false
+        if let unanswered = host.unansweredLaunch, !editing {
             attempt = unanswered
+            resent = true
         } else {
             guard let selected, selectedAgent == agent else { return }
             let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -239,13 +246,15 @@ struct NewSessionView: View {
                 error = LaunchRefusal.text(HostConnection.CommandFailed(code: "too_large", message: nil))
                 return
             }
-            if let edited, edited.request.same(as: request) {
-                attempt = edited
+            if let unanswered = host.unansweredLaunch, unanswered.request.same(as: request) {
+                attempt = unanswered
+                resent = true
             } else {
+                // Another request: the unanswered one is given up.
                 attempt = UnansweredLaunch(request: request)
             }
         }
-        edited = nil
+        editing = false
         // Kept until the Mac answers, also if the sheet closes or the app ends meanwhile.
         host.unansweredLaunch = attempt
         launching = true
@@ -344,7 +353,11 @@ struct LaunchView: View {
     var body: some View {
         let launch = host.launches[launchID]
         Group {
-            if let launch, launch.state != .failed, launch.state != .cancelled,
+            if launch == nil, let session = host.sessions.values.first(where: { $0.summary.launchID == launchID }) {
+                // Known only from its session (bound and disconnected while the app wasn't
+                // running): the session.
+                SessionView(host: host, session: session)
+            } else if let launch, launch.state != .failed, launch.state != .cancelled,
                let sid = launch.session, let session = host.sessions[sid] {
                 SessionView(host: host, session: session)
                     .safeAreaInset(edge: .top, spacing: 0) {
