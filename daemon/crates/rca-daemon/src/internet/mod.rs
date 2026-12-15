@@ -43,7 +43,7 @@ pub const OFFERS_PER_MINUTE: usize = 4;
 const ATTEMPT_LIFETIME: u64 = 60;
 /// Whether the daemon answers `pair.offer`, and pairing links carry the pairing push
 /// address (`pa`), so devices can pair over the internet path.
-pub const PAIR_OVER_INTERNET: bool = false;
+pub const PAIR_OVER_INTERNET: bool = true;
 const PAIR_OFFER_CONTEXT: &[u8] = b"rca-pair-offer/1";
 /// How logs name a device that is pairing.
 const PAIRING_DEVICE: &str = "a pairing device";
