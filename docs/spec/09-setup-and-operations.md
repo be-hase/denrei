@@ -176,18 +176,16 @@ Everything can be built from this repository. A self-built iOS app is a differen
 ```sh
 cd gateway
 npm ci
-npx wrangler login
-# TOPIC_IOS, TOPIC_MAC and APNS_ENVIRONMENT are variables in wrangler.jsonc: put your bundle IDs there.
-# Deploy one gateway per APNs environment: --env sandbox for development builds, --env production for release builds.
-npx wrangler deploy --env sandbox
-npx wrangler secret put APNS_KEY_P8 --env sandbox < ~/secure/AuthKey_XXXXXXXXXX.p8
-npx wrangler secret put APNS_KEY_ID --env sandbox
-npx wrangler secret put APNS_TEAM_ID --env sandbox
-npm run --silent gen-key | npx wrangler secret put GATEWAY_KEY --env sandbox   # an Ed25519 private key (PKCS#8, base64) for bindings
+npx cf auth login
+# TOPIC_IOS and TOPIC_MAC are in cloudflare.config.ts: put your bundle IDs there.
+# Deploy one gateway per APNs environment: --mode sandbox for development builds, --mode production for release builds.
+npm run secrets -- sandbox --p8 ~/secure/AuthKey_XXXXXXXXXX.p8 --key-id XXXXXXXXXX --team-id XXXXXXXXXX
+#   writes secrets.sandbox.json (ignored by git), with a new GATEWAY_KEY: an Ed25519 private key for bindings
+npx cf deploy --mode sandbox --secrets-file secrets.sandbox.json
 curl https://<your-gateway>/v1/healthz        # ok
 ```
 
-[gateway/README.md](../../gateway/README.md) describes the configuration and the rate limits.
+[gateway/README.md](../../gateway/README.md) describes the configuration and the rate limits. APNs needs HTTP/2, which `cf dev` can't provide locally: check real delivery against a deployed sandbox gateway.
 
 ### Build the host side
 

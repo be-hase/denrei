@@ -1,12 +1,9 @@
 // The APNs provider token and the request APNs receives.
 
-import { env as workerEnv } from "cloudflare:workers";
-import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { APNS_HOSTS, TOKEN_REUSE, providerToken, sendApns, uuid } from "../src/apns";
 import { fromUtf8, utf8 } from "../src/bytes";
 import { p256Verify } from "../src/crypto";
-import { BindLimiter, ipPrefix } from "../src/limits";
 import { apnsError, apnsKey, fakeApns, unb64url } from "./helpers";
 
 async function creds(keyId: string) {
@@ -47,6 +44,36 @@ describe("provider token", () => {
   });
 });
 
+describe("provider token refreshes", () => {
+  const plan = { pushType: "background", priority: 5, topic: "t", payload: {} } as const;
+  const send = { token: "ab".repeat(32), plan, payload: "{}", expiration: 2000 };
+
+  it("are shared by requests that need one at the same time", async () => {
+    const { creds: c } = await creds("KEYE");
+    const jwts = await Promise.all([1, 2, 3].map(() => providerToken(c, 1000)));
+    expect(new Set(jwts).size).toBe(1);
+    const apns = fakeApns();
+    await Promise.all([1, 2, 3].map(() => sendApns(apns.fetch, "sandbox", c, 1000, send)));
+    expect(new Set(apns.calls.map((x) => x.headers.authorization)).size).toBe(1);
+  });
+
+  it("leave a replacement alone when an older token fails late", async () => {
+    const { creds: c } = await creds("KEYF");
+    const old = await providerToken(c, 1000);
+    // A request sent with the old token is slow to fail.
+    let release!: (r: Response) => void;
+    const slow = (() => new Promise<Response>((r) => (release = r))) as unknown as typeof fetch;
+    const late = sendApns(slow, "sandbox", c, 1000, send);
+    await new Promise((r) => setTimeout(r, 0));
+    // Meanwhile the cached token is replaced after 50 minutes.
+    const replacement = await providerToken(c, 1000 + TOKEN_REUSE);
+    expect(replacement).not.toBe(old);
+    release(apnsError(403, "ExpiredProviderToken"));
+    expect(await late).toMatchObject({ ok: false, reason: "ExpiredProviderToken" });
+    expect(await providerToken(c, 1000 + TOKEN_REUSE + 1)).toBe(replacement);
+  });
+});
+
 describe("APNs request", () => {
   it("goes to the deployment's environment with the plan's headers", async () => {
     const { creds: c } = await creds("KEYD");
@@ -76,27 +103,3 @@ describe("APNs request", () => {
   });
 });
 
-describe("bind counters", () => {
-  it("count in a sliding window and clear themselves", async () => {
-    const ns = workerEnv.BIND_LIMITER;
-    const stub = ns.get(ns.idFromName("test:window"));
-    expect(await stub.take("b", 2, 100, 1000)).toEqual({ ok: true, retryAfter: 0 });
-    expect(await stub.take("b", 2, 100, 1050)).toEqual({ ok: true, retryAfter: 0 });
-    expect(await stub.take("b", 2, 100, 1060)).toEqual({ ok: false, retryAfter: 40 });
-    expect(await stub.take("other", 2, 100, 1060)).toEqual({ ok: true, retryAfter: 0 });
-    expect(await stub.take("b", 2, 100, 1100)).toEqual({ ok: true, retryAfter: 0 });
-
-    expect(await runDurableObjectAlarm(stub)).toBe(true);
-    const keys = await runInDurableObject(stub, async (_: BindLimiter, state) => [...(await state.storage.list()).keys()]);
-    expect(keys).toEqual([]);
-  });
-
-  it("count an IPv6 client by its /64", () => {
-    expect(ipPrefix("192.0.2.1")).toBe("192.0.2.1");
-    expect(ipPrefix("2001:db8::1")).toBe("2001:db8:0:0::/64");
-    expect(ipPrefix("2001:0DB8:0000:0001:aaaa:bbbb:cccc:dddd")).toBe("2001:db8:0:1::/64");
-    expect(ipPrefix("2001:db8:0:1::")).toBe("2001:db8:0:1::/64");
-    expect(ipPrefix("::1")).toBe("0:0:0:0::/64");
-    expect(ipPrefix("not:an::ip::")).toBe("not:an::ip::");
-  });
-});

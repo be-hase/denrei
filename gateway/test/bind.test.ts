@@ -1,5 +1,6 @@
 // POST /v1/bind and /v1/bind/confirm, with the Durable Object counters.
 
+import { env as workerEnv } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
 import { fromUtf8 } from "../src/bytes";
 import { CTX_BINDING, confirmMessage, renewMessage, signedBytes } from "../src/canonical";
@@ -14,6 +15,7 @@ import {
   apnsError,
   b64url,
   fakeApns,
+  flipS,
   gateway,
   newPair,
   post,
@@ -38,10 +40,14 @@ interface Challenge {
 
 async function bind(
   body: Record<string, unknown>,
-  opts: { now?: number; ip?: string; fetch?: typeof fetch } = {},
+  opts: { now?: number; ip?: string; fetch?: typeof fetch; prefilter?: RateLimit } = {},
 ) {
   const apns = fakeApns();
-  const deps = testDeps({ now: () => opts.now ?? T0, fetch: opts.fetch ?? apns.fetch });
+  const deps = testDeps({
+    now: () => opts.now ?? T0,
+    fetch: opts.fetch ?? apns.fetch,
+    ...(opts.prefilter ? { prefilter: opts.prefilter } : {}),
+  });
   const res = await handle(
     post("/v1/bind", body, { "cf-connecting-ip": opts.ip ?? freshIp() }),
     await testEnv(),
@@ -49,7 +55,7 @@ async function bind(
   );
   const call = apns.calls[0];
   const challenge = call ? ((call.payload as { rca: { bind: Challenge } }).rca.bind as Challenge) : undefined;
-  return { res, apns, challenge };
+  return { res, apns, challenge, deps };
 }
 
 async function confirm(fields: Record<string, unknown>, now = T0 + 5) {
@@ -79,7 +85,8 @@ describe("POST /v1/bind", () => {
     expect(call.headers["apns-push-type"]).toBe("background");
     expect(call.headers["apns-priority"]).toBe("5");
     expect(call.headers["apns-topic"]).toBe(TOPIC_MAC);
-    expect(call.headers["apns-expiration"]).toBe(String(T0 + 600));
+    // Delivered now or never: APNs doesn't store it in place of a pending notification.
+    expect(call.headers["apns-expiration"]).toBe("0");
     expect(challenge!.t).toBe(T0);
     expect(unb64url(challenge!.c)).toHaveLength(32);
     expect(Object.keys(call.payload as object)).toEqual(["aps", "rca"]);
@@ -110,11 +117,47 @@ describe("POST /v1/bind", () => {
     }
   });
 
-  it("answers 410 when APNs no longer knows the token", async () => {
-    const apns = fakeApns(() => apnsError(410, "Unregistered"));
-    const { res } = await bind({ token: randomToken(), app: "mac", owner: host.raw }, { fetch: apns.fetch });
-    expect(res.status).toBe(410);
-    expect(await res.json()).toEqual({ error: "Unregistered" });
+  it("doesn't tell a stranger what APNs says about the token", async () => {
+    for (const [status, reason] of [
+      [410, "Unregistered"],
+      [400, "BadDeviceToken"],
+      [400, "DeviceTokenNotForTopic"],
+      [429, "TooManyRequests"],
+    ] as const) {
+      const token = randomToken();
+      const apns = fakeApns(() => apnsError(status, reason));
+      const { res, deps } = await bind({ token, app: "mac", owner: host.raw }, { fetch: apns.fetch });
+      expect(res.status).toBe(202);
+      expect(await res.json()).toEqual({ ok: true });
+      // The reason is logged, the token isn't.
+      expect(deps.logs[0]).toMatchObject({ status: 202, apns: status, apnsReason: reason });
+      expect(JSON.stringify(deps.logs)).not.toContain(token);
+    }
+  });
+
+  it("answers 502 when APNs itself fails or refuses the gateway", async () => {
+    for (const [status, reason] of [
+      [500, "InternalServerError"],
+      [503, "ServiceUnavailable"],
+      [403, "InvalidProviderToken"],
+    ] as const) {
+      const apns = fakeApns(() => apnsError(status, reason));
+      const { res } = await bind({ token: randomToken(), app: "mac", owner: host.raw }, { fetch: apns.fetch });
+      expect(res.status).toBe(502);
+      expect(await res.json()).toEqual({ error: "APNs" });
+    }
+  });
+
+  it("refuses more than 5 unauthenticated binds a minute from one IP before the counters", async () => {
+    const ip = freshIp();
+    const prefilter = workerEnv.BIND_IP_LIMITER;
+    for (let i = 0; i < 5; i++) {
+      expect((await bind({ token: randomToken(), app: "mac", owner: host.raw }, { ip, prefilter })).res.status).toBe(202);
+    }
+    const { res, apns } = await bind({ token: randomToken(), app: "mac", owner: host.raw }, { ip, prefilter });
+    expect(res.status).toBe(429);
+    expect(res.headers.get("retry-after")).toBe("60");
+    expect(apns.calls).toHaveLength(0);
   });
 
   it("allows 3 challenges per token per hour", async () => {
@@ -223,6 +266,37 @@ describe("renewals", () => {
     }
     const { res } = await bind({ ...body, renew: await renewal(host, binding, T0 + 10) }, { now: T0 + 10 });
     expect(res.status).toBe(429);
+  });
+
+  it("count once: a repeated renewal is refused, in either form of its signature", async () => {
+    const token = randomToken();
+    const binding = await getBinding(host, token);
+    const body = { token, app: "mac", owner: host.raw };
+    const r = await renewal(host, binding, T0 + 100);
+    expect((await bind({ ...body, renew: r }, { now: T0 + 100 })).res.status).toBe(202);
+    for (const again of [r, { ...r, sig: flipS(r.sig) }]) {
+      const { res, apns } = await bind({ ...body, renew: again }, { now: T0 + 101 });
+      expect(res.status).toBe(403);
+      expect(await res.json()).toEqual({ error: "renewal already used" });
+      expect(apns.calls).toHaveLength(0);
+    }
+    // The replays used up nothing: 5 more renewals fit in the hour.
+    for (let i = 0; i < 5; i++) {
+      expect((await bind({ ...body, renew: await renewal(host, binding, T0 + 200 + i) }, { now: T0 + 210 })).res.status).toBe(202);
+    }
+    expect((await bind({ ...body, renew: await renewal(host, binding, T0 + 300) }, { now: T0 + 300 })).res.status).toBe(429);
+  });
+
+  it("get the real answer from APNs", async () => {
+    const token = randomToken();
+    const binding = await getBinding(host, token);
+    const apns = fakeApns(() => apnsError(410, "Unregistered"));
+    const { res } = await bind(
+      { token, app: "mac", owner: host.raw, renew: await renewal(host, binding, T0 + 100) },
+      { now: T0 + 100, fetch: apns.fetch },
+    );
+    expect(res.status).toBe(410);
+    expect(await res.json()).toEqual({ error: "Unregistered" });
   });
 
   it("must be signed by the owner, fresh, and for the same token, app and owner", async () => {

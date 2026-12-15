@@ -8,14 +8,20 @@ The official builds use the project's gateway. A self-built app has its own bund
 
 | Endpoint | Does |
 | --- | --- |
-| `POST /v1/bind` | `{"token", "app", "owner"}`, optionally with `renew`. Pushes a challenge to the token as a quiet background push and answers `202 {"ok": true}`. Only `ios` and `mac` tokens can receive a challenge |
+| `POST /v1/bind` | `{"token", "app", "owner"}`, optionally with `renew`. Pushes a challenge to the token as a quiet background push with `apns-expiration: 0` and answers `202 {"ok": true}`. Only `ios` and `mac` tokens can receive a challenge |
 | `POST /v1/bind/confirm` | `{"token", "app", "owner", "t", "c", "sig"}`. Checks the challenge and the owner's signature and answers `200 {"binding": {...}}`, signed with `GATEWAY_KEY` |
 | `POST /v1/push` | `{"address", "request"}`. Checks the binding, the address and the request, builds the APNs request for the kind and sends it |
 | `GET /v1/healthz` | Answers `ok` |
 
 Child bindings for Live Activity tokens (`ios-liveactivity`, `ios-start`), from `POST /v1/bind/child`, come with M11. `/v1/push` already accepts such bindings.
 
-Responses: `200`/`202` with `{"ok": true}`; `400` malformed; `403` a signature, an expiry or a combination doesn't check out; `410 {"error": "Unregistered"}` when APNs reports the token as gone (a `410`, or a `400` with `BadDeviceToken`); `413` a request body over 8 KiB or an APNs payload over 4096 bytes; `429` with `Retry-After`; `502` when APNs fails otherwise. Error bodies are `{"error": "<reason>"}`.
+Responses: `200`/`202` with `{"ok": true}`; `400` malformed; `403` a signature, an expiry or a combination doesn't check out, or a renewal was already used; `410 {"error": "Unregistered"}` when APNs reports the token as gone (a `410`, or a `400` with `BadDeviceToken`); `413` a request body over 8 KiB or an APNs payload over 4096 bytes; `429` with `Retry-After`; `502` when APNs fails otherwise. Error bodies are `{"error": "<reason>"}`.
+
+An unauthenticated `/v1/bind` answers `202` whatever APNs says about the token (`Unregistered`, `BadDeviceToken`, `DeviceTokenNotForTopic`), so it can't be used to learn whether a token is valid; the reason goes to the logs. Only an APNs failure of its own (no answer, a `5xx`, or a `403` refusing the gateway's authentication) gives `502`. A renewal, which only the binding's owner can send, gets APNs's real answer.
+
+### Bind challenges
+
+A challenge goes out with `apns-expiration: 0`: APNs delivers it now or never, and doesn't store it. APNs keeps only one notification per app for a device that is offline, so a stored challenge could otherwise displace a real notification waiting there. A device that misses the challenge gets none; the app retries binding with backoff.
 
 ### Checks
 
@@ -30,7 +36,12 @@ Responses: `200`/`202` with `{"ok": true}`; `400` malformed; `403` a signature, 
 
 A pairing address (`purpose: "pair"`) allows only `sealed`. Then the payload's size is checked, and the push counts against the token's rate limit.
 
-Times that should have just passed (a challenge's `t`, a renewal's `t`) and a request's `expires` tolerate 60 s of clock difference between the gateway and the apps.
+Times that should have just passed (a challenge's `t`, a renewal's `t`) and a request's `expires` tolerate 60 s of clock difference between the gateway and the apps. The APNs expiration is the request's `expires`, but at most 600 s ahead and no later than the address's or the binding's expiry.
+
+### Replays
+
+- **Renewals.** The gateway remembers each renewal it has counted (by the message the owner signed, so either form of the signature is the same renewal) until its `t` is no longer fresh, and refuses it again with `403` without counting it. A captured renewal can't use up the owner's renewals.
+- **Pushes.** A captured push request can be sent again until it expires. Capturing one takes access to the TLS connection between the sender and the gateway. The gateway keeps no state per push for this: receivers drop repeats by the id inside the sealed message, and the token's rate limit bounds the rest.
 
 ### APNs requests
 
@@ -54,17 +65,20 @@ The topic is `<TOPIC_IOS>.push-type.liveactivity`.
 
 ### Authentication with APNs
 
-The gateway signs a provider token (an ES256 JWT with the Key ID and the Team ID) with `APNS_KEY_P8`, and reuses it for 50 minutes: APNs refuses tokens older than an hour and refreshes that come too often. A token APNs reports as expired or invalid is dropped and made again on the next request. Requests go to `api.sandbox.push.apple.com` or `api.push.apple.com`, by `APNS_ENVIRONMENT`.
+The gateway signs a provider token (an ES256 JWT with the Key ID and the Team ID) with `APNS_KEY_P8`, and reuses it for 50 minutes: APNs refuses tokens older than an hour and refreshes that come too often. Requests that need a new token at the same time share one refresh. A token APNs reports as expired or invalid is dropped, if it is still the cached one, and made again on the next request. Requests go to `api.sandbox.push.apple.com` or `api.push.apple.com`, by `APNS_ENVIRONMENT`.
 
 ### Rate limits
 
 | What | Limit | Where |
 | --- | --- | --- |
 | Pushes | 30 per minute per token | The Workers rate-limit binding `PUSH_LIMITER`. It counts per Cloudflare location, so the limit is approximate |
-| Unauthenticated challenges | 3 per token and 20 per client IP (`CF-Connecting-IP`; for IPv6, its /64) per hour | The Durable Object `BindLimiter` |
+| Unauthenticated binds, first | 5 per minute per client IP (`CF-Connecting-IP`; for IPv6, its /64) | The rate-limit binding `BIND_IP_LIMITER`, before any Durable Object is reached |
+| Unauthenticated challenges | 20 per client IP and 3 per token per hour | The Durable Object `BindLimiter`, in one call from the Worker: the IP's object counts its budget and, if it has some left, asks the token's |
 | Renewals signed by the binding's owner | 6 per token per hour, separate from the above | The Durable Object `BindLimiter` |
 
-The counters are named by an HMAC of the environment, topic and token, or of the client address, under a key derived from `GATEWAY_KEY`, so they hold no tokens or addresses. Each counter object deletes its data once its window has passed. A request counts only after its checks pass.
+The counters are named by an HMAC of the environment, topic and token, or of the client address, under a key derived from `GATEWAY_KEY`, so they hold no tokens or addresses. An object stores only the times of its recent hits (and, for renewals, a short hash of each one), writes nothing for a refused request, schedules a cleanup alarm only when none is pending, and deletes everything once its window has passed. A request counts only after its checks pass.
+
+**What remains.** These limits stop one client, or one /64. Traffic spread over many addresses still reaches the counters: each fresh, well-formed token costs a Durable Object write and an APNs request, and pushes a silent challenge to that token. That costs the deployment's quota and the challenged apps nothing visible. If it happens, Cloudflare's WAF rate-limiting rules in front of `/v1/bind` are the next step.
 
 ### Logs
 
@@ -82,38 +96,42 @@ One JSON line per request, with the path, the status, the reason of a refusal, a
 | `TOPIC_MAC` | Variable | The Mac app's bundle ID |
 | `APNS_ENVIRONMENT` | Variable | `sandbox` or `production` |
 | `PUSH_LIMITER` | Binding | Rate limit, 30 per 60 s |
-| `BIND_LIMITER` | Binding | Durable Object `BindLimiter` (SQLite-backed, so it works on the free plan) |
+| `BIND_IP_LIMITER` | Binding | Rate limit, 5 per 60 s |
+| `BindLimiter` | Export | Durable Object with SQLite storage (so it works on the free plan), reached through `ctx.exports` |
 
-The variables and bindings are in [wrangler.jsonc](wrangler.jsonc). Its bundle IDs (`com.example.rca`, `com.example.rca.mac`) are examples: put in your own. One deployment serves one APNs environment, so the file has two environments: `sandbox`, for development builds, and `production`, for release builds. Each needs its own secrets. Keep `GATEWAY_KEY` safe and stable: replacing it makes every binding it signed invalid, and the apps have to bind again.
+All of them are declared in [cloudflare.config.ts](cloudflare.config.ts), the configuration of the `cf` CLI. Its bundle IDs (`com.example.rca`, `com.example.rca.mac`) are examples: put in your own. The rate-limit `namespace` IDs are any integers unique among your account's rate limiters. One deployment serves one APNs environment, so the file has two modes, each a Worker of its own: `sandbox` (`rca-gateway-sandbox`), for development builds, and `production` (`rca-gateway-production`), for release builds. Any other mode, such as the tests' `test` or `cf dev`'s `development`, gets a local Worker on the sandbox. Always pass `--mode`: `cf build` and `cf deploy` without it use Vite's default mode, `production`. [src/config.ts](src/config.ts) has the `Env` the Worker reads, and the type check fails if it differs from what the config declares ([test/config-types.ts](test/config-types.ts)).
+
+Each mode needs its own secrets. Keep `GATEWAY_KEY` safe and stable: replacing it makes every binding it signed invalid, and the apps have to bind again.
 
 ## Deploy
 
-Requires Node.js (the version is in `mise.toml`) and a Cloudflare account.
+Requires Node.js (the `cf` CLI needs 22.23, 24.22 or 26.12 or later) and a Cloudflare account. Everything runs through the project's own `cf`, from `npm ci`.
 
 ```sh
 cd gateway
 npm ci
 npm test
-npx wrangler login
-# Set TOPIC_IOS and TOPIC_MAC in wrangler.jsonc, for both environments.
-npx wrangler deploy --env sandbox
-npx wrangler secret put APNS_KEY_P8 --env sandbox < ~/secure/AuthKey_XXXXXXXXXX.p8
-npx wrangler secret put APNS_KEY_ID --env sandbox
-npx wrangler secret put APNS_TEAM_ID --env sandbox
-npm run --silent gen-key | npx wrangler secret put GATEWAY_KEY --env sandbox
+npx cf auth login
+# Set TOPIC_IOS and TOPIC_MAC in cloudflare.config.ts.
+# The secrets, as a file that git ignores. Run it again with new values whenever they change; it keeps its GATEWAY_KEY.
+npm run secrets -- sandbox --p8 ~/secure/AuthKey_XXXXXXXXXX.p8 --key-id XXXXXXXXXX --team-id XXXXXXXXXX
+npx cf deploy --mode sandbox --secrets-file secrets.sandbox.json
 curl https://rca-gateway-sandbox.<your-subdomain>.workers.dev/v1/healthz   # ok
 ```
 
-For release builds, repeat with `--env production`. Then put the gateway's URL in your builds' `Local.xcconfig` files.
+For release builds, repeat with `production` for `sandbox`. Pass `--secrets-file` on the first deploy and whenever the secrets change; later deploys keep them (`npm run deploy:sandbox`, `npm run deploy:production`). Then put the gateway's URL in your builds' `Local.xcconfig` files. `npx cf observability tail --worker rca-gateway-sandbox` follows its logs.
+
+`npm run --silent gen-key` prints a new `GATEWAY_KEY` on its own, for a secrets file you write yourself (JSON or `.env` format, with only these four keys).
 
 ## Develop
 
 ```sh
-npm test              # vitest, inside the Workers runtime, with a fake APNs
-npm run typecheck     # tsc --noEmit
-npm run dev           # wrangler dev; put the secrets in .dev.vars (ignored by git)
+npm test                      # vitest, inside the Workers runtime, with a fake APNs
+npm run typecheck             # tsc --noEmit, including cloudflare.config.ts
+npx cf build --mode sandbox   # the build output is in .cloudflare/
+npm run dev                   # cf dev; the secrets go in .env.development (ignored by git)
 ```
 
-APNs accepts only HTTP/2. A deployed Worker's `fetch` reaches it over HTTP/2, but the local runtime behind `wrangler dev` has no HTTP/2 client, so pushes from `npm run dev` fail at APNs. Check real delivery against a deployed sandbox gateway.
+APNs accepts only HTTP/2. A deployed Worker's `fetch` reaches it over HTTP/2, but the local runtime behind `cf dev` has no HTTP/2 client, so pushes from `npm run dev` fail at APNs. Check real delivery against a deployed sandbox gateway.
 
 The tests check the gateway against the protocol's vectors ([protocol/vectors/rca-1.json](../protocol/vectors/rca-1.json), the `push` section): they derive `K_bind` and recompute the challenge from the gateway seed, reproduce the binding's Ed25519 signature byte for byte, verify the P-256 signatures in both forms of `s`, issue the vectors' binding from `/v1/bind/confirm`, and accept the vectors' push.

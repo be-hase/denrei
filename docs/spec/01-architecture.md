@@ -250,7 +250,7 @@ daemon/                  Rust workspace
 plugins/
   claude/                Claude Code plugin (.claude-plugin/plugin.json, hooks/hooks.json, commands/)
   codex/                 Codex plugin (hooks/hooks.json, skills/)
-gateway/                 push gateway: Cloudflare Worker (TypeScript, wrangler)
+gateway/                 push gateway: Cloudflare Worker (TypeScript, cf CLI)
 mac/                     RCA for Mac: Xcode project (XcodeGen), bundles the rca binary
 ios/                     Xcode project (generated from project.yml with XcodeGen)
   RCA/                   app

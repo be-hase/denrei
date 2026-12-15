@@ -1,8 +1,8 @@
-// The deployment's configuration: secrets, variables and bindings (docs/spec/04-transport.md#push-gateway).
+// The deployment's configuration: secrets, variables and bindings, declared in
+// cloudflare.config.ts (docs/spec/04-transport.md#push-gateway).
 
 import type { ApnsCredentials } from "./apns";
 import { type GatewayKey, loadGatewayKey } from "./crypto";
-import type { BindLimiter } from "./limits";
 import type { Environment } from "./objects";
 import type { Topics } from "./payloads";
 
@@ -23,8 +23,8 @@ export interface Env {
   APNS_ENVIRONMENT: string;
   /** 30 pushes per minute per token. */
   PUSH_LIMITER: RateLimit;
-  /** Bind challenge counters. */
-  BIND_LIMITER: DurableObjectNamespace<BindLimiter>;
+  /** Unauthenticated binds per client IP, in front of the bind counters. */
+  BIND_IP_LIMITER: RateLimit;
 }
 
 export interface Config {

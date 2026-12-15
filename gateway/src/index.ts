@@ -7,7 +7,7 @@ import { defaultDeps, handle } from "./handlers";
 export { BindLimiter } from "./limits";
 
 export default {
-  fetch(req, env) {
-    return handle(req, env, defaultDeps(env));
+  fetch(req, env, ctx) {
+    return handle(req, env, defaultDeps(env, ctx.exports.BindLimiter));
   },
 } satisfies ExportedHandler<Env>;

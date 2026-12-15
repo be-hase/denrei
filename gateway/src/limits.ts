@@ -1,5 +1,5 @@
-// Rate limits: pushes per token with the Workers rate-limit binding, and bind challenges
-// per token and per client IP in a Durable Object, the gateway's only state.
+// Rate limits: pushes per token with a Workers rate-limit binding, and bind challenges per
+// token and per client IP in a Durable Object, the gateway's only state.
 
 import { DurableObject } from "cloudflare:workers";
 import { concat, hex, utf8 } from "./bytes";
@@ -12,24 +12,46 @@ export interface Verdict {
   retryAfter: number;
 }
 
-/** Pushes: 30 per minute per token (the binding in wrangler.jsonc holds the numbers). */
+export interface RenewalVerdict extends Verdict {
+  /** The same renewal was already counted: it is refused without counting again. */
+  replay: boolean;
+}
+
+interface Window {
+  limit: number;
+  /** Seconds. */
+  window: number;
+}
+
+/** Pushes: 30 per minute per token (cloudflare.config.ts holds the binding's numbers). */
 export const PUSH_LIMIT = { limit: 30, period: 60 };
+/**
+ * Unauthenticated binds per client IP, per minute, counted by a rate-limit binding before
+ * any Durable Object is reached (cloudflare.config.ts holds the binding's numbers).
+ */
+export const BIND_PREFILTER = { limit: 5, period: 60 };
 /** Unauthenticated bind challenges per token, per hour. */
-export const CHALLENGES_PER_TOKEN = { limit: 3, window: 3600 };
+export const CHALLENGES_PER_TOKEN: Window = { limit: 3, window: 3600 };
 /** Unauthenticated bind challenges per client IP, per hour. */
-export const CHALLENGES_PER_IP = { limit: 20, window: 3600 };
+export const CHALLENGES_PER_IP: Window = { limit: 20, window: 3600 };
 /** Renewals signed by the binding's owner, per token, per hour: a budget of their own. */
-export const RENEWALS_PER_TOKEN = { limit: 6, window: 3600 };
+export const RENEWALS_PER_TOKEN: Window = { limit: 6, window: 3600 };
 
 export interface PushLimits {
   take(tokenKey: string): Promise<Verdict>;
 }
 
 export interface BindLimits {
-  /** Counts an unauthenticated challenge against the client IP, then the token. */
+  /**
+   * Counts an unauthenticated challenge: first the client IP's rate-limit binding, then one
+   * Durable Object call that counts the IP's hourly budget and the token's.
+   */
   challenge(tokenKey: string, ipKey: string, now: number): Promise<Verdict>;
-  /** Counts a renewal against the token's renewal budget. */
-  renewal(tokenKey: string, now: number): Promise<Verdict>;
+  /**
+   * Counts a renewal against the token's renewal budget. `renewalKey` names the renewal,
+   * which is remembered until `until` (Unix time), when it is no longer fresh.
+   */
+  renewal(tokenKey: string, renewalKey: string, until: number, now: number): Promise<RenewalVerdict>;
 }
 
 /** The rate-limit binding counts per Cloudflare location, so the push limit is approximate. */
@@ -42,32 +64,16 @@ export function pushLimits(binding: RateLimit): PushLimits {
   };
 }
 
-export function bindLimits(ns: DurableObjectNamespace<BindLimiter>): BindLimits {
+export function bindLimits(ns: DurableObjectNamespace<BindLimiter>, prefilter: RateLimit): BindLimits {
   const stub = (name: string) => ns.get(ns.idFromName(name));
   return {
     async challenge(tokenKey, ipKey, now) {
-      // The IP first: a client over its own budget doesn't use up the token's.
-      const ip = await stub(`ip:${ipKey}`).take(
-        "challenge",
-        CHALLENGES_PER_IP.limit,
-        CHALLENGES_PER_IP.window,
-        now,
-      );
-      if (!ip.ok) return ip;
-      return stub(`token:${tokenKey}`).take(
-        "challenge",
-        CHALLENGES_PER_TOKEN.limit,
-        CHALLENGES_PER_TOKEN.window,
-        now,
-      );
+      const { success } = await prefilter.limit({ key: ipKey });
+      if (!success) return { ok: false, retryAfter: BIND_PREFILTER.period };
+      return stub(`ip:${ipKey}`).challengeFromIp(tokenKey, now);
     },
-    async renewal(tokenKey, now) {
-      return stub(`token:${tokenKey}`).take(
-        "renewal",
-        RENEWALS_PER_TOKEN.limit,
-        RENEWALS_PER_TOKEN.window,
-        now,
-      );
+    async renewal(tokenKey, renewalKey, until, now) {
+      return stub(`token:${tokenKey}`).renewal(renewalKey, until, now);
     },
   };
 }
@@ -86,10 +92,16 @@ export async function tokenKey(
   return hex(mac);
 }
 
-/** The name of a client IP's counter: an HMAC of the address, or of its /64 for IPv6. */
+/** The name of a client IP's counters: an HMAC of the address, or of its /64 for IPv6. */
 export async function ipKey(limitKey: CryptoKey, ip: string): Promise<string> {
   const mac = await hmac(limitKey, concat(utf8("rca-limit-ip/1"), lp(ipPrefix(ip))));
   return hex(mac);
+}
+
+/** The name of one renewal, for refusing it when it comes again. */
+export async function renewalKey(limitKey: CryptoKey, message: Uint8Array): Promise<string> {
+  const mac = await hmac(limitKey, concat(utf8("rca-limit-renewal/1"), message));
+  return hex(mac.subarray(0, 16));
 }
 
 /**
@@ -111,29 +123,95 @@ export function ipPrefix(ip: string): string {
     .join(":")}::/64`;
 }
 
+/** Stored keys: hit times per bucket, and the renewals seen with the time they go stale. */
+const CHALLENGES = "c";
+const RENEWALS = "r";
+const SEEN = "s";
+const WINDOWS: Record<string, Window> = {
+  // An object is either an IP's or a token's, so one window per key is enough: both
+  // challenge windows are an hour.
+  [CHALLENGES]: CHALLENGES_PER_TOKEN,
+  [RENEWALS]: RENEWALS_PER_TOKEN,
+};
+
 /**
- * Sliding-window counters for one token or one client IP. The object deletes everything
- * once its windows have passed.
+ * Sliding-window counters for one client IP (`ip:<key>`) or one token (`token:<key>`). Each
+ * object stores at most a few times per bucket, and deletes everything once they have
+ * passed.
  */
 export class BindLimiter extends DurableObject {
-  async take(bucket: string, limit: number, window: number, now: number): Promise<Verdict> {
-    const key = `hits:${bucket}`;
-    const hits = ((await this.ctx.storage.get<number[]>(key)) ?? []).filter(
-      (t) => t > now - window,
-    );
-    if (hits.length >= limit) {
-      return { ok: false, retryAfter: Math.max(1, hits[0]! + window - now) };
+  private kv(): SyncKvStorage {
+    return this.ctx.storage.kv;
+  }
+
+  /** Counts a hit unless the bucket is full. Writes only when it counts. */
+  private take(bucket: string, w: Window, now: number): Verdict {
+    const hits = (this.kv().get<number[]>(bucket) ?? []).filter((t) => t > now - w.window);
+    if (hits.length >= w.limit) {
+      return { ok: false, retryAfter: Math.max(1, hits[0]! + w.window - now) };
     }
     hits.push(now);
-    await this.ctx.storage.put(key, hits);
-    // Cleanup runs on the runtime's clock, a window after the latest hit.
-    const end = Date.now() + window * 1000;
-    const alarm = await this.ctx.storage.getAlarm();
-    if (alarm === null || alarm < end) await this.ctx.storage.setAlarm(end);
+    this.kv().put(bucket, hits);
     return { ok: true, retryAfter: 0 };
   }
 
+  /** Schedules the cleanup, unless one is already scheduled. */
+  private async cleanupIn(seconds: number): Promise<void> {
+    if ((await this.ctx.storage.getAlarm()) === null) {
+      await this.ctx.storage.setAlarm(Date.now() + seconds * 1000);
+    }
+  }
+
+  /**
+   * On an IP's object: counts the IP's hourly budget, then the token's on the token's
+   * object. A request the IP's budget refuses goes no further.
+   */
+  async challengeFromIp(tokenKey: string, now: number): Promise<Verdict> {
+    const ip = this.take(CHALLENGES, CHALLENGES_PER_IP, now);
+    if (!ip.ok) return ip;
+    await this.cleanupIn(CHALLENGES_PER_IP.window);
+    const ns = this.ctx.exports.BindLimiter;
+    return ns.get(ns.idFromName(`token:${tokenKey}`)).challenge(now);
+  }
+
+  /** On a token's object: counts an unauthenticated challenge. */
+  async challenge(now: number): Promise<Verdict> {
+    const v = this.take(CHALLENGES, CHALLENGES_PER_TOKEN, now);
+    if (v.ok) await this.cleanupIn(CHALLENGES_PER_TOKEN.window);
+    return v;
+  }
+
+  /** On a token's object: counts a renewal, once. */
+  async renewal(key: string, until: number, now: number): Promise<RenewalVerdict> {
+    const seen = (this.kv().get<[string, number][]>(SEEN) ?? []).filter(([, u]) => u > now);
+    if (seen.some(([k]) => k === key)) return { ok: false, retryAfter: 0, replay: true };
+    const v = this.take(RENEWALS, RENEWALS_PER_TOKEN, now);
+    if (!v.ok) return { ...v, replay: false };
+    seen.push([key, until]);
+    this.kv().put(SEEN, seen);
+    await this.cleanupIn(RENEWALS_PER_TOKEN.window);
+    return { ...v, replay: false };
+  }
+
+  /** Drops what has passed; deletes everything, or runs again when the rest passes. */
   async alarm(): Promise<void> {
-    await this.ctx.storage.deleteAll();
+    const now = Date.now() / 1000;
+    let next = Infinity;
+    for (const [bucket, w] of Object.entries(WINDOWS)) {
+      const hits = (this.kv().get<number[]>(bucket) ?? []).filter((t) => t > now - w.window);
+      if (hits.length === 0) this.kv().delete(bucket);
+      else {
+        this.kv().put(bucket, hits);
+        next = Math.min(next, hits[0]! + w.window);
+      }
+    }
+    const seen = (this.kv().get<[string, number][]>(SEEN) ?? []).filter(([, u]) => u > now);
+    if (seen.length === 0) this.kv().delete(SEEN);
+    else {
+      this.kv().put(SEEN, seen);
+      next = Math.min(next, ...seen.map(([, u]) => u));
+    }
+    if (next === Infinity) await this.ctx.storage.deleteAll();
+    else await this.ctx.storage.setAlarm(Math.ceil(next * 1000));
   }
 }

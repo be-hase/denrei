@@ -39,7 +39,10 @@ export type ApnsResult =
   | { ok: false; status: number; reason: string; unregistered: boolean };
 
 interface CachedToken {
-  jwt: string;
+  /** Shared by every request that needs a token while it is being made. */
+  jwt: Promise<string>;
+  /** The token, once made. */
+  value?: string;
   iat: number;
 }
 
@@ -66,25 +69,44 @@ async function signingKey(c: ApnsCredentials): Promise<CryptoKey> {
   return key;
 }
 
-/** The provider token: a JWT with `alg` ES256, `kid`, `iss` (the team) and `iat`. */
-export async function providerToken(c: ApnsCredentials, now: number): Promise<string> {
+async function makeToken(c: ApnsCredentials, iat: number): Promise<string> {
+  const header = b64url(utf8(JSON.stringify({ alg: "ES256", kid: c.keyId })));
+  const claims = b64url(utf8(JSON.stringify({ iss: c.teamId, iat })));
+  const input = `${header}.${claims}`;
+  const sig = await p256Sign(await signingKey(c), utf8(input));
+  return `${input}.${b64url(sig)}`;
+}
+
+/**
+ * The provider token: a JWT with `alg` ES256, `kid`, `iss` (the team) and `iat`. Requests
+ * that need a new one at the same time share one refresh.
+ */
+export function providerToken(c: ApnsCredentials, now: number): Promise<string> {
   const k = cacheKey(c);
   const cached = tokens.get(k);
   if (cached !== undefined && now - cached.iat < TOKEN_REUSE && now >= cached.iat) {
     return cached.jwt;
   }
-  const header = b64url(utf8(JSON.stringify({ alg: "ES256", kid: c.keyId })));
-  const claims = b64url(utf8(JSON.stringify({ iss: c.teamId, iat: now })));
-  const input = `${header}.${claims}`;
-  const sig = await p256Sign(await signingKey(c), utf8(input));
-  const jwt = `${input}.${b64url(sig)}`;
-  tokens.set(k, { jwt, iat: now });
-  return jwt;
+  const entry: CachedToken = { jwt: makeToken(c, now), iat: now };
+  tokens.set(k, entry);
+  entry.jwt.then(
+    (v) => {
+      entry.value = v;
+    },
+    () => {
+      if (tokens.get(k) === entry) tokens.delete(k);
+    },
+  );
+  return entry.jwt;
 }
 
-/** Drops the cached provider token, so the next request makes a new one. */
-export function dropProviderToken(c: ApnsCredentials): void {
-  tokens.delete(cacheKey(c));
+/**
+ * Drops the cached provider token if it is `jwt`, so the next request makes a new one. A
+ * late failure of an older token leaves its replacement alone.
+ */
+export function dropProviderToken(c: ApnsCredentials, jwt: string): void {
+  const k = cacheKey(c);
+  if (tokens.get(k)?.value === jwt) tokens.delete(k);
 }
 
 export async function sendApns(
@@ -94,8 +116,9 @@ export async function sendApns(
   now: number,
   send: ApnsSend,
 ): Promise<ApnsResult> {
+  const jwt = await providerToken(creds, now);
   const headers: Record<string, string> = {
-    authorization: `bearer ${await providerToken(creds, now)}`,
+    authorization: `bearer ${jwt}`,
     "apns-push-type": send.plan.pushType,
     "apns-priority": String(send.plan.priority),
     "apns-topic": send.plan.topic,
@@ -127,7 +150,7 @@ export async function sendApns(
     // No JSON body.
   }
   if (reason === "ExpiredProviderToken" || reason === "InvalidProviderToken") {
-    dropProviderToken(creds);
+    dropProviderToken(creds, jwt);
   }
   const unregistered = res.status === 410 || (res.status === 400 && reason === "BadDeviceToken");
   return { ok: false, status: res.status, reason, unregistered };

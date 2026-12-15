@@ -1,6 +1,6 @@
 // Test helpers: the protocol vectors, keys, signed objects, and a mocked APNs.
 
-import { env as workerEnv } from "cloudflare:workers";
+import { env as workerEnv, exports as workerExports } from "cloudflare:workers";
 import vectors from "../../protocol/vectors/rca-1.json";
 import { b64url, concat, unb64url, unhex, utf8 } from "../src/bytes";
 import { CTX_ADDRESS, CTX_BINDING, CTX_REQUEST, signedBytes } from "../src/canonical";
@@ -95,7 +95,7 @@ export async function testEnv(overrides: Partial<Env> = {}): Promise<Env> {
     TOPIC_MAC,
     APNS_ENVIRONMENT: "sandbox",
     PUSH_LIMITER: workerEnv.PUSH_LIMITER,
-    BIND_LIMITER: workerEnv.BIND_LIMITER,
+    BIND_IP_LIMITER: workerEnv.BIND_IP_LIMITER,
     ...overrides,
   };
 }
@@ -138,9 +138,14 @@ export function memoryPushLimits(limit = 30): PushLimits & { counts: Map<string,
   };
 }
 
-export function testDeps(over: Partial<Deps> & { now?: () => number } = {}): Deps & { logs: Record<string, unknown>[] } {
+/** A pre-filter that lets everything through, so tests reach the Durable Object counters. */
+export const openPrefilter: RateLimit = { limit: async () => ({ success: true }) };
+
+export function testDeps(
+  over: Partial<Deps> & { prefilter?: RateLimit } = {},
+): Deps & { logs: Record<string, unknown>[] } {
   const logs: Record<string, unknown>[] = [];
-  const limits: BindLimits = bindLimits(workerEnv.BIND_LIMITER);
+  const limits: BindLimits = bindLimits(workerExports.BindLimiter, over.prefilter ?? openPrefilter);
   return {
     now: () => T0 + 1,
     fetch: fakeApns().fetch,
@@ -151,6 +156,9 @@ export function testDeps(over: Partial<Deps> & { now?: () => number } = {}): Dep
     logs,
   };
 }
+
+/** The Durable Object namespace of the bind counters. */
+export const counters = () => workerExports.BindLimiter;
 
 export function post(path: string, body: unknown, headers: Record<string, string> = {}): Request {
   return new Request(`https://gateway.example${path}`, {

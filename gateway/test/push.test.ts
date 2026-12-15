@@ -78,6 +78,20 @@ describe("POST /v1/push", () => {
     expect(apns.calls[0]!.headers.authorization).toMatch(/^bearer [\w-]+\.[\w-]+\.[\w-]+$/);
   });
 
+  it("lets APNs keep a push at most 600 s, and no longer than the address and binding", async () => {
+    const at = async (address: Signed, expires: number) => {
+      const { res, apns } = await send(await pushBody(device, address, sealed({ expires })));
+      expect(res.status).toBe(200);
+      return Number(apns.calls[0]!.headers["apns-expiration"]);
+    };
+    const address = await macAddress();
+    expect(await at(address, NOW + 300)).toBe(NOW + 300);
+    // Accepted with a minute of clock difference, but stored for 600 s at most.
+    expect(await at(address, NOW + 660)).toBe(NOW + 600);
+    expect(await at(await macAddress({ expires: NOW + 100 }), NOW + 600)).toBe(NOW + 100);
+    expect(await at(await macAddress({ bindingExpires: NOW + 50 }), NOW + 600)).toBe(NOW + 50);
+  });
+
   it("passes the collapse id", async () => {
     const { res, apns } = await send(await pushBody(device, await macAddress(), sealed({ collapse: "appr:abc" })));
     expect(res.status).toBe(200);

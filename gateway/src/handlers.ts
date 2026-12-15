@@ -16,11 +16,13 @@ import { type Config, type Env, loadConfig } from "./config";
 import { hmac, hmacVerify, p256PublicKey, p256Verify } from "./crypto";
 import { Refusal, forbidden, malformed, tooLarge } from "./errors";
 import {
+  type BindLimiter,
   type BindLimits,
   type PushLimits,
   bindLimits,
   ipKey,
   pushLimits,
+  renewalKey,
   tokenKey,
 } from "./limits";
 import {
@@ -63,11 +65,11 @@ export interface Deps {
   log(entry: Record<string, unknown>): void;
 }
 
-export function defaultDeps(env: Env): Deps {
+export function defaultDeps(env: Env, counters: DurableObjectNamespace<BindLimiter>): Deps {
   return {
     now: () => Math.floor(Date.now() / 1000),
     fetch: (input, init) => fetch(input, init),
-    bindLimits: bindLimits(env.BIND_LIMITER),
+    bindLimits: bindLimits(counters, env.BIND_IP_LIMITER),
     pushLimits: pushLimits(env.PUSH_LIMITER),
     log: (entry) => console.log(JSON.stringify(entry)),
   };
@@ -171,6 +173,22 @@ function answer(result: ApnsResult, ok: Response, facts: Facts): Response {
   return json(502, { error: "APNs", reason: result.reason });
 }
 
+/**
+ * The answer to an unauthenticated bind, which mustn't tell a stranger whether a token is
+ * valid: `202` whatever APNs says about the token, `502` only when APNs failed on its own
+ * (no answer, a `5xx`) or refused the gateway's authentication (`403`, which is never about
+ * the token). The APNs reason goes to the logs.
+ */
+function answerChallenge(result: ApnsResult, ok: Response, facts: Facts): Response {
+  if (result.ok) return ok;
+  facts.apns = result.status;
+  facts.apnsReason = result.reason;
+  if (result.status === 0 || result.status === 403 || result.status >= 500) {
+    return json(502, { error: "APNs" });
+  }
+  return ok;
+}
+
 function deliver(
   cfg: Config,
   deps: Deps,
@@ -242,7 +260,13 @@ async function bindFields(o: Record<string, unknown>, cfg: Config, what: string)
   };
 }
 
-async function checkRenewal(v: unknown, f: BindFields, cfg: Config, now: number): Promise<void> {
+/** Checks a renewal and returns the message its owner signed. */
+async function checkRenewal(
+  v: unknown,
+  f: BindFields,
+  cfg: Config,
+  now: number,
+): Promise<{ message: Uint8Array; t: number }> {
   if (typeof v !== "object" || v === null || Array.isArray(v)) throw malformed("renew: not an object");
   const r = v as Record<string, unknown>;
   const signed = readSigned(r.binding, "renew.binding");
@@ -263,9 +287,9 @@ async function checkRenewal(v: unknown, f: BindFields, cfg: Config, now: number)
   }
   if (now >= b.expires) throw forbidden("renew.binding: expired");
   if (!fresh(t, now)) throw forbidden("renew.t: not fresh");
-  if (!(await p256Verify(f.key, renewMessage(signed.sig, t), sig))) {
-    throw forbidden("renew signature");
-  }
+  const message = renewMessage(signed.sig, t);
+  if (!(await p256Verify(f.key, message, sig))) throw forbidden("renew signature");
+  return { message, t };
 }
 
 /** `POST /v1/bind`: pushes a challenge to the token. */
@@ -275,21 +299,28 @@ async function bind(text: string, req: Request, cfg: Config, deps: Deps, facts: 
   const now = deps.now();
   const tk = await tokenKey(cfg.gateway.limitKey, f.env, f.topic, f.token);
 
-  let verdict;
-  if (o.renew !== undefined) {
-    await checkRenewal(o.renew, f, cfg, now);
+  const renewal = o.renew === undefined ? undefined : await checkRenewal(o.renew, f, cfg, now);
+  if (renewal !== undefined) {
     facts.renewal = true;
-    verdict = await deps.bindLimits.renewal(tk, now);
+    // The renewal is named by the message its owner signed, not by the signature, which
+    // has two valid forms.
+    const key = await renewalKey(cfg.gateway.limitKey, renewal.message);
+    const verdict = await deps.bindLimits.renewal(tk, key, renewal.t + CHALLENGE_LIFETIME, now);
+    if (verdict.replay) throw forbidden("renewal already used");
+    if (!verdict.ok) throw new Refusal(429, "rate limited", verdict.retryAfter);
   } else {
     const ip = req.headers.get("cf-connecting-ip") ?? "unknown";
-    verdict = await deps.bindLimits.challenge(tk, await ipKey(cfg.gateway.limitKey, ip), now);
+    const verdict = await deps.bindLimits.challenge(tk, await ipKey(cfg.gateway.limitKey, ip), now);
+    if (!verdict.ok) throw new Refusal(429, "rate limited", verdict.retryAfter);
   }
-  if (!verdict.ok) throw new Refusal(429, "rate limited", verdict.retryAfter);
 
   const t = now;
   const c = await hmac(cfg.gateway.bindKey, challengeInput(f.env, f.topic, f.token, f.app, f.owner, t));
-  const result = await deliver(cfg, deps, f.token, challengePlan(f.topic, c, t), t + CHALLENGE_LIFETIME);
-  return answer(result, json(202, { ok: true }), facts);
+  // Expiration 0: APNs delivers the challenge now or never, and doesn't store it, so it
+  // can't displace a notification stored for an offline device. The app retries.
+  const result = await deliver(cfg, deps, f.token, challengePlan(f.topic, c, t), 0);
+  const ok = json(202, { ok: true });
+  return renewal !== undefined ? answer(result, ok, facts) : answerChallenge(result, ok, facts);
 }
 
 /** `POST /v1/bind/confirm`: checks the answer to a challenge and signs the binding. */
@@ -381,6 +412,8 @@ async function push(text: string, cfg: Config, deps: Deps, facts: Facts): Promis
 
   const options: { collapseId?: string; apnsId: string } = { apnsId: uuid(unb64url(r.id)!) };
   if (r.collapse !== undefined) options.collapseId = r.collapse;
-  const result = await deliver(cfg, deps, b.token, plan, r.expires, options);
+  // APNs stores the push no longer than 600 s, the address or the binding allow.
+  const expiration = Math.min(r.expires, now + MAX_EXPIRY, a.expires, b.expires);
+  const result = await deliver(cfg, deps, b.token, plan, expiration, options);
   return answer(result, json(200, { ok: true }), facts);
 }

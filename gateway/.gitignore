@@ -1,4 +1,6 @@
 node_modules/
-.wrangler/
+.cloudflare/
+dist/
+.env*
 .dev.vars*
-!.dev.vars.example
+secrets*.json

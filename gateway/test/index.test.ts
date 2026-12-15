@@ -23,4 +23,12 @@ describe("worker", () => {
     expect(await limits.take("token-a")).toEqual({ ok: false, retryAfter: 60 });
     expect((await limits.take("token-b")).ok).toBe(true);
   });
+
+  it("gets the bindings and the Durable Object from cloudflare.config.ts", () => {
+    expect(workerEnv.TOPIC_IOS).toBe("com.example.rca");
+    expect(workerEnv.TOPIC_MAC).toBe("com.example.rca.mac");
+    expect(workerEnv.APNS_ENVIRONMENT).toBe("sandbox");
+    expect(typeof workerEnv.BIND_IP_LIMITER.limit).toBe("function");
+    expect(typeof exports.BindLimiter.idFromName).toBe("function");
+  });
 });
