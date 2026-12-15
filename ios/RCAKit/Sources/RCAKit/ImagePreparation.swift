@@ -53,7 +53,21 @@ public enum ImagePreparation {
     public static func prepare(_ source: Data, longEdge: Int = defaultLongEdge, format: Format = .automatic) throws(Failure)
         -> PreparedImage
     {
-        guard let image = CGImageSourceCreateWithData(source as CFData, nil), CGImageSourceGetCount(image) > 0,
+        guard let image = CGImageSourceCreateWithData(source as CFData, nil) else { throw .unreadable }
+        return try prepare(image, longEdge: longEdge, format: format)
+    }
+
+    /// As `prepare(_:)`, from a file: read as it is decoded, never whole into memory.
+    public static func prepare(contentsOf url: URL, longEdge: Int = defaultLongEdge, format: Format = .automatic)
+        throws(Failure) -> PreparedImage
+    {
+        let options = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let image = CGImageSourceCreateWithURL(url as CFURL, options) else { throw .unreadable }
+        return try prepare(image, longEdge: longEdge, format: format)
+    }
+
+    private static func prepare(_ image: CGImageSource, longEdge: Int, format: Format) throws(Failure) -> PreparedImage {
+        guard CGImageSourceGetCount(image) > 0,
               let props = CGImageSourceCopyPropertiesAtIndex(image, 0, nil) as? [CFString: Any],
               let width = props[kCGImagePropertyPixelWidth] as? Int, let height = props[kCGImagePropertyPixelHeight] as? Int,
               width > 0, height > 0

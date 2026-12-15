@@ -7,21 +7,43 @@ import Security
 
 /// The App Group container, named by the bundle's `RCAAppGroup`.
 public enum AppGroup {
-    /// The group's id, from the bundle's Info.plist.
-    public static var identifier: String? {
-        (Bundle.main.object(forInfoDictionaryKey: "RCAAppGroup") as? String).flatMap { $0.isEmpty ? nil : $0 }
+    /// The group of the app and its notification extensions (the hosts, the device outbox,
+    /// the replay guard, the verified alerts), from the bundle's Info.plist.
+    public static var identifier: String? { info("RCAAppGroup") }
+    /// The group of the app and its widgets only: what the attention widget shows.
+    public static var widgetIdentifier: String? { info("RCAWidgetGroup") }
+    /// The group of the app and its share extension only: where to share to, and what was
+    /// shared.
+    public static var shareIdentifier: String? { info("RCAShareGroup") }
+
+    private static func info(_ key: String) -> String? {
+        (Bundle.main.object(forInfoDictionaryKey: key) as? String).flatMap { $0.isEmpty ? nil : $0 }
     }
 
     /// The group's container, or `nil` when the build has none (no entitlement, such as an
     /// unsigned build): then nothing is shared with the extensions.
-    public static var container: URL? {
-        identifier.flatMap { FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: $0) }
+    public static var container: URL? { container(identifier) }
+
+    private static func container(_ id: String?) -> URL? {
+        id.flatMap { FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: $0) }
     }
 
     /// Where shared files go: in the container, or this process's Application Support when
     /// there is none.
     public static var directory: URL {
         (container ?? URL.applicationSupportDirectory).appending(path: "rca", directoryHint: .isDirectory)
+    }
+
+    /// The widgets' files: in their own group, which the other extensions can't read.
+    public static var widgetDirectory: URL {
+        (container(widgetIdentifier) ?? URL.applicationSupportDirectory)
+            .appending(path: "rca-widget", directoryHint: .isDirectory)
+    }
+
+    /// The share extension's files: in its own group, which the other extensions can't read.
+    public static var shareDirectory: URL {
+        (container(shareIdentifier) ?? URL.applicationSupportDirectory)
+            .appending(path: "rca-share", directoryHint: .isDirectory)
     }
 }
 
@@ -259,10 +281,19 @@ public enum SharedPaths {
     public static var alerts: URL { AppGroup.directory.appending(path: "alerts", directoryHint: .isDirectory) }
     public static var seenAlerts: URL { AppGroup.directory.appending(path: "alerts-seen.json") }
     public static var extensionLog: URL { AppGroup.directory.appending(path: "extension-log.txt") }
-    /// The sessions the app last saw, for the extensions (`SharedSessions`).
-    public static var sessions: URL { AppGroup.directory.appending(path: "sessions.json") }
-    /// Instructions with images shared to a session, waiting for the app (`ShareQueue`).
-    public static var shares: ShareQueue { ShareQueue(directory: AppGroup.directory) }
+    /// The sessions that need you, for the attention widget (`SharedSessions`), in the
+    /// widgets' own group.
+    public static var attention: URL { AppGroup.widgetDirectory.appending(path: "attention.json") }
+    /// The sessions the share extension offers (`SharedSessions`), in its own group.
+    public static var destinations: URL { AppGroup.shareDirectory.appending(path: "sessions.json") }
+    /// What was shared to a session, waiting for the app (`ShareQueue`), in the share
+    /// extension's own group.
+    public static var shares: ShareQueue { ShareQueue(directory: AppGroup.shareDirectory) }
+    /// Settings the share extension reads (how images are prepared), in its own group's
+    /// suite.
+    public static var shareDefaults: UserDefaults {
+        AppGroup.shareIdentifier.flatMap { UserDefaults(suiteName: $0) } ?? .standard
+    }
 
     /// Settings in the App Group's suite (the process's own defaults without one).
     public static var defaults: UserDefaults {

@@ -163,11 +163,15 @@ final class Notifier {
 
     /// A local notification about an action; a tap on it opens `opening`'s session.
     private func tell(_ text: String, id: String, opening: AlertRecord? = nil) async {
+        await tell(text, id: id, target: opening.map { OpenTarget(host: $0.host, session: $0.session) })
+    }
+
+    private func tell(_ text: String, id: String, target: OpenTarget?) async {
         guard let center else { return }
         let content = UNMutableNotificationContent()
         content.title = "rca"
         content.body = text
-        if let opening { content.userInfo = OpenTarget(host: opening.host, session: opening.session).userInfo }
+        if let target { content.userInfo = target.userInfo }
         do {
             try await center.add(UNNotificationRequest(identifier: "rca.outbox.\(id)", content: content, trigger: nil))
         } catch {
@@ -238,7 +242,7 @@ final class Notifier {
             let why = result.message ?? result.code ?? String(localized: "refused")
             text = String(localized: "Not done: \(entry.summary) (\(why))") + Self.replyText(entry)
         }
-        await tell(text, id: entry.commandID)
+        await tell(text, id: entry.commandID, target: OpenTarget(host: entry.host, session: entry.session))
     }
 
     /// A reply's text, so a refused one needn't be written again.

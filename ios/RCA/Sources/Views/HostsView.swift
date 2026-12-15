@@ -33,6 +33,7 @@ struct HostsView: View {
                         Button("Forget", role: .destructive) { model.remove(host) }
                     }
                 }
+                FailedSharesSection(host: nil)
             }
             .navigationTitle("rca")
             .navigationDestination(for: String.self) { id in
@@ -161,6 +162,30 @@ struct StateLabel: View {
             case nil: Text("Online")
             }
         case .failed(let why): Text("Not connected: \(why)").lineLimit(3)
+        }
+    }
+}
+
+/// Instructions shared from other apps that won't be sent (of one Mac, or all), each with
+/// why, until the user discards it.
+struct FailedSharesSection: View {
+    let host: String?
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let failed = model.failedShares.filter { host == nil || $0.host == host }
+        if !failed.isEmpty {
+            Section("Shared, not sent") {
+                ForEach(failed) { share in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(share.text.isEmpty ? String(localized: "Images only") : share.text).lineLimit(2)
+                        Text(share.failure ?? "").font(.caption).foregroundStyle(.secondary)
+                    }
+                    .swipeActions {
+                        Button("Discard", role: .destructive) { model.discardShare(share.id) }
+                    }
+                }
+            }
         }
     }
 }

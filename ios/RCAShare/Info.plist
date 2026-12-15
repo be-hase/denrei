@@ -39,9 +39,7 @@
 		<key>NSExtensionPrincipalClass</key>
 		<string>$(PRODUCT_MODULE_NAME).ShareViewController</string>
 	</dict>
-	<key>RCAAppGroup</key>
-	<string>$(RCA_APP_GROUP)</string>
-	<key>RCAKeychainGroup</key>
-	<string>$(RCA_KEYCHAIN_GROUP)</string>
+	<key>RCAShareGroup</key>
+	<string>$(RCA_SHARE_GROUP)</string>
 </dict>
 </plist>

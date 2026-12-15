@@ -411,6 +411,13 @@ struct AttachmentTests {
         // Never scaled up.
         let small = try ImagePreparation.prepare(photo, longEdge: 2048)
         #expect(small.width == 300 && small.height == 400)
+        // From a file, as the share extension reads one: the same.
+        let file = FileManager.default.temporaryDirectory.appending(path: "rca-photo-\(UUID().uuidString).jpg")
+        try photo.write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        #expect(try ImagePreparation.prepare(contentsOf: file, longEdge: 200) == prepared)
+        let missing = FileManager.default.temporaryDirectory.appending(path: "rca-none-\(UUID().uuidString)")
+        #expect(throws: ImagePreparation.Failure.unreadable) { try ImagePreparation.prepare(contentsOf: missing) }
     }
 
     @Test func pngIsKeptForTransparencyAndScreenshotsGoAsTheSmaller() throws {

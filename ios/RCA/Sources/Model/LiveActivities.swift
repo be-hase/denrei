@@ -17,6 +17,9 @@ final class LiveActivities {
         var session: String
         /// The reference's id, for one the Mac started.
         var ref: String?
+        /// The host took the reference (acknowledged a token sent with it): it isn't sent
+        /// again, also not after pairing again.
+        var refTaken: Bool?
         /// The update token, hex, and its child binding.
         var token: String?
         var binding: Signed?
@@ -31,10 +34,16 @@ final class LiveActivities {
         /// The `liveactivity.token` command for `address`: sent again unchanged until acknowledged.
         var commandID: String?
         var sentAt: Date?
+        /// The latest `liveactivity.token` commands, whose results may come late (after a
+        /// new token, or after `caught_up`).
+        var tokenCommandIDs: [String]?
         /// Ended here: `liveactivity.end` waits to reach the host.
         var ending = false
         /// The latest sealed `liveactivity.end`s, whose results may come after `caught_up`.
         var endCommandIDs: [String]?
+        /// When it ended here (Unix seconds): the end is told for as long as the host keeps
+        /// its end marker, no longer.
+        var endedAt: UInt64?
         /// The next try, after a failure (Unix seconds).
         var retryAt: UInt64?
         var tries = 0
@@ -51,15 +60,24 @@ final class LiveActivities {
 
     weak var model: AppModel?
     private let url: URL
-    private var observing: Set<String> = []
+    /// The references that started an activity here, by id, with their time: one is used
+    /// once, also after its activity is gone, for as long as it could be opened.
+    private var usedRefs: [String: Int64] = [:]
+    private let refsURL: URL
+    /// What watches each activity, until it ends.
+    private var observing: [String: [Task<Void, Never>]] = [:]
     private var started = false
     private var working: Set<String> = []
     private var again: Set<String> = []
 
     init(directory: URL = URL.applicationSupportDirectory) {
         url = directory.appending(path: "live-activities.json")
+        refsURL = directory.appending(path: "live-activity-refs.json")
         if let data = try? Data(contentsOf: url), let read = try? JSONDecoder().decode([String: Record].self, from: data) {
             records = read
+        }
+        if let data = try? Data(contentsOf: refsURL), let read = try? JSONDecoder().decode([String: Int64].self, from: data) {
+            usedRefs = read
         }
     }
 
@@ -68,6 +86,20 @@ final class LiveActivities {
         try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         url.excludeFromBackup()
     }
+
+    /// A reference that started an activity here: kept until it couldn't be opened any more.
+    private func used(_ reference: LiveActivityReference) {
+        let now = Int64(unixNow())
+        usedRefs = usedRefs.filter { now - $0.value <= LiveActivityReference.maxAge + 300 }
+        usedRefs[reference.id] = reference.at
+        guard let data = try? JSONEncoder().encode(usedRefs) else { return }
+        try? data.write(to: refsURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        refsURL.excludeFromBackup()
+    }
+
+    /// How long an end is told: the host keeps its end marker this long (iOS's longest
+    /// activity), after which a token for the activity can't come any more.
+    static let endFor: UInt64 = 8 * 3600
 
     // MARK: Watching ActivityKit
 
@@ -84,11 +116,14 @@ final class LiveActivities {
         let live = Set(Activity<RCAActivityAttributes>.activities.map(\.id))
         for (id, var r) in records where !live.contains(id) && !r.ending {
             r.ending = true
+            r.endedAt = unixNow()
             r.retryAt = nil
             r.tries = 0
             records[id] = r
         }
         save()
+        // A detail level lowered while the app wasn't running applies here too.
+        reduceDetail()
         // What changed while the app wasn't running: a new token, an activity ended.
         for activity in Activity<RCAActivityAttributes>.activities where records[activity.id] != nil {
             if activity.activityState == .ended || activity.activityState == .dismissed {
@@ -111,29 +146,39 @@ final class LiveActivities {
     }
 
     private func watch(_ activity: Activity<RCAActivityAttributes>) {
-        guard !observing.contains(activity.id) else { return }
-        observing.insert(activity.id)
+        guard observing[activity.id] == nil else { return }
+        observing[activity.id] = []
         if records[activity.id] == nil {
             guard adopt(activity) else { return }
         }
-        Task { [weak self] in
-            for await token in activity.pushTokenUpdates {
-                self?.tokenChanged(activity.id, token)
-            }
-        }
-        Task { [weak self] in
-            for await state in activity.activityStateUpdates where state == .ended || state == .dismissed {
-                self?.endedHere(activity.id)
-                break
-            }
-        }
+        let id = activity.id
+        observing[id] = [
+            Task { [weak self] in
+                for await token in activity.pushTokenUpdates {
+                    self?.tokenChanged(id, token)
+                }
+            },
+            Task { [weak self] in
+                for await state in activity.activityStateUpdates where state == .ended || state == .dismissed {
+                    self?.endedHere(id)
+                    break
+                }
+                self?.retire(id)
+            },
+        ]
+    }
+
+    /// The activity ended: nothing watches it any more.
+    private func retire(_ id: String) {
+        for task in observing.removeValue(forKey: id) ?? [] { task.cancel() }
     }
 
     /// An activity the app has no record of: one the Mac started. Its reference must open
     /// from its host and be recent; otherwise it is ended at once.
     private func adopt(_ activity: Activity<RCAActivityAttributes>) -> Bool {
         let attributes = activity.attributes
-        guard let model, !attributes.ref.isEmpty, Settings.shared.notificationPrefs.liveActivitiesOn,
+        let prefs = Settings.shared.notificationPrefs
+        guard let model, !attributes.ref.isEmpty, prefs.liveActivitiesOn, prefs.liveActivityStart,
               let connection = model.host(attributes.host),
               let keys = try? model.deviceKeys(), let box = try? model.boxKey(),
               let reference = try? LiveActivityReference.open(
@@ -143,13 +188,16 @@ final class LiveActivities {
             Task { await activity.end(nil, dismissalPolicy: .immediate) }
             return false
         }
-        // A reference starts one activity: the same one again is a replay.
-        guard !records.values.contains(where: { $0.ref == reference.id }) else {
+        // A reference starts one activity: the same one again is a replay, also once its
+        // activity is gone.
+        guard usedRefs[reference.id] == nil, !records.values.contains(where: { $0.ref == reference.id }) else {
             Log.shared.add("live activity: a reference used before; ended")
             Task { await activity.end(nil, dismissalPolicy: .immediate) }
             return false
         }
-        replaceOthers(host: attributes.host, session: reference.session, keeping: activity.id)
+        used(reference)
+        // The session's other activity is replaced only once the host has taken this one
+        // (`acked`): a replay the host refuses doesn't end it.
         records[activity.id] = Record(
             activity: activity.id, host: attributes.host, session: reference.session, ref: reference.id)
         save()
@@ -267,6 +315,12 @@ final class LiveActivities {
     /// app's periodic run and when a channel comes up.
     func retry() {
         let now = unixNow()
+        // An end the host hasn't taken in time (one that always refuses it) is let go.
+        for (id, r) in records where r.ending && now >= (r.endedAt ?? now) + Self.endFor {
+            Log.shared.add("live activity: its end not taken in time; let go")
+            records[id] = nil
+        }
+        save()
         let keys = try? model?.deviceKeys()
         for (id, r) in records where r.retryAt.map({ $0 <= now }) ?? true {
             if r.ending || r.pending || rebinds(r, keys: keys) { Task { await send(id) } }
@@ -279,10 +333,6 @@ final class LiveActivities {
         guard !r.ending, r.token != nil, let binding = r.binding, let model, let keys else { return false }
         return !model.push.current(activityBinding: binding, parent: r.parent, keys: keys)
     }
-
-    /// No child binding is asked for before this (Unix seconds): the gateway's `Retry-After`,
-    /// which counts for every activity under the same binding.
-    private var bindAfter: UInt64 = 0
 
     /// Tried again later: after a backoff, and not before the gateway's `Retry-After`.
     private func failed(_ id: String, retryAfter: UInt64? = nil) {
@@ -329,11 +379,6 @@ final class LiveActivities {
         func current() -> Bool { records[id].map { $0.token == token && !$0.ending } ?? false }
         do {
             if r.binding.map({ !model.push.current(activityBinding: $0, parent: r.parent, keys: keys) }) ?? true {
-                guard unixNow() >= bindAfter else {
-                    records[id]?.retryAt = bindAfter
-                    save()
-                    return
-                }
                 let (binding, parent) = try await model.push.activityBinding(token: token, keys: keys)
                 guard current() else { return }
                 r = records[id] ?? r
@@ -346,22 +391,22 @@ final class LiveActivities {
                 let (address, gen) = try model.push.activityAddress(binding: binding, host: connection.host, keys: keys)
                 r.address = address
                 r.gen = gen
-                r.commandID = UUIDv7.make()
+                let commandID = UUIDv7.make()
+                r.commandID = commandID
+                r.tokenCommandIDs = Array(((r.tokenCommandIDs ?? []) + [commandID]).suffix(8))
                 r.sentAt = .now
             }
             records[id] = r
             save()
         } catch {
             Log.shared.add("live activity: cannot bind its token: \(error)")
-            let after = (error as? GatewayError)?.retryAfter ?? (error as? ConnectionError)?.retryAfter
-            if let after { bindAfter = max(bindAfter, unixNow() + after) }
-            failed(id, retryAfter: after)
+            failed(id, retryAfter: (error as? GatewayError)?.retryAfter ?? (error as? ConnectionError)?.retryAfter)
             return
         }
         guard let address = r.address, let commandID = r.commandID, let sentAt = r.sentAt else { return }
         // The reference goes until the host has taken the activity; later tokens need none.
         let op = Command.Op.liveActivityToken(
-            activity: id, session: r.session, address: address, ref: r.acked == 0 ? r.ref : nil)
+            activity: id, session: r.session, address: address, ref: r.refTaken == true ? nil : r.ref)
         if connection.state == .online {
             do {
                 let result = try await connection.send(op, commandID: commandID, sentAt: sentAt)
@@ -382,7 +427,7 @@ final class LiveActivities {
         } else {
             let json = (try? JSONEncoder().encode(Command(op, commandID: commandID, sentAt: sentAt))) ?? Data()
             // Sent or not, tried again until the host acknowledges it (a quiet push).
-            let sent = await model.push.post(sealed: json, to: connection, keys: keys)
+            let sent = await model.push.post(sealed: json, to: connection, keys: keys, urgent: true)
             failed(id, retryAfter: sent.retryAfter)
         }
     }
@@ -412,7 +457,7 @@ final class LiveActivities {
             records[r.activity] = kept
             save()
         }
-        let sent = await model.push.post(sealed: json, to: connection, keys: keys)
+        let sent = await model.push.post(sealed: json, to: connection, keys: keys, urgent: true)
         failed(r.activity, retryAfter: sent.retryAfter)
     }
 
@@ -424,7 +469,9 @@ final class LiveActivities {
             if result.ok || result.code == "bad_request" { done(r.activity) }
             return true
         }
-        guard let r = records.values.first(where: { $0.host == host && $0.commandID == id }) else { return false }
+        guard let r = records.values.first(where: {
+            $0.host == host && ($0.commandID == id || $0.tokenCommandIDs?.contains(id) == true)
+        }) else { return false }
         if r.ending { return true }
         if result.ok {
             if case .object(let data)? = result.data, case .integer(let gen)? = data["gen"], gen >= 0 {
@@ -443,6 +490,7 @@ final class LiveActivities {
         guard records[id]?.ending == true else { return }
         records[id] = nil
         save()
+        retire(id)
     }
 
     /// The host acknowledged generation `gen` of the activity's address.
@@ -452,6 +500,9 @@ final class LiveActivities {
 
     private func acked(host: String, activity: String, gen: UInt64) {
         guard var r = records[activity], r.host == host, gen > r.acked, gen <= (r.gen ?? 0) else { return }
+        // The host has it: the session's other activity goes, and its reference is taken.
+        if r.acked == 0 { replaceOthers(host: r.host, session: r.session, keeping: activity) }
+        if r.ref != nil { r.refTaken = true }
         r.acked = gen
         r.retryAt = nil
         r.tries = 0
@@ -464,6 +515,7 @@ final class LiveActivities {
         Log.shared.add("live activity: refused (\(code ?? "?"))")
         records[id] = nil
         save()
+        retire(id)
         if let activity = Activity<RCAActivityAttributes>.activities.first(where: { $0.id == id }) {
             Task { await activity.end(nil, dismissalPolicy: .immediate) }
         }
@@ -473,6 +525,7 @@ final class LiveActivities {
     private func endedHere(_ id: String) {
         guard var r = records[id], !r.ending else { return }
         r.ending = true
+        r.endedAt = unixNow()
         r.retryAt = nil
         r.tries = 0
         records[id] = r
@@ -487,9 +540,12 @@ final class LiveActivities {
         records[activity].map { ($0.host, $0.session) }
     }
 
-    /// Stop: `turn.stop` for turn `gen`, to the recorded host and session. Over the channel
-    /// when one is up; otherwise sealed, through the outbox like a notification's Stop, so a
-    /// channel confirms it. What couldn't be sent, or was refused, is told in a notification.
+    /// Stop: `turn.stop` to the host and session the app recorded. The turn is the app's own
+    /// when it knows it (the content, and so its `gen`, is the gateway's to change), else the
+    /// content's. The command is kept in the outbox, with the time of the tap, before it goes
+    /// anywhere: over the channel when one is up, otherwise sealed (for a few seconds at
+    /// most), and otherwise on the next channel. What couldn't be sent, or was refused, is
+    /// told in a notification that opens the session.
     func stop(activity: String, gen: Int) async -> Bool {
         guard let model, let r = records[activity], !r.ending, let connection = model.host(r.host) else {
             Log.shared.add("live activity: Stop with nothing recorded to act on")
@@ -498,67 +554,116 @@ final class LiveActivities {
             return false
         }
         let target = OpenTarget(host: r.host, session: r.session)
-        let op = Command.Op.turnStop(session: r.session, gen: Int64(gen))
-        // One command id for both ways: the host runs it once.
-        let commandID = UUIDv7.make()
-        if connection.state == .online {
-            do {
-                let result = try await connection.send(op, commandID: commandID)
-                Log.shared.add("live activity: Stop sent")
-                // Taken, with something to say (nothing was running, say).
-                if let message = result.message {
-                    await model.notifier.tell(String(localized: "Stop: \(message)"), opening: target)
-                }
-                return true
-            } catch let failed as HostConnection.CommandFailed {
-                Log.shared.add("live activity: Stop refused (\(failed.code ?? "?"))")
-                await model.notifier.tell(String(localized: "Not stopped: \(failed.description)"), opening: target)
+        var turn = Int64(gen)
+        if connection.state == .online, let session = connection.sessions[r.session] {
+            guard session.summary.turn != .idle else {
+                await model.notifier.tell(String(localized: "Not stopped: nothing is running in this session."), opening: target)
                 return false
-            } catch {
-                // The channel ended on the way: sealed instead.
             }
+            if let own = session.turnGen { turn = own }
         }
-        guard let keys = try? model.deviceKeys(), let post = model.push.actionPost else {
-            Log.shared.add("live activity: Stop with no device keys or gateway")
-            await model.notifier.tell(
-                String(localized: "Not stopped: the Mac can't be reached from here. Open rca to stop the turn."),
-                opening: target)
-            return false
-        }
-        let sender = ActionSender(outbox: model.notifier.outbox, post: post)
-        let outcome = await sender.send(Command(op, commandID: commandID), host: connection.host, session: r.session, summary: "Stop", keys: keys)
-        Log.shared.add("live activity: Stop \(outcome)")
-        switch outcome {
-        case .sent:
-            connection.flushOutbox()
-            return true
-        case .notSent, .tooLarge:
-            // In the outbox: a channel up now sends it; otherwise the next one does, if soon.
-            if connection.state == .online {
-                connection.flushOutbox()
-                return true
-            }
-            await model.notifier.tell(String(localized: "Not sent — open rca to retry"), opening: target)
-            return false
-        case .notKept:
+        let entry: OutboxEntry
+        do {
+            entry = try OutboxEntry(
+                command: Command(.turnStop(session: r.session, gen: turn)), host: r.host, session: r.session,
+                summary: "Stop")
+            // The same Stop waits already.
+            guard try model.notifier.outbox.add(entry) else { return true }
+        } catch {
+            Log.shared.add("live activity: Stop not kept: \(error)")
             await model.notifier.tell(
                 String(localized: "Not stopped: the outbox can't take it. Open rca to stop the turn."), opening: target)
             return false
-        case .refused:
-            // The same Stop is already in the outbox.
+        }
+        // Over the channel: its result (a refusal, or what the Mac says) is told as the
+        // outbox's are.
+        if connection.state == .online {
+            connection.flushOutbox()
             return true
+        }
+        guard let keys = try? model.deviceKeys(), let post = model.push.actionPost else {
+            Log.shared.add("live activity: Stop with no channel or gateway")
+            await model.notifier.tell(
+                String(localized: "Not sent yet: rca can't reach the Mac from here. It goes when rca next connects to it, within 10 minutes."),
+                opening: target)
+            return false
+        }
+        let host = connection.host, json = entry.json
+        let sent = await withTaskGroup(of: Bool?.self) { group in
+            group.addTask {
+                guard let body = try? SealedPush.toHost(json, host: host, keys: keys, urgent: true) else { return false }
+                do {
+                    try await post(body)
+                    return true
+                } catch {
+                    return false
+                }
+            }
+            group.addTask {
+                try? await Task.sleep(for: Self.stopFor)
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
+        Log.shared.add("live activity: Stop \(sent == true ? "sent" : "not sent")")
+        if sent == true {
+            try? model.notifier.outbox.pushed(entry.commandID, nowMS: Date.now.unixMilliseconds)
+            return true
+        }
+        await model.notifier.tell(
+            String(localized: "Not sent yet: it goes when rca next connects to the Mac, within 10 minutes."), opening: target)
+        return false
+    }
+
+    /// How long a Stop away from the app tries to push.
+    static let stopFor: Duration = .seconds(10)
+
+    /// Live Activities turned off: they end here too, at once. A detail level lowered applies
+    /// to those shown at once.
+    func preferencesChanged() {
+        guard Settings.shared.notificationPrefs.liveActivitiesOn else {
+            for (id, r) in records where !r.ending {
+                if let activity = Activity<RCAActivityAttributes>.activities.first(where: { $0.id == id }) {
+                    Task { await activity.end(nil, dismissalPolicy: .immediate) }
+                }
+                endedHere(id)
+            }
+            return
+        }
+        reduceDetail()
+    }
+
+    /// At `minimal`, what an activity shows loses the directory and the tool here, before
+    /// the host's next push.
+    private func reduceDetail() {
+        guard Settings.shared.notificationPrefs.liveActivity == "minimal" else { return }
+        for activity in Activity<RCAActivityAttributes>.activities {
+            var state = activity.content.state
+            guard state.dir != nil || state.tool != nil else { continue }
+            state.dir = nil
+            state.tool = nil
+            let content = ActivityContent(state: state, staleDate: activity.content.staleDate)
+            Task { await activity.update(content) }
         }
     }
 
-    /// Live Activities turned off: they end here too, at once.
-    func preferencesChanged() {
-        guard !Settings.shared.notificationPrefs.liveActivitiesOn else { return }
-        for (id, r) in records where !r.ending {
-            if let activity = Activity<RCAActivityAttributes>.activities.first(where: { $0.id == id }) {
-                Task { await activity.end(nil, dismissalPolicy: .immediate) }
-            }
-            endedHere(id)
+    /// Paired again with a host, which forgot this device's activities: each gets a new
+    /// address and command. A reference the host took isn't sent again.
+    func pairedAgain(host: String) {
+        for (id, var r) in records where r.host == host && !r.ending {
+            r.address = nil
+            r.gen = nil
+            r.acked = 0
+            r.commandID = nil
+            r.sentAt = nil
+            r.retryAt = nil
+            r.tries = 0
+            records[id] = r
         }
+        save()
+        retry()
     }
 
     /// The host was forgotten: its activities end.

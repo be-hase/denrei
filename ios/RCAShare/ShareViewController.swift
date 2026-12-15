@@ -1,12 +1,14 @@
+import os
 import RCAKit
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-/// The share extension (docs/spec/07-ios-app.md#targets): text, links and images shared from
-/// another app, sent as an instruction to a session the user picks. Text goes into the
-/// device outbox; with images (which go only over a channel) it waits in the share queue.
-/// The app sends either on its next channel to that Mac.
+/// The share extension (docs/spec/07-ios-app.md#share-extension): text, links and images
+/// shared from another app, sent as an instruction to a session the user picks. It keeps
+/// the instruction in its own group's share queue, with the images prepared there one at a
+/// time; the app takes it from there on its next run, and sends it on its next channel to
+/// that Mac. The extension can read nothing else of the app's: no keys, hosts or alerts.
 final class ShareViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -26,18 +28,27 @@ final class ShareViewController: UIViewController {
     }
 }
 
+/// Where an instruction goes: a session of one Mac.
+struct ShareTarget: Hashable {
+    var host: String
+    var session: String
+}
+
 struct ShareView: View {
     let providers: [NSItemProvider]
     let done: () -> Void
     let cancel: () -> Void
 
     @State private var text = ""
-    @State private var images: [PreparedImage] = []
+    @State private var images: [SharedInstruction.SharedImage] = []
     @State private var loading = true
+    @State private var loader: Task<Void, Never>?
+    /// What was shared but isn't included, said before Send.
+    @State private var left: [String] = []
     @State private var problem: String?
-    @State private var sessions = SharedFile<SharedSessions>(url: SharedPaths.sessions).read()
+    @State private var sessions: SharedSessions?
     @State private var host: String?
-    @State private var session: String?
+    @State private var target: ShareTarget?
     @State private var saving = false
 
     private var hosts: [SharedSessions.Host] { sessions?.hosts ?? [] }
@@ -48,22 +59,24 @@ struct ShareView: View {
     var body: some View {
         NavigationStack {
             Form {
-                if hosts.isEmpty {
+                if sessions != nil, hosts.isEmpty {
                     Section {
                         Text("Open rca and connect to a Mac first: its sessions are listed here.")
                             .foregroundStyle(.secondary)
                     }
-                } else {
+                } else if !hosts.isEmpty {
                     Section("Send to") {
                         if hosts.count > 1 {
                             Picker("Mac", selection: $host) {
-                                ForEach(hosts, id: \.id) { Text($0.name).tag(Optional($0.id)) }
+                                ForEach(hosts, id: \.id) { Text(Self.name($0, among: hosts)).tag(Optional($0.id)) }
                             }
                         }
-                        Picker("Session", selection: $session) {
-                            Text("Choose…").tag(String?.none)
-                            ForEach(choices, id: \.id) { s in
-                                Text(Self.name(s)).tag(Optional(s.id))
+                        Picker("Session", selection: $target) {
+                            Text("Choose…").tag(ShareTarget?.none)
+                            if let host {
+                                ForEach(choices, id: \.id) { s in
+                                    Text(Self.name(s)).tag(Optional(ShareTarget(host: host, session: s.id)))
+                                }
                             }
                         }
                         if choices.isEmpty {
@@ -83,6 +96,11 @@ struct ShareView: View {
                          ? "Sent when rca next connects to the Mac. If that is more than 10 minutes away, it waits in rca's list as not sent, to send again or discard."
                          : "Sent with its images when rca next connects to the Mac over its own connection, within 10 minutes. Later than that, it isn't sent, and rca says so.")
                 }
+                if !left.isEmpty {
+                    Section("Not included") {
+                        ForEach(left, id: \.self) { Text($0).foregroundStyle(.orange) }
+                    }
+                }
                 if let problem {
                     Section { Text(problem).foregroundStyle(.red) }
                 }
@@ -90,18 +108,27 @@ struct ShareView: View {
             .navigationTitle("Send to a Session")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: cancel) }
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: cancelled) }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Send") { send() }
-                        .disabled(loading || saving || session == nil
+                    Button("Send") { Task { await send() } }
+                        .disabled(loading || saving || target == nil
                                   || (text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && images.isEmpty))
                 }
             }
         }
-        .task { await load() }
-        .onChange(of: host) { _, _ in
-            if !choices.contains(where: { $0.id == session }) { session = nil }
+        .task {
+            let task = Task { await load() }
+            loader = task
+            await task.value
         }
+        .onChange(of: host) { _, host in
+            if target?.host != host { target = nil }
+        }
+    }
+
+    /// A Mac's name, with the start of its id when another one has the same name.
+    static func name(_ host: SharedSessions.Host, among hosts: [SharedSessions.Host]) -> String {
+        hosts.count(where: { $0.name == host.name }) > 1 ? "\(host.name) (\(host.id.prefix(6)))" : host.name
     }
 
     static func name(_ s: SharedSessions.Session) -> String {
@@ -109,70 +136,232 @@ struct ShareView: View {
         return s.label.map { "\($0) · \(agent)" } ?? "\(agent) · \(s.dir)"
     }
 
-    /// Reads what was shared: text and links into the instruction, images prepared as the
-    /// app prepares them.
+    /// Reads where to send to, then what was shared: text and links into the instruction,
+    /// images prepared as the app prepares them and staged one at a time.
     private func load() async {
         defer { loading = false }
+        sessions = await Task.detached { SharedFile<SharedSessions>(url: SharedPaths.destinations).read() }.value
+            ?? SharedSessions(hosts: [], updated: 0)
         // The Mac and session used most recently first.
         let recent = hosts.max { ($0.sessions.map(\.active).max() ?? 0) < ($1.sessions.map(\.active).max() ?? 0) }
         host = recent?.id
-        session = recent?.sessions.filter(\.rc).max { $0.active < $1.active }?.id
-        let defaults = SharedPaths.defaults
+        if let recent, let s = recent.sessions.filter(\.rc).max(by: { $0.active < $1.active }) {
+            target = ShareTarget(host: recent.id, session: s.id)
+        }
+        let defaults = SharedPaths.shareDefaults
         let longEdge = defaults.object(forKey: "imageLongEdge") as? Int ?? ImagePreparation.defaultLongEdge
         let format = defaults.string(forKey: "imageFormat").flatMap(ImagePreparation.Format.init) ?? .automatic
+        let queue = SharedPaths.shares
         var parts: [String] = []
-        var unreadable = 0
+        var unreadable = 0, tooLarge = 0, beyond = 0, overBudget = 0, textLost = 0
+        var bytes = 0
         for provider in providers {
+            if Task.isCancelled { break }
             if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
-                guard images.count < AttachmentTransfer.maxPerMessage else { continue }
-                guard let data = await Self.data(provider, UTType.image) else {
-                    unreadable += 1
+                guard images.count < AttachmentTransfer.maxPerMessage else {
+                    beyond += 1
                     continue
                 }
-                let prepared = await Task.detached(priority: .userInitiated) {
-                    try? ImagePreparation.prepare(data, longEdge: longEdge, format: format)
-                }.value
-                if let prepared { images.append(prepared) } else { unreadable += 1 }
-            } else if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier),
-                      let url = try? await provider.loadItem(forTypeIdentifier: UTType.url.identifier) as? URL {
-                parts.append(url.absoluteString)
-            } else if provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier),
-                      let string = try? await provider.loadItem(forTypeIdentifier: UTType.plainText.identifier) as? String {
-                parts.append(string)
+                switch await ShareLoading.stage(provider, into: queue, longEdge: longEdge, format: format) {
+                case .staged(let image):
+                    let size = image.bytes ?? 0
+                    if bytes + size > ShareQueue.maxBytes {
+                        queue.unstage([image])
+                        overBudget += 1
+                    } else {
+                        bytes += size
+                        images.append(image)
+                    }
+                case .tooLarge: tooLarge += 1
+                case .unreadable, .timedOut: unreadable += 1
+                case .cancelled: return
+                }
+            } else if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier) {
+                if let url = await ShareLoading.text(provider, UTType.url) {
+                    parts.append(url)
+                } else {
+                    textLost += 1
+                }
+            } else if provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier) {
+                if let string = await ShareLoading.text(provider, UTType.plainText) {
+                    parts.append(string)
+                } else {
+                    textLost += 1
+                }
             }
         }
         text = parts.joined(separator: "\n")
-        if unreadable > 0 { problem = String(localized: "^[\(unreadable) image](inflect: true) couldn't be read or is too large.") }
+        left = [
+            unreadable > 0 ? String(localized: "^[\(unreadable) image](inflect: true) couldn't be read.") : nil,
+            tooLarge > 0 ? String(localized: "^[\(tooLarge) image](inflect: true) too large, even made smaller.") : nil,
+            beyond > 0 ? String(localized: "^[\(beyond) image](inflect: true) beyond six.") : nil,
+            overBudget > 0 ? String(localized: "^[\(overBudget) image](inflect: true) beyond what one instruction takes.") : nil,
+            textLost > 0 ? String(localized: "^[\(textLost) link or text](inflect: true) couldn't be read.") : nil,
+        ].compactMap { $0 }
     }
 
-    private static func data(_ provider: NSItemProvider, _ type: UTType) async -> Data? {
-        await withCheckedContinuation { continuation in
-            _ = provider.loadDataRepresentation(for: type) { data, _ in continuation.resume(returning: data) }
+    private func cancelled() {
+        loader?.cancel()
+        SharedPaths.shares.unstage(images)
+        images = []
+        cancel()
+    }
+
+    private func send() async {
+        guard let target else { return }
+        saving = true
+        defer { saving = false }
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if images.isEmpty {
+            // As the app will keep it: one that no channel takes is refused now.
+            let command = Command(.promptSend(session: target.session, text: text))
+            let entry = try? OutboxEntry(command: command, host: target.host, session: target.session, summary: OutboxEntry.sharedSummary)
+            guard let entry, entry.json.count <= Channel.maxPlaintext else {
+                problem = String(localized: "Too long to send.")
+                return
+            }
+        }
+        let images = images
+        let result = await Task.detached { () -> String? in
+            // Still a session of that Mac under remote control, as the app last saw them.
+            let current = SharedFile<SharedSessions>(url: SharedPaths.destinations).read()
+            guard current?.hosts.first(where: { $0.id == target.host })?.sessions
+                .contains(where: { $0.id == target.session && $0.rc }) == true
+            else { return String(localized: "That session isn't under remote control any more, or its Mac is gone. Choose again.") }
+            do {
+                try SharedPaths.shares.add(host: target.host, session: target.session, text: text, staged: images)
+                return nil
+            } catch {
+                return String(localized: "Couldn't keep it for rca: \(String(describing: error))")
+            }
+        }.value
+        if let result {
+            problem = result
+        } else {
+            done()
+        }
+    }
+}
+
+/// Reading what was shared, off the main actor.
+nonisolated enum ShareLoading {
+    enum Staged: Sendable {
+        case staged(SharedInstruction.SharedImage)
+        case unreadable
+        case tooLarge
+        case timedOut
+        case cancelled
+    }
+
+    /// How long one item may take to load and prepare.
+    static let deadline: Duration = .seconds(20)
+
+    /// Reads an image from its file (never whole into memory), prepares it and stages it in
+    /// the queue; given up after `deadline`, or when the task is cancelled.
+    static func stage(
+        _ provider: NSItemProvider, into queue: ShareQueue, longEdge: Int, format: ImagePreparation.Format
+    ) async -> Staged {
+        let once = Once()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Staged, Never>) in
+                once.start(continuation)
+                let progress = provider.loadFileRepresentation(for: .image, openInPlace: false) { url, _, _ in
+                    // The file is there only during this call.
+                    let result: Staged
+                    if let url {
+                        do {
+                            let prepared = try ImagePreparation.prepare(contentsOf: url, longEdge: longEdge, format: format)
+                            result = .staged(try queue.stage(prepared))
+                        } catch ImagePreparation.Failure.tooLarge {
+                            result = .tooLarge
+                        } catch {
+                            result = .unreadable
+                        }
+                    } else {
+                        result = .unreadable
+                    }
+                    // Too late: what was staged goes.
+                    if !once.finish(result), case .staged(let image) = result { queue.unstage([image]) }
+                }
+                once.progress(progress)
+                Task {
+                    try? await Task.sleep(for: deadline)
+                    once.finish(.timedOut)
+                }
+            }
+        } onCancel: {
+            once.finish(.cancelled)
         }
     }
 
-    private func send() {
-        guard let host, let session else { return }
-        saving = true
-        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        do {
-            if images.isEmpty {
-                let command = Command(.promptSend(session: session, text: text))
-                let entry = try OutboxEntry(command: command, host: host, session: session, summary: OutboxEntry.sharedSummary)
-                guard entry.json.count <= Channel.maxPlaintext else {
-                    problem = String(localized: "Too long to send.")
-                    saving = false
-                    return
-                }
-                try Outbox(url: SharedPaths.outbox).add(entry)
-            } else {
-                try SharedPaths.shares.add(host: host, session: session, text: text, images: images)
+    /// A text or link item as text, or nil when it can't be read in time.
+    static func text(_ provider: NSItemProvider, _ type: UTType) async -> String? {
+        // The provider is used by that task only, while the other one waits.
+        let held = Held(provider)
+        return await withTaskGroup(of: String?.self) { group in
+            group.addTask {
+                let item = try? await held.provider.loadItem(forTypeIdentifier: type.identifier)
+                if let url = item as? URL { return url.absoluteString }
+                if let string = item as? String { return string }
+                if let data = item as? Data { return String(data: data, encoding: .utf8) }
+                return nil
             }
-            SharedPaths.log("share: kept for \(session.suffix(6))")
-            done()
-        } catch {
-            problem = String(localized: "Couldn't keep it for rca: \(String(describing: error))")
-            saving = false
+            group.addTask {
+                try? await Task.sleep(for: deadline)
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
+    }
+
+    struct Held: @unchecked Sendable {
+        let provider: NSItemProvider
+        init(_ provider: NSItemProvider) { self.provider = provider }
+    }
+
+    /// Resumes a continuation once, and cancels the load when it isn't the load that ends it.
+    final class Once: @unchecked Sendable {
+        private let lock = OSAllocatedUnfairLock()
+        private var continuation: CheckedContinuation<Staged, Never>?
+        private var loading: Progress?
+        private var finished = false
+        /// How it ended, before there was a continuation (cancelled at once).
+        private var early: Staged?
+
+        func start(_ continuation: CheckedContinuation<Staged, Never>) {
+            let early = lock.withLock { () -> Staged? in
+                if self.early == nil { self.continuation = continuation }
+                return self.early
+            }
+            if let early { continuation.resume(returning: early) }
+        }
+
+        func progress(_ progress: Progress) {
+            let cancel = lock.withLock { () -> Bool in
+                loading = progress
+                return finished
+            }
+            if cancel { progress.cancel() }
+        }
+
+        /// True if this ended it.
+        @discardableResult
+        func finish(_ result: Staged) -> Bool {
+            let (ended, continuation, loading) = lock.withLock {
+                () -> (Bool, CheckedContinuation<Staged, Never>?, Progress?) in
+                guard !finished else { return (false, nil, nil) }
+                finished = true
+                let waiting = self.continuation
+                self.continuation = nil
+                if waiting == nil { early = result }
+                return (true, waiting, self.loading)
+            }
+            guard ended else { return false }
+            if case .staged = result {} else { loading?.cancel() }
+            continuation?.resume(returning: result)
+            return true
         }
     }
 }

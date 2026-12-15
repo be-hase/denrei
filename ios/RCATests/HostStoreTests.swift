@@ -235,4 +235,28 @@ struct PairingStorageTests {
         #expect(model.hosts.map(\.id) == [host.id.text] && model.openHost == host.id.text)
         #expect(HostStore(url: url, secrets: MemorySecrets()).load().first?.id == host.id)
     }
+
+    @Test func sharesAreTakenIntoTheOutboxOrKeptAsFailures() throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let model = model(store: directory.appending(path: "hosts.json"))
+        let host = paired()
+        try model.add(host)
+        let queue = SharedPaths.shares
+        let text = try queue.add(host: host.id.text, session: "claude:s", text: "hi", staged: [])
+        let orphan = try queue.add(host: "gone", session: "claude:s", text: "x", staged: [])
+        defer {
+            queue.remove(text.id)
+            queue.remove(orphan.id)
+            _ = try? model.notifier.outbox.remove(text.id)
+        }
+        model.takeShares()
+        // Without images: into the outbox, as it was shared.
+        #expect(!queue.entries.contains { $0.id == text.id })
+        let kept = try #require(model.notifier.outbox.entries.first { $0.commandID == text.id })
+        #expect(kept.summary == OutboxEntry.sharedSummary && kept.created == text.created)
+        // For a Mac no longer paired: kept as a failure, until discarded.
+        #expect(model.failedShares.contains { $0.id == orphan.id && $0.failure != nil })
+        model.discardShare(orphan.id)
+        #expect(!queue.entries.contains { $0.id == orphan.id } && !model.failedShares.contains { $0.id == orphan.id })
+    }
 }

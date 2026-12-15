@@ -1,10 +1,12 @@
 import Foundation
 
-/// What the share extension sends to a session (docs/spec/07-ios-app.md#targets): text and
-/// links go into the device outbox as an instruction; one with images, which go only over a
-/// channel, waits here with its images until the app has a channel to that Mac, uploads
-/// them and sends it.
+/// What the share extension sends to a session (docs/spec/07-ios-app.md#share-extension):
+/// text, links and images, waiting in the share extension's own group until the app takes
+/// it. Without images the app moves it into the device outbox; with images, which go only
+/// over a channel, it waits here until the app has a channel to that Mac, uploads them and
+/// sends it.
 public struct SharedInstruction: Codable, Sendable, Identifiable, Equatable {
+    /// Also the instruction's `command_id`.
     public var id: String
     /// The host's id.
     public var host: String
@@ -14,19 +16,36 @@ public struct SharedInstruction: Codable, Sendable, Identifiable, Equatable {
     public var images: [SharedImage]
     /// When it was shared, ms since the Unix epoch.
     public var created: Int64
+    /// The uploads it was handed to a channel with: from then on it is only ever sent again
+    /// with these, so the Mac answers it as it did.
+    public var sent: [String]?
+    /// Why it won't be sent: it stays, without its images, until the user discards it.
+    public var failure: String?
 
     public struct SharedImage: Codable, Sendable, Equatable {
         public var file: String
         public var mime: String
+        public var bytes: Int?
+
+        public init(file: String, mime: String, bytes: Int? = nil) {
+            self.file = file
+            self.mime = mime
+            self.bytes = bytes
+        }
     }
 }
 
-/// The instructions with images that wait for the app, in the App Group.
+/// The instructions shared to sessions, waiting for the app.
 public struct ShareQueue: Sendable {
     public let file: SharedFile<[SharedInstruction]>
     public let folder: URL
-    /// At most this many wait; the user sends or discards them in the app.
+    /// At most this many wait (failures included); the user sends or discards them in the app.
     public static let maxEntries = 20
+    /// The images of one share take at most this many bytes, prepared.
+    public static let maxBytes = 40 * 1024 * 1024
+    /// An image file no entry names (a share extension that ended while it worked) goes
+    /// this long after it was written (ms).
+    public static let strayAfter: Int64 = 3600 * 1000
 
     public init(directory: URL) {
         file = SharedFile(url: directory.appending(path: "shared.json"))
@@ -47,26 +66,40 @@ public struct ShareQueue: Sendable {
         }
     }
 
-    /// Keeps an instruction with its prepared images.
-    @discardableResult
-    public func add(
-        host: String, session: String, text: String, images: [PreparedImage], nowMS: Int64 = Date.now.unixMilliseconds
-    ) throws(Failure) -> SharedInstruction {
-        let id = UUIDv7.make()
-        var stored: [SharedInstruction.SharedImage] = []
+    /// Writes one prepared image to the folder, before its instruction is kept: one at a
+    /// time, so that no more than one is held in memory.
+    public func stage(_ image: PreparedImage) throws(Failure) -> SharedInstruction.SharedImage {
+        let name = UUIDv7.make()
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            for (i, image) in images.prefix(AttachmentTransfer.maxPerMessage).enumerated() {
-                let name = "\(id)-\(i)"
-                #if os(iOS)
-                try image.data.write(to: folder.appending(path: name), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-                #else
-                try image.data.write(to: folder.appending(path: name), options: .atomic)
-                #endif
-                stored.append(.init(file: name, mime: image.mime))
-            }
-            let entry = SharedInstruction(
-                id: id, host: host, session: session, text: text, images: stored, created: nowMS)
+            #if os(iOS)
+            try image.data.write(to: folder.appending(path: name), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            #else
+            try image.data.write(to: folder.appending(path: name), options: .atomic)
+            #endif
+        } catch {
+            throw .unwritable(String(describing: error))
+        }
+        return .init(file: name, mime: image.mime, bytes: image.data.count)
+    }
+
+    /// Staged images not kept after all (the share was cancelled) go.
+    public func unstage(_ images: [SharedInstruction.SharedImage]) {
+        for image in images where !image.file.contains("/") {
+            try? FileManager.default.removeItem(at: folder.appending(path: image.file))
+        }
+    }
+
+    /// Keeps an instruction with its staged images. They go if it can't be kept.
+    @discardableResult
+    public func add(
+        host: String, session: String, text: String, staged: [SharedInstruction.SharedImage],
+        nowMS: Int64 = Date.now.unixMilliseconds
+    ) throws(Failure) -> SharedInstruction {
+        let entry = SharedInstruction(
+            id: UUIDv7.make(), host: host, session: session, text: text,
+            images: Array(staged.prefix(AttachmentTransfer.maxPerMessage)), created: nowMS)
+        do {
             try file.update(initial: []) { list in
                 guard list.count < Self.maxEntries else { throw Failure.full }
                 list.append(entry)
@@ -74,10 +107,25 @@ public struct ShareQueue: Sendable {
             }
             return entry
         } catch {
-            for image in stored { try? FileManager.default.removeItem(at: folder.appending(path: image.file)) }
+            unstage(staged)
             if let failure = error as? Failure { throw failure }
             throw .unwritable(String(describing: error))
         }
+    }
+
+    /// Keeps an instruction with its prepared images (staged one by one).
+    @discardableResult
+    public func add(
+        host: String, session: String, text: String, images: [PreparedImage], nowMS: Int64 = Date.now.unixMilliseconds
+    ) throws(Failure) -> SharedInstruction {
+        var staged: [SharedInstruction.SharedImage] = []
+        do {
+            for image in images.prefix(AttachmentTransfer.maxPerMessage) { staged.append(try stage(image)) }
+        } catch {
+            unstage(staged)
+            throw error
+        }
+        return try add(host: host, session: session, text: text, staged: staged, nowMS: nowMS)
     }
 
     /// The bytes of one of its images.
@@ -86,14 +134,50 @@ public struct ShareQueue: Sendable {
         return try? Data(contentsOf: folder.appending(path: image.file))
     }
 
+    /// Notes the uploads it is about to be handed to a channel with, before it is: false if
+    /// that couldn't be stored (then it isn't sent now). Uploads noted before stay.
+    public func sending(_ id: String, with uploads: [String]) -> Bool {
+        let stored = try? file.update(initial: []) { list -> (save: Bool, result: Bool) in
+            guard let i = list.firstIndex(where: { $0.id == id }), list[i].failure == nil else { return (false, false) }
+            if list[i].sent != nil { return (false, true) }
+            list[i].sent = uploads
+            return (true, true)
+        }
+        return stored == true
+    }
+
+    /// It won't be sent: its images go, and it stays with `why` until it is discarded.
+    public func fail(_ id: String, why: String) {
+        let failed = try? file.update(initial: []) { list -> (save: Bool, result: SharedInstruction?) in
+            guard let i = list.firstIndex(where: { $0.id == id }), list[i].failure == nil else { return (false, nil) }
+            let before = list[i]
+            list[i].failure = why
+            list[i].images = []
+            return (true, before)
+        }
+        unstage((failed ?? nil)?.images ?? [])
+    }
+
     /// Sent, or discarded: it goes, with its images.
     public func remove(_ id: String) {
         let removed = try? file.update(initial: []) { list -> (save: Bool, result: SharedInstruction?) in
             guard let i = list.firstIndex(where: { $0.id == id }) else { return (false, nil) }
             return (true, list.remove(at: i))
         }
-        for image in (removed ?? nil)?.images ?? [] {
-            try? FileManager.default.removeItem(at: folder.appending(path: image.file))
+        unstage((removed ?? nil)?.images ?? [])
+    }
+
+    /// Image files no entry names, written more than `strayAfter` ago, go.
+    public func sweep(nowMS: Int64 = Date.now.unixMilliseconds) {
+        guard let list = try? file.update(initial: [], { list in (false, list) }) else { return }
+        let named = Set(list.flatMap { $0.images.map(\.file) })
+        let files = (try? FileManager.default.contentsOfDirectory(
+            at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        for url in files where !named.contains(url.lastPathComponent) {
+            let written = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+            if let written, nowMS - written.unixMilliseconds > Self.strayAfter {
+                try? FileManager.default.removeItem(at: url)
+            }
         }
     }
 }

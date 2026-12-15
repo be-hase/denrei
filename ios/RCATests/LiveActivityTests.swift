@@ -26,6 +26,34 @@ struct LiveActivityAppTests {
         #expect(model.currentTool == nil)
     }
 
+    @Test func pairedAgainEachActivityIsGivenAgainAndOldEndsAreLetGo() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "rca-live-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var a = LiveActivities.Record(activity: "A", host: "h", session: "s", ref: "r1")
+        a.refTaken = true
+        a.gen = 4
+        a.acked = 4
+        a.commandID = "cmd-a"
+        a.tokenCommandIDs = ["cmd-old", "cmd-a"]
+        var old = LiveActivities.Record(activity: "B", host: "h", session: "t")
+        old.ending = true
+        old.endedAt = unixNow() - LiveActivities.endFor - 60
+        try JSONEncoder().encode(["A": a, "B": old]).write(to: dir.appending(path: "live-activities.json"))
+        let live = LiveActivities(directory: dir)
+        // A late refusal of an earlier token's command still ends it.
+        #expect(live.late(CommandResult(commandID: "cmd-old", ok: false, code: "busy", message: nil), host: "h"))
+        #expect(live.records["A"] != nil, "not an end")
+        live.pairedAgain(host: "h")
+        let again = try #require(live.records["A"])
+        #expect(again.pending && again.acked == 0 && again.address == nil && again.commandID == nil)
+        #expect(again.refTaken == true && again.ref == "r1", "the reference the host took isn't sent again")
+        // An end the host hasn't taken in 8 hours is let go.
+        #expect(live.records["B"] == nil)
+        #expect(live.late(CommandResult(commandID: "cmd-old", ok: false, code: "ended", message: nil), host: "h"))
+        #expect(live.records["A"] == nil)
+    }
+
     @Test func aSealedResultAfterCatchingUpGoesToItsActivity() throws {
         let dir = FileManager.default.temporaryDirectory.appending(path: "rca-live-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

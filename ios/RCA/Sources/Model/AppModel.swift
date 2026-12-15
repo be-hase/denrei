@@ -26,6 +26,8 @@ final class AppModel: PushHosts {
     let internet: InternetPath?
     /// The Live Activities of this device's sessions.
     let liveActivities = LiveActivities()
+    /// Instructions shared from other apps that won't be sent, until discarded.
+    var failedShares: [SharedInstruction] = []
 
     private var keys: DeviceKeys?
     private var active = false
@@ -206,6 +208,8 @@ final class AppModel: PushHosts {
             throw SaveFailed()
         }
         old?.stop()
+        // Paired again: the Mac forgot this device's activities, which are given again.
+        if old != nil { liveActivities.pairedAgain(host: connection.id) }
         openHost = connection.id
         notifier.paired()
         if active { connection.start() }
@@ -233,6 +237,8 @@ final class AppModel: PushHosts {
         connection.unansweredLaunch = nil
         connection.settledLaunch = nil
         connection.forgetLaunches()
+        // What was shared to it won't go.
+        shareSessions()
     }
 
     private func connection(for host: PairedHost, keys: DeviceKeys) -> HostConnection {
@@ -267,6 +273,7 @@ final class AppModel: PushHosts {
         }
         connection.sharedNotSent = { [weak self, id = connection.id] session, text in
             guard let self else { return }
+            failedShares = SharedPaths.shares.entries.filter { $0.failure != nil }
             Task { await self.notifier.tell(text, opening: OpenTarget(host: id, session: session)) }
         }
         connection.addressesAcked = { [weak self, weak connection] acks in

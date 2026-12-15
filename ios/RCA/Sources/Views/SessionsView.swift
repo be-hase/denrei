@@ -45,6 +45,7 @@ struct SessionsView: View {
                 }
             }
             OutboxSection(host: host)
+            FailedSharesSection(host: host.id)
             if !host.hostNotices.isEmpty {
                 Section("From the Mac") {
                     ForEach(host.hostNotices) { notice in

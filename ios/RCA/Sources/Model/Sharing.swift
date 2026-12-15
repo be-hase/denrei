@@ -2,15 +2,15 @@ import Foundation
 import RCAKit
 import WidgetKit
 
-// What the app shares with its extensions: the sessions it last saw (for the share
-// extension's list and the attention widget), and the instructions with images the share
-// extension left for it to send.
+// What the app shares with its extensions, each in a group of its own: the sessions that
+// need you (for the attention widget), and the sessions to share to with how to prepare
+// images (for the share extension). And what the share extension left for it to send.
 
 extension AppModel {
-    /// Writes the sessions for the extensions when they changed, and sends what was shared
-    /// to a Mac that is online.
+    /// Writes the sessions for the extensions when they changed, takes what was shared, and
+    /// sends it to a Mac that is online.
     func shareSessions() {
-        let file = SharedFile<SharedSessions>(url: SharedPaths.sessions)
+        let file = SharedFile<SharedSessions>(url: SharedPaths.destinations)
         let before = file.read()
         let current = SharedSessions(
             hosts: hosts.map { connection in
@@ -38,18 +38,71 @@ extension AppModel {
                         })
             },
             updated: Date.now.unixMilliseconds)
-        if before?.hosts != current.hosts {
+        if before?.hosts != current.hosts { Self.write(current, to: file) }
+        // The widget gets the sessions that need you, and nothing else.
+        let attention = SharedSessions(
+            hosts: current.hosts.map { SharedSessions.Host(id: $0.id, name: $0.name, sessions: $0.sessions.filter(\.needsYou)) },
+            updated: current.updated)
+        let widget = SharedFile<SharedSessions>(url: SharedPaths.attention)
+        if widget.read()?.hosts != attention.hosts, Self.write(attention, to: widget) {
+            WidgetCenter.shared.reloadAllTimelines()
+        }
+        let defaults = SharedPaths.shareDefaults
+        defaults.set(Settings.shared.imageLongEdge, forKey: "imageLongEdge")
+        defaults.set(Settings.shared.imageFormat.rawValue, forKey: "imageFormat")
+        takeShares()
+        for connection in hosts where connection.state == .online { connection.sendShared() }
+    }
+
+    @discardableResult
+    private static func write(_ value: SharedSessions, to file: SharedFile<SharedSessions>) -> Bool {
+        do {
+            try file.update(initial: value) { stored in
+                stored = value
+                return (true, ())
+            }
+            return true
+        } catch {
+            Log.shared.add("cannot share the session list: \(error)")
+            return false
+        }
+    }
+
+    /// Takes what the share extension left: an instruction without images goes into the
+    /// device outbox (as it was shared, with its id as its `command_id`), and one for a Mac
+    /// no longer paired fails. Image files nothing names any more go.
+    func takeShares() {
+        let queue = SharedPaths.shares
+        for entry in queue.entries where entry.failure == nil {
+            guard let connection = host(entry.host) else {
+                Log.shared.add("shared instruction: its Mac is no longer paired")
+                queue.fail(entry.id, why: String(localized: "Its Mac is no longer paired."))
+                continue
+            }
+            guard entry.images.isEmpty, entry.sent == nil else { continue }
             do {
-                try file.update(initial: current) { value in
-                    value = current
-                    return (true, ())
-                }
-                WidgetCenter.shared.reloadAllTimelines()
+                let command = Command(
+                    .promptSend(session: entry.session, text: entry.text), id: entry.id, commandID: entry.id,
+                    sentAt: Date(timeIntervalSince1970: TimeInterval(entry.created) / 1000))
+                let kept = try OutboxEntry(
+                    command: command, host: entry.host, session: entry.session, summary: OutboxEntry.sharedSummary)
+                // Already there (taken before, and not removed here then): the same.
+                _ = try notifier.outbox.add(kept)
+                queue.remove(entry.id)
+                connection.flushOutbox()
             } catch {
-                Log.shared.add("cannot share the session list: \(error)")
+                // The outbox is full or can't be written: it waits here.
+                Log.shared.add("shared instruction: not taken yet: \(error)")
             }
         }
-        for connection in hosts where connection.state == .online { connection.sendShared() }
+        queue.sweep()
+        failedShares = queue.entries.filter { $0.failure != nil }
+    }
+
+    /// A shared instruction that wasn't sent, discarded by the user.
+    func discardShare(_ id: String) {
+        SharedPaths.shares.remove(id)
+        failedShares.removeAll { $0.id == id }
     }
 }
 
@@ -58,10 +111,12 @@ extension HostConnection {
     /// uploaded, then the instruction goes with the shared entry's id as its command id, so
     /// sending it again runs it once. Its `sent_at` is when it was shared: the Mac refuses it
     /// if the session's remote control was turned on again since, or if it is more than 10
-    /// minutes old (one that old isn't even uploaded). One that doesn't go is told.
+    /// minutes old (one that old isn't even uploaded). The uploads it goes with are stored
+    /// with it before it is handed to the channel, so it is only ever sent again as it was.
+    /// One that doesn't go stays as a failure until the user discards it.
     func sendShared() {
         let queue = SharedPaths.shares
-        let waiting = queue.entries.filter { $0.host == id }
+        let waiting = queue.entries.filter { $0.host == id && $0.failure == nil && (!$0.images.isEmpty || $0.sent != nil) }
         guard state == .online, !waiting.isEmpty, !sharing else { return }
         sharing = true
         Task {
@@ -70,7 +125,7 @@ extension HostConnection {
                 guard state == .online else { return }
                 do {
                     var ids: [String] = []
-                    if let sent = Self.sharedSent[entry.id] {
+                    if let sent = entry.sent {
                         // Sent before, perhaps run: the same again, which the Mac answers as it
                         // did (its uploads aren't made again).
                         ids = sent
@@ -86,13 +141,17 @@ extension HostConnection {
                             let attachment = try await upload(prepared) { _ in }
                             if !ids.contains(attachment.id) { ids.append(attachment.id) }
                         }
+                        guard queue.sending(entry.id, with: ids) else {
+                            Log.shared.add("shared instruction: cannot note its uploads; not sent yet")
+                            return
+                        }
+                        // Noted by another attempt first: those go.
+                        ids = queue.entries.first { $0.id == entry.id }?.sent ?? ids
                     }
                     try await send(
                         .promptSend(session: entry.session, text: entry.text, attachments: ids),
-                        commandID: entry.id, sentAt: Date(timeIntervalSince1970: TimeInterval(entry.created) / 1000),
-                        handedOff: { [ids] in Self.sharedSent[entry.id] = ids })
+                        commandID: entry.id, sentAt: Date(timeIntervalSince1970: TimeInterval(entry.created) / 1000))
                     queue.remove(entry.id)
-                    Self.sharedSent[entry.id] = nil
                     // Sent from here: the session shows on the Lock Screen.
                     if let model = sessions[entry.session] { promptSentHere?(model) }
                 } catch let failed as CommandFailed {
@@ -111,21 +170,10 @@ extension HostConnection {
         }
     }
 
-    /// Shared instructions handed to a channel, with the uploads they named, across
-    /// restarts of the app (the latest 50).
-    private static var sharedSent: [String: [String]] {
-        get { (UserDefaults.standard.dictionary(forKey: "sharesSent") as? [String: [String]]) ?? [:] }
-        set {
-            let latest = newValue.keys.sorted().suffix(50)
-            UserDefaults.standard.set(newValue.filter { latest.contains($0.key) }, forKey: "sharesSent")
-        }
-    }
-
-    /// A shared instruction that won't go: it leaves the queue, and the session and a
-    /// notification say so.
+    /// A shared instruction that won't go: it stays as a failure (without its images) until
+    /// it is discarded, and the session and a notification say so.
     private func sharedRefused(_ entry: SharedInstruction, _ why: String) {
-        SharedPaths.shares.remove(entry.id)
-        Self.sharedSent[entry.id] = nil
+        SharedPaths.shares.fail(entry.id, why: why)
         let text = String(localized: "A shared instruction wasn't sent: \(why)")
         sessions[entry.session]?.localNotice(text, level: .warn)
         sharedNotSent?(entry.session, text)

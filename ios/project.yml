@@ -71,6 +71,8 @@ targets:
         # Shared with the extensions (Config/Base.xcconfig).
         RCAAppGroup: $(RCA_APP_GROUP)
         RCAKeychainGroup: $(RCA_KEYCHAIN_GROUP)
+        RCAWidgetGroup: $(RCA_WIDGET_GROUP)
+        RCAShareGroup: $(RCA_SHARE_GROUP)
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
   # Opens and checks each alert, and builds the notification (docs/spec/08-notifications.md).
@@ -153,8 +155,8 @@ targets:
         CFBundleDisplayName: rca
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        RCAAppGroup: $(RCA_APP_GROUP)
-        RCAKeychainGroup: $(RCA_KEYCHAIN_GROUP)
+        # Its own group only: no keys, hosts or notification data.
+        RCAWidgetGroup: $(RCA_WIDGET_GROUP)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
   # Text, links and images shared to a session from other apps.
@@ -178,8 +180,8 @@ targets:
         CFBundleDisplayName: rca
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        RCAAppGroup: $(RCA_APP_GROUP)
-        RCAKeychainGroup: $(RCA_KEYCHAIN_GROUP)
+        # Its own group only: no keys, hosts or notification data.
+        RCAShareGroup: $(RCA_SHARE_GROUP)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.share-services
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController

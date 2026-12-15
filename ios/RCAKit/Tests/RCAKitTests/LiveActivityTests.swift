@@ -106,4 +106,36 @@ import Testing
         let files = try FileManager.default.contentsOfDirectory(atPath: queue.folder.path(percentEncoded: false))
         #expect(files.count == ShareQueue.maxEntries)
     }
+
+    @Test func aSharedInstructionIsSentAgainAsItWasOrKeptAsAFailure() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "rca-share-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let queue = ShareQueue(directory: dir)
+        let image = PreparedImage(data: Data([1, 2, 3]), mime: "image/png", width: 1, height: 1)
+        let staged = try queue.stage(image)
+        #expect(staged.bytes == 3)
+        let entry = try queue.add(host: "h", session: "s", text: "", staged: [staged])
+        // The uploads it goes with are noted once: a later attempt keeps the first.
+        #expect(queue.sending(entry.id, with: ["a1"]))
+        #expect(queue.sending(entry.id, with: ["a2"]))
+        #expect(queue.entries.first?.sent == ["a1"])
+        #expect(!queue.sending("unknown", with: ["a1"]))
+        // A failure stays, without its images, until it is discarded.
+        queue.fail(entry.id, why: "refused")
+        #expect(queue.entries.first?.failure == "refused" && queue.entries.first?.images.isEmpty == true)
+        #expect(queue.data(of: staged) == nil)
+        #expect(!queue.sending(entry.id, with: ["a3"]))
+        queue.remove(entry.id)
+        #expect(queue.entries.isEmpty)
+        // An image no entry names goes once it is old, not before.
+        let stray = try queue.stage(image)
+        queue.sweep()
+        #expect(queue.data(of: stray) != nil)
+        queue.sweep(nowMS: Date.now.unixMilliseconds + ShareQueue.strayAfter + 60_000)
+        #expect(queue.data(of: stray) == nil)
+        // A cancelled share's staged images go at once.
+        let cancelled = try queue.stage(image)
+        queue.unstage([cancelled])
+        #expect(queue.data(of: cancelled) == nil)
+    }
 }

@@ -328,9 +328,12 @@ final class PushService {
               let token = registration.startToken,
               let (parent, _) = registration.currentBinding(owner: keys.signer.publicKey, now: now)
         else { return }
+        if let wait = childBindWait(now: now) {
+            startBinds.tried(now: now, delay: PushSchedule.bindDelay, retryAfter: wait)
+            return
+        }
         do {
-            let binding = try await gateway.bindChild(
-                token: token, app: ChildBinding.start, parent: parent, owner: keys.signer, t: now)
+            let binding = try await childBind(gateway, token: token, app: ChildBinding.start, parent: parent, keys: keys, now: now)
             guard registration.startToken == token else { return }
             try registration.accept(startBinding: binding, owner: keys.signer.publicKey, now: unixNow())
             startBinds = PushSchedule()
@@ -350,9 +353,47 @@ final class PushService {
         guard let (parent, _) = registration.currentBinding(owner: keys.signer.publicKey, now: now) else {
             throw ConnectionError.unexpected("not bound at the gateway yet")
         }
-        let binding = try await gateway.bindChild(
-            token: token, app: ChildBinding.activity, parent: parent, owner: keys.signer, t: now)
+        if let wait = childBindWait(now: now) { throw GatewayError.rateLimited(retryAfter: wait) }
+        let binding = try await childBind(gateway, token: token, app: ChildBinding.activity, parent: parent, keys: keys, now: now)
         return (binding, parent.sig)
+    }
+
+    /// Asks for a child binding; a `Retry-After` holds back every child binding under the
+    /// same parent token (the gateway counts them together), across restarts of the app.
+    private func childBind(
+        _ gateway: GatewayClient, token: String, app: String, parent: Signed, keys: DeviceKeys, now: UInt64
+    ) async throws -> Signed {
+        do {
+            return try await gateway.bindChild(token: token, app: app, parent: parent, owner: keys.signer, t: now)
+        } catch {
+            if let after = error.retryAfter, let parentToken = registration.token {
+                let until = unixNow() + after
+                let stored = Self.childBindAfter
+                if stored?.token != parentToken || (stored?.until ?? 0) < until {
+                    Self.childBindAfter = (parentToken, until)
+                }
+            }
+            throw error
+        }
+    }
+
+    /// Seconds until child bindings may be asked for again under the current parent token.
+    private func childBindWait(now: UInt64) -> UInt64? {
+        guard let stored = Self.childBindAfter, stored.token == registration.token, stored.until > now else { return nil }
+        return stored.until - now
+    }
+
+    private static var childBindAfter: (token: String, until: UInt64)? {
+        get {
+            guard let stored = UserDefaults.standard.dictionary(forKey: "childBindAfter"),
+                  let token = stored["token"] as? String, let until = (stored["until"] as? NSNumber)?.uint64Value
+            else { return nil }
+            return (token, until)
+        }
+        set {
+            UserDefaults.standard.set(
+                newValue.map { ["token": $0.token, "until": NSNumber(value: $0.until)] }, forKey: "childBindAfter")
+        }
     }
 
     /// Whether `binding` (an activity's, made under the binding signed `parent`) is still
@@ -379,11 +420,11 @@ final class PushService {
 
     /// Posts a sealed message to a host (`liveactivity.token` or `.end`, a Stop), from the
     /// foreground or the background (short timeouts).
-    func post(sealed message: Data, to connection: HostConnection, keys: DeviceKeys) async -> Sent {
+    func post(sealed message: Data, to connection: HostConnection, keys: DeviceKeys, urgent: Bool) async -> Sent {
         guard let quick else { return .noAddress }
         let body: PushBody
         do {
-            body = try SealedPush.toHost(message, host: connection.host, keys: keys, urgent: false)
+            body = try SealedPush.toHost(message, host: connection.host, keys: keys, urgent: urgent)
         } catch .noAddress {
             return .noAddress
         } catch {

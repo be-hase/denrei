@@ -10,10 +10,15 @@ CODE_SIGN_STYLE = Automatic
 RCA_GATEWAY_URL_SANDBOX = https:/$()/gateway-sandbox.example.invalid
 RCA_GATEWAY_URL_PRODUCTION = https:/$()/gateway.example.invalid
 
-// Shared by the app and its extensions (docs/spec/07-ios-app.md#targets): the App Group
-// (the hosts, the device outbox, the replay guard and the verified alerts) and the keychain
-// access group (the device keys).
+// Shared by the app and its notification extensions (docs/spec/07-ios-app.md#targets): the
+// App Group (the hosts, the device outbox, the replay guard and the verified alerts) and the
+// keychain access group (the device keys).
 RCA_APP_GROUP = group.$(RCA_BUNDLE_PREFIX)
 RCA_KEYCHAIN_GROUP = $(AppIdentifierPrefix)$(RCA_BUNDLE_PREFIX).shared
+// The app and its widgets only (what the attention widget shows), and the app and its share
+// extension only (where to share to, and what was shared): neither extension can read the
+// other's files, the device keys or the notification data.
+RCA_WIDGET_GROUP = group.$(RCA_BUNDLE_PREFIX).widget
+RCA_SHARE_GROUP = group.$(RCA_BUNDLE_PREFIX).share
 
 #include? "Local.xcconfig"

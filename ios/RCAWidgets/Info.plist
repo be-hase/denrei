@@ -25,9 +25,7 @@
 		<key>NSExtensionPointIdentifier</key>
 		<string>com.apple.widgetkit-extension</string>
 	</dict>
-	<key>RCAAppGroup</key>
-	<string>$(RCA_APP_GROUP)</string>
-	<key>RCAKeychainGroup</key>
-	<string>$(RCA_KEYCHAIN_GROUP)</string>
+	<key>RCAWidgetGroup</key>
+	<string>$(RCA_WIDGET_GROUP)</string>
 </dict>
 </plist>

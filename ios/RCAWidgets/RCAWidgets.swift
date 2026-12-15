@@ -182,6 +182,9 @@ struct AttentionEntry: TimelineEntry {
     var first: (host: String, session: String, name: String)?
     /// When the app last saw the sessions.
     var seen: Date?
+    /// What the app last saw could be read (unlocked since the phone started, and written
+    /// at least once).
+    var available = true
 }
 
 struct AttentionProvider: TimelineProvider {
@@ -194,13 +197,15 @@ struct AttentionProvider: TimelineProvider {
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<AttentionEntry>) -> Void) {
-        // The app reloads it when what it saw changes.
-        completion(Timeline(entries: [Self.entry()], policy: .never))
+        // The app reloads it when what it saw changes; one that couldn't be read is read
+        // again later.
+        let entry = Self.entry()
+        completion(Timeline(entries: [entry], policy: entry.available ? .never : .after(.now.addingTimeInterval(15 * 60))))
     }
 
     static func entry() -> AttentionEntry {
-        guard let shared = SharedFile<SharedSessions>(url: SharedPaths.sessions).read() else {
-            return AttentionEntry(date: .now, count: 0, first: nil, seen: nil)
+        guard let shared = SharedFile<SharedSessions>(url: SharedPaths.attention).read() else {
+            return AttentionEntry(date: .now, count: 0, first: nil, seen: nil, available: false)
         }
         let first = shared.hosts.lazy.flatMap { host in host.sessions.lazy.map { (host, $0) } }
             .first { $0.1.needsYou }
@@ -218,6 +223,20 @@ struct AttentionView: View {
     @Environment(\.widgetFamily) private var family
 
     var body: some View {
+        if !entry.available {
+            VStack(alignment: .leading, spacing: 4) {
+                Label("Unavailable", systemImage: "questionmark.circle").font(.caption).foregroundStyle(.secondary)
+                if family != .accessoryCircular {
+                    Text("Open rca to update.").font(.caption)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        } else {
+            counts
+        }
+    }
+
+    @ViewBuilder private var counts: some View {
         switch family {
         case .accessoryCircular:
             Gauge(value: Double(min(entry.count, 9)), in: 0...9) {

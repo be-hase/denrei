@@ -182,7 +182,7 @@ Everything can be built from this repository. A self-built iOS app is a differen
 
 ### Apple Developer setup (once)
 
-1. Create App IDs for the iOS app (for example `com.example.rca`) with Push Notifications, App Groups (`group.com.example.rca`) and Keychain Sharing, and for its extensions: `.NotificationService`, `.NotificationContent`, `.Share` and `.Widgets`. Create an App ID for the Mac app (for example `com.example.rca.mac`) with Push Notifications.
+1. Create App IDs for the iOS app (for example `com.example.rca`) with Push Notifications, App Groups (`group.com.example.rca`, `group.com.example.rca.widget` and `group.com.example.rca.share`) and Keychain Sharing, and for its extensions: `.NotificationService` and `.NotificationContent` (the first App Group and Keychain Sharing), `.Widgets` (the `.widget` group only) and `.Share` (the `.share` group only). Create an App ID for the Mac app (for example `com.example.rca.mac`) with Push Notifications.
 2. Create an APNs authentication key (`.p8`). Note its Key ID and your Team ID.
 3. Put your bundle ID prefix, team, App Group and gateway URL in `ios/Config/Local.xcconfig` and `mac/Config/Local.xcconfig`. The files are in `.gitignore`; copy them from the `.example` files.
 
