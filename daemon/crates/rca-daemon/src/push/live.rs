@@ -43,7 +43,7 @@ const MAX_TEXT: usize = 40;
 /// The activity type's name.
 pub(crate) const ATTRIBUTES_TYPE: &str = "RCAActivityAttributes";
 /// Events read back from the log for a session's facts: the newest of those that matter.
-const FACTS_FROM_LOG: usize = 500;
+const FACTS_FROM_LOG: usize = 2000;
 /// Tries of a push the gateway couldn't be reached for.
 const UNREACHABLE_TRIES: u8 = 5;
 /// How far ahead of the clock an activity's push timestamps may run.
@@ -175,10 +175,16 @@ impl Facts {
     /// log) from the session as the engine has it, as of `now`.
     pub(crate) fn sync(&mut self, s: &LiveSession, now: u64) {
         if s.turn == TurnState::Idle {
-            if !self.idle {
+            // Not idle by the events, or idle after an earlier turn than the session's (a
+            // turn ran since whose events haven't come yet): newly idle.
+            let newer = self.turn_gen.is_some_and(|g| g != s.turn_gen);
+            if !self.idle || newer {
                 self.idle = true;
                 self.idle_since = now;
                 self.tools.clear();
+            }
+            if newer {
+                self.turn_gen = Some(s.turn_gen);
             }
         } else if self.turn_gen != Some(s.turn_gen) || self.idle {
             if self.turn_gen != Some(s.turn_gen) {
@@ -439,11 +445,9 @@ pub(crate) fn plan(
         });
     }
     // Less detail (the level went down) goes at once too.
-    let due = if last.content.dir.is_some() && content.dir.is_none() {
-        now
-    } else {
-        last.at + UPDATE_EVERY
-    };
+    let less = (last.content.dir.is_some() && content.dir.is_none())
+        || (last.content.tool.is_some() && content.tool.is_none() && content.dir.is_none());
+    let due = if less { now } else { last.at + UPDATE_EVERY };
     if now >= due {
         Step::Push(Push::Update {
             content: content.clone(),
@@ -621,6 +625,29 @@ impl Runtime {
     }
 }
 
+impl Runtime {
+    /// Takes in what went to an earlier address of the activity, as the task has it.
+    fn carry(&mut self, old: Sent) {
+        let mut urgent: Vec<u64> = old.urgent.iter().copied().collect();
+        let newer = match &self.last {
+            Some(last) => {
+                urgent.extend(last.urgent.iter().copied());
+                old.at > last.at
+            }
+            None => true,
+        };
+        urgent.sort_unstable();
+        urgent.dedup();
+        if newer {
+            self.last = Some(old);
+        }
+        if let Some(last) = &mut self.last {
+            last.urgent = urgent.into();
+            self.fresh = last.sig.as_deref() != Some(&self.sig);
+        }
+    }
+}
+
 /// A send, finished.
 struct Done {
     key: Key,
@@ -754,10 +781,14 @@ impl Live {
             keep.insert(k.clone());
             match self.runtime.get(&k) {
                 Some(r) if r.sig == address.sig => {}
-                // A new address: its content goes at once.
+                // A new address: its content goes at once. What went to the address before
+                // may not be kept yet (its result came before the new address): it counts.
                 _ => {
-                    self.runtime
-                        .insert(k, Runtime::new(rec, address.sig.clone()));
+                    let mut rt = Runtime::new(rec, address.sig.clone());
+                    if let Some(old) = self.runtime.remove(&k).and_then(|r| r.last) {
+                        rt.carry(old);
+                    }
+                    self.runtime.insert(k, rt);
                 }
             }
         }
@@ -781,24 +812,28 @@ impl Live {
         done: &tokio::sync::mpsc::UnboundedSender<Finished>,
     ) {
         let now = push.now();
-        let (ready, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.withdrawals)
-            .into_iter()
-            .partition(|rec| {
-                let k = key(rec);
-                !self.busy.contains(&k) && self.stamps.get(&k).is_none_or(|t| *t < now + MAX_AHEAD)
-            });
-        self.withdrawals = waiting;
-        if !self.withdrawals.is_empty() {
-            self.due(now + 1);
-        }
-        for rec in ready {
+        for rec in std::mem::take(&mut self.withdrawals) {
+            let k = key(&rec);
+            // One at a time, after what is on its way (another end of it included).
+            if self.busy.contains(&k) || self.stamps.get(&k).is_some_and(|t| *t >= now + MAX_AHEAD)
+            {
+                self.withdrawals.push(rec);
+                continue;
+            }
             let Some(address) = rec.address.clone() else {
                 continue;
             };
             if rec.expires <= now || rec.created_at + LIVE_LIFETIME <= now {
                 continue;
             }
-            let k = key(&rec);
+            // Ended meanwhile (by an end that was on its way): nothing more.
+            if push
+                .engine()
+                .live_activity(&rec.device_id, &rec.activity)
+                .is_none_or(|r| r.ended)
+            {
+                continue;
+            }
             let last = rec
                 .sent
                 .as_deref()
@@ -834,6 +869,9 @@ impl Live {
                 );
                 let _ = done.send(Finished::Withdrawn(k, result));
             });
+        }
+        if !self.withdrawals.is_empty() {
+            self.due(now + 1);
         }
     }
 

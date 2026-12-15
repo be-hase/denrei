@@ -31,6 +31,7 @@ import hashlib
 import http.server
 import json
 import os
+import re
 import secrets
 import sys
 import tempfile
@@ -100,6 +101,7 @@ class FakeGateway:
         self.bindings = {}  # sig -> body text
         self.inbox = []  # (app, token, APNs request)
         self.refused = []  # every refusal, which the daemon should never cause
+        self.stamps = {}  # token -> the latest timestamp pushed to it
         fake = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -155,6 +157,8 @@ class FakeGateway:
         binding, signed for by the owner."""
         token, app, parent, sig = req["token"], req["app"], req["parent"], req["sig"]
         t = unix_time(req, "t", "child")
+        if not isinstance(token, str) or not re.fullmatch(r"(?:[0-9a-f]{2}){16,256}", token):
+            raise Refused(400, "child.token: not a lowercase hex APNs token")
         if app not in CHILD_APPS:
             raise Refused(400, "child.app: not a Live Activity token")
         if not self.known(parent):
@@ -183,6 +187,8 @@ class FakeGateway:
     def push(self, req):
         address, request = req["address"], req["request"]
         a = json.loads(unb64(address["body"]))
+        for key in ("gen", "expires"):
+            unix_time(a, key, "address")
         binding = a["binding"]
         if not self.known(binding):
             raise Refused(403, "unknown binding")
@@ -255,6 +261,11 @@ class FakeGateway:
         apns = {"push-type": "liveactivity", "priority": priority, "topic": f"{TOPIC}.push-type.liveactivity",
                 "expires": expires, "payload": payload}
         with self.lock:
+            # Not the gateway's check but ActivityKit's: an activity takes only content newer
+            # than what it shows, so the daemon's pushes to one token go with later timestamps.
+            if p["timestamp"] <= self.stamps.get(bind["token"], -1):
+                raise Refused(409, "request.payload.timestamp: not later than the last one to this token")
+            self.stamps[bind["token"]] = p["timestamp"]
             self.inbox.append((app, bind["token"], apns))
             self.lock.notify_all()
         return 200, {"ok": True}

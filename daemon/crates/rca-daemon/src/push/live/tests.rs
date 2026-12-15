@@ -139,6 +139,19 @@ fn facts_missing_from_the_events_are_taken_from_the_session() {
     assert_eq!(f.turn_started, T - 30);
     f.sync(&session(TurnState::Idle, None), T + 10);
     assert_eq!((f.idle, f.idle_since), (true, T + 10));
+    f.sync(&session(TurnState::Idle, None), T + 20);
+    assert_eq!(f.idle_since, T + 10);
+    // Idle after a turn whose events haven't come yet: newly idle.
+    let later = LiveSession {
+        turn_gen: 13,
+        ..session(TurnState::Idle, None)
+    };
+    f.sync(&later, T + 4000);
+    assert_eq!((f.idle_since, f.turn_gen), (T + 4000, Some(13)));
+    // Its events, when they come, say when.
+    f.fold(&turn(10, T + 3990, TurnState::Running, 13));
+    f.fold(&turn(11, T + 3995, TurnState::Idle, 13));
+    assert_eq!((f.idle, f.idle_since), (true, T + 3995));
 }
 
 #[test]
@@ -1077,4 +1090,41 @@ async fn the_compact_read_of_the_log_gives_the_same_facts() {
     assert_eq!(compact, full);
     assert_eq!(compact.tool(), Some("Bash"));
     assert!(compact.turn_gen.is_some() && compact.approval_at > 0 && compact.connected_at > 0);
+}
+
+#[test]
+fn a_new_address_keeps_what_went_to_the_one_before() {
+    let mut kept = sent(content(LiveState::Running, T), T);
+    kept.urgent = VecDeque::from([T - 10]);
+    kept.sig = Some("a".into());
+    let rec = LiveRec {
+        device_id: "d".into(),
+        activity: "A".into(),
+        session_id: S.into(),
+        address: None,
+        generation: 2,
+        expires: T + 3600,
+        replaced: false,
+        ended: false,
+        sent: Some(serde_json::to_string(&kept).unwrap()),
+        created_at: T,
+    };
+    let mut rt = Runtime::new(&rec, "b".into());
+    assert!(rt.fresh);
+    // A priority-10 update to "a" whose result came before "b" was kept.
+    let mut newer = sent(content(LiveState::NeedsYou, T + 5), T + 5);
+    newer.urgent = VecDeque::from([T - 10, T + 5]);
+    newer.sig = Some("a".into());
+    rt.carry(newer.clone());
+    let last = rt.last.as_ref().unwrap();
+    assert_eq!((&last.content, last.at), (&newer.content, T + 5));
+    assert_eq!(last.urgent, VecDeque::from([T - 10, T + 5]));
+    assert!(rt.fresh);
+    // An older one only adds its budget.
+    let mut older = sent(content(LiveState::Idle, T - 100), T - 100);
+    older.urgent = VecDeque::from([T - 200]);
+    rt.carry(older);
+    let last = rt.last.as_ref().unwrap();
+    assert_eq!(last.at, T + 5);
+    assert_eq!(last.urgent, VecDeque::from([T - 200, T - 10, T + 5]));
 }
