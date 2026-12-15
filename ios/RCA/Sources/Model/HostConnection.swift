@@ -794,6 +794,8 @@ final class HostConnection: Identifiable {
     /// The reason of a failed launch was shown, or dismissed.
     func sawFailure(_ id: String) {
         unseenFailures.remove(id)
+        // Seen: a replay of its failure (a cold start) doesn't bring it back.
+        startedHere.removeAll { $0 == id }
     }
 
     private func lateLaunchResult(_ r: CommandResult) {

@@ -136,6 +136,9 @@ struct LaunchTests {
         #expect(host.launches["k7"]?.state == .failed && host.unseenFailures == ["k7"])
         host.sawFailure("k7")
         #expect(host.unseenFailures.isEmpty)
+        // Seen, so its failure told again (a replay after a cold start) isn't unseen again.
+        try await host.end(launch: "k7")
+        #expect(host.unseenFailures.isEmpty)
         try await host.end(session: "claude:n")
         #expect(daemon.commands(on: 0, op: "session.end").last?["s"] == .string("claude:n"))
     }
