@@ -159,10 +159,18 @@ struct NewSessionView: View {
                     worktree = false
                 }
             }
-            .alert("Couldn't launch", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+            // A refusal is kept on the host until acknowledged here, so a sheet closed by the
+            // lock (or the app ended) shows it again when opened.
+            .alert("Couldn't launch", isPresented: Binding(
+                get: { error != nil || host.settledLaunch?.refusal != nil },
+                set: {
+                    guard !$0 else { return }
+                    if error == nil { host.settledLaunch = nil }
+                    error = nil
+                })) {
                 Button("OK") {}
             } message: {
-                Text(error ?? "")
+                Text(error ?? host.settledLaunch?.refusal ?? "")
             }
         }
     }
@@ -277,13 +285,13 @@ struct NewSessionView: View {
             dismiss()
             launched(id)
         } catch let failed as HostConnection.CommandFailed {
-            if host.settledLaunch?.commandID == attempt.commandID { host.settledLaunch = nil }
             // Refused: the Mac keeps that answer for this command id, so a new try is a new one.
             if host.unansweredLaunch == attempt {
                 host.unansweredLaunch = nil
                 restore(attempt)
             }
-            error = LaunchRefusal.text(failed)
+            host.settledLaunch = SettledLaunch(
+                commandID: attempt.commandID, refusal: LaunchRefusal.text(failed), request: attempt.request)
             if failed.code == "not_found" {
                 // No longer a candidate: show the list as it is now.
                 selected = nil
@@ -306,8 +314,8 @@ struct NewSessionView: View {
 
     /// A late answer to the unanswered launch, as if it came in time.
     private func show(_ settled: SettledLaunch) {
-        host.settledLaunch = nil
         if let id = settled.launch {
+            host.settledLaunch = nil
             if editing {
                 // Not to lose what is being written: the launch is listed meanwhile.
                 editing = false
@@ -317,8 +325,8 @@ struct NewSessionView: View {
             dismiss()
             launched(id)
         } else {
-            if let refusal = settled.refusal { error = refusal }
-            // What is being written stays as it is.
+            // The refusal shows (the alert) until acknowledged. What is being written stays
+            // as it is.
             if !editing, let request = settled.request { restore(UnansweredLaunch(request: request)) }
             editing = false
         }
@@ -403,10 +411,11 @@ struct LaunchView: View {
         .onChange(of: lock.locked) { _, locked in
             if locked { confirming = false }
         }
-        .onChange(of: FailureShown(state: launch?.state, locked: lock.locked, active: scenePhase == .active),
+        .onChange(of: FailureShown(state: launch?.state, locked: lock.locked, active: scenePhase == .active,
+                                   covered: error != nil || confirming),
                   initial: true) { _, shown in
-            // Seen only once it shows: not behind the lock screen or a system overlay.
-            if shown.state == .failed, !shown.locked, shown.active { host.sawFailure(launchID) }
+            // Seen only once it shows: not behind the lock screen, a system overlay or an alert.
+            if shown.state == .failed, !shown.locked, shown.active, !shown.covered { host.sawFailure(launchID) }
         }
         // Here, so it stays if the launch binds while it is shown: End by launch id then ends
         // its session.
@@ -478,6 +487,8 @@ private struct FailureShown: Equatable {
     var state: LaunchState?
     var locked: Bool
     var active: Bool
+    /// An alert or dialog of the view is over it.
+    var covered: Bool
 }
 
 /// Set once, from a callback.
