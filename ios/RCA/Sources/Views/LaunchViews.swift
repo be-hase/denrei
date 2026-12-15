@@ -57,6 +57,8 @@ struct NewSessionView: View {
     @State private var editing = false
     /// The request put back in the form: picking its directory again brings back its Worktree.
     @State private var restored: LaunchRequest?
+    /// The directory and Worktree last chosen, also once a search cleared the selection.
+    @State private var chosen: LaunchRequest?
 
     private struct ListKey: Equatable {
         var agent: Agent
@@ -200,12 +202,8 @@ struct NewSessionView: View {
             .onDisappear {
                 quiet()
                 // Closed by the lock (not by Cancel or a launch): kept for the next opening.
-                // A change of the unanswered request is kept even when emptied.
-                let written = !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !images.isEmpty
-                if lock.locked, !taken, written || editing {
-                    let form = selected.map { LaunchRequest(agent: agent, candidate: $0, worktree: worktree, prompt: "") }
-                    host.launchDraft = (prompt, images, editing, agent, form ?? restored)
-                }
+                // Whatever it holds, even emptied: the agent and Worktree chosen are part of it.
+                if lock.locked, !taken { host.launchDraft = (prompt, images, editing, agent, chosen ?? restored) }
             }
             .onChange(of: scenePhase) { _, phase in
                 // Nothing is heard once the app isn't in front.
@@ -220,7 +218,9 @@ struct NewSessionView: View {
                 } else if c?.git != true {
                     worktree = false
                 }
+                remember()
             }
+            .onChange(of: worktree) { _, _ in remember() }
             // A refusal is kept on the host until acknowledged here, so a sheet closed by the
             // lock (or the app ended) shows it again when opened.
             .alert("Couldn't launch", isPresented: Binding(
@@ -480,6 +480,10 @@ struct NewSessionView: View {
             if settled.attachmentsRefused == true, let ids = settled.request?.attachments { images.forgetUploads(ids) }
             editing = false
         }
+    }
+
+    private func remember() {
+        if let selected { chosen = LaunchRequest(agent: agent, candidate: selected, worktree: worktree, prompt: "") }
     }
 
     /// The form as the lock closed it, given back once.
