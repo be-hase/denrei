@@ -4,9 +4,12 @@
 The same setup as attach-e2e.py (a daemon, and a Claude session played through `rca hook`),
 driven by `rca-swift-dev`, the Swift client of ios/RCAKit, instead of `rca dev-client`. The
 device prepares a photo as the app does (its location and other metadata dropped) and
-uploads it; the same photo again resumes the same upload. It sends the photo with an
+uploads it; the same photo again resumes the same upload. An upload cut off mid-chunk (the
+connection dropped) goes on from what the Mac has, on the next connection; one discarded
+starts anew. It sends the photo with an
 instruction, which the session's Stop hook gets with the image's path, and the device sees
-it in message.user with a preview, and fetches it back whole. A file that isn't the image
+it in message.user with a preview, and fetches it back whole; a sent upload can't be
+discarded. A file that isn't the image
 it claims to be, the same id twice in one instruction and an unknown id are refused. An
 image the session reads reaches the device in tool.finished, and the device fetches it.
 Last, the device asks for the session's words for speech recognition.
@@ -24,6 +27,7 @@ import base64
 import importlib.util
 import json
 import os
+import random
 import struct
 import sys
 import tempfile
@@ -62,6 +66,23 @@ def with_location(src, dst):
         f.write(data[:33] + chunk + data[33:])
 
 
+CHUNK = 131072
+
+
+def noisy_png(path, width, height):
+    """Writes an RGB PNG of noise, stored uncompressed: width * height * 3 bytes and more."""
+    rng = random.Random(7)
+    rows = b"".join(b"\0" + bytes(rng.getrandbits(8) for _ in range(width * 3)) for _ in range(height))
+    def chunk(kind, data):
+        return (struct.pack(">I", len(data)) + kind + data
+                + struct.pack(">I", zlib.crc32(kind + data) & 0xffffffff))
+    with open(path, "wb") as f:
+        f.write(b"\x89PNG\r\n\x1a\n"
+                + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+                + chunk(b"IDAT", zlib.compress(rows, 0))
+                + chunk(b"IEND", b""))
+
+
 def pair(rca, daemon, swift, home, env):
     p = spawn([rca, "pair"], daemon.env)
     link = read_until(p, lambda l: l.startswith("rca://pair"), "the link").strip()
@@ -89,6 +110,9 @@ def main(work, swift):
     attach.png(plain, 64, 48)
     photo = os.path.join(work, "photo.png")
     with_location(plain, photo)
+    big = os.path.join(work, "big.png")
+    noisy_png(big, 500, 400)
+    assert os.path.getsize(big) > 4 * CHUNK
     fake = os.path.join(work, "fake.png")
     with open(fake, "wb") as f:
         f.write(b"not an image at all")
@@ -96,6 +120,7 @@ def main(work, swift):
     daemon = Daemon(rca, work)
     client = None
     stop = None
+    cut = None
     try:
         print(f"daemon listening on {daemon.addr}")
         home = os.path.join(work, "swift")
@@ -117,6 +142,15 @@ def main(work, swift):
         look.stdin.write("/quit\n")
         look.stdin.flush()
         assert look.wait(timeout=10) == 0
+
+        # An upload cut off mid-chunk: the connection drops after two chunks, with a third on
+        # its way.
+        cut = spawn([swift, "connect", "--dir", home, "--addr", daemon.addr], env)
+        cut.stdin.write(f"/attach --drop-after 2 {big} image/png\n")
+        cut.stdin.flush()
+        read_until(cut, lambda l: l.strip() == "dropped", "the drop")
+        assert cut.wait(timeout=10) == 0
+        cut = None
 
         client = spawn([swift, "connect", "--dir", home, "--addr", daemon.addr, "--session", sid], env)
 
@@ -147,6 +181,31 @@ def main(work, swift):
         line = until(lambda l: l.startswith("attached ") or l.startswith("attach failed"), "the upload again")
         assert line.strip() == f"attached {upload_id}", line
         print("the device prepared and uploaded a photo, and the same photo resumed the same upload")
+
+        # The cut upload goes on from what the Mac kept: the two chunks, or the third too.
+        send(f"/attach --raw {big} image/png")
+        line = until(lambda l: l.startswith("resuming at ") or l.startswith("attach"), "the resumed upload")
+        assert line.startswith("resuming at "), line
+        assert int(line.split()[2]) in (2 * CHUNK, 3 * CHUNK), line
+        line = until(lambda l: l.startswith("attached ") or l.startswith("attach failed"), "the upload's end")
+        assert line.startswith("attached "), line
+        big_id = line.split()[1].strip()
+        send(f"/get {big_id} {os.path.join(work, 'big.got')}")
+        line = until(lambda l: l.startswith("got ") or l.startswith("get failed"), "the resumed upload fetched")
+        assert line.strip() == f"got {big_id} {os.path.getsize(big)}", line
+        with open(os.path.join(work, "big.got"), "rb") as f, open(big, "rb") as g:
+            assert f.read() == g.read()
+        # Discarded (twice: still ok): the same file again is a new upload from the start.
+        for _ in range(2):
+            send(f"/discard {big_id}")
+            r = result("the discard")
+            assert r["ok"], r
+        send(f"/attach --raw {big} image/png")
+        line = until(lambda l: l.startswith("resuming at ") or l.startswith("attach"), "the upload anew")
+        assert line.startswith("attached "), line
+        send(f"/discard {line.split()[1].strip()}")
+        assert result("the discard")["ok"]
+        print("an upload cut off mid-chunk went on from what the Mac had; one discarded started anew")
 
         # Refusals: not the image it claims, the same id twice, an unknown id.
         send(f"/attach --raw {fake} image/png")
@@ -184,6 +243,9 @@ def main(work, swift):
         assert line.strip() == f"got {upload_id} {len(stored)}", line
         with open(fetched, "rb") as f:
             assert f.read() == stored
+        send(f"/discard {upload_id}")
+        r = result("discarding a sent upload")
+        assert not r["ok"] and r["code"] == "bad_attachment", r
         print("the session got the photo without its location, and the device saw it and fetched it whole")
 
         # An image the session reads reaches the device, smaller.
@@ -219,7 +281,7 @@ def main(work, swift):
         print("daemon log (end):\n" + daemon.log_text()[-4000:], file=sys.stderr)
         raise
     finally:
-        for p in (client, stop):
+        for p in (client, stop, cut):
             if p is not None:
                 p.kill()
         daemon.stop()

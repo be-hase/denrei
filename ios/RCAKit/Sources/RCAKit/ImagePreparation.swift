@@ -99,21 +99,29 @@ public enum ImagePreparation {
         case .none, .noneSkipFirst, .noneSkipLast: return false
         default: break
         }
-        let w = image.width, h = image.height
-        var pixels = [UInt8](repeating: 0, count: w * h * 4)
-        let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
-            guard let context = CGContext(
-                data: buffer.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
-                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
-            else { return false }
-            context.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
-            return true
-        }
-        guard drawn else { return true }
-        var i = 3
-        while i < pixels.count {
-            if pixels[i] != 255 { return true }
-            i += 4
+        // A strip of rows at a time, so that a large image needs little memory to check.
+        let w = image.width, h = image.height, rows = 256
+        var pixels = [UInt8](repeating: 0, count: w * min(rows, h) * 4)
+        var top = 0
+        while top < h {
+            let n = min(rows, h - top)
+            guard let strip = image.cropping(to: CGRect(x: 0, y: top, width: w, height: n)) else { return true }
+            let opaque = pixels.withUnsafeMutableBytes { buffer -> Bool in
+                guard let context = CGContext(
+                    data: buffer.baseAddress, width: w, height: n, bitsPerComponent: 8, bytesPerRow: w * 4,
+                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+                else { return false }
+                context.clear(CGRect(x: 0, y: 0, width: w, height: n))
+                context.draw(strip, in: CGRect(x: 0, y: 0, width: w, height: n))
+                var i = 3
+                while i < w * n * 4 {
+                    if buffer[i] != 255 { return false }
+                    i += 4
+                }
+                return true
+            }
+            if !opaque { return true }
+            top += n
         }
         return false
     }

@@ -34,6 +34,11 @@
 //                                   attach.end) and prints "attached <id>", or
 //                                   "attach failed: <code>: <message>"
 //         /attach --raw <file> <mime>   uploads the file's bytes as they are
+//         /attach --drop-after <n> <file> <mime>   as --raw, but once <n> chunks are taken
+//                                   sends one more, prints "dropped" and exits at once (a
+//                                   connection cut mid-chunk)
+//       /attach prints "resuming at <bytes>" when attach.begin says the Mac has some already
+//         /discard <id>             attach.discard
 //         /get <id> <file>          downloads attachment <id> (attach.get), checks its
 //                                   SHA-256, writes it to <file> and prints "got <id> <bytes>"
 //         /send --attach <id,...> [<text>]   prompt.send with attachments to --session
@@ -85,6 +90,7 @@
 
 import Foundation
 import Network
+import os
 import RCAKit
 
 setvbuf(stdout, nil, _IOLBF, 0)
@@ -342,21 +348,49 @@ func connect(dir: String, at endpoint: NWEndpoint?, session target: String?) asy
                 if text.isEmpty { continue }
                 if text == "/quit" { break }
                 let words = text.split(separator: " ").map(String.init)
+                if words.first == "/discard" {
+                    guard words.count == 2 else {
+                        warn("usage: /discard <id>")
+                        continue
+                    }
+                    try await session.send(Command(.attachDiscard(id: words[1])))
+                    continue
+                }
                 if words.first == "/attach" {
                     let raw = words.count == 4 && words[1] == "--raw"
-                    guard words.count == 2 || raw, let file = FileManager.default.contents(atPath: words[raw ? 2 : 1]) else {
-                        warn("usage: /attach <file>   or   /attach --raw <file> <mime>")
+                    let dropAfter = words.count == 5 && words[1] == "--drop-after" ? Int(words[2]) : nil
+                    let path = dropAfter != nil ? words[3] : raw ? words[2] : words.count == 2 ? words[1] : ""
+                    guard !path.isEmpty, let file = FileManager.default.contents(atPath: path) else {
+                        warn("usage: /attach <file>   or   /attach --raw <file> <mime>   or   /attach --drop-after <n> <file> <mime>")
                         continue
+                    }
+                    let chunks = OSAllocatedUnfairLock(initialState: 0)
+                    let send: AttachmentTransfer.Send = { op in
+                        if case .attachChunk = op, let dropAfter {
+                            if chunks.withLock({ $0 += 1; return $0 }) > dropAfter {
+                                // Cut while this chunk is on its way: whether it arrives is
+                                // up to the connection.
+                                try await session.send(Command(op))
+                                print("dropped")
+                                exit(0)
+                            }
+                        }
+                        let result = try await request(op)
+                        if case .attachBegin = op, result.ok, case .object(let d)? = result.data,
+                           case .integer(let n)? = d["received"], n > 0 {
+                            print("resuming at \(n)")
+                        }
+                        return result
                     }
                     do {
                         var data = file
-                        var mime = raw ? words[3] : ""
-                        if !raw {
+                        var mime = words.last ?? ""
+                        if words.count == 2 {
                             let prepared = try ImagePreparation.prepare(file)
                             data = prepared.data
                             mime = prepared.mime
                         }
-                        let attachment = try await AttachmentTransfer.upload(data, mime: mime, send: request)
+                        let attachment = try await AttachmentTransfer.upload(data, mime: mime, send: send)
                         print("attached \(attachment.id)")
                     } catch let AttachmentTransfer.Failure.refused(code, message) {
                         print("attach failed: \(code): \(message ?? "")")

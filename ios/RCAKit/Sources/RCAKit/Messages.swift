@@ -456,6 +456,9 @@ public struct Command: Encodable, Sendable {
         case attachChunk(id: String, offset: Int, data: Data)
         /// Ends upload `id`: the result's `data.attachment` is its attachment object.
         case attachEnd(id: String)
+        /// Frees upload `id` that will not be sent: answered ok when it is unknown or already
+        /// gone too; `bad_attachment` when an instruction already used it.
+        case attachDiscard(id: String)
         /// Up to `AttachmentTransfer.chunkSize` bytes of attachment `id` from `offset`.
         case attachGet(id: String, offset: Int = 0)
         /// Words for speech recognition, for a session or a launch candidate's path.
@@ -477,8 +480,8 @@ public struct Command: Encodable, Sendable {
         /// and downloads, and an instruction with images.
         public var channelOnly: Bool {
             switch self {
-            case .launchCandidates, .launchStart, .sessionEnd, .attachBegin, .attachChunk, .attachEnd, .attachGet,
-                 .vocabGet:
+            case .launchCandidates, .launchStart, .sessionEnd, .attachBegin, .attachChunk, .attachEnd, .attachDiscard,
+                 .attachGet, .vocabGet:
                 true
             case .promptSend(_, _, let attachments, _, _): !attachments.isEmpty
             default: false
@@ -490,7 +493,7 @@ public struct Command: Encodable, Sendable {
     /// `prompt.send` too when it has attachments, `Command.channelOnly(_:)`).
     public static let channelOnlyOps: Set<String> = [
         "launch.candidates", "launch.start", "session.end", "attach.begin", "attach.chunk", "attach.end",
-        "attach.get", "vocab.get",
+        "attach.discard", "attach.get", "vocab.get",
     ]
 
     /// Whether a command, as JSON, goes only over a channel.
@@ -577,6 +580,9 @@ public struct Command: Encodable, Sendable {
             try c.put(data.base64EncodedString(), "data")
         case .attachEnd(let id):
             try c.put("attach.end", "op")
+            try c.put(id, "attachment_id")
+        case .attachDiscard(let id):
+            try c.put("attach.discard", "op")
             try c.put(id, "attachment_id")
         case .attachGet(let id, let offset):
             try c.put("attach.get", "op")

@@ -326,6 +326,9 @@ struct AttachmentTests {
         #expect(!Command.Op.promptSend(session: "s", text: "t").channelOnly)
         #expect(Command.Op.attachChunk(id: "x", offset: 0, data: Data()).channelOnly)
         #expect(Command.channelOnly(prompt) && Command.channelOnly(begin))
+        let discard = try json(.attachDiscard(id: "x"))
+        #expect(discard["op"] == .string("attach.discard") && discard["attachment_id"] == .string("x"))
+        #expect(Command.Op.attachDiscard(id: "x").channelOnly && Command.channelOnly(discard))
         #expect(!Command.channelOnly(try json(.promptSend(session: "s", text: "t"))))
         #expect(throws: OutboxEntry.ChannelOnly.self) {
             _ = try OutboxEntry(command: Command(.promptSend(session: "s", text: "", attachments: ["x"])),
@@ -423,6 +426,24 @@ struct AttachmentTests {
         #expect(try ImagePreparation.prepare(flat, format: .jpeg).mime == "image/jpeg")
         #expect(try ImagePreparation.prepare(transparent, format: .jpeg).mime == "image/jpeg")
         #expect(try ImagePreparation.prepare(noisy, format: .png).mime == "image/png")
+    }
+
+    @Test func transparencyIsFoundInAnyStrip() {
+        // Checked a strip of rows at a time: one pixel in the last strip is enough.
+        func image(transparentAt pixel: Int?, w: Int = 9, h: Int = 700) -> CGImage {
+            var pixels = [UInt8](repeating: 255, count: w * h * 4)
+            if let pixel { pixels[pixel * 4 ..< pixel * 4 + 4] = [0, 0, 0, 0] }
+            let context = CGContext(
+                data: &pixels, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            return context.makeImage()!
+        }
+        #expect(!ImagePreparation.hasTransparency(image(transparentAt: nil)))
+        #expect(ImagePreparation.hasTransparency(image(transparentAt: 0)))
+        #expect(ImagePreparation.hasTransparency(image(transparentAt: 9 * 700 - 1)))
+        #expect(ImagePreparation.hasTransparency(image(transparentAt: 9 * 256 + 4)))
+        #expect(!ImagePreparation.hasTransparency(image(transparentAt: nil, w: 3, h: 1)))
+        #expect(ImagePreparation.hasTransparency(image(transparentAt: 2, w: 3, h: 1)))
     }
 
     @Test func heicIsConvertedAndOtherDataRefused() throws {
