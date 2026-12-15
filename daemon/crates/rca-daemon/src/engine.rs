@@ -443,6 +443,9 @@ pub struct Engine {
     handled_commands: HashMap<String, String>,
     /// Codex: the sandbox read for the hook being handled.
     hook_sandbox: Option<SandboxReading>,
+    /// Where the session of the hook being handled runs, read off the lock when its prompt
+    /// may bind a launch (`set_hook_bind_dir`).
+    hook_bind_dir: Option<crate::launch::BindDir>,
     /// The transcript read for the current hook (`HookCall::transcript`).
     hook_transcript: Option<transcript::Reading>,
     /// The turn generation when the current hook arrived (`HookCall::turn_gen`).
@@ -702,6 +705,7 @@ impl Engine {
             next_id: 1,
             handled_commands: HashMap::new(),
             hook_sandbox: None,
+            hook_bind_dir: None,
             hook_transcript: None,
             hook_turn_gen: None,
             hook_arrival: 0,
@@ -2849,8 +2853,10 @@ impl Engine {
         // names no turn) when no turn was running, since input at the PC during a wait
         // starts one without a prompt hook. (Codex turns named otherwise were handled as
         // the hook came in.)
+        // After a restart, a Claude Stop (which names no turn) of a launch's check turn
+        // still in progress is that turn's: it isn't mirrored.
         let unseen = if resync {
-            !same_turn
+            !same_turn && !(s.rec.agent == Agent::Claude && s.rec.check_turn)
         } else {
             s.rec.agent == Agent::Claude && s.rec.turn == TurnState::Idle
         };

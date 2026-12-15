@@ -28,6 +28,10 @@ pub(super) struct Launch {
     pub leftover: bool,
     /// An End is waiting on the stop: a failure to stop is shown.
     pub end_asked: bool,
+    /// The repository's Git directory for its directory, read at `launch.start` (a Codex
+    /// worktree launch binds in a worktree of it). Not kept across a restart, which fails
+    /// launches still starting.
+    pub git_dir: Option<std::path::PathBuf>,
     /// The last try to stop what it started failed: an End tries again.
     pub stop_failed: bool,
 }
@@ -206,8 +210,10 @@ impl Engine {
         let rec = l.rec.clone();
         self.ops.push(StoreOp::Launch(Box::new(rec.clone())));
         self.emit("", EventBody::LaunchUpdated(info(&rec)));
-        // Over: its timers (bind, wakes) end.
-        if !matches!(rec.state, LaunchState::Starting | LaunchState::Bound) {
+        // Over: its timers (bind, wakes) end, unless a wake's turn not shown running is
+        // still to be settled by its timer.
+        let watched = self.launches.get(id).is_some_and(|l| l.woke.is_some());
+        if !matches!(rec.state, LaunchState::Starting | LaunchState::Bound) && !watched {
             self.act(Action::Forget { id: id.to_owned() });
         }
     }
@@ -271,6 +277,7 @@ impl Engine {
                     leftover: false,
                     end_asked: false,
                     stop_failed: false,
+                    git_dir: None,
                 },
             );
         }
@@ -630,6 +637,7 @@ impl Engine {
                 leftover: false,
                 end_asked: false,
                 stop_failed: false,
+                git_dir: reads.git_dir.clone(),
             },
         );
         self.launch_changed(&launch_id);
@@ -713,9 +721,14 @@ impl Engine {
                     self.launch_changed(&launch_id);
                     return CommandResult::ok(id, Some("ended".to_owned()));
                 }
-                // Not yet confirmed as the session it started: the launch is cancelled, and
-                // the session, maybe another one, only leaves it.
-                if self.sessions.get(&sid).is_some_and(|s| s.provisional) {
+                // Not yet confirmed as the session it started (also once rc was turned on
+                // again at the PC): the launch is cancelled, and the session, maybe another
+                // one, only leaves it (rc off only in the epoch the launch bound it in).
+                let unconfirmed = {
+                    let l = &self.launches[&launch_id].rec;
+                    l.agent == Agent::Claude && l.short_id.is_none()
+                };
+                if unconfirmed {
                     self.unbind(&launch_id, &format!("the launch was ended from {device}"));
                     let l = self.launches.get_mut(&launch_id).expect("checked");
                     l.rec.state = LaunchState::Cancelled;
@@ -754,27 +767,52 @@ impl Engine {
 
     /// Whether a session in `cwd` (a hook's) runs where launch `id` started: its directory,
     /// or for a worktree launch a worktree of it (Claude Code's under
-    /// `<dir>/.claude/worktrees/`, Codex's of the same repository).
-    fn in_launch_dir(&self, id: &str, cwd: Option<&str>) -> bool {
+    /// `<dir>/.claude/worktrees/`, Codex's of the same repository). What the file system
+    /// says is read off the lock (`set_hook_bind_dir`), or here when it wasn't.
+    fn in_launch_dir(&mut self, id: &str, cwd: Option<&str>) -> bool {
+        let Some(cwd) = cwd else {
+            return false;
+        };
+        let read = self
+            .hook_bind_dir
+            .take()
+            .filter(|b| b.given == cwd)
+            .unwrap_or_else(|| launch::bind_dir(cwd));
         let Some(l) = self.launches.get(id) else {
             return false;
         };
-        let Some(cwd) = cwd.and_then(|c| std::fs::canonicalize(c).ok()) else {
+        let Some(real) = read.real else {
             return false;
         };
         let dir = std::path::Path::new(&l.rec.cwd);
-        if cwd == dir {
+        if real == dir {
             return true;
         }
         if !l.rec.worktree {
             return false;
         }
         match l.rec.agent {
-            Agent::Claude => cwd
+            Agent::Claude => real
                 .strip_prefix(dir.join(".claude/worktrees"))
                 .is_ok_and(|rest| rest.components().next().is_some()),
-            Agent::Codex => launch::worktree_of(&cwd, dir),
+            Agent::Codex => read.git.is_some() && read.git == l.git_dir,
         }
+    }
+
+    /// A hook whose prompt may bind a launch: the `cwd` to read off the lock for it.
+    pub fn bind_read_wanted(event: &str, input: &Value) -> Option<String> {
+        if event != "UserPromptSubmit" {
+            return None;
+        }
+        let prompt = s_str(input, "prompt")?;
+        matches!(launch::marker(prompt), Some(Some(Marker::Launch(_))))
+            .then(|| s_str(input, "cwd").map(str::to_owned))
+            .flatten()
+    }
+
+    /// Hands over what `bind_read_wanted` asked to read, for the next hook.
+    pub fn set_hook_bind_dir(&mut self, read: Option<launch::BindDir>) {
+        self.hook_bind_dir = read;
     }
 
     /// A `UserPromptSubmit` with a marked prompt: binds a launch, starts a wake's turn, or
@@ -1020,6 +1058,18 @@ impl Engine {
     /// `Stop` hook waits, its `exec` has exited and no wake is in flight. Returns whether it
     /// sent one.
     pub(super) fn maybe_wake(&mut self, sid: &str, force: bool) -> bool {
+        // The cleanup after a restart couldn't end its `exec`: tried again (whatever the
+        // turn's state: the `exec` ending may be what ends it), and the wake follows once
+        // the `exec` is gone (`launch_stopped`).
+        if let Some(l) = self.launch_of(sid)
+            && l.leftover
+            && l.stop_failed
+            && l.rec.state == LaunchState::Bound
+        {
+            let id = l.rec.id.clone();
+            self.stop_launch(&id);
+            return false;
+        }
         let Some(s) = self.sessions.get(sid) else {
             return false;
         };
@@ -1037,12 +1087,6 @@ impl Engine {
         let Some(l) = self.launches.get_mut(&launch_id) else {
             return false;
         };
-        // The cleanup after a restart couldn't end its `exec`: tried again, and the wake
-        // follows once the `exec` is gone (`launch_stopped`).
-        if l.leftover && l.stop_failed && l.rec.state == LaunchState::Bound {
-            self.stop_launch(&launch_id);
-            return false;
-        }
         if l.rec.agent != Agent::Codex
             || l.rec.state != LaunchState::Bound
             || l.exec_running

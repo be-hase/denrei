@@ -403,6 +403,9 @@ async fn launch_reads(
     .await
 }
 
+/// How long reading where a binding session runs may take.
+const BIND_DIR_TIMEOUT: Duration = Duration::from_secs(2);
+
 /// Blocking reads of rollouts and transcripts at once, overall.
 const MAX_READS: usize = 8;
 static READ_SLOTS: std::sync::LazyLock<Arc<tokio::sync::Semaphore>> =
@@ -512,18 +515,34 @@ async fn handle(
             };
             let (sandbox, transcript) =
                 tokio::join!(read_sandbox(wanted), read_transcript(want_transcript));
-            let reply = lock(&engine).hook(HookCall {
-                agent,
-                event,
-                input,
-                diff,
-                diff_token,
-                sandbox,
-                transcript,
-                turn_gen,
-                base,
-                arrival: Some(arrival),
-            });
+            // A prompt that may bind a launch: where its session runs.
+            let bind_dir = match Engine::bind_read_wanted(&event, &input) {
+                Some(cwd) => {
+                    bounded_read(format!("bind:{cwd}"), BIND_DIR_TIMEOUT, move || {
+                        crate::launch::bind_dir(&cwd)
+                    })
+                    .await
+                }
+                None => None,
+            };
+            let reply = {
+                let mut e = lock(&engine);
+                e.set_hook_bind_dir(bind_dir);
+                let reply = e.hook(HookCall {
+                    agent,
+                    event,
+                    input,
+                    diff,
+                    diff_token,
+                    sandbox,
+                    transcript,
+                    turn_gen,
+                    base,
+                    arrival: Some(arrival),
+                });
+                e.set_hook_bind_dir(None);
+                reply
+            };
             handle_hook(reply, &engine, &mut lines, &mut wr).await
         }
         LocalRequest::Cli { cmd, args } => {
@@ -1526,7 +1545,15 @@ pub async fn serve_client<I: ClientIo>(
                 let reply = match serde_json::from_str::<ClientMessage>(&line) {
                     Ok(ClientMessage::Cmd(cmd)) => {
                         let check = base_check(&engine, &cmd).await;
-                        let reads = launch_reads(&engine, &cmd).await;
+                        // A local client's launch command that will be refused reads nothing.
+                        let refused = client.paired_id.is_none()
+                            && is_launch_command(&cmd.op)
+                            && !lock(&engine).local_launches_allowed();
+                        let reads = if refused {
+                            None
+                        } else {
+                            launch_reads(&engine, &cmd).await
+                        };
                         let mut e = lock(&engine);
                         if !client.authorized(&e) {
                             bail!("the device was revoked");

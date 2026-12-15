@@ -1623,6 +1623,12 @@ fn an_ended_wake_turn_that_never_runs_is_settled() {
     });
     assert!(e.command("phone", &end).ok);
     assert_eq!(turn_of(&e, CSID), TurnState::Stopping);
+    // The ended launch keeps the wake's timer.
+    assert!(
+        !e.launch_actions
+            .iter()
+            .any(|a| matches!(a, Action::Forget { .. }))
+    );
     // No hook ever comes: the wake's timeout ends the turn.
     e.launches.get_mut(&id).unwrap().woke.as_mut().unwrap().at -= 121_000;
     assert!(e.launch_wake_timeout(&id, &wake).is_none());
@@ -1857,4 +1863,96 @@ fn an_ended_launch_ends_its_timers() {
             .iter()
             .any(|a| matches!(a, Action::Forget { id: f } if *f == id))
     );
+}
+
+#[test]
+fn ending_a_launch_not_confirmed_after_rc_on_cancels_it() {
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    let id = launch_id(&lab.start(&mut e, Agent::Claude, &lab.repo, "go"));
+    done(claude_hook(
+        &mut e,
+        UUID,
+        "UserPromptSubmit",
+        json!({"prompt": launch_prompt(&id)}),
+    ));
+    // Turned on at the PC before `claude --bg` answered: still not known to be the launch's.
+    claude_hook(
+        &mut e,
+        UUID,
+        "UserPromptSubmit",
+        json!({"prompt": "/rca:on"}),
+    );
+    assert!(!e.sessions[LSID].provisional);
+    let end = cmd(CommandOp::SessionEnd {
+        s: Some(LSID.into()),
+        launch: None,
+    });
+    let r = e.command("phone", &end);
+    assert_eq!(r.message.as_deref(), Some("cancelled"));
+    assert_eq!(e.launches[&id].rec.state, LaunchState::Cancelled);
+    assert_ne!(turn_of(&e, LSID), TurnState::Stopping);
+    assert!(e.sessions[LSID].launch.is_none());
+}
+
+#[test]
+fn a_failed_cleanup_is_tried_again_while_its_turn_stops() {
+    let lab = Lab::new();
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("rca.db");
+    let rollout = lab_rollout(&lab);
+    let id = {
+        let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+        e.set_launch_locations(lab.locations());
+        let id = launch_id(&lab.start(&mut e, Agent::Codex, &lab.repo, ""));
+        e.launch_started(&id, None, Some(fake_exec(4242)));
+        done(codex_hook(
+            &mut e,
+            &rollout,
+            "UserPromptSubmit",
+            json!({"prompt": launch_prompt(&id)}),
+        ));
+        id
+    };
+    let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+    assert!(matches!(
+        &e.take_launch_actions()[..],
+        [Action::KillLeftovers { .. }, ..]
+    ));
+    e.launch_stop_failed(&id, "its codex exec didn't end".into());
+    e.sessions.get_mut(CSID).unwrap().rec.turn = TurnState::Stopping;
+    assert!(!e.maybe_wake(CSID, false));
+    assert!(matches!(
+        &e.take_launch_actions()[..],
+        [Action::KillLeftovers { launches, .. }] if launches[0].id == id
+    ));
+}
+
+#[test]
+fn a_check_turn_ending_after_a_restart_is_not_mirrored() {
+    let lab = Lab::new();
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("rca.db");
+    {
+        let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+        e.set_launch_locations(lab.locations());
+        bound_claude(&lab, &mut e, "go");
+    }
+    let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+    let mut events = e.subscribe();
+    claude_hook(
+        &mut e,
+        UUID,
+        "Stop",
+        json!({"stop_hook_active": false, "last_assistant_message": "checked"}),
+    );
+    let evs = drain(&mut events);
+    assert!(
+        !evs.iter().any(|b| matches!(
+            b,
+            EventBody::MessageUser { .. } | EventBody::MessageAssistant { .. }
+        )),
+        "{evs:?}"
+    );
+    assert!(!e.sessions[LSID].rec.check_turn);
 }

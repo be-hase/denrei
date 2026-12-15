@@ -376,6 +376,8 @@ pub struct Reads {
     pub resolved: Option<Result<String, String>>,
     /// Codex: whether `config.toml` sets `sandbox_mode`.
     pub sandbox_set: bool,
+    /// `launch.start`: the repository's Git directory for the resolved path.
+    pub git_dir: Option<PathBuf>,
     /// `launch.candidates`: the page asked for, made off the lock too (`None` inside: not a
     /// cursor of these candidates).
     pub page: Option<Option<(Vec<Candidate>, Option<String>)>>,
@@ -393,9 +395,16 @@ impl Reads {
 }
 
 /// The repository's Git directory for a directory in a work tree: the `.git` directory
-/// above it, or for a linked worktree the one its `.git` file names (`gitdir:
-/// <repository>/.git/worktrees/<name>`). `None` outside Git, or when it can't be read.
+/// above it; the directory a `.git` file names (`gitdir: <path>`, a repository made with
+/// `--separate-git-dir`); or for a linked worktree, whose `.git` file names
+/// `<repository's Git directory>/worktrees/<name>`, the repository's, once that names the
+/// worktree back (its `gitdir` file). `None` outside Git, or when it can't be read.
 fn common_git_dir(dir: &Path) -> Option<PathBuf> {
+    let read = |p: &Path| {
+        let mut text = String::new();
+        open_regular(p)?.take(4096).read_to_string(&mut text).ok()?;
+        Some(text)
+    };
     for d in dir.ancestors() {
         let git = d.join(".git");
         let Ok(meta) = std::fs::symlink_metadata(&git) else {
@@ -404,18 +413,25 @@ fn common_git_dir(dir: &Path) -> Option<PathBuf> {
         if meta.is_dir() {
             return git.canonicalize().ok();
         }
-        let mut text = String::new();
-        open_regular(&git)?
-            .take(4096)
-            .read_to_string(&mut text)
-            .ok()?;
-        let named = text.lines().next()?.strip_prefix("gitdir:")?.trim();
+        let named = read(&git)?;
+        let named = named
+            .lines()
+            .next()?
+            .strip_prefix("gitdir:")?
+            .trim()
+            .to_owned();
         let gitdir = d.join(named).canonicalize().ok()?;
-        let worktrees = gitdir.parent()?;
-        if worktrees.file_name()? != "worktrees" {
+        let parent = gitdir.parent()?;
+        if parent.file_name()? != "worktrees" {
+            return Some(gitdir);
+        }
+        // A linked worktree the repository knows: its record names this `.git` file.
+        let back = read(&gitdir.join("gitdir"))?;
+        let back = Path::new(back.lines().next()?.trim()).canonicalize().ok()?;
+        if back != git.canonicalize().ok()? {
             return None;
         }
-        return Some(worktrees.parent()?.to_path_buf());
+        return Some(parent.parent()?.to_path_buf());
     }
     None
 }
@@ -423,6 +439,28 @@ fn common_git_dir(dir: &Path) -> Option<PathBuf> {
 /// Whether directory `cwd` is in a work tree of the repository directory `dir` is in.
 pub fn worktree_of(cwd: &Path, dir: &Path) -> bool {
     matches!((common_git_dir(cwd), common_git_dir(dir)), (Some(a), Some(b)) if a == b)
+}
+
+/// Where a session asking to bind a launch runs, read off the engine lock.
+#[derive(Debug, Clone)]
+pub struct BindDir {
+    /// The hook's `cwd`, as given.
+    pub given: String,
+    /// It resolved; `None` when it can't be.
+    pub real: Option<PathBuf>,
+    /// The repository's Git directory for it (`common_git_dir`).
+    pub git: Option<PathBuf>,
+}
+
+/// Reads where a session in `cwd` runs. Blocking.
+pub fn bind_dir(cwd: &str) -> BindDir {
+    let real = std::fs::canonicalize(cwd).ok();
+    let git = real.as_deref().and_then(common_git_dir);
+    BindDir {
+        given: cwd.to_owned(),
+        real,
+        git,
+    }
 }
 
 /// The real path of directory `p`.
@@ -451,11 +489,16 @@ pub fn read(agent: Agent, path: Option<&str>, loc: &Locations) -> Reads {
                 text.parse::<toml::Table>().ok()
             })
             .is_some_and(|t| t.contains_key("sandbox_mode"));
+    let git_dir = resolved
+        .as_ref()
+        .and_then(|r| r.as_deref().ok())
+        .and_then(|p| common_git_dir(Path::new(p)));
     Reads {
         agent,
         candidates,
         resolved,
         sandbox_set,
+        git_dir,
         page: None,
     }
 }
@@ -646,12 +689,20 @@ async fn read_capped(mut r: impl tokio::io::AsyncRead + Unpin, keep_end: bool) -
     kept
 }
 
-/// Runs a command to its end within `COMMAND_TIMEOUT`: (success, stdout, stderr).
-async fn run_command(mut cmd: tokio::process::Command) -> std::io::Result<(bool, String, String)> {
-    let _slot = COMMAND_SLOTS
-        .acquire()
-        .await
-        .map_err(|_| std::io::Error::other("closed"))?;
+/// Runs a command to its end within `COMMAND_TIMEOUT`, once one of `MAX_COMMANDS` places
+/// is free (waiting at most as long): (success, stdout, stderr).
+async fn run_command(cmd: tokio::process::Command) -> std::io::Result<(bool, String, String)> {
+    let _slot = match tokio::time::timeout(COMMAND_TIMEOUT, COMMAND_SLOTS.acquire()).await {
+        Ok(Ok(slot)) => slot,
+        Ok(Err(_)) => return Err(std::io::Error::other("closed")),
+        Err(_) => return Err(std::io::Error::other("too many commands were running")),
+    };
+    run_unthrottled(cmd).await
+}
+
+async fn run_unthrottled(
+    mut cmd: tokio::process::Command,
+) -> std::io::Result<(bool, String, String)> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -995,7 +1046,8 @@ impl Runner {
                     .or_else(|| first_line(&out))
                     .unwrap_or_else(|| "claude --bg failed".into());
                 // A session it named before failing is stopped.
-                self.report.start_failed(id, why, short_id(&out));
+                self.report
+                    .start_failed(id, without_secret(why, secret), short_id(&out));
             }
             Err(e) => self
                 .report
@@ -1046,11 +1098,19 @@ impl Runner {
         // the `exec` can bind, and again if it changes as the `exec` settles.
         let identity = child.id().and_then(|pid| exec_identity(pid as i32));
         self.report.started(id, None, identity.clone());
-        if let Some(first) = identity
-            && let Some(settled) = settled_identity(first.pid as i32).await
-            && settled != first
-        {
-            self.report.exec_settled(id, settled);
+        // Watched through its first second: each change is stored.
+        if let Some(mut seen) = identity {
+            for _ in 0..10 {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                match exec_identity(seen.pid as i32) {
+                    Some(now) if now != seen && now.start == seen.start => {
+                        self.report.exec_settled(id, now.clone());
+                        seen = now;
+                    }
+                    Some(_) => {}
+                    None => break,
+                }
+            }
         }
         // Keep only the end of the error output, for the reason.
         let stderr = child.stderr.take().map(|mut err| {
@@ -1136,7 +1196,9 @@ impl Runner {
         };
         let ok = status.as_ref().is_ok_and(|s| s.success());
         let reason = (!ok).then(|| {
-            last_line(&String::from_utf8_lossy(&tail)).unwrap_or_else(|| "codex exec ended".into())
+            let why = last_line(&String::from_utf8_lossy(&tail))
+                .unwrap_or_else(|| "codex exec ended".into());
+            without_secret(why, secret)
         });
         self.report.exec_exited(id, reason);
         // Gone: nothing is left to stop.
@@ -1206,6 +1268,7 @@ fn exec_identity(pid: i32) -> Option<ExecIdentity> {
 
 /// Its identity once its executable has settled (a wrapper script, or `/bin/sh`, replaces
 /// itself with what it runs).
+#[cfg(test)]
 async fn settled_identity(pid: i32) -> Option<ExecIdentity> {
     let mut seen = proc_info(pid)?;
     for _ in 0..10 {
@@ -1223,11 +1286,21 @@ async fn settled_identity(pid: i32) -> Option<ExecIdentity> {
     })
 }
 
-/// The command line of process `pid`.
+/// `text` (an agent's error output) without the launch's secret, should it echo its prompt.
+fn without_secret(text: String, secret: &str) -> String {
+    if secret.is_empty() {
+        text
+    } else {
+        text.replace(secret, "…")
+    }
+}
+
+/// The command line of process `pid`. Not held back by the agents' commands, so cleanup
+/// isn't queued behind them.
 async fn command_line(pid: i32) -> Option<String> {
     let mut ps = tokio::process::Command::new("/bin/ps");
     ps.args(["-ww", "-o", "command=", "-p", &pid.to_string()]);
-    match run_command(ps).await {
+    match run_unthrottled(ps).await {
         Ok((true, out, _)) => Some(out.trim_end().to_owned()),
         _ => None,
     }
@@ -1277,14 +1350,41 @@ fn group_alive(pgid: i32) -> bool {
     (unsafe { libc::kill(-pgid, 0) }) == 0
 }
 
-/// Whether the leftover found as ours still runs: its process, or its group.
-fn still_runs(l: &Leftover, group: bool) -> bool {
-    let pid = l.exec.pid as i32;
-    proc_info(pid).is_some_and(|p| p.start == l.exec.start) || (group && group_alive(pid))
+/// What is left of a leftover found as ours: its process (the same one: pid, start time
+/// and executable), only its group (no process has the pid, so the group can only be the
+/// one it led), or nothing.
+#[derive(Debug, PartialEq)]
+enum Left {
+    Process,
+    Group,
+    Nothing,
 }
 
-fn signal(pid: i32, group: bool, sig: libc::c_int) {
-    unsafe { libc::kill(if group { -pid } else { pid }, sig) };
+fn left_of(l: &Leftover, group: bool) -> Left {
+    let pid = l.exec.pid as i32;
+    match proc_info(pid) {
+        Some(p) if p.start == l.exec.start && p.exe == l.exec.exe => Left::Process,
+        // Another process has the pid now: the exec and its group are gone.
+        Some(_) => Left::Nothing,
+        None if group && group_alive(pid) => Left::Group,
+        None => Left::Nothing,
+    }
+}
+
+/// Signals what is left of leftover `l`, checked right before (no wait in between).
+fn signal_left(l: &Leftover, group: bool, sig: libc::c_int) -> Left {
+    let pid = l.exec.pid as i32;
+    let left = left_of(l, group);
+    match left {
+        Left::Process => unsafe {
+            libc::kill(if group { -pid } else { pid }, sig);
+        },
+        Left::Group => unsafe {
+            libc::kill(-pid, sig);
+        },
+        Left::Nothing => {}
+    }
+    left
 }
 
 /// Terminates the `exec` processes `launches` left (with the groups they lead): `SIGTERM`,
@@ -1302,16 +1402,21 @@ async fn kill_leftovers(launches: &[Leftover]) -> Vec<(String, Result<(), String
                     pid = l.exec.pid,
                     "ending an exec left from before the restart"
                 );
-                signal(l.exec.pid as i32, group, libc::SIGTERM);
-                ours.push((l, group));
+                // Checked again at the signal: the command line was read with a wait.
+                if signal_left(l, group, libc::SIGTERM) == Left::Nothing {
+                    out.push((l.id.clone(), Ok(())));
+                } else {
+                    ours.push((l, group));
+                }
             }
         }
     }
     let deadline = tokio::time::Instant::now() + STOP_GRACE;
     while !ours.is_empty() {
         tokio::time::sleep(Duration::from_millis(200)).await;
+        // Once seen gone it is done, and never signalled again.
         ours.retain(|(l, group)| {
-            let runs = still_runs(l, *group);
+            let runs = left_of(l, *group) != Left::Nothing;
             if !runs {
                 out.push((l.id.clone(), Ok(())));
             }
@@ -1320,14 +1425,11 @@ async fn kill_leftovers(launches: &[Leftover]) -> Vec<(String, Result<(), String
         if tokio::time::Instant::now() >= deadline {
             for (l, group) in &ours {
                 tracing::warn!(pid = l.exec.pid, "a leftover exec didn't stop; killing it");
-                // Still the same process (or its group, which keeps the pid from reuse).
-                if still_runs(l, *group) {
-                    signal(l.exec.pid as i32, *group, libc::SIGKILL);
-                }
+                signal_left(l, *group, libc::SIGKILL);
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
             for (l, group) in ours.drain(..) {
-                let r = if still_runs(l, group) {
+                let r = if left_of(l, group) != Left::Nothing {
                     Err("its codex exec didn't end".to_owned())
                 } else {
                     Ok(())
@@ -1522,9 +1624,43 @@ mod tests {
         std::fs::create_dir_all(wt.join("src")).unwrap();
         let gitdir = repo.join(".git/worktrees/w1");
         std::fs::write(wt.join(".git"), format!("gitdir: {}\n", gitdir.display())).unwrap();
+        // Not one the repository knows until its record names this `.git` file.
+        assert!(!worktree_of(&wt.join("src"), &repo));
+        std::fs::write(
+            gitdir.join("gitdir"),
+            format!("{}\n", wt.join(".git").display()),
+        )
+        .unwrap();
         assert!(worktree_of(&wt.join("src"), &repo));
         assert!(!worktree_of(&wt, &root.join("other")));
         assert!(!worktree_of(&root.join("other"), &repo));
+        // A record naming another `.git` file: not this worktree.
+        let stray = root.join("stray");
+        std::fs::create_dir_all(&stray).unwrap();
+        std::fs::write(
+            stray.join(".git"),
+            format!("gitdir: {}\n", gitdir.display()),
+        )
+        .unwrap();
+        assert!(!worktree_of(&stray, &repo));
+        // A repository whose Git directory is elsewhere (`--separate-git-dir`).
+        let store = root.join("store.git");
+        std::fs::create_dir_all(&store).unwrap();
+        let sep = root.join("sep");
+        std::fs::create_dir_all(sep.join("src")).unwrap();
+        std::fs::write(sep.join(".git"), format!("gitdir: {}\n", store.display())).unwrap();
+        assert!(worktree_of(&sep.join("src"), &sep));
+        assert!(!worktree_of(&sep, &repo));
+    }
+
+    #[test]
+    fn reasons_leave_out_the_secret() {
+        let secret = new_secret();
+        let text = format!("claude: bad prompt {}", launch_prompt(&secret));
+        let out = without_secret(text, &secret);
+        assert!(!out.contains(&secret));
+        assert!(out.starts_with("claude: bad prompt"));
+        assert_eq!(without_secret("x".into(), ""), "x");
     }
 
     #[tokio::test]
