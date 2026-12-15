@@ -670,6 +670,10 @@ impl Internet {
                 tracing::info!("ignored a pairing offer repeated after its ticket went on");
                 return Verdict::Dropped;
             }
+            // Its `reply` checked out like the first one's: the answer goes there now.
+            if let Some(a) = self.state().attempts.get_mut(&id) {
+                a.to = to;
+            }
             return Verdict::Repeat(id);
         }
         match self
@@ -893,12 +897,16 @@ impl Internet {
                 Err(e) => return self.fail(id, send_failure(&e)),
             }
         };
-        let answer = ice.to_value();
+        // Cached first, for repeats: this push may wait for a backoff, or fail.
+        match self.state().attempts.get_mut(&id) {
+            Some(a) => a.answer = Some(ice.to_value()),
+            None => return,
+        }
         let sent = self
             .0
             .push
             .post_if(&to, prepared, |e| {
-                self.admits(e, id, device.as_ref(), Some(answer))
+                self.admits(e, id, device.as_ref(), false)
             })
             .await;
         match sent {
@@ -945,7 +953,7 @@ impl Internet {
             let msg = answer_message(attempt, expires, &ice);
             let sent = match push.prepare(&to, &msg, true, expires) {
                 Ok(p) => {
-                    push.post_if(&to, p, |e| this.admits(e, id, device.as_ref(), None))
+                    push.post_if(&to, p, |e| this.admits(e, id, device.as_ref(), true))
                         .await
                 }
                 Err(e) => Err(e),
@@ -963,27 +971,21 @@ impl Internet {
 
     /// As an answer leaves, with the engine locked: whether the attempt still wants it. It
     /// must be neither closed nor revoked, its device still enrolled, and for a repeat
-    /// (`first` is `None`) neither open nor failed. Caches the first answer for repeats.
+    /// neither open nor failed.
     fn admits(
         &self,
         e: &crate::engine::Engine,
         id: AttemptId,
         device: Option<&DeviceRec>,
-        first: Option<Value>,
+        repeat: bool,
     ) -> bool {
         if device.is_some_and(|d| !self.0.push.same_enrollment(e, d)) {
             return false;
         }
-        let mut st = self.state();
-        let Some(a) = st.attempts.get_mut(&id).filter(|a| !a.revoked) else {
-            return false;
-        };
-        match first {
-            Some(answer) => a.answer = Some(answer),
-            None if a.open || a.failure.is_some() => return false,
-            None => {}
-        }
-        true
+        let st = self.state();
+        st.attempts
+            .get(&id)
+            .is_some_and(|a| !a.revoked && !(repeat && (a.open || a.failure.is_some())))
     }
 
     /// An answer reached the gateway for `to`: where a rejection would go too.

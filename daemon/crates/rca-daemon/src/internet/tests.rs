@@ -571,6 +571,35 @@ async fn a_refused_answer_leaves_the_attempt_to_a_repeat() {
 }
 
 #[tokio::test]
+async fn an_answer_held_back_by_the_gateway_goes_out_on_a_repeat() {
+    let h = Harness::new().await;
+    let d = h.device("phone");
+    let (first, second) = (random16(), random16());
+    h.send(&d, &h.offer(first, &ice(1), json!({}))).await;
+    h.send(&d, &h.offer(second, &ice(2), json!({}))).await;
+    let [a, b] = h.begun()[..] else { panic!() };
+    // The device's pushes are rate limited for 5 s.
+    h.fx.gw.answer(|path, _| {
+        (path == "/v1/push").then(|| (429, Some(5), json!({"error": "rate_limited"})))
+    });
+    h.event(a, EventKind::Gathered(ice(200).to_json()));
+    assert_eq!(h.pushes(&d, 1).await.len(), 1);
+    h.fx.gw.answer(|_, _| None);
+    // The second answer waits for the limit without leaving.
+    h.event(b, EventKind::Gathered(ice(201).to_json()));
+    h.no_push().await;
+    // After it, a repeat gets the cached answer.
+    h.fx.advance(6);
+    h.send(&d, &h.offer(second, &ice(2), json!({}))).await;
+    let again = h.pushes(&d, 1).await;
+    assert_eq!(again.len(), 1);
+    assert_eq!(again[0].1["t"], "rtc.answer");
+    assert_eq!(again[0].1["attempt"], b64(&second));
+    assert_eq!(Ice::from_value(&again[0].1["ice"]).unwrap(), ice(201));
+    assert!(h.calls().is_empty());
+}
+
+#[tokio::test]
 async fn an_attempt_whose_answer_never_got_through_says_why() {
     let h = Harness::new().await;
     let d = h.device("phone");
