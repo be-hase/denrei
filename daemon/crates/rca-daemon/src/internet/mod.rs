@@ -576,8 +576,8 @@ impl Internet {
     /// Takes a checked `rtc.offer`: drops it, repeats the answer, rejects it, or starts
     /// the attempt. The enrollment is checked with the engine locked, so a revocation either
     /// comes first or finds the attempt. The offer's `reply` is kept only once the offer
-    /// passed its checks and limits. Returns where an answer or a rejection goes, and the
-    /// acknowledgements due for the `reply`.
+    /// passed its checks and the rate limit, so a `busy` rejection goes there too. Returns
+    /// where an answer or a rejection goes, and the acknowledgements due for the `reply`.
     fn take_device(
         &self,
         key: Key,
@@ -642,17 +642,29 @@ impl Internet {
     ) -> Verdict {
         let _one = self.0.pair_lock.lock().unwrap_or_else(|e| e.into_inner());
         let now = self.now();
-        {
+        let repeat = {
             let mut st = self.state();
             st.prune(now);
-            match self.screen(&mut st, &key, &ice, now) {
+            let repeat = match self.screen(&mut st, &key, &ice, now) {
                 Screened::Dropped => return Verdict::Dropped,
-                Screened::Repeat(id) => return Verdict::Repeat(id),
-                Screened::Fresh => {}
-            }
-            if self.busy(&mut st, key.mode) {
+                Screened::Repeat(id) => Some(id),
+                Screened::Fresh => None,
+            };
+            if repeat.is_none() && self.busy(&mut st, key.mode) {
                 return Verdict::Reject("busy");
             }
+            repeat
+        };
+        if let Some(id) = repeat {
+            // The ticket may have gone another way, with the attempt's close on its way.
+            let held = self.0.ctx.pairing.reservation(&bind.ticket);
+            if held != Some((key.attempt, bind.sign_key.clone()))
+                || self.0.ctx.pairing.is_claimed(&bind.ticket)
+            {
+                tracing::info!("ignored a pairing offer repeated after its ticket went on");
+                return Verdict::Dropped;
+            }
+            return Verdict::Repeat(id);
         }
         match self
             .0
@@ -768,6 +780,8 @@ impl Internet {
             Ok(id) => id,
             Err(e) => {
                 tracing::warn!(error = %e, "cannot start an attempt");
+                // Done, like an attempt that closed: the same offer doesn't start it again.
+                st.done.insert(key, expires.max(now + 1));
                 self.record(st, mode, "failed", Some(format!("rca-rtc: {e}")));
                 return None;
             }
@@ -855,9 +869,9 @@ impl Internet {
         else {
             return;
         };
-        let to = match device {
+        let to = match &device {
             // Revoked or paired anew since the offer: no answer.
-            Some(d) => match self.0.push.recipient_if(&d, |_| true) {
+            Some(d) => match self.0.push.recipient_if(d, |_| true) {
                 Ok(to) => to,
                 Err(e) => return self.fail(id, send_failure(&e)),
             },
@@ -871,11 +885,21 @@ impl Internet {
                 Err(e) => return self.fail(id, send_failure(&e)),
             }
         };
-        if !self.answering(id, &to, Some(ice.to_value())) {
-            return;
-        }
-        match self.0.push.post(&to, prepared).await {
-            Ok(()) => tracing::info!(attempt = id, "answered an offer"),
+        let answer = ice.to_value();
+        let sent = self
+            .0
+            .push
+            .post_if(&to, prepared, |e| {
+                self.admits(e, id, device.as_ref(), Some(answer))
+            })
+            .await;
+        match sent {
+            Ok(()) => {
+                tracing::info!(attempt = id, "answered an offer");
+                self.answered(id, &to);
+            }
+            // Closed or revoked meanwhile.
+            Err(SendFailure::NotPaired) => {}
             // The ticket's reservation goes with the attempt.
             Err(e) => self.fail(id, send_failure(&e)),
         }
@@ -901,8 +925,8 @@ impl Internet {
         let this = self.clone();
         tokio::spawn(async move {
             let push = &this.0.push;
-            let to = match device {
-                Some(d) => match push.recipient_if(&d, |_| true) {
+            let to = match &device {
+                Some(d) => match push.recipient_if(d, |_| true) {
                     Ok(to) => to,
                     Err(_) => return,
                 },
@@ -910,12 +934,17 @@ impl Internet {
             };
             let msg = answer_message(attempt, expires, &ice);
             let sent = match push.prepare(&to, &msg, true, expires) {
-                Ok(p) if this.answering(id, &to, None) => push.post(&to, p).await,
-                Ok(_) => return,
+                Ok(p) => {
+                    push.post_if(&to, p, |e| this.admits(e, id, device.as_ref(), None))
+                        .await
+                }
                 Err(e) => Err(e),
             };
             match sent {
-                Ok(()) => tracing::info!(attempt = id, "answered a repeated offer"),
+                Ok(()) => {
+                    tracing::info!(attempt = id, "answered a repeated offer");
+                    this.answered(id, &to);
+                }
                 Err(e) => {
                     tracing::info!(attempt = id, error = ?e, "cannot answer a repeated offer")
                 }
@@ -923,18 +952,36 @@ impl Internet {
         });
     }
 
-    /// Right before an answer goes to `to`: whether the attempt still wants it (it is
-    /// neither closed nor revoked). Notes the answer and where it goes.
-    fn answering(&self, id: AttemptId, to: &Recipient, answer: Option<Value>) -> bool {
+    /// As an answer leaves, with the engine locked: whether the attempt still wants it. It
+    /// must be neither closed nor revoked, its device still enrolled, and for a repeat
+    /// (`first` is `None`) neither open nor failed. Caches the first answer for repeats.
+    fn admits(
+        &self,
+        e: &crate::engine::Engine,
+        id: AttemptId,
+        device: Option<&DeviceRec>,
+        first: Option<Value>,
+    ) -> bool {
+        if device.is_some_and(|d| !self.0.push.same_enrollment(e, d)) {
+            return false;
+        }
         let mut st = self.state();
         let Some(a) = st.attempts.get_mut(&id).filter(|a| !a.revoked) else {
             return false;
         };
-        if answer.is_some() {
-            a.answer = answer;
+        match first {
+            Some(answer) => a.answer = Some(answer),
+            None if a.open || a.failure.is_some() => return false,
+            None => {}
         }
-        a.to = to.clone();
         true
+    }
+
+    /// An answer reached the gateway for `to`: where a rejection would go too.
+    fn answered(&self, id: AttemptId, to: &Recipient) {
+        if let Some(a) = self.state().attempts.get_mut(&id) {
+            a.to = to.clone();
+        }
     }
 
     /// The attempt fails on this side: it closes, and `reason` is what it reports.

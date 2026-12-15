@@ -819,6 +819,18 @@ impl PushService {
     /// Sends a prepared push through the gateway. A `410` drops a paired device's address;
     /// a `429` holds back every push to the recipient until `Retry-After`.
     pub(crate) async fn post(&self, to: &Recipient, prepared: Prepared) -> Result<(), SendFailure> {
+        self.post_if(to, prepared, |_| true).await
+    }
+
+    /// [`Self::post`], if `still` holds with the engine locked as the request leaves:
+    /// [`SendFailure::NotPaired`] if not. A revocation, made with the engine locked, comes
+    /// either before that check or after the request left.
+    pub(crate) async fn post_if(
+        &self,
+        to: &Recipient,
+        prepared: Prepared,
+        still: impl FnOnce(&Engine) -> bool,
+    ) -> Result<(), SendFailure> {
         let now = self.now();
         {
             let mut st = self.state();
@@ -827,7 +839,13 @@ impl PushService {
                 return Err(SendFailure::RateLimited(until - now));
             }
         }
-        let gw = self.engine().gateway_url().ok_or(SendFailure::NoRoute)?;
+        let gw = {
+            let e = self.engine();
+            if !still(&e) {
+                return Err(SendFailure::NotPaired);
+            }
+            e.gateway_url().ok_or(SendFailure::NoRoute)?
+        };
         match self.0.gateway.push(&gw, prepared.0).await {
             Ok(()) => Ok(()),
             Err(e) if e.status() == Some(410) => {
