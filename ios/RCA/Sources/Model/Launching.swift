@@ -22,7 +22,7 @@ struct LaunchRequest: Equatable {
 
 /// How the unanswered launch was settled by a result that came after its wait was given
 /// up: for New session to show.
-struct SettledLaunch: Equatable {
+struct SettledLaunch: Equatable, Codable {
     var commandID: String
     /// The launch, if the Mac took it.
     var launch: String?
@@ -47,17 +47,36 @@ struct UnansweredLaunch: Equatable, Codable {
     }
 
     static func key(host: String) -> String { "unansweredLaunch." + host }
+}
 
-    static func stored(host: String, in defaults: UserDefaults = .standard) -> Self? {
-        defaults.data(forKey: key(host: host)).flatMap { try? JSONDecoder().decode(Self.self, from: $0) }
+/// What New session keeps for a host in `defaults` under `key`, across restarts of the app.
+protocol KeptForHost: Codable {}
+
+extension KeptForHost {
+    static func stored(_ key: String, in defaults: UserDefaults = .standard) -> Self? {
+        defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(Self.self, from: $0) }
     }
 
-    static func store(_ value: Self?, host: String, in defaults: UserDefaults = .standard) {
+    static func store(_ value: Self?, _ key: String, in defaults: UserDefaults = .standard) {
         if let data = value.flatMap({ try? JSONEncoder().encode($0) }) {
-            defaults.set(data, forKey: key(host: host))
+            defaults.set(data, forKey: key)
         } else {
-            defaults.removeObject(forKey: key(host: host))
+            defaults.removeObject(forKey: key)
         }
+    }
+}
+
+extension UnansweredLaunch: @MainActor KeptForHost {}
+
+extension SettledLaunch: @MainActor KeptForHost {
+    static func key(host: String) -> String { "settledLaunch." + host }
+}
+
+extension LaunchRequest {
+    /// The same launch: what the Mac is sent is equal.
+    func same(as other: LaunchRequest) -> Bool {
+        agent == other.agent && candidate.path == other.candidate.path && worktree == other.worktree
+            && prompt == other.prompt
     }
 }
 

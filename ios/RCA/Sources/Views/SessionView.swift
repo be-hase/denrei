@@ -6,6 +6,7 @@ struct SessionView: View {
     let host: HostConnection
     let session: SessionModel
     @State private var error: String?
+    @Environment(AppLock.self) private var lock
     @State private var openOnMac = false
     @State private var confirmingEnd = false
 
@@ -78,6 +79,13 @@ struct SessionView: View {
         .sheet(isPresented: $openOnMac) {
             if let hint = session.summary.attachHint {
                 OpenOnMacSheet(agent: session.summary.agent, hint: hint)
+            }
+        }
+        .onChange(of: lock.locked) { _, locked in
+            // Nothing stays above the lock screen.
+            if locked {
+                openOnMac = false
+                confirmingEnd = false
             }
         }
         .confirmationDialog("End this session?", isPresented: $confirmingEnd, titleVisibility: .visible) {

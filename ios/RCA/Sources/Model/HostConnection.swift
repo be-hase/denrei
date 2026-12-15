@@ -37,10 +37,15 @@ final class HostConnection: Identifiable {
     /// The launch New session sent last, while its answer is unknown: kept here, beyond the
     /// sheet, so a new try reuses its command id.
     var unansweredLaunch: UnansweredLaunch? {
-        didSet { if unansweredLaunch != oldValue { UnansweredLaunch.store(unansweredLaunch, host: id) } }
+        didSet {
+            if unansweredLaunch != oldValue { UnansweredLaunch.store(unansweredLaunch, UnansweredLaunch.key(host: id)) }
+        }
     }
-    /// The unanswered launch's late result, until New session shows it.
-    var settledLaunch: SettledLaunch?
+    /// The unanswered launch's late result, until New session shows it (also kept across
+    /// restarts of the app).
+    var settledLaunch: SettledLaunch? {
+        didSet { if settledLaunch != oldValue { SettledLaunch.store(settledLaunch, SettledLaunch.key(host: id)) } }
+    }
     private(set) var hostName: String
     /// Called when `host` changed in a way worth storing (a new discovery key or push
     /// address). False if it couldn't be stored.
@@ -119,7 +124,8 @@ final class HostConnection: Identifiable {
         storedHost = host
         self.keys = keys
         hostName = host.name
-        unansweredLaunch = UnansweredLaunch.stored(host: id)
+        unansweredLaunch = UnansweredLaunch.stored(UnansweredLaunch.key(host: id))
+        settledLaunch = SettledLaunch.stored(SettledLaunch.key(host: id))
     }
 
     /// Sessions in display order: most recent first within each section.

@@ -139,18 +139,25 @@ struct LaunchTests {
             worktree: true, prompt: "go")
         #expect(!request.worktree, "only for a Git candidate")
         let kept = UnansweredLaunch(request: request, commandID: "c1")
-        UnansweredLaunch.store(kept, host: "h1", in: defaults)
-        let read = try #require(UnansweredLaunch.stored(host: "h1", in: defaults))
+        UnansweredLaunch.store(kept, UnansweredLaunch.key(host: "h1"), in: defaults)
+        let read = try #require(UnansweredLaunch.stored(UnansweredLaunch.key(host: "h1"), in: defaults))
         #expect(read.commandID == "c1" && read.request.agent == .codex && read.request.candidate.path == "/w/r")
         #expect(read.request.prompt == "go" && read.request.candidate.name == "r")
         #expect(abs(read.sentAt.timeIntervalSince(kept.sentAt)) < 0.001, "a retry keeps the time of the action")
-        #expect(UnansweredLaunch.stored(host: "h2", in: defaults) == nil)
-        UnansweredLaunch.store(nil, host: "h1", in: defaults)
-        #expect(UnansweredLaunch.stored(host: "h1", in: defaults) == nil)
+        #expect(UnansweredLaunch.stored(UnansweredLaunch.key(host: "h2"), in: defaults) == nil)
+        UnansweredLaunch.store(nil, UnansweredLaunch.key(host: "h1"), in: defaults)
+        #expect(UnansweredLaunch.stored(UnansweredLaunch.key(host: "h1"), in: defaults) == nil)
         #expect(!HostConnection.fits(LaunchRequest(
             agent: .claude, candidate: request.candidate, worktree: false,
             prompt: String(repeating: "a", count: Channel.maxPlaintext))))
         #expect(HostConnection.fits(request))
+        let settled = SettledLaunch(commandID: "c1", refusal: "no", request: request)
+        SettledLaunch.store(settled, SettledLaunch.key(host: "h1"), in: defaults)
+        #expect(SettledLaunch.stored(SettledLaunch.key(host: "h1"), in: defaults)?.request?.prompt == "go")
+        #expect(request.same(as: LaunchRequest(
+            agent: .codex, candidate: LaunchCandidate(name: "other", path: "/w/r", lastUsed: 9, git: false),
+            worktree: false, prompt: "go")))
+        #expect(!request.same(as: LaunchRequest(agent: .codex, candidate: request.candidate, worktree: false, prompt: "gone")))
     }
 
     @Test func refusalsReadClearly() {

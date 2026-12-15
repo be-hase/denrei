@@ -34,6 +34,9 @@ struct NewSessionView: View {
     @State private var prompt = ""
     @State private var launching = false
     @State private var error: String?
+    /// An unanswered launch given up to change it: sent unchanged, it keeps its command id,
+    /// so the Mac doesn't start it twice.
+    @State private var edited: UnansweredLaunch?
 
     private struct ListKey: Equatable {
         var agent: Agent
@@ -78,6 +81,7 @@ struct NewSessionView: View {
                         }
                         Button("Change the Request") {
                             restore(unanswered)
+                            edited = unanswered
                             host.unansweredLaunch = nil
                         }
                     } header: {
@@ -235,8 +239,13 @@ struct NewSessionView: View {
                 error = LaunchRefusal.text(HostConnection.CommandFailed(code: "too_large", message: nil))
                 return
             }
-            attempt = UnansweredLaunch(request: request)
+            if let edited, edited.request.same(as: request) {
+                attempt = edited
+            } else {
+                attempt = UnansweredLaunch(request: request)
+            }
         }
+        edited = nil
         // Kept until the Mac answers, also if the sheet closes or the app ends meanwhile.
         host.unansweredLaunch = attempt
         launching = true
@@ -327,6 +336,7 @@ private struct CandidateRow: View {
 struct LaunchView: View {
     let host: HostConnection
     let launchID: String
+    @Environment(AppLock.self) private var lock
     @State private var ending = false
     @State private var confirming = false
     @State private var error: String?
@@ -351,6 +361,9 @@ struct LaunchView: View {
             } else {
                 ContentUnavailableView("Unknown launch", systemImage: "questionmark.circle")
             }
+        }
+        .onChange(of: lock.locked) { _, locked in
+            if locked { confirming = false }
         }
         // Here, so it stays if the launch binds while it is shown: End by launch id then ends
         // its session.

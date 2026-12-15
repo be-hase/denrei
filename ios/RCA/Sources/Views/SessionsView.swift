@@ -5,6 +5,7 @@ import SwiftUI
 struct SessionsView: View {
     let host: HostConnection
     @Environment(AppModel.self) private var model
+    @Environment(AppLock.self) private var lock
     @State private var renaming: SessionModel?
     @State private var newLabel = ""
     @State private var showClosed = false
@@ -109,6 +110,15 @@ struct SessionsView: View {
         }
         .sheet(isPresented: $launchedList) {
             LaunchedListView(host: host)
+        }
+        .onChange(of: lock.locked) { _, locked in
+            // Nothing stays above the lock screen.
+            guard locked else { return }
+            newSession = false
+            launchedList = false
+            ending = nil
+            endingLaunch = nil
+            renaming = nil
         }
         .alert("Rename", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("Label", text: $newLabel)
