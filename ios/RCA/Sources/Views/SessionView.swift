@@ -25,7 +25,8 @@ struct SessionView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
                 if let approval = session.approval {
-                    ApprovalCard(approval: approval, agent: session.summary.agent) { decision, reason in
+                    ApprovalCard(approval: approval, agent: session.summary.agent,
+                                 actionable: session.approvalActionable) { decision, reason in
                         await decide(approval, decision, reason)
                     }
                     .id(approval.n)

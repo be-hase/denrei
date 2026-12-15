@@ -70,6 +70,17 @@ struct SessionModelTests {
         #expect(model.approval?.n == 3)
     }
 
+    @Test func aKeptApprovalCantBeAnsweredUntilCaughtUp() throws {
+        let model = SessionModel(summary: try summary(lastSeq: 10))
+        try model.apply(event(11, at: 100, request), live: true)
+        #expect(model.approvalActionable)
+        // An approval is open, but maybe another one: answered and replaced while away.
+        model.welcomed(try summary(turn: "awaiting_approval", lastSeq: 30))
+        #expect(model.approval?.n == 3 && !model.approvalActionable)
+        model.caughtUp()
+        #expect(model.approvalActionable)
+    }
+
     @Test func aClosedSessionReopensOnlyWithALiveUpdate() throws {
         let model = SessionModel(summary: try summary(lastSeq: 10))
         model.markClosed()

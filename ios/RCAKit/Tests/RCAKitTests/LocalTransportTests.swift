@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import Network
+import Synchronization
 import Testing
 
 @testable import RCAKit
@@ -179,6 +180,96 @@ final class LoopbackListener: @unchecked Sendable {
             }
         }
         #expect(ContinuousClock.now - start < .seconds(2))
+    }
+
+    /// The endpoints a search tried, in order.
+    final class Tried: Sendable {
+        let list = Mutex<[NWEndpoint]>([])
+        func add(_ endpoint: NWEndpoint) { list.withLock { $0.append(endpoint) } }
+        var all: [NWEndpoint] { list.withLock { $0 } }
+    }
+
+    static func endpoint(_ port: NWEndpoint.Port) -> NWEndpoint { .hostPort(host: "192.0.2.1", port: port) }
+
+    @Test func theLastAddressGoesAheadOfQueuedCandidates() async throws {
+        let (changes, browse) = AsyncThrowingStream.makeStream(of: LocalBrowser.Change.self)
+        let stale = (1...5).map { Self.endpoint(NWEndpoint.Port(rawValue: $0)!) }
+        for e in stale { browse.yield(.added(e)) }
+        let last = Self.endpoint(7400)
+        let tried = Tried()
+        let found = try await LocalPath.first(
+            changes, window: BrowseWindow(timeout: .seconds(5)), fallback: last,
+            fallbackAfter: .milliseconds(100), allowance: .seconds(5)
+        ) { endpoint throws(ConnectionError) -> NWEndpoint in
+            tried.add(endpoint)
+            guard endpoint == last else {
+                try? await Task.sleep(for: .milliseconds(150))
+                throw .network("gone")
+            }
+            return endpoint
+        }
+        #expect(found == last)
+        #expect(tried.all == [stale[0], last], "after the candidate under way, not after the queue")
+        browse.finish()
+    }
+
+    @Test func aServiceThatWentAwayIsNotTried() async throws {
+        let (changes, browse) = AsyncThrowingStream.makeStream(of: LocalBrowser.Change.self)
+        let (a, b, c) = (Self.endpoint(1), Self.endpoint(2), Self.endpoint(3))
+        let tried = Tried()
+        let search = Task { () async throws(ConnectionError) -> NWEndpoint in
+            try await LocalPath.first(
+                changes, window: BrowseWindow(timeout: .seconds(5)), fallback: nil,
+                fallbackAfter: .seconds(2), allowance: .seconds(5)
+            ) { endpoint throws(ConnectionError) -> NWEndpoint in
+                tried.add(endpoint)
+                if endpoint == a {
+                    // While this one is tried, b comes and goes, and c comes.
+                    browse.yield(.added(b))
+                    browse.yield(.removed(b))
+                    browse.yield(.added(c))
+                    try? await Task.sleep(for: .milliseconds(100))
+                    throw .network("refused")
+                }
+                return endpoint
+            }
+        }
+        browse.yield(.added(a))
+        #expect(try await search.value == c)
+        #expect(tried.all == [a, c])
+        browse.finish()
+    }
+
+    @Test func theBrowseWindowWaitsForThePermissionPrompt() {
+        let window = BrowseWindow(timeout: .seconds(10), permissionWait: .seconds(60))
+        let first = window.current.ends
+        window.access(denied: false)
+        #expect(window.current.ends == first, "ready from the start: unchanged")
+        window.access(denied: true)
+        #expect(window.current.denied && window.current.ends - first == .seconds(60))
+        window.access(denied: false)
+        let ends = window.current.ends
+        #expect(!window.current.denied)
+        #expect(ends - ContinuousClock.now > .seconds(9), "counted from the grant")
+        #expect(ends - ContinuousClock.now <= .seconds(10))
+    }
+
+    @Test func theSearchWaitsWhileAccessIsPending() async throws {
+        let (changes, browse) = AsyncThrowingStream.makeStream(of: LocalBrowser.Change.self)
+        let window = BrowseWindow(timeout: .milliseconds(100), permissionWait: .seconds(5))
+        window.access(denied: true)
+        let mac = Self.endpoint(7400)
+        let search = Task { () async throws(ConnectionError) -> NWEndpoint in
+            try await LocalPath.first(
+                changes, window: window, fallback: nil, fallbackAfter: .seconds(2), allowance: .milliseconds(100)
+            ) { endpoint throws(ConnectionError) -> NWEndpoint in endpoint }
+        }
+        // Well past the browse timeout and the allowance: the user answers the prompt.
+        try await Task.sleep(for: .milliseconds(600))
+        window.access(denied: false)
+        browse.yield(.added(mac))
+        #expect(try await search.value == mac)
+        browse.finish()
     }
 
     @Test func endpoints() {

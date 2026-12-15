@@ -62,21 +62,20 @@ enum HostStore {
         init(from decoder: any Decoder) throws { host = try? PairedHost(from: decoder) }
     }
 
+    /// Saves `hosts`. Each locator is updated in place in the Keychain (never deleted and
+    /// added again), and the file is written only once those are stored, so at every moment
+    /// one copy of each exists. A host without one (its item couldn't be read) keeps the
+    /// item it has. Items of hosts no longer listed go after the file.
     static func save(_ hosts: [PairedHost]) {
-        let kept = Set(hosts.map(\.id))
         let before = (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode([Entry].self, from: $0) } ?? []
-        for gone in before.compactMap(\.host?.id) where !kept.contains(gone) {
-            Keychain.delete(account(gone))
-        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys  // the same locator encodes the same: not rewritten
         let file = hosts.map { host -> PairedHost in
             var stripped = host
             let locator = Locator(discoveryKey: host.discoveryKey, lastAddress: host.lastAddress)
+            guard !locator.isEmpty else { return stripped }
             do {
-                if locator.isEmpty {
-                    Keychain.delete(account(host.id))
-                } else {
-                    try Keychain.write(account(host.id), JSONEncoder().encode(locator))
-                }
+                try Keychain.write(account(host.id), encoder.encode(locator))
                 stripped.discoveryKey = nil
                 stripped.lastAddress = nil
             } catch {
@@ -91,6 +90,11 @@ enum HostStore {
             try JSONEncoder().encode(file).write(to: url, options: [.atomic, .completeFileProtection])
         } catch {
             Log.shared.add("cannot save the hosts: \(error)")
+            return
+        }
+        let kept = Set(hosts.map(\.id))
+        for gone in before.compactMap(\.host?.id) where !kept.contains(gone) {
+            Keychain.delete(account(gone))
         }
     }
 }

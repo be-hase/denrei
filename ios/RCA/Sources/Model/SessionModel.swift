@@ -36,6 +36,10 @@ final class SessionModel: Identifiable {
     private(set) var items: [TimelineItem] = []
     /// The open approval, if any (only the latest can be answered).
     private(set) var approval: Event.ApprovalRequest?
+    /// Between a welcome and its `caught_up`. The welcome says only whether an approval is
+    /// open, not which: one kept from before may have been answered and replaced meanwhile,
+    /// so until the replay is over it shows but can't be answered.
+    private(set) var catchingUp = false
     /// The last event applied: the resume cursor.
     private(set) var lastSeq: Int64 = 0
     /// Unsent text in the composer.
@@ -58,8 +62,17 @@ final class SessionModel: Identifiable {
     func welcomed(_ summary: SessionSummary) {
         self.summary = summary
         gone = false
+        catchingUp = true
         if summary.turn != .awaitingApproval { approval = nil }
     }
+
+    /// The replay after the welcome is over: what shows now is current.
+    func caughtUp() {
+        catchingUp = false
+    }
+
+    /// The open approval can be answered from here.
+    var approvalActionable: Bool { approval != nil && !catchingUp }
 
     var title: String {
         if let label = summary.label, !label.isEmpty { return label }

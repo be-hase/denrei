@@ -179,11 +179,9 @@ final class HostConnection: Identifiable {
             if changed { hostChanged?() }
             let listed = Set(w.sessions.map(\.id))
             for s in w.sessions {
-                if let model = sessions[s.id] {
-                    model.welcomed(s)
-                } else {
-                    sessions[s.id] = SessionModel(summary: s)
-                }
+                let model = sessions[s.id] ?? SessionModel(summary: s)
+                sessions[s.id] = model
+                model.welcomed(s)
             }
             // The Mac lists open sessions only: one missing has closed meanwhile.
             for (id, model) in sessions where !listed.contains(id) {
@@ -206,6 +204,7 @@ final class HostConnection: Identifiable {
             sessions[e.s]?.apply(e, live: !replaying)
         case .caughtUp:
             replaying = false
+            for model in sessions.values { model.caughtUp() }
         case .host(let update):
             // A device was revoked at the Mac: its tags change.
             if host.update(discoveryKey: update.discoveryKey) { hostChanged?() }

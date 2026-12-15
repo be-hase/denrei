@@ -11,38 +11,60 @@ public enum LocalBrowser {
     public static let permissionWait: Duration = .seconds(60)
 
     /// The `_rca._tcp` services whose instance name is one of `tags`, as they appear, for up
-    /// to `timeout`. A service that goes away and comes back is yielded again. Stopping the
-    /// iteration stops browsing. Throws `ConnectionError.network` if the app may not use the
-    /// local network: only after `permissionWait`, since the first browse asks the user.
+    /// to `timeout` (longer while the system asks for local network access; see
+    /// `BrowseWindow`). A service that goes away and comes back is yielded again. Stopping
+    /// the iteration stops browsing. Throws `ConnectionError.network` if the app may not use
+    /// the local network: only after `permissionWait`, since the first browse asks the user.
     public static func candidates(tags: Set<String>, timeout: Duration) -> AsyncThrowingStream<NWEndpoint, any Error> {
         let (stream, continuation) = AsyncThrowingStream.makeStream(of: NWEndpoint.self)
+        let changes = changes(tags: tags, window: BrowseWindow(timeout: timeout))
+        let task = Task {
+            do {
+                for try await change in changes {
+                    if case .added(let endpoint) = change { continuation.yield(endpoint) }
+                }
+                continuation.finish()
+            } catch {
+                continuation.finish(throwing: error)
+            }
+        }
+        continuation.onTermination = { _ in task.cancel() }
+        return stream
+    }
+
+    /// A matching service appeared, or went away.
+    enum Change: Sendable, Equatable {
+        case added(NWEndpoint)
+        case removed(NWEndpoint)
+    }
+
+    /// The matching services as they come and go, until `window` ends.
+    static func changes(tags: Set<String>, window: BrowseWindow) -> AsyncThrowingStream<Change, any Error> {
+        let (stream, continuation) = AsyncThrowingStream.makeStream(of: Change.self)
         let wanted = Set(tags.map { $0.lowercased() })
         let browser = NWBrowser(for: .bonjour(type: LocalTags.serviceType, domain: nil), using: NWParameters())
-        struct State {
-            /// The matching services present now.
-            var present = Set<NWEndpoint>()
-            var denied = false
-        }
-        let state = Mutex(State())
+        /// The matching services present now.
+        let present = Mutex(Set<NWEndpoint>())
         browser.browseResultsChangedHandler = { results, _ in
             let matching = Set(results.compactMap { result -> NWEndpoint? in
                 guard case .service(let name, _, _, _) = result.endpoint, wanted.contains(name.lowercased())
                 else { return nil }
                 return result.endpoint
             })
-            let added = state.withLock { s in
-                defer { s.present = matching }
-                return matching.subtracting(s.present)
+            let (added, removed) = present.withLock { present in
+                defer { present = matching }
+                return (matching.subtracting(present), present.subtracting(matching))
             }
-            for endpoint in added { continuation.yield(endpoint) }
+            for endpoint in removed { continuation.yield(.removed(endpoint)) }
+            for endpoint in added { continuation.yield(.added(endpoint)) }
         }
         browser.stateUpdateHandler = { browserState in
             switch browserState {
             case .ready:
-                state.withLock { $0.denied = false }
+                window.access(denied: false)
             case .waiting(let error):
                 // Denied for now, or no network yet: either may pass before the time is up.
-                state.withLock { $0.denied = isDenied(error) }
+                window.access(denied: isDenied(error))
             case .failed(let error):
                 continuation.finish(throwing: ConnectionError.network(
                     isDenied(error) ? deniedMessage : error.localizedDescription))
@@ -51,16 +73,19 @@ public enum LocalBrowser {
             }
         }
         let timer = Task {
-            do { try await Task.sleep(for: timeout) } catch { return }
-            // Give the user time to answer the permission prompt.
-            let giveUp = ContinuousClock.now + permissionWait
-            while state.withLock({ $0.denied }), ContinuousClock.now < giveUp {
-                do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
-            }
-            if state.withLock({ $0.denied }) {
-                continuation.finish(throwing: ConnectionError.network(deniedMessage))
-            } else {
-                continuation.finish()
+            while true {
+                let (ends, denied) = window.current
+                let now = ContinuousClock.now
+                if now >= ends {
+                    if denied {
+                        continuation.finish(throwing: ConnectionError.network(deniedMessage))
+                    } else {
+                        continuation.finish()
+                    }
+                    return
+                }
+                // The window moves when access changes: looked at again in a moment.
+                do { try await Task.sleep(until: min(ends, now + .milliseconds(250))) } catch { return }
             }
         }
         continuation.onTermination = { _ in
@@ -78,35 +103,93 @@ public enum LocalBrowser {
     }
 }
 
+/// When browsing ends: `timeout` after it starts. While the system reports no local network
+/// access (as it does while its permission prompt is up), up to `permissionWait` longer;
+/// once access is granted, `timeout` after that, so the services have time to show up.
+final class BrowseWindow: Sendable {
+    private struct State {
+        var ends: ContinuousClock.Instant
+        var denied = false
+    }
+
+    private let timeout: Duration
+    private let giveUp: ContinuousClock.Instant
+    private let state: Mutex<State>
+
+    init(timeout: Duration, permissionWait: Duration = LocalBrowser.permissionWait) {
+        let start = ContinuousClock.now
+        self.timeout = timeout
+        giveUp = start + timeout + permissionWait
+        state = Mutex(State(ends: start + timeout))
+    }
+
+    /// When browsing ends as things stand, and whether access is denied for now.
+    var current: (ends: ContinuousClock.Instant, denied: Bool) {
+        state.withLock { ($0.ends, $0.denied) }
+    }
+
+    /// What the browser says about local network access.
+    func access(denied: Bool) {
+        state.withLock { s in
+            if denied {
+                s.denied = true
+                s.ends = max(s.ends, giveUp)
+            } else if s.denied {
+                // Granted: browsing starts over, in effect.
+                s.denied = false
+                s.ends = .now + timeout
+            }
+        }
+    }
+}
+
 /// Connecting over the local path: the candidates found for a set of tags, tried in turn.
 enum LocalPath {
     /// Time for one candidate beyond browsing: TCP, the handshake, and for a device the
-    /// welcome. Bounds the whole search together with the browse timeout.
+    /// welcome. Bounds the whole search together with the browse window.
     static let attemptAllowance: Duration = .seconds(20)
 
     /// The first candidate for `tags` that `attempt` succeeds with. Discovery is only a hint,
-    /// so a failed candidate is skipped. `fallback`, the last address the host was reached
-    /// at, is tried when no tag has shown up after `fallbackAfter`, or when browsing ends
-    /// without success. When nothing works, the last failure is thrown, or `.notFound` if
-    /// there was no candidate at all. The whole search ends after `timeout` plus
-    /// `allowance`, however many candidates there are.
+    /// so a failed candidate is skipped, and one whose service has gone away meanwhile isn't
+    /// tried. `fallback`, the last address the host was reached at, is tried next once
+    /// `fallbackAfter` has passed (after the candidate under way, if any), or when browsing
+    /// ends, whichever comes first. When nothing works, the last failure is thrown, or
+    /// `.notFound` if there was no candidate at all. The whole search ends `allowance` after
+    /// browsing does, however many candidates there are.
     static func first<T: Sendable>(
         tags: Set<String>, timeout: Duration, fallback: NWEndpoint? = nil, fallbackAfter: Duration = .seconds(2),
         allowance: Duration = attemptAllowance,
         _ attempt: @escaping @Sendable (NWEndpoint) async throws(ConnectionError) -> T
     ) async throws(ConnectionError) -> T {
+        let window = BrowseWindow(timeout: timeout)
+        return try await first(
+            LocalBrowser.changes(tags: tags, window: window), window: window, fallback: fallback,
+            fallbackAfter: fallbackAfter, allowance: allowance, attempt)
+    }
+
+    /// `first`, with the changes of a browse that ends with `window`.
+    static func first<T: Sendable>(
+        _ changes: AsyncThrowingStream<LocalBrowser.Change, any Error>, window: BrowseWindow,
+        fallback: NWEndpoint?, fallbackAfter: Duration, allowance: Duration,
+        _ attempt: @escaping @Sendable (NWEndpoint) async throws(ConnectionError) -> T
+    ) async throws(ConnectionError) -> T {
         let work = Task { () -> Result<T, ConnectionError> in
             do throws(ConnectionError) {
-                return .success(try await search(
-                    tags: tags, timeout: timeout, fallback: fallback, fallbackAfter: fallbackAfter, attempt))
+                return .success(try await search(changes, fallback: fallback, fallbackAfter: fallbackAfter, attempt))
             } catch {
                 return .failure(error)
             }
         }
         // Past the limit, the attempt under way is cancelled, which closes its connection.
+        // The limit moves with the window (while the user answers the permission prompt).
         let timedOut = Mutex(false)
         let limit = Task {
-            do { try await Task.sleep(for: timeout + allowance) } catch { return }
+            while true {
+                let end = window.current.ends + allowance
+                let now = ContinuousClock.now
+                if now >= end { break }
+                do { try await Task.sleep(until: min(end, now + .milliseconds(250))) } catch { return }
+            }
             timedOut.withLock { $0 = true }
             work.cancel()
         }
@@ -116,74 +199,98 @@ enum LocalPath {
         return try result.get()
     }
 
+    /// What is left to try, kept up to date while a candidate is tried.
+    private struct Queue {
+        /// Found and not tried yet, in the order found.
+        var pending: [NWEndpoint] = []
+        var fallbackDue = false
+        var browsing = true
+        var browseFailure: ConnectionError?
+    }
+
+    /// The queue, and a signal for each change to it.
+    private final class Shared: Sendable {
+        let queue = Mutex(Queue())
+        let wake: AsyncStream<Void>
+        private let wakeUp: AsyncStream<Void>.Continuation
+
+        init() {
+            (wake, wakeUp) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
+        }
+
+        func update(_ change: (inout Queue) -> Void) {
+            queue.withLock { change(&$0) }
+            wakeUp.yield()
+        }
+    }
+
+    private enum Next {
+        case endpoint(NWEndpoint)
+        case wait
+        case done(ConnectionError?)
+    }
+
     private static func search<T>(
-        tags: Set<String>, timeout: Duration, fallback: NWEndpoint?, fallbackAfter: Duration,
-        _ attempt: (NWEndpoint) async throws(ConnectionError) -> T
+        _ changes: AsyncThrowingStream<LocalBrowser.Change, any Error>, fallback: NWEndpoint?,
+        fallbackAfter: Duration, _ attempt: (NWEndpoint) async throws(ConnectionError) -> T
     ) async throws(ConnectionError) -> T {
-        var failure: ConnectionError?
-        var triedFallback = false
-        func tryEndpoint(_ endpoint: NWEndpoint) async throws(ConnectionError) -> T? {
-            do throws(ConnectionError) {
-                return try await attempt(endpoint)
-            } catch {
-                if Task.isCancelled { throw .closed }
-                failure = error
-                return nil
-            }
-        }
-        var sawTag = false
-        do {
-            // The fallback goes into the same stream, so it is tried while browsing goes on.
-            for try await found in merged(LocalBrowser.candidates(tags: tags, timeout: timeout),
-                                          fallback: fallback, after: fallbackAfter) {
-                switch found {
-                case .tag(let endpoint):
-                    sawTag = true
-                    if let session = try await tryEndpoint(endpoint) { return session }
-                case .fallback(let endpoint):
-                    // A tag showed up meanwhile: the fallback waits for the end of browsing.
-                    guard !sawTag else { continue }
-                    triedFallback = true
-                    if let session = try await tryEndpoint(endpoint) { return session }
-                }
-            }
-        } catch let error as ConnectionError {
-            failure = failure ?? error
-        } catch {
-            failure = failure ?? .network(String(describing: error))
-        }
-        if Task.isCancelled { throw .closed }
-        if let fallback, !triedFallback, let session = try await tryEndpoint(fallback) { return session }
-        throw failure ?? .notFound
-    }
-
-    private enum Found: Sendable {
-        case tag(NWEndpoint)
-        case fallback(NWEndpoint)
-    }
-
-    /// `candidates`, with `fallback` added after `after`.
-    private static func merged(
-        _ candidates: AsyncThrowingStream<NWEndpoint, any Error>, fallback: NWEndpoint?, after: Duration
-    ) -> AsyncThrowingStream<Found, any Error> {
-        let (stream, continuation) = AsyncThrowingStream.makeStream(of: Found.self)
+        let shared = Shared()
         let browse = Task {
             do {
-                for try await endpoint in candidates { continuation.yield(.tag(endpoint)) }
-                continuation.finish()
+                for try await change in changes {
+                    switch change {
+                    case .added(let endpoint):
+                        shared.update { if !$0.pending.contains(endpoint) { $0.pending.append(endpoint) } }
+                    case .removed(let endpoint):
+                        // Gone: a queued announcement of it is stale.
+                        shared.update { $0.pending.removeAll { $0 == endpoint } }
+                    }
+                }
+                shared.update { $0.browsing = false }
             } catch {
-                continuation.finish(throwing: error)
+                let failure = error as? ConnectionError ?? .network(String(describing: error))
+                shared.update {
+                    $0.browsing = false
+                    $0.browseFailure = failure
+                }
             }
         }
         let timer = Task {
-            guard let fallback else { return }
-            do { try await Task.sleep(for: after) } catch { return }
-            continuation.yield(.fallback(fallback))
+            do { try await Task.sleep(for: fallbackAfter) } catch { return }
+            shared.update { $0.fallbackDue = true }
         }
-        continuation.onTermination = { _ in
+        defer {
             browse.cancel()
             timer.cancel()
         }
-        return stream
+
+        var fallback = fallback
+        var failure: ConnectionError?
+        var wakes = shared.wake.makeAsyncIterator()
+        while true {
+            if Task.isCancelled { throw .closed }
+            let next = shared.queue.withLock { q -> Next in
+                if let f = fallback, q.fallbackDue || !q.browsing {
+                    fallback = nil
+                    return .endpoint(f)
+                }
+                if !q.pending.isEmpty { return .endpoint(q.pending.removeFirst()) }
+                return q.browsing ? .wait : .done(q.browseFailure)
+            }
+            switch next {
+            case .endpoint(let endpoint):
+                do throws(ConnectionError) {
+                    return try await attempt(endpoint)
+                } catch {
+                    if Task.isCancelled { throw .closed }
+                    failure = error
+                }
+            case .wait:
+                // Ends early only when the task is cancelled.
+                if await wakes.next() == nil { throw .closed }
+            case .done(let browseFailure):
+                throw failure ?? browseFailure ?? .notFound
+            }
+        }
     }
 }

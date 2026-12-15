@@ -173,6 +173,9 @@ public actor ChannelSession {
                 } catch {
                     throw .channel(error)
                 }
+                // Checked and sent in one synchronous step: nothing can run in between, so a
+                // pairing cancelled before this point sends no M3. (One cancelled after it
+                // has already handed M3 to the network.)
                 try transport.checkCancellation()
                 try transport.send(m3)
                 // A connection that failed meanwhile shows here, not after this candidate won.

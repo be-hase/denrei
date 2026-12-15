@@ -27,6 +27,8 @@ struct PairView: View {
     @State private var attempt = 0
     /// Dismissed by this view: no new link starts here.
     @State private var leaving = false
+    /// The link of the latest attempt.
+    @State private var current: String?
 
     var body: some View {
         NavigationStack {
@@ -47,10 +49,20 @@ struct PairView: View {
         }
         .interactiveDismissDisabled(isBusy)
         .onDisappear {
-            // Closed by the system (the app locked): an attempt in progress ends with it.
+            // Closed by the system (the app locked) or swiped away: an attempt in progress
+            // ends with it.
             task?.cancel()
-            if case let .compare(_, pairing) = step {
+            switch step {
+            case .compare(_, let pairing):
                 Task { await pairing.cancel() }
+            case .connecting:
+                // Not closed by the user, and not as far as the words: most likely stopped
+                // before its ticket was sent (cancelling checks before each step). The link
+                // goes back, for the list to open the sheet again with it, unless another
+                // has come since.
+                if !leaving, let current, model.pendingLink == nil { model.pendingLink = current }
+            default:
+                break
             }
         }
         .onChange(of: model.pendingLink) { _, link in
@@ -134,6 +146,7 @@ struct PairView: View {
         }
         attempt += 1
         let mine = attempt
+        current = text
         // Taken now that its attempt starts (or fails at once). The ticket is single-use, so
         // a link isn't retried later.
         if model.pendingLink == text { model.pendingLink = nil }

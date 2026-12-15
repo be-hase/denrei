@@ -5,6 +5,8 @@ import SwiftUI
 struct ApprovalCard: View {
     let approval: Event.ApprovalRequest
     let agent: Agent
+    /// False while the app catches up with the Mac: this may no longer be the open one.
+    var actionable = true
     let decide: (Decision, String?) async -> Void
 
     @State private var busy = false
@@ -80,7 +82,11 @@ struct ApprovalCard: View {
                         }
                     }
                 }
-                .disabled(busy)
+                .disabled(busy || !actionable)
+                if !actionable {
+                    Text("Checking with the Mac that this is still open…")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             } else {
                 Text(approval.summary).font(.footnote)
                 Text("This request is too large to show here. Answer it at the PC.")

@@ -68,12 +68,19 @@ enum Keychain {
         SecItemDelete(query(account) as CFDictionary)
     }
 
+    /// Stores `data`, replacing the item in place, so there is no moment without one. An item
+    /// that already holds `data` is left alone.
     static func write(_ account: String, _ data: Data) throws {
-        SecItemDelete(query(account) as CFDictionary)
-        var q = query(account)
-        q[kSecValueData as String] = data
-        q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        let status = SecItemAdd(q as CFDictionary, nil)
+        if try read(account) == data { return }
+        let attributes: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        ]
+        var status = SecItemUpdate(query(account) as CFDictionary, attributes as CFDictionary)
+        if status == errSecItemNotFound {
+            let q = query(account).merging(attributes) { _, new in new }
+            status = SecItemAdd(q as CFDictionary, nil)
+        }
         guard status == errSecSuccess else { throw Failure(status: status) }
     }
 }
