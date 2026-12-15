@@ -1,17 +1,19 @@
 //! What the Codex adapter reads from Codex itself (docs/spec/02-agent-adapters.md#codex).
 //!
-//! Codex's `permission_mode` reflects only the approval policy, so whether a session runs
-//! without a sandbox is read from the latest `turn_context` in its rollout file. The format
-//! is not a stable contract: anything that doesn't parse leaves the check passing, and the
-//! caller logs `codex.sandbox_unknown`.
+//! Codex's `permission_mode` reflects only the approval policy, and no hook input says
+//! whether the session has a sandbox, so that is read from the latest `turn_context` in
+//! the session's rollout file. A session whose sandbox can't be verified this way is
+//! treated like one without a sandbox.
 
 use std::io::{Read, Seek, SeekFrom};
-use std::time::SystemTime;
+use std::path::Path;
 
 use serde_json::Value;
 
 /// How much of the end of the rollout is searched for the latest `turn_context`.
 const TAIL: u64 = 8 * 1024 * 1024;
+/// The rollout is read backwards in pieces of this size.
+const CHUNK: u64 = 256 * 1024;
 
 /// The sandbox of a Codex session, as its latest turn recorded it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,49 +21,57 @@ pub enum Sandbox {
     Safe,
     /// No sandbox: why, in words for a notice.
     Unsafe(String),
-    /// The rollout couldn't be read, or holds no `turn_context` that parses.
-    Unknown,
+    /// It couldn't be verified: why, for the log.
+    Unknown(String),
 }
 
-/// What identifies a version of the rollout, so an unchanged file isn't read again: its
-/// path, device and inode, size and modification time.
-pub type Stamp = (String, u64, u64, u64, Option<SystemTime>);
-
-/// The rollout's current stamp, if it exists.
-pub fn stamp(path: &str) -> Option<Stamp> {
-    use std::os::unix::fs::MetadataExt;
-    let m = std::fs::metadata(path).ok()?;
-    Some((
-        path.to_owned(),
-        m.dev(),
-        m.ino(),
-        m.len(),
-        m.modified().ok(),
-    ))
-}
-
-/// Reads the latest `turn_context` from the last 8 MiB of the rollout at `path`.
+/// Reads the latest `turn_context` from the last 8 MiB of the rollout at `path`. Blocking
+/// file I/O: call it off the engine lock. The file is opened without blocking and must be a
+/// regular file, so a FIFO or a device at that path can't stall the caller.
 pub fn sandbox(path: &str) -> Sandbox {
-    let Ok(mut f) = std::fs::File::open(path) else {
-        return Sandbox::Unknown;
+    let unknown = |why: &str| Sandbox::Unknown(why.to_owned());
+    let Some(mut f) = crate::util::open_regular(path) else {
+        return unknown("the rollout can't be opened as a regular file");
     };
-    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
-    if f.seek(SeekFrom::Start(len.saturating_sub(TAIL))).is_err() {
-        return Sandbox::Unknown;
+    let Ok(meta) = f.metadata() else {
+        return unknown("the rollout can't be read");
+    };
+    let len = meta.len();
+    let floor = len.saturating_sub(TAIL);
+    // Read backwards until a complete `turn_context` line turns up.
+    let mut end = len;
+    let mut carry: Vec<u8> = Vec::new();
+    while end > floor {
+        let start = end.saturating_sub(CHUNK).max(floor);
+        let mut chunk = vec![0; (end - start) as usize];
+        if f.seek(SeekFrom::Start(start)).is_err() || f.read_exact(&mut chunk).is_err() {
+            return unknown("the rollout can't be read");
+        }
+        chunk.extend_from_slice(&carry);
+        // The first line may be cut at `start`, unless the file starts there.
+        let (complete, rest) = match (start == 0, chunk.iter().position(|&b| b == b'\n')) {
+            (true, _) => (&chunk[..], &[][..]),
+            (false, Some(i)) => (&chunk[i + 1..], &chunk[..i + 1]),
+            (false, None) => (&[][..], &chunk[..]),
+        };
+        if let Some(found) = latest_turn_context(complete) {
+            return found;
+        }
+        carry = rest.to_vec();
+        end = start;
     }
-    let mut buf = Vec::new();
-    if f.take(TAIL).read_to_end(&mut buf).is_err() {
-        return Sandbox::Unknown;
-    }
-    let text = String::from_utf8_lossy(&buf);
-    text.lines()
+    unknown("the rollout records no turn yet")
+}
+
+fn latest_turn_context(text: &[u8]) -> Option<Sandbox> {
+    String::from_utf8_lossy(text)
+        .lines()
         .rev()
         // A cheap filter before parsing: most lines are other items.
         .filter(|l| l.contains("\"turn_context\""))
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
         .find(|v| v.get("type").and_then(Value::as_str) == Some("turn_context"))
         .and_then(|v| v.get("payload").map(of_turn_context))
-        .unwrap_or(Sandbox::Unknown)
 }
 
 /// The rules of docs/spec/02-agent-adapters.md: `danger-full-access`, a disabled
@@ -80,48 +90,46 @@ pub fn of_turn_context(tc: &Value) -> Sandbox {
         return Sandbox::Unsafe("runs with its permission profile disabled".into());
     }
     if s("/permission_profile/file_system/type") == Some("unrestricted")
-        || s("/file_system_sandbox_policy/kind") == Some("unrestricted")
+        || file_system == Some("unrestricted")
     {
         return Sandbox::Unsafe("has unrestricted file-system access".into());
     }
     if policy.is_none() && profile.is_none() && file_system.is_none() {
-        return Sandbox::Unknown;
+        return Sandbox::Unknown("the latest turn records no sandbox settings".into());
     }
     Sandbox::Safe
 }
 
-/// rca's skill as the desktop app sends it: the whole prompt is a Markdown link to the
-/// skill's `SKILL.md`, an absolute local path inside an `rca` plugin under a `plugins`
-/// directory, such as
-/// `[$rca:on](/…/plugins/cache/rca/rca/0.1.0/skills/on/SKILL.md)`. Returns `rca:<name>`.
-pub fn skill_link(prompt: &str) -> Option<String> {
+/// A prompt that is exactly one Markdown link to a skill file, `[label](/…/skills/<name>/SKILL.md)`,
+/// as the desktop app sends a skill. Returns the skill's name and the link's path. Whether
+/// the path is rca's own skill is for [`rca_skill`] to check.
+pub fn skill_link(prompt: &str) -> Option<(String, String)> {
     let rest = prompt.trim().strip_prefix('[')?;
     let (label, rest) = rest.split_once("](")?;
     let target = rest.strip_suffix(')')?;
-    if target.contains(')')
-        || !target.starts_with('/')
-        || target.starts_with("//")
-        || target.split('/').any(|p| p == ".." || p == ".")
-    {
+    let bad = |t: &str, extra: &[char]| t.contains(['\n', '\r']) || t.contains(extra);
+    if bad(label, &['[', ']']) || bad(target, &['(', ')', '[', ']']) || !target.starts_with('/') {
         return None;
     }
-    let mut parts = target.rsplit('/');
-    let (file, name, skills) = (parts.next()?, parts.next()?, parts.next()?);
-    let above: Vec<&str> = parts.collect();
-    // `…/plugins/…/rca/…`: an rca plugin below a plugins directory.
-    let in_rca = above
-        .iter()
-        .position(|p| *p == "rca")
-        .is_some_and(|i| above[i + 1..].contains(&"plugins"));
-    if file != "SKILL.md" || skills != "skills" || !in_rca {
+    let name = target.strip_suffix("/SKILL.md")?.rsplit_once("/skills/")?.1;
+    if name.is_empty() || name.contains('/') {
         return None;
     }
-    // A label naming another skill is not this one.
-    let label = label.trim().trim_start_matches('$');
-    if label.contains(':') && label != format!("rca:{name}") {
-        return None;
-    }
-    Some(format!("rca:{name}"))
+    Some((name.to_owned(), target.to_owned()))
+}
+
+/// The rca command a desktop-app skill link names: `rca:<name>` when the link's path,
+/// resolved, is `skills/<name>/SKILL.md` of the rca plugin at `plugin_root` (the plugin
+/// Codex runs the hook from). Reads the file system.
+pub fn rca_skill(prompt: &str, plugin_root: &Path) -> Option<String> {
+    let (name, target) = skill_link(prompt)?;
+    let ours = plugin_root
+        .join("skills")
+        .join(&name)
+        .join("SKILL.md")
+        .canonicalize()
+        .ok()?;
+    (Path::new(&target).canonicalize().ok()? == ours).then(|| format!("rca:{name}"))
 }
 
 #[cfg(test)]
@@ -166,7 +174,10 @@ mod tests {
         let mut read_only = workspace_write();
         read_only["sandbox_policy"] = json!({"type": "read-only"});
         assert_eq!(of_turn_context(&read_only), Sandbox::Safe);
-        assert_eq!(of_turn_context(&json!({"cwd": "/w"})), Sandbox::Unknown);
+        assert!(matches!(
+            of_turn_context(&json!({"cwd": "/w"})),
+            Sandbox::Unknown(_)
+        ));
         // A sign of no sandbox counts even when the other fields are missing.
         assert!(matches!(
             of_turn_context(&json!({"file_system_sandbox_policy": {"kind": "unrestricted"}})),
@@ -179,10 +190,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("rollout.jsonl");
         let path = p.to_str().unwrap();
-        assert_eq!(sandbox(path), Sandbox::Unknown, "no file");
+        assert!(matches!(sandbox(path), Sandbox::Unknown(_)), "no file");
         let mut f = std::fs::File::create(&p).unwrap();
         writeln!(f, r#"{{"type":"session_meta","payload":{{"id":"x"}}}}"#).unwrap();
-        assert_eq!(sandbox(path), Sandbox::Unknown, "no turn_context yet");
+        assert!(
+            matches!(sandbox(path), Sandbox::Unknown(_)),
+            "no turn_context yet"
+        );
         let tc = json!({"type": "turn_context", "payload": workspace_write()});
         writeln!(f, "{tc}").unwrap();
         writeln!(
@@ -202,47 +216,89 @@ mod tests {
     }
 
     #[test]
+    fn a_turn_context_across_chunks_and_far_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("rollout.jsonl");
+        let mut f = std::fs::File::create(&p).unwrap();
+        let mut danger = workspace_write();
+        danger["sandbox_policy"] = json!({"type": "danger-full-access"});
+        writeln!(f, "{}", json!({"type": "turn_context", "payload": danger})).unwrap();
+        // Filler that puts the record a few chunks back, with a line longer than a chunk.
+        let filler = json!({"type": "response_item", "payload": {"text": "y".repeat(300 * 1024)}});
+        for _ in 0..3 {
+            writeln!(f, "{filler}").unwrap();
+        }
+        assert!(matches!(sandbox(p.to_str().unwrap()), Sandbox::Unsafe(_)));
+        // Beyond the last 8 MiB it isn't found.
+        for _ in 0..28 {
+            writeln!(f, "{filler}").unwrap();
+        }
+        assert!(matches!(sandbox(p.to_str().unwrap()), Sandbox::Unknown(_)));
+    }
+
+    #[test]
+    fn a_fifo_is_not_waited_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("rollout.jsonl");
+        let c = std::ffi::CString::new(p.to_str().unwrap()).unwrap();
+        // SAFETY: a valid C string for the path.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        assert!(matches!(sandbox(p.to_str().unwrap()), Sandbox::Unknown(_)));
+    }
+
+    #[test]
     fn the_desktop_apps_skill_links() {
+        let link = "[$rca:on](/Users/u/.codex/plugins/cache/rca/rca/0.1.0/skills/on/SKILL.md)";
         assert_eq!(
-            skill_link("[$rca:on](/Users/u/.codex/plugins/cache/rca/rca/0.1.0/skills/on/SKILL.md)"),
-            Some("rca:on".into())
+            skill_link(link),
+            Some((
+                "on".into(),
+                "/Users/u/.codex/plugins/cache/rca/rca/0.1.0/skills/on/SKILL.md".into()
+            ))
         );
+        assert!(skill_link(&format!(" {link}\n")).is_some());
+        // Exactly one link to an absolute SKILL.md path, and nothing else.
+        for not in [
+            "[$rca:status](x)",
+            "see [docs](https://example.com)",
+            "[Review](https://example.com/rca/skills/on/SKILL.md)",
+            "[notes] and [review](/work/plugins/rca/skills/on/SKILL.md)",
+            "[a](/x/skills/on/SKILL.md) [b](/y/skills/on/SKILL.md)",
+            "[on](/w/skills/on/SKILL.md) and more",
+            "[on](/w/skills//SKILL.md)",
+        ] {
+            assert_eq!(skill_link(not), None, "{not}");
+        }
+    }
+
+    #[test]
+    fn only_rcas_own_skill_files_count() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("plugins/cache/rca/rca/0.1.0");
+        let other = dir.path().join("plugins/cache/other/rca/0.1.0");
+        for r in [&root, &other] {
+            std::fs::create_dir_all(r.join("skills/on")).unwrap();
+            std::fs::write(r.join("skills/on/SKILL.md"), "x").unwrap();
+        }
+        let link = |p: &std::path::Path| format!("[$rca:on]({})", p.display());
+        let ours = root.join("skills/on/SKILL.md");
+        assert_eq!(rca_skill(&link(&ours), &root).as_deref(), Some("rca:on"));
+        // Another plugin's file of the same name doesn't count, whatever its directories are
+        // called; a path that resolves to ours does.
         assert_eq!(
-            skill_link("[on](/Users/u/.codex/plugins/cache/rca/rca/0.1.0/skills/off/SKILL.md) "),
-            Some("rca:off".into())
-        );
-        assert_eq!(
-            skill_link(
-                "[status](/Users/u/.codex/plugins/cache/other/other/1/skills/status/SKILL.md)"
-            ),
+            rca_skill(&link(&other.join("skills/on/SKILL.md")), &root),
             None
         );
-        // Only a link to the skill's file, and nothing else.
-        assert_eq!(skill_link("[$rca:status](x)"), None);
-        assert_eq!(skill_link("see [docs](https://example.com)"), None);
+        let alias = dir.path().join("alias");
+        std::os::unix::fs::symlink(&root, &alias).unwrap();
         assert_eq!(
-            skill_link("[Review this skill](https://example.com/rca/skills/on/SKILL.md)"),
-            None
+            rca_skill(&link(&alias.join("skills/on/SKILL.md")), &root).as_deref(),
+            Some("rca:on")
         );
-        assert_eq!(skill_link("[on](/Users/u/rca/skills/on/SKILL.md)"), None);
+        let around = root.join("skills/on/../on/SKILL.md");
+        assert_eq!(rca_skill(&link(&around), &root), None);
         assert_eq!(
-            skill_link("[on](//example.org/plugins/rca/skills/on/SKILL.md)"),
-            None
-        );
-        assert_eq!(
-            skill_link("[on](/w/plugins/rca/../other/skills/on/SKILL.md)"),
-            None
-        );
-        assert_eq!(
-            skill_link(
-                "[$rca:on](/Users/u/.codex/plugins/cache/rca/rca/0.1.0/skills/on/SKILL.md) and more"
-            ),
-            None
-        );
-        assert_eq!(
-            skill_link(
-                "[$rca:off](/Users/u/.codex/plugins/cache/rca/rca/0.1.0/skills/on/SKILL.md)"
-            ),
+            rca_skill(&link(&root.join("skills/off/SKILL.md")), &root),
             None
         );
     }

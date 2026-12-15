@@ -43,6 +43,19 @@ pub struct HookCall {
     pub diff: Option<String>,
     /// What `diff_gate` returned before the diff was computed.
     pub diff_token: Option<DiffToken>,
+    /// Codex: the sandbox read from the rollout `sandbox_wanted` named, outside the lock.
+    pub sandbox: Option<SandboxReading>,
+}
+
+/// A rollout path and the sandbox read from it.
+pub type SandboxReading = (String, codex::Sandbox);
+
+/// Why a Codex session may not be controlled remotely.
+enum Unsafe {
+    /// It runs without a sandbox: why, in words for a notice.
+    Unsandboxed(String),
+    /// Its sandbox can't be verified.
+    Unverified,
 }
 
 /// Session state a diff was computed for: rc epoch and turn generation.
@@ -131,6 +144,8 @@ struct Approval {
     summary: String,
     diff: Option<String>,
     command: Option<String>,
+    /// The directory the tool would run in (Codex sends it with each request).
+    cwd: Option<String>,
     displayable: bool,
     wait_until: i64,
     device_open: bool,
@@ -154,14 +169,18 @@ pub struct Session {
     on_turn: bool,
     last_final: Option<String>,
     sent_summary: Option<SessionSummary>,
-    /// Codex: the rollout the latest hook named, whether or not it could be read.
+    /// Codex: an instruction handed to the `Stop` hook and the turn it continues, until a
+    /// later hook shows whether Codex continued with it.
+    sent: Option<(PromptRec, Option<String>)>,
+    /// Codex: the rollout the latest hook named (`None` when it named none).
     rollout: Option<String>,
-    /// Codex: the sandbox last read from the rollout, and the file version it was read from.
-    sandbox: Option<(codex::Stamp, codex::Sandbox)>,
+    /// Codex: the sandbox last read from a rollout, off the engine lock.
+    sandbox: Option<SandboxReading>,
 }
 
 impl Session {
     fn new(rec: SessionRec) -> Self {
+        let rollout = rec.transcript_path.clone();
         Self {
             rec,
             queue: VecDeque::new(),
@@ -171,7 +190,8 @@ impl Session {
             on_turn: false,
             last_final: None,
             sent_summary: None,
-            rollout: None,
+            sent: None,
+            rollout,
             sandbox: None,
         }
     }
@@ -239,6 +259,8 @@ pub struct Engine {
     next_id: u64,
     /// `prompt_id` of the last rca command handled per session, so its second copy is ignored.
     handled_commands: HashMap<String, String>,
+    /// Codex: the sandbox read for the hook being handled.
+    hook_sandbox: Option<SandboxReading>,
     clients: usize,
     /// The last write to the database failed. Device commands are refused until a write
     /// succeeds again, so nothing is acknowledged that a restart would forget.
@@ -282,6 +304,10 @@ pub fn permission_output(outcome: &PermOutcome) -> Value {
 }
 
 /// rca's own commands, as typed at the PC.
+/// The input field in which the hook client names the rca command a Codex desktop-app skill
+/// link stands for.
+pub const RCA_SKILL: &str = "rca_skill";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RcaCommand {
     On,
@@ -294,12 +320,15 @@ fn parse_rca_command(agent: Agent, event: &str, input: &Value) -> Option<RcaComm
         s_str(input, "command_name")?.to_owned()
     } else {
         let prompt = s_str(input, "prompt")?.trim();
-        // The Codex desktop app sends a skill as a link to its SKILL.md.
+        // The Codex desktop app sends a skill as a link to its SKILL.md. The hook client
+        // checks the link against the plugin it runs from (`codex::rca_skill`) and names the
+        // command in `rca_skill`.
         let link = (agent == Agent::Codex)
-            .then(|| codex::skill_link(prompt))
-            .flatten();
+            .then(|| s_str(input, RCA_SKILL))
+            .flatten()
+            .filter(|_| codex::skill_link(prompt).is_some());
         match link {
-            Some(name) => name,
+            Some(name) => name.to_owned(),
             None => {
                 let word = prompt.split_whitespace().next()?;
                 let word = word.strip_prefix('/').or_else(|| word.strip_prefix('$'))?;
@@ -426,6 +455,7 @@ impl Engine {
             dirty: HashSet::new(),
             next_id: 1,
             handled_commands: HashMap::new(),
+            hook_sandbox: None,
             clients: 0,
             store_failed: false,
             stopped: false,
@@ -733,9 +763,11 @@ impl Engine {
 
     // ---------------------------------------------------------------- shared transitions
 
-    /// An instruction acknowledged by a hook process is confirmed by any later hook.
+    /// An instruction acknowledged by a hook process is confirmed by any later hook (Claude
+    /// Code; Codex's are settled by `settle_sent`).
     fn hook_seen(&mut self, sid: &str) {
         if let Some(s) = self.sessions.get_mut(sid)
+            && s.rec.agent == Agent::Claude
             && s.rec.delivery_command_id.take().is_some()
         {
             self.dirty.insert(sid.to_owned());
@@ -746,6 +778,7 @@ impl Engine {
         let Some(s) = self.sessions.get_mut(sid) else {
             return;
         };
+        s.sent = None;
         let Some(cmd) = s.rec.delivery_command_id.take() else {
             return;
         };
@@ -891,6 +924,7 @@ impl Engine {
             input: a.input.clone(),
             diff: a.diff.clone(),
             command: a.command.clone(),
+            cwd: a.cwd.clone(),
             options,
             wait_until: a.wait_until,
             displayable: a.displayable,
@@ -983,6 +1017,7 @@ impl Engine {
             input,
             mut diff,
             diff_token,
+            sandbox,
         } = call;
         let Some(sid) = session_key(agent, &input) else {
             return HookReply::Done(None);
@@ -995,16 +1030,23 @@ impl Engine {
         if self.sessions.contains_key(&sid) {
             self.touch(&sid);
             // Codex: the sandbox is read from the rollout the latest hook named.
-            if let (Agent::Codex, Some(path)) = (agent, s_str(&input, "transcript_path"))
+            if agent == Agent::Codex
                 && let Some(s) = self.sessions.get_mut(&sid)
             {
-                s.rollout = Some(path.to_owned());
+                s.rollout = s_str(&input, "transcript_path").map(str::to_owned);
+                if sandbox.is_some() {
+                    s.sandbox = sandbox.clone();
+                }
             }
             // Any current hook can be the first to report a switch to an unsafe mode. A late
             // hook from an earlier turn reports an old mode.
             if !self.is_stale_hook(&sid, &input) {
                 self.check_unsafe(&sid, &input);
             }
+        }
+        self.hook_sandbox = sandbox;
+        if agent == Agent::Codex {
+            self.settle_sent(&sid, &event, &input);
         }
         match event.as_str() {
             "UserPromptExpansion" | "UserPromptSubmit" => {
@@ -1015,7 +1057,7 @@ impl Engine {
             "PermissionRequest" => self.on_permission_request(&sid, &input, diff),
             "Stop" => self.on_stop(&sid, &input),
             "Interrupt" => {
-                self.on_interrupt(&sid);
+                self.on_interrupt(&sid, &input);
                 HookReply::Done(None)
             }
             "Notification" => {
@@ -1090,84 +1132,105 @@ impl Engine {
         self.rc_off(sid, Origin::Pc, "unsafe permission mode");
     }
 
-    /// Codex: why the session runs without a sandbox, from the latest `turn_context` in its
-    /// rollout: `path` (the current hook's), else the one the latest hook named, else the one
-    /// recorded at rc on. `None` when it has one, when unsafe modes are allowed, and when the rollout
-    /// can't be read (logged as `codex.sandbox_unknown`).
-    fn codex_unsafe(&mut self, agent: Agent, sid: &str, path: Option<&str>) -> Option<String> {
+    /// Codex: the rollout to read the sandbox from before acting for a session that is rc
+    /// on, for the caller to read off the lock and hand to `hook` (as `HookCall::sandbox`).
+    /// For other hooks, only `UserPromptSubmit` (it may be `$rca:on`) needs one.
+    pub fn sandbox_wanted(&self, agent: Agent, event: &str, input: &Value) -> Option<String> {
         if agent != Agent::Codex || self.cfg.allow_unsafe_modes {
             return None;
         }
-        let path = match path {
-            Some(p) => {
-                if let Some(s) = self.sessions.get_mut(sid) {
-                    s.rollout = Some(p.to_owned());
-                }
-                Some(p.to_owned())
-            }
-            None => self
-                .sessions
-                .get(sid)
-                .and_then(|s| s.rollout.clone().or_else(|| s.rec.transcript_path.clone())),
-        };
-        let Some(path) = path else {
-            tracing::warn!(
-                sid,
-                code = "codex.sandbox_unknown",
-                "no rollout to read the sandbox from"
-            );
+        let sid = session_key(agent, input)?;
+        if !self.rc_is_on(&sid) && event != "UserPromptSubmit" {
             return None;
-        };
-        let stamp = codex::stamp(&path);
-        let cached = self
-            .sessions
-            .get(sid)
-            .and_then(|s| s.sandbox.as_ref())
-            .filter(|(st, _)| stamp.as_ref() == Some(st))
-            .map(|(_, sb)| sb.clone());
-        let sandbox = match cached {
-            Some(sb) => sb,
-            None => {
-                let sb = codex::sandbox(&path);
-                if sb == codex::Sandbox::Unknown {
-                    tracing::warn!(
-                        sid,
-                        code = "codex.sandbox_unknown",
-                        "the rollout shows no sandbox settings; the check passes"
-                    );
-                }
-                // An unknown result is read again next time: the file may become readable.
-                if sb != codex::Sandbox::Unknown
-                    && let (Some(st), Some(s)) = (stamp, self.sessions.get_mut(sid))
-                {
-                    s.sandbox = Some((st, sb.clone()));
-                }
-                sb
-            }
-        };
-        match sandbox {
-            codex::Sandbox::Unsafe(why) => Some(why),
-            codex::Sandbox::Safe | codex::Sandbox::Unknown => None,
+        }
+        s_str(input, "transcript_path").map(str::to_owned)
+    }
+
+    /// Codex: the rollout to read again right before an instruction or an allow is handed
+    /// over (see `note_sandbox`).
+    pub fn sandbox_recheck(&self, sid: &str) -> Option<String> {
+        let s = self.sessions.get(sid)?;
+        if s.rec.agent != Agent::Codex || self.cfg.allow_unsafe_modes || !self.rc_is_on(sid) {
+            return None;
+        }
+        s.rollout.clone()
+    }
+
+    /// Codex: records a sandbox read off the lock from the session's current rollout.
+    pub fn note_sandbox(&mut self, sid: &str, reading: SandboxReading) {
+        if let Some(s) = self.sessions.get_mut(sid)
+            && s.rollout.as_deref() == Some(reading.0.as_str())
+        {
+            s.sandbox = Some(reading);
         }
     }
 
-    /// Codex: turns rc off for a session found running without a sandbox, reading the
-    /// rollout named by the current hook's `input` if there is one. Returns true when it did.
-    fn drop_unsafe_codex(&mut self, sid: &str, input: Option<&Value>) -> bool {
-        let Some(agent) = self.sessions.get(sid).map(|s| s.rec.agent) else {
+    /// Codex: whether the session at `rollout`, with the sandbox last read, may be controlled
+    /// remotely. Fails closed: no rollout (an `--ephemeral` session), one that can't be read,
+    /// or one with no sandbox settings counts like no sandbox.
+    fn codex_verdict(
+        &self,
+        agent: Agent,
+        sid: &str,
+        rollout: Option<&str>,
+        reading: Option<&SandboxReading>,
+    ) -> Result<(), Unsafe> {
+        if agent != Agent::Codex || self.cfg.allow_unsafe_modes {
+            return Ok(());
+        }
+        let unverified = |why: &str| {
+            tracing::warn!(
+                sid,
+                code = "codex.sandbox_unknown",
+                why,
+                "the sandbox can't be verified"
+            );
+            Err(Unsafe::Unverified)
+        };
+        let Some(path) = rollout else {
+            return unverified("the session has no rollout");
+        };
+        match reading.filter(|(p, _)| p == path).map(|(_, sb)| sb) {
+            None => unverified("the rollout wasn't read"),
+            Some(codex::Sandbox::Unknown(why)) => unverified(why),
+            Some(codex::Sandbox::Unsafe(why)) => Err(Unsafe::Unsandboxed(why.clone())),
+            Some(codex::Sandbox::Safe) => Ok(()),
+        }
+    }
+
+    /// Codex: turns rc off for a connected session whose sandbox is off or can't be
+    /// verified, from the sandbox last read. Returns true when it did.
+    fn drop_unsafe_codex(&mut self, sid: &str) -> bool {
+        let Some(s) = self.sessions.get(sid) else {
             return false;
         };
         if !self.rc_is_on(sid) {
             return false;
         }
-        let path = input.and_then(|i| s_str(i, "transcript_path"));
-        match self.codex_unsafe(agent, sid, path) {
-            Some(why) => {
+        let verdict =
+            self.codex_verdict(s.rec.agent, sid, s.rollout.as_deref(), s.sandbox.as_ref());
+        match verdict {
+            Ok(()) => false,
+            Err(Unsafe::Unsandboxed(why)) => {
                 self.turn_off_unsafe(sid, &why);
                 true
             }
-            None => false,
+            Err(Unsafe::Unverified) => {
+                self.turn_off_unsafe(sid, "can no longer be verified to run in a sandbox");
+                true
+            }
         }
+    }
+
+    /// Codex: the final check before an allow from a device reaches the waiting hook, with
+    /// the sandbox just read. Returns false (and turns rc off) when it must not.
+    pub fn allow_still_safe(&mut self, sid: &str, reading: Option<SandboxReading>) -> bool {
+        if let Some(r) = reading {
+            self.note_sandbox(sid, r);
+        }
+        let off = self.drop_unsafe_codex(sid);
+        self.commit();
+        !off
     }
 
     /// The first hook after an unsynced period tells the daemon what the agent is doing.
@@ -1270,7 +1333,7 @@ impl Engine {
         let s = &self.sessions[sid];
         let same_turn =
             s.rec.synced && s.turn_active() && pid.is_some() && pid == s.rec.turn_prompt_id;
-        if !same_turn && self.drop_unsafe_codex(sid, Some(input)) {
+        if !same_turn && self.drop_unsafe_codex(sid) {
             return None;
         }
         if !same_turn {
@@ -1312,11 +1375,26 @@ impl Engine {
                  Set attach.allow_unsafe_modes = true to allow it."
             ));
         }
-        if let Some(why) = self.codex_unsafe(agent, sid, s_str(input, "transcript_path")) {
-            return block(format!(
-                "rca: not turned on. This session {why}, so it can't be controlled remotely. \
-                 Set attach.allow_unsafe_modes = true to allow it."
-            ));
+        let reading = self.hook_sandbox.clone();
+        match self.codex_verdict(
+            agent,
+            sid,
+            s_str(input, "transcript_path"),
+            reading.as_ref(),
+        ) {
+            Ok(()) => {}
+            Err(Unsafe::Unsandboxed(why)) => {
+                return block(format!(
+                    "rca: not turned on. This session {why}, so it can't be controlled remotely. \
+                     Set attach.allow_unsafe_modes = true to allow it."
+                ));
+            }
+            Err(Unsafe::Unverified) => {
+                return block(
+                    "rca: rca can't verify this Codex session's sandbox (for example an \
+                     --ephemeral session), so remote control stays off.",
+                );
+            }
         }
         let now = now_ms();
         let cwd = s_str(input, "cwd").unwrap_or("").to_owned();
@@ -1382,6 +1460,8 @@ impl Engine {
             None => (None, None),
         };
         s.rec.transcript_offset = transcript_path.as_deref().map(transcript::len).unwrap_or(0);
+        s.rollout = transcript_path.clone();
+        s.sandbox = reading;
         s.rec.transcript_path = transcript_path;
         self.dirty.insert(sid.to_owned());
         self.emit(
@@ -1569,7 +1649,7 @@ impl Engine {
         if self.is_stale_hook(sid, input) {
             return HookReply::Done(None);
         }
-        if self.drop_unsafe_codex(sid, Some(input)) {
+        if self.drop_unsafe_codex(sid) {
             // Codex asks at the PC.
             return HookReply::Done(None);
         }
@@ -1579,6 +1659,7 @@ impl Engine {
         let tool = s_str(input, "tool_name").unwrap_or("").to_owned();
         let tool_input = input.get("tool_input").cloned().unwrap_or(Value::Null);
         let agent_id = s_str(input, "agent_id").map(str::to_owned);
+        let cwd = s_str(input, "cwd").map(str::to_owned);
         // Codex's patch is its own diff.
         let diff = diff.or_else(|| {
             (tool == "apply_patch")
@@ -1602,6 +1683,7 @@ impl Engine {
                 0
             }
             + suggestions.as_ref().map_or(0, |v| v.to_string().len())
+            + cwd.as_deref().map_or(0, json_len)
             + json_len(&summary)
             + 4096;
         let s = self.sessions.get_mut(sid).expect("rc on");
@@ -1634,6 +1716,7 @@ impl Engine {
                 summary: summary.clone(),
                 diff: None,
                 command: None,
+                cwd: None,
                 displayable: false,
                 wait_until: 0,
                 device_open: false,
@@ -1671,6 +1754,7 @@ impl Engine {
             summary,
             diff,
             command,
+            cwd,
             tool,
             input: tool_input,
             suggestions,
@@ -1768,7 +1852,7 @@ impl Engine {
         // A re-sync starts a new generation, even when the agent turns out to be idle.
         self.set_turn(sid, TurnState::Idle, resync.then_some(Origin::Pc));
 
-        if self.drop_unsafe_codex(sid, Some(input)) {
+        if self.drop_unsafe_codex(sid) {
             return HookReply::Done(None);
         }
 
@@ -1797,7 +1881,7 @@ impl Engine {
 
     fn take_for_delivery(&mut self, sid: &str) -> Option<Delivery> {
         let queued = self.sessions.get(sid).is_some_and(|s| !s.queue.is_empty());
-        if queued && self.drop_unsafe_codex(sid, None) {
+        if queued && self.drop_unsafe_codex(sid) {
             return None;
         }
         let s = self.sessions.get_mut(sid)?;
@@ -1872,7 +1956,7 @@ impl Engine {
     fn confirm_delivery_inner(&mut self, d: &Delivery) -> Option<Value> {
         let sid = d.sid.as_str();
         // Checked again right before Codex continues: the offer may have waited.
-        if self.drop_unsafe_codex(sid, None) {
+        if self.drop_unsafe_codex(sid) {
             return None;
         }
         let s = self.sessions.get_mut(sid)?;
@@ -1888,6 +1972,14 @@ impl Engine {
         s.waiter = None;
         let p = s.queue.pop_front().expect("checked");
         s.rec.delivery_command_id = Some(p.command_id.clone());
+        // Codex may still drop a Stop hook's continuation (another hook can end the turn), so
+        // it is only sent until a later hook shows Codex went on with it (`settle_sent`).
+        let state = if s.rec.agent == Agent::Codex {
+            s.sent = Some((p.clone(), s.rec.turn_prompt_id.clone()));
+            PromptState::Sent
+        } else {
+            PromptState::Delivered
+        };
         self.dirty.insert(sid.to_owned());
         self.ops.push(StoreOp::Prompt(PromptRec {
             state: PromptRowState::Delivered,
@@ -1897,7 +1989,7 @@ impl Engine {
             sid,
             EventBody::PromptState {
                 command_id: p.command_id.clone(),
-                state: PromptState::Delivered,
+                state,
                 reason: None,
                 position: None,
             },
@@ -1913,6 +2005,63 @@ impl Engine {
         self.set_turn(sid, TurnState::Running, Some(Origin::Device));
         self.positions_changed(sid);
         block(d.text.clone())
+    }
+
+    /// Codex: whether an instruction sent through the `Stop` hook was taken up, from the next
+    /// hook of the session. A tool hook or a `PermissionRequest` of the same turn, or a
+    /// `Stop` with `stop_hook_active`, shows Codex continued with it: delivered. A new turn,
+    /// a `Stop` without `stop_hook_active`, or the end of the session shows it didn't:
+    /// discarded. Anything else (more input for the same turn) settles nothing yet, and an
+    /// `Interrupt` leaves it unknown (`on_interrupt`).
+    fn settle_sent(&mut self, sid: &str, event: &str, input: &Value) {
+        let Some(s) = self.sessions.get_mut(sid) else {
+            return;
+        };
+        let Some((_, turn)) = &s.sent else {
+            return;
+        };
+        let pid = prompt_id(input);
+        let same_turn = turn.is_none() || pid.is_none() || pid == *turn;
+        let continued = input.get("stop_hook_active").and_then(Value::as_bool) == Some(true);
+        let delivered = match event {
+            "PreToolUse" | "PostToolUse" | "PermissionRequest" => same_turn,
+            "Stop" if continued => same_turn,
+            "Stop" | "SessionEnd" => false,
+            "UserPromptSubmit" if !same_turn => false,
+            _ => return,
+        };
+        let (p, _) = s.sent.take().expect("checked");
+        s.rec.delivery_command_id = None;
+        self.dirty.insert(sid.to_owned());
+        if delivered {
+            self.emit(
+                sid,
+                EventBody::PromptState {
+                    command_id: p.command_id,
+                    state: PromptState::Delivered,
+                    reason: None,
+                    position: None,
+                },
+            );
+        } else {
+            self.ops.push(StoreOp::Prompt(PromptRec {
+                state: PromptRowState::Discarded,
+                ..p.clone()
+            }));
+            self.emit(
+                sid,
+                EventBody::PromptState {
+                    command_id: p.command_id,
+                    state: PromptState::Discarded,
+                    reason: Some(
+                        "Codex ended the turn without going on with it (another hook may have \
+                         stopped it); send it again if needed"
+                            .into(),
+                    ),
+                    position: None,
+                },
+            );
+        }
     }
 
     /// The hook acknowledged, but its result couldn't be written: delivery is unknown.
@@ -1960,10 +2109,18 @@ impl Engine {
         }
     }
 
-    fn on_interrupt(&mut self, sid: &str) {
+    fn on_interrupt(&mut self, sid: &str, input: &Value) {
         let Some(s) = self.sessions.get(sid) else {
             return;
         };
+        // Codex runs the hook after the turn is detached, so a newer turn may already be
+        // running: an interrupt applies only to its own turn.
+        if let (Some(pid), Some(cur)) = (prompt_id(input), s.rec.turn_prompt_id.as_ref())
+            && pid != *cur
+        {
+            tracing::debug!(sid, "ignored an interrupt of an earlier turn");
+            return;
+        }
         let was_stopping = s.rec.turn == TurnState::Stopping;
         if !self.rc_is_on(sid) {
             if was_stopping {
@@ -2471,7 +2628,7 @@ impl Engine {
             );
         }
         // Checked again right before an allow: the request may have waited for days.
-        if decision != Decision::Deny && self.drop_unsafe_codex(sid, None) {
+        if decision != Decision::Deny && self.drop_unsafe_codex(sid) {
             return CommandResult::err(
                 id,
                 "handed_back",

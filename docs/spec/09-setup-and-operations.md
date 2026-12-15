@@ -30,7 +30,7 @@ codex plugin marketplace add be-hase/rca
 codex plugin add rca@rca                    # then trust the hooks: at the next TUI start, or with /hooks
 ```
 
-The plugins look for `rca` on `PATH`, in the usual install directories, and inside the Mac app.
+The plugins look for `rca` inside the Mac app and in the usual install directories first, then on `PATH` (absolute entries only).
 
 ## 3. Install the iOS app and pair
 

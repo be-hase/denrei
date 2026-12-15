@@ -278,6 +278,9 @@ pub enum EventBody {
         diff: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         command: Option<String>,
+        /// The directory the agent runs the tool in, when the hook says.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<String>,
         options: Vec<Decision>,
         wait_until: i64,
         displayable: bool,
@@ -355,6 +358,8 @@ pub enum ApprovalResolution {
 #[serde(rename_all = "snake_case")]
 pub enum PromptState {
     Queued,
+    /// Handed to Codex's `Stop` hook; `delivered` follows once Codex continues with it.
+    Sent,
     Delivered,
     Discarded,
     Rejected,

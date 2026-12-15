@@ -34,9 +34,10 @@ pub fn run(agent: Agent, event: &str) -> i32 {
     {
         return 0;
     }
-    let Ok(input) = serde_json::from_str::<Value>(&raw) else {
+    let Ok(mut input) = serde_json::from_str::<Value>(&raw) else {
         return 0;
     };
+    mark_skill_link(agent, event, &mut input);
     let paths = Paths::from_env();
     let rca_command = is_rca_command(agent, event, &input);
     let block = |reason: &str| {
@@ -77,6 +78,27 @@ pub fn run(agent: Agent, event: &str) -> i32 {
 }
 
 /// Drops the tool output when it can't be masked, keeping the outcome flags.
+/// Codex's desktop app sends a skill as a Markdown link to its SKILL.md. When the prompt is
+/// such a link to one of this plugin's own skills (`PLUGIN_ROOT`, which Codex sets for the
+/// plugin's hooks), names the rca command in the input for the daemon.
+fn mark_skill_link(agent: Agent, event: &str, input: &mut Value) {
+    if agent != Agent::Codex || event != "UserPromptSubmit" {
+        return;
+    }
+    let Some(root) = std::env::var_os("PLUGIN_ROOT").filter(|r| !r.is_empty()) else {
+        return;
+    };
+    let Some(prompt) = input.get("prompt").and_then(Value::as_str) else {
+        return;
+    };
+    if let (Some(name), Some(obj)) = (
+        rca_daemon::codex::rca_skill(prompt, std::path::Path::new(&root)),
+        input.as_object_mut(),
+    ) {
+        obj.insert(rca_daemon::engine::RCA_SKILL.into(), json!(name));
+    }
+}
+
 fn without_response(mut input: Value) -> Value {
     if let Some(resp) = input.get_mut("tool_response") {
         let flags: serde_json::Map<String, Value> = resp

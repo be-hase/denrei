@@ -24,6 +24,7 @@ fn hook(e: &mut Engine, event: &str, extra: Value) -> HookReply {
         input: input(extra),
         diff: None,
         diff_token: None,
+        sandbox: None,
     })
 }
 

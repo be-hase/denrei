@@ -208,6 +208,8 @@ final class SessionModel: Identifiable {
         switch state {
         case .queued:
             position.map { String(localized: "Queued (position \($0))") } ?? String(localized: "Queued")
+        case .sent:
+            String(localized: "Sent to Codex")
         case .delivered:
             nil  // the message itself appears
         case .discarded:

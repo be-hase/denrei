@@ -5,6 +5,8 @@ import SwiftUI
 struct ApprovalCard: View {
     let approval: Event.ApprovalRequest
     let agent: Agent
+    /// The session's project directory, to point out a request that runs elsewhere.
+    var projectDir: String?
     /// False while not connected, or while the app catches up with the Mac (this may no
     /// longer be the open one).
     var actionable = true
@@ -34,6 +36,15 @@ struct ApprovalCard: View {
                 // (open by default when there is neither).
                 ScrollView {
                     VStack(alignment: .leading, spacing: 6) {
+                        if let cwd = approval.cwd {
+                            let elsewhere = projectDir.map { !$0.isEmpty && $0 != cwd } ?? false
+                            Label(elsewhere ? "Runs outside the project, in \(cwd)" : "In \(cwd)",
+                                  systemImage: elsewhere ? "exclamationmark.triangle.fill" : "folder")
+                                .font(elsewhere ? .footnote.bold() : .caption)
+                                .foregroundStyle(elsewhere ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
                         if let command = approval.command {
                             Text(command)
                                 .font(.footnote.monospaced())

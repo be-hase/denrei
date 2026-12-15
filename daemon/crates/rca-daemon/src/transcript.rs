@@ -11,13 +11,15 @@ const TAIL_WINDOW: u64 = 2 * 1024 * 1024;
 
 /// Current length of the file, used as the starting offset when a session connects.
 pub fn len(path: &str) -> u64 {
-    std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)
+    crate::util::open_regular(path)
+        .and_then(|f| f.metadata().ok())
+        .map_or(0, |m| m.len())
 }
 
 /// Reads complete lines appended after `offset`. Returns the assistant texts found and the
 /// new offset (just after the last complete line).
 pub fn read_new_assistant_texts(path: &str, offset: u64) -> (Vec<String>, u64) {
-    let Ok(mut f) = std::fs::File::open(path) else {
+    let Some(mut f) = crate::util::open_regular(path) else {
         return (Vec::new(), offset);
     };
     let Ok(meta) = f.metadata() else {
@@ -48,7 +50,7 @@ pub fn read_new_assistant_texts(path: &str, offset: u64) -> (Vec<String>, u64) {
 
 /// The last user prompt and the last assistant reply, for the "connected" event.
 pub fn last_exchange(path: &str) -> (Option<String>, Option<String>) {
-    let Ok(mut f) = std::fs::File::open(path) else {
+    let Some(mut f) = crate::util::open_regular(path) else {
         return (None, None);
     };
     let len = f.metadata().map(|m| m.len()).unwrap_or(0);

@@ -59,6 +59,18 @@ pub fn printable(s: &str) -> String {
         .collect()
 }
 
+/// Opens `path` for reading only if it is a regular file. The open doesn't block, so a FIFO
+/// or a device at a path taken from hook input can't stall the caller.
+pub fn open_regular(path: &str) -> Option<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)
+        .ok()?;
+    f.metadata().ok()?.file_type().is_file().then_some(f)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

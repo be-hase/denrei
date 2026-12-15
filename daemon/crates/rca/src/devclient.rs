@@ -216,12 +216,16 @@ impl State {
                 summary,
                 input,
                 diff,
+                cwd,
                 options,
                 displayable,
                 ..
             } => {
                 self.approvals.insert(ev.s.clone(), *n);
                 let mut text = format!("⚠ approval #{n}: {summary}");
+                if let Some(c) = cwd {
+                    text.push_str(&format!("\n  in {c}"));
+                }
                 // Show everything being approved, not a summary of it.
                 if *displayable {
                     let full = serde_json::to_string_pretty(input).unwrap_or_default();

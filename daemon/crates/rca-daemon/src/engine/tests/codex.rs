@@ -1,12 +1,13 @@
 //! The Codex adapter, driven by hook inputs in the shape Codex 0.177.4 sends them
-//! (`fixtures/codex`, with placeholder paths).
+//! (`fixtures/codex`, with placeholder paths). The rollout is read the way the control
+//! socket does it: off the engine, before each hook and before each handover.
 
 use super::*;
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/codex");
 
 struct Lab {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     rollout: std::path::PathBuf,
     sid: String,
 }
@@ -21,11 +22,7 @@ impl Lab {
             "codex:{}",
             fixture("interrupt")["session_id"].as_str().unwrap()
         );
-        Lab {
-            _dir: dir,
-            rollout,
-            sid,
-        }
+        Lab { dir, rollout, sid }
     }
 
     fn input(&self, name: &str) -> Value {
@@ -38,19 +35,33 @@ impl Lab {
         self.hook_with(e, name, json!({}))
     }
 
+    /// Runs a hook as the control socket does, reading the sandbox first if the engine
+    /// wants it.
     fn hook_with(&self, e: &mut Engine, name: &str, extra: Value) -> HookReply {
         let mut input = self.input(name);
         for (k, x) in extra.as_object().unwrap() {
             input[k] = x.clone();
         }
         let event = input["hook_event_name"].as_str().unwrap().to_owned();
+        let sandbox = e
+            .sandbox_wanted(Agent::Codex, &event, &input)
+            .map(|p| (p.clone(), crate::codex::sandbox(&p)));
         e.hook(HookCall {
             agent: Agent::Codex,
             event,
             input,
             diff: None,
             diff_token: None,
+            sandbox,
         })
+    }
+
+    /// The read the control socket does right before a handover.
+    fn recheck(&self, e: &mut Engine) {
+        if let Some(p) = e.sandbox_recheck(&self.sid) {
+            let reading = (p.clone(), crate::codex::sandbox(&p));
+            e.note_sandbox(&self.sid, reading);
+        }
     }
 
     /// Appends a turn whose `turn_context` carries `sandbox_policy`.
@@ -95,7 +106,7 @@ impl Lab {
         let out = done(self.hook(e, "user_prompt_submit_on")).unwrap();
         let context = out["hookSpecificOutput"]["additionalContext"]
             .as_str()
-            .unwrap();
+            .unwrap_or_else(|| panic!("{out}"));
         assert!(context.contains("remote control is now ON"), "{out}");
         assert!(context.contains("then $rca:off"), "{context}");
         match self.hook(e, "stop_on") {
@@ -103,11 +114,32 @@ impl Lab {
             _ => panic!("expected a wait"),
         }
     }
+
+    /// Sends `text` and hands it to the waiting Stop hook; returns the hook output.
+    fn deliver(&self, e: &mut Engine, w: &mut StopWait, text: &str) -> Option<Value> {
+        assert!(self.send(e, text).ok);
+        assert_eq!(w.rx.try_recv().unwrap(), WaitSignal::Wake);
+        self.recheck(e);
+        let StopPoll::Deliver(d) = e.stop_poll(&w.sid, w.waiter) else {
+            panic!("expected a delivery")
+        };
+        self.recheck(e);
+        e.confirm_delivery(&d)
+    }
 }
 
 fn fixture(name: &str) -> Value {
     let text = std::fs::read_to_string(format!("{FIXTURES}/{name}.json")).unwrap();
     serde_json::from_str(&text).unwrap()
+}
+
+fn prompt_states(evs: &[EventBody]) -> Vec<PromptState> {
+    evs.iter()
+        .filter_map(|b| match b {
+            EventBody::PromptState { state, .. } => Some(*state),
+            _ => None,
+        })
+        .collect()
 }
 
 #[test]
@@ -119,38 +151,42 @@ fn a_codex_session_end_to_end() {
     let s = e.session(&lab.sid).unwrap();
     assert!(s.rc);
     assert_eq!(s.agent, Agent::Codex);
+    drain(&mut events);
 
-    // The instruction goes back through the waiting Stop hook, marked as from rca.
-    assert!(lab.send(&mut e, "Create hello.txt").ok);
-    assert_eq!(w.rx.try_recv().unwrap(), WaitSignal::Wake);
-    let StopPoll::Deliver(d) = e.stop_poll(&w.sid, w.waiter) else {
-        panic!("expected a delivery")
-    };
-    let out = e.confirm_delivery(&d).unwrap();
+    // The instruction goes back through the waiting Stop hook, marked as from rca. It is
+    // only sent until Codex shows it went on with it.
+    let out = lab.deliver(&mut e, &mut w, "Create hello.txt").unwrap();
     assert_eq!(out["decision"], "block");
     assert_eq!(out["reason"], "[rca] Create hello.txt");
-    drain(&mut events);
+    let evs = drain(&mut events);
+    assert!(
+        prompt_states(&evs).ends_with(&[PromptState::Sent]),
+        "{evs:?}"
+    );
 
     // apply_patch: the patch is the diff, and the text result carries the exit code.
     assert_eq!(done(lab.hook(&mut e, "pre_tool_use_apply_patch")), None);
     assert_eq!(done(lab.hook(&mut e, "post_tool_use_apply_patch")), None);
     let evs = drain(&mut events);
+    assert_eq!(prompt_states(&evs), vec![PromptState::Delivered]);
     assert!(evs.iter().any(|b| matches!(b,
         EventBody::ToolStarted { name, diff: Some(d), .. }
             if name == "apply_patch" && d.contains("*** Add File: hello.txt"))));
     assert!(evs.iter().any(|b| matches!(b,
         EventBody::ToolFinished { ok: true, excerpt: Some(x), .. } if x.contains("A hello.txt"))));
 
-    // A request for escalation links to the call it reruns, though it adds a description.
+    // A request for escalation links to the call it reruns, though it adds a description,
+    // and shows where it runs.
     assert_eq!(done(lab.hook(&mut e, "pre_tool_use_bash")), None);
     let HookReply::PermWait(mut p) = lab.hook(&mut e, "permission_request") else {
         panic!("expected an approval wait")
     };
     let evs = drain(&mut events);
     assert!(evs.iter().any(|b| matches!(b,
-        EventBody::ApprovalRequested { n: 1, options, command: Some(c), .. }
+        EventBody::ApprovalRequested { n: 1, options, command: Some(c), cwd: Some(d), .. }
             if *options == vec![Decision::Allow, Decision::Deny]
-                && c == "curl -sI https://example.com | head -1")));
+                && c == "curl -sI https://example.com | head -1"
+                && d == "/Users/u/work")));
     let a = &e.sessions[&lab.sid].approvals[0];
     assert_eq!(
         a.tool_use_id.as_deref(),
@@ -158,6 +194,7 @@ fn a_codex_session_end_to_end() {
     );
 
     // Codex has no session-wide rule to add: allowed once, and reported as such.
+    lab.recheck(&mut e);
     let r = lab.decide(&mut e, 1, Decision::AllowSession);
     assert!(r.ok, "{r:?}");
     assert!(r.message.as_deref().unwrap().contains("allowed once"));
@@ -166,6 +203,7 @@ fn a_codex_session_end_to_end() {
         out["hookSpecificOutput"]["decision"],
         json!({"behavior": "allow"})
     );
+    assert!(e.allow_still_safe(&lab.sid, None));
     let evs = drain(&mut events);
     assert!(evs.iter().any(|b| matches!(
         b,
@@ -201,6 +239,98 @@ fn a_codex_session_end_to_end() {
 }
 
 #[test]
+fn a_sent_instruction_codex_drops_is_reported() {
+    let lab = Lab::new();
+    let mut e = engine();
+    let mut events = e.subscribe();
+    let mut w = lab.on_and_wait(&mut e);
+    lab.deliver(&mut e, &mut w, "go on").unwrap();
+    drain(&mut events);
+    // Another Stop hook ended the turn: the next thing Codex reports is a new turn.
+    let r = lab.hook_with(
+        &mut e,
+        "user_prompt_submit_on",
+        json!({"prompt": "something else", "turn_id": "01a27880-0000-7000-8000-000000000001"}),
+    );
+    assert_eq!(done(r), None);
+    let evs = drain(&mut events);
+    assert!(evs.iter().any(|b| matches!(b,
+        EventBody::PromptState { state: PromptState::Discarded, reason: Some(r), .. }
+            if r.contains("without going on with it"))));
+    assert!(!prompt_states(&evs).contains(&PromptState::Delivered));
+}
+
+#[test]
+fn a_continued_stop_confirms_a_sent_instruction() {
+    let lab = Lab::new();
+    let mut e = engine();
+    let mut events = e.subscribe();
+    let mut w = lab.on_and_wait(&mut e);
+    lab.deliver(&mut e, &mut w, "say done").unwrap();
+    drain(&mut events);
+    // Codex answered without tools: its next Stop says it continued from the hook.
+    let _w = lab.hook(&mut e, "stop_done");
+    assert!(prompt_states(&drain(&mut events)).starts_with(&[PromptState::Delivered]));
+}
+
+#[test]
+fn an_interrupt_of_an_earlier_turn_is_ignored() {
+    let lab = Lab::new();
+    let mut e = engine();
+    let mut w = lab.on_and_wait(&mut e);
+    lab.deliver(&mut e, &mut w, "go").unwrap();
+    lab.hook(&mut e, "pre_tool_use_bash");
+    let HookReply::PermWait(mut p) = lab.hook(&mut e, "permission_request") else {
+        panic!("expected an approval wait")
+    };
+    // A late interrupt naming another turn closes nothing of this one.
+    lab.hook_with(
+        &mut e,
+        "interrupt",
+        json!({"turn_id": "01a27870-0000-7000-8000-000000000009"}),
+    );
+    assert_eq!(
+        e.session(&lab.sid).unwrap().turn,
+        TurnState::AwaitingApproval
+    );
+    assert!(p.rx.try_recv().is_err());
+    assert_eq!(e.sessions[&lab.sid].approvals.len(), 1);
+    // Its own turn's interrupt does.
+    lab.hook(&mut e, "interrupt");
+    assert_eq!(e.session(&lab.sid).unwrap().turn, TurnState::Idle);
+    assert!(e.sessions[&lab.sid].approvals.is_empty());
+}
+
+#[test]
+fn input_later_in_the_turn_of_rc_on_counts() {
+    let lab = Lab::new();
+    let mut e = engine();
+    let mut events = e.subscribe();
+    let _w = lab.on_and_wait(&mut e);
+    drain(&mut events);
+    // Typed at the PC while the Stop hook waits: Codex steers it into the same turn.
+    let r = lab.hook_with(
+        &mut e,
+        "user_prompt_submit_on",
+        json!({"prompt": "also check the tests"}),
+    );
+    assert_eq!(done(r), None);
+    let evs = drain(&mut events);
+    assert!(
+        evs.iter().any(|b| matches!(b,
+        EventBody::MessageUser { origin: Origin::Pc, text, .. } if text == "also check the tests"))
+    );
+    let out = done(lab.hook_with(
+        &mut e,
+        "user_prompt_submit_on",
+        json!({"prompt": "$rca:off"}),
+    ))
+    .unwrap();
+    assert_eq!(out["decision"], "block");
+    assert!(!e.session(&lab.sid).unwrap().rc);
+}
+
+#[test]
 fn status_and_off_are_spelled_for_codex() {
     let lab = Lab::new();
     let mut e = engine();
@@ -218,12 +348,28 @@ fn status_and_off_are_spelled_for_codex() {
 }
 
 #[test]
-fn the_desktop_apps_skill_link_turns_rc_on() {
+fn a_skill_link_counts_only_as_the_hook_client_names_it() {
     let lab = Lab::new();
     let mut e = engine();
     let prompt = "[$rca:on](/Users/u/.codex/plugins/cache/rca/rca/0.1.0/skills/on/SKILL.md)";
-    let out =
-        done(lab.hook_with(&mut e, "user_prompt_submit_on", json!({"prompt": prompt}))).unwrap();
+    // Without the hook client's check against its own plugin, a link is just a prompt.
+    let r = lab.hook_with(&mut e, "user_prompt_submit_on", json!({"prompt": prompt}));
+    assert_eq!(done(r), None);
+    assert!(e.session(&lab.sid).is_none_or(|s| !s.rc));
+    // With it, it is `$rca:on`, but only while the prompt is that one link.
+    let r = lab.hook_with(
+        &mut e,
+        "user_prompt_submit_on",
+        json!({"prompt": format!("{prompt} and more"), RCA_SKILL: "rca:on"}),
+    );
+    assert_eq!(done(r), None);
+    assert!(e.session(&lab.sid).is_none_or(|s| !s.rc));
+    let out = done(lab.hook_with(
+        &mut e,
+        "user_prompt_submit_on",
+        json!({"prompt": prompt, RCA_SKILL: "rca:on"}),
+    ))
+    .unwrap();
     assert!(
         out["hookSpecificOutput"]["additionalContext"]
             .as_str()
@@ -260,6 +406,77 @@ fn a_session_without_a_sandbox_is_refused() {
 }
 
 #[test]
+fn a_sandbox_that_cant_be_verified_is_refused() {
+    let lab = Lab::new();
+    let mut e = engine();
+    let unverified = |out: Value| {
+        assert_eq!(out["decision"], "block");
+        assert!(
+            out["reason"]
+                .as_str()
+                .unwrap()
+                .contains("can't verify this Codex session's sandbox"),
+            "{out}"
+        );
+    };
+    // An --ephemeral session names no rollout.
+    let out = lab.hook_with(
+        &mut e,
+        "user_prompt_submit_on",
+        json!({"transcript_path": null}),
+    );
+    unverified(done(out).unwrap());
+    // One that can't be read, or that records no sandbox settings.
+    let missing = lab.dir.path().join("missing.jsonl");
+    let out = lab.hook_with(
+        &mut e,
+        "user_prompt_submit_on",
+        json!({"transcript_path": missing.to_str().unwrap()}),
+    );
+    unverified(done(out).unwrap());
+    let bare = lab.dir.path().join("bare.jsonl");
+    std::fs::write(
+        &bare,
+        "{\"type\":\"turn_context\",\"payload\":{\"cwd\":\"/w\"}}\n",
+    )
+    .unwrap();
+    let out = lab.hook_with(
+        &mut e,
+        "user_prompt_submit_on",
+        json!({"transcript_path": bare.to_str().unwrap()}),
+    );
+    unverified(done(out).unwrap());
+    assert!(e.session(&lab.sid).is_none_or(|s| !s.rc));
+}
+
+#[test]
+fn a_session_whose_sandbox_becomes_unverifiable_is_turned_off() {
+    let lab = Lab::new();
+    let mut e = engine();
+    let mut events = e.subscribe();
+    let _w = lab.on_and_wait(&mut e);
+    // A later hook names a rollout that can't be read.
+    let missing = lab.dir.path().join("moved.jsonl");
+    lab.hook_with(
+        &mut e,
+        "pre_tool_use_bash",
+        json!({"transcript_path": missing.to_str().unwrap()}),
+    );
+    let r = lab.hook_with(
+        &mut e,
+        "permission_request",
+        json!({"transcript_path": missing.to_str().unwrap()}),
+    );
+    // Codex asks at the PC.
+    assert_eq!(done(r), None);
+    assert!(!e.session(&lab.sid).unwrap().rc);
+    let evs = drain(&mut events);
+    assert!(evs.iter().any(|b| matches!(b,
+        EventBody::Notice { code, text, .. }
+            if code == "session.unsafe_mode" && text.contains("can no longer be verified"))));
+}
+
+#[test]
 fn never_asking_for_approval_is_refused() {
     let lab = Lab::new();
     let mut e = engine();
@@ -288,6 +505,7 @@ fn dropping_the_sandbox_later_turns_rc_off() {
     // The next turn runs with full access (`/permissions` at the PC): nothing is delivered.
     lab.new_turn_with(json!({"type": "danger-full-access"}));
     assert_eq!(w.rx.try_recv().unwrap(), WaitSignal::Wake);
+    lab.recheck(&mut e);
     assert!(!matches!(
         e.stop_poll(&w.sid, w.waiter),
         StopPoll::Deliver(_)
@@ -302,65 +520,42 @@ fn dropping_the_sandbox_later_turns_rc_off() {
 }
 
 #[test]
-fn an_unreadable_rollout_does_not_block() {
-    let lab = Lab::new();
-    std::fs::remove_file(&lab.rollout).unwrap();
-    let mut e = engine();
-    let _w = lab.on_and_wait(&mut e);
-    assert!(e.session(&lab.sid).unwrap().rc);
-}
-
-#[test]
-fn input_later_in_the_turn_of_rc_on_counts() {
-    let lab = Lab::new();
-    let mut e = engine();
-    let mut events = e.subscribe();
-    let _w = lab.on_and_wait(&mut e);
-    drain(&mut events);
-    // Typed at the PC while the Stop hook waits: Codex steers it into the same turn.
-    let r = lab.hook_with(
-        &mut e,
-        "user_prompt_submit_on",
-        json!({"prompt": "also check the tests"}),
-    );
-    assert_eq!(done(r), None);
-    let evs = drain(&mut events);
-    assert!(
-        evs.iter().any(|b| matches!(b,
-        EventBody::MessageUser { origin: Origin::Pc, text, .. } if text == "also check the tests"))
-    );
-    let out = done(lab.hook_with(
-        &mut e,
-        "user_prompt_submit_on",
-        json!({"prompt": "$rca:off"}),
-    ))
-    .unwrap();
-    assert_eq!(out["decision"], "block");
-    assert!(!e.session(&lab.sid).unwrap().rc);
-}
-
-#[test]
 fn an_allow_rechecks_the_sandbox() {
     let lab = Lab::new();
     let mut e = engine();
     let mut w = lab.on_and_wait(&mut e);
-    assert!(lab.send(&mut e, "go").ok);
-    assert_eq!(w.rx.try_recv().unwrap(), WaitSignal::Wake);
-    let StopPoll::Deliver(d) = e.stop_poll(&w.sid, w.waiter) else {
-        panic!("expected a delivery")
-    };
-    e.confirm_delivery(&d).unwrap();
+    lab.deliver(&mut e, &mut w, "go").unwrap();
     lab.hook(&mut e, "pre_tool_use_bash");
     let HookReply::PermWait(mut p) = lab.hook(&mut e, "permission_request") else {
         panic!("expected an approval wait")
     };
     // Meanwhile the session dropped its sandbox at the PC.
     lab.new_turn_with(json!({"type": "danger-full-access"}));
+    lab.recheck(&mut e);
     let r = lab.decide(&mut e, 1, Decision::Allow);
     assert_eq!(r.code.as_deref(), Some("handed_back"), "{r:?}");
     assert!(!e.session(&lab.sid).unwrap().rc);
     // The hook gets no allow: Codex asks at the PC.
     assert!(p.rx.try_recv().is_err());
+}
+
+#[test]
+fn the_last_check_before_an_allow_reads_the_rollout_again() {
+    let lab = Lab::new();
+    let mut e = engine();
+    let mut w = lab.on_and_wait(&mut e);
+    lab.deliver(&mut e, &mut w, "go").unwrap();
+    lab.hook(&mut e, "pre_tool_use_bash");
+    let HookReply::PermWait(_p) = lab.hook(&mut e, "permission_request") else {
+        panic!("expected an approval wait")
+    };
+    assert!(lab.decide(&mut e, 1, Decision::Allow).ok);
+    // The sandbox went away between the decision and the hook's answer.
+    lab.new_turn_with(json!({"type": "danger-full-access"}));
+    let path = lab.rollout.to_str().unwrap().to_owned();
+    let reading = (path.clone(), crate::codex::sandbox(&path));
+    assert!(!e.allow_still_safe(&lab.sid, Some(reading)));
+    assert!(!e.session(&lab.sid).unwrap().rc);
 }
 
 #[test]
@@ -370,42 +565,12 @@ fn a_delivery_rechecks_the_sandbox() {
     let mut w = lab.on_and_wait(&mut e);
     assert!(lab.send(&mut e, "go").ok);
     assert_eq!(w.rx.try_recv().unwrap(), WaitSignal::Wake);
+    lab.recheck(&mut e);
     let StopPoll::Deliver(d) = e.stop_poll(&w.sid, w.waiter) else {
         panic!("expected a delivery")
     };
     lab.new_turn_with(json!({"type": "danger-full-access"}));
+    lab.recheck(&mut e);
     assert_eq!(e.confirm_delivery(&d), None);
     assert!(!e.session(&lab.sid).unwrap().rc);
-}
-
-#[test]
-fn the_rollout_the_latest_hook_named_is_rechecked() {
-    let lab = Lab::new();
-    let mut e = engine();
-    let mut w = lab.on_and_wait(&mut e);
-    assert!(lab.send(&mut e, "go").ok);
-    assert_eq!(w.rx.try_recv().unwrap(), WaitSignal::Wake);
-    let StopPoll::Deliver(d) = e.stop_poll(&w.sid, w.waiter) else {
-        panic!("expected a delivery")
-    };
-    e.confirm_delivery(&d).unwrap();
-    // The request names a rollout that can't be read yet: the check passes for now.
-    let moved = lab._dir.path().join("moved.jsonl");
-    let path = json!(moved.to_str().unwrap());
-    lab.hook_with(
-        &mut e,
-        "pre_tool_use_bash",
-        json!({"transcript_path": path}),
-    );
-    let HookReply::PermWait(_p) = lab.hook_with(
-        &mut e,
-        "permission_request",
-        json!({"transcript_path": path}),
-    ) else {
-        panic!("expected an approval wait")
-    };
-    let line = json!({"type": "turn_context", "payload": {"sandbox_policy": {"type": "danger-full-access"}}});
-    std::fs::write(&moved, format!("{line}\n")).unwrap();
-    let r = lab.decide(&mut e, 1, Decision::Allow);
-    assert_eq!(r.code.as_deref(), Some("handed_back"), "{r:?}");
 }

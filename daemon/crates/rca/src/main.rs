@@ -533,8 +533,8 @@ fn doctor(paths: &Paths) -> ExitCode {
             p.display()
         ),
         None => println!(
-            "WARN  rca binary: the hook launchers find none (they try RCA_BIN, PATH, ~/.local/bin, \
-             /opt/homebrew/bin, /usr/local/bin, ~/.cargo/bin and RCA for Mac); this is {exe}"
+            "WARN  rca binary: the hook launchers find none (they try RCA_BIN, RCA for Mac, \
+             ~/.local/bin, /opt/homebrew/bin, /usr/local/bin, ~/.cargo/bin, then PATH); this is {exe}"
         ),
     }
     if ok {

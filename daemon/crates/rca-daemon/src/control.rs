@@ -29,7 +29,7 @@ use tokio::time::{sleep_until, timeout};
 
 use crate::engine::{
     CloseReason, Delivery, DiffToken, DiscoveryKey, Engine, HookCall, HookReply, PermWait,
-    StopPoll, StopWait, WaitSignal, permission_output,
+    SandboxReading, StopPoll, StopWait, WaitSignal, permission_output,
 };
 use crate::keys::HostKeys;
 use crate::local::LocalHandle;
@@ -42,6 +42,8 @@ const FIRST_LINE_TIMEOUT: Duration = Duration::from_secs(5);
 const ACK_TIMEOUT: Duration = Duration::from_secs(10);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 const DIFF_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long reading a Codex rollout for its sandbox may take.
+const SANDBOX_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -318,6 +320,19 @@ async fn edit_diff(
     }
 }
 
+/// Codex: reads the sandbox from the rollout at `path`, off the engine lock and bounded in
+/// time (a read that doesn't finish counts as unverified).
+async fn read_sandbox(path: Option<String>) -> Option<SandboxReading> {
+    let path = path?;
+    let at = path.clone();
+    let work = tokio::task::spawn_blocking(move || crate::codex::sandbox(&at));
+    let sandbox = match timeout(SANDBOX_TIMEOUT, work).await {
+        Ok(Ok(sandbox)) => sandbox,
+        _ => crate::codex::Sandbox::Unknown("reading the rollout took too long".into()),
+    };
+    Some((path, sandbox))
+}
+
 async fn handle(
     stream: UnixStream,
     engine: SharedEngine,
@@ -340,12 +355,15 @@ async fn handle(
             input,
         } => {
             let (diff, diff_token) = edit_diff(&engine, agent, &event, &input).await;
+            let wanted = lock(&engine).sandbox_wanted(agent, &event, &input);
+            let sandbox = read_sandbox(wanted).await;
             let reply = lock(&engine).hook(HookCall {
                 agent,
                 event,
                 input,
                 diff,
                 diff_token,
+                sandbox,
             });
             handle_hook(reply, &engine, &mut lines, &mut wr).await
         }
@@ -423,7 +441,16 @@ async fn stop_wait(
         tokio::select! {
             sig = rx.recv() => match sig {
                 Some(WaitSignal::Wake) => {
-                    let poll = lock(engine).stop_poll(&sid, waiter);
+                    // Codex: the sandbox is read again before an instruction is offered.
+                    let recheck = lock(engine).sandbox_recheck(&sid);
+                    let reading = read_sandbox(recheck).await;
+                    let poll = {
+                        let mut e = lock(engine);
+                        if let Some(r) = reading {
+                            e.note_sandbox(&sid, r);
+                        }
+                        e.stop_poll(&sid, waiter)
+                    };
                     match poll {
                         StopPoll::Deliver(d) => return deliver(d, engine, lines, wr).await,
                         StopPoll::Wait => {}
@@ -474,7 +501,16 @@ async fn deliver(
         let _ = result(wr, None).await;
         return Ok(());
     }
-    let output = lock(engine).confirm_delivery(&d);
+    // Codex: and once more right before it is handed over.
+    let recheck = lock(engine).sandbox_recheck(&d.sid);
+    let reading = read_sandbox(recheck).await;
+    let output = {
+        let mut e = lock(engine);
+        if let Some(r) = reading {
+            e.note_sandbox(&d.sid, r);
+        }
+        e.confirm_delivery(&d)
+    };
     if let Err(e) = result(wr, output).await {
         // Claude Code may or may not have seen the instruction.
         lock(engine).delivery_unknown(&d);
@@ -499,7 +535,17 @@ async fn perm_wait(
     loop {
         tokio::select! {
             outcome = &mut rx => {
-                let output = outcome.ok().map(|o| permission_output(&o));
+                let mut output = outcome.ok().map(|o| permission_output(&o));
+                if output.as_ref().is_some_and(is_allow) {
+                    // Codex: the sandbox is read again before an allow reaches the agent.
+                    let recheck = lock(engine).sandbox_recheck(&sid);
+                    if recheck.is_some() {
+                        let reading = read_sandbox(recheck).await;
+                        if !lock(engine).allow_still_safe(&sid, reading) {
+                            output = None;
+                        }
+                    }
+                }
                 return result(wr, output).await;
             }
             _ = sleep_until(deadline.into()) => {
@@ -516,6 +562,10 @@ async fn perm_wait(
             }
         }
     }
+}
+
+fn is_allow(output: &Value) -> bool {
+    output.pointer("/hookSpecificOutput/decision/behavior") == Some(&json!("allow"))
 }
 
 fn failed(message: impl Into<String>) -> LocalReply {

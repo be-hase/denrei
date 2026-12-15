@@ -255,14 +255,17 @@ import Testing
         else { Issue.record("session.updated"); return }
         guard case .approvalRequested(let a) = try event(#"""
             "kind":"approval.requested","n":4,"tool":"Bash","summary":"ls","input":{"command":"ls","n":[1,null]},
-            "command":"ls","options":["allow","deny","maybe"],"wait_until":99,"displayable":true,"digest":"d1"
+            "command":"ls","cwd":"/Users/u/work","options":["allow","deny","maybe"],"wait_until":99,"displayable":true,"digest":"d1"
             """#).body
         else { Issue.record("approval.requested"); return }
         #expect(a.n == 4 && a.options == [.allow, .deny, "maybe"] && a.command == "ls" && a.displayable)
+        #expect(a.cwd == "/Users/u/work")
         #expect(a.digest == "d1")
         #expect(a.input == .object(["command": .string("ls"), "n": .array([.integer(1), .null])]))
         guard case .promptState("c1", .queued, nil, 2) = try event(#""kind":"prompt.state","command_id":"c1","state":"queued","position":2"#).body
         else { Issue.record("prompt.state"); return }
+        guard case .promptState("c2", .sent, nil, nil) = try event(#""kind":"prompt.state","command_id":"c2","state":"sent""#).body
+        else { Issue.record("prompt.state sent"); return }
         guard case .turnUpdated(.running, 5, .device) = try event(#""kind":"turn.updated","state":"running","gen":5,"origin":"device""#).body
         else { Issue.record("turn.updated"); return }
 

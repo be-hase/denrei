@@ -25,17 +25,17 @@ const EVENTS: [&str; 7] = [
 const APP_SERVER_WAIT: Duration = Duration::from_secs(15);
 
 /// The binary the plugins' hook launchers run, searched for in their order
-/// (`plugins/*/bin/rca-hook`).
+/// (`plugins/*/bin/rca-hook`): fixed places first, then absolute `PATH` entries.
 pub fn launcher_target() -> Option<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Some(p) = std::env::var_os("RCA_BIN").filter(|p| !p.is_empty()) {
         candidates.push(p.into());
     }
-    if let Some(path) = std::env::var_os("PATH") {
-        candidates.extend(std::env::split_paths(&path).map(|d| d.join("rca")));
-    }
+    let bundled = "Applications/RCA for Mac.app/Contents/Helpers/rca";
+    candidates.push(Path::new("/").join(bundled));
     if let Some(h) = &home {
+        candidates.push(h.join(bundled));
         candidates.push(h.join(".local/bin/rca"));
     }
     candidates.push("/opt/homebrew/bin/rca".into());
@@ -43,12 +43,12 @@ pub fn launcher_target() -> Option<PathBuf> {
     if let Some(h) = &home {
         candidates.push(h.join(".cargo/bin/rca"));
     }
-    let bundled = "Applications/RCA for Mac.app/Contents/Helpers/rca";
-    candidates.push(Path::new("/").join(bundled));
-    if let Some(h) = &home {
-        candidates.push(h.join(bundled));
+    if let Some(path) = std::env::var_os("PATH") {
+        candidates.extend(std::env::split_paths(&path).map(|d| d.join("rca")));
     }
-    candidates.into_iter().find(|p| is_executable(p))
+    candidates
+        .into_iter()
+        .find(|p| p.is_absolute() && is_executable(p))
 }
 
 fn is_executable(p: &Path) -> bool {

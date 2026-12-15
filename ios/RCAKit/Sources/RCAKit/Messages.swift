@@ -78,6 +78,8 @@ public struct PromptState: OpenEnum {
     public let rawValue: String
     public init(rawValue: String) { self.rawValue = rawValue }
     public static let queued: Self = "queued"
+    /// Handed to Codex's Stop hook; `delivered` follows once Codex goes on with it.
+    public static let sent: Self = "sent"
     public static let delivered: Self = "delivered"
     public static let discarded: Self = "discarded"
     public static let rejected: Self = "rejected"
@@ -482,6 +484,8 @@ public struct Event: Decodable, Sendable {
         public var diff: String?
         /// The full command text, for shell tools.
         public var command: String?
+        /// The directory the tool would run in, when the agent says.
+        public var cwd: String?
         public var options: [Decision]
         /// Daemon time after which the request is handed back to the PC.
         public var waitUntil: Int64
@@ -527,7 +531,7 @@ public struct Event: Decodable, Sendable {
             return .approvalRequested(ApprovalRequest(
                 n: try c.req("n"), tool: c.get("tool", ""), summary: c.get("summary", ""),
                 input: c.get("input", .null), diff: c.opt("diff"), command: c.opt("command"),
-                options: c.get("options", []), waitUntil: c.get("wait_until", 0),
+                cwd: c.opt("cwd"), options: c.get("options", []), waitUntil: c.get("wait_until", 0),
                 displayable: c.get("displayable", false), digest: c.opt("digest")))
         case "approval.resolved":
             return .approvalResolved(n: try c.req("n"), decision: c.get("decision", ""), by: c.opt("by"))

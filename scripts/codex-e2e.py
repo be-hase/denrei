@@ -14,13 +14,16 @@ RCA_CODEX_E2E=1:
     RCA_CODEX_E2E=1 python3 scripts/codex-e2e.py daemon/target/debug/rca
 
 Your own Codex setup is untouched: only the login (auth.json) is copied from CODEX_HOME, or
-~/.codex, into the temporary one.
+~/.codex, into the temporary one, and deleted again as soon as Codex exits. Codex runs with an
+allowlisted environment whose Codex locations all point into the temporary directory.
 """
 
 import argparse
+import contextlib
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -36,6 +39,18 @@ RCA = os.path.abspath(ARGS.rca)
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 INSTRUCTION = ("Create a file named hello.txt containing the line hi, using apply_patch. "
                "Then reply with the single word done.")
+
+
+# What Codex children get from this environment; everything else, CODEX_* locations included,
+# is left out.
+PASSED = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "TERM", "HTTP_PROXY",
+          "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "SSL_CERT_FILE")
+
+
+def codex_env(home, **extra):
+    env = {k: v for k, v in os.environ.items() if k in PASSED or k.startswith("LC_")}
+    env.update(CODEX_HOME=home, CODEX_SQLITE_HOME=home, **extra)
+    return env
 
 
 def app_server(env, calls):
@@ -77,9 +92,10 @@ def setup_codex(work, project):
     if not os.path.exists(auth):
         raise SystemExit(f"no Codex login at {auth}; log in with `codex login` first")
     shutil.copy(auth, os.path.join(home, "auth.json"))
+    os.chmod(os.path.join(home, "auth.json"), 0o600)
     with open(os.path.join(home, "config.toml"), "w") as f:
         f.write('approval_policy = "on-request"\nsandbox_mode = "workspace-write"\n')
-    env = dict(os.environ, CODEX_HOME=home)
+    env = codex_env(home)
     for args in (["plugin", "marketplace", "add", REPO], ["plugin", "add", "rca@rca"]):
         r = subprocess.run([ARGS.codex] + args, env=env, capture_output=True, text=True,
                            stdin=subprocess.DEVNULL, timeout=120)
@@ -92,7 +108,7 @@ def setup_codex(work, project):
     edit = {"keyPath": "hooks.state", "value": state, "mergeStrategy": "upsert"}
     app_server(env, [("config/batchWrite", {"edits": [edit]})])
     print(f"installed the plugin and trusted its {len(hooks)} hooks")
-    return env
+    return home
 
 
 def events(client, until, what, seconds=300):
@@ -113,15 +129,15 @@ def events(client, until, what, seconds=300):
 def main(work):
     project = os.path.join(work, "project")
     os.makedirs(project)
-    codex_env = setup_codex(work, project)
+    home = setup_codex(work, project)
     daemon = Daemon(RCA, work)
     codex = None
     try:
         client = spawn([RCA, "dev-client", "--raw", "--history", "0"], daemon.env)
         # Connected before Codex starts, so the session's events reach it live.
         read_until(client, lambda l: l.startswith("connected to"), "the client to connect", 30)
-        env = dict(codex_env, RCA_BIN=RCA, RCA_HOME=daemon.env["RCA_HOME"],
-                   RCA_CONTROL_SOCK=daemon.socket)
+        env = codex_env(home, RCA_BIN=RCA, RCA_HOME=daemon.env["RCA_HOME"],
+                        RCA_CONTROL_SOCK=daemon.socket)
         log = open(os.path.join(work, "codex.log"), "w")
         codex = subprocess.Popen(
             [ARGS.codex, "exec", "--skip-git-repo-check", "-s", "workspace-write", "-C", project, "$rca:on"],
@@ -137,12 +153,16 @@ def main(work):
         client.stdin.flush()
 
         ours = lambda e: e.get("s") == sid
+        state = lambda want: lambda e: ours(e) and e.get("kind") == "prompt.state" and e.get("state") == want
+        events(client, state("sent"), "the instruction to be sent")
+        events(client, state("delivered"), "Codex to go on with the instruction")
+        print("the instruction was sent through the Stop hook, and Codex went on with it")
         ev = events(client, lambda e: ours(e) and e.get("kind") == "tool.started" and e.get("name") == "apply_patch",
                     "the apply_patch")
         assert "hello.txt" in (ev.get("diff") or ""), ev
         call = ev.get("tool_use_id")
         assert call, ev
-        print("the instruction arrived through the Stop hook, and its patch came back as a diff")
+        print("its patch came back as a diff")
         ev = events(client, lambda e: ours(e) and e.get("kind") == "tool.finished" and e.get("tool_use_id") == call,
                     "the patch's result")
         assert ev.get("ok") is True, ev
@@ -164,6 +184,10 @@ def main(work):
     finally:
         if codex is not None and codex.poll() is None:
             codex.kill()
+            codex.wait()
+        # The login copy goes as soon as Codex is done with it.
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(os.path.join(home, "auth.json"))
         daemon.stop()
 
 
@@ -171,6 +195,12 @@ if __name__ == "__main__":
     if os.environ.get("RCA_CODEX_E2E") != "1":
         print("skipped: set RCA_CODEX_E2E=1 to run it (it calls the model)")
         sys.exit(0)
+    # A termination unwinds like an error, so the temporary directory (with the login copy)
+    # is removed.
+    def stop(signum, _frame):
+        raise SystemExit(f"stopped by signal {signum}")
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(sig, stop)
     with tempfile.TemporaryDirectory(prefix="rca-codex-e2e-") as work:
         main(work)
     print("ok")

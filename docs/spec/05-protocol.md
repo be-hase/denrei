@@ -113,10 +113,10 @@ All events have `t: "event"`, `s` (session id, or `""` for host-wide), `seq`, `a
 | `message.assistant` | `final` (bool), `markdown` |
 | `tool.started` | `tool_use_id?`, `name`, `summary`, `input` (masked; large values replaced), `diff?` (unified, per file), `subagent?` |
 | `tool.finished` | `tool_use_id?`, `ok`, `excerpt?`, `image?` (attachment id) |
-| `approval.requested` | `n` (seq), `tool`, `summary`, `input`, `digest` (SHA-256 of the canonical JSON of the full, masked `input`), `diff?`, `command?` (full text for Bash), `options` (allow, allow_session (Claude only), deny), `wait_until`, `displayable` (false if the input was too large or omitted, in which case it must be answered at the PC) |
+| `approval.requested` | `n` (seq), `tool`, `summary`, `input`, `digest` (SHA-256 of the canonical JSON of the full, masked `input`), `diff?`, `command?` (full text for Bash), `cwd?` (the directory the tool would run in, when the agent sends it; the app points out one outside the session's `cwd`), `options` (allow, allow_session (Claude only), deny), `wait_until`, `displayable` (false if the input was too large or omitted, in which case it must be answered at the PC) |
 | `approval.resolved` | `n`, `decision` (allow, allow_session, deny, expired, pc, handed_back), `by?`. `handed_back`: devices can no longer answer it (timeout, rc off, lost hook); the PC decides |
 | `turn.updated` | `state`, `gen`, `origin` (pc or device) |
-| `prompt.state` | `command_id`, `state` (queued, delivered, discarded, rejected, unknown), `reason?`, `position?` |
+| `prompt.state` | `command_id`, `state` (queued, sent, delivered, discarded, rejected, unknown), `reason?`, `position?`. `sent`: handed to Codex's `Stop` hook, waiting for a sign that Codex went on with it ([02](02-agent-adapters.md#codex)) |
 | `notice` | `level` (info, warn, error), `code`, `text` |
 | `event.omitted` | `original` (the kind of the event). Stands in for an event too large for one record until chunking covers it, so the sequence has no gap |
 
