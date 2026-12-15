@@ -240,10 +240,11 @@ actor FakeDaemonCalls {
     /// The app's `seq`, without the clock: 1, 2, 3, ... unless a floor lifts it.
     final class SeqCounter: Sendable {
         private let last = Mutex<Int64>(0)
-        func next(above: Int64) -> Int64 {
+        func next(above: Int64) -> Int64? {
             last.withLock {
-                $0 = PushSequence.next(last: $0, above: above, now: Date(timeIntervalSince1970: 0))
-                return $0
+                let next = PushSequence.next(last: $0, above: above, now: Date(timeIntervalSince1970: 0))
+                if let next { $0 = next }
+                return next
             }
         }
     }
@@ -514,6 +515,41 @@ actor FakeDaemonCalls {
         // A clock set back doesn't take it lower.
         #expect(PushSequence.next(last: 1_800_000_000_000, now: Date(timeIntervalSince1970: 1)) == 1_800_000_000_001)
         #expect(PushSequence.next(last: 5, above: 1_900_000_000_000, now: now) == 1_900_000_000_001)
+        #expect(PushSequence.next(last: 0, now: Date(timeIntervalSince1970: -5)) == 1)
+    }
+
+    @Test func theSequenceStopsAtTheTopInsteadOfTrapping() {
+        // A clock far past the range saturates.
+        #expect(PushSequence.next(last: 0, now: Date(timeIntervalSince1970: 1e17)) == .max)
+        #expect(PushSequence.next(last: .max - 1, now: Date(timeIntervalSince1970: 0)) == .max)
+        #expect(PushSequence.next(last: .max) == nil)
+        #expect(PushSequence.next(last: 0, above: .max) == nil)
+    }
+
+    @Test func aDaemonAtTheTopSeqGetsOneTryNotALoop() async {
+        let calls = FakeDaemonCalls()
+        await calls.preset(applied: .max)
+        let notes = Notes()
+        let relay = Self.relay(calls, notes: notes)
+        await relay.setToken(Self.registration(1))
+        await relay.daemonReady()
+        #expect(await eventually { notes.all.contains { $0.contains("no push_token seq is left") } })
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(await calls.sent == ["token:01"])
+    }
+
+    @Test func aClosureByAnUnidentifiedProcessEndsTheStreak() async {
+        let calls = FakeDaemonCalls()
+        await calls.answer([.closed, .closed, .closed, .closed])
+        // Without the unidentified one in the middle, 100 would close three in a row.
+        await calls.plan(peers: [100, nil, 100, 100])
+        let relay = Self.relay(calls)
+        await relay.setToken(Self.registration(1))
+        await calls.replace(peer: 100)
+        await relay.received(["n": 1])
+        await relay.daemonReady()
+        #expect(await eventually { await calls.sent.count == 6 })
+        #expect(await calls.sent == Array(repeating: "token:01", count: 5) + ["push:1"])
     }
 
     @Test func theSameRegistrationIsSentOnce() async {

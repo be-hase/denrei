@@ -99,10 +99,10 @@ import os
 
     /// The next `push_token` seq, kept so that it keeps growing across launches. Only the
     /// relay calls it, one request at a time.
-    nonisolated static func nextPushSeq(above: Int64) -> Int64 {
+    nonisolated static func nextPushSeq(above: Int64) -> Int64? {
         let defaults = UserDefaults.standard
         let last = Int64(defaults.integer(forKey: pushSeqKey))
-        let seq = PushSequence.next(last: last, above: above)
+        guard let seq = PushSequence.next(last: last, above: above) else { return nil }
         defaults.set(Int(seq), forKey: pushSeqKey)
         return seq
     }

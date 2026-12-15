@@ -162,6 +162,9 @@ fn random_id() -> String {
     b64(&id)
 }
 
+/// The highest `seq` a `push_token` may carry.
+pub const MAX_TOKEN_SEQ: u64 = i64::MAX as u64;
+
 /// Checks the arguments of `push_token`. The app's `gateway` must be a public `https` URL;
 /// with `push.gateway` in the config (`overridden`) it isn't used, and one that isn't is
 /// ignored.
@@ -282,10 +285,12 @@ impl PushService {
     pub fn set_token(&self, args: &Value) -> anyhow::Result<TokenApplied> {
         let overridden = self.engine().config().push.gateway.is_some();
         let token = parse_token(args, overridden)?;
+        // At most i64::MAX, which the app's 64-bit signed integers hold.
         let seq = args
             .get("seq")
             .and_then(Value::as_u64)
-            .ok_or_else(|| anyhow::anyhow!("seq: a number that grows with every push_token"))?;
+            .filter(|s| (1..=MAX_TOKEN_SEQ).contains(s))
+            .ok_or_else(|| anyhow::anyhow!("seq: 1 to 2^63 - 1, higher with every push_token"))?;
         let applied = self.engine().set_push_token(&token, seq)?;
         let TokenApplied::Applied { changed } = applied else {
             return Ok(applied);

@@ -212,6 +212,30 @@ import Testing
         }
     }
 
+    @Test func theAppliedSeqIsReadSafely() {
+        #expect(ControlClient.seq(.int(42)) == 42)
+        // Past Int64 (JSON gives a double): the highest, not 0.
+        #expect(ControlClient.seq(.double(1.8e19)) == .max)
+        #expect(ControlClient.seq(.int(-1)) == nil)
+        #expect(ControlClient.seq(.double(1.5)) == nil)
+        #expect(ControlClient.seq(.string("7")) == nil)
+    }
+
+    @Test func aStaleReplyWithoutTheAppliedSeqIsABadReply() async throws {
+        let daemon = try FakeDaemon { conn in
+            _ = conn.readLine()
+            conn.result(output: ["ok": false, "code": "stale"])
+        }
+        let registration = PushRegistration(
+            token: nil, environment: .sandbox, topic: "com.example.rca.mac",
+            gateway: "https://gateway.example.invalid")
+        await #expect {
+            try await daemon.client.sendPushToken(registration, seq: 41)
+        } throws: { error in
+            if case ControlError.badReply = error { true } else { false }
+        }
+    }
+
     @Test func pushPassesTheUserInfoAsReceived() async throws {
         let requests = Inbox<JSONValue>()
         let daemon = try FakeDaemon { conn in

@@ -41,8 +41,9 @@ public actor PushRelay {
     /// Sends a push to the given daemon process only, failing with
     /// `ControlError.daemonChanged` if another one answers.
     public typealias SendPush = @Sendable (JSONValue, ProcessIdentity) async throws(ControlError) -> Void
-    /// The next `seq`, higher than every one used before and than the given one.
-    public typealias NextSeq = @Sendable (_ above: Int64) -> Int64
+    /// The next `seq`, higher than every one used before and than the given one; `nil` when
+    /// there is none left (`PushSequence.next`).
+    public typealias NextSeq = @Sendable (_ above: Int64) -> Int64?
 
     private let sendToken: SendToken
     private let sendPush: SendPush
@@ -201,7 +202,13 @@ public actor PushRelay {
     }
 
     private func deliver(_ registration: PushRegistration) async {
-        let (peer, error) = await sendToken(registration, nextSeq(appliedSeq))
+        guard let seq = nextSeq(appliedSeq) else {
+            // Not sent again by itself: only a newer registration or daemon tries again.
+            note("no push_token seq is left above \(appliedSeq)")
+            await onToken(.failed("The push registration's sequence number can't go higher."))
+            return
+        }
+        let (peer, error) = await sendToken(registration, seq)
         if error != .closed { tokenClosures = nil }
         switch error {
         case nil:
@@ -227,9 +234,12 @@ public actor PushRelay {
         case .closed?:
             // The daemon ended during the request, or it is one that drops the app's
             // requests unanswered: only the same process doing it again in a row tells.
+            // A closure by a process that can't be identified ends the streak too.
             if let peer {
                 let count = tokenClosures?.peer == peer ? tokenClosures!.count + 1 : 1
                 tokenClosures = (peer, count)
+            } else {
+                tokenClosures = nil
             }
             if let closures = tokenClosures, closures.count >= Self.closuresMeaningUnsupported {
                 supported = false
@@ -252,10 +262,16 @@ public actor PushRelay {
 }
 
 /// The `seq` of the app's `push_token` requests: higher than every one before, across
-/// restarts of the app too, as the app keeps the last one.
+/// restarts of the app too, as the app keeps the last one. The daemon takes 1 to
+/// `Int64.max`.
 public enum PushSequence {
-    /// The larger of the current time in milliseconds, `last` + 1 and `above` + 1.
-    public static func next(last: Int64, above: Int64 = 0, now: Date = .now) -> Int64 {
-        max(Int64(now.timeIntervalSince1970 * 1000), last + 1, above + 1)
+    /// The larger of the current time in milliseconds, `last` + 1 and `above` + 1; `nil`
+    /// once `last` or `above` is `Int64.max`, as nothing is higher.
+    public static func next(last: Int64, above: Int64 = 0, now: Date = .now) -> Int64? {
+        guard last < .max, above < .max else { return nil }
+        let ms = now.timeIntervalSince1970 * 1000
+        // Saturated: a clock past the range gives the highest, never a trap.
+        let clock: Int64 = ms >= 9.2e18 ? .max : ms > 0 ? Int64(ms) : 0
+        return max(clock, last + 1, above + 1, 1)
     }
 }

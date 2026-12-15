@@ -53,6 +53,9 @@ import os
     private var restartTask: Task<Void, Never>?
     /// `rca init`, while it runs.
     private var initProcess: ProcessIdentity?
+    /// Helpers the app gave up on that may still run: an `rca init` past its limit while
+    /// its signals take effect, and anything that outlived SIGKILL. Quitting kills them.
+    private var abandoned: Set<ProcessIdentity> = []
     /// A left-over daemon being stopped.
     private var stray: ProcessIdentity?
     /// Why the app ended its own daemon, for the menu.
@@ -121,6 +124,7 @@ import os
         let leftover = await stopLeftoverIfRunning()
         guard gen == generation else { return }
         if case .stuck(let reason) = leftover {
+            fastFailures += 1
             setState(.failed(reason: reason))
             return
         }
@@ -187,15 +191,18 @@ import os
                 try? await Task.sleep(for: Self.initLimit)
                 guard !Task.isCancelled, run.waiting != nil else { return }
                 log.error("rca init didn't finish; stopping it")
-                // Decided before the signals: its exit from them is the timeout's.
+                // Decided before the signals: its exit from them is the timeout's. Tracked
+                // until it is gone, so quitting meanwhile kills it too.
+                if let id { abandoned.insert(id) }
                 run.finish(.timedOut)
                 await id?.terminate(grace: Self.stopGrace)
+                if let id, !id.isRunning { abandoned.remove(id) }
             }
         }
         if end != .timedOut { watchdog?.cancel() }
         switch end {
         case .timedOut:
-            // The watchdog stops it; the start doesn't wait for that.
+            // The watchdog stops it (it is in `abandoned` meanwhile); the start doesn't wait.
             initProcess = nil
             return String(localized: "rca init didn't finish within 30 seconds")
         case .notStarted:
@@ -265,6 +272,18 @@ import os
         log.error("rca daemon didn't answer; stopping it")
         endReason = String(localized: "it didn't answer within 20 seconds")
         await id.terminate(grace: Self.stopGrace)
+        // Normally it is gone now, and `exited` takes over. One that outlived SIGKILL (stuck
+        // in the kernel) is given up on: the failure shows with Try Again, and its exit, if
+        // it ever comes, belongs to an attempt that is over.
+        guard gen == generation, process === p, id.isRunning else { return }
+        log.error("rca daemon (pid \(id.pid)) didn't stop")
+        abandoned.insert(id)
+        generation += 1
+        process = nil
+        child = nil
+        answeringPID = nil
+        fastFailures += 1
+        setState(.failed(reason: String(localized: "The daemon didn't answer within 20 seconds, and doesn't stop")))
     }
 
     private func exited(_ gen: Int, status: Int32, signaled: Bool) {
@@ -441,6 +460,7 @@ import os
         if let id = initProcess {
             await id.terminate(grace: .seconds(1))
         }
+        for id in abandoned { id.send(SIGKILL) }
         if let id = child {
             await id.terminate(grace: Self.quitGrace)
             if !id.isRunning { log.info("rca daemon stopped") }

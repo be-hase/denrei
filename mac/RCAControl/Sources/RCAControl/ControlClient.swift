@@ -150,11 +150,23 @@ public struct ControlClient: Sendable {
         do throws(ControlError) {
             let reply = try Self.checked(result.get(), what: "push_token")
             if reply.output?["code"]?.stringValue == "stale" {
-                throw .stale(applied: reply.output?["applied"]?.intValue ?? 0)
+                guard let applied = reply.output?["applied"].flatMap(Self.seq) else {
+                    throw .badReply("a stale push_token without the applied seq")
+                }
+                throw .stale(applied: applied)
             }
             return (peer, nil)
         } catch {
             return (peer, error)
+        }
+    }
+
+    /// A `seq` as the daemon reports it: one past the app's range reads as the highest.
+    static func seq(_ value: JSONValue) -> Int64? {
+        switch value {
+        case .int(let i) where i >= 0: i
+        case .double(let d) where d >= 0 && d.rounded() == d: d >= 9.2e18 ? .max : Int64(d)
+        default: nil
         }
     }
 

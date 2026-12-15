@@ -1261,6 +1261,21 @@ async fn push_token_needs_a_growing_seq() {
         json!({"ok": false, "code": "stale", "applied": 5})
     );
     assert_eq!(ask(Some(6)), json!({"ok": true}));
+    // Out of range: invalid, not stale, and nothing changes.
+    for bad in [0, MAX_TOKEN_SEQ + 1, u64::MAX] {
+        assert!(
+            ask(Some(bad))["error"]
+                .as_str()
+                .unwrap()
+                .starts_with("seq:"),
+            "{bad}"
+        );
+    }
+    assert_eq!(ask(Some(MAX_TOKEN_SEQ)), json!({"ok": true}));
+    assert_eq!(
+        ask(Some(MAX_TOKEN_SEQ)),
+        json!({"ok": false, "code": "stale", "applied": MAX_TOKEN_SEQ})
+    );
 }
 
 #[test]

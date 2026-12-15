@@ -47,7 +47,7 @@ struct DaemonIntegrationTests {
             token: nil, environment: .sandbox, topic: "com.example.rca.mac",
             gateway: "https://gateway.example.invalid")
         // The app's push registration: taken once per seq, in order.
-        let seq = PushSequence.next(last: 0)
+        let seq = try #require(PushSequence.next(last: 0))
         #expect(await pushTokenError(client, registration, seq: seq) == nil)
         #expect(await pushTokenError(client, registration, seq: seq) == .stale(applied: seq))
         #expect(await pushTokenError(client, registration, seq: seq - 1) == .stale(applied: seq))
