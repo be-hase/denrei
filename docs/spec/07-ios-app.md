@@ -59,7 +59,7 @@ A chat timeline, newest at the bottom:
 - Candidates without a Git badge offer no Worktree.
 - A refused launch or End says why in plain words (`not_found`: pick another directory, `limit`: end a launched session first, `stale`: try again). A launch that failed because Claude Code doesn't trust the directory yet says to accept the trust prompt on the Mac and launch again.
 - A launch whose answer didn't come (a timeout, a dropped channel) is kept until answered, also across restarts of the app: Launch sends it again with the same `command_id`, so it starts once, unless the user changes the request.
-- A launch this device last saw active, which the next `welcome` no longer lists (as a launch, or as the launch of an open session) and whose end the replay doesn't show, is shown as ended (or failed, if it was still starting).
+- A launch this device last saw active, which the next `welcome` no longer lists (as a launch, or as the launch of an open session) and whose end the replay doesn't show, is shown as ended (or failed, if it was still starting). Without a host cursor (a cold start), `hello` resumes host-wide events from 0, so launches that ended meanwhile show as ended even while their sessions are still listed.
 
 ### Settings
 

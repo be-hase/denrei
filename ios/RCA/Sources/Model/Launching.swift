@@ -28,6 +28,8 @@ struct SettledLaunch: Equatable {
     var launch: String?
     /// Why the Mac refused it.
     var refusal: String?
+    /// What was refused, to put back in the form.
+    var request: LaunchRequest?
 }
 
 /// A launch sent whose answer didn't come (a timeout, a dropped channel): sent again with

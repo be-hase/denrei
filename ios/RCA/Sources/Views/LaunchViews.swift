@@ -76,7 +76,10 @@ struct NewSessionView: View {
                         if !r.prompt.isEmpty {
                             Text(r.prompt).font(.footnote).foregroundStyle(.secondary).lineLimit(3)
                         }
-                        Button("Change the Request") { host.unansweredLaunch = nil }
+                        Button("Change the Request") {
+                            restore(unanswered)
+                            host.unansweredLaunch = nil
+                        }
                     } header: {
                         Text("Not answered yet")
                     } footer: {
@@ -131,23 +134,11 @@ struct NewSessionView: View {
                 // Reconnected after a failed load: try again.
                 if state == .online, loadError != nil { generation += 1 }
             }
-            .onChange(of: host.settledLaunch) { _, settled in
-                // The answer to a launch whose wait was given up, while this is open: as if it
-                // came in time.
+            .onChange(of: host.settledLaunch, initial: true) { _, settled in
+                // The answer to a launch whose wait was given up (also while this was closed):
+                // a send under way takes it when it ends.
                 guard let settled, !launching else { return }
-                host.settledLaunch = nil
-                if let id = settled.launch {
-                    dismiss()
-                    launched(id)
-                } else if let refusal = settled.refusal {
-                    error = refusal
-                }
-            }
-            .onAppear {
-                // Answered while this was closed: a launch is listed already, a refusal is told.
-                guard let settled = host.settledLaunch else { return }
-                host.settledLaunch = nil
-                if let refusal = settled.refusal { error = refusal }
+                show(settled)
             }
             .onChange(of: selected) { _, c in
                 if c?.git != true { worktree = false }
@@ -250,17 +241,20 @@ struct NewSessionView: View {
         host.unansweredLaunch = attempt
         launching = true
         defer { launching = false }
-        // An earlier send's late answer, settled meanwhile, is this one's.
-        defer { if host.settledLaunch?.commandID == attempt.commandID { host.settledLaunch = nil } }
         do {
             let id = try await host.launch(
                 attempt.request, commandID: attempt.commandID, sentAt: attempt.sentAt, resent: resent)
+            if host.settledLaunch?.commandID == attempt.commandID { host.settledLaunch = nil }
             if host.unansweredLaunch == attempt { host.unansweredLaunch = nil }
             dismiss()
             launched(id)
         } catch let failed as HostConnection.CommandFailed {
+            if host.settledLaunch?.commandID == attempt.commandID { host.settledLaunch = nil }
             // Refused: the Mac keeps that answer for this command id, so a new try is a new one.
-            if host.unansweredLaunch == attempt { host.unansweredLaunch = nil }
+            if host.unansweredLaunch == attempt {
+                host.unansweredLaunch = nil
+                restore(attempt)
+            }
             error = LaunchRefusal.text(failed)
             if failed.code == "not_found" {
                 // No longer a candidate: show the list as it is now.
@@ -268,8 +262,32 @@ struct NewSessionView: View {
                 generation += 1
             }
         } catch {
-            self.error = LaunchRefusal.text(error)
+            // An earlier send's answer may have come meanwhile: it is this one's.
+            if let settled = host.settledLaunch, settled.commandID == attempt.commandID {
+                show(settled)
+            } else {
+                self.error = LaunchRefusal.text(error)
+            }
         }
+    }
+
+    /// A late answer to the unanswered launch, as if it came in time.
+    private func show(_ settled: SettledLaunch) {
+        host.settledLaunch = nil
+        if let id = settled.launch {
+            dismiss()
+            launched(id)
+        } else {
+            if let refusal = settled.refusal { error = refusal }
+            if let request = settled.request { restore(UnansweredLaunch(request: request)) }
+        }
+    }
+
+    /// Puts a request given up back in the form, to change and send anew: the agent and the
+    /// prompt (the directory is picked again from the list as it is now).
+    private func restore(_ attempt: UnansweredLaunch) {
+        agent = attempt.request.agent
+        if prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { prompt = attempt.request.prompt }
     }
 }
 

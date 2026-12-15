@@ -32,6 +32,8 @@ final class HostConnection: Identifiable {
     /// a replayed event can't make another one active again.
     private var welcomedLaunches: Set<String> = []
     private var startedSinceWelcome: Set<String> = []
+    /// Launches shown ended only because nothing said otherwise (`acceptedLaunch`).
+    private var inferredEnded: Set<String> = []
     /// The launch New session sent last, while its answer is unknown: kept here, beyond the
     /// sheet, so a new try reuses its command id.
     var unansweredLaunch: UnansweredLaunch? {
@@ -340,7 +342,9 @@ final class HostConnection: Identifiable {
     }
 
     private func connectOnce(_ generation: Int, online: inout Bool, offered: Offered) async throws {
-        let resume = Hello.Resume(host: hostCursor, sessions: sessions.mapValues(\.lastSeq).filter { $0.value > 0 })
+        // Without a cursor (a cold start), the host-wide events retained: launches that ended
+        // while this device was away, whose sessions may still be listed (rc off).
+        let resume = Hello.Resume(host: hostCursor ?? 0, sessions: sessions.mapValues(\.lastSeq).filter { $0.value > 0 })
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
         let build = Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "")
         let hello = Hello(app: .init(version: version, build: build), resume: resume, history: 300)
@@ -456,7 +460,11 @@ final class HostConnection: Identifiable {
             // Bound while this device was away, then disconnected (so not listed as a launch):
             // its open session names it.
             for s in w.sessions where s.status != .closed {
-                guard let lid = s.launchID, launches[lid]?.state == .starting else { continue }
+                guard let lid = s.launchID, launches[lid]?.state == .starting || inferredEnded.contains(lid) else {
+                    continue
+                }
+                inferredEnded.remove(lid)
+                launches[lid]?.reason = nil
                 launches[lid]?.state = .bound
                 launches[lid]?.session = s.id
                 launches[lid]?.attachHint = s.attachHint
@@ -751,6 +759,7 @@ final class HostConnection: Identifiable {
             launch.session = s.id
             launch.attachHint = s.summary.attachHint
         } else if resent, !replaying, !welcomedLaunches.contains(launch.id) {
+            inferredEnded.insert(launch.id)
             launch.state = .ended
             launch.reason = String(localized: "It isn't running on the Mac any more.")
         }
@@ -763,7 +772,8 @@ final class HostConnection: Identifiable {
         unansweredLaunch = nil
         guard r.ok, let id = Self.launchID(r) else {
             settledLaunch = SettledLaunch(
-                commandID: r.commandID, refusal: LaunchRefusal.text(CommandFailed(code: r.code, message: r.message)))
+                commandID: r.commandID, refusal: LaunchRefusal.text(CommandFailed(code: r.code, message: r.message)),
+                request: unanswered.request)
             return
         }
         let q = unanswered.request
@@ -776,6 +786,7 @@ final class HostConnection: Identifiable {
         // Replayed history can't make a launch active: the welcome's snapshot is newer for
         // one it lists, and one it doesn't list has ended since.
         if replaying, launch.active, !startedSinceWelcome.contains(launch.id) { return }
+        inferredEnded.remove(launch.id)
         launches[launch.id] = launch
     }
 
