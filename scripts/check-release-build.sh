@@ -8,7 +8,9 @@
 # Without arguments it builds `cargo build --release -p rca` and checks that binary. It also
 # checks that the scripts that build what ships never turn the feature on. With
 # RCA_CHECK_E2E_BINARY set to a binary built with the feature, it first checks that the test
-# would find the switch there, so a passing check means something.
+# would find the switch there, so a passing check means something. Each path must be a
+# readable Mach-O file (thin or universal) or a static library archive: anything else, or a
+# file it can't read through, fails the check.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -16,30 +18,60 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 # dev-client's internet flag.
 markers=(e2e_allow_unsignaled_classes "End-to-end test builds only")
 
+fail() {
+  echo "$1" >&2
+  exit 1
+}
+
+# The first bytes of a Mach-O file (64-bit, either byte order), a universal binary, or an
+# `ar` archive.
+check_binary() {
+  local bin=$1 magic
+  [[ -f "$bin" && -r "$bin" && -s "$bin" ]] || fail "$bin: not a readable, non-empty file"
+  magic=$(LC_ALL=C od -An -N8 -tx1 "$bin" | tr -d ' \n') || fail "$bin: can't be read"
+  case "$magic" in
+    cffaedfe* | feedfacf* | cafebabe* | 213c617263683e0a) ;;
+    *) fail "$bin: neither a Mach-O file nor a static library" ;;
+  esac
+}
+
+# Exits 0 when `bin` has a marker, 1 when it has none; a failed read ends the check.
 has_switch() {
-  local bin=$1 m
+  local bin=$1 m status
+  check_binary "$bin"
   for m in "${markers[@]}"; do
-    if LC_ALL=C grep -aqF -- "$m" "$bin"; then
-      echo "$bin: contains \"$m\"" >&2
-      return 0
-    fi
+    status=0
+    LC_ALL=C grep -aqF -- "$m" "$bin" || status=$?
+    case $status in
+      0)
+        echo "$bin: contains \"$m\"" >&2
+        return 0
+        ;;
+      1) ;;
+      *) fail "$bin: can't be read through" ;;
+    esac
   done
   return 1
 }
 
 if [[ -n "${RCA_CHECK_E2E_BINARY:-}" ]]; then
-  if ! has_switch "$RCA_CHECK_E2E_BINARY" 2>/dev/null; then
+  if ! has_switch "$RCA_CHECK_E2E_BINARY"; then
     echo "the check finds no switch in $RCA_CHECK_E2E_BINARY, an e2e build: it checks nothing" >&2
     exit 1
   fi
 fi
 
-# The release build scripts build plain `-p rca`, with no features.
-for script in "$root"/mac/scripts/*.sh "$root"/scripts/build-rtc-xcframework.sh; do
-  if grep -nE -- 'e2e-unsignaled-classes|--all-features' "$script"; then
-    echo "$script turns on a test feature" >&2
-    exit 1
-  fi
+# The release build scripts build plain `-p rca` and rca-rtc, with no features.
+scripts=("$root"/mac/scripts/*.sh "$root"/ios/scripts/*.sh "$root"/scripts/build-rtc-xcframework.sh)
+for script in "${scripts[@]}"; do
+  [[ -f "$script" && -r "$script" ]] || fail "$script: missing"
+  status=0
+  grep -nE -- 'e2e-unsignaled-classes|--all-features' "$script" || status=$?
+  case $status in
+    0) fail "$script turns on a test feature" ;;
+    1) ;;
+    *) fail "$script: can't be read" ;;
+  esac
 done
 
 bins=("$@")
