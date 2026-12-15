@@ -314,6 +314,8 @@ final class VoiceActivity: Sendable {
         var quiet: Duration = .zero
         /// The length of the last buffer.
         var length: Duration = .zero
+        /// Where the next buffer should start, in samples.
+        var nextSample: Int64?
         /// The level of the room, in dBFS: follows quiet at once, noise slowly.
         var floor: Float?
     }
@@ -344,13 +346,19 @@ final class VoiceActivity: Sendable {
         lock.withLock { $0.quiet = .zero }
     }
 
-    nonisolated func hear(_ buffer: AVAudioPCMBuffer) {
+    /// One buffer from the tap; `sampleTime` is where it starts, when the tap says.
+    nonisolated func hear(_ buffer: AVAudioPCMBuffer, sampleTime: Int64? = nil) {
         let now = ContinuousClock.now
         let level = Self.level(buffer)
         let length = Duration.seconds(Double(buffer.frameLength) / max(buffer.format.sampleRate, 1))
         lock.withLock {
-            // A gap (the engine paused) isn't quiet that was heard.
-            if let previous = $0.buffer, now - previous > length * 3 { $0.quiet = .zero }
+            // A gap (frames skipped, or the engine paused) isn't quiet that was heard.
+            if let at = sampleTime, let next = $0.nextSample {
+                if abs(at - next) > Int64(buffer.frameLength / 2) { $0.quiet = .zero }
+            } else if let previous = $0.buffer, now - previous > length * 1.5 {
+                $0.quiet = .zero
+            }
+            $0.nextSample = sampleTime.map { $0 + Int64(buffer.frameLength) }
             $0.buffer = now
             $0.length = length
             guard let level else {
@@ -400,7 +408,7 @@ private enum AudioFeed {
         heard: VoiceActivity, drop: Latch?
     ) -> AVAudioNodeTapBlock {
         let converter = Converter(from: input, to: output)
-        return { buffer, _ in
+        return { buffer, when in
             // Hands-free audio from a route that isn't the headset is never used.
             if let drop {
                 if drop.isSet { return }
@@ -414,7 +422,7 @@ private enum AudioFeed {
                 heard.lost()
                 return
             }
-            heard.hear(buffer)
+            heard.hear(buffer, sampleTime: when.isSampleTimeValid ? when.sampleTime : nil)
             continuation.yield(AnalyzerInput(buffer: converted))
         }
     }

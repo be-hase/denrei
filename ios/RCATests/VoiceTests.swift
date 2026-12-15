@@ -83,6 +83,12 @@ struct VoiceTests {
         #expect(activity.quiet == .zero)
         for _ in 0..<5 { activity.hear(try buffer(0.001)) }
         #expect(activity.quiet > .zero)
+        // Frames skipped (by sample time) aren't quiet heard either.
+        activity.hear(try buffer(0.001), sampleTime: 0)
+        activity.hear(try buffer(0.001), sampleTime: 4800)
+        #expect(activity.quiet > .milliseconds(150))
+        activity.hear(try buffer(0.001), sampleTime: 14400)
+        #expect(activity.quiet < .milliseconds(150))
         // A gap in the audio isn't quiet heard.
         try await Task.sleep(for: .milliseconds(400))
         activity.hear(try buffer(0.001))

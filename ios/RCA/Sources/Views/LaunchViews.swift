@@ -38,6 +38,8 @@ struct NewSessionView: View {
     @State private var error: String?
     /// The images of the first prompt.
     @State private var images = ImageDraft()
+    /// Sent and taken: nothing of the form is kept.
+    @State private var taken = false
     @State private var voice = VoiceInput()
     @Environment(\.scenePhase) private var scenePhase
     @Environment(AppLock.self) private var lock
@@ -192,7 +194,20 @@ struct NewSessionView: View {
                 guard let path = selected?.path, host.state == .online else { return }
                 if let vocabulary = try? await host.vocabulary(.path(path)) { voice.vocabulary = vocabulary.terms }
             }
-            .onDisappear { voice.cancel() }
+            .onAppear {
+                // Closed by the lock before: as it was.
+                if let draft = host.launchDraft {
+                    host.launchDraft = nil
+                    if prompt.isEmpty { prompt = draft.prompt }
+                    if images.isEmpty { images = draft.images }
+                }
+            }
+            .onDisappear {
+                quiet()
+                // Closed by the lock (not by Cancel or a launch): kept for the next opening.
+                let written = !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !images.isEmpty
+                if lock.locked, !taken, written { host.launchDraft = (prompt, images) }
+            }
             .onChange(of: scenePhase) { _, phase in
                 // Nothing is heard once the app isn't in front.
                 if phase == .background { quiet() }
@@ -384,6 +399,7 @@ struct NewSessionView: View {
             if host.settledLaunch?.commandID == attempt.commandID { host.settledLaunch = nil }
             if host.unansweredLaunch == attempt { host.unansweredLaunch = nil }
             sent = true
+            taken = true
             images.clear()
             dismiss()
             launched(id)
@@ -454,6 +470,7 @@ struct NewSessionView: View {
                 error = String(localized: "The Mac took the earlier request after all; it is listed with the sessions.")
                 return
             }
+            taken = true
             dismiss()
             launched(id)
         } else {
