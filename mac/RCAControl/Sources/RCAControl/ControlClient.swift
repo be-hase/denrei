@@ -26,16 +26,24 @@ public struct ControlClient: Sendable {
     }
 
     /// Sends one request and reads up to its result.
-    /// With `peer`, the request goes only to that daemon process: another one gets nothing
-    /// and the request fails with `ControlError.daemonChanged`.
-    public func request(_ request: JSONValue, peer: pid_t? = nil) async throws(ControlError)
+    /// With `peer`, the request goes only to that daemon process (PID and start time):
+    /// another one gets nothing and the request fails with `ControlError.daemonChanged`.
+    public func request(_ request: JSONValue, peer: ProcessIdentity? = nil) async throws(ControlError)
         -> ControlReply
+    {
+        try await attempt(request, peer: peer).result.get()
+    }
+
+    /// Like `request`, but also tells which daemon process answered, whatever the outcome.
+    func attempt(_ request: JSONValue, peer: ProcessIdentity? = nil) async
+        -> (peer: ProcessIdentity?, result: Result<ControlReply, ControlError>)
     {
         let path = socketPath
         let timeout = timeout
-        return try await Self.offMain { () throws(ControlError) in
-            try Self.requestNow(request, path: path, timeout: timeout, peer: peer)
+        let answer = try? await Self.offMain { () throws(ControlError) in
+            Self.attemptNow(request, path: path, timeout: timeout, peer: peer)
         }
+        return answer ?? (nil, .failure(.io("no answer")))
     }
 
     /// A CLI request, as `rca` sends it.
@@ -120,14 +128,31 @@ public struct ControlClient: Sendable {
     /// Unlike `app`, a connection closed before the result stays `ControlError.closed`:
     /// the daemon may have ended during the request.
     @discardableResult
-    public func sendPushToken(_ registration: PushRegistration) async throws(ControlError) -> pid_t? {
+    public func sendPushToken(_ registration: PushRegistration) async throws(ControlError)
+        -> ProcessIdentity?
+    {
+        let (peer, error) = await attemptPushToken(registration)
+        if let error { throw error }
+        return peer
+    }
+
+    /// `sendPushToken`, telling also which daemon process answered when it fails.
+    public func attemptPushToken(_ registration: PushRegistration) async
+        -> (peer: ProcessIdentity?, error: ControlError?)
+    {
         let request: JSONValue = ["type": "app", "cmd": "push_token", "args": registration.args]
-        return try Self.checked(await self.request(request), what: "push_token").peerPID
+        let (peer, result) = await attempt(request)
+        do throws(ControlError) {
+            _ = try Self.checked(result.get(), what: "push_token")
+            return (peer, nil)
+        } catch {
+            return (peer, error)
+        }
     }
 
     /// Hands a received push to the daemon, as received. With `peer`, only that daemon
     /// process gets it (see `request(_:peer:)`). A closed connection stays `.closed`.
-    public func sendPush(_ payload: JSONValue, to peer: pid_t? = nil) async throws(ControlError) {
+    public func sendPush(_ payload: JSONValue, to peer: ProcessIdentity? = nil) async throws(ControlError) {
         let request: JSONValue = ["type": "app", "cmd": "push", "args": ["payload": payload]]
         _ = try Self.checked(await self.request(request, peer: peer), what: "push")
     }
@@ -142,24 +167,38 @@ public struct ControlClient: Sendable {
 
     // MARK: Plumbing
 
-    static func requestNow(_ request: JSONValue, path: String, timeout: Duration, peer: pid_t? = nil)
-        throws(ControlError) -> ControlReply
+    static func attemptNow(_ request: JSONValue, path: String, timeout: Duration, peer: ProcessIdentity?)
+        -> (peer: ProcessIdentity?, result: Result<ControlReply, ControlError>)
     {
         let deadline = ContinuousClock.now + timeout
-        let conn = try ControlConnection.connect(path: path)
-        if let peer, conn.peerPID != peer { throw .daemonChanged }
-        try conn.send(request, until: deadline)
-        var interim: [JSONValue] = []
-        while true {
-            guard let message = try conn.receive(until: deadline) else { throw .closed }
-            if message["type"]?.stringValue == "result" {
-                return ControlReply(
-                    interim: interim,
-                    output: message["output"].flatMap { $0.isNull ? nil : $0 },
-                    message: message["message"]?.stringValue,
-                    peerPID: conn.peerPID)
+        let conn: ControlConnection
+        do throws(ControlError) {
+            conn = try ControlConnection.connect(path: path)
+        } catch {
+            return (nil, .failure(error))
+        }
+        // Taken right after connecting, while the daemon holds the other end.
+        let answering = conn.peerPID.flatMap(ProcessIdentity.of)
+        if let peer, answering != peer { return (answering, .failure(.daemonChanged)) }
+        do throws(ControlError) {
+            try conn.send(request, until: deadline)
+            var interim: [JSONValue] = []
+            while true {
+                guard let message = try conn.receive(until: deadline) else { throw .closed }
+                if message["type"]?.stringValue == "result" {
+                    return (
+                        answering,
+                        .success(
+                            ControlReply(
+                                interim: interim,
+                                output: message["output"].flatMap { $0.isNull ? nil : $0 },
+                                message: message["message"]?.stringValue,
+                                peerPID: conn.peerPID)))
+                }
+                interim.append(message)
             }
-            interim.append(message)
+        } catch {
+            return (answering, .failure(error))
         }
     }
 

@@ -55,8 +55,6 @@ import os
     private var initProcess: ProcessIdentity?
     /// A left-over daemon being stopped.
     private var stray: ProcessIdentity?
-    /// Daemons an earlier run of the app started and didn't get to stop.
-    private var leftovers: [ProcessIdentity]
     /// Why the app ended its own daemon, for the menu.
     private var endReason: String?
 
@@ -67,6 +65,8 @@ import os
     static let maxBackoff: Double = 30
     /// How long a started daemon may take to answer, in all.
     static let startupLimit: Duration = .seconds(20)
+    /// How long `rca init` may take.
+    static let initLimit: Duration = .seconds(30)
     /// Between SIGTERM and SIGKILL.
     static let stopGrace: Duration = .seconds(5)
     static let quitGrace: Duration = .seconds(3)
@@ -75,8 +75,6 @@ import os
         self.paths = paths
         self.helper = helper
         client = ControlClient(socketPath: paths.socket.path)
-        leftovers = []
-        leftovers = recorded
     }
 
     /// Whether a daemon answers, the app's own or another.
@@ -133,15 +131,21 @@ import os
             setState(.notBundled)
             return
         }
-        await createKeysIfNeeded()
+        let initFailure = await createKeysIfNeeded()
         guard gen == generation, !stopping else { return }
+        if let initFailure {
+            setState(.failed(reason: initFailure))
+            return
+        }
         spawn(gen)
     }
 
-    /// `rca init` on the first start: the host keys.
-    private func createKeysIfNeeded() async {
+    /// `rca init` on the first start: the host keys. Returns why it failed, if it did. One
+    /// that doesn't finish in time is ended (SIGTERM, then SIGKILL), so a stalled one can't
+    /// hold the start up.
+    private func createKeysIfNeeded() async -> String? {
         let keys = paths.data.appending(path: "host_sign.pem")
-        guard !FileManager.default.fileExists(atPath: keys.path) else { return }
+        guard !FileManager.default.fileExists(atPath: keys.path) else { return nil }
         let p = Process()
         p.executableURL = helper
         p.arguments = ["init"]
@@ -150,16 +154,34 @@ import os
             p.standardOutput = output
             p.standardError = output
         }
-        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
-            p.terminationHandler = { _ in done.resume() }
+        var watchdog: Task<Void, Never>?
+        var timedOut = false
+        let started: Bool = await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
+            p.terminationHandler = { _ in done.resume(returning: true) }
             do {
                 try p.run()
-                initProcess = ProcessIdentity.of(p.processIdentifier)
             } catch {
-                done.resume()
+                done.resume(returning: false)
+                return
+            }
+            let id = ProcessIdentity.of(p.processIdentifier)
+            initProcess = id
+            watchdog = Task {
+                try? await Task.sleep(for: Self.initLimit)
+                guard !Task.isCancelled, let id, id.isRunning else { return }
+                timedOut = true
+                log.error("rca init didn't finish; stopping it")
+                await id.terminate(grace: Self.stopGrace)
             }
         }
+        watchdog?.cancel()
         initProcess = nil
+        if timedOut { return String(localized: "rca init didn't finish within 30 seconds") }
+        if !started { return String(localized: "Cannot run rca init") }
+        if p.terminationStatus != 0, !FileManager.default.fileExists(atPath: keys.path) {
+            return lastErrorLine() ?? String(localized: "rca init failed")
+        }
+        return nil
     }
 
     private func spawn(_ gen: Int) {
@@ -307,9 +329,10 @@ import os
     }
 
     /// Stops the left-over daemons, if there are any. Returns whether there were.
+    /// Every start looks again, Try Again included: a daemon another instance of the app
+    /// still held at one start may be left over at the next.
     private func stopLeftoverIfRunning() async -> Bool {
-        let candidates = leftovers
-        leftovers = []
+        let candidates = recorded.filter { $0 != child }
         var stopped = false
         for id in candidates {
             guard isLeftOver(id) else {

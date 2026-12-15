@@ -36,6 +36,10 @@ public struct ProcessIdentity: Sendable, Hashable, Codable {
     }
 
     /// Sends `signal` if this process still runs. Returns whether it was sent.
+    ///
+    /// Accepted: between the check and `kill` the process could exit and its PID be taken
+    /// by a new one. macOS has no handle to signal a process by, and the window is the
+    /// time of two system calls; a PID is reused only after the whole PID space wrapped.
     @discardableResult
     public func send(_ signal: Int32) -> Bool {
         guard isRunning else { return false }

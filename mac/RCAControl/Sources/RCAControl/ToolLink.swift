@@ -46,6 +46,9 @@ public enum ToolLink {
             return
         }
         // Not a link after all: put it back, and remove the new link.
+        // Accepted: if something else again took the name between the two swaps, it ends up
+        // at the spare name, and the error says where. Only a process of this user racing
+        // the install in that instant can cause it, and nothing is removed either way.
         guard renamex_np(spare, path, UInt32(RENAME_SWAP)) == 0 else {
             throw .io("Cannot put back what was named \(link.lastPathComponent); it is now at \(spare)")
         }

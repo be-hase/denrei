@@ -149,11 +149,13 @@ import Testing
             if let r = conn.readJSON() { requests.append(r) }
             conn.result()
         }
+        let me = try #require(ProcessIdentity.of(getpid()))
+        // The same PID, started at another time: another process.
         await #expect(throws: ControlError.daemonChanged) {
-            try await daemon.client.sendPush(["n": 1], to: getpid() + 1)
+            try await daemon.client.sendPush(["n": 1], to: ProcessIdentity(pid: me.pid, started: me.started + 1))
         }
         // The fake daemon runs in this process.
-        try await daemon.client.sendPush(["n": 2], to: getpid())
+        try await daemon.client.sendPush(["n": 2], to: me)
         #expect(await requests.next()?["args"]?["payload"] == ["n": 2])
         #expect(await requests.next(timeout: .milliseconds(100)) == nil)
     }
@@ -179,7 +181,7 @@ import Testing
         var registration = PushRegistration(
             token: Data([0x00, 0xAB, 0x7F, 0xFF]), environment: .sandbox,
             topic: "com.example.rca.mac", gateway: "https://gateway.example.invalid")
-        #expect(try await daemon.client.sendPushToken(registration) == getpid())
+        #expect(try await daemon.client.sendPushToken(registration) == ProcessIdentity.of(getpid()))
         #expect(
             await requests.next()
                 == [

@@ -138,15 +138,30 @@ actor FakeDaemonCalls {
     var answers: [ControlError?] = []
     var tokenDelay: Duration = .zero
     /// The daemon process that answers now.
-    var peer: pid_t = 100
+    var peer = ProcessIdentity(pid: 100, started: 1)
+    /// Daemon processes that answer the next token requests, used up in order.
+    var peerPlan: [pid_t] = []
 
     func record(_ what: String) throws(ControlError) {
         sent.append(what)
         if !answers.isEmpty, let error = answers.removeFirst() { throw error }
     }
 
+    /// A token request, answered by the next planned daemon if there is one.
+    func token(_ what: String) -> (peer: ProcessIdentity?, error: ControlError?) {
+        if !peerPlan.isEmpty { peer = ProcessIdentity(pid: peerPlan.removeFirst(), started: 1) }
+        do throws(ControlError) {
+            try record(what)
+            return (peer, nil)
+        } catch {
+            return (peer, error)
+        }
+    }
+
+    func plan(peers: [pid_t]) { peerPlan = peers }
+
     /// A push meant for `expected`: another daemon gets nothing.
-    func push(_ n: Int64, to expected: pid_t?) throws(ControlError) {
+    func push(_ n: Int64, to expected: ProcessIdentity?) throws(ControlError) {
         guard expected == peer else {
             sent.append("refused:\(n)")
             throw .daemonChanged
@@ -154,7 +169,7 @@ actor FakeDaemonCalls {
         try record("push:\(n)")
     }
 
-    func replace(peer: pid_t) { self.peer = peer }
+    func replace(peer: pid_t) { self.peer = ProcessIdentity(pid: peer, started: 1) }
 
     func answer(_ a: [ControlError?]) { answers = a }
     func delayTokens(_ d: Duration) { tokenDelay = d }
@@ -170,16 +185,16 @@ actor FakeDaemonCalls {
 
     static func relay(
         _ calls: FakeDaemonCalls,
-        limits: PushRelay.Limits = .init(retryDelay: .milliseconds(20), refusedTokenDelay: .milliseconds(60)),
+        limits: PushRelay.Limits = .init(
+            retryDelay: .milliseconds(20), refusedTokenDelay: .milliseconds(60), confirmDelay: .milliseconds(80)),
         notes: Notes = Notes()
     ) -> PushRelay {
         PushRelay(
             limits: limits,
-            sendToken: { r throws(ControlError) in
+            sendToken: { r in
                 let d = await calls.delay()
                 if d > .zero { try? await Task.sleep(for: d) }
-                try await calls.record("token:" + (r.token.map(PushRegistration.hex) ?? "none"))
-                return await calls.peer
+                return await calls.token("token:" + (r.token.map(PushRegistration.hex) ?? "none"))
             },
             sendPush: { p, peer throws(ControlError) in
                 try await calls.push(p["n"]?.intValue ?? -1, to: peer)
@@ -374,15 +389,34 @@ actor FakeDaemonCalls {
         #expect(await eventually { await calls.sent == ["token:01", "token:01", "push:1"] })
     }
 
-    @Test func closedConnectionsCountAfreshAfterTheDaemonWasGone() async {
+    @Test func closedConnectionsCountPerDaemonProcess() async {
         let calls = FakeDaemonCalls()
-        await calls.answer([.closed, .closed, .notRunning, .closed, .closed])
+        // Three closed connections, each from another daemon process: none is older.
+        await calls.answer([.closed, .closed, .closed])
+        await calls.plan(peers: [100, 200, 300])
         let relay = Self.relay(calls)
         await relay.setToken(Self.registration(1))
+        await calls.replace(peer: 300)
         await relay.received(["n": 1])
         await relay.daemonReady()
-        #expect(await eventually { await calls.sent.count == 7 })
-        #expect(await calls.sent == Array(repeating: "token:01", count: 6) + ["push:1"])
+        #expect(await eventually { await calls.sent.count == 5 })
+        #expect(await calls.sent == Array(repeating: "token:01", count: 4) + ["push:1"])
+    }
+
+    @Test func aNewerTokenIsSentAgainAfterAnOlderRequestTimedOut() async {
+        let calls = FakeDaemonCalls()
+        await calls.delayTokens(.milliseconds(100))
+        await calls.answer([.timedOut])
+        let relay = Self.relay(calls)
+        await relay.daemonReady()
+        await relay.setToken(Self.registration(1))
+        try? await Task.sleep(for: .milliseconds(30))
+        await relay.setToken(Self.registration(2))
+        // 01 timed out and may still reach the daemon late: 02 goes again after it can't.
+        #expect(await eventually { await calls.sent.count == 3 })
+        #expect(await calls.sent == ["token:01", "token:02", "token:02"])
+        try? await Task.sleep(for: .milliseconds(250))
+        #expect(await calls.sent.count == 3)
     }
 
     @Test func theSameRegistrationIsSentOnce() async {

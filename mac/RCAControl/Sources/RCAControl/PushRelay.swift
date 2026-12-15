@@ -18,23 +18,29 @@ public actor PushRelay {
         public var retryDelay: Duration
         /// Before sending a token again that the daemon refused.
         public var refusedTokenDelay: Duration
+        /// After a newer token went out while an older request may still be in the daemon:
+        /// the newer one is sent again then, so that it is the last one the daemon sees.
+        /// Longer than a request may take.
+        public var confirmDelay: Duration
 
         public init(
             maxPushes: Int = 64, maxAge: Duration = .seconds(600), retryDelay: Duration = .seconds(1),
-            refusedTokenDelay: Duration = .seconds(30)
+            refusedTokenDelay: Duration = .seconds(30), confirmDelay: Duration = .seconds(15)
         ) {
             self.maxPushes = maxPushes
             self.maxAge = maxAge
             self.retryDelay = retryDelay
             self.refusedTokenDelay = refusedTokenDelay
+            self.confirmDelay = confirmDelay
         }
     }
 
-    /// Returns the daemon process that took the token, if known.
-    public typealias SendToken = @Sendable (PushRegistration) async throws(ControlError) -> pid_t?
+    /// Tells which daemon process answered, if one did, and the error, if any.
+    public typealias SendToken =
+        @Sendable (PushRegistration) async -> (peer: ProcessIdentity?, error: ControlError?)
     /// Sends a push to the given daemon process only, failing with
     /// `ControlError.daemonChanged` if another one answers.
-    public typealias SendPush = @Sendable (JSONValue, pid_t?) async throws(ControlError) -> Void
+    public typealias SendPush = @Sendable (JSONValue, ProcessIdentity?) async throws(ControlError) -> Void
 
     private let sendToken: SendToken
     private let sendPush: SendPush
@@ -46,11 +52,14 @@ public actor PushRelay {
     /// The token still has to go to the current daemon.
     private var tokenDue = false
     /// The daemon process that took the token; pushes go to it only.
-    private var tokenPeer: pid_t?
+    private var tokenPeer: ProcessIdentity?
     /// The current daemon took the token: pushes may follow.
     private var tokenTaken = false
-    /// Connections the current daemon closed before answering `push_token`, in a row.
-    private var tokenClosures = 0
+    /// Connections one daemon process closed before answering `push_token`, in a row.
+    private var tokenClosures: (peer: ProcessIdentity, count: Int)?
+    /// A token request that timed out or was cut short, which the daemon may still act on
+    /// after a newer one.
+    private var unsettled: PushRegistration?
     private var pushes: [(id: Int, payload: JSONValue, received: ContinuousClock.Instant)] = []
     private var nextID = 0
     /// A daemon answers; requests go out.
@@ -117,7 +126,7 @@ public actor PushRelay {
         supported = nil
         tokenPeer = nil
         tokenTaken = false
-        tokenClosures = 0
+        tokenClosures = nil
         if token != nil { tokenDue = true }
     }
 
@@ -140,6 +149,27 @@ public actor PushRelay {
         Task { await run() }
     }
 
+    /// A request for an older token may still reach the daemon after `registration` did,
+    /// and win: `registration` is sent once more when that request can no longer be
+    /// pending. (A daemon stalled for longer than that could still act on it late; the
+    /// daemon has no sequence numbers to tell.)
+    private func settle(after registration: PushRegistration) {
+        guard let old = unsettled else { return }
+        unsettled = nil
+        guard old != registration else { return }
+        let delay = limits.confirmDelay
+        Task {
+            try? await Task.sleep(for: delay)
+            self.confirm(registration)
+        }
+    }
+
+    private func confirm(_ registration: PushRegistration) {
+        guard registration == token, ready else { return }
+        tokenDue = true
+        pump()
+    }
+
     private func pause() async {
         try? await Task.sleep(for: limits.retryDelay)
     }
@@ -149,33 +179,39 @@ public actor PushRelay {
         while ready {
             if tokenDue, let registration = token {
                 tokenDue = false
-                do {
-                    tokenPeer = try await sendToken(registration)
+                let (peer, error) = await sendToken(registration)
+                switch error {
+                case nil:
+                    tokenPeer = peer
                     tokenTaken = true
                     supported = true
-                    tokenClosures = 0
+                    tokenClosures = nil
+                    settle(after: registration)
                     await onToken(.sent)
-                } catch .unsupported {
+                case .unsupported?:
                     supported = false
                     await onToken(.unsupported)
-                } catch .closed {
+                case .closed?:
                     // The daemon ended during the request, or it is one that drops the app's
-                    // requests unanswered.
-                    tokenClosures += 1
-                    if tokenClosures >= Self.closuresMeaningUnsupported {
+                    // requests unanswered: only the same process doing it again tells.
+                    unsettled = registration
+                    if let peer {
+                        let count = tokenClosures?.peer == peer ? tokenClosures!.count + 1 : 1
+                        tokenClosures = (peer, count)
+                    }
+                    if let closures = tokenClosures, closures.count >= Self.closuresMeaningUnsupported {
                         supported = false
                         await onToken(.unsupported)
                     } else {
                         if token == registration { tokenDue = true }
                         await pause()
                     }
-                } catch .notRunning, .timedOut, .daemonChanged {
-                    // Another daemon may answer next: its connections count afresh.
-                    tokenClosures = 0
+                case .timedOut?, .notRunning?, .daemonChanged?:
+                    if error == .timedOut { unsettled = registration }
                     // Sent again, unless a newer one came meanwhile.
                     if token == registration { tokenDue = true }
                     await pause()
-                } catch {
+                case let error?:
                     // Refused: pushes wait until a daemon takes a token, as they would
                     // mean nothing to it without one.
                     await onToken(.failed(error.localizedDescription))

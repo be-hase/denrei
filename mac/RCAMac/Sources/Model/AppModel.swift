@@ -71,7 +71,7 @@ import os
         relayEvents = continuation
         weak var weakSelf: AppModel?
         relay = PushRelay(
-            sendToken: { r throws(ControlError) in try await client.sendPushToken(r) },
+            sendToken: { r in await client.attemptPushToken(r) },
             sendPush: { p, peer throws(ControlError) in try await client.sendPush(p, to: peer) },
             onToken: { outcome in await MainActor.run { weakSelf?.tokenSent(outcome) } },
             note: { log.notice("\($0, privacy: .public)") })
