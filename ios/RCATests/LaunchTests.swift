@@ -113,9 +113,11 @@ struct LaunchTests {
         #expect(started["path"] == .string("/w/p") && started["worktree"] == nil && started["prompt"] == .string("go"))
         // Sent again with its command id (its answer was lost): the same command to the Mac.
         let again = LaunchRequest(agent: .claude, candidate: plain, worktree: false, prompt: "")
-        _ = try await host.launch(again, commandID: "retry", resent: true)
-        _ = try await host.launch(again, commandID: "retry", resent: true)
+        let actedAt = Date(timeIntervalSince1970: 1_765_700_000)
+        _ = try await host.launch(again, commandID: "retry", sentAt: actedAt, resent: true)
+        _ = try await host.launch(again, commandID: "retry", sentAt: actedAt, resent: true)
         let retries = daemon.commands(on: 0, op: "launch.start").filter { $0["command_id"] == .string("retry") }
+        #expect(retries.allSatisfy { $0["sent_at"] == .integer(1_765_700_000_000) })
         #expect(retries.count == 2 && retries.allSatisfy { $0["prompt"] == nil })
         // A stored answer for a launch the welcome didn't list, with no event: no longer active.
         #expect(host.launches["k8"]?.state == .ended && host.launches["k8"]?.reason != nil)
@@ -141,6 +143,7 @@ struct LaunchTests {
         let read = try #require(UnansweredLaunch.stored(host: "h1", in: defaults))
         #expect(read.commandID == "c1" && read.request.agent == .codex && read.request.candidate.path == "/w/r")
         #expect(read.request.prompt == "go" && read.request.candidate.name == "r")
+        #expect(abs(read.sentAt.timeIntervalSince(kept.sentAt)) < 0.001, "a retry keeps the time of the action")
         #expect(UnansweredLaunch.stored(host: "h2", in: defaults) == nil)
         UnansweredLaunch.store(nil, host: "h1", in: defaults)
         #expect(UnansweredLaunch.stored(host: "h1", in: defaults) == nil)

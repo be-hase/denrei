@@ -366,36 +366,44 @@ let launchCommands: Set<String> = ["/candidates", "/launch", "/end"]
 /// A launch command typed at `connect` (see the usage), or nil. Options come first, so a
 /// prompt can say anything.
 func launchOp(_ text: String) -> Command.Op? {
-    var words = text.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
-    let name = words.removeFirst()
-    func flag(_ f: String) -> Bool {
-        guard words.first == f else { return false }
-        words.removeFirst()
-        return true
+    var rest = Substring(text)
+    /// The next word, taken off the front; nil at the end.
+    func word() -> String? {
+        rest = rest.drop { $0 == " " }
+        guard !rest.isEmpty else { return nil }
+        let w = rest.prefix { $0 != " " }
+        rest = rest.dropFirst(w.count)
+        return String(w)
     }
-    func value(_ f: String) -> String? {
-        guard words.first == f, words.count >= 2 else { return nil }
-        let v = words[1]
-        words.removeFirst(2)
-        return v
+    /// What is left after one separating space, as it was typed; nil if nothing.
+    func remainder() -> String? {
+        let r = rest.first == " " ? rest.dropFirst() : rest
+        return r.isEmpty ? nil : String(r)
     }
-    switch name {
+    switch word() {
     case "/candidates":
-        let cursor = value("--cursor")
-        guard !words.isEmpty else { return nil }
-        let agent = Agent(rawValue: words.removeFirst())
-        return .launchCandidates(agent: agent, query: words.isEmpty ? nil : words.joined(separator: " "), cursor: cursor)
+        var first = word()
+        var cursor: String?
+        if first == "--cursor" {
+            guard let c = word() else { return nil }
+            cursor = c
+            first = word()
+        }
+        guard let agent = first else { return nil }
+        return .launchCandidates(agent: Agent(rawValue: agent), query: remainder(), cursor: cursor)
     case "/launch":
-        let worktree = flag("--worktree")
-        guard words.count >= 2 else { return nil }
-        let agent = Agent(rawValue: words.removeFirst())
-        let path = words.removeFirst()
-        return .launchStart(
-            agent: agent, path: path, worktree: worktree, prompt: words.isEmpty ? nil : words.joined(separator: " "))
-    case "/end" where words.count == 2 && words[0] == "launch":
-        return .sessionEnd(.launch(words[1]))
-    case "/end" where words.count == 2 && words[0] == "session":
-        return .sessionEnd(.session(words[1]))
+        var first = word()
+        let worktree = first == "--worktree"
+        if worktree { first = word() }
+        guard let agent = first, let path = word() else { return nil }
+        return .launchStart(agent: Agent(rawValue: agent), path: path, worktree: worktree, prompt: remainder())
+    case "/end":
+        guard let kind = word(), let id = word(), word() == nil else { return nil }
+        switch kind {
+        case "launch": return .sessionEnd(.launch(id))
+        case "session": return .sessionEnd(.session(id))
+        default: return nil
+        }
     default:
         return nil
     }

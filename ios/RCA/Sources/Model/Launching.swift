@@ -20,11 +20,29 @@ struct LaunchRequest: Equatable {
     }
 }
 
+/// How the unanswered launch was settled by a result that came after its wait was given
+/// up: for New session to show.
+struct SettledLaunch: Equatable {
+    var commandID: String
+    /// The launch, if the Mac took it.
+    var launch: String?
+    /// Why the Mac refused it.
+    var refusal: String?
+}
+
 /// A launch sent whose answer didn't come (a timeout, a dropped channel): sent again with
 /// the same command id, it starts nothing twice. Kept per host across restarts of the app.
 struct UnansweredLaunch: Equatable, Codable {
     var request: LaunchRequest
     var commandID: String
+    /// When the user asked for it: sent again with it, so a retry too late is refused as stale.
+    var sentAt: Date
+
+    init(request: LaunchRequest, commandID: String = UUIDv7.make(), sentAt: Date = .now) {
+        self.request = request
+        self.commandID = commandID
+        self.sentAt = sentAt
+    }
 
     static func key(host: String) -> String { "unansweredLaunch." + host }
 
@@ -81,15 +99,16 @@ extension HostConnection {
     /// Whether `request` fits in one channel message.
     static func fits(_ request: LaunchRequest) -> Bool {
         let json = try? JSONEncoder().encode(Command(command(request)))
-        // Room for the result and framing the channel adds.
-        return (json?.count ?? .max) <= Channel.maxPlaintext - 1024
+        return (json?.count ?? .max) <= Channel.maxPlaintext
     }
 
     /// Starts `request`; the launch id. What happens next arrives as `launch.updated`
     /// events (`launches`). Sent again with the same `commandID` (`resent`, after a timeout
     /// say), it starts nothing more and gets the same id.
-    func launch(_ request: LaunchRequest, commandID: String = UUIDv7.make(), resent: Bool = false) async throws -> String {
-        let result = try await send(Self.command(request), commandID: commandID)
+    func launch(
+        _ request: LaunchRequest, commandID: String = UUIDv7.make(), sentAt: Date = .now, resent: Bool = false
+    ) async throws -> String {
+        let result = try await send(Self.command(request), commandID: commandID, sentAt: sentAt)
         guard let id = Self.launchID(result) else {
             throw CommandFailed(code: "bad_response", message: String(localized: "The Mac didn't say which launch it started."))
         }

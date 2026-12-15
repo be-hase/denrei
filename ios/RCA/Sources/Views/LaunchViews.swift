@@ -131,6 +131,24 @@ struct NewSessionView: View {
                 // Reconnected after a failed load: try again.
                 if state == .online, loadError != nil { generation += 1 }
             }
+            .onChange(of: host.settledLaunch) { _, settled in
+                // The answer to a launch whose wait was given up, while this is open: as if it
+                // came in time.
+                guard let settled, !launching else { return }
+                host.settledLaunch = nil
+                if let id = settled.launch {
+                    dismiss()
+                    launched(id)
+                } else if let refusal = settled.refusal {
+                    error = refusal
+                }
+            }
+            .onAppear {
+                // Answered while this was closed: a launch is listed already, a refusal is told.
+                guard let settled = host.settledLaunch else { return }
+                host.settledLaunch = nil
+                if let refusal = settled.refusal { error = refusal }
+            }
             .onChange(of: selected) { _, c in
                 if c?.git != true { worktree = false }
             }
@@ -226,14 +244,17 @@ struct NewSessionView: View {
                 error = LaunchRefusal.text(HostConnection.CommandFailed(code: "too_large", message: nil))
                 return
             }
-            attempt = UnansweredLaunch(request: request, commandID: UUIDv7.make())
+            attempt = UnansweredLaunch(request: request)
         }
         // Kept until the Mac answers, also if the sheet closes or the app ends meanwhile.
         host.unansweredLaunch = attempt
         launching = true
         defer { launching = false }
+        // An earlier send's late answer, settled meanwhile, is this one's.
+        defer { if host.settledLaunch?.commandID == attempt.commandID { host.settledLaunch = nil } }
         do {
-            let id = try await host.launch(attempt.request, commandID: attempt.commandID, resent: resent)
+            let id = try await host.launch(
+                attempt.request, commandID: attempt.commandID, sentAt: attempt.sentAt, resent: resent)
             if host.unansweredLaunch == attempt { host.unansweredLaunch = nil }
             dismiss()
             launched(id)

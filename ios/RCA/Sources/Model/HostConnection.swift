@@ -37,6 +37,8 @@ final class HostConnection: Identifiable {
     var unansweredLaunch: UnansweredLaunch? {
         didSet { if unansweredLaunch != oldValue { UnansweredLaunch.store(unansweredLaunch, host: id) } }
     }
+    /// The unanswered launch's late result, until New session shows it.
+    var settledLaunch: SettledLaunch?
     private(set) var hostName: String
     /// Called when `host` changed in a way worth storing (a new discovery key or push
     /// address). False if it couldn't be stored.
@@ -381,7 +383,11 @@ final class HostConnection: Identifiable {
                 // and approvals resolved, which notifications must no longer answer.
                 switch try? ServerMessage(json: data) {
                 case .result(let r)?:
-                    if let id = r.id ?? (r.commandID.isEmpty ? nil : r.commandID) { settled(id, r) }
+                    if !r.commandID.isEmpty, r.commandID == unansweredLaunch?.commandID {
+                        lateLaunchResult(r)
+                    } else if let id = r.id ?? (r.commandID.isEmpty ? nil : r.commandID) {
+                        settled(id, r)
+                    }
                 case .event(let e)?:
                     if case .approvalResolved(let n, _, _) = e.body { approvalResolved?(e.s, n) }
                 default:
@@ -739,7 +745,12 @@ final class HostConnection: Identifiable {
         startedSinceWelcome.insert(launch.id)
         guard launches[launch.id] == nil else { return }
         var launch = launch
-        if resent, !replaying, !welcomedLaunches.contains(launch.id) {
+        if let s = sessions.values.first(where: { $0.summary.launchID == launch.id && $0.summary.status != .closed }) {
+            // Bound already, and its session listed (rc off, so not in welcome.launches).
+            launch.state = .bound
+            launch.session = s.id
+            launch.attachHint = s.summary.attachHint
+        } else if resent, !replaying, !welcomedLaunches.contains(launch.id) {
             launch.state = .ended
             launch.reason = String(localized: "It isn't running on the Mac any more.")
         }
@@ -750,10 +761,15 @@ final class HostConnection: Identifiable {
     private func lateLaunchResult(_ r: CommandResult) {
         guard let unanswered = unansweredLaunch, r.commandID == unanswered.commandID else { return }
         unansweredLaunch = nil
-        guard r.ok, let id = Self.launchID(r) else { return }
+        guard r.ok, let id = Self.launchID(r) else {
+            settledLaunch = SettledLaunch(
+                commandID: r.commandID, refusal: LaunchRefusal.text(CommandFailed(code: r.code, message: r.message)))
+            return
+        }
         let q = unanswered.request
         acceptedLaunch(
             Launch(id: id, agent: q.agent, path: q.candidate.path, worktree: q.worktree, state: .starting), resent: true)
+        settledLaunch = SettledLaunch(commandID: r.commandID, launch: id)
     }
 
     private func applyLaunch(_ launch: Launch) {
@@ -774,8 +790,8 @@ final class HostConnection: Identifiable {
     /// Sends a command and waits for its result; throws when it fails or the connection ends.
     /// A retry with the same `commandID` gets the same result, and isn't run again.
     @discardableResult
-    func send(_ op: Command.Op, commandID: String = UUIDv7.make()) async throws -> CommandResult {
-        let command = Command(op, commandID: commandID)
+    func send(_ op: Command.Op, commandID: String = UUIDv7.make(), sentAt: Date = .now) async throws -> CommandResult {
+        let command = Command(op, commandID: commandID, sentAt: sentAt)
         let json = try JSONEncoder().encode(command)
         let result = try await send(json: { json }, id: command.id ?? command.commandID)
         guard result.ok else { throw CommandFailed(code: result.code, message: result.message) }
