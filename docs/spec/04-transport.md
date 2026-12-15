@@ -70,6 +70,45 @@ device                         gateway               Mac app ─ daemon
 - **Push delivery is best effort.** APNs may delay or drop a push, so the internet path is best effort too. The timeouts below are starting values, to be tuned from measurements ([Q14](../open-questions.md)).
 - While the device has no answer, it shows "Connecting…". After 15 s without an answer, it reports that the Mac didn't answer (the Mac app isn't running, the Mac is asleep or offline, or a push was delayed) and retries with backoff; a late answer to an earlier attempt that is still open is used. After an answer, if ICE fails within 10 s, it reports that this network can't connect directly, and suggests Personal Hotspot or the same Wi-Fi.
 
+### rca-rtc
+
+The internet path is implemented once, in the Rust crate `rca-rtc` in the daemon workspace ([ADR-0012](../adr/0012-webrtc-with-str0m.md)). The daemon uses it as a crate. The iOS app links it as a static library behind a C ABI, and RCAKit wraps each open attempt as a `FrameTransport`. `rca-rtc` owns everything below frames: the UDP sockets, candidate gathering, str0m, fragmentation and the attempt timers. The callers own signaling (sealing, pushes, the limits in [Signaling](#signaling)) and the channel on top.
+
+**API.** Its unit is an attempt, and it carries frames, not datagrams:
+
+| Call | What it does |
+| --- | --- |
+| `begin(role, expires)` | Starts an attempt as `device` or `host`: binds its sockets and starts gathering. The attempt closes at `expires` (the attempt's expiry, 60 s ahead) unless its channel is open by then |
+| `apply_remote(attempt, ice, open_within)` | Sets the peer's credentials, fingerprint and candidates, and starts ICE, DTLS and SCTP. The attempt closes if its channel isn't open within `open_within`. The daemon applies an offer's `ice` as soon as it begins the attempt, before its own gathering ends, with what is left of the 60 s. The device applies the answer's `ice` with 10 s |
+| `send(attempt, frame)` | Queues one frame payload (at most 512 KiB) on an open attempt. A frame that doesn't fit the send queue closes the attempt, as on the local path |
+| `close(attempt)` | Closes the attempt and its sockets |
+
+| Event | Meaning |
+| --- | --- |
+| `gathered(ice)` | Gathering has ended. `ice` is the compact object for the offer or answer ([05-protocol](05-protocol.md#signaling-messages)), as JSON |
+| `open(path)` | The data channel is open. `path` names the selected candidate pair (types and addresses), for status and diagnostics |
+| `frame(bytes)` | One reassembled frame payload, in order |
+| `written(n)` | The first `n` frames queued on the attempt have been handed to SCTP. The callers' `flush` waits on it |
+| `closed(reason)` | The attempt ended. Nothing follows |
+
+Reasons: `not_connected` (the deadline passed before the channel opened; the detail says whether any candidate pair answered, or a pair answered and DTLS or SCTP didn't finish), `fingerprint` (the peer's certificate doesn't match), `disconnected` (ICE lost the path after the channel opened and didn't get it back within 10 s), `peer_closed`, `protocol` (bad message flags, or a frame above 512 KiB), `send_queue_full`, `no_candidates` (no usable local address), `internal` (a socket error or a panic) and `local` (`close`).
+
+**Thread.** One thread per `rca-rtc` instance runs every attempt. It waits on all the attempts' sockets and a wake-up handle (kqueue), and on the earliest timer. Calls are non-blocking and may come from any thread: each posts a command to the thread. Rust callers get events on a channel. C callers get them through a callback on the `rca-rtc` thread, which copies what it needs and returns at once.
+
+**Sockets.** Each attempt binds one UDP socket per local address it uses, on a port the system chooses. The socket is bound to that address and to its interface (`IP_BOUND_IF`, `IPV6_BOUND_IF`), so its packets leave through that interface even when another interface has the default route. Its address is a host candidate and the base of the server-reflexive candidate found through it. str0m pairs a received datagram by its destination address and sends from a given source address. With one socket per address, the receiving socket names the destination, and the transmit's source names the socket. One wildcard socket would instead need the destination of every datagram (`IP_RECVDSTADDR`, `IPV6_RECVPKTINFO`) and a source address on every send, and it couldn't pick the interface. A few sockets per attempt are cheap: the daemon keeps at most 8 attempts open. Sockets live as long as their attempt. A network change starts a new attempt rather than rebinding.
+
+**Interfaces.** Used: interfaces that are up, with IPv4 addresses other than loopback and link-local, and IPv6 global unicast and unique local addresses that aren't deprecated. IPv6 link-local addresses are left out, because they need a scope id. Left out by name: tunnels and VPNs (`utun*`, `ipsec*`, `gif*`, `stf*`), peer-to-peer Wi-Fi (`awdl*`, `llw*`), bridges (`bridge*`, for Internet Sharing and virtual machines) and `anpi*`. The configuration can name interfaces to use instead. Order: on iOS, the app passes the interface names in the order `NWPathMonitor` reports them, the one in use first. On the Mac, the interface of the default route comes first. At most 4 addresses are used, at most one per address family per interface, in that order.
+
+**Gathering.** Host candidates are ready at once. STUN server names are resolved at the start of the attempt, on a helper thread because resolution blocks. Then every socket sends a Binding request to every configured server of its address family, all at once, and retransmits after 250 ms, 500 ms and 1 s. The first valid answer on a socket gives its server-reflexive candidate. A valid answer matches a transaction id the gatherer sent, comes from that server's address, and carries `XOR-MAPPED-ADDRESS`; a mapped address equal to the host address adds nothing. Gathering ends when every socket has an answer, or 2 s after `begin`, whichever comes first. Answers to the gatherer's transactions are consumed by it; every other datagram goes to str0m. `ice.c` lists the best server-reflexive candidate of each address family first, then the others by priority, highest first. A sender that must shrink the push therefore drops candidates from the end ([05-protocol](05-protocol.md#signaling-messages)).
+
+**Driving str0m.** Each received datagram is passed to str0m with the receiving socket's address as its destination. Then str0m's output is drained (transmits sent, events handled) until it returns a timeout, before the next datagram or timer is handled. Several inputs without draining in between overflow str0m's DTLS receive queue. A transmit goes out of the socket whose address is its source. Time comes from the monotonic clock.
+
+**Timers.** str0m has no "failed" ICE state, so `rca-rtc` enforces the deadlines itself. They are `open_within` and `expires` above, which implement the 10 s and 60 s rules of [Signaling](#signaling), and the 10 s for a lost path to come back after the channel opened. The channel's keepalive and silence limit run on top, as on the local path ([Limits](#limits)).
+
+**Sending.** `rca-rtc` splits each frame into messages and reassembles received ones ([ICE](#ice)). The send queue holds frames that SCTP hasn't taken yet, and is bounded like the local connection's. SCTP's own buffer is capped too, and the queue moves on when SCTP reports room.
+
+**C ABI.** `rca_rtc_new(config, callback, context)`, `rca_rtc_begin`, `rca_rtc_apply_remote`, `rca_rtc_send`, `rca_rtc_close`, `rca_rtc_set_interfaces` and `rca_rtc_free`, with the API above. `config` is JSON: the STUN servers and the interface settings. An event passed to the callback has the attempt, the kind, a reason code, and bytes that are valid only during the call. Every function catches panics, so a panic closes the attempt with `internal` and never unwinds into Swift. `rca_rtc_free` stops the thread and waits for it, so it must not be called from the callback.
+
 ## Choosing a path
 
 When the app comes to the foreground or needs to reconnect:

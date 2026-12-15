@@ -13,3 +13,4 @@
 | [0009](0009-direct-connections-only.md) | Direct connections only, with signaling through push notifications |
 | [0010](0010-mac-app-runs-the-daemon.md) | A Mac app that runs the daemon |
 | [0011](0011-official-builds-and-push-gateway.md) | Official builds and a push gateway that carries no content |
+| [0012](0012-webrtc-with-str0m.md) | WebRTC with str0m on both sides, behind one Rust crate |

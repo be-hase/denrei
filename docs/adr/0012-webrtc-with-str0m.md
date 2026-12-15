@@ -1,0 +1,36 @@
+# ADR-0012: WebRTC with str0m on both sides, behind one Rust crate
+
+- Status: Accepted
+- Date: 2026-12-15
+- Resolves: [Q7](../open-questions.md)
+
+## Context
+
+The internet path is one WebRTC data channel between the device and the daemon ([ADR-0009](0009-direct-connections-only.md), [04-transport](../spec/04-transport.md#internet-path)). It needs very little of WebRTC: one reliable, ordered data channel; ICE with host and server-reflexive candidates and no TURN; no trickle; DTLS with a fingerprint that the signed, sealed signaling carries. It needs no audio, no video and no SDP negotiation, because both ends are rca and the signaling carries only what differs between attempts (ICE credentials, the certificate fingerprint and up to 8 candidates).
+
+The usual stacks are built around SDP and media. On iOS, Google's WebRTC framework brings the whole audio and video engine: its arm64 binary is about 12.5 MB, and it links AVFoundation, VideoToolbox, Metal and more. With it, each side would build an SDP from the compact signaling fields with its own template, parse its local description back, and keep both stacks in step, with test vectors that run against both and need checking at every upgrade of either stack.
+
+str0m is a WebRTC implementation in Rust that does no I/O itself: the caller feeds it datagrams and the time, and sends what it outputs. Its direct API sets up a session without SDP: local and remote ICE credentials, the ICE role, the DTLS role, the remote fingerprint, and a data channel negotiated out of band. It runs on iOS as well as on macOS.
+
+## Decision
+
+- **str0m's direct API on both sides, and no SDP anywhere.** The device is ICE controlling and the DTLS client. The daemon is ICE controlled and the DTLS server. The data channel `rca/1` is negotiated out of band with id 0, reliable and ordered, with an SCTP maximum message size of 65536. Each attempt has a fresh DTLS certificate. The remote fingerprint is always checked, and the check is never turned off. The setup is in [04-transport](../spec/04-transport.md#ice).
+- **The `rust-crypto` backend, with no C code.** The backend's certificate generator pulls in aws-lc, a C library, only to sign the self-signed certificate. A small patch to `str0m-rust-crypto`, vendored in the daemon workspace and applied with `[patch.crates-io]`, generates the certificate with `rcgen` and a `p256` signer instead. CI checks that the dependency tree of `rca-rtc` has no crate that builds C code. The patch goes away when the published crate can generate certificates without aws-lc.
+- **One crate, `rca-rtc`, in the daemon workspace, owns the whole internet transport.** It binds the UDP sockets, gathers host and server-reflexive candidates (with its own small STUN client), runs str0m on its own thread, splits frames into data channel messages and reassembles them, and enforces the attempt timers. Its API is at the level of frames: begin an attempt and get the local `ice`, apply the remote `ice`, send frames, receive frames and status events, close ([04-transport](../spec/04-transport.md#rca-rtc)).
+- **The daemon links `rca-rtc` as a crate.** RtcLinks bridges its events to tokio and hands each open data channel to the same peer task as a local connection.
+- **The iOS app links `rca-rtc` as a static library** (an xcframework with device and simulator slices) behind a small C ABI. RCAKit wraps it as a `FrameTransport`, so the existing channel code runs on it unchanged. Swift does no ICE, no gathering and no fragmentation. It passes the `ice` JSON through into the sealed signaling messages, and it tells `rca-rtc` which interfaces the system prefers.
+
+## Alternatives
+
+- **webrtc-rs on the host and Google's WebRTC framework on iOS.** Two different stacks, each with an SDP template, a parser for its local description, and test vectors that must pass on both. They have different threading models and data channel APIs, and every upgrade of either one can change SDP details. The framework adds about 12.5 MB to the app, against about 1.5 MB for `rca-rtc`. Trimming it to data channels would mean maintaining our own build of it.
+- **A hidden `WKWebView` running `RTCPeerConnection` on iOS.** It adds no binary size, but it brings back SDP, adds a JavaScript bridge for every frame, and depends on a web view that the system may suspend or tear down. It also leaves the host's stack as a separate implementation.
+- **str0m on both sides, with the sockets and timers in each app.** That is a thinner library, but then ICE gathering, the STUN client, the socket rules, fragmentation and the timers would exist twice, in Rust and in Swift, and be tested twice. With `rca-rtc` owning them, both ends run the same code, and tests that connect two instances cover both sides at once.
+
+## Consequences
+
+- One implementation of the internet path, tested end to end in-process (two instances over real UDP sockets on loopback). In that test, the channel opens a few milliseconds after the remote `ice` is applied, and 1 MiB goes each way in about 60 ms.
+- The iOS build gains a Rust step: a script builds the xcframework for `aarch64-apple-ios` and `aarch64-apple-ios-sim` with the toolchain the repository pins, plus a C header. The library adds about 1.5 MB to the app and links only the system library.
+- str0m changes quickly and makes breaking changes between minor versions. `rca-rtc` pins exact versions of str0m and its crypto crates, keeps the vendored patch in step with them, and upgrades deliberately, running the two-instance tests.
+- str0m's direct API can panic when the session is configured inconsistently. `rca-rtc` is its only user and configures it in one fixed order. The static library is built with `panic = "unwind"`, and every C ABI function catches panics: a panic closes the attempt with the reason `internal` and never unwinds into Swift. In the daemon, a panic on the `rca-rtc` thread closes every open attempt, and the next offer starts a new thread.
+- str0m has no "failed" ICE state, so `rca-rtc` enforces its own deadline for the channel to open, and reports why it didn't ([04-transport](../spec/04-transport.md#rca-rtc)).
+- The fingerprint check binds the data channel to the sealed signaling, which binds it to both identities ([06-security](../spec/06-security.md)). A per-attempt certificate gives no long-lived identifier to the network.

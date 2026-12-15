@@ -1,6 +1,6 @@
 # ADR-0003: Rust for the daemon and the hook client
 
-- Status: Accepted, amended by [ADR-0010](0010-mac-app-runs-the-daemon.md)
+- Status: Accepted, amended by [ADR-0010](0010-mac-app-runs-the-daemon.md) and [ADR-0012](0012-webrtc-with-str0m.md)
 - Date: 2026-12-14
 
 ## Context
@@ -18,5 +18,5 @@ Write the daemon, the hook client and the CLI in Rust, as one binary `rca`, in a
 - The hook client starts in milliseconds, and the plugins only need to find one binary.
 - The peer uid is checked with `getpeereid`, so no token file is needed.
 - Strong typing for the state machine and the protocol. Mature crates for crypto (`p256`, `aes-gcm`, `hkdf`, `hpke`), SQLite (`rusqlite`) and async (`tokio`).
-- The WebRTC choice (`webrtc-rs` or `str0m`) is open (Q7). It doesn't block anything before the internet path (M6).
+- WebRTC is str0m, in a crate (`rca-rtc`) that the iOS app links too ([ADR-0012](0012-webrtc-with-str0m.md)).
 - The binary ships inside the Mac app ([ADR-0010](0010-mac-app-runs-the-daemon.md)), which is signed and notarized.

@@ -1,6 +1,6 @@
 # 01. Architecture
 
-Related ADRs: [0001](../adr/0001-attach-via-hooks.md), [0003](../adr/0003-rust-host.md), [0005](../adr/0005-p256-identities-and-e2e.md), [0009](../adr/0009-direct-connections-only.md), [0010](../adr/0010-mac-app-runs-the-daemon.md), [0011](../adr/0011-official-builds-and-push-gateway.md)
+Related ADRs: [0001](../adr/0001-attach-via-hooks.md), [0003](../adr/0003-rust-host.md), [0005](../adr/0005-p256-identities-and-e2e.md), [0009](../adr/0009-direct-connections-only.md), [0010](../adr/0010-mac-app-runs-the-daemon.md), [0011](../adr/0011-official-builds-and-push-gateway.md), [0012](../adr/0012-webrtc-with-str0m.md)
 
 ## Components
 
@@ -30,7 +30,7 @@ Related ADRs: [0001](../adr/0001-attach-via-hooks.md), [0003](../adr/0003-rust-h
 | Attachments | Receives chunked uploads from devices, verifies and stores them, and turns them into file references for the agent |
 | Channels | One end-to-end encrypted channel per connected device ([06-security](06-security.md#channel-handshake)). It decrypts device commands and encrypts outgoing events |
 | LocalLink | The TCP listener and its Bonjour registration with the discovery tags ([04-transport](04-transport.md#local-path)). Each accepted connection carries one channel |
-| RtcLinks | WebRTC data channels for the internet path. It answers sealed offers that the Mac app hands over, within the limits in [04-transport](04-transport.md#signaling) |
+| RtcLinks | WebRTC data channels for the internet path, through `rca-rtc` ([04-transport](04-transport.md#rca-rtc)). It answers sealed offers that the Mac app hands over, within the limits in [04-transport](04-transport.md#signaling) |
 | PushAddresses | The Mac app's APNs token, the push addresses the daemon signs for it, and the devices' addresses |
 | PushSender | Builds sealed push payloads and sends them to the gateway over HTTPS, with coalescing and rate limits ([08-notifications](08-notifications.md)) |
 | Devices | Paired device records, their keys and preferences. Pairing sessions |
