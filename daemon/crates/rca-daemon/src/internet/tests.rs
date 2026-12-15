@@ -1000,8 +1000,11 @@ async fn a_pairing_channel_must_use_the_offers_keys() {
     let (_, refusal) = h.frame().await;
     assert!(hs.finish(&refusal, DeviceAuth::Ticket(&t)).is_err());
     h.closed(id).await;
+    until("the reservation to be released", || {
+        h.fx.pairing.reservation(&t).is_none()
+    })
+    .await;
     assert!(!h.fx.pairing.is_claimed(&t));
-    assert_eq!(h.fx.pairing.reservation(&t), None);
 }
 
 // ------------------------------------------------------------ on rca-rtc itself

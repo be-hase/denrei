@@ -105,10 +105,19 @@ fn latest_turn_context(text: &[u8]) -> Option<Sandbox> {
 /// The rules of docs/spec/02-agent-adapters.md: `danger-full-access`, a disabled
 /// permission profile, or unrestricted file-system access count as no sandbox.
 pub fn of_turn_context(tc: &Value) -> Sandbox {
-    let s = |p: &str| tc.pointer(p).and_then(Value::as_str);
-    let policy = s("/sandbox_policy/type");
-    let profile = s("/permission_profile/type");
-    let file_system = s("/file_system_sandbox_policy/kind");
+    // A setting that is there but not in the expected shape can't be verified: it isn't
+    // taken as missing.
+    let Ok(fields) = fields(tc) else {
+        return Sandbox::Unknown(
+            "the latest turn's sandbox settings aren't in a known shape".into(),
+        );
+    };
+    let Fields {
+        policy,
+        profile,
+        profile_fs,
+        file_system,
+    } = fields;
     // Each sign of no sandbox counts on its own; only a record with none of the fields is
     // unknown.
     if policy == Some("danger-full-access") {
@@ -117,9 +126,7 @@ pub fn of_turn_context(tc: &Value) -> Sandbox {
     if profile == Some("disabled") {
         return Sandbox::Unsafe("runs with its permission profile disabled".into());
     }
-    if s("/permission_profile/file_system/type") == Some("unrestricted")
-        || file_system == Some("unrestricted")
-    {
+    if profile_fs == Some("unrestricted") || file_system == Some("unrestricted") {
         return Sandbox::Unsafe("has unrestricted file-system access".into());
     }
     if policy.is_none() && profile.is_none() && file_system.is_none() {
@@ -127,7 +134,6 @@ pub fn of_turn_context(tc: &Value) -> Sandbox {
     }
     // Only settings known to keep a sandbox count as one; anything else (an external
     // sandbox Codex can't vouch for, a value from a newer Codex) can't be verified.
-    let profile_fs = s("/permission_profile/file_system/type");
     let known = [
         (
             "sandbox_policy",
@@ -146,6 +152,31 @@ pub fn of_turn_context(tc: &Value) -> Sandbox {
         return Sandbox::Unknown(format!("the latest turn's {field} isn't one rca knows"));
     }
     Sandbox::Safe
+}
+
+/// The sandbox settings of a `turn_context`: each may be missing, but one that is there
+/// must be an object with a string tag.
+struct Fields<'a> {
+    policy: Option<&'a str>,
+    profile: Option<&'a str>,
+    profile_fs: Option<&'a str>,
+    file_system: Option<&'a str>,
+}
+
+fn fields(tc: &Value) -> Result<Fields<'_>, ()> {
+    fn tag<'a>(v: Option<&'a Value>, key: &str) -> Result<Option<&'a str>, ()> {
+        match v {
+            None => Ok(None),
+            Some(v) => v.get(key).and_then(Value::as_str).map(Some).ok_or(()),
+        }
+    }
+    let profile = tc.get("permission_profile");
+    Ok(Fields {
+        policy: tag(tc.get("sandbox_policy"), "type")?,
+        profile: tag(profile, "type")?,
+        profile_fs: tag(profile.and_then(|p| p.get("file_system")), "type")?,
+        file_system: tag(tc.get("file_system_sandbox_policy"), "kind")?,
+    })
 }
 
 /// A prompt that is exactly one Markdown link to a skill file, `[label](/…/skills/<name>/SKILL.md)`,
@@ -252,6 +283,21 @@ mod tests {
             of_turn_context(&json!({"sandbox_policy": {"type": "read-only"}})),
             Sandbox::Safe
         );
+        // A setting that is there in another shape isn't taken as missing.
+        for (pointer, value) in [
+            ("/permission_profile/type", json!(123)),
+            ("/permission_profile", json!("managed")),
+            ("/permission_profile/file_system", json!(null)),
+            ("/sandbox_policy", json!({"mode": "read-only"})),
+            ("/file_system_sandbox_policy/kind", json!(["restricted"])),
+        ] {
+            let mut tc = workspace_write();
+            *tc.pointer_mut(pointer).unwrap() = value;
+            assert!(
+                matches!(of_turn_context(&tc), Sandbox::Unknown(_)),
+                "{pointer}"
+            );
+        }
         // A sign of no sandbox counts even when the other fields are missing.
         assert!(matches!(
             of_turn_context(&json!({"file_system_sandbox_policy": {"kind": "unrestricted"}})),

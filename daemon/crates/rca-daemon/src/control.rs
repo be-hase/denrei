@@ -28,8 +28,8 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::time::{sleep_until, timeout};
 
 use crate::engine::{
-    CloseReason, Delivery, DiffToken, DiscoveryKey, Engine, HookCall, HookReply, PermWait,
-    SandboxReading, StopPoll, StopWait, WaitSignal, permission_output,
+    AllowCheck, CloseReason, Delivery, DiffToken, DiscoveryKey, Engine, HookCall, HookReply,
+    PermOutcome, PermWait, SandboxReading, StopPoll, StopWait, WaitSignal, permission_output,
 };
 use crate::keys::HostKeys;
 use crate::local::LocalHandle;
@@ -571,9 +571,27 @@ async fn perm_wait(
     let gate = lock(engine).allow_gate(&sid, key);
     let output = match gate {
         Some(rollout) if output.as_ref().is_some_and(is_allow) => {
-            let reading = read_sandbox(rollout).await;
-            let ok = lock(engine).finish_allow(&sid, key, reading);
-            output.filter(|_| ok)
+            let read = read_sandbox(rollout);
+            tokio::pin!(read);
+            let reading = loop {
+                tokio::select! {
+                    reading = &mut read => break reading,
+                    line = lines.next() => {
+                        if !matches!(line, Ok(Some(_))) {
+                            // The hook went away meanwhile: the allow never reaches Codex.
+                            lock(engine).approval_wait_ended(&sid, key, CloseReason::HookLost);
+                            return Ok(());
+                        }
+                    }
+                }
+            };
+            match lock(engine).finish_allow(&sid, key, reading) {
+                AllowCheck::Allow => output,
+                AllowCheck::Deny(message) => {
+                    Some(permission_output(&PermOutcome::Deny { message }))
+                }
+                AllowCheck::HandBack => None,
+            }
         }
         _ => output,
     };

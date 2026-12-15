@@ -70,7 +70,7 @@ impl Lab {
 
     /// The last check the control socket does before a device's allow reaches the hook
     /// waiting with `key`: reads the rollout again, then asks the engine.
-    fn finish(&self, e: &mut Engine, key: u64) -> bool {
+    fn finish(&self, e: &mut Engine, key: u64) -> AllowCheck {
         let rollout = e
             .allow_gate(&self.sid, key)
             .expect("an allow awaits the check");
@@ -224,7 +224,7 @@ fn a_codex_session_end_to_end() {
             .any(|b| matches!(b, EventBody::ApprovalResolved { .. })),
         "{evs:?}"
     );
-    assert!(lab.finish(&mut e, p.key));
+    assert_eq!(lab.finish(&mut e, p.key), AllowCheck::Allow);
     let evs = drain(&mut events);
     assert!(evs.iter().any(|b| matches!(
         b,
@@ -624,7 +624,7 @@ fn the_last_check_before_an_allow_reads_the_rollout_again() {
     assert!(lab.decide(&mut e, 1, Decision::Allow).ok);
     // The sandbox went away between the decision and the hook's answer.
     lab.new_turn_with(json!({"type": "danger-full-access"}));
-    assert!(!lab.finish(&mut e, p.key));
+    assert_eq!(lab.finish(&mut e, p.key), AllowCheck::HandBack);
     assert!(!e.session(&lab.sid).unwrap().rc);
     // Not recorded as allowed: handed back to the PC.
     let evs = drain(&mut events);
@@ -636,6 +636,102 @@ fn the_last_check_before_an_allow_reads_the_rollout_again() {
         })
         .collect();
     assert_eq!(resolved, vec![ApprovalResolution::HandedBack], "{evs:?}");
+}
+
+#[test]
+fn an_allow_checked_while_the_session_moved_on_doesnt_go_through() {
+    for meanwhile in ["the turn is stopped", "another rollout", "a new turn"] {
+        let lab = Lab::new();
+        let mut e = engine();
+        let mut w = lab.on_and_wait(&mut e);
+        lab.deliver(&mut e, &mut w, "go").unwrap();
+        lab.hook(&mut e, "pre_tool_use_bash");
+        let HookReply::PermWait(p) = lab.hook(&mut e, "permission_request") else {
+            panic!("expected an approval wait")
+        };
+        assert!(lab.decide(&mut e, 1, Decision::Allow).ok);
+        let rollout = e.allow_gate(&lab.sid, p.key).unwrap().unwrap();
+        let reading = (rollout.clone(), crate::codex::sandbox(&rollout));
+        let mut events = e.subscribe();
+        // During the read:
+        let want = match meanwhile {
+            "the turn is stopped" => {
+                let stop = CommandOp::TurnStop {
+                    s: lab.sid.clone(),
+                    generation: None,
+                };
+                assert!(e.command("dev", &cmd(stop)).ok);
+                AllowCheck::Deny(STOP_REASON.into())
+            }
+            "another rollout" => {
+                let other = lab.dir.path().join("other.jsonl");
+                std::fs::copy(&lab.rollout, &other).unwrap();
+                lab.hook_with(
+                    &mut e,
+                    "post_tool_use_bash",
+                    json!({"transcript_path": other.to_str().unwrap()}),
+                );
+                AllowCheck::HandBack
+            }
+            _ => {
+                lab.hook_with(
+                    &mut e,
+                    "user_prompt_submit_on",
+                    json!({"prompt": "something else", "turn_id": "01a27880-0000-7000-8000-000000000003"}),
+                );
+                AllowCheck::HandBack
+            }
+        };
+        assert_eq!(
+            e.finish_allow(&lab.sid, p.key, Some(reading)),
+            want,
+            "{meanwhile}"
+        );
+        let evs = drain(&mut events);
+        assert!(
+            !evs.iter().any(|b| matches!(
+                b,
+                EventBody::ApprovalResolved {
+                    decision: ApprovalResolution::Allow,
+                    ..
+                }
+            )),
+            "{meanwhile}: {evs:?}"
+        );
+    }
+}
+
+#[test]
+fn an_interrupt_ends_a_wait_first_seen_after_a_gap() {
+    let lab = Lab::new();
+    let mut e = engine();
+    let _w = lab.on_and_wait(&mut e);
+    // A later turn, which the daemon sees only when its Stop hook waits.
+    let turn = json!({"turn_id": "01a27880-0000-7000-8000-000000000004"});
+    let mut stop = turn.clone();
+    stop["stop_hook_active"] = json!(false);
+    let HookReply::StopWait(w) = lab.hook_with(&mut e, "stop_done", stop) else {
+        panic!("expected a wait")
+    };
+    lab.hook_with(&mut e, "interrupt", turn);
+    assert!(matches!(e.stop_poll(&w.sid, w.waiter), StopPoll::Release));
+}
+
+#[test]
+fn a_new_turn_at_the_pc_is_checked_with_its_own_reading() {
+    let lab = Lab::new();
+    let mut e = engine();
+    let mut w = lab.on_and_wait(&mut e);
+    lab.deliver(&mut e, &mut w, "go").unwrap();
+    lab.hook(&mut e, "pre_tool_use_bash");
+    // The PC starts a new turn without a sandbox while the old one still runs.
+    lab.new_turn_with(json!({"type": "danger-full-access"}));
+    lab.hook_with(
+        &mut e,
+        "user_prompt_submit_on",
+        json!({"prompt": "something else", "turn_id": "01a27880-0000-7000-8000-000000000005"}),
+    );
+    assert!(!e.session(&lab.sid).unwrap().rc);
 }
 
 #[test]
@@ -661,7 +757,7 @@ fn an_allow_counts_only_from_the_same_rc_on() {
                 assert!(e.command("dev", &cmd(off)).ok);
                 lab.hook(&mut e, "user_prompt_submit_on");
                 assert!(e.session(&lab.sid).unwrap().rc);
-                assert!(!lab.finish(&mut e, p.key), "{gone}");
+                assert_eq!(lab.finish(&mut e, p.key), AllowCheck::HandBack, "{gone}");
             }
             "the hook went away" => {
                 e.approval_wait_ended(&lab.sid, p.key, CloseReason::HookLost);
@@ -670,7 +766,7 @@ fn an_allow_counts_only_from_the_same_rc_on() {
             _ => {
                 // The rollout disappears: nothing to verify the sandbox from.
                 std::fs::remove_file(&lab.rollout).unwrap();
-                assert!(!lab.finish(&mut e, p.key), "{gone}");
+                assert_eq!(lab.finish(&mut e, p.key), AllowCheck::HandBack, "{gone}");
                 assert!(!e.session(&lab.sid).unwrap().rc);
             }
         }

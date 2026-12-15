@@ -156,12 +156,24 @@ struct Approval {
     tx: Option<oneshot::Sender<PermOutcome>>,
 }
 
+/// Codex: what becomes of a device's allow after its final check (`finish_allow`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AllowCheck {
+    /// It goes to the hook.
+    Allow,
+    /// The turn is stopping: the hook gets this denial instead.
+    Deny(String),
+    /// The hook gets no decision, so the agent asks at the PC.
+    HandBack,
+}
+
 /// Codex: a device's allow on its way to the waiting hook. It counts (is recorded and
 /// shown as decided) only once the sandbox, read right before the hand-over, still holds.
 struct Allowing {
     key: u64,
     n: i64,
     rc_epoch: i64,
+    turn_gen: i64,
     rec: ApprovalRec,
     resolution: ApprovalResolution,
     by: String,
@@ -1067,7 +1079,9 @@ impl Engine {
             self.touch(&sid);
             // A late hook from an earlier turn reports an old mode and rollout, and an
             // interrupt of an earlier turn is ignored before it changes anything.
-            let stale = self.is_stale_hook(&sid, &input)
+            // Input (a new turn's included) is always current.
+            let prompt = matches!(event.as_str(), "UserPromptSubmit" | "UserPromptExpansion");
+            let stale = (!prompt && self.is_stale_hook(&sid, &input))
                 || (event == "Interrupt" && self.is_stale_interrupt(&sid, &input));
             if stale {
                 if event == "Interrupt" {
@@ -1302,39 +1316,85 @@ impl Engine {
             .then(|| s.rollout.clone())
     }
 
-    /// Codex: the final check of a device's allow, with the sandbox just read. It goes to
-    /// the hook only while rc is still on from the same `rc on`, and the sandbox still
-    /// holds; then it is recorded and shown as decided. Otherwise the request is handed back
-    /// to the PC (and rc turned off if the sandbox is off or can't be verified). Returns
-    /// whether the allow may be handed over.
-    pub fn finish_allow(&mut self, sid: &str, key: u64, reading: Option<SandboxReading>) -> bool {
+    /// Codex: the final check of a device's allow, with the sandbox just read from the
+    /// rollout `allow_gate` named. The allow goes to the hook only while rc is still on from
+    /// the same `rc on`, its turn is current and not stopping, the reading is of the
+    /// session's current rollout and shows a sandbox, and it is recorded; then it is shown
+    /// as decided. A stopping turn gets a denial. Otherwise the request is handed back to
+    /// the PC (and rc turned off if the sandbox is off or can't be verified).
+    pub fn finish_allow(
+        &mut self,
+        sid: &str,
+        key: u64,
+        reading: Option<SandboxReading>,
+    ) -> AllowCheck {
         let Some(s) = self.sessions.get_mut(sid) else {
-            return false;
+            return AllowCheck::HandBack;
         };
         let Some(pos) = s.allowing.iter().position(|a| a.key == key) else {
-            return false;
+            return AllowCheck::HandBack;
         };
         let a = s.allowing.remove(pos);
-        if let Some(r) = reading {
-            self.note_sandbox(sid, r);
-        }
+        let stopping = s.rec.turn == TurnState::Stopping || s.rec.stop_requested;
+        let same_turn = s.rec.turn_gen == a.turn_gen;
+        let fresh = reading
+            .as_ref()
+            .is_some_and(|(p, _)| s.rollout.as_ref() == Some(p));
         let current = self.rc_is_on(sid) && self.sessions[sid].rec.rc_epoch == a.rc_epoch;
-        let ok = current && !self.drop_unsafe_codex(sid);
-        if ok {
-            self.ops.push(StoreOp::Approval(a.rec));
-            self.emit(
-                sid,
-                EventBody::ApprovalResolved {
-                    n: a.n,
-                    decision: a.resolution,
-                    by: Some(a.by),
-                },
-            );
+        let check = if !current {
+            AllowCheck::HandBack
+        } else if stopping {
+            AllowCheck::Deny(STOP_REASON.into())
+        } else if !same_turn || !fresh {
+            // The session moved on during the read: what was read can't vouch for it.
+            AllowCheck::HandBack
         } else {
-            self.hand_back_allow(sid, a);
+            self.note_sandbox(sid, reading.expect("fresh"));
+            if self.drop_unsafe_codex(sid) {
+                AllowCheck::HandBack
+            } else {
+                AllowCheck::Allow
+            }
+        };
+        match &check {
+            AllowCheck::Allow => {
+                self.ops.push(StoreOp::Approval(a.rec));
+                self.emit(
+                    sid,
+                    EventBody::ApprovalResolved {
+                        n: a.n,
+                        decision: a.resolution,
+                        by: Some(a.by),
+                    },
+                );
+            }
+            AllowCheck::Deny(_) => {
+                // Denied by the stop, not by the device that allowed it.
+                let rec = ApprovalRec {
+                    status: "denied",
+                    decided_by: None,
+                    decision: Some("deny".into()),
+                    reason: None,
+                    ..a.rec
+                };
+                self.ops.push(StoreOp::Approval(rec));
+                self.emit(
+                    sid,
+                    EventBody::ApprovalResolved {
+                        n: a.n,
+                        decision: ApprovalResolution::Deny,
+                        by: None,
+                    },
+                );
+            }
+            AllowCheck::HandBack => self.hand_back_allow(sid, a),
         }
         self.commit();
-        ok
+        if self.store_failed {
+            // Not recorded: it must not reach the agent.
+            return AllowCheck::HandBack;
+        }
+        check
     }
 
     /// An allow that didn't reach the hook: the PC decides.
@@ -1985,6 +2045,11 @@ impl Engine {
         s.on_turn = false;
         s.rec.stop_requested = false;
         s.rec.synced = true;
+        if s.rec.agent == Agent::Codex {
+            // The turn whose Stop hook waits, also when it is the first hook seen after a
+            // gap: an interrupt of it ends the wait.
+            s.rec.turn_prompt_id = prompt_id(input).or(s.rec.turn_prompt_id.take());
+        }
         if was_stopping {
             self.emit(
                 sid,
@@ -2880,6 +2945,7 @@ impl Engine {
                 key: a.key,
                 n,
                 rc_epoch: s.rec.rc_epoch,
+                turn_gen: a.turn_gen,
                 rec,
                 resolution,
                 by: device.to_owned(),
