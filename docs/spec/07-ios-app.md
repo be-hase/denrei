@@ -95,6 +95,18 @@ On-device speech recognition with `SpeechAnalyzer` and `SpeechTranscriber` (iOS 
 
 When it is on, final replies are read with `AVSpeechSynthesizer` while the session is open. Code blocks are summarized ("code block, 12 lines") and Markdown symbols are removed. With **hands-free mode** (headphones connected and the setting on), the app starts listening after the reply has been read, and sends what was said once the speaker pauses for two seconds, so a whole exchange works without touching the phone. It sends by itself under the same conditions as **Send directly**, and the headset must still be the input. Reading and listening stop when the screen locks, the app goes to the background or the session closes. Reading on headphones stops when they are disconnected (it never moves to the speaker), and hands-free doesn't listen again after that.
 
+## Live Activities and widgets
+
+- The app starts a session's Live Activity ([08-notifications](08-notifications.md#live-activities)) when it sends an instruction to a session that is rc on, when a session launched from the device is bound, and by hand (**Track on Lock Screen** in the session's menu, which also ends it). Nothing starts while the detail level is `off`, while Live Activities are off for the app in iOS Settings, or once the host has 16 of the device's activities. The first content comes from what the channel shows; the daemon's pushes take over once it has the activity's token.
+- For each activity's update token the app asks the gateway for a child binding under its own binding, issues an address with a new generation (a new token always gets a higher one), and sends `liveactivity.token` over the channel, or sealed when there is none, with the same `command_id` until the host acknowledges that generation. The push-to-start token gets its own child binding and the `ios-start` address, given at pairing and with `push.addresses`.
+- An activity the Mac started is adopted only if its reference opens from the host named in its attributes and is less than an hour old; otherwise the app ends it. A refusal of its token (`bad_ref`, `no_session`, `rc_off`, `limit`, `bad_request`) ends it too. An activity that ends on the device (the user, iOS, or the host's `end`) is told to the host with `liveactivity.end` until that goes out.
+- Its buttons: **Stop** runs in the app without opening it, and sends a sealed `turn.stop` for the content's `gen` through the outbox, to the host and session the app recorded; tapping the activity opens the session.
+- A small widget (and Lock Screen accessories) shows how many sessions need you, from the session list the app last shared with its extensions; the app updates it when that list changes.
+
+## Share extension
+
+The user picks a Mac and one of its sessions under remote control (the most recently active first), from the list the app last shared, and edits the instruction made of the shared text and links. Shared images (up to six) are prepared as the composer prepares them. Without images, the instruction goes into the device outbox; with images, which go only over a channel, it waits with them in the App Group. The app sends it on its next channel to that Mac: it uploads the images, then sends `prompt.send` with the shared entry's id as its `command_id`, so sending it again runs it once. One the Mac refuses is dropped, and the session's timeline says so.
+
 ## Rendering
 
 - Markdown: a native renderer for blocks (headings, lists, tables, code), with inline styles from `AttributedString`: a small in-house block parser, no third-party library ([Q9](../open-questions.md)).

@@ -24,6 +24,8 @@ final class AppModel: PushHosts {
     let notifier: Notifier
     /// The internet path, when the build has a gateway: offers go out through it.
     let internet: InternetPath?
+    /// The Live Activities of this device's sessions.
+    let liveActivities = LiveActivities()
 
     private var keys: DeviceKeys?
     private var active = false
@@ -53,6 +55,14 @@ final class AppModel: PushHosts {
             store.excludeFromBackup()
         }
         push.model = self
+        liveActivities.model = self
+        push.activityAcked = { [weak self] host, activity, gen in
+            self?.liveActivities.acked(host: host, activity: activity, gen: gen)
+        }
+        push.stepped = { [weak self] in
+            self?.liveActivities.retry()
+            self?.shareSessions()
+        }
         // Quiet hours go to the Macs as local times with this offset: a new time zone or a
         // daylight saving change sends them again.
         for name in [Notification.Name.NSSystemTimeZoneDidChange, UIApplication.significantTimeChangeNotification] {
@@ -121,6 +131,8 @@ final class AppModel: PushHosts {
     func enteredBackground() {
         active = false
         shown = false
+        // The extensions see the sessions as they were last.
+        shareSessions()
         monitor?.cancel()
         monitor = nil
         network = nil
@@ -201,6 +213,13 @@ final class AppModel: PushHosts {
         push.tick()
     }
 
+    /// Opens a session of a paired host (from a Live Activity or a widget).
+    func open(host: String, session: String) {
+        guard self.host(host) != nil else { return }
+        openSession = OpenTarget(host: host, session: session)
+        openHost = host
+    }
+
     /// Forgets a host on this device. (The Mac keeps the device until `rca devices revoke`.)
     func remove(_ connection: HostConnection) {
         connection.stop()
@@ -208,6 +227,7 @@ final class AppModel: PushHosts {
         save()
         push.forget(host: connection.host.id)
         Task { [id = connection.host.id] in await ImageCache.shared.forget(host: id) }
+        liveActivities.forget(host: connection.id)
         // What it held for a launch goes with it.
         connection.unansweredLaunch = nil
         connection.settledLaunch = nil
@@ -222,6 +242,18 @@ final class AppModel: PushHosts {
         connection.pendingAddress = { [weak self, weak connection] in
             guard let self, let connection else { return nil }
             return push.pendingAddress(for: connection.host)
+        }
+        connection.pendingStartAddress = { [weak self, weak connection] in
+            guard let self, let connection else { return nil }
+            return push.pendingStartAddress(for: connection.host)
+        }
+        connection.sessionLaunchedHere = { [weak self, weak connection] session in
+            guard let self, let connection else { return }
+            liveActivities.start(session, on: connection)
+        }
+        connection.caughtUpHook = { [weak self] in
+            self?.liveActivities.retry()
+            self?.shareSessions()
         }
         connection.addressesAcked = { [weak self, weak connection] acks in
             guard let self, let connection else { return }

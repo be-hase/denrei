@@ -114,6 +114,17 @@ final class HostConnection: Identifiable {
     var hostChanged: (() -> Bool)?
     /// This device's push address for the host, while the host hasn't acknowledged it.
     var pendingAddress: (() -> Signed?)?
+    /// This device's push-to-start address while the host hasn't acknowledged it.
+    var pendingStartAddress: (() -> Signed?)?
+    /// Sending what the share extension left (`sendShared`), and when each was first sent.
+    var sharing = false
+    var sharedSentAt: [String: Date] = [:]
+    /// The channel caught up: what waits for a channel can go.
+    var caughtUpHook: (() -> Void)?
+    /// A session launched from this device is bound (for its Live Activity).
+    var sessionLaunchedHere: ((SessionModel) -> Void)?
+    /// Sessions launched from here that aren't listed yet.
+    private var launchedSessions: Set<String> = []
     /// The host acknowledged this device's addresses (the result of `push.addresses`).
     var addressesAcked: (([(slot: String, gen: UInt64)]) -> Void)?
     /// The internet path, when the build has a gateway.
@@ -579,6 +590,10 @@ final class HostConnection: Identifiable {
                 if replaying { model.markClosed() }
                 sessions[e.s] = model
             }
+            if !replaying, let model = sessions[e.s], launchedSessions.remove(e.s) != nil {
+                if case .sessionUpdated = e.body { model.apply(e, live: true) }
+                sessionLaunchedHere?(model)
+            }
             if case let .notice(_, code, _, launch) = e.body { launchNotice(code, launch) }
             let open = sessions[e.s].map { $0.summary.status != .closed } ?? false
             sessions[e.s]?.apply(e, live: !replaying)
@@ -593,6 +608,7 @@ final class HostConnection: Identifiable {
             // Uploads cut off by the connection go on, also of drafts not shown now.
             for model in sessions.values { model.images.resume(to: self) }
             launchDraft?.images.resume(to: self)
+            caughtUpHook?()
             // One whose binding was replayed, and that isn't listed, started and has ended since
             // (unless the replay said how it ended).
             for (id, bound) in replayedBound
@@ -714,12 +730,16 @@ final class HostConnection: Identifiable {
     /// Offers this device's address to the host over the channel, if the host hasn't
     /// acknowledged it: after the replay, and again now and then.
     func offerAddress() {
-        guard state == .online, !replaying, !offering, let address = pendingAddress?() else { return }
+        guard state == .online, !replaying, !offering else { return }
+        var addresses: [String: Signed] = [:]
+        if let address = pendingAddress?() { addresses[PushRegistration.app] = address }
+        if let start = pendingStartAddress?() { addresses[PushRegistration.startSlot] = start }
+        guard !addresses.isEmpty else { return }
         offering = true
         Task { [weak self] in
             defer { self?.offering = false }
             do {
-                guard let result = try await self?.send(.pushAddresses([PushRegistration.app: address])) else { return }
+                guard let result = try await self?.send(.pushAddresses(addresses)) else { return }
                 self?.addressesAcked?(result.addressAcks)
             } catch {
                 Log.shared.add("cannot give the Mac this device's push address: \(error)")
@@ -1041,6 +1061,10 @@ final class HostConnection: Identifiable {
         if !launch.active {
             endedSeen(launch.id)
             if !replaying { trimLaunches() }
+        }
+        // Launched from here: its session gets a Live Activity, once it is listed.
+        if !replaying, launch.state == .bound, startedHere.contains(launch.id), let s = launch.session {
+            if let model = sessions[s] { sessionLaunchedHere?(model) } else { launchedSessions.insert(s) }
         }
     }
 

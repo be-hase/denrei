@@ -33,6 +33,11 @@ struct RCAApp: App {
             .onOpenURL { url in
                 if url.scheme == "rca", url.host() == "pair" {
                     delegate.model.pendingLink = url.absoluteString
+                } else if let activity = LiveActivityLinks.activity(in: url),
+                          let target = delegate.model.liveActivities.target(of: activity) {
+                    delegate.model.open(host: target.host, session: target.session)
+                } else if let target = LiveActivityLinks.session(in: url) {
+                    delegate.model.open(host: target.host, session: target.session)
                 }
             }
         }

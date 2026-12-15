@@ -13,6 +13,7 @@ struct SessionView: View {
     @State private var reader = ReplyReader()
     @State private var handsFree = 0
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(AppModel.self) private var model
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -66,6 +67,21 @@ struct SessionView: View {
                     .tint(.red)
                 } else if session.summary.turn == .stopping {
                     ProgressView()
+                }
+            }
+            if session.summary.rc, session.summary.status != .closed {
+                ToolbarItem(placement: .secondaryAction) {
+                    if model.liveActivities.tracking(host: host.id, session: session.id) {
+                        Button("Stop Tracking on Lock Screen", systemImage: "rectangle.badge.xmark") {
+                            model.liveActivities.end(host: host.id, session: session.id)
+                        }
+                    } else {
+                        Button("Track on Lock Screen", systemImage: "rectangle.badge.checkmark") {
+                            if !model.liveActivities.start(session, on: host, byHand: true) {
+                                error = model.liveActivities.refusal
+                            }
+                        }
+                    }
                 }
             }
             if session.summary.attachHint != nil {

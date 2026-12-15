@@ -40,6 +40,9 @@ final class SessionModel: Identifiable {
     private(set) var latestReply: Reply?
     /// The images of the instruction being written.
     let images = ImageDraft()
+    /// The running turn's generation, and when it started (Unix seconds).
+    private(set) var turnGen: Int64?
+    private(set) var turnStarted: Int?
     /// The instruction sent last, while its answer is unknown: sent again unchanged, it keeps
     /// its command id (and time), so the Mac runs it once.
     private(set) var unansweredPrompt: UnansweredPrompt?
@@ -240,8 +243,16 @@ final class SessionModel: Identifiable {
             if resolutions.count > 64, let oldest = resolutions.keys.min() { resolutions[oldest] = nil }
             append(TimelineItem(id: id, at: at,
                                 kind: .notice(text: Self.describe(decision), level: .info)))
-        case let .turnUpdated(state, _, _):
+        case let .turnUpdated(state, generation, _):
             if live { summary.turn = state }
+            // The turn a Live Activity's Stop names, and when it started.
+            if state == .idle {
+                turnGen = nil
+                turnStarted = nil
+            } else if generation != turnGen {
+                turnGen = generation
+                turnStarted = Int(event.at / 1000)
+            }
         case let .promptState(commandID, state, reason, position):
             if state == .rejected, reason == "attachment_gone",
                let i = handed.firstIndex(where: { $0.id == commandID }) {

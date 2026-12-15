@@ -22,6 +22,7 @@ struct Composer: View {
     @FocusState private var focused: Bool
     @Environment(AppLock.self) private var lock
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(AppModel.self) private var model
 
     /// Whether the composer is on screen, and the send that happens by itself, if one is on
     /// its way: given up once the composer leaves the screen, the app the front, or the lock
@@ -200,6 +201,8 @@ struct Composer: View {
                 // Mac dropped it meanwhile, which put its words back).
                 if session.draft == raw, !session.dropped(command.commandID) { session.draft = "" }
                 if let uploaded { images.clear(uploaded) }
+                // Sent from here: the session shows on the Lock Screen.
+                model.liveActivities.start(session, on: host)
             } catch is HostConnection.NotSent {
                 if let attempt, fresh { session.promptSettled(attempt) }
                 note = String(localized: "Not sent by itself: look it over, then Send.")

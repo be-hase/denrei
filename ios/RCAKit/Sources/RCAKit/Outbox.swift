@@ -199,6 +199,36 @@ public struct ActionSender: Sendable {
         return .sent(commandID: entry.commandID)
     }
 
+    /// Sends `command` (a Live Activity's Stop) as `act` does: into the outbox, then out as
+    /// an urgent sealed push to the Mac app.
+    public func send(
+        _ command: Command, host: PairedHost, session: String, summary: String, keys: DeviceKeys,
+        nowMS: Int64 = Date.now.unixMilliseconds
+    ) async -> Outcome {
+        let entry: OutboxEntry
+        do {
+            entry = try OutboxEntry(command: command, host: host.id.text, session: session, summary: summary)
+            guard try outbox.add(entry) else { return .refused(.answered) }
+        } catch {
+            return .notKept(why: "cannot keep the command: \(error)")
+        }
+        let body: PushBody
+        do {
+            body = try SealedPush.toHost(entry.json, host: host, keys: keys, urgent: true, now: UInt64(nowMS / 1000))
+        } catch .tooLarge {
+            return .tooLarge(commandID: entry.commandID)
+        } catch {
+            return .notSent(commandID: entry.commandID, why: error.description)
+        }
+        do {
+            try await post(body)
+        } catch {
+            return .notSent(commandID: entry.commandID, why: error.description)
+        }
+        try? outbox.pushed(entry.commandID, nowMS: Date.now.unixMilliseconds)
+        return .sent(commandID: entry.commandID)
+    }
+
     static func summary(_ action: AlertAction, record: AlertRecord) -> String {
         let tool = record.approval?.tool ?? ""
         return switch action {

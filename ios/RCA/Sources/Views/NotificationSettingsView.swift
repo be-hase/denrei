@@ -36,6 +36,19 @@ struct NotificationSettingsView: View {
             } footer: {
                 Text("During quiet hours, notifications arrive without sound.")
             }
+            Section {
+                Picker("Live Activities", selection: $prefs.liveActivity) {
+                    Text("Off").tag("off")
+                    Text("Minimal").tag("minimal")
+                    Text("Standard").tag("standard")
+                }
+                Toggle("Started by the Mac", isOn: $prefs.liveActivityStart)
+                    .disabled(prefs.liveActivity == "off")
+            } header: {
+                Text("Lock Screen")
+            } footer: {
+                Text("A Live Activity shows a session's state on the Lock Screen and in the Dynamic Island: the agent, the session's name and how long it has been in its state; Standard adds the directory and the tool running. Started by the Mac: a session that needs you shows one by itself, outside quiet hours.")
+            }
         }
         .navigationTitle("Notifications")
         .task { await model.notifier.refresh() }

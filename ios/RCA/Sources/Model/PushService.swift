@@ -158,6 +158,12 @@ final class PushService {
 
     /// The app's state; set by its owner.
     weak var model: (any PushHosts)?
+    /// A host acknowledged a Live Activity's address (slot `liveactivity:<id>`).
+    var activityAcked: ((KeyID, String, UInt64) -> Void)?
+    /// Runs after each step (bindings and addresses are current then).
+    var stepped: (() -> Void)?
+    /// The push-to-start binding attempts.
+    private var startBinds = PushSchedule()
 
     /// All a background push may take: iOS gives the app about 30 seconds.
     static let backgroundBudget: Duration = .seconds(20)
@@ -298,7 +304,96 @@ final class PushService {
     private func step() async {
         guard let gateway, registration.token != nil, let model, let keys = try? model.deviceKeys() else { return }
         await bind(gateway, keys: keys)
+        await bindStart(gateway, keys: keys)
         await refreshAddresses(gateway, keys: keys, hosts: model.hosts)
+        stepped?()
+    }
+
+    // MARK: Live Activities
+
+    /// The push-to-start token from ActivityKit (docs/spec/08-notifications.md#tokens).
+    func registered(startToken: Data) {
+        let hex = startToken.map { String(format: "%02x", $0) }.joined()
+        guard registration.set(startToken: hex) else { return }
+        startBinds = PushSchedule()
+        save()
+        _ = tick()
+    }
+
+    /// Asks for the push-to-start token's child binding when it has none under the current
+    /// binding (a new token, or the binding renewed).
+    private func bindStart(_ gateway: GatewayClient, keys: DeviceKeys) async {
+        let now = unixNow()
+        guard registration.needsStartBinding(owner: keys.signer.publicKey, now: now), startBinds.due(now),
+              let token = registration.startToken,
+              let (parent, _) = registration.currentBinding(owner: keys.signer.publicKey, now: now)
+        else { return }
+        do {
+            let binding = try await gateway.bindChild(
+                token: token, app: ChildBinding.start, parent: parent, owner: keys.signer, t: now)
+            guard registration.startToken == token else { return }
+            try registration.accept(startBinding: binding, owner: keys.signer.publicKey, now: unixNow())
+            startBinds = PushSchedule()
+            save()
+            Log.shared.add("push: push-to-start bound")
+        } catch {
+            Log.shared.add("push: cannot bind push-to-start: \(error)")
+            startBinds.tried(now: now, delay: PushSchedule.bindDelay, retryAfter: (error as? GatewayError)?.retryAfter)
+        }
+    }
+
+    /// A child binding for one Live Activity's update token (hex), under the current binding.
+    func activityBinding(token: String, keys: DeviceKeys) async throws -> Signed {
+        guard let gateway else { throw GatewayError.malformed }
+        let now = unixNow()
+        guard let (parent, _) = registration.currentBinding(owner: keys.signer.publicKey, now: now) else {
+            throw ConnectionError.unexpected("not bound at the gateway yet")
+        }
+        return try await gateway.bindChild(token: token, app: ChildBinding.activity, parent: parent, owner: keys.signer, t: now)
+    }
+
+    /// Whether `binding` (an activity's) is still under the current binding: one issued
+    /// under a binding since renewed is asked for again.
+    func current(activityBinding binding: Signed, keys: DeviceKeys) -> Bool {
+        guard let (parent, _) = registration.currentBinding(owner: keys.signer.publicKey, now: unixNow()),
+              let body = try? binding.decode(BindingBody.self)
+        else { return false }
+        return ChildBinding.fits(binding, app: ChildBinding.activity, token: body.token, parent: parent)
+            && unixNow() < body.expires
+    }
+
+    /// A new address of this device for a Live Activity, for `host`: stored before it is
+    /// returned, so its generation is never handed out twice.
+    func activityAddress(binding: Signed, host: PairedHost, keys: DeviceKeys) throws -> (address: Signed, gen: UInt64) {
+        let before = registration
+        let issued = try registration.childAddress(binding: binding, for: host.key, signer: keys.signer, now: unixNow())
+        guard save() else {
+            registration = before
+            throw ConnectionError.unexpected("cannot store the address")
+        }
+        return (issued.address, issued.gen)
+    }
+
+    /// Posts a sealed message to a host (`liveactivity.token` or `.end`, a Stop), from the
+    /// foreground or the background (short timeouts).
+    func post(sealed message: Data, to connection: HostConnection, keys: DeviceKeys) async -> Sent {
+        guard let quick else { return .noAddress }
+        let body: PushBody
+        do {
+            body = try SealedPush.toHost(message, host: connection.host, keys: keys, urgent: false)
+        } catch .noAddress {
+            return .noAddress
+        } catch {
+            return .later(nil)
+        }
+        do {
+            try await quick.push(body)
+            return .sent
+        } catch {
+            if case .unregistered = error { addressGone(body) }
+            if case .refused(403, let reason) = error, reason.hasPrefix("binding") { addressGone(body) }
+            return .later(error.retryAfter)
+        }
     }
 
     /// The bind attempts of `token`: those of another token don't count.
@@ -402,10 +497,12 @@ final class PushService {
             switch connection.state {
             case .online:
                 _ = issue(for: connection, keys: keys)
+                _ = issueStart(for: connection, keys: keys)
                 connection.offerAddress()
             case .connecting:
                 // The channel will take it, or the next run pushes it.
                 _ = issue(for: connection, keys: keys)
+                _ = issueStart(for: connection, keys: keys)
             case .offline, .failed:
                 await pushPendingAddress(to: connection, keys: keys, via: gateway)
             }
@@ -434,14 +531,43 @@ final class PushService {
         }
     }
 
-    /// Pushes this device's address to a host that hasn't acknowledged it, when its backoff
-    /// allows.
+    /// This device's push-to-start address for a host, issued anew where needed (stored
+    /// first, as `issue` does).
+    private func issueStart(for connection: HostConnection, keys: DeviceKeys) -> PushRegistration.Issued? {
+        let before = registration
+        do {
+            guard let (rec, fresh) = try registration.startAddress(
+                for: connection.host.key, signer: keys.signer, now: unixNow())
+            else { return nil }
+            if fresh {
+                guard save() else {
+                    registration = before
+                    return nil
+                }
+                resends[connection.id] = nil
+            }
+            return rec
+        } catch {
+            Log.shared.add("push: cannot issue a push-to-start address: \(error)")
+            return nil
+        }
+    }
+
+    /// Pushes this device's addresses to a host that hasn't acknowledged them, when its
+    /// backoff allows.
     private func pushPendingAddress(to connection: HostConnection, keys: DeviceKeys, via gateway: GatewayClient) async {
-        guard let issued = issue(for: connection, keys: keys), issued.pending else { return }
+        var addresses: [String: Signed] = [:]
+        if let issued = issue(for: connection, keys: keys), issued.pending {
+            addresses[PushRegistration.app] = issued.address
+        }
+        if let start = issueStart(for: connection, keys: keys), start.pending {
+            addresses[PushRegistration.startSlot] = start.address
+        }
+        guard !addresses.isEmpty else { return }
         let now = unixNow()
         var schedule = resends[connection.id] ?? PushSchedule()
         guard schedule.due(now) else { return }
-        let message = SignalMessage.pushAddresses([PushRegistration.app: issued.address], now: now)
+        let message = SignalMessage.pushAddresses(addresses, now: now)
         switch await send(message, to: connection, keys: keys, via: gateway) {
         case .sent, .gone:
             schedule.tried(now: now, delay: PushSchedule.resendDelay)
@@ -471,12 +597,17 @@ final class PushService {
                 save()
                 return [:]
             }
+            var addresses = [PushRegistration.app: rec.address]
+            // With push-to-start, its address too.
+            if let (start, _) = try? registration.startAddress(for: hostKey, signer: keys.signer, now: unixNow()) {
+                addresses[PushRegistration.startSlot] = start.address
+            }
             // Not stored: not sent (the pairing then goes on without it).
             guard save() else {
                 registration = before
                 return [:]
             }
-            return [PushRegistration.app: rec.address]
+            return addresses
         } catch {
             Log.shared.add("push: cannot issue an address: \(error)")
             return [:]
@@ -489,9 +620,18 @@ final class PushService {
         return registration.pending(for: host.id, owner: keys.signer.publicKey, now: unixNow())?.address
     }
 
+    /// The device's push-to-start address for a host while the host hasn't acknowledged it.
+    func pendingStartAddress(for host: PairedHost) -> Signed? {
+        guard let keys = try? model?.deviceKeys() else { return nil }
+        return registration.pendingStart(for: host.id, owner: keys.signer.publicKey, now: unixNow())?.address
+    }
+
     /// The host acknowledged this device's addresses.
     func acknowledged(host: KeyID, _ acks: [(slot: String, gen: UInt64)]) {
         var changed = false
+        for ack in acks where ack.slot.hasPrefix("liveactivity:") {
+            activityAcked?(host, String(ack.slot.dropFirst("liveactivity:".count)), ack.gen)
+        }
         for ack in acks where registration.acknowledged(host: host, slot: ack.slot, gen: ack.gen) { changed = true }
         if changed {
             resends[host.text] = nil

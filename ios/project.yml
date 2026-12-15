@@ -26,10 +26,14 @@ targets:
     sources:
       - RCA/Sources
       - RCA/Resources
+      # The Live Activity's type and the intents its buttons run (the app runs them).
+      - Shared
     dependencies:
       - package: RCAKit
       - target: RCANotificationService
       - target: RCANotificationContent
+      - target: RCAWidgets
+      - target: RCAShare
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(RCA_BUNDLE_PREFIX)
@@ -60,6 +64,7 @@ targets:
             CFBundleURLSchemes: [rca]
         # Quiet pushes: gateway challenges and sealed messages from the Mac.
         UIBackgroundModes: [remote-notification]
+        NSSupportsLiveActivities: true
         # Set by Config/Debug.xcconfig and Config/Release.xcconfig.
         RCAPushEnvironment: $(RCA_PUSH_ENVIRONMENT)
         RCAGatewayURL: $(RCA_GATEWAY_URL)
@@ -127,6 +132,62 @@ targets:
             UNNotificationExtensionDefaultContentHidden: true
             # The view scrolls: a long command or diff can be read in full before Allow.
             UNNotificationExtensionUserInteractionEnabled: true
+  # Live Activities and the attention widget (docs/spec/08-notifications.md#live-activities).
+  RCAWidgets:
+    type: app-extension
+    platform: iOS
+    sources: [RCAWidgets, Shared]
+    dependencies:
+      - package: RCAKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(RCA_BUNDLE_PREFIX).Widgets
+        PRODUCT_NAME: RCAWidgets
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_ENTITLEMENTS: RCAWidgets/RCAWidgets.entitlements
+    info:
+      path: RCAWidgets/Info.plist
+      properties:
+        CFBundleDisplayName: rca
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        RCAAppGroup: $(RCA_APP_GROUP)
+        RCAKeychainGroup: $(RCA_KEYCHAIN_GROUP)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+  # Text, links and images shared to a session from other apps.
+  RCAShare:
+    type: app-extension
+    platform: iOS
+    sources: [RCAShare]
+    dependencies:
+      - package: RCAKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(RCA_BUNDLE_PREFIX).Share
+        PRODUCT_NAME: RCAShare
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_ENTITLEMENTS: RCAShare/RCAShare.entitlements
+    info:
+      path: RCAShare/Info.plist
+      properties:
+        CFBundleDisplayName: rca
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        RCAAppGroup: $(RCA_APP_GROUP)
+        RCAKeychainGroup: $(RCA_KEYCHAIN_GROUP)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsText: true
+              NSExtensionActivationSupportsWebURLWithMaxCount: 1
+              NSExtensionActivationSupportsImageWithMaxCount: 6
   RCATests:
     type: bundle.unit-test
     platform: iOS
