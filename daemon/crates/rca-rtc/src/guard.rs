@@ -213,6 +213,11 @@ impl Guard {
     }
 
     #[cfg(test)]
+    pub fn test_validated(&self, local: SocketAddr, remote: SocketAddr) -> bool {
+        self.validated.contains(&(local, remote))
+    }
+
+    #[cfg(test)]
     pub fn pair_count(&self) -> usize {
         self.pairs.len()
     }

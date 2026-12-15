@@ -1,6 +1,6 @@
 //! The little of STUN (RFC 8489) that `rca-rtc` reads itself: the gatherer's Binding requests
-//! and their answers, and the message type and transaction id of str0m's ICE traffic for the
-//! datagram-layer checks.
+//! and their answers, the message type and transaction id of str0m's ICE traffic for the
+//! datagram-layer checks, and the `MESSAGE-INTEGRITY` and `FINGERPRINT` of ICE checks.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
@@ -11,6 +11,9 @@ pub const BINDING_SUCCESS: u16 = 0x0101;
 pub const BINDING_ERROR: u16 = 0x0111;
 
 const XOR_MAPPED_ADDRESS: u16 = 0x0020;
+const MESSAGE_INTEGRITY: u16 = 0x0008;
+const FINGERPRINT: u16 = 0x8028;
+const FINGERPRINT_XOR: u32 = 0x5354_554e;
 
 pub type TxId = [u8; 12];
 
@@ -38,6 +41,96 @@ pub fn header(b: &[u8]) -> Option<(u16, TxId)> {
     }
     let t = u16::from_be_bytes([b[0], b[1]]);
     Some((t, b[8..20].try_into().ok()?))
+}
+
+/// CRC-32 (ISO 3309, as `FINGERPRINT` uses it).
+fn crc32(data: &[u8]) -> u32 {
+    let mut c = !0u32;
+    for &b in data {
+        c ^= u32::from(b);
+        for _ in 0..8 {
+            c = (c >> 1) ^ (0xEDB8_8320 & (c & 1).wrapping_neg());
+        }
+    }
+    !c
+}
+
+fn hmac_sha1(key: &[u8], parts: &[&[u8]]) -> [u8; 20] {
+    str0m::crypto::from_feature_flags()
+        .sha1_hmac_provider
+        .sha1_hmac(key, parts)
+}
+
+/// Whether a STUN message ends with a `MESSAGE-INTEGRITY` keyed by `key` (short-term
+/// credentials: the password itself) and then a `FINGERPRINT`, as every ICE check and response
+/// does (RFC 8445, 7.1 and 7.3), and both are valid.
+pub fn verify(b: &[u8], key: &[u8]) -> bool {
+    if !is_stun(b) || 20 + u16::from_be_bytes([b[2], b[3]]) as usize != b.len() {
+        return false;
+    }
+    let (mut i, mut integrity, mut fingerprint) = (20, None, None);
+    while i + 4 <= b.len() {
+        let at = u16::from_be_bytes([b[i], b[i + 1]]);
+        let l = u16::from_be_bytes([b[i + 2], b[i + 3]]) as usize;
+        match at {
+            MESSAGE_INTEGRITY if integrity.is_none() && l == 20 => integrity = Some(i),
+            FINGERPRINT if l == 4 => fingerprint = Some(i),
+            _ => {}
+        }
+        i += 4 + l.div_ceil(4) * 4;
+    }
+    let (Some(mi), Some(fp)) = (integrity, fingerprint) else {
+        return false;
+    };
+    if i != b.len() || fp != mi + 24 || fp + 8 != b.len() {
+        return false;
+    }
+    let crc = u32::from_be_bytes([b[fp + 4], b[fp + 5], b[fp + 6], b[fp + 7]]);
+    if crc32(&b[..fp]) ^ FINGERPRINT_XOR != crc {
+        return false;
+    }
+    // The integrity covers the message up to its own attribute, with the length field as if
+    // the message ended right after it.
+    let mut head = [0u8; 20];
+    head.copy_from_slice(&b[..20]);
+    head[2..4].copy_from_slice(&((mi + 24 - 20) as u16).to_be_bytes());
+    let mac = hmac_sha1(key, &[&head, &b[20..mi]]);
+    mac.iter()
+        .zip(&b[mi + 4..mi + 24])
+        .fold(0u8, |d, (x, y)| d | (x ^ y))
+        == 0
+}
+
+/// A message of `kind` with `attrs`, then `MESSAGE-INTEGRITY` keyed by `key` and
+/// `FINGERPRINT`, as an ICE agent sends checks. Tests only.
+#[cfg(test)]
+pub fn signed(kind: u16, txid: TxId, attrs: &[(u16, &[u8])], key: &[u8]) -> Vec<u8> {
+    let mut m = Vec::new();
+    m.extend_from_slice(&kind.to_be_bytes());
+    m.extend_from_slice(&[0, 0]);
+    m.extend_from_slice(&MAGIC.to_be_bytes());
+    m.extend_from_slice(&txid);
+    for (t, v) in attrs {
+        m.extend_from_slice(&t.to_be_bytes());
+        m.extend_from_slice(&(v.len() as u16).to_be_bytes());
+        m.extend_from_slice(v);
+        m.resize(m.len().div_ceil(4) * 4, 0);
+    }
+    let set_len = |m: &mut Vec<u8>, extra: usize| {
+        let l = (m.len() + extra - 20) as u16;
+        m[2..4].copy_from_slice(&l.to_be_bytes());
+    };
+    set_len(&mut m, 24);
+    let mac = hmac_sha1(key, &[&m]);
+    m.extend_from_slice(&MESSAGE_INTEGRITY.to_be_bytes());
+    m.extend_from_slice(&20u16.to_be_bytes());
+    m.extend_from_slice(&mac);
+    set_len(&mut m, 8);
+    let crc = crc32(&m) ^ FINGERPRINT_XOR;
+    m.extend_from_slice(&FINGERPRINT.to_be_bytes());
+    m.extend_from_slice(&4u16.to_be_bytes());
+    m.extend_from_slice(&crc.to_be_bytes());
+    m
 }
 
 /// A Binding request with no attributes, as the gatherer sends it.
@@ -155,6 +248,47 @@ mod tests {
         );
         assert_eq!(mapped_address(&m, &[0; 12]), None);
         assert_eq!(header(&m), Some((BINDING_SUCCESS, txid)));
+    }
+
+    /// RFC 5769, 2.1: a sample request with `MESSAGE-INTEGRITY` and `FINGERPRINT`.
+    fn rfc5769_request() -> Vec<u8> {
+        let mut m = vec![
+            0x00, 0x01, 0x00, 0x58, 0x21, 0x12, 0xa4, 0x42, 0xb7, 0xe7, 0xa7, 0x01, 0xbc, 0x34,
+            0xd6, 0x86, 0xfa, 0x87, 0xdf, 0xae,
+        ];
+        m.extend_from_slice(&[0x80, 0x22, 0x00, 0x10]);
+        m.extend_from_slice(b"STUN test client");
+        m.extend_from_slice(&[0x00, 0x24, 0x00, 0x04, 0x6e, 0x00, 0x01, 0xff]);
+        m.extend_from_slice(&[
+            0x80, 0x29, 0x00, 0x08, 0x93, 0x2f, 0xf9, 0xb1, 0x51, 0x26, 0x3b, 0x36,
+        ]);
+        m.extend_from_slice(&[0x00, 0x06, 0x00, 0x09]);
+        m.extend_from_slice(b"evtj:h6vY   ");
+        m.extend_from_slice(&[
+            0x00, 0x08, 0x00, 0x14, 0x9a, 0xea, 0xa7, 0x0c, 0xbf, 0xd8, 0xcb, 0x56, 0x78, 0x1e,
+            0xf2, 0xb5, 0xb2, 0xd3, 0xf2, 0x49, 0xc1, 0xb5, 0x71, 0xa2,
+        ]);
+        m.extend_from_slice(&[0x80, 0x28, 0x00, 0x04, 0xe5, 0x7a, 0x3b, 0xcf]);
+        m
+    }
+
+    #[test]
+    fn integrity_and_fingerprint() {
+        let key = b"VOkJxbRl1RmTxUk/WvJxBt";
+        let m = rfc5769_request();
+        assert!(verify(&m, key));
+        assert!(!verify(&m, b"VOkJxbRl1RmTxUk/WvJxBT"), "another password");
+        for i in [3, 9, 30, m.len() - 30, m.len() - 1] {
+            let mut bad = m.clone();
+            bad[i] ^= 1;
+            assert!(!verify(&bad, key), "byte {i} changed");
+        }
+        assert!(!verify(&m[..m.len() - 8], key), "no FINGERPRINT");
+        assert!(!verify(&binding_request([1; 12]), key), "no attributes");
+        // The builder makes what the verifier takes.
+        let s = signed(BINDING_REQUEST, [7; 12], &[(0x0006, b"a:b")], b"pw");
+        assert!(verify(&s, b"pw"));
+        assert!(!verify(&s, b"pv"));
     }
 
     #[test]

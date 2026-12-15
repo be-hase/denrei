@@ -92,6 +92,8 @@ pub(crate) struct Shared {
     queue: Mutex<Queue>,
     waker: Arc<Waker>,
     poisoned: AtomicBool,
+    /// `closing`, readable without the lock: set with it, under it.
+    closing_now: AtomicBool,
     attempts: Mutex<HashMap<AttemptId, Arc<AttemptFlags>>>,
 }
 
@@ -233,7 +235,10 @@ impl Shared {
 
     /// Sets `closing` and wakes the thread. Returns at once; safe from the event callback.
     pub fn shutdown(&self) {
-        lock(&self.queue).closing = true;
+        let mut q = lock(&self.queue);
+        q.closing = true;
+        self.closing_now.store(true, Ordering::Release);
+        drop(q);
         let _ = self.waker.wake();
     }
 
@@ -289,6 +294,7 @@ pub(crate) fn spawn(config: Config, sink: Sink) -> io::Result<Arc<Shared>> {
         }),
         waker,
         poisoned: AtomicBool::new(false),
+        closing_now: AtomicBool::new(false),
         attempts: Mutex::new(HashMap::new()),
     });
     let (internal_tx, internal_rx) = mpsc::channel();
@@ -546,6 +552,14 @@ impl Worker {
             out: &mut self.out,
             registry: self.poll.registry(),
         };
+        // An explicit close, of the attempt or the instance, wins over a deadline that passes
+        // while the thread gets to it: the reason is `local`.
+        if a.flags.close.load(Ordering::Acquire) {
+            return a.close(&mut ctx, Reason::Local, "closed by the caller");
+        }
+        if self.shared.closing_now.load(Ordering::Acquire) {
+            return a.close(&mut ctx, Reason::Local, "the instance closed");
+        }
         if a.expire(&mut ctx) {
             return;
         }

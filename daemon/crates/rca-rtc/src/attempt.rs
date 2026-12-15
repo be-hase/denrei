@@ -142,6 +142,10 @@ pub(crate) struct Attempt {
     rtc_timeout: Instant,
     local_ice: (String, String, [u8; 32]),
     remote: Vec<Compact>,
+    /// The peer's password, for the integrity of its responses.
+    remote_pwd: Option<String>,
+    /// Every remote address str0m has sent to, peer-reflexive ones included.
+    str0m_dests: HashSet<SocketAddr>,
     /// Remote addresses whose candidates str0m was told to drop.
     forgotten: HashSet<SocketAddr>,
     remote_applied: bool,
@@ -218,6 +222,8 @@ impl Attempt {
             rtc_timeout: now,
             local_ice: (creds.ufrag, creds.pass, fp),
             remote: Vec::new(),
+            remote_pwd: None,
+            str0m_dests: HashSet::new(),
             forgotten: HashSet::new(),
             remote_applied: false,
             gather_until: Some(now + GATHER_LIMIT),
@@ -424,10 +430,23 @@ impl Attempt {
         if !(self.allow_any_class || wire::is_signaled_ip(mapped.ip())) {
             return true;
         }
-        let s = &mut self.socks[sock];
-        if s.answered {
+        if self.socks[sock].answered {
             return true;
         }
+        // A mapping counts only while gathering lasts, by the clock when it is applied, not
+        // when this step began. (Between this check and the end of the step, a few
+        // microseconds can still pass; that is the residual window.)
+        let now = ctx.now.max(Instant::now());
+        match self.gather_until {
+            Some(until) if now < until => {}
+            Some(_) => {
+                ctx.now = now;
+                self.gather_step(ctx);
+                return true;
+            }
+            None => return true,
+        }
+        let s = &mut self.socks[sock];
         s.answered = true;
         s.srflx_server = Some(from);
         if mapped != s.local {
@@ -473,6 +492,7 @@ impl Attempt {
         self.remote_applied = true;
         self.keepalive_at = None;
         let device = self.role == Role::Device;
+        self.remote_pwd = Some(ice.pwd.clone());
         let mut api = self.rtc.direct_api();
         api.set_remote_ice_credentials(IceCreds {
             ufrag: ice.ufrag.clone(),
@@ -543,12 +563,18 @@ impl Attempt {
             },
         );
         if let Some((kind, _)) = stun::header(data) {
-            // str0m's agent checks the username and MESSAGE-INTEGRITY of a request or
-            // response here. What it accepts validates the tuple for DTLS.
             if !self.rtc.accepts(&input) {
                 return;
             }
-            if kind == stun::BINDING_REQUEST || kind == stun::BINDING_SUCCESS {
+            // `accepts` takes any STUN from the nominated remote address without checking
+            // it, so the tuple for DTLS is validated by our own check: MESSAGE-INTEGRITY with
+            // our password for a request, the peer's for a success response, and FINGERPRINT.
+            let key = match kind {
+                stun::BINDING_REQUEST => Some(self.local_ice.1.as_str()),
+                stun::BINDING_SUCCESS => self.remote_pwd.as_deref(),
+                _ => None,
+            };
+            if key.is_some_and(|k| stun::verify(data, k.as_bytes())) {
                 self.guard.authenticated(local, from);
             }
         }
@@ -600,7 +626,11 @@ impl Attempt {
         let Some(i) = self.socks.iter().position(|s| s.local == src && !s.dead) else {
             return;
         };
-        match self.guard.outbound(src, dst, data, ctx.now, ctx.budget) {
+        // The budget counts each datagram at the time it is sent.
+        match self
+            .guard
+            .outbound(src, dst, data, Instant::now(), ctx.budget)
+        {
             Verdict::Send => {}
             Verdict::Drop(_) => return,
             Verdict::TooManyPairs => {
@@ -610,12 +640,13 @@ impl Attempt {
         if stun::header(data).is_none() && stun::is_dtls(data) {
             self.last_dtls = Some((src, dst));
         }
+        self.str0m_dests.insert(dst);
         self.send_raw(ctx, i, dst, data);
     }
 
     /// The gatherer's own requests: under the budget, not str0m's pairs.
     fn send_stun(&mut self, ctx: &mut Ctx, sock: usize, to: SocketAddr, data: &[u8]) {
-        if self.socks[sock].dead || !ctx.budget.allow(to.ip(), ctx.now) {
+        if self.socks[sock].dead || !ctx.budget.allow(to.ip(), Instant::now()) {
             return;
         }
         self.send_raw(ctx, sock, to, data);
@@ -667,7 +698,7 @@ impl Attempt {
     /// reach it, str0m drops its candidate and every pair toward it, so ICE moves on at once
     /// instead of waiting for those checks to time out.
     fn forget_if_unreachable(&mut self, to: SocketAddr) {
-        if self.forgotten.contains(&to) {
+        if self.forgotten.contains(&to) || !self.str0m_dests.contains(&to) {
             return;
         }
         let mut family = self
@@ -685,10 +716,18 @@ impl Attempt {
             return;
         }
         self.forgotten.insert(to);
-        for c in self.remote.iter().filter(|c| c.addr == to) {
-            self.rtc
-                .direct_api()
-                .invalidate_candidate(&remote_candidate(c));
+        // By address, whatever the candidate came from: signaled, or peer-reflexive as str0m
+        // learned it. str0m matches a candidate by address, base, related address, type and
+        // protocol, which these rebuild for each type; a peer-reflexive one it would learn
+        // again from a later check is refused, since its address was discarded.
+        for kind in [
+            CandidateKind::Host,
+            CandidateKind::ServerReflexive,
+            CandidateKind::PeerReflexive,
+        ] {
+            let c =
+                Candidate::from_parts("0".into(), 1, Protocol::Udp, 1, to, kind, None, None, None);
+            self.rtc.direct_api().invalidate_candidate(&c);
         }
     }
 
@@ -712,7 +751,7 @@ impl Attempt {
             api.invalidate_candidate(&c);
         }
         // The sockets left may now have failed some destination between them.
-        let remotes: Vec<SocketAddr> = self.remote.iter().map(|c| c.addr).collect();
+        let remotes: Vec<SocketAddr> = self.str0m_dests.iter().copied().collect();
         for to in remotes {
             self.forget_if_unreachable(to);
         }
@@ -730,7 +769,19 @@ impl Attempt {
     fn on_event(&mut self, ctx: &mut Ctx, e: str0m::Event) {
         use str0m::Event as E;
         // Deadlines hold at the time of processing: a channel that opens after `open_by`, or a
-        // path back after the reconnect limit, comes too late.
+        // path back after the reconnect limit, comes too late. For the events that would open
+        // the channel or clear the limit, the clock is read again here rather than taken from
+        // the start of the step. (Between this check and the end of the step, a few
+        // microseconds can still pass; that is the residual window.)
+        if matches!(
+            e,
+            E::ChannelOpen(..)
+                | E::IceConnectionStateChange(
+                    IceConnectionState::Connected | IceConnectionState::Completed
+                )
+        ) {
+            ctx.now = ctx.now.max(Instant::now());
+        }
         if self.expire(ctx) {
             return;
         }
@@ -990,6 +1041,30 @@ impl Attempt {
     #[cfg(test)]
     pub fn test_forgotten(&self, to: SocketAddr) -> bool {
         self.forgotten.contains(&to)
+    }
+
+    /// Marks `to` failed on socket `sock` and counts 5 failed sends toward it.
+    #[cfg(test)]
+    pub fn test_fail_destination(&mut self, ctx: &mut Ctx, sock: usize, to: SocketAddr) {
+        self.socks[sock].failed.insert(to, ctx.now);
+        for _ in 0..MAX_SEND_FAILURES {
+            self.send_failed(ctx, sock, to);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn test_validated(&self, sock: usize, from: SocketAddr) -> bool {
+        self.guard.test_validated(self.socks[sock].local, from)
+    }
+
+    #[cfg(test)]
+    pub fn test_local_ufrag(&self) -> &str {
+        &self.local_ice.0
+    }
+
+    #[cfg(test)]
+    pub fn test_nominated(&self) -> Option<(SocketAddr, SocketAddr)> {
+        self.last_dtls
     }
 }
 

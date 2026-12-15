@@ -1034,8 +1034,7 @@ fn no_event_before_begin_returns_even_when_it_stalls() {
     // The attempt closes at once (its deadline is now), while `begin` takes 1.5 s to return.
     let p = published.clone();
     let a = rtc
-        .shared()
-        .begin(Role::Device, Duration::ZERO, move |_| {
+        .begin_with(Role::Device, Duration::ZERO, move |_| {
             std::thread::sleep(Duration::from_millis(1500));
             p.store(true, Ordering::SeqCst);
         })
@@ -1050,4 +1049,271 @@ fn no_event_before_begin_returns_even_when_it_stalls() {
         }
     ));
     assert!(!early.load(Ordering::SeqCst));
+}
+
+/// The device's attempt socket of each family, by index.
+fn socket_of(side: &Side, a: AttemptId, v6: bool) -> usize {
+    let (tx, rx) = std::sync::mpsc::channel();
+    side.rtc
+        .shared()
+        .probe(move |w| {
+            let att = w.attempts.get(&a).unwrap();
+            let _ = tx.send(att.socks.iter().position(|s| s.local.is_ipv6() == v6));
+        })
+        .unwrap();
+    rx.recv_timeout(WAIT).unwrap().unwrap()
+}
+
+#[test]
+fn a_forged_check_from_the_nominated_address_validates_nothing() {
+    let (mut dev, mut host) = pair(test_config(), test_config());
+    let (d, _h) = connect(&mut dev, &mut host);
+    let (tx, rx) = std::sync::mpsc::channel();
+    dev.rtc
+        .shared()
+        .probe(move |w| {
+            w.with_attempt(d, |att, ctx| {
+                let (local, remote) = att.test_nominated().unwrap();
+                let a = att.socks.iter().position(|s| s.local == local).unwrap();
+                let b = 1 - a;
+                // From the nominated address, on the other socket: str0m's `accepts` takes it
+                // without a look at its integrity, which is wrong.
+                // A well-formed check (USERNAME, PRIORITY, ICE-CONTROLLED) with the wrong key.
+                let user = format!("{}:abcd", att.test_local_ufrag());
+                let forged = crate::stun::signed(
+                    crate::stun::BINDING_REQUEST,
+                    crate::stun::random_txid(),
+                    &[
+                        (0x0006, user.as_bytes()),
+                        (0x0024, &0x6e00_01ffu32.to_be_bytes()),
+                        (0x8029, &[1, 2, 3, 4, 5, 6, 7, 8]),
+                    ],
+                    b"not the password",
+                );
+                att.input(ctx, b, remote, &forged);
+                let alert = [21u8, 0xfe, 0xfd, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 2, 40];
+                att.input(ctx, b, remote, &alert);
+                let _ = tx.send((att.test_validated(a, remote), att.test_validated(b, remote)));
+            })
+        })
+        .unwrap();
+    assert_eq!(rx.recv_timeout(WAIT).unwrap(), (true, false));
+    dev.rtc.send(d, b"still open".to_vec()).unwrap();
+    dev.wait(d, |k| matches!(k, EventKind::Written(1)).then_some(()));
+}
+
+#[test]
+fn a_mapping_after_the_gathering_limit_is_ignored() {
+    let server = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let addr = server.local_addr().unwrap();
+    let mut cfg = test_config();
+    cfg.stun = vec![crate::StunServer::parse(&format!("stun:{addr}")).unwrap()];
+    let mut dev = Side::new(cfg);
+    let a = dev.rtc.begin(Role::Device, WAIT).unwrap();
+    let mut buf = [0u8; 1500];
+    let (n, _) = server.recv_from(&mut buf).unwrap();
+    let (_, txid) = crate::stun::header(&buf[..n]).unwrap();
+    let v4 = socket_of(&dev, a, false);
+    // The answer arrives in time for the step, but is applied after the 2 s limit.
+    dev.rtc
+        .shared()
+        .probe(move |w| {
+            w.with_attempt(a, |att, ctx| {
+                ctx.now += Duration::from_secs(3);
+                let answer = crate::stun::binding_success(txid, "8.8.4.4:4242".parse().unwrap());
+                att.input(ctx, v4, addr, &answer);
+            })
+        })
+        .unwrap();
+    let ice = dev.gathered(a);
+    assert!(
+        ice.candidates.iter().all(|c| c.ends_with(" host")),
+        "{:?}",
+        ice.candidates
+    );
+}
+
+#[test]
+fn deadlines_use_the_clock_of_the_event() {
+    use str0m::IceConnectionState::{Connected, Disconnected};
+    // The step starts before `open_by`; the channel opens after it.
+    let mut dev = Side::new(test_config());
+    let silent = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = silent.local_addr().unwrap().port();
+    let ice = Ice {
+        ufrag: "abcd".into(),
+        pwd: "abcdefghijklmnopqrstuv".into(),
+        fingerprint: [1; 32],
+        candidates: vec![format!("1 1 2130706431 127.0.0.1 {port} host")],
+    };
+    let a = dev
+        .rtc
+        .begin(Role::Device, Duration::from_millis(1500))
+        .unwrap();
+    dev.gathered(a);
+    dev.rtc.apply_remote(a, &ice, WAIT).unwrap();
+    dev.rtc
+        .shared()
+        .probe(move |w| {
+            w.with_attempt(a, |att, ctx| {
+                let chan = att.test_rtc().1.unwrap();
+                std::thread::sleep(Duration::from_millis(1700));
+                att.test_event(ctx, str0m::Event::ChannelOpen(chan, "rca/1".into()));
+            })
+        })
+        .unwrap();
+    let seen = events_until_closed(&mut dev, a);
+    assert!(
+        matches!(
+            seen.as_slice(),
+            [EventKind::Closed {
+                reason: Reason::NotConnected,
+                ..
+            }]
+        ),
+        "{seen:?}"
+    );
+    // The step starts before the reconnect limit; the path comes back after it.
+    let (mut dev, mut host) = pair(test_config(), test_config());
+    let (d, _h) = connect(&mut dev, &mut host);
+    dev.rtc
+        .shared()
+        .probe(move |w| {
+            w.with_attempt(d, |att, ctx| {
+                let start = ctx.now;
+                ctx.now = start.checked_sub(Duration::from_millis(9800)).unwrap();
+                att.test_event(ctx, str0m::Event::IceConnectionStateChange(Disconnected));
+                ctx.now = start;
+                std::thread::sleep(Duration::from_millis(400));
+                att.test_event(ctx, str0m::Event::IceConnectionStateChange(Connected));
+            })
+        })
+        .unwrap();
+    assert_eq!(dev.closed(d).0, Reason::Disconnected);
+}
+
+#[test]
+fn a_failed_peer_reflexive_destination_leaves_str0m() {
+    // A STUN server that answers keeps the IPv4 socket's other destination working.
+    let server = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let saddr = server.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 1500];
+        while let Ok((n, from)) = server.recv_from(&mut buf) {
+            if let Some((_, id)) = crate::stun::header(&buf[..n]) {
+                let mapped: SocketAddr = "8.8.4.4:4242".parse().unwrap();
+                let _ = server.send_to(&crate::stun::binding_success(id, mapped), from);
+            }
+        }
+    });
+    let mut cfg = test_config();
+    cfg.stun = vec![crate::StunServer::parse(&format!("stun:{saddr}")).unwrap()];
+    let mut dev = Side::new(cfg);
+    let a = dev
+        .rtc
+        .begin(Role::Device, Duration::from_secs(30))
+        .unwrap();
+    let offer = dev.gathered(a);
+    let peer = Ice {
+        ufrag: "abcd".into(),
+        pwd: "abcdefghijklmnopqrstuv".into(),
+        fingerprint: [1; 32],
+        candidates: vec![],
+    };
+    dev.rtc
+        .apply_remote(a, &peer, Duration::from_secs(30))
+        .unwrap();
+    // A check from an address the peer never signaled: str0m learns it as peer-reflexive and
+    // checks it in turn.
+    let target = offer
+        .usable_candidates(true)
+        .into_iter()
+        .find(|c| c.addr.is_ipv4() && c.kind == rca_proto::rtc::CandidateType::Host)
+        .unwrap()
+        .addr;
+    let prflx = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let paddr = prflx.local_addr().unwrap();
+    let user = format!("{}:abcd", offer.ufrag);
+    let check = crate::stun::signed(
+        crate::stun::BINDING_REQUEST,
+        crate::stun::random_txid(),
+        &[
+            (0x0006, user.as_bytes()),
+            (0x0024, &0x6e00_01ffu32.to_be_bytes()),
+            (0x8029, &[1, 2, 3, 4, 5, 6, 7, 8]),
+        ],
+        offer.pwd.as_bytes(),
+    );
+    prflx.send_to(&check, target).unwrap();
+    prflx
+        .set_read_timeout(Some(Duration::from_millis(100)))
+        .unwrap();
+    let mut buf = [0u8; 1500];
+    let t = Instant::now();
+    let mut checked = false;
+    while !checked && t.elapsed() < Duration::from_secs(3) {
+        if let Ok((n, _)) = prflx.recv_from(&mut buf) {
+            checked = crate::stun::header(&buf[..n])
+                .is_some_and(|(k, _)| k == crate::stun::BINDING_REQUEST);
+        }
+    }
+    assert!(checked, "str0m checks the peer-reflexive address");
+    let v4 = socket_of(&dev, a, false);
+    let (tx, rx) = std::sync::mpsc::channel();
+    dev.rtc
+        .shared()
+        .probe(move |w| {
+            w.with_attempt(a, |att, ctx| {
+                att.test_fail_destination(ctx, v4, paddr);
+                let _ = tx.send((att.socks[v4].dead, att.test_forgotten(paddr)));
+            })
+        })
+        .unwrap();
+    assert_eq!(rx.recv_timeout(WAIT).unwrap(), (false, true));
+    // In flight before the probe, at most.
+    std::thread::sleep(Duration::from_millis(100));
+    while prflx.recv_from(&mut buf).is_ok() {}
+    // str0m has dropped the pair: no more checks, not even the once-a-second retry.
+    let t = Instant::now();
+    let mut more = 0;
+    while t.elapsed() < Duration::from_secs(3) {
+        if prflx.recv_from(&mut buf).is_ok() {
+            more += 1;
+        }
+    }
+    assert_eq!(more, 0);
+    dev.rtc.close(a).unwrap();
+}
+
+#[test]
+fn an_explicit_close_wins_over_a_deadline() {
+    // The thread is busy past `open_by` while the caller closes the attempt, then frees the
+    // instance with another attempt still pending: both end with `local`.
+    let mut dev = Side::new(test_config());
+    let a = dev
+        .rtc
+        .begin(Role::Device, Duration::from_millis(500))
+        .unwrap();
+    let b = dev
+        .rtc
+        .begin(Role::Device, Duration::from_millis(500))
+        .unwrap();
+    dev.gathered(a);
+    dev.gathered(b);
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    dev.rtc
+        .shared()
+        .probe(move |_| {
+            let _ = go_rx.recv_timeout(WAIT);
+        })
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(700));
+    dev.rtc.close(a).unwrap();
+    dev.rtc.shared().shutdown();
+    go_tx.send(()).unwrap();
+    assert_eq!(
+        dev.closed(a),
+        (Reason::Local, "closed by the caller".into())
+    );
+    assert_eq!(dev.closed(b), (Reason::Local, "the instance closed".into()));
 }

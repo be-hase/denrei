@@ -144,10 +144,28 @@ impl Rtc {
         &self.shared
     }
 
-    /// Starts an attempt and returns its id, before any event for it. The attempt closes with
-    /// `not_connected` unless its channel opens within `open_within`.
+    /// Starts an attempt and returns its id. The attempt closes with `not_connected` unless its
+    /// channel opens within `open_within`.
+    ///
+    /// The id is published as the call returns: the instance's thread may deliver an event for
+    /// it a moment before the calling thread has the return value. That is invisible to a
+    /// caller that reads [`Rtc::new`]'s channel on the same thread; a caller whose sink or
+    /// reader runs elsewhere and routes events by id uses [`Rtc::begin_with`], which hands
+    /// over the id before any event.
     pub fn begin(&self, role: Role, open_within: Duration) -> Result<AttemptId, Error> {
-        self.shared.begin(role, open_within, |_| {})
+        self.begin_with(role, open_within, |_| {})
+    }
+
+    /// [`Rtc::begin`], handing the id to `publish` first: no event for the attempt reaches the
+    /// sink until `publish` has returned, as the C ABI's `out_attempt` is written first.
+    /// `publish` runs on the calling thread, under no lock of the instance.
+    pub fn begin_with(
+        &self,
+        role: Role,
+        open_within: Duration,
+        publish: impl FnOnce(AttemptId),
+    ) -> Result<AttemptId, Error> {
+        self.shared.begin(role, open_within, publish)
     }
 
     /// Applies the peer's `ice` (checked against the limits of 05-protocol) and starts ICE,
