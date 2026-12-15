@@ -44,6 +44,8 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 const DIFF_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long reading a Codex rollout for its sandbox may take.
 const SANDBOX_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long a transcript read for a hook may take.
+const TRANSCRIPT_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -333,6 +335,15 @@ async fn read_sandbox(path: Option<String>) -> Option<SandboxReading> {
     Some((path, sandbox))
 }
 
+/// Reads the transcript a hook needs, off the engine lock and bounded in time (a read
+/// that doesn't finish mirrors nothing this time).
+async fn read_transcript(
+    want: Option<crate::transcript::Want>,
+) -> Option<crate::transcript::Reading> {
+    let work = tokio::task::spawn_blocking(move || want.map(crate::transcript::Want::read));
+    timeout(TRANSCRIPT_TIMEOUT, work).await.ok()?.ok()?
+}
+
 async fn handle(
     stream: UnixStream,
     engine: SharedEngine,
@@ -355,8 +366,15 @@ async fn handle(
             input,
         } => {
             let (diff, diff_token) = edit_diff(&engine, agent, &event, &input).await;
-            let wanted = lock(&engine).sandbox_wanted(agent, &event, &input);
-            let sandbox = read_sandbox(wanted).await;
+            let (wanted, want_transcript) = {
+                let e = lock(&engine);
+                (
+                    e.sandbox_wanted(agent, &event, &input),
+                    e.transcript_wanted(agent, &event, &input),
+                )
+            };
+            let (sandbox, transcript) =
+                tokio::join!(read_sandbox(wanted), read_transcript(want_transcript));
             let reply = lock(&engine).hook(HookCall {
                 agent,
                 event,
@@ -364,6 +382,7 @@ async fn handle(
                 diff,
                 diff_token,
                 sandbox,
+                transcript,
             });
             handle_hook(reply, &engine, &mut lines, &mut wr).await
         }
@@ -532,27 +551,13 @@ async fn perm_wait(
         deadline,
         ..
     } = p;
-    loop {
+    let output = loop {
         tokio::select! {
-            outcome = &mut rx => {
-                let mut output = outcome.ok().map(|o| permission_output(&o));
-                if output.as_ref().is_some_and(is_allow) {
-                    // Codex: the sandbox is read again before an allow reaches the agent.
-                    let recheck = lock(engine).sandbox_recheck(&sid);
-                    if recheck.is_some() {
-                        let reading = read_sandbox(recheck).await;
-                        if !lock(engine).allow_still_safe(&sid, reading) {
-                            output = None;
-                        }
-                    }
-                }
-                return result(wr, output).await;
-            }
+            outcome = &mut rx => break outcome.ok().map(|o| permission_output(&o)),
             _ = sleep_until(deadline.into()) => {
                 lock(engine).approval_wait_ended(&sid, key, CloseReason::Timeout);
                 // A decision may have landed just before the timeout was handled.
-                let output = rx.try_recv().ok().map(|o| permission_output(&o));
-                return result(wr, output).await;
+                break rx.try_recv().ok().map(|o| permission_output(&o));
             }
             line = lines.next() => {
                 if !matches!(line, Ok(Some(_))) {
@@ -561,7 +566,18 @@ async fn perm_wait(
                 }
             }
         }
-    }
+    };
+    // Codex: a device's allow reaches the agent only if the sandbox, read once more, holds.
+    let gate = lock(engine).allow_gate(&sid, key);
+    let output = match gate {
+        Some(rollout) if output.as_ref().is_some_and(is_allow) => {
+            let reading = read_sandbox(rollout).await;
+            let ok = lock(engine).finish_allow(&sid, key, reading);
+            output.filter(|_| ok)
+        }
+        _ => output,
+    };
+    result(wr, output).await
 }
 
 fn is_allow(output: &Value) -> bool {

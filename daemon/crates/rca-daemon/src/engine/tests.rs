@@ -17,14 +17,21 @@ fn input(extra: Value) -> Value {
     v
 }
 
+/// Runs a hook as the control socket does, reading the transcript first if the engine
+/// wants it.
 fn hook(e: &mut Engine, event: &str, extra: Value) -> HookReply {
+    let input = input(extra);
+    let transcript = e
+        .transcript_wanted(Agent::Claude, event, &input)
+        .map(transcript::Want::read);
     e.hook(HookCall {
         agent: Agent::Claude,
         event: event.into(),
-        input: input(extra),
+        input,
         diff: None,
         diff_token: None,
         sandbox: None,
+        transcript,
     })
 }
 
@@ -872,3 +879,97 @@ fn a_push_token_stored_with_a_seq_reads_the_same() {
 }
 
 mod codex;
+
+#[test]
+fn the_transcript_is_read_outside_the_engine() {
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.jsonl");
+    let at = path.to_str().unwrap().to_owned();
+    let said = |t: &str| json!({"type": "assistant", "message": {"content": [{"type": "text", "text": t}]}});
+    let mut f = std::fs::File::create(&path).unwrap();
+    writeln!(
+        f,
+        "{}",
+        json!({"type": "user", "message": {"content": "earlier"}})
+    )
+    .unwrap();
+    writeln!(f, "{}", said("before rc on")).unwrap();
+    let mut e = engine();
+    let mut events = e.subscribe();
+    let on = input(json!({"prompt": "/rca:on", "transcript_path": at}));
+    // rc on shows the last exchange from a read the caller did, and mirrors only what follows.
+    assert_eq!(
+        e.transcript_wanted(Agent::Claude, "UserPromptSubmit", &on),
+        Some(transcript::Want::Start { path: at.clone() })
+    );
+    hook(
+        &mut e,
+        "UserPromptSubmit",
+        json!({"prompt": "/rca:on", "transcript_path": at}),
+    );
+    let evs = drain(&mut events);
+    assert!(evs.iter().any(|b| matches!(b,
+        EventBody::SessionConnected { last_prompt: Some(p), last_reply: Some(r), .. }
+            if p == "earlier" && r == "before rc on")));
+    hook(&mut e, "Stop", json!({"last_assistant_message": "on"}));
+    drain(&mut events);
+
+    writeln!(f, "{}", said("working on it")).unwrap();
+    let tool = input(json!({"tool_name": "Bash", "tool_input": {"command": "ls"}}));
+    let stale = e
+        .transcript_wanted(Agent::Claude, "PreToolUse", &tool)
+        .unwrap()
+        .read();
+    hook(
+        &mut e,
+        "PreToolUse",
+        json!({"tool_name": "Bash", "tool_input": {"command": "ls"}}),
+    );
+    let texts = |evs: &[EventBody]| -> Vec<String> {
+        evs.iter()
+            .filter_map(|b| match b {
+                EventBody::MessageAssistant { markdown, .. } => Some(markdown.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(texts(&drain(&mut events)), vec!["working on it"]);
+    // A read from before another hook's read is dropped, not mirrored twice.
+    e.hook(HookCall {
+        agent: Agent::Claude,
+        event: "PostToolUse".into(),
+        input: tool,
+        diff: None,
+        diff_token: None,
+        sandbox: None,
+        transcript: Some(stale),
+    });
+    assert!(texts(&drain(&mut events)).is_empty());
+
+    // Without a read (it took too long), rc on mirrors from the end the next hook finds.
+    let mut e = engine();
+    let mut events = e.subscribe();
+    e.hook(HookCall {
+        agent: Agent::Claude,
+        event: "UserPromptSubmit".into(),
+        input: on,
+        diff: None,
+        diff_token: None,
+        sandbox: None,
+        transcript: None,
+    });
+    hook(&mut e, "Stop", json!({"last_assistant_message": "on"}));
+    hook(
+        &mut e,
+        "PreToolUse",
+        json!({"tool_name": "Bash", "tool_input": {"command": "ls"}}),
+    );
+    writeln!(f, "{}", said("after")).unwrap();
+    hook(
+        &mut e,
+        "PreToolUse",
+        json!({"tool_name": "Bash", "tool_input": {"command": "ls"}}),
+    );
+    assert_eq!(texts(&drain(&mut events)), vec!["after"]);
+}

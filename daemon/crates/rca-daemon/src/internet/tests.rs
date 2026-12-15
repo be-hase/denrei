@@ -137,6 +137,19 @@ fn ice(seed: u8) -> Ice {
     }
 }
 
+/// Waits (within `WAIT`) for `cond`, which the attempts' own task makes true: a fixed
+/// sleep would race it on a loaded machine.
+async fn until(what: &str, mut cond: impl FnMut() -> bool) {
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while !cond() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
 fn random16() -> [u8; 16] {
     let mut a = [0u8; 16];
     OsRng.fill_bytes(&mut a);
@@ -182,6 +195,21 @@ impl Harness {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Something of attempt `id`, if it is still there.
+    fn attempt<T>(&self, id: AttemptId, f: impl FnOnce(&Attempt) -> T) -> Option<T> {
+        self.i.state().attempts.get(&id).map(f)
+    }
+
+    /// Waits until the rtc stand-in was told to close `id` (the calls before it are taken).
+    async fn closed(&self, id: AttemptId) {
+        let mut seen = Vec::new();
+        until("the attempt to be closed", || {
+            seen.extend(self.calls());
+            seen.contains(&Call::Close(id))
+        })
+        .await;
     }
 
     fn event(&self, id: AttemptId, kind: EventKind) {
@@ -331,8 +359,7 @@ async fn an_offer_is_answered_and_the_channel_runs_on_the_data_channel() {
 
     // The attempt closes: so does the channel, and later offers for it are dropped.
     h.rtc.close(*id);
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(h.i.status().attempts, 0);
+    until("the attempt to go", || h.i.status().attempts == 0).await;
     let again = h.offer(attempt, &ice(1), json!({}));
     h.send(&d, &again).await;
     assert!(h.begun().is_empty());
@@ -371,7 +398,10 @@ async fn a_repeated_offer_gets_the_cached_answer_and_other_ice_is_dropped() {
 
     // Once the channel is open, a repeat gets nothing.
     h.event(id, EventKind::Open("host".into()));
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    until("the channel to open", || {
+        h.attempt(id, |a| a.open) == Some(true)
+    })
+    .await;
     h.send(&d, &h.offer(attempt, &ice(1), json!({}))).await;
     h.no_push().await;
     assert!(h.calls().is_empty());
@@ -395,7 +425,7 @@ async fn an_attempt_stays_done_for_as_long_as_its_offer() {
     let answer = h.pushes(&d, 1).await.remove(0).1;
     assert_eq!(answer["expires"], expires);
     h.rtc.close(id);
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    until("the attempt to go", || h.attempt(id, |_| ()).is_none()).await;
     h.calls();
     h.fx.advance(120);
     h.send(&d, &h.offer(attempt, &ice(1), json!({"expires": expires})))
@@ -469,7 +499,7 @@ async fn offers_per_device_and_open_attempts_are_limited() {
     // A minute later the first device may offer again, once an attempt has closed.
     h.fx.advance(60);
     h.rtc.close(100);
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    until("the attempt to go", || h.attempt(100, |_| ()).is_none()).await;
     h.calls();
     h.send(&devices[0], &h.offer(random16(), &ice(1), json!({})))
         .await;
@@ -519,7 +549,7 @@ async fn the_reply_of_an_offer_that_is_dropped_is_not_kept() {
     h.send(&d, &h.offer(attempt, &ice(2), with_reply.clone()))
         .await;
     h.rtc.close(100);
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    until("the attempt to go", || h.attempt(100, |_| ()).is_none()).await;
     h.send(&d, &h.offer(attempt, &ice(1), with_reply.clone()))
         .await;
     assert_eq!(h.fx.e().device_address(&d.rec.id, "ios", h.fx.now()), had);
@@ -552,7 +582,10 @@ async fn a_refused_answer_leaves_the_attempt_to_a_repeat() {
         .answer(|path, _| (path == "/v1/push").then(|| (410, None, json!({"error": "gone"}))));
     h.event(id, EventKind::Gathered(ice(200).to_json()));
     assert_eq!(h.pushes(&d, 1).await.len(), 1);
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    until("the refusal to be noted", || {
+        h.attempt(id, |a| a.undelivered.is_some()) == Some(true)
+    })
+    .await;
     assert!(h.calls().is_empty(), "the attempt stays");
     assert_eq!(h.fx.e().device_address(&d.rec.id, "ios", h.fx.now()), None);
 
@@ -565,9 +598,11 @@ async fn a_refused_answer_leaves_the_attempt_to_a_repeat() {
     let answer = pushes.iter().find(|(_, m)| m["t"] == "rtc.answer").unwrap();
     assert_eq!(answer.0.address_sig, reply.sig);
     h.event(id, EventKind::Open("host".into()));
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    until("the channel to open", || {
+        h.i.status().last.map(|l| l.result) == Some("connected")
+    })
+    .await;
     assert!(!h.calls().contains(&Call::Close(id)));
-    assert_eq!(h.i.status().last.map(|l| l.result), Some("connected"));
 }
 
 #[tokio::test]
@@ -608,11 +643,14 @@ async fn an_attempt_whose_answer_never_got_through_says_why() {
     h.fx.gw
         .answer(|path, _| (path == "/v1/push").then(|| (502, None, json!({"error": "apns"}))));
     h.event(id, EventKind::Gathered(ice(200).to_json()));
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    until("the refusal to be noted", || {
+        h.attempt(id, |a| a.undelivered.is_some()) == Some(true)
+    })
+    .await;
     assert!(h.calls().is_empty(), "the attempt lives to its deadline");
     // Its deadline passes.
     h.rtc.close(id);
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    until("the attempt to go", || h.attempt(id, |_| ()).is_none()).await;
     let last = h.i.status().last.unwrap();
     assert_eq!(last.result, "failed");
     assert!(last.reason.unwrap().starts_with("gateway"));
@@ -634,8 +672,7 @@ async fn m1_of_another_device_closes_the_attempt() {
     h.event(id, EventKind::Frame(m1));
     let (_, refusal) = h.frame().await;
     assert!(hs.finish(&refusal, DeviceAuth::Key(&other.sign)).is_err());
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert!(h.calls().contains(&Call::Close(id)));
+    h.closed(id).await;
 }
 
 #[tokio::test]
@@ -665,8 +702,7 @@ async fn revoking_a_device_closes_its_attempts() {
         (Some("rtc.reject"), Some("revoked"))
     );
     assert_eq!(reject["attempt"], b64(&pending));
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    assert_eq!(h.i.status().attempts, 0);
+    until("the attempts to go", || h.i.status().attempts == 0).await;
     // Its offers are ignored from now on.
     h.send(&d, &h.offer(random16(), &ice(1), json!({}))).await;
     assert!(h.begun().is_empty());
@@ -917,8 +953,10 @@ async fn the_ticket_has_one_reservation_released_only_by_its_attempt() {
     assert!(!h.fx.pairing.release(&t, second, &key));
     assert!(!h.fx.pairing.release(&t, attempt, b"another key"));
     h.rtc.close(id);
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    assert_eq!(h.fx.pairing.reservation(&t), None);
+    until("the reservation to be released", || {
+        h.fx.pairing.reservation(&t).is_none()
+    })
+    .await;
     assert!(h.fx.pairing.open_ticket().is_some());
     // That attempt is done: offering it again is dropped. A new attempt may reserve.
     h.send(&p.d, &p.offer(&h, &t, attempt, &ice(1))).await;
@@ -961,8 +999,7 @@ async fn a_pairing_channel_must_use_the_offers_keys() {
     h.event(id, EventKind::Frame(m1));
     let (_, refusal) = h.frame().await;
     assert!(hs.finish(&refusal, DeviceAuth::Ticket(&t)).is_err());
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert!(h.calls().contains(&Call::Close(id)));
+    h.closed(id).await;
     assert!(!h.fx.pairing.is_claimed(&t));
     assert_eq!(h.fx.pairing.reservation(&t), None);
 }

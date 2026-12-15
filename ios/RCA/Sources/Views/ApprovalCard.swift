@@ -37,7 +37,7 @@ struct ApprovalCard: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 6) {
                         if let cwd = approval.cwd {
-                            let elsewhere = projectDir.map { !$0.isEmpty && $0 != cwd } ?? false
+                            let elsewhere = approval.runsOutside(projectDir)
                             Label(elsewhere ? "Runs outside the project, in \(cwd)" : "In \(cwd)",
                                   systemImage: elsewhere ? "exclamationmark.triangle.fill" : "folder")
                                 .font(elsewhere ? .footnote.bold() : .caption)

@@ -45,6 +45,8 @@ pub struct HookCall {
     pub diff_token: Option<DiffToken>,
     /// Codex: the sandbox read from the rollout `sandbox_wanted` named, outside the lock.
     pub sandbox: Option<SandboxReading>,
+    /// The transcript read `transcript_wanted` asked for, outside the lock.
+    pub transcript: Option<transcript::Reading>,
 }
 
 /// A rollout path and the sandbox read from it.
@@ -130,6 +132,8 @@ struct Waiter {
     deadline: Instant,
     /// The instruction handed to this waiter and not yet acknowledged.
     delivering: Option<String>,
+    /// The turn whose `Stop` hook waits (Codex names it).
+    turn: Option<String>,
 }
 
 struct Approval {
@@ -150,6 +154,17 @@ struct Approval {
     wait_until: i64,
     device_open: bool,
     tx: Option<oneshot::Sender<PermOutcome>>,
+}
+
+/// Codex: a device's allow on its way to the waiting hook. It counts (is recorded and
+/// shown as decided) only once the sandbox, read right before the hand-over, still holds.
+struct Allowing {
+    key: u64,
+    n: i64,
+    rc_epoch: i64,
+    rec: ApprovalRec,
+    resolution: ApprovalResolution,
+    by: String,
 }
 
 struct InflightTool {
@@ -176,6 +191,8 @@ pub struct Session {
     rollout: Option<String>,
     /// Codex: the sandbox last read from a rollout, off the engine lock.
     sandbox: Option<SandboxReading>,
+    /// Codex: allows from devices awaiting the final sandbox check (`finish_allow`).
+    allowing: Vec<Allowing>,
 }
 
 impl Session {
@@ -193,6 +210,7 @@ impl Session {
             sent: None,
             rollout,
             sandbox: None,
+            allowing: Vec::new(),
         }
     }
 
@@ -261,6 +279,8 @@ pub struct Engine {
     handled_commands: HashMap<String, String>,
     /// Codex: the sandbox read for the hook being handled.
     hook_sandbox: Option<SandboxReading>,
+    /// The transcript read for the current hook (`HookCall::transcript`).
+    hook_transcript: Option<transcript::Reading>,
     clients: usize,
     /// The last write to the database failed. Device commands are refused until a write
     /// succeeds again, so nothing is acknowledged that a restart would forget.
@@ -456,6 +476,7 @@ impl Engine {
             next_id: 1,
             handled_commands: HashMap::new(),
             hook_sandbox: None,
+            hook_transcript: None,
             clients: 0,
             store_failed: false,
             stopped: false,
@@ -969,11 +990,24 @@ impl Engine {
         let Some(s) = self.sessions.get_mut(sid) else {
             return;
         };
-        let Some(path) = s.rec.transcript_path.clone() else {
+        // Read outside the lock before the hook; one that no longer fits (another hook read
+        // meanwhile) is left for the next hook.
+        let read = match self.hook_transcript.take() {
+            Some(transcript::Reading::New {
+                path,
+                offset,
+                texts,
+                end,
+            }) if s.rec.transcript_path.as_ref() == Some(&path)
+                && s.rec.transcript_offset == offset =>
+            {
+                Some((texts, end))
+            }
+            _ => None,
+        };
+        let Some((mut texts, offset)) = read else {
             return;
         };
-        let (mut texts, offset) =
-            transcript::read_new_assistant_texts(&path, s.rec.transcript_offset);
         s.rec.transcript_offset = offset;
         self.dirty.insert(sid.to_owned());
         if s.on_turn {
@@ -1018,7 +1052,9 @@ impl Engine {
             mut diff,
             diff_token,
             sandbox,
+            transcript,
         } = call;
+        self.hook_transcript = transcript;
         let Some(sid) = session_key(agent, &input) else {
             return HookReply::Done(None);
         };
@@ -1029,19 +1065,29 @@ impl Engine {
         }
         if self.sessions.contains_key(&sid) {
             self.touch(&sid);
-            // Codex: the sandbox is read from the rollout the latest hook named.
-            if agent == Agent::Codex
-                && let Some(s) = self.sessions.get_mut(&sid)
-            {
-                s.rollout = s_str(&input, "transcript_path").map(str::to_owned);
-                if sandbox.is_some() {
-                    s.sandbox = sandbox.clone();
+            // A late hook from an earlier turn reports an old mode and rollout, and an
+            // interrupt of an earlier turn is ignored before it changes anything.
+            let stale = self.is_stale_hook(&sid, &input)
+                || (event == "Interrupt" && self.is_stale_interrupt(&sid, &input));
+            if stale {
+                if event == "Interrupt" {
+                    return HookReply::Done(None);
                 }
-            }
-            // Any current hook can be the first to report a switch to an unsafe mode. A late
-            // hook from an earlier turn reports an old mode.
-            if !self.is_stale_hook(&sid, &input) {
-                self.check_unsafe(&sid, &input);
+            } else {
+                // Codex: the sandbox is read from the rollout the latest hook named.
+                if agent == Agent::Codex
+                    && let Some(s) = self.sessions.get_mut(&sid)
+                {
+                    s.rollout = s_str(&input, "transcript_path").map(str::to_owned);
+                    if sandbox.is_some() {
+                        s.sandbox = sandbox.clone();
+                    }
+                }
+                // Any current hook can be the first to report a switch to an unsafe mode, or
+                // (Codex) a sandbox that is off or can't be verified.
+                if !self.check_unsafe(&sid, &input) && event != "SessionEnd" {
+                    self.drop_unsafe_codex(&sid);
+                }
             }
         }
         self.hook_sandbox = sandbox;
@@ -1146,6 +1192,30 @@ impl Engine {
         s_str(input, "transcript_path").map(str::to_owned)
     }
 
+    /// The transcript read a hook needs, for the caller to do off the lock and hand to
+    /// `hook` (as `HookCall::transcript`): what `rca on` shows, or the text a connected
+    /// session appended since the last read.
+    pub fn transcript_wanted(
+        &self,
+        agent: Agent,
+        event: &str,
+        input: &Value,
+    ) -> Option<transcript::Want> {
+        if parse_rca_command(agent, event, input) == Some(RcaCommand::On) {
+            let path = s_str(input, "transcript_path")?.to_owned();
+            return Some(transcript::Want::Start { path });
+        }
+        let sid = session_key(agent, input)?;
+        let s = self.sessions.get(&sid)?;
+        if !self.rc_is_on(&sid) {
+            return None;
+        }
+        Some(transcript::Want::New {
+            path: s.rec.transcript_path.clone()?,
+            offset: s.rec.transcript_offset,
+        })
+    }
+
     /// Codex: the rollout to read again right before an instruction or an allow is handed
     /// over (see `note_sandbox`).
     pub fn sandbox_recheck(&self, sid: &str) -> Option<String> {
@@ -1222,32 +1292,91 @@ impl Engine {
         }
     }
 
-    /// Codex: the final check before an allow from a device reaches the waiting hook, with
-    /// the sandbox just read. Returns false (and turns rc off) when it must not.
-    pub fn allow_still_safe(&mut self, sid: &str, reading: Option<SandboxReading>) -> bool {
+    /// Codex: the rollout to read right before a device's allow reaches the hook waiting
+    /// with `key`, or `None` when no allow awaits that check (`finish_allow`).
+    pub fn allow_gate(&self, sid: &str, key: u64) -> Option<Option<String>> {
+        let s = self.sessions.get(sid)?;
+        s.allowing
+            .iter()
+            .any(|a| a.key == key)
+            .then(|| s.rollout.clone())
+    }
+
+    /// Codex: the final check of a device's allow, with the sandbox just read. It goes to
+    /// the hook only while rc is still on from the same `rc on`, and the sandbox still
+    /// holds; then it is recorded and shown as decided. Otherwise the request is handed back
+    /// to the PC (and rc turned off if the sandbox is off or can't be verified). Returns
+    /// whether the allow may be handed over.
+    pub fn finish_allow(&mut self, sid: &str, key: u64, reading: Option<SandboxReading>) -> bool {
+        let Some(s) = self.sessions.get_mut(sid) else {
+            return false;
+        };
+        let Some(pos) = s.allowing.iter().position(|a| a.key == key) else {
+            return false;
+        };
+        let a = s.allowing.remove(pos);
         if let Some(r) = reading {
             self.note_sandbox(sid, r);
         }
-        let off = self.drop_unsafe_codex(sid);
+        let current = self.rc_is_on(sid) && self.sessions[sid].rec.rc_epoch == a.rc_epoch;
+        let ok = current && !self.drop_unsafe_codex(sid);
+        if ok {
+            self.ops.push(StoreOp::Approval(a.rec));
+            self.emit(
+                sid,
+                EventBody::ApprovalResolved {
+                    n: a.n,
+                    decision: a.resolution,
+                    by: Some(a.by),
+                },
+            );
+        } else {
+            self.hand_back_allow(sid, a);
+        }
         self.commit();
-        !off
+        ok
+    }
+
+    /// An allow that didn't reach the hook: the PC decides.
+    fn hand_back_allow(&mut self, sid: &str, a: Allowing) {
+        let rec = ApprovalRec {
+            status: "pending",
+            decided_by: None,
+            decision: None,
+            reason: None,
+            ..a.rec
+        };
+        self.ops.push(StoreOp::Approval(rec));
+        self.emit(
+            sid,
+            EventBody::ApprovalResolved {
+                n: a.n,
+                decision: ApprovalResolution::HandedBack,
+                by: None,
+            },
+        );
     }
 
     /// The first hook after an unsynced period tells the daemon what the agent is doing.
-    fn resync_running(&mut self, sid: &str) {
+    fn resync_running(&mut self, sid: &str, input: &Value) {
         let Some(s) = self.sessions.get_mut(sid) else {
             return;
+        };
+        // Codex names the turn in every hook; Claude Code only when a prompt is submitted.
+        let seen = match s.rec.agent {
+            Agent::Codex => prompt_id(input),
+            Agent::Claude => None,
         };
         if s.rec.synced {
             if s.rec.turn == TurnState::Idle {
                 // A turn we didn't see start (for example input queued at the PC during a wait).
-                s.rec.turn_prompt_id = None;
+                s.rec.turn_prompt_id = seen;
                 self.set_turn(sid, TurnState::Running, Some(Origin::Pc));
             }
             return;
         }
         s.rec.synced = true;
-        s.rec.turn_prompt_id = None;
+        s.rec.turn_prompt_id = seen;
         self.dirty.insert(sid.to_owned());
         let state = if s.rec.turn == TurnState::Stopping {
             TurnState::Stopping
@@ -1455,11 +1584,19 @@ impl Engine {
         s.rec.last_active_at = now;
         s.inflight.clear();
         s.on_turn = true;
-        let (last_prompt, last_reply) = match &transcript_path {
-            Some(p) => transcript::last_exchange(p),
-            None => (None, None),
+        // Read outside the lock before the hook. Without that read, mirroring starts from
+        // the end of the transcript as the next hook finds it.
+        let (last_prompt, last_reply, offset) = match self.hook_transcript.take() {
+            Some(transcript::Reading::Start {
+                path,
+                prompt,
+                reply,
+                len,
+            }) if transcript_path.as_ref() == Some(&path) => (prompt, reply, len),
+            _ => (None, None, transcript::FROM_THE_END),
         };
-        s.rec.transcript_offset = transcript_path.as_deref().map(transcript::len).unwrap_or(0);
+        let s = self.sessions.get_mut(sid).expect("checked");
+        s.rec.transcript_offset = offset;
         s.rollout = transcript_path.clone();
         s.sandbox = reading;
         s.rec.transcript_path = transcript_path;
@@ -1539,7 +1676,7 @@ impl Engine {
             return None;
         }
         self.hook_seen(sid);
-        self.resync_running(sid);
+        self.resync_running(sid, input);
         self.pull_transcript(sid, None);
         let name = s_str(input, "tool_name").unwrap_or("").to_owned();
         let tool_input = input.get("tool_input").cloned().unwrap_or(Value::Null);
@@ -1580,7 +1717,7 @@ impl Engine {
         let rc = self.rc_is_on(sid);
         if rc {
             self.hook_seen(sid);
-            self.resync_running(sid);
+            self.resync_running(sid, input);
         }
         let tool_use_id = s_str(input, "tool_use_id").map(str::to_owned);
         let name = s_str(input, "tool_name").unwrap_or("").to_owned();
@@ -1654,7 +1791,7 @@ impl Engine {
             return HookReply::Done(None);
         }
         self.hook_seen(sid);
-        self.resync_running(sid);
+        self.resync_running(sid, input);
         let agent = self.sessions[sid].rec.agent;
         let tool = s_str(input, "tool_name").unwrap_or("").to_owned();
         let tool_input = input.get("tool_input").cloned().unwrap_or(Value::Null);
@@ -1779,6 +1916,15 @@ impl Engine {
         let Some(s) = self.sessions.get_mut(sid) else {
             return;
         };
+        if reason == CloseReason::HookLost
+            && let Some(pos) = s.allowing.iter().position(|a| a.key == key)
+        {
+            // A device's allow never reached the hook.
+            let a = s.allowing.remove(pos);
+            self.hand_back_allow(sid, a);
+            self.commit();
+            return;
+        }
         let Some(pos) = s.approvals.iter().position(|a| a.key == key) else {
             return;
         };
@@ -1867,6 +2013,7 @@ impl Engine {
             tx,
             deadline,
             delivering: None,
+            turn: prompt_id(input),
         });
         match self.take_for_delivery(sid) {
             Some(d) => HookReply::Deliver(d),
@@ -1969,13 +2116,13 @@ impl Engine {
             }
             return None;
         }
-        s.waiter = None;
+        let turn = s.waiter.take().and_then(|w| w.turn);
         let p = s.queue.pop_front().expect("checked");
         s.rec.delivery_command_id = Some(p.command_id.clone());
         // Codex may still drop a Stop hook's continuation (another hook can end the turn), so
         // it is only sent until a later hook shows Codex went on with it (`settle_sent`).
         let state = if s.rec.agent == Agent::Codex {
-            s.sent = Some((p.clone(), s.rec.turn_prompt_id.clone()));
+            s.sent = Some((p.clone(), turn));
             PromptState::Sent
         } else {
             PromptState::Delivered
@@ -2008,11 +2155,12 @@ impl Engine {
     }
 
     /// Codex: whether an instruction sent through the `Stop` hook was taken up, from the next
-    /// hook of the session. A tool hook or a `PermissionRequest` of the same turn, or a
-    /// `Stop` with `stop_hook_active`, shows Codex continued with it: delivered. A new turn,
-    /// a `Stop` without `stop_hook_active`, or the end of the session shows it didn't:
-    /// discarded. Anything else (more input for the same turn) settles nothing yet, and an
-    /// `Interrupt` leaves it unknown (`on_interrupt`).
+    /// hooks of the session. A tool hook or a `PermissionRequest` of the turn whose `Stop`
+    /// hook took it, or that turn's next `Stop` with `stop_hook_active`, shows Codex
+    /// continued with it: delivered. Input that starts another turn, that turn's `Stop`
+    /// without `stop_hook_active`, or the end of the session shows it didn't: discarded.
+    /// Hooks of other turns (a late one from an earlier turn) and more input for the same
+    /// turn settle nothing, and an `Interrupt` leaves it unknown (`on_interrupt`).
     fn settle_sent(&mut self, sid: &str, event: &str, input: &Value) {
         let Some(s) = self.sessions.get_mut(sid) else {
             return;
@@ -2024,10 +2172,11 @@ impl Engine {
         let same_turn = turn.is_none() || pid.is_none() || pid == *turn;
         let continued = input.get("stop_hook_active").and_then(Value::as_bool) == Some(true);
         let delivered = match event {
-            "PreToolUse" | "PostToolUse" | "PermissionRequest" => same_turn,
-            "Stop" if continued => same_turn,
-            "Stop" | "SessionEnd" => false,
+            "SessionEnd" => false,
             "UserPromptSubmit" if !same_turn => false,
+            _ if !same_turn => return,
+            "PreToolUse" | "PostToolUse" | "PermissionRequest" => true,
+            "Stop" => continued,
             _ => return,
         };
         let (p, _) = s.sent.take().expect("checked");
@@ -2109,16 +2258,27 @@ impl Engine {
         }
     }
 
+    /// Codex runs the `Interrupt` hook after the turn is detached, so a newer turn may
+    /// already be running: an interrupt applies only to its own turn.
+    fn is_stale_interrupt(&self, sid: &str, input: &Value) -> bool {
+        let Some(s) = self.sessions.get(sid) else {
+            return false;
+        };
+        let stale = matches!(
+            (prompt_id(input), s.rec.turn_prompt_id.as_ref()),
+            (Some(pid), Some(cur)) if pid != *cur
+        );
+        if stale {
+            tracing::debug!(sid, "ignored an interrupt of an earlier turn");
+        }
+        stale
+    }
+
     fn on_interrupt(&mut self, sid: &str, input: &Value) {
         let Some(s) = self.sessions.get(sid) else {
             return;
         };
-        // Codex runs the hook after the turn is detached, so a newer turn may already be
-        // running: an interrupt applies only to its own turn.
-        if let (Some(pid), Some(cur)) = (prompt_id(input), s.rec.turn_prompt_id.as_ref())
-            && pid != *cur
-        {
-            tracing::debug!(sid, "ignored an interrupt of an earlier turn");
+        if self.is_stale_interrupt(sid, input) {
             return;
         }
         let was_stopping = s.rec.turn == TurnState::Stopping;
@@ -2708,20 +2868,33 @@ impl Engine {
             .ok()
             .and_then(|v| v.as_str().map(str::to_owned));
         rec.reason = reason;
-        self.ops.push(StoreOp::Approval(rec));
         let resolution = match applied {
             Decision::Allow => ApprovalResolution::Allow,
             Decision::AllowSession => ApprovalResolution::AllowSession,
             Decision::Deny => ApprovalResolution::Deny,
         };
-        self.emit(
-            sid,
-            EventBody::ApprovalResolved {
+        if agent == Agent::Codex && !self.cfg.allow_unsafe_modes && applied != Decision::Deny {
+            // Recorded once the sandbox is read again right before the hand-over.
+            let s = self.sessions.get_mut(sid).expect("checked");
+            s.allowing.push(Allowing {
+                key: a.key,
                 n,
-                decision: resolution,
-                by: Some(device.to_owned()),
-            },
-        );
+                rc_epoch: s.rec.rc_epoch,
+                rec,
+                resolution,
+                by: device.to_owned(),
+            });
+        } else {
+            self.ops.push(StoreOp::Approval(rec));
+            self.emit(
+                sid,
+                EventBody::ApprovalResolved {
+                    n,
+                    decision: resolution,
+                    by: Some(device.to_owned()),
+                },
+            );
+        }
         self.show_next_approval(sid);
         self.refresh_turn(sid);
         CommandResult::ok(id, message)

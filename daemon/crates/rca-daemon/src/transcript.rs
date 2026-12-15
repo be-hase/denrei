@@ -9,6 +9,64 @@ use serde_json::Value;
 
 const TAIL_WINDOW: u64 = 2 * 1024 * 1024;
 
+/// An offset past any file: the next read starts from the file's end (see
+/// [`read_new_assistant_texts`]). Kept within `i64` for the store.
+pub const FROM_THE_END: u64 = i64::MAX as u64;
+
+/// A transcript read the engine wants for a hook, done outside its lock
+/// (docs/spec/02-agent-adapters.md).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Want {
+    /// Assistant text appended after `offset`.
+    New { path: String, offset: u64 },
+    /// What `rca on` shows, and where mirroring starts.
+    Start { path: String },
+}
+
+/// The result of a [`Want`], for `HookCall::transcript`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reading {
+    New {
+        path: String,
+        offset: u64,
+        texts: Vec<String>,
+        end: u64,
+    },
+    Start {
+        path: String,
+        prompt: Option<String>,
+        reply: Option<String>,
+        len: u64,
+    },
+}
+
+impl Want {
+    /// Blocking file I/O: call it off the engine lock.
+    pub fn read(self) -> Reading {
+        match self {
+            Want::New { path, offset } => {
+                let (texts, end) = read_new_assistant_texts(&path, offset);
+                Reading::New {
+                    path,
+                    offset,
+                    texts,
+                    end,
+                }
+            }
+            Want::Start { path } => {
+                let len = len(&path);
+                let (prompt, reply) = last_exchange(&path);
+                Reading::Start {
+                    path,
+                    prompt,
+                    reply,
+                    len,
+                }
+            }
+        }
+    }
+}
+
 /// Current length of the file, used as the starting offset when a session connects.
 pub fn len(path: &str) -> u64 {
     crate::util::open_regular(path)

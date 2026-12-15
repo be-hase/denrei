@@ -67,19 +67,22 @@ class Daemon:
         self.log_path = os.path.join(work, "daemon.log")
         self.log = open(self.log_path, "w")
         self.proc = subprocess.Popen([rca, "daemon"], env=self.env, stdout=self.log, stderr=self.log)
+        # Stopped again if anything (a signal included) ends the wait for it to start.
+        try:
+            self.addr = self._started()
+        except BaseException:
+            self.stop()
+            raise
+
+    def _started(self):
         for _ in range(50):
             time.sleep(0.2)
             m = re.search(r"local path listening.*port=(\d+)", self.log_text())
             if m:
-                break
+                return f"127.0.0.1:{m.group(1)}"
             if self.proc.poll() is not None:
                 break
-        else:
-            m = None
-        if not m:
-            self.stop()
-            raise SystemExit("the local path did not start:\n" + self.log_text())
-        self.addr = f"127.0.0.1:{m.group(1)}"
+        raise SystemExit("the local path did not start:\n" + self.log_text())
 
     def run(self, args, **kw):
         kw.setdefault("timeout", 60)

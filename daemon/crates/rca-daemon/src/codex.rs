@@ -38,8 +38,10 @@ pub fn sandbox(path: &str) -> Sandbox {
     };
     let len = meta.len();
     let floor = len.saturating_sub(TAIL);
-    // Read backwards until a complete `turn_context` line turns up.
+    // Read backwards until a complete `turn_context` line turns up. A last line without its
+    // newline may still be being written: it is left out.
     let mut end = len;
+    let mut last = true;
     let mut carry: Vec<u8> = Vec::new();
     while end > floor {
         let start = end.saturating_sub(CHUNK).max(floor);
@@ -48,6 +50,18 @@ pub fn sandbox(path: &str) -> Sandbox {
             return unknown("the rollout can't be read");
         }
         chunk.extend_from_slice(&carry);
+        if std::mem::take(&mut last) && chunk.last() != Some(&b'\n') {
+            match chunk.iter().rposition(|&b| b == b'\n') {
+                Some(i) => chunk.truncate(i + 1),
+                None if start == floor => return unknown("the rollout records no turn yet"),
+                None => {
+                    // All of this piece belongs to the unfinished line.
+                    last = true;
+                    end = start;
+                    continue;
+                }
+            }
+        }
         // The first line may be cut at `start`, unless the file starts there.
         let (complete, rest) = match (start == 0, chunk.iter().position(|&b| b == b'\n')) {
             (true, _) => (&chunk[..], &[][..]),
@@ -63,15 +77,29 @@ pub fn sandbox(path: &str) -> Sandbox {
     unknown("the rollout records no turn yet")
 }
 
+/// The sandbox of the newest `turn_context` in `text` (complete lines). A newest candidate
+/// that doesn't parse, or has no payload, can't be verified: an older one doesn't stand in.
 fn latest_turn_context(text: &[u8]) -> Option<Sandbox> {
-    String::from_utf8_lossy(text)
+    for line in String::from_utf8_lossy(text)
         .lines()
         .rev()
         // A cheap filter before parsing: most lines are other items.
         .filter(|l| l.contains("\"turn_context\""))
-        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-        .find(|v| v.get("type").and_then(Value::as_str) == Some("turn_context"))
-        .and_then(|v| v.get("payload").map(of_turn_context))
+    {
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            return Some(Sandbox::Unknown(
+                "the latest turn_context can't be parsed".into(),
+            ));
+        };
+        if v.get("type").and_then(Value::as_str) != Some("turn_context") {
+            continue;
+        }
+        return Some(match v.get("payload") {
+            Some(tc) => of_turn_context(tc),
+            None => Sandbox::Unknown("the latest turn_context has no payload".into()),
+        });
+    }
+    None
 }
 
 /// The rules of docs/spec/02-agent-adapters.md: `danger-full-access`, a disabled
@@ -97,6 +125,26 @@ pub fn of_turn_context(tc: &Value) -> Sandbox {
     if policy.is_none() && profile.is_none() && file_system.is_none() {
         return Sandbox::Unknown("the latest turn records no sandbox settings".into());
     }
+    // Only settings known to keep a sandbox count as one; anything else (an external
+    // sandbox Codex can't vouch for, a value from a newer Codex) can't be verified.
+    let profile_fs = s("/permission_profile/file_system/type");
+    let known = [
+        (
+            "sandbox_policy",
+            policy.is_none_or(|p| matches!(p, "workspace-write" | "read-only")),
+        ),
+        (
+            "permission_profile",
+            profile.is_none_or(|p| p == "managed" && profile_fs.is_none_or(|f| f == "restricted")),
+        ),
+        (
+            "file_system_sandbox_policy",
+            file_system.is_none_or(|k| k == "restricted"),
+        ),
+    ];
+    if let Some((field, _)) = known.iter().find(|(_, ok)| !ok) {
+        return Sandbox::Unknown(format!("the latest turn's {field} isn't one rca knows"));
+    }
     Sandbox::Safe
 }
 
@@ -113,6 +161,11 @@ pub fn skill_link(prompt: &str) -> Option<(String, String)> {
     }
     let name = target.strip_suffix("/SKILL.md")?.rsplit_once("/skills/")?.1;
     if name.is_empty() || name.contains('/') {
+        return None;
+    }
+    // A label that names a skill (`$rca:off`) must name this one.
+    let named = label.trim().trim_start_matches('$');
+    if named.contains(':') && named != format!("rca:{name}") {
         return None;
     }
     Some((name.to_owned(), target.to_owned()))
@@ -178,6 +231,27 @@ mod tests {
             of_turn_context(&json!({"cwd": "/w"})),
             Sandbox::Unknown(_)
         ));
+        // Only settings known to keep a sandbox count as one.
+        for (pointer, value) in [
+            ("/sandbox_policy", json!({"type": "external-sandbox"})),
+            ("/permission_profile", json!({"type": "external"})),
+            (
+                "/permission_profile/file_system",
+                json!({"type": "sandboxed-later"}),
+            ),
+            ("/file_system_sandbox_policy", json!({"kind": "other"})),
+        ] {
+            let mut tc = workspace_write();
+            *tc.pointer_mut(pointer).unwrap() = value;
+            assert!(
+                matches!(of_turn_context(&tc), Sandbox::Unknown(_)),
+                "{pointer}"
+            );
+        }
+        assert_eq!(
+            of_turn_context(&json!({"sandbox_policy": {"type": "read-only"}})),
+            Sandbox::Safe
+        );
         // A sign of no sandbox counts even when the other fields are missing.
         assert!(matches!(
             of_turn_context(&json!({"file_system_sandbox_policy": {"kind": "unrestricted"}})),
@@ -213,6 +287,16 @@ mod tests {
         // A line cut short at the end doesn't hide the complete one before it.
         write!(f, r#"{{"type":"turn_context","payload":{{"sandbox_po"#).unwrap();
         assert_eq!(sandbox(path), Sandbox::Safe);
+        // One longer than a piece read at a time, too.
+        write!(f, "{}", "y".repeat(300 * 1024)).unwrap();
+        assert_eq!(sandbox(path), Sandbox::Safe);
+        // A complete newest one that can't be parsed isn't stood in for by an older one.
+        writeln!(f).unwrap();
+        assert!(matches!(sandbox(path), Sandbox::Unknown(_)));
+        writeln!(f, "{tc}").unwrap();
+        assert_eq!(sandbox(path), Sandbox::Safe);
+        writeln!(f, r#"{{"type":"turn_context"}}"#).unwrap();
+        assert!(matches!(sandbox(path), Sandbox::Unknown(_)));
     }
 
     #[test]
@@ -257,6 +341,7 @@ mod tests {
             ))
         );
         assert!(skill_link(&format!(" {link}\n")).is_some());
+        assert!(skill_link("[on](/w/skills/on/SKILL.md)").is_some());
         // Exactly one link to an absolute SKILL.md path, and nothing else.
         for not in [
             "[$rca:status](x)",
@@ -266,6 +351,9 @@ mod tests {
             "[a](/x/skills/on/SKILL.md) [b](/y/skills/on/SKILL.md)",
             "[on](/w/skills/on/SKILL.md) and more",
             "[on](/w/skills//SKILL.md)",
+            // A label that names another skill than the file.
+            "[$rca:off](/w/skills/on/SKILL.md)",
+            "[$other:on](/w/skills/on/SKILL.md)",
         ] {
             assert_eq!(skill_link(not), None, "{not}");
         }

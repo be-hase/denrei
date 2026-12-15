@@ -634,6 +634,18 @@ struct PairResponse: Decodable, Sendable {
     }
 }
 
+extension Event.ApprovalRequest {
+    /// Whether the request runs in a directory outside `projectDir` (the session's), by the
+    /// paths' components: a subdirectory of the project is inside it. Paths are compared as
+    /// written, so a symlink into the project still counts as outside.
+    public func runsOutside(_ projectDir: String?) -> Bool {
+        guard let cwd, let projectDir, !projectDir.isEmpty else { return false }
+        let parts = { (p: String) in URL(fileURLWithPath: p).standardizedFileURL.pathComponents }
+        let dir = parts(projectDir), here = parts(cwd)
+        return !(here.count >= dir.count && Array(here.prefix(dir.count)) == dir)
+    }
+}
+
 // MARK: - Helpers
 
 /// UUID version 7 (RFC 9562): a 48-bit Unix time in ms, then random bits. Used for command ids.

@@ -118,7 +118,7 @@ Replays are rejected by `command_id` de-duplication and a 10-minute window on `s
 rca refuses sessions that would run device instructions without any check:
 
 - Claude Code: `permission_mode` is `bypassPermissions`.
-- Codex: the approval policy is `never` (it arrives as `bypassPermissions`), or the sandbox is off according to the rollout's latest `turn_context` (`danger-full-access`, a disabled profile, or unrestricted file-system access), or the sandbox can't be verified at all: the session has no rollout (`--ephemeral`), or it can't be read or records no sandbox settings ([02](02-agent-adapters.md#codex)). This check fails closed. It is repeated right before an instruction or a device's allow reaches Codex.
+- Codex: the approval policy is `never` (it arrives as `bypassPermissions`), or the sandbox is off according to the rollout's latest `turn_context` (`danger-full-access`, a disabled profile, or unrestricted file-system access), or the sandbox can't be verified at all: the session has no rollout (`--ephemeral`), or it can't be read, records no sandbox settings, or records ones rca doesn't know ([02](02-agent-adapters.md#codex)). This check fails closed: only settings known to keep a sandbox pass. It runs on every hook of a connected session and is repeated right before an instruction or a device's allow reaches Codex; an allow that fails it is handed back to the PC, not recorded as allowed.
 
 rc on is refused for such sessions, and a session that switches into such a mode while connected is set to rc off. `allowUnsafeModes = true` in the config disables this check; `rca doctor` reports it. Modes such as `acceptEdits` and `auto` are allowed. Within their scope, device instructions run without asking.
 

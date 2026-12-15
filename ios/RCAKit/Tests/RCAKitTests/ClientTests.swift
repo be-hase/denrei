@@ -260,6 +260,12 @@ import Testing
         else { Issue.record("approval.requested"); return }
         #expect(a.n == 4 && a.options == [.allow, .deny, "maybe"] && a.command == "ls" && a.displayable)
         #expect(a.cwd == "/Users/u/work")
+        #expect(!a.runsOutside("/Users/u/work") && !a.runsOutside("/Users/u/work/") && !a.runsOutside("/Users/u"))
+        #expect(!a.runsOutside(nil) && !a.runsOutside(""))
+        #expect(a.runsOutside("/Users/u/work/app") && a.runsOutside("/Users/u/wor") && a.runsOutside("/Users/u/other"))
+        var b = a
+        b.cwd = "/Users/u/work/../other"
+        #expect(b.runsOutside("/Users/u/work"))
         #expect(a.digest == "d1")
         #expect(a.input == .object(["command": .string("ls"), "n": .array([.integer(1), .null])]))
         guard case .promptState("c1", .queued, nil, 2) = try event(#""kind":"prompt.state","command_id":"c1","state":"queued","position":2"#).body

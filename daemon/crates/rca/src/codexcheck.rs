@@ -27,7 +27,9 @@ const APP_SERVER_WAIT: Duration = Duration::from_secs(15);
 /// The binary the plugins' hook launchers run, searched for in their order
 /// (`plugins/*/bin/rca-hook`): fixed places first, then absolute `PATH` entries.
 pub fn launcher_target() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    // As the launcher does: only an absolute directory other than `/` counts.
+    let dir = |d: PathBuf| (d.is_absolute() && d.parent().is_some()).then_some(d);
+    let home = std::env::var_os("HOME").map(PathBuf::from).and_then(dir);
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Some(p) = std::env::var_os("RCA_BIN").filter(|p| !p.is_empty()) {
         candidates.push(p.into());
@@ -44,7 +46,11 @@ pub fn launcher_target() -> Option<PathBuf> {
         candidates.push(h.join(".cargo/bin/rca"));
     }
     if let Some(path) = std::env::var_os("PATH") {
-        candidates.extend(std::env::split_paths(&path).map(|d| d.join("rca")));
+        candidates.extend(
+            std::env::split_paths(&path)
+                .filter_map(dir)
+                .map(|d| d.join("rca")),
+        );
     }
     candidates
         .into_iter()

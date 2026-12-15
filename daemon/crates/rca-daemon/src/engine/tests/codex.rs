@@ -35,8 +35,8 @@ impl Lab {
         self.hook_with(e, name, json!({}))
     }
 
-    /// Runs a hook as the control socket does, reading the sandbox first if the engine
-    /// wants it.
+    /// Runs a hook as the control socket does, reading the sandbox and the transcript first
+    /// if the engine wants them.
     fn hook_with(&self, e: &mut Engine, name: &str, extra: Value) -> HookReply {
         let mut input = self.input(name);
         for (k, x) in extra.as_object().unwrap() {
@@ -46,6 +46,9 @@ impl Lab {
         let sandbox = e
             .sandbox_wanted(Agent::Codex, &event, &input)
             .map(|p| (p.clone(), crate::codex::sandbox(&p)));
+        let transcript = e
+            .transcript_wanted(Agent::Codex, &event, &input)
+            .map(crate::transcript::Want::read);
         e.hook(HookCall {
             agent: Agent::Codex,
             event,
@@ -53,6 +56,7 @@ impl Lab {
             diff: None,
             diff_token: None,
             sandbox,
+            transcript,
         })
     }
 
@@ -62,6 +66,16 @@ impl Lab {
             let reading = (p.clone(), crate::codex::sandbox(&p));
             e.note_sandbox(&self.sid, reading);
         }
+    }
+
+    /// The last check the control socket does before a device's allow reaches the hook
+    /// waiting with `key`: reads the rollout again, then asks the engine.
+    fn finish(&self, e: &mut Engine, key: u64) -> bool {
+        let rollout = e
+            .allow_gate(&self.sid, key)
+            .expect("an allow awaits the check");
+        let reading = rollout.map(|p| (p.clone(), crate::codex::sandbox(&p)));
+        e.finish_allow(&self.sid, key, reading)
     }
 
     /// Appends a turn whose `turn_context` carries `sandbox_policy`.
@@ -203,7 +217,14 @@ fn a_codex_session_end_to_end() {
         out["hookSpecificOutput"]["decision"],
         json!({"behavior": "allow"})
     );
-    assert!(e.allow_still_safe(&lab.sid, None));
+    // The allow counts once the sandbox, read again, still holds.
+    let evs = drain(&mut events);
+    assert!(
+        !evs.iter()
+            .any(|b| matches!(b, EventBody::ApprovalResolved { .. })),
+        "{evs:?}"
+    );
+    assert!(lab.finish(&mut e, p.key));
     let evs = drain(&mut events);
     assert!(evs.iter().any(|b| matches!(
         b,
@@ -295,10 +316,59 @@ fn an_interrupt_of_an_earlier_turn_is_ignored() {
     );
     assert!(p.rx.try_recv().is_err());
     assert_eq!(e.sessions[&lab.sid].approvals.len(), 1);
+    // Nor does one that reports an old mode: it changes nothing before it is ignored.
+    lab.hook_with(
+        &mut e,
+        "interrupt",
+        json!({"turn_id": "01a27870-0000-7000-8000-000000000009",
+               "permission_mode": "bypassPermissions",
+               "transcript_path": null}),
+    );
+    assert!(e.session(&lab.sid).unwrap().rc);
+    assert_eq!(e.sessions[&lab.sid].approvals.len(), 1);
     // Its own turn's interrupt does.
     lab.hook(&mut e, "interrupt");
     assert_eq!(e.session(&lab.sid).unwrap().turn, TurnState::Idle);
     assert!(e.sessions[&lab.sid].approvals.is_empty());
+}
+
+#[test]
+fn a_turn_picked_up_after_a_gap_is_known_by_its_id() {
+    let lab = Lab::new();
+    let mut e = engine();
+    let _w = lab.on_and_wait(&mut e);
+    // A turn started at the PC that the daemon didn't see start: its first hook names it.
+    let turn = json!({"turn_id": "01a27880-0000-7000-8000-000000000002"});
+    lab.hook_with(&mut e, "pre_tool_use_bash", turn.clone());
+    assert_eq!(e.session(&lab.sid).unwrap().turn, TurnState::Running);
+    // So an interrupt of the turn before it is still told apart.
+    lab.hook(&mut e, "interrupt");
+    assert_eq!(e.session(&lab.sid).unwrap().turn, TurnState::Running);
+    lab.hook_with(&mut e, "interrupt", turn);
+    assert_eq!(e.session(&lab.sid).unwrap().turn, TurnState::Idle);
+}
+
+#[test]
+fn a_late_hook_of_an_earlier_turn_settles_nothing() {
+    let lab = Lab::new();
+    let mut e = engine();
+    let mut events = e.subscribe();
+    let mut w = lab.on_and_wait(&mut e);
+    lab.deliver(&mut e, &mut w, "go on").unwrap();
+    drain(&mut events);
+    // A tool hook of another (earlier) turn arrives late: the instruction stays sent.
+    lab.hook_with(
+        &mut e,
+        "post_tool_use_bash",
+        json!({"turn_id": "01a27870-0000-7000-8000-000000000009"}),
+    );
+    assert_eq!(prompt_states(&drain(&mut events)), vec![]);
+    // The turn the Stop hook continued goes on with it.
+    lab.hook(&mut e, "pre_tool_use_bash");
+    assert_eq!(
+        prompt_states(&drain(&mut events)),
+        vec![PromptState::Delivered]
+    );
 }
 
 #[test]
@@ -457,11 +527,13 @@ fn a_session_whose_sandbox_becomes_unverifiable_is_turned_off() {
     let _w = lab.on_and_wait(&mut e);
     // A later hook names a rollout that can't be read.
     let missing = lab.dir.path().join("moved.jsonl");
+    // The first hook that shows it turns rc off, a tool hook as much as a request.
     lab.hook_with(
         &mut e,
         "pre_tool_use_bash",
         json!({"transcript_path": missing.to_str().unwrap()}),
     );
+    assert!(!e.session(&lab.sid).unwrap().rc);
     let r = lab.hook_with(
         &mut e,
         "permission_request",
@@ -469,7 +541,6 @@ fn a_session_whose_sandbox_becomes_unverifiable_is_turned_off() {
     );
     // Codex asks at the PC.
     assert_eq!(done(r), None);
-    assert!(!e.session(&lab.sid).unwrap().rc);
     let evs = drain(&mut events);
     assert!(evs.iter().any(|b| matches!(b,
         EventBody::Notice { code, text, .. }
@@ -546,16 +617,85 @@ fn the_last_check_before_an_allow_reads_the_rollout_again() {
     let mut w = lab.on_and_wait(&mut e);
     lab.deliver(&mut e, &mut w, "go").unwrap();
     lab.hook(&mut e, "pre_tool_use_bash");
-    let HookReply::PermWait(_p) = lab.hook(&mut e, "permission_request") else {
+    let HookReply::PermWait(p) = lab.hook(&mut e, "permission_request") else {
         panic!("expected an approval wait")
     };
+    let mut events = e.subscribe();
     assert!(lab.decide(&mut e, 1, Decision::Allow).ok);
     // The sandbox went away between the decision and the hook's answer.
     lab.new_turn_with(json!({"type": "danger-full-access"}));
-    let path = lab.rollout.to_str().unwrap().to_owned();
-    let reading = (path.clone(), crate::codex::sandbox(&path));
-    assert!(!e.allow_still_safe(&lab.sid, Some(reading)));
+    assert!(!lab.finish(&mut e, p.key));
     assert!(!e.session(&lab.sid).unwrap().rc);
+    // Not recorded as allowed: handed back to the PC.
+    let evs = drain(&mut events);
+    let resolved: Vec<_> = evs
+        .iter()
+        .filter_map(|b| match b {
+            EventBody::ApprovalResolved { decision, .. } => Some(*decision),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(resolved, vec![ApprovalResolution::HandedBack], "{evs:?}");
+}
+
+#[test]
+fn an_allow_counts_only_from_the_same_rc_on() {
+    for gone in [
+        "rc off and on",
+        "the hook went away",
+        "an ephemeral session",
+    ] {
+        let lab = Lab::new();
+        let mut e = engine();
+        let mut w = lab.on_and_wait(&mut e);
+        lab.deliver(&mut e, &mut w, "go").unwrap();
+        lab.hook(&mut e, "pre_tool_use_bash");
+        let HookReply::PermWait(p) = lab.hook(&mut e, "permission_request") else {
+            panic!("expected an approval wait")
+        };
+        assert!(lab.decide(&mut e, 1, Decision::Allow).ok);
+        let mut events = e.subscribe();
+        match gone {
+            "rc off and on" => {
+                let off = CommandOp::SessionRcOff { s: lab.sid.clone() };
+                assert!(e.command("dev", &cmd(off)).ok);
+                lab.hook(&mut e, "user_prompt_submit_on");
+                assert!(e.session(&lab.sid).unwrap().rc);
+                assert!(!lab.finish(&mut e, p.key), "{gone}");
+            }
+            "the hook went away" => {
+                e.approval_wait_ended(&lab.sid, p.key, CloseReason::HookLost);
+                assert_eq!(e.allow_gate(&lab.sid, p.key), None);
+            }
+            _ => {
+                // The rollout disappears: nothing to verify the sandbox from.
+                std::fs::remove_file(&lab.rollout).unwrap();
+                assert!(!lab.finish(&mut e, p.key), "{gone}");
+                assert!(!e.session(&lab.sid).unwrap().rc);
+            }
+        }
+        let evs = drain(&mut events);
+        assert!(
+            evs.iter().any(|b| matches!(
+                b,
+                EventBody::ApprovalResolved {
+                    decision: ApprovalResolution::HandedBack,
+                    ..
+                }
+            )),
+            "{gone}: {evs:?}"
+        );
+        assert!(
+            !evs.iter().any(|b| matches!(
+                b,
+                EventBody::ApprovalResolved {
+                    decision: ApprovalResolution::Allow,
+                    ..
+                }
+            )),
+            "{gone}: {evs:?}"
+        );
+    }
 }
 
 #[test]

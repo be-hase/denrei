@@ -84,8 +84,7 @@ def app_server(env, calls):
         proc.wait()
 
 
-def setup_codex(work, project):
-    home = os.path.join(work, "codex-home")
+def setup_codex(home, project):
     os.makedirs(home)
     source = os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")
     auth = os.path.join(source, "auth.json")
@@ -108,7 +107,6 @@ def setup_codex(work, project):
     edit = {"keyPath": "hooks.state", "value": state, "mergeStrategy": "upsert"}
     app_server(env, [("config/batchWrite", {"edits": [edit]})])
     print(f"installed the plugin and trusted its {len(hooks)} hooks")
-    return home
 
 
 def events(client, until, what, seconds=300):
@@ -129,10 +127,11 @@ def events(client, until, what, seconds=300):
 def main(work):
     project = os.path.join(work, "project")
     os.makedirs(project)
-    home = setup_codex(work, project)
-    daemon = Daemon(RCA, work)
-    codex = None
+    home = os.path.join(work, "codex-home")
+    daemon = client = codex = None
     try:
+        setup_codex(home, project)
+        daemon = Daemon(RCA, work)
         client = spawn([RCA, "dev-client", "--raw", "--history", "0"], daemon.env)
         # Connected before Codex starts, so the session's events reach it live.
         read_until(client, lambda l: l.startswith("connected to"), "the client to connect", 30)
@@ -182,13 +181,15 @@ def main(work):
         client.stdin.flush()
         client.wait(timeout=30)
     finally:
-        if codex is not None and codex.poll() is None:
-            codex.kill()
-            codex.wait()
+        for proc in (codex, client):
+            if proc is not None and proc.poll() is None:
+                proc.kill()
+                proc.wait()
         # The login copy goes as soon as Codex is done with it.
         with contextlib.suppress(FileNotFoundError):
             os.remove(os.path.join(home, "auth.json"))
-        daemon.stop()
+        if daemon is not None:
+            daemon.stop()
 
 
 if __name__ == "__main__":
