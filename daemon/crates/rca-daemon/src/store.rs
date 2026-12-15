@@ -26,6 +26,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0013_command_owner.sql"),
     include_str!("../migrations/0014_live_activities.sql"),
     include_str!("../migrations/0015_live_activity_ends.sql"),
+    include_str!("../migrations/0016_stops.sql"),
 ];
 
 /// The last diffs of a session's tools; its terms are those of the index `events_diffs`.
@@ -216,6 +217,8 @@ pub struct PromptRec {
     pub sent_at: i64,
     pub received_at: i64,
     pub state: PromptRowState,
+    /// Who sent it: a paired device's id, or `local:<name>` (in memory only, not stored).
+    pub owner: String,
 }
 
 #[derive(Debug, Clone)]
@@ -310,6 +313,12 @@ pub enum StoreOp {
         /// Who sent it: a paired device's id, or `local:<name>`.
         owner: String,
         result_json: String,
+    },
+    /// The latest stop `owner` sent to a session, by the device's clock (`sent_at`).
+    Stop {
+        session_id: String,
+        owner: String,
+        sent_at: i64,
     },
     /// A device's decision of approval `seq` is on its way to its hook (`true`), or that
     /// is over (`false`): taken, or corrected.
@@ -473,6 +482,18 @@ impl Store {
                         ],
                     )?;
                 }
+                StoreOp::Stop {
+                    session_id,
+                    owner,
+                    sent_at,
+                } => {
+                    tx.execute(
+                        "INSERT INTO stops (session_id, owner, sent_at) VALUES (?1, ?2, ?3)
+                         ON CONFLICT (session_id, owner) DO UPDATE
+                           SET sent_at = MAX(sent_at, excluded.sent_at)",
+                        params![session_id, owner, sent_at],
+                    )?;
+                }
                 StoreOp::Handoff {
                     session_id,
                     seq,
@@ -634,6 +655,15 @@ impl Store {
         )
     }
 
+    /// The latest stop each device sent to each session: (session, owner, `sent_at`).
+    pub fn stops(&self) -> rusqlite::Result<Vec<(String, String, i64)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT session_id, owner, sent_at FROM stops")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        rows.collect()
+    }
+
     pub fn queued_prompts(&self) -> rusqlite::Result<Vec<PromptRec>> {
         let mut stmt = self.conn.prepare(
             "SELECT command_id, session_id, device_id, text, attachments, sent_at, received_at
@@ -650,6 +680,7 @@ impl Store {
                 sent_at: r.get(5)?,
                 received_at: r.get(6)?,
                 state: PromptRowState::Queued,
+                owner: String::new(),
             })
         })?;
         rows.collect()
@@ -1443,6 +1474,7 @@ impl Store {
         )?;
         tx.execute("DELETE FROM alert_shown WHERE session_id = ?1", [id])?;
         tx.execute("DELETE FROM handoffs WHERE session_id = ?1", [id])?;
+        tx.execute("DELETE FROM stops WHERE session_id = ?1", [id])?;
         tx.execute("DELETE FROM events WHERE session_id = ?1", [id])?;
         tx.execute("DELETE FROM prompts WHERE session_id = ?1", [id])?;
         tx.execute("DELETE FROM approvals WHERE session_id = ?1", [id])?;

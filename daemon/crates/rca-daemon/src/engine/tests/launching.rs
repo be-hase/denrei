@@ -2118,3 +2118,56 @@ fn a_launch_s_images_go_with_its_first_instruction() {
     assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "allow");
     assert_eq!(e.attachments[&aid].rec.session_id.as_deref(), Some(LSID));
 }
+
+#[test]
+fn revoking_a_device_cancels_its_starting_launches_and_leaves_its_sessions() {
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    let d = crate::push::tests::Device::new("phone");
+    e.add_device(d.rec.clone()).unwrap();
+    let start = |e: &mut Engine, path: &str| {
+        let c = cmd(CommandOp::LaunchStart {
+            agent: Agent::Claude,
+            path: path.to_owned(),
+            worktree: false,
+            prompt: Some("go".into()),
+            attachments: vec![],
+        });
+        let reads = Engine::launch_reads_wanted(&c)
+            .map(|(agent, path)| crate::launch::read(agent, path.as_deref(), &lab.locations()));
+        e.set_launch_reads(reads);
+        launch_id(&e.device_command(&d.rec.name, &d.rec.id, &c))
+    };
+    // One bound and confirmed, one still starting, and one from another sender.
+    let bound = start(&mut e, &lab.repo);
+    assert_eq!(
+        done(claude_hook(
+            &mut e,
+            UUID,
+            "UserPromptSubmit",
+            json!({"prompt": launch_prompt(&bound)})
+        )),
+        confirmed()
+    );
+    e.launch_started(&bound, Some("b3372839".into()), None);
+    assert_eq!(e.launches[&bound].rec.state, LaunchState::Bound);
+    let starting = start(&mut e, &lab.plain);
+    e.launch_started(&starting, Some("abcd1234".into()), None);
+    let others = launch_id(&lab.start(&mut e, Agent::Claude, &lab.plain, "go"));
+    e.take_launch_actions();
+    e.revoke_device("phone").unwrap();
+    assert_eq!(e.launches[&starting].rec.state, LaunchState::Cancelled);
+    assert_eq!(
+        e.take_launch_actions(),
+        vec![Action::Stop {
+            id: starting.clone(),
+            agent: Agent::Claude,
+            short_id: Some("abcd1234".into())
+        }]
+    );
+    assert_eq!(e.launches[&bound].rec.state, LaunchState::Bound);
+    assert!(e.session(LSID).unwrap().rc);
+    assert_eq!(e.launches[&others].rec.state, LaunchState::Starting);
+    // Its launch prompt, queued in the bound session, went with the device's instructions.
+    assert_eq!(e.session(LSID).unwrap().queue, 0);
+}

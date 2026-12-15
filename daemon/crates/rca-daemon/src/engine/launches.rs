@@ -1027,6 +1027,7 @@ impl Engine {
                 sent_at: rec.sent_at,
                 received_at: now_ms(),
                 state: PromptRowState::Queued,
+                owner: rec.device_id.clone(),
             };
             let s = self.sessions.get_mut(sid).expect("rc on");
             s.queue.push_back(p.clone());
@@ -1044,6 +1045,25 @@ impl Engine {
                     position: Some(position),
                 },
             );
+        }
+    }
+
+    /// Cancels the launches `owner` started that haven't bound a session yet: its device was
+    /// revoked (docs/spec/06-security.md#revocation). Bound ones are left to their sessions.
+    pub(super) fn cancel_launches_of(&mut self, owner: &str, reason: &str) {
+        let ids: Vec<String> = self
+            .launches
+            .iter()
+            .filter(|(_, l)| l.rec.device_id == owner && l.rec.state == LaunchState::Starting)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in ids {
+            let l = self.launches.get_mut(&id).expect("listed");
+            l.end_asked = true;
+            l.rec.state = LaunchState::Cancelled;
+            l.rec.reason = Some(reason.to_owned());
+            self.stop_launch(&id);
+            self.launch_changed(&id);
         }
     }
 

@@ -334,6 +334,9 @@ pub struct Session {
     /// A Claude launch bound before `claude --bg` named the session it started: devices
     /// can't send to it until that confirms it (in memory; a restart fails such a launch).
     provisional: bool,
+    /// The latest stop each sender sent, by its own clock: an instruction it sent before
+    /// that arrives after it (a sealed push can overtake another) is refused.
+    stops: HashMap<String, i64>,
 }
 
 impl Session {
@@ -361,6 +364,7 @@ impl Session {
             interrupted: None,
             launch: None,
             provisional: false,
+            stops: HashMap::new(),
         }
     }
 
@@ -852,6 +856,11 @@ impl Engine {
                 s.pc_turn_seq = seq;
             }
             self.sessions.insert(s.rec.id.clone(), s);
+        }
+        for (sid, owner, sent_at) in self.store.stops()? {
+            if let Some(s) = self.sessions.get_mut(&sid) {
+                s.stops.insert(owner, sent_at);
+            }
         }
         let ids: Vec<String> = self.sessions.keys().cloned().collect();
         for sid in &ids {
@@ -3363,6 +3372,50 @@ impl Engine {
         }
     }
 
+    /// Discards the instructions `owner` sent that are still queued, in every session: its
+    /// device was revoked (docs/spec/06-security.md#revocation). One being handed to a
+    /// `Stop` hook isn't delivered: the hook's take of it no longer matches, and the hook
+    /// ends with nothing (as when a stop discards the queue).
+    pub(super) fn discard_queued_from(&mut self, owner: &str, reason: &str) {
+        let ids: Vec<String> = self.sessions.keys().cloned().collect();
+        for sid in ids {
+            let s = self.sessions.get_mut(&sid).expect("listed");
+            if !s.queue.iter().any(|p| p.owner == owner) {
+                continue;
+            }
+            let (dropped, kept): (Vec<PromptRec>, Vec<PromptRec>) =
+                s.queue.drain(..).partition(|p| p.owner == owner);
+            s.queue = kept.into();
+            for p in &dropped {
+                s.bound.remove(&p.command_id);
+            }
+            if let Some(w) = s.waiter.as_mut()
+                && dropped
+                    .iter()
+                    .any(|p| w.delivering.as_deref() == Some(p.command_id.as_str()))
+            {
+                w.delivering = None;
+            }
+            self.dirty.insert(sid.clone());
+            for p in dropped {
+                self.ops.push(StoreOp::Prompt(PromptRec {
+                    state: PromptRowState::Discarded,
+                    ..p.clone()
+                }));
+                self.emit(
+                    &sid,
+                    EventBody::PromptState {
+                        command_id: p.command_id,
+                        state: PromptState::Discarded,
+                        reason: Some(reason.to_owned()),
+                        position: None,
+                    },
+                );
+            }
+            self.positions_changed(&sid);
+        }
+    }
+
     fn positions_changed(&mut self, sid: &str) {
         let Some(s) = self.sessions.get(sid) else {
             return;
@@ -3866,10 +3919,24 @@ impl Engine {
                     self.reject_prompt(sid, id, &r);
                     return r;
                 }
+                // Sent before a stop from the same sender, and overtaken by it.
+                let owner = Self::owner_of(device, device_id);
+                if self.sessions[sid]
+                    .stops
+                    .get(&owner)
+                    .is_some_and(|at| cmd.sent_at < *at)
+                {
+                    let r = CommandResult::err(
+                        id,
+                        "stopped",
+                        "the turn was stopped from this device after this was sent",
+                    );
+                    self.reject_prompt(sid, id, &r);
+                    return r;
+                }
                 if text.trim().is_empty() && attachments.is_empty() {
                     return CommandResult::err(id, "empty", "the instruction is empty");
                 }
-                let owner = Self::owner_of(device, device_id);
                 if let Err(r) = self.check_attachments(id, &owner, attachments, Some(sid)) {
                     self.reject_prompt(sid, id, &r);
                     return r;
@@ -3903,6 +3970,7 @@ impl Engine {
                     sent_at: cmd.sent_at,
                     received_at: now_ms(),
                     state: PromptRowState::Queued,
+                    owner: owner.clone(),
                 };
                 s.queue.push_back(p.clone());
                 if after_seq.is_some() {
@@ -3985,6 +4053,8 @@ impl Engine {
                 if generation.is_some() && self.sessions[sid].rec.turn == TurnState::Idle {
                     return CommandResult::ok(id, Some("nothing is running".to_owned()));
                 }
+                let owner = Self::owner_of(device, device_id);
+                self.note_stop(sid, &owner, cmd.sent_at);
                 self.stop_turn(device, sid, id)
             }
             CommandOp::SessionRcOff { s: sid } => {
@@ -4099,6 +4169,21 @@ impl Engine {
                 CommandResult::err(id, "not_allowed", "app.state is sent on a channel")
             }
         }
+    }
+
+    /// A stop from `owner` sent at `sent_at` (its clock) was taken: what it sent before
+    /// is refused from now on.
+    fn note_stop(&mut self, sid: &str, owner: &str, sent_at: i64) {
+        let Some(s) = self.sessions.get_mut(sid) else {
+            return;
+        };
+        let at = s.stops.entry(owner.to_owned()).or_insert(sent_at);
+        *at = (*at).max(sent_at);
+        self.ops.push(StoreOp::Stop {
+            session_id: sid.to_owned(),
+            owner: owner.to_owned(),
+            sent_at,
+        });
     }
 
     fn reject_prompt(&mut self, sid: &str, command_id: &str, r: &CommandResult) {

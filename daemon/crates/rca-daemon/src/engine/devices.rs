@@ -20,6 +20,8 @@ fn next_discovery_epoch(prev: u64) -> u64 {
     prev.saturating_add(1).max(now_ms().max(0) as u64)
 }
 const LOCAL_PORT: &str = "local_port";
+/// Why a revoked device's queued instructions and starting launches were dropped.
+const REVOKED: &str = "the device that sent it was revoked";
 /// A pairing whose answer isn't written yet: the device record and the one it replaced.
 pub(super) const PENDING_ENROLLMENT: &str = "pending_enrollment";
 
@@ -276,6 +278,11 @@ impl Engine {
             )
             .context("cannot revoke the device")?;
         self.revoked_devices.insert(d.id.clone());
+        // What it asked for and that hasn't run yet doesn't run: its queued instructions,
+        // and its launches still starting. Sessions it launched are the user's now. Its
+        // sealed results went with its push state.
+        self.discard_queued_from(&d.id, REVOKED);
+        self.cancel_launches_of(&d.id, REVOKED);
         self.forget_foreground(&d.id);
         self.live_withdrawals.extend(live);
         self.live_changed();
@@ -283,6 +290,7 @@ impl Engine {
         self.push_changed();
         // Connected devices learn the new key at once.
         self.host_changes.send_modify(|g| *g += 1);
+        self.commit();
         Ok(d)
     }
 

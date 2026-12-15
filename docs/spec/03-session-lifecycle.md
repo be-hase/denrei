@@ -9,7 +9,7 @@ A session is one agent conversation running on the host. It is either connected 
 ## Ordering and freshness
 
 - Device commands arrive in order on an authenticated channel. Retries after a reconnect are de-duplicated by `command_id`.
-- "Sent before a stop" is decided by channel order: an instruction sent after a stop also arrives after it. Instructions waiting in the device outbox are sent in order.
+- "Sent before a stop" is decided by channel order: an instruction sent after a stop also arrives after it. Instructions waiting in the device outbox are sent in order. Sealed messages ([05-protocol](05-protocol.md#sealed-one-shot-messages)) can overtake each other and a channel's commands, so the daemon also keeps, for each session and sender, the `sent_at` of the latest stop it took from that sender (stored, so it holds across a restart). An instruction from the same sender with an earlier `sent_at` is refused with `stopped`: had it arrived first, the stop would have discarded it. Both times are on the device's own clock, so no clock offset enters. Instructions from other devices are ordered by arrival: their clocks say nothing about this one's, and a skewed clock would otherwise refuse an instruction sent after the stop.
 - Stale input is judged by the device's send time, corrected by the clock offset measured during the channel handshake ([05-protocol](05-protocol.md#hello)).
 - Approvals are answered with `approval.decide {seq}`. Only the latest open request is accepted.
 
@@ -45,8 +45,8 @@ Every new turn and every re-sync increments `turn_gen`, except a re-sync that Co
 | --- | --- |
 | queued | Accepted. Waiting for the `Stop` hook, in arrival order |
 | delivered | Handed to the `Stop` hook and acknowledged by the hook process |
-| discarded | Dropped after acceptance: a stop, rc off, end, or a daemon restart. The device is told why |
-| rejected | Not accepted: rc off, unsynced, stale, queue full, or not this epoch. The device is told why |
+| discarded | Dropped after acceptance: a stop, rc off, end, a daemon restart, or the revocation of the device that sent it. The device is told why |
+| rejected | Not accepted: rc off, unsynced, stale, queue full, not this epoch, or sent before a stop from the same device that arrived first (`stopped`). The device is told why |
 
 ### Approval
 
@@ -74,8 +74,8 @@ Every new turn and every re-sync increments `turn_gen`, except a re-sync that Co
 | rc on (first) | `rcOn` | PC | Create the session, start epoch 1, emit `session.connected`. A session made again after an earlier one with its id was purged starts its epoch, turn generation and approval numbers above the highest any purged session reached, so nothing a device kept from before (a notification) matches it. The `on` itself comes from this session's hook, so the agent is known to be idle: the session is synced in the same transaction |
 | rc on (again) | `rcOn` | PC | Start a new epoch on the same session, re-sync as above. Approvals left from before are expired. An instruction whose delivery is unknown is reported as "may not have arrived" before the previous turn is cleaned up |
 | rc off | `rcOff` | PC / device | Discard queued instructions (tell devices), close approvals on devices, emit `session.disconnected` |
-| Instruction | `handle(Prompt)` | device | Accepted if rc is on, the session is synced, the command is fresh, belongs to the current epoch and fits the queue (`queueLimit`, default 5). Otherwise rejected with a reason |
-| Stop | `handle(Stop)` | device | If a turn is running or awaiting approval, it becomes Stopping. If the approval was already handed back to the terminal, it can't be revoked, so `stop_requested` is recorded and the stop happens after the PC decides. Queued instructions are discarded; a stop while the turn is already stopping (or its stop waits for the PC) changes nothing, so instructions queued after the first stop stay. At most 32 requests wait on devices per session; more are left to the PC (and a stop waits for its answer there) |
+| Instruction | `handle(Prompt)` | device | Accepted if rc is on, the session is synced, the command is fresh, belongs to the current epoch, wasn't sent before a stop the same device sent and the daemon took ([Ordering](#ordering-and-freshness)), and fits the queue (`queueLimit`, default 5). Otherwise rejected with a reason |
+| Stop | `handle(Stop)` | device | If a turn is running or awaiting approval, it becomes Stopping. If the approval was already handed back to the terminal, it can't be revoked, so `stop_requested` is recorded and the stop happens after the PC decides. Queued instructions are discarded; a stop while the turn is already stopping (or its stop waits for the PC) changes nothing, so instructions queued after the first stop stay. Every stop that gets this far, the ones that change nothing included, records its `sent_at` for its sender ([Ordering](#ordering-and-freshness)); a stop naming a turn that has already ended (`gen`) records nothing, since it takes nothing back. At most 32 requests wait on devices per session; more are left to the PC (and a stop waits for its answer there) |
 | Approval decision | `handle(Decide)` | device | Applied only to the latest approval while `pending` and `device_open`. The first decision wins, whether from a device or the PC |
 | Approval closed on devices | `approvalDeviceClose` | daemon | Timeout (`approvalWait` for PC-started turns, `stopWait` for device-started turns), rc off, or a lost hook connection |
 | Allowed at the PC | `terminalAllow` | PC | Seen as the linked `PostToolUse`. If a stop was requested, it takes effect at the next `PreToolUse` |
@@ -89,6 +89,7 @@ Every new turn and every re-sync increments `turn_gen`, except a re-sync that Co
 | Bind | `launchBind` | agent | The marked first prompt of a `starting` launch: the session is created rc on and the launch's prompt queued. Any other marked prompt is blocked |
 | Launch fails | `launchFail` | daemon | Not bound within 2 minutes, the agent's command failed, or an unsafe mode at binding. What was started is stopped |
 | End | `handle(End)` | device | Launched sessions only: Stop, then rc off, then the agent's process is stopped. A `starting` launch is cancelled |
+| Device revoked | `revoke` | Mac | Its instructions still queued in any session are discarded (reason: the device was revoked); one being handed to a `Stop` hook isn't delivered. Its `starting` launches are cancelled, and what they started is stopped. Sessions it launched that are bound stay as they are: they belong to the user now, at the PC or from other devices. Its sealed results still to be sent are dropped ([06-security](06-security.md#revocation)) |
 | Session end | `localSessionEnd` | PC | Close the session and set rc off. The turn counts as ended and pending approvals expire |
 | Idle close | `idleClose` | daemon (hourly) | rc off and idle for `offSessionCloseAfter` (default 7 days), with nothing in flight: close it |
 | Purge | (outside the model) | daemon (hourly) | Closed for `closedSessionRetention` (default 7 days): delete the session, its events and its attachments (attachments also go 30 days after they were stored, [02](02-agent-adapters.md#attachments)) |
@@ -132,7 +133,8 @@ The agents keep running during a daemon restart. Hooks that run while the daemon
 | `singleDecision` | An approval is decided once, even if both a device and the PC answer |
 | `promptsNotDuplicated` | No instruction is queued or delivered twice |
 | `queueCurrentEpoch` | Queued instructions exist only while rc is on and belong to the current epoch |
-| `noQueuedAfterStop` | After a stop, no instruction sent before it is still queued |
+| `noQueuedAfterStop` | After a stop, no instruction sent before it is still queued: by channel order, and for the stopping device's own instructions also by its send time, however they arrived |
+| `revokedLeavesNothingQueued` | A revoked device has no queued instructions and no starting launches |
 | `unsyncedInert` | An unsynced session has no queued instructions, no approvals open on devices and no pending stop request |
 | `closedSessionsInert` | A closed session runs nothing (a stopping session only waits to stop) |
 | `deviceOpenOnlyWhileOn` | Approvals are open on devices only while pending and rc on |
