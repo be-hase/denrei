@@ -41,9 +41,23 @@ final class HostConnection: Identifiable {
     /// Launches this device started that failed, until their reason was seen (`LaunchView`).
     var unseenFailures: Set<String> { Set(unseenFailureRecords.keys) }
     /// What they showed, kept across restarts of the app (also one offline).
+    /// The latest `keptUnseen`, written in order off the main actor.
     private var unseenFailureRecords: [String: UnseenFailure] = [:] {
-        didSet { [UnseenFailure].store(Array(unseenFailureRecords.values), UnseenFailure.key(host: id)) }
+        didSet {
+            if unseenFailureRecords.count > Self.keptUnseen {
+                let oldest = unseenFailureRecords.values.sorted { ($0.at ?? .distantPast) < ($1.at ?? .distantPast) }
+                for failure in oldest.prefix(unseenFailureRecords.count - Self.keptUnseen) {
+                    unseenFailureRecords[failure.id] = nil
+                }
+            }
+            let records = Array(unseenFailureRecords.values)
+            let key = UnseenFailure.key(host: id)
+            Self.storing.async { [UnseenFailure].store(records, key) }
+        }
     }
+    private static let keptUnseen = 20
+    /// Writes what is kept, in order, off the main actor.
+    private static let storing = DispatchQueue(label: "rca.launch-store")
     /// The launches this device started (the latest 100), across restarts of the app.
     private var startedHere: [String] = [] {
         didSet { UserDefaults.standard.set(startedHere, forKey: "launchesStartedHere." + id) }
@@ -53,8 +67,17 @@ final class HostConnection: Identifiable {
         didSet { UserDefaults.standard.set(seenFailures, forKey: "launchFailuresSeen." + id) }
     }
     private func unseenHere(_ id: String) -> Bool { startedHere.contains(id) && !seenFailures.contains(id) }
-    /// Launches shown ended only because nothing said otherwise (`acceptedLaunch`).
-    private var inferredEnded: Set<String> = []
+    /// Launches shown ended or failed only because nothing said otherwise: what the Mac says
+    /// of them later (a welcome, an event) is taken over it.
+    private var inferred: Set<String> = []
+    /// When ended launches were first seen ended, in order, to keep only the latest
+    /// (`trimLaunches`).
+    private var endedOrder: [String: Int] = [:]
+    private var endedCount = 0
+    /// Ended launches kept beyond those still in use.
+    private static let keptEnded = 50
+    /// Request ids of launch attempts, by their command id: a late result may name either.
+    private var launchAttempts: [String: String] = [:]
     /// Replayed bindings of launches this device knows of: they started, whatever came next.
     /// Kept until a replay is caught up, through one cut short.
     private var replayedBound: [String: Launch] = [:]
@@ -63,6 +86,7 @@ final class HostConnection: Identifiable {
     var unansweredLaunch: UnansweredLaunch? {
         didSet {
             if unansweredLaunch != oldValue { UnansweredLaunch.store(unansweredLaunch, UnansweredLaunch.key(host: id)) }
+            if unansweredLaunch?.commandID != oldValue?.commandID { launchAttempts = [:] }
         }
     }
     /// The unanswered launch's late result, until New session shows it (also kept across
@@ -424,8 +448,8 @@ final class HostConnection: Identifiable {
                 // and approvals resolved, which notifications must no longer answer.
                 switch try? ServerMessage(json: data) {
                 case .result(let r)?:
-                    if !r.commandID.isEmpty, r.commandID == unansweredLaunch?.commandID {
-                        lateLaunchResult(r)
+                    if let command = lateLaunchCommand(r) {
+                        lateLaunchResult(r, command: command)
                     } else if let id = r.id ?? (r.commandID.isEmpty ? nil : r.commandID) {
                         settled(id, r)
                     }
@@ -493,14 +517,17 @@ final class HostConnection: Identifiable {
             welcomedLaunches = Set(w.launches.map(\.id))
                 .union(w.sessions.filter { $0.status != .closed }.compactMap(\.launchID))
             startedSinceWelcome = []
-            for launch in w.launches { launches[launch.id] = launch }
+            for launch in w.launches {
+                overrule(launch.id)
+                launches[launch.id] = launch
+            }
             // Bound while this device was away, then disconnected (so not listed as a launch):
             // its open session names it.
             for s in w.sessions where s.status != .closed {
-                guard let lid = s.launchID, launches[lid]?.state == .starting || inferredEnded.contains(lid) else {
+                guard let lid = s.launchID, launches[lid]?.state == .starting || inferred.contains(lid) else {
                     continue
                 }
-                inferredEnded.remove(lid)
+                overrule(lid)
                 launches[lid]?.reason = nil
                 launches[lid]?.state = .bound
                 launches[lid]?.session = s.id
@@ -542,7 +569,8 @@ final class HostConnection: Identifiable {
             // (unless the replay said how it ended).
             for (id, bound) in replayedBound
             where !welcomedLaunches.contains(id) && !startedSinceWelcome.contains(id) && launches[id]?.active != false {
-                inferredEnded.remove(id)
+                overrule(id)
+                inferred.insert(id)
                 launches[id] = bound
                 launches[id]?.state = .ended
             }
@@ -554,12 +582,14 @@ final class HostConnection: Identifiable {
             // Active when last seen, but not any more, and the replay didn't say how it ended.
             for (id, launch) in launches
             where launch.active && !welcomedLaunches.contains(id) && !startedSinceWelcome.contains(id) {
+                inferred.insert(id)
                 launches[id]?.state = launch.state == .starting ? .failed : .ended
                 if launch.state == .starting {
                     launches[id]?.reason = String(localized: "It ended while this device wasn't connected.")
                     if unseenHere(id), let failed = launches[id] { unseenFailureRecords[id] = UnseenFailure(failed) }
                 }
             }
+            trimLaunches()
             offerAddress()
             flushOutbox()
             // Every channel: one the host took earlier may have been overtaken by another.
@@ -572,8 +602,8 @@ final class HostConnection: Identifiable {
         case .result(let r):
             if let id = r.id, let waiter = pending.removeValue(forKey: id)?.waiter {
                 waiter.resume(returning: r)
-            } else if !r.commandID.isEmpty, r.commandID == unansweredLaunch?.commandID {
-                lateLaunchResult(r)
+            } else if let command = lateLaunchCommand(r) {
+                lateLaunchResult(r, command: command)
             } else if let id = r.id ?? (r.commandID.isEmpty ? nil : r.commandID) {
                 // The result of a command sent from a notification as a sealed push, given
                 // once after `caught_up`: it names the command by `command_id` only.
@@ -827,7 +857,7 @@ final class HostConnection: Identifiable {
             launch.session = s.id
             launch.attachHint = s.summary.attachHint
         } else if resent, !replaying, !welcomedLaunches.contains(launch.id) {
-            inferredEnded.insert(launch.id)
+            inferred.insert(launch.id)
             launch.state = .ended
             launch.reason = String(localized: "It isn't running on the Mac any more.")
         }
@@ -855,19 +885,61 @@ final class HostConnection: Identifiable {
         if !seenFailures.contains(id) { seenFailures = Array((seenFailures + [id]).suffix(100)) }
     }
 
-    private func lateLaunchResult(_ r: CommandResult) {
-        guard let unanswered = unansweredLaunch, r.commandID == unanswered.commandID else { return }
+    /// The command id of the unanswered launch, if `r` is its result: named by command id,
+    /// or only by the request id of one of its attempts.
+    private func lateLaunchCommand(_ r: CommandResult) -> String? {
+        guard let unanswered = unansweredLaunch?.commandID else { return nil }
+        if !r.commandID.isEmpty { return r.commandID == unanswered ? unanswered : nil }
+        return r.id.flatMap { launchAttempts[$0] } == unanswered ? unanswered : nil
+    }
+
+    private func lateLaunchResult(_ r: CommandResult, command: String) {
+        guard let unanswered = unansweredLaunch, command == unanswered.commandID else { return }
         unansweredLaunch = nil
+        launchAttempts = [:]
         guard r.ok, let id = Self.launchID(r) else {
             settledLaunch = SettledLaunch(
-                commandID: r.commandID, refusal: LaunchRefusal.text(CommandFailed(code: r.code, message: r.message)),
+                commandID: command, refusal: LaunchRefusal.text(CommandFailed(code: r.code, message: r.message), for: .start),
                 request: unanswered.request)
             return
         }
         let q = unanswered.request
         acceptedLaunch(
             Launch(id: id, agent: q.agent, path: q.candidate.path, worktree: q.worktree, state: .starting), resent: true)
-        settledLaunch = SettledLaunch(commandID: r.commandID, launch: id)
+        settledLaunch = SettledLaunch(commandID: command, launch: id)
+    }
+
+    /// What the Mac says of a launch now overrules what was inferred of it: a failure
+    /// inferred is no longer one to tell.
+    private func overrule(_ id: String) {
+        guard inferred.remove(id) != nil else { return }
+        if unseenFailureRecords[id] != nil { unseenFailureRecords[id] = nil }
+    }
+
+    /// Keeps the latest `keptEnded` launches that have ended, beside those still in use: an
+    /// unseen failure, a late answer to show, an open session's.
+    private func trimLaunches() {
+        var ended: [String] = []
+        for (id, launch) in launches where !launch.active {
+            if endedOrder[id] == nil {
+                endedCount += 1
+                endedOrder[id] = endedCount
+            }
+            ended.append(id)
+        }
+        endedOrder = endedOrder.filter { launches[$0.key].map { !$0.active } ?? false }
+        guard ended.count > Self.keptEnded else { return }
+        let open = Set(sessions.values.filter { $0.summary.status != .closed }.compactMap(\.summary.launchID))
+        let inUse = { (id: String) in
+            self.unseenFailureRecords[id] != nil || self.settledLaunch?.launch == id || open.contains(id)
+                || self.launches[id]?.session.map { sid in self.sessions[sid].map { $0.summary.status != .closed } ?? false } == true
+        }
+        let evictable = ended.filter { !inUse($0) }.sorted { endedOrder[$0, default: 0] < endedOrder[$1, default: 0] }
+        for id in evictable.prefix(ended.count - Self.keptEnded) {
+            launches[id] = nil
+            endedOrder[id] = nil
+            inferred.remove(id)
+        }
     }
 
     private func applyLaunch(_ launch: Launch) {
@@ -880,11 +952,13 @@ final class HostConnection: Identifiable {
             return
         }
         replayedBound[launch.id] = nil
-        inferredEnded.remove(launch.id)
-        if launch.state == .failed, unseenHere(launch.id), launches[launch.id]?.state != .failed {
+        let wasInferred = inferred.contains(launch.id)
+        overrule(launch.id)
+        if launch.state == .failed, unseenHere(launch.id), launches[launch.id]?.state != .failed || wasInferred {
             unseenFailureRecords[launch.id] = UnseenFailure(launch)
         }
         launches[launch.id] = launch
+        if !replaying, !launch.active { trimLaunches() }
     }
 
     // MARK: Commands
@@ -906,6 +980,9 @@ final class HostConnection: Identifiable {
     ) async throws -> CommandResult {
         let command = Command(op, commandID: commandID, sentAt: sentAt)
         let json = try JSONEncoder().encode(command)
+        if case .launchStart = op, let rid = command.id, commandID == unansweredLaunch?.commandID {
+            launchAttempts[rid] = commandID
+        }
         // An End clears a failed stop as it's sent: a failure of this attempt is told after.
         var ending: SessionModel? {
             guard case .sessionEnd(let target) = op else { return nil }

@@ -141,7 +141,7 @@ struct SessionView: View {
                 let result = try await host.send(op)
                 if let message = result.message { session.localNotice(message) }
             } catch {
-                self.error = op.channelOnly ? LaunchRefusal.text(error) : String(describing: error)
+                self.error = LaunchRefusal.Kind(op).map { LaunchRefusal.text(error, for: $0) } ?? String(describing: error)
             }
         }
     }

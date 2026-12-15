@@ -50,9 +50,9 @@ struct UnansweredLaunch: Equatable, Codable {
 }
 
 /// What New session keeps for a host in `defaults` under `key`, across restarts of the app.
-protocol KeptForHost: Codable {}
+nonisolated protocol KeptForHost: Codable {}
 
-extension KeptForHost {
+nonisolated extension KeptForHost {
     static func stored(_ key: String, in defaults: UserDefaults = .standard) -> Self? {
         defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(Self.self, from: $0) }
     }
@@ -69,21 +69,24 @@ extension KeptForHost {
 extension UnansweredLaunch: @MainActor KeptForHost {}
 
 /// A failed launch of this device's whose reason wasn't seen yet.
-struct UnseenFailure: Codable, Equatable {
+nonisolated struct UnseenFailure: Codable, Equatable, Sendable {
     var id: String
     var agent: String
     var path: String
     var worktree: Bool
     var device: String
     var reason: String?
+    /// When it was seen failed here, to keep the latest (`HostConnection.keptUnseen`).
+    var at: Date?
 
-    init(_ launch: Launch) {
+    init(_ launch: Launch, at: Date = .now) {
         id = launch.id
         agent = launch.agent.rawValue
         path = launch.path
         worktree = launch.worktree
         device = launch.device
         reason = launch.reason
+        self.at = at
     }
 
     var launch: Launch {
@@ -94,7 +97,7 @@ struct UnseenFailure: Codable, Equatable {
     static func key(host: String) -> String { "unseenLaunchFailures." + host }
 }
 
-extension Array: @MainActor KeptForHost where Element == UnseenFailure {}
+nonisolated extension Array: KeptForHost where Element == UnseenFailure {}
 
 extension SettledLaunch: @MainActor KeptForHost {
     static func key(host: String) -> String { "settledLaunch." + host }
@@ -210,18 +213,39 @@ struct HostNotice: Identifiable, Equatable {
 
 /// What the user is told when the Mac refuses a launch command.
 enum LaunchRefusal {
-    static func text(_ error: any Error) -> String {
+    /// Which launch command was refused: a code reads differently for each.
+    enum Kind {
+        case candidates
+        case start
+        case end
+
+        init?(_ op: RCAKit.Command.Op) {
+            switch op {
+            case .launchCandidates: self = .candidates
+            case .launchStart: self = .start
+            case .sessionEnd: self = .end
+            default: return nil
+            }
+        }
+    }
+
+    static func text(_ error: any Error, for kind: Kind) -> String {
         guard let failed = error as? HostConnection.CommandFailed else { return String(describing: error) }
-        let base: String? = switch failed.code {
-        case "not_found": String(localized: "That directory is no longer one this agent was used in. Pick another from the list.")
-        case "bad_request": String(localized: "Worktree needs a directory in a Git repository.")
-        case "unsupported": String(localized: "This Mac can't take images with a new session yet. Send them once it has started.")
-        case "stale": String(localized: "The request took too long to reach the Mac. Try again.")
-        case "limit": String(localized: "Too many launched sessions are running on the Mac. End one first.")
-        case "not_launched": String(localized: "Only sessions started from a device can be ended here. End this one at the Mac.")
-        case "no_session": String(localized: "The Mac doesn't know that session or launch any more.")
-        case "not_allowed": String(localized: "Launches can only be sent while connected to the Mac.")
-        case "too_large": String(localized: "The first prompt is too long to send. Shorten it and launch again.")
+        let base: String? = switch (failed.code, kind) {
+        case ("not_found", .start):
+            String(localized: "That directory is no longer one this agent was used in. Pick another from the list.")
+        case ("not_found", _): String(localized: "The Mac doesn't know that agent.")
+        case ("bad_request", .start): String(localized: "Worktree needs a directory in a Git repository.")
+        case ("bad_request", .candidates):
+            String(localized: "The Mac's list of directories changed meanwhile. It is loaded again from the start.")
+        case ("bad_request", .end): String(localized: "The Mac couldn't read which session to end.")
+        case ("unsupported", _): String(localized: "This Mac can't take images with a new session yet. Send them once it has started.")
+        case ("stale", _): String(localized: "The request took too long to reach the Mac. Try again.")
+        case ("limit", _): String(localized: "Too many launched sessions are running on the Mac. End one first.")
+        case ("not_launched", _): String(localized: "Only sessions started from a device can be ended here. End this one at the Mac.")
+        case ("no_session", _): String(localized: "The Mac doesn't know that session or launch any more.")
+        case ("not_allowed", _): String(localized: "Launches can only be sent while connected to the Mac.")
+        case ("too_large", _): String(localized: "The first prompt is too long to send. Shorten it and launch again.")
         default: nil
         }
         guard let base else { return failed.description }

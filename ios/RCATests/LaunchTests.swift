@@ -87,6 +87,23 @@ struct LaunchTests {
         #expect(host.launches["k9"] == nil && host.sessions["claude:r"]?.endable(in: host) == true)
     }
 
+    @Test func onlyTheLatestEndedLaunchesAreKept() async throws {
+        let hosts = FakeHosts()
+        let welcome = Data(#"{"t":"welcome","clock":1,"sessions":[],"host":{"name":"mac","version":"1"}}"#.utf8)
+        let daemon = try await LoopbackDaemon(
+            hostKey: hosts.hostKey, device: hosts.device.signing.publicKey, welcome: welcome, answering: true,
+            afterCaughtUp: (0..<60).map { Self.launchEvent(seq: $0 + 1, #""launch":"e\#($0)","state":"ended""#) }
+                + [Self.launchEvent(seq: 61, #""launch":"s1","state":"starting""#)])
+        connected(hosts, daemon)
+        let host = hosts.connection
+        host.start()
+        defer { host.stop() }
+        #expect(await eventually { host.launches["s1"] != nil })
+        // Fifty ended, the latest; and the one still starting.
+        #expect(host.launches.count == 51)
+        #expect(host.launches["e59"] != nil && host.launches["e10"] != nil && host.launches["e9"] == nil)
+    }
+
     @Test func launchCommandsGoOverTheChannel() async throws {
         let hosts = FakeHosts()
         let welcome = Data(#"{"t":"welcome","clock":1,"sessions":[],"host":{"name":"mac","version":"1"}}"#.utf8)
@@ -155,7 +172,7 @@ struct LaunchTests {
         do {
             try await host.end(launch: "nope")
         } catch {
-            #expect(LaunchRefusal.text(error) == "The Mac doesn't know that session or launch any more.")
+            #expect(LaunchRefusal.text(error, for: .end) == "The Mac doesn't know that session or launch any more.")
         }
         // A launch started here that failed: kept in view until its reason was seen.
         try await host.end(launch: "k7")
@@ -210,14 +227,19 @@ struct LaunchTests {
 
     @Test func refusalsReadClearly() {
         for code in ["not_found", "bad_request", "unsupported", "stale", "limit", "not_launched", "no_session", "not_allowed", "too_large"] {
-            let text = LaunchRefusal.text(HostConnection.CommandFailed(code: code, message: nil))
-            #expect(!text.contains(code) && !text.isEmpty, "\(code)")
+            for kind in [LaunchRefusal.Kind.candidates, .start, .end] {
+                let text = LaunchRefusal.text(HostConnection.CommandFailed(code: code, message: nil), for: kind)
+                #expect(!text.contains(code) && !text.isEmpty, "\(code)")
+            }
         }
+        // A cursor the Mac no longer has isn't about Worktree.
+        #expect(LaunchRefusal.text(HostConnection.CommandFailed(code: "bad_request", message: nil), for: .candidates)
+            != LaunchRefusal.text(HostConnection.CommandFailed(code: "bad_request", message: nil), for: .start))
         let limit = LaunchRefusal.text(HostConnection.CommandFailed(
-            code: "limit", message: "3 launched sessions are already running; end one first"))
+            code: "limit", message: "3 launched sessions are already running; end one first"), for: .start)
         #expect(limit.contains("3 launched sessions"))
         // An unknown code: the Mac's own words.
-        #expect(LaunchRefusal.text(HostConnection.CommandFailed(code: "odd", message: "odd thing")) == "odd thing")
+        #expect(LaunchRefusal.text(HostConnection.CommandFailed(code: "odd", message: "odd thing"), for: .start) == "odd thing")
         #expect(LaunchRefusal.advice(
             agent: .claude,
             reason: "Workspace not trusted. Run `claude` in /w/r once and accept the trust prompt, then retry.") != nil)

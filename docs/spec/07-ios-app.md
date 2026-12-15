@@ -32,7 +32,7 @@ The Xcode project is generated from `ios/project.yml` with XcodeGen, so its conf
 - Host-wide notices (a launch with no session that couldn't be stopped) are listed above the sections until dismissed.
 - A "+" button opens New session.
 - Launches still starting, from any device, are listed above the sections; each opens its "Starting…" view. A launch from this device that failed stays there until its reason was seen or it was dismissed.
-- A "Launched" button, while any launched session runs, lists them with the launches still starting, to End several at once.
+- A "Launched" button, while any launched session runs, lists them with the launches still starting, to End several at once. The Ends go one at a time while the list is shown; if it closes, or the app leaves the screen, the rest aren't sent and are listed as not sent.
 
 ### Session
 
@@ -55,12 +55,12 @@ A chat timeline, newest at the bottom:
 
 ### New session
 
-- Pick Claude Code or Codex, then a directory from the recent candidates (searchable, newest first, with a git badge). Optionally turn on Worktree. Write the first prompt with the same composer, images and voice included.
+- Pick Claude Code or Codex, then a directory from the recent candidates (searchable, newest first, with a git badge, paged; if the Mac's list changed so that a page's cursor is refused, the list loads again from the start). Optionally turn on Worktree. Write the first prompt with the same composer, images and voice included.
 - When it launches, the app opens the new session. It shows "Starting…" until `launch.updated` says the launch is bound, then the session it names. A failed launch shows its reason, and End cancels one that is still starting. Launches are sent only over a channel.
 - Candidates without a Git badge offer no Worktree.
 - A refused launch or End says why in plain words (`not_found`: pick another directory, `limit`: end a launched session first, `stale`: try again). A launch that failed because Claude Code doesn't trust the directory yet says to accept the trust prompt on the Mac and launch again.
 - A launch whose answer didn't come (a timeout, a dropped channel) is kept until answered, also across restarts of the app: Launch sends it again with the same `command_id`, so it starts once, unless the user changes the request.
-- A launch this device last saw active, which the next `welcome` no longer lists (as a launch, or as the launch of an open session) and whose end the replay doesn't show, is shown as ended (or failed, if it was still starting). Without a host cursor (a cold start), `hello` resumes host-wide events from 0, so launches that ended meanwhile show as ended even while their sessions are still listed.
+- A launch this device last saw active, which the next `welcome` no longer lists (as a launch, or as the launch of an open session) and whose end the replay doesn't show, is shown as ended (or failed, if it was still starting), until a later `welcome` or event says otherwise. Without a host cursor (a cold start), `hello` resumes host-wide events from 0, so launches that ended meanwhile show as ended even while their sessions are still listed. Of launches that have ended, the app keeps the latest 50 besides those still shown, and up to 20 unseen failures.
 
 ### Settings
 

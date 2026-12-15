@@ -27,6 +27,8 @@ struct NewSessionView: View {
     @State private var generation = 0
     @State private var loading = false
     @State private var loadError: String?
+    /// The Mac's list changed under the cursor, so it was loaded again from the start.
+    @State private var reloaded: String?
     /// A directory of `selectedAgent`'s list.
     @State private var selected: LaunchCandidate?
     @State private var selectedAgent: Agent = .claude
@@ -136,7 +138,7 @@ struct NewSessionView: View {
                     if launching {
                         ProgressView()
                     } else {
-                        Button("Launch") { Task { await launch() } }
+                        Button("Launch") { launch() }
                             .disabled((selected == nil && (host.unansweredLaunch == nil || editing)) || host.state != .online)
                     }
                 }
@@ -145,6 +147,7 @@ struct NewSessionView: View {
                 // What was listed for another agent or query can't be picked any more.
                 generation += 1
                 listed = key
+                reloaded = nil
                 candidates = []
                 cursor = nil
                 loadError = nil
@@ -226,7 +229,10 @@ struct NewSessionView: View {
         } header: {
             Text("Directory")
         } footer: {
-            Text("Directories \(agent.displayName) was used in, newest first.")
+            VStack(alignment: .leading, spacing: 4) {
+                if let reloaded { Text(reloaded) }
+                Text("Directories \(agent.displayName) was used in, newest first.")
+            }
         }
     }
 
@@ -256,13 +262,20 @@ struct NewSessionView: View {
             let known = Set(candidates.map(\.path))
             candidates += page.candidates.filter { !known.contains($0.path) }
             cursor = page.cursor
+        } catch let failed as HostConnection.CommandFailed where failed.code == "bad_request" && from != nil {
+            // The Mac's list changed, and the cursor with it: the list from the start.
+            guard generation == asked else { return }
+            reloaded = LaunchRefusal.text(failed, for: .candidates)
+            generation += 1
         } catch {
             guard generation == asked else { return }
-            loadError = LaunchRefusal.text(error)
+            loadError = LaunchRefusal.text(error, for: .candidates)
         }
     }
 
-    private func launch() async {
+    /// Decides what Launch sends as it is tapped (a late answer coming meanwhile can't change
+    /// it), then sends it.
+    private func launch() {
         guard !launching else { return }
         let attempt: UnansweredLaunch
         var resent = false
@@ -274,7 +287,7 @@ struct NewSessionView: View {
             let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
             let request = LaunchRequest(agent: agent, candidate: selected, worktree: worktree, prompt: text)
             guard HostConnection.fits(request) else {
-                error = LaunchRefusal.text(HostConnection.CommandFailed(code: "too_large", message: nil))
+                error = LaunchRefusal.text(HostConnection.CommandFailed(code: "too_large", message: nil), for: .start)
                 return
             }
             if let unanswered = host.unansweredLaunch, unanswered.request.same(as: request) {
@@ -289,16 +302,22 @@ struct NewSessionView: View {
         // Kept until the Mac answers, also if the sheet closes or the app ends meanwhile.
         let previous = host.unansweredLaunch
         host.unansweredLaunch = attempt
-        let handed = Flag()
-
         launching = true
-        defer { launching = false }
+        Task { await send(attempt, resent: resent, previous: previous) }
+    }
+
+    private func send(_ attempt: UnansweredLaunch, resent: Bool, previous: UnansweredLaunch?) async {
+        let handed = Flag()
+        var sent = false
+        // Taken: the sheet closes, and nothing more is sent from it meanwhile.
+        defer { if !sent { launching = false } }
         do {
             let id = try await host.launch(
                 attempt.request, commandID: attempt.commandID, sentAt: attempt.sentAt, resent: resent,
                 handedOff: { handed.value = true })
             if host.settledLaunch?.commandID == attempt.commandID { host.settledLaunch = nil }
             if host.unansweredLaunch == attempt { host.unansweredLaunch = nil }
+            sent = true
             dismiss()
             launched(id)
         } catch let failed as HostConnection.CommandFailed {
@@ -308,7 +327,7 @@ struct NewSessionView: View {
                 restore(attempt)
             }
             host.settledLaunch = SettledLaunch(
-                commandID: attempt.commandID, refusal: LaunchRefusal.text(failed), request: attempt.request)
+                commandID: attempt.commandID, refusal: LaunchRefusal.text(failed, for: .start), request: attempt.request)
             if failed.code == "not_found" {
                 // No longer a candidate: show the list as it is now.
                 selected = nil
@@ -324,7 +343,7 @@ struct NewSessionView: View {
             if let settled = host.settledLaunch, settled.commandID == attempt.commandID {
                 show(settled)
             } else {
-                self.error = LaunchRefusal.text(error)
+                self.error = LaunchRefusal.text(error, for: .start)
             }
         }
     }
@@ -526,7 +545,7 @@ struct LaunchView: View {
         do {
             try await host.end(launch: launchID)
         } catch {
-            self.error = LaunchRefusal.text(error)
+            self.error = LaunchRefusal.text(error, for: .end)
         }
     }
 }
@@ -587,10 +606,21 @@ struct OpenOnMacSheet: View {
 struct LaunchedListView: View {
     let host: HostConnection
     @Environment(\.dismiss) private var dismiss
+    @Environment(AppLock.self) private var lock
     @State private var selection = Set<String>()
     @State private var confirming = false
-    @State private var ending = false
     @State private var errors: [String] = []
+    /// The Ends confirmed, while they are sent: one at a time, by this view only.
+    @State private var batch: Batch?
+
+    private struct Batch: Equatable {
+        let id = UUID()
+        var items: [Item]
+        /// `AppLock.departures` when confirmed.
+        var departures: Int
+    }
+
+    private var ending: Bool { batch != nil }
 
     /// What can be ended: by launch id, or by session for one whose launch this device
     /// doesn't know.
@@ -681,10 +711,16 @@ struct LaunchedListView: View {
                 Button("End", role: .destructive) {
                     // What is still listed: one ended meanwhile is gone from the list.
                     let chosen = items.filter { selection.contains(Self.key($0.target)) }
-                    if !chosen.isEmpty { Task { await end(chosen) } }
+                    if !chosen.isEmpty, !ending { batch = Batch(items: chosen, departures: lock.departures) }
                 }
             } message: {
                 Text("Each stops its current turn and its agent on the Mac.")
+            }
+            // Sent while the list is shown: closed, the rest aren't.
+            .task(id: batch?.id) {
+                guard let batch else { return }
+                await end(batch)
+                self.batch = nil
             }
         }
     }
@@ -696,11 +732,16 @@ struct LaunchedListView: View {
         }
     }
 
-    private func end(_ chosen: [Item]) async {
-        ending = true
-        defer { ending = false }
+    private func end(_ batch: Batch) async {
         errors = []
-        for item in chosen {
+        for (n, item) in batch.items.enumerated() {
+            // Only as confirmed: not once the list closed, the app left the screen or locked.
+            guard !Task.isCancelled, !lock.locked, lock.departures == batch.departures else {
+                errors += batch.items[n...].map {
+                    String(localized: "\($0.title): not sent, as the app left the screen. End it again if still needed.")
+                }
+                return
+            }
             do {
                 switch item.target {
                 case .launch(let id): try await host.end(launch: id)
@@ -708,7 +749,7 @@ struct LaunchedListView: View {
                 }
                 selection.remove(Self.key(item.target))
             } catch {
-                errors.append("\(item.title): \(LaunchRefusal.text(error))")
+                errors.append("\(item.title): \(LaunchRefusal.text(error, for: .end))")
             }
         }
     }

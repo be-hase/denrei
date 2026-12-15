@@ -209,7 +209,7 @@ struct SessionsView: View {
                 if let message = result.message { info = message }
                 then()
             } catch {
-                self.error = op.channelOnly ? LaunchRefusal.text(error) : String(describing: error)
+                self.error = LaunchRefusal.Kind(op).map { LaunchRefusal.text(error, for: $0) } ?? String(describing: error)
             }
         }
     }

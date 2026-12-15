@@ -8,6 +8,9 @@ import SwiftUI
 final class AppLock {
     private(set) var locked: Bool
     private var backgroundedAt: Date?
+    /// Counts the times the app left the foreground: what was confirmed before one isn't
+    /// carried on after it.
+    private(set) var departures = 0
 
     init() {
         locked = Settings.shared.appLock
@@ -15,6 +18,7 @@ final class AppLock {
 
     func didEnterBackground() {
         backgroundedAt = .now
+        departures += 1
     }
 
     func willEnterForeground() {
