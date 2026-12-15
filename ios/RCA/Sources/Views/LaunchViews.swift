@@ -56,9 +56,9 @@ struct NewSessionView: View {
     /// twice.
     @State private var editing = false
     /// The request put back in the form: picking its directory again brings back its Worktree.
+    /// The directory and Worktree to put back when that directory (for that agent) is picked
+    /// again: of a request put back, then as last chosen (also once a search cleared it).
     @State private var restored: LaunchRequest?
-    /// The directory and Worktree last chosen, also once a search cleared the selection.
-    @State private var chosen: LaunchRequest?
 
     private struct ListKey: Equatable {
         var agent: Agent
@@ -203,7 +203,7 @@ struct NewSessionView: View {
                 quiet()
                 // Closed by the lock (not by Cancel or a launch): kept for the next opening.
                 // Whatever it holds, even emptied: the agent and Worktree chosen are part of it.
-                if lock.locked, !taken { host.launchDraft = (prompt, images, editing, agent, chosen ?? restored) }
+                if lock.locked, !taken { host.launchDraft = (prompt, images, editing, agent, restored) }
             }
             .onChange(of: scenePhase) { _, phase in
                 // Nothing is heard once the app isn't in front.
@@ -213,7 +213,7 @@ struct NewSessionView: View {
                 if locked { quiet() }
             }
             .onChange(of: selected) { _, c in
-                if let c, let restored, c.path == restored.candidate.path {
+                if let c, let restored, c.path == restored.candidate.path, restored.agent == agent {
                     worktree = restored.worktree && c.git
                 } else if c?.git != true {
                     worktree = false
@@ -483,7 +483,7 @@ struct NewSessionView: View {
     }
 
     private func remember() {
-        if let selected { chosen = LaunchRequest(agent: agent, candidate: selected, worktree: worktree, prompt: "") }
+        if let selected { restored = LaunchRequest(agent: agent, candidate: selected, worktree: worktree, prompt: "") }
     }
 
     /// The form as the lock closed it, given back once.
