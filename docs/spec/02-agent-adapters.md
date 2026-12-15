@@ -67,29 +67,50 @@ Differences from Claude Code:
 
 ## Launching sessions from a device
 
-A device can start a new session in a directory that the user has already used with that agent. Candidates are the working directories found in Claude Code's and Codex's session history that still exist, newest first. Free-form paths are not accepted. The chosen directory is checked again (`realpath`) right before the launch.
+A device can start a new session in a directory that the user has already used with that agent ([05-protocol](05-protocol.md#launching)). The daemon starts the agent's own command for it, and the new session is connected from its first prompt. Launch commands come only over a channel, never in a sealed push.
+
+### Candidates
+
+Candidates are the working directories found in the agent's own session history, newest first:
+
+- Claude Code: the transcripts under `~/.claude/projects/` (or `$CLAUDE_CONFIG_DIR/projects/`). For each project directory the newest transcript gives the directory (the `cwd` of its first record that has one) and the time it was last used (its modification time).
+- Codex: the rollouts under `~/.codex/sessions/` (or `$CODEX_HOME/sessions/`), newest first: the `cwd` of each rollout's `session_meta`, and the rollout's modification time. The newest 2,000 rollouts are read.
+
+A directory is a candidate only if it still exists, is a directory and isn't `/` or the home directory. Directories the agents made for worktrees (under a `.claude/worktrees/` directory, or under `$CODEX_HOME/worktrees/`) are left out. `git` says whether the directory is in a Git work tree (a `.git` in it or above it). The history is read off the engine lock, with a 5-second limit. Free-form paths are not accepted: `launch.start` names a candidate, which is looked up again in the history and then resolved (`realpath`) right before the agent starts; the agent starts in the resolved directory, which must still be a directory.
+
+### Launch ids and markers
+
+Each launch gets an id of 8 random lowercase letters and digits (base32). The first prompt of a launched session carries a **marker**, `[rca <launch id>]`, and a Codex resume confirmation carries `[rca-wake <wake id>]` (same form). A prompt is *marked* when it starts with either form. Marked prompts are rca's own: they are never mirrored, and a `UserPromptSubmit` with a marked prompt that doesn't match what the daemon expects (an unknown, failed, used or withdrawn id, another agent, a session the daemon already has) is blocked (`decision: "block"`) so the model never sees it. If the daemon can't be reached, the hook client blocks a marked prompt instead of letting it run unattended.
+
+**Binding.** A `UserPromptSubmit` whose prompt carries the marker of a `starting` launch of that agent, for a session the daemon doesn't know yet, binds the launch. The session must not be in an unsafe mode, and a Codex session's sandbox must verify, as for `on` ([06-security](06-security.md#unsafe-modes)); otherwise the prompt is blocked, the launch fails and the agent is stopped as below. On success the daemon creates the session with surface `launched`, created by the device, rc on (epoch 1), and queues the launch's prompt as its first instruction, under the `command_id` of `launch.start` (its `prompt.state` events follow). The session's `cwd` is the hook's (for a worktree, the worktree's directory). The bind turn is like the turn after `on`: it is not mirrored, its tool calls are denied ("rca launch check: no tools"), and its reply is not shown. The real prompt is never delivered before the launch is bound.
+
+A launch that is not bound within 2 minutes fails ("not confirmed in time"), and the daemon stops what it started.
 
 ### Claude Code
 
-- Started with `claude --bg "[rca <launch id>] rca launch check. Do not use tools; reply only 'ready'."` in the chosen directory, or with `--worktree` when the user picked a worktree.
-- `--bg` sessions run under Claude Code's background supervisor. They don't inherit the environment, and `--session-id` can't be set. The marker in the first prompt is therefore how the daemon recognizes them. `UserPromptSubmit` with the marker binds the launch: if it is `starting` and the session is not in an unsafe mode, the session is created rc on and the real prompt and attachments are queued. Anything else blocks.
-- The bind turn is not mirrored. Its `Stop` hook receives the real prompt.
-- If the daemon can't be reached, the hook client blocks a marked prompt instead of letting it run unattended.
-- A launch that is not bound within 2 minutes fails, and the daemon runs `claude stop <short id>`.
-- "End" from a device stops the current turn, sets rc off and runs `claude stop`. The app shows `claude attach <short id>` so the session can be continued at the PC.
+- Started with `claude --bg [--worktree] "[rca <launch id>] rca launch check. Do not use tools; reply only 'ready'."`, in the chosen directory, with stdin closed. `--worktree` is accepted only for a Git directory: in any other, `claude --bg --worktree` still prints an id and the session fails before its first hook.
+- `--bg` prints `backgrounded · <short id>` on stdout and exits 0. The short id is the first 8 characters of the session id; the daemon keeps it for `claude stop` and `claude attach`. When `--bg` exits otherwise, the launch fails at once with the first line of its error output (for example "Workspace not trusted. Run `claude` in <dir> once and accept the trust prompt, then retry.": Claude Code refuses `--bg` in a directory whose workspace trust wasn't accepted).
+- `--bg` sessions run under Claude Code's background service. They don't get the environment of the command that started them (they get the service's), and `--session-id` is ignored. The marker in the first prompt is therefore how the daemon recognizes them, and they reach the daemon only at the default control socket path ([01-architecture](01-architecture.md#local-control-socket)).
+- With `--worktree` the session runs in `<dir>/.claude/worktrees/<name>`.
+- The bind turn's `Stop` hook receives the real prompt at once, or waits like any `Stop` of an rc on session when there is none.
+- If the launch fails after `--bg` succeeded, the daemon runs `claude stop <short id>`.
+- **End**: the daemon stops the current turn (tools are denied from then on), sets rc off (which releases a waiting `Stop` hook) and runs `claude stop <short id>`. `claude stop` keeps the conversation (and a worktree): `SessionEnd` arrives and closes the session, and `claude attach <short id>` opens it again at the PC.
+- **Open on Mac**: `claude attach <short id>` opens the running session in a terminal. It stays connected: typing there ends the wait for the device, as at any PC.
 
 ### Codex
 
-- Started with `codex exec --skip-git-repo-check [--worktree] [-s workspace-write] "<marked confirmation>"`. The sandbox flag is added only when the user's `~/.codex/config.toml` doesn't set `sandbox_mode`, so the session doesn't end up read-only.
-- Binding works as for Claude. The bind turn's `Stop` hook returns at once so that `exec` exits, and the thread stays on the resident app-server (`phase = resident`).
-- Later instructions for an idle thread whose `Stop` hook isn't waiting: the daemon sends a marked resume confirmation with `codex queue --thread <id> --message "[rca-wake <id>] ..." --resume`, then delivers the real instruction in that turn's `Stop` hook. Only one wake is in flight per thread. A wake that doesn't start a turn within 2 minutes is withdrawn.
-- After a daemon restart, leftover `exec` processes (identified by the marker in their command line) are terminated, and a wake is sent to re-sync bound sessions.
-- The app shows `codex resume <thread id>` for continuing at the PC.
+- Started with `codex exec --skip-git-repo-check [--worktree] [-s workspace-write] -C <dir> "[rca <launch id>] rca launch check. Do not use tools; reply only 'ready'."`, in the chosen directory, with stdin closed. The sandbox flag is added only when `$CODEX_HOME/config.toml` doesn't set `sandbox_mode`, so the session doesn't end up read-only. `--worktree` is accepted only for a Git directory; the session then runs in a worktree under `$CODEX_HOME/worktrees/`.
+- `exec` runs its own app-server, and the hooks of its turn are its children, with the daemon's environment. The bind turn's `Stop` hook returns at once with no output, so that `exec` exits (`phase = exec` until then). If `exec` exits before the launch is bound, the launch fails with the last line of its error output (for example "Not logged in").
+- After `exec` exits the thread is idle and not held by any process (`phase = resident`). Instructions for a launched Codex session whose `Stop` hook isn't waiting are delivered by **waking** it: the daemon makes sure Codex's local app-server daemon runs (`codex app-server daemon start`, which does nothing when it already runs), then sends `codex queue --thread <thread id> --message "[rca-wake <wake id>] rca resume check. Do not use tools; reply only 'ready'." --resume` from the session's directory. The local app-server resumes the thread and runs the message as a user turn (`UserPromptSubmit` fires). That turn is handled like the bind turn (not mirrored, no tools), and its `Stop` hook receives the first queued instruction; later `Stop` hooks wait as usual, on the local app-server. Hooks there get that app-server's environment.
+- One wake is in flight per session. A wake that doesn't start a turn within 2 minutes is withdrawn: its marker is no longer accepted, the instructions stay queued, devices get a `launch.wake_failed` notice, and the next instruction sends a new wake. When `codex queue` reports that it could not resume the thread, the wake fails the same way at once. A message `codex queue` queued but couldn't resume stays in Codex's queue and runs at the thread's next resume, where its stale marker is blocked.
+- **End**: the daemon stops the current turn, sets rc off (which releases a waiting `Stop` hook), and terminates `exec` if it still runs. The thread stays in Codex's history; the session stays rc off until it closes as idle ([03-session-lifecycle](03-session-lifecycle.md)).
+- **Open on Mac**: `codex resume <thread id>`. End the session first: while rc is on, its `Stop` hook may be waiting on the local app-server.
 
 ### Limits
 
-- At most `maxLaunched` (default 5) device-launched sessions may be starting or connected at the same time. The app lists them and can end several at once.
-- A launch whose command reached the daemon more than `staleThreshold` (default 10 min) after the user tapped Launch is refused.
+- At most `maxLaunched` (default 5) launches may be counting at once: those `starting`, and those bound whose session is active with rc on. A `launch.start` beyond that is refused (`limit`). The app lists launched sessions and can end several at once.
+- A `launch.start` whose `sent_at` (corrected by the channel's clock offset) is more than `staleThreshold` (default 10 min) before the daemon reads it is refused (`stale`), as are other device commands.
+- `attachments` in `launch.start` are refused (`unsupported`) until attachments arrive (M10). A missing or empty `prompt` launches a session that waits for its first instruction.
 
 ## Mirroring
 

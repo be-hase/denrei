@@ -103,10 +103,13 @@ Because the hook client is a native binary, it starts in a few milliseconds. Hoo
 
 ```
 [Device] launch.candidates → the daemon returns recent working directories
-[Device] launch.start {agent, directory, worktree?, prompt, attachments}
+[Device] launch.start {agent, path, worktree?, prompt}
   → Launches: claude --bg "<launch confirmation with marker>" / codex exec ...
+  → EventLog: launch.updated {state: starting}
 [Agent] first UserPromptSubmit carries the marker → bind: the session is created rc on
-  → its Stop hook receives the real prompt as the first instruction
+  → EventLog: launch.updated {state: bound, session}, session.connected {by: device}
+  → Claude: the bind turn's Stop hook receives the real prompt as the first instruction
+  → Codex: exec exits; a wake (codex queue … --resume) starts a turn whose Stop hook receives it
 ```
 
 ## Persistence (daemon SQLite)
@@ -209,7 +212,7 @@ CREATE TABLE launches (
   worktree       INTEGER NOT NULL,
   prompt         TEXT NOT NULL,
   attachments    TEXT NOT NULL,
-  state          TEXT NOT NULL,          -- starting | bound | cancelled | failed
+  state          TEXT NOT NULL,          -- starting | bound | failed | cancelled | ended
   phase          TEXT,                   -- Codex: exec | resident
   short_id       TEXT,                   -- claude --bg short id / Codex thread id
   session_id     TEXT,

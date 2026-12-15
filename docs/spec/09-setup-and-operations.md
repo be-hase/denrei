@@ -98,6 +98,10 @@ queue_limit = 5
 stale_threshold = "10m"
 max_launched = 5
 
+[launch]
+# claude = "/path/to/claude"    # the agent commands launches run; by default the first found in
+# codex = "/path/to/codex"      # ~/.local/bin, /opt/homebrew/bin, /usr/local/bin, then PATH
+
 [events]
 retain_per_session = 5000
 retain_days = 30

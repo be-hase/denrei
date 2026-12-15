@@ -60,6 +60,7 @@ Daemon → device:
            "push": {"body": "...", "sig": "..."}, "discovery_key": "<32 bytes, base64url>", "discovery_epoch": 2},
   "clock": 1765700000456,
   "sessions": [ { "...": "session summary, see session.updated" } ],
+  "launches": [ { "...": "launch, see launch.updated" } ],
   "gaps": {"claude:6f1e...": "truncated"}
 }
 ```
@@ -67,6 +68,7 @@ Daemon → device:
 - The daemon computes the clock offset between the device and itself from `clock`, the receive time and the round trip. It uses the offset to correct `sent_at` of later commands for the staleness check ([03-session-lifecycle](03-session-lifecycle.md)).
 - `host.push` is the Mac app's current push address for this device (absent while the Mac app has no APNs token), renewed well before it expires. `host.discovery_key` is the current discovery key, which changes when a device is revoked ([04-transport](04-transport.md#discovery)), and `host.discovery_epoch` its epoch. The device keeps the address with the highest `gen` and the key with the highest epoch.
 - After `welcome`, the daemon sends the events after each `resume` cursor, then live events. For a session the device has no cursor for (a new one, or a fresh install), `want.history` asks for up to that many of its latest events (at most 1000; 0, the default, sends none). If a cursor is older than the retained log, `gaps` says so, and the app shows "earlier history is no longer available".
+- `launches` lists the launches that are `starting`, and those `bound` whose session is still active, in the form of `launch.updated` (without `t`, `s`, `seq` and `at`). Absent when there are none.
 - Then the daemon sends `{"t": "caught_up"}`. Events before it are history: they fill the timeline but don't change a session's state, which `welcome` already gave. Events after it are live.
 - While the channel is open, `{"t": "host", "discovery_key": "...", "discovery_epoch": 2, "push": {...}}` carries host details that changed (absent fields are unchanged). The daemon sends it when the discovery key is replaced and when it issues a new push address for the device. A message with `push` always carries `discovery_key` too, the key the address was issued with.
 - **Discovery epochs.** Each discovery key has an epoch, a positive integer: a key that replaces one (at a revocation) gets `max(previous + 1, now)`, with `now` in ms since the Unix epoch. Epochs and address generations only grow, which is one reason the daemon's state is never restored from a backup ([09-setup-and-operations](09-setup-and-operations.md#backups)). Every message that carries `discovery_key` (`welcome`, `host`, the `paired` answer, `host.address`) carries its `discovery_epoch` beside it. A device keeps a key only if its epoch is higher than the one it holds: an equal epoch is the same key, a lower one a key the host has since replaced. The key is never decided by the address it came with, so neither a delayed message nor a key-only one read after a newer one can bring an older key back. A key without a valid epoch is ignored, as an invalid key is; in the `paired` answer, either missing fails the pairing. A key a device stored without an epoch counts as epoch 0.
@@ -107,7 +109,7 @@ All events have `t: "event"`, `s` (session id, or `""` for host-wide), `seq`, `a
 
 | kind | Fields |
 | --- | --- |
-| `session.updated` | `agent`, `cwd`, `label`, `surface` (terminal, desktop, launched), `rc`, `status`, `turn` (idle, running, awaiting_approval, stopping), `synced`, `queue` (count), `launch?` (`attach_hint`: the `claude attach` or `codex resume` command) |
+| `session.updated` | `agent`, `cwd`, `label`, `surface` (terminal, desktop, launched), `rc`, `status`, `turn` (idle, running, awaiting_approval, stopping), `synced`, `queue` (count), `launch?` (launched sessions: `id`, the launch id, and `attach_hint`, the command that continues the session at the PC: `claude attach <short id>` or `codex resume <thread id>`) |
 | `session.connected` / `session.disconnected` | `by` (pc or device), `reason`, `last_prompt?`, `last_reply?` |
 | `message.user` | `origin` (pc or device), `device?`, `text`, `attachments?` (ids and thumbnails) |
 | `message.assistant` | `final` (bool), `markdown` |
@@ -118,6 +120,7 @@ All events have `t: "event"`, `s` (session id, or `""` for host-wide), `seq`, `a
 | `turn.updated` | `state`, `gen`, `origin` (pc or device) |
 | `prompt.state` | `command_id`, `state` (queued, sent, delivered, discarded, rejected, unknown), `reason?`, `position?`. `sent`: handed to Codex's `Stop` hook, waiting for a sign that Codex went on with it ([02](02-agent-adapters.md#codex)) |
 | `notice` | `level` (info, warn, error), `code`, `text` |
+| `launch.updated` | Host-wide (`s` is `""`). `launch` (the id), `agent`, `path`, `worktree` (bool), `state`, `device` (the name of the device that asked for it), `session?` (once bound: the session id), `reason?` (failed or cancelled), `attach_hint?` ([Launching](#launching)) |
 | `event.omitted` | `original` (the kind of the event). Stands in for an event too large for one record until chunking covers it, so the sequence has no gap |
 
 Text fields are already masked by the daemon ([06-security](06-security.md#masking)).
@@ -132,10 +135,10 @@ Every command has `t: "cmd"`, `id`, `command_id` (UUIDv7, the same on every retr
 | `approval.decide` | `s`, `n`, `decision`, `reason?`, `digest?` | Only the latest open approval. `digest` is the one from `approval.requested`; it is required in sealed messages, and the daemon refuses a decision whose digest doesn't match (`changed`). An allow of a file edit (`Write`, `Edit`, `MultiEdit`, `NotebookEdit`, a Codex patch) is refused too (`changed`) when a file it changes is no longer as it was when the request was shown, or wasn't read (in time, or at all: one over 4 MiB, not a regular file, or unreadable), or, for a file to be created, the directory it goes in is no longer the same, or where a file is can't be told (a link that leads nowhere, an unreadable directory); the daemon reads the files again right before it applies the allow, and the request is then handed back to the PC. A file changed after that check, before the tool runs, is not caught. |
 | `turn.stop` | `s`, `gen?` | Two-phase stop. With `gen`, only if that turn is still the current one and running (a stop for a turn that has ended leaves queued input alone); required in sealed messages |
 | `session.rc_off` | `s` | |
-| `session.end` | `s` | Launched sessions only: stop, rc off, `claude stop` |
+| `session.end` | `s` or `launch` | Launched sessions only ([Launching](#launching)). Refused for other sessions (`not_launched`) |
 | `session.rename` | `s`, `label` | |
-| `launch.candidates` | `agent`, `query?`, `cursor?` | Recent directories: `name`, `path`, `last_used`, `git` (bool) |
-| `launch.start` | `agent`, `path`, `worktree?`, `prompt?`, `attachments?` | `path` must be one of the candidates |
+| `launch.candidates` | `agent`, `query?`, `cursor?` | Recent directories ([Launching](#launching)) |
+| `launch.start` | `agent`, `path`, `worktree?`, `prompt?`, `attachments?` | `path` must be one of the candidates. Returns `data.launch` ([Launching](#launching)) |
 | `attach.begin` | `mime`, `bytes`, `sha256`, `name?` | Returns `attachment_id` |
 | `attach.chunk` | `attachment_id`, `offset`, `data` (base64, ≤ 128 KiB) | |
 | `attach.end` | `attachment_id` | The daemon verifies `sha256` |
@@ -146,11 +149,38 @@ Every command has `t: "cmd"`, `id`, `command_id` (UUIDv7, the same on every retr
 | `address.ack` | `slot`, `gen` | Acknowledges the host's address from `welcome` or `host` ([04-transport](04-transport.md#push-addresses)). The daemon acknowledges `push.addresses` in its result: `data.acks`, a list of `{"slot", "gen"}` |
 | `liveactivity.token` | `activity`, `s`, `address`, `ref?` | The push address for one Live Activity's update token. The daemon accepts it only for a session the device can see, and for a remotely started activity only with the reference the host signed for it |
 
+### Launching
+
+How launches work on the host is in [02-agent-adapters](02-agent-adapters.md#launching-sessions-from-a-device).
+
+`launch.candidates` answers with `data`:
+
+```json
+{"candidates": [{"name": "my-repo", "path": "/Users/me/src/my-repo", "last_used": 1765700000123, "git": true}],
+ "cursor": "50"}
+```
+
+`name` is the last component of `path`, `last_used` is in ms since the Unix epoch, and the list is newest first. `query` keeps the candidates whose path contains it, ignoring case. A page holds at most 50; `cursor` is present when there are more, and is sent back as it is to get the next page. Paths and names are not masked: they are the user's own directories.
+
+`launch.start` checks, in order: `agent` and `path` (a candidate of that agent: `not_found` otherwise), `worktree` (only for a `git` candidate: `bad_request`), `attachments` (`unsupported` until M10), staleness (`stale`) and the limit (`limit`). Then it records the launch as `starting`, starts the agent and answers `{"ok": true, "data": {"launch": "k3v9q2xa"}}`. The answer doesn't wait for the agent: what happens next arrives as `launch.updated` events. A retry with the same `command_id` returns the same answer and starts nothing.
+
+A launch's `state`:
+
+| State | Meaning |
+| --- | --- |
+| `starting` | The agent was started; its first prompt hasn't reached the daemon yet |
+| `bound` | Its first prompt reached the daemon: `session` names the new session, which is rc on, and the prompt is queued as its first instruction (`prompt.state` under the `command_id` of `launch.start`) |
+| `failed` | It didn't start or wasn't bound: `reason` says why (the agent's error, "not confirmed in time", an unsafe mode, "the rca daemon restarted"). Not retried |
+| `cancelled` | Ended from a device before it was bound |
+| `ended` | Ended from a device after it was bound |
+
+`session.end` with `s` ends a launched session, and with `launch` a launch: one still `starting` is cancelled and what was started is stopped; one that is bound ends its session. Ending stops the current turn, sets rc off (`session.disconnected` with `by: device`) and stops the agent's process as [02](02-agent-adapters.md#launching-sessions-from-a-device) describes for each agent. The result is ok once that is under way; a launch or session already ended answers ok again. A session or launch that wasn't launched, or isn't known, is refused (`not_launched`, `no_session`).
+
 ### Sealed one-shot messages
 
 Notification actions and Live Activity buttons often can't wait for a channel. They send one **sealed message** to the Mac app as an urgent `sealed` push ([04-transport](04-transport.md#requests), [06-security](06-security.md#sealed-messages)). Its plaintext is `{"t": "cmd", ...}`: one command, as above, with `command_id` and `sent_at`. The daemon handles it like a channel command: the same `command_id` de-duplication (`commands_seen`) covers both, so a command that arrives once as a push and again from the outbox runs once. The result goes into the event log and to the device's next channel (a `result` right after `caught_up`, sent once), and for approvals the daemon also replaces the notification ([08-notifications](08-notifications.md#actions)). Until the device sees the result, the command stays in its outbox as unconfirmed.
 
-Allowed commands in sealed messages: `prompt.send` (without attachments, with `epoch` and `after_seq`), `approval.decide` (with `digest`), `turn.stop` (with `gen`) and `liveactivity.token` (with `ref`, the host-signed reference of a remotely started activity; the daemon acknowledges it with a quiet push). The daemon runs `turn.stop` from M5, `prompt.send` and `approval.decide` from M8 and `liveactivity.token` from M11 ([10-roadmap](10-roadmap.md)); until then it answers them `unsupported`. A command is bound to what the user saw: a reply to the rc epoch and the event it answers (the daemon refuses it after a new rc on, or once the PC has started a newer turn), a stop to the turn that was running, a decision to the exact input. A notification has what these need in its sealed content ([08-notifications](08-notifications.md#alert-content)). `sent_at` is the time of the user's action, not of the notification. The result of every command is stored with its `command_id` for 7 days, so a retry returns it. The device checks the size of the final push before sending ([04-transport](04-transport.md#requests)); a reply too long for a push (roughly 1,500 bytes of UTF-8) opens the app instead and is sent over a channel.
+Launch commands (`launch.candidates`, `launch.start`, `session.end`) are channel only: in a sealed message they are refused (`unsupported`). Allowed commands in sealed messages: `prompt.send` (without attachments, with `epoch` and `after_seq`), `approval.decide` (with `digest`), `turn.stop` (with `gen`) and `liveactivity.token` (with `ref`, the host-signed reference of a remotely started activity; the daemon acknowledges it with a quiet push). The daemon runs `turn.stop` from M5, `prompt.send` and `approval.decide` from M8 and `liveactivity.token` from M11 ([10-roadmap](10-roadmap.md)); until then it answers them `unsupported`. A command is bound to what the user saw: a reply to the rc epoch and the event it answers (the daemon refuses it after a new rc on, or once the PC has started a newer turn), a stop to the turn that was running, a decision to the exact input. A notification has what these need in its sealed content ([08-notifications](08-notifications.md#alert-content)). `sent_at` is the time of the user's action, not of the notification. The result of every command is stored with its `command_id` for 7 days, so a retry returns it. The device checks the size of the final push before sending ([04-transport](04-transport.md#requests)); a reply too long for a push (roughly 1,500 bytes of UTF-8) opens the app instead and is sent over a channel.
 
 ### Signaling messages
 

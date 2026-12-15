@@ -56,6 +56,15 @@ Every new turn and every re-sync increments `turn_gen`, except a re-sync that Co
 | allowed / denied | Decided, on a device or at the PC |
 | expired | The turn ended, was interrupted or re-synced, the session closed, or the daemon restarted |
 
+### Launch
+
+| State | Meaning |
+| --- | --- |
+| starting | Asked for by a paired device and started; not bound yet. Counts toward `maxLaunched` |
+| bound | Its marked first prompt arrived: the session exists, rc on. Counts toward `maxLaunched` while the session is active with rc on |
+| failed | Not started, not bound within 2 minutes, refused at binding (unsafe mode), or `starting` across a daemon restart |
+| cancelled / ended | Ended from a device before / after binding |
+
 `device_open` says whether devices can still answer. It becomes 0 on timeout, rc off, a lost hook connection or a restart, and never becomes 1 again. From then on, only the PC can answer.
 
 ## Transitions
@@ -76,6 +85,10 @@ Every new turn and every re-sync increments `turn_gen`, except a re-sync that Co
 | Turn ends | `finishTurn` | PC | `Stop` hook. Codex also uses `Interrupt` |
 | Stop confirmed | `stopConfirmed` | PC | `Stop` hook while Stopping. Codex also uses `Interrupt` |
 | Re-sync | `resync` | PC | The first hook after an unsynced period: `UserPromptSubmit`, `PreToolUse` or `PostToolUse` means running; `Stop` means idle |
+| Launch | `launchStart` | device | Accepted only from a paired device, for a candidate directory, fresh (`staleThreshold`), and while fewer than `maxLaunched` launches count. The launch is `starting`; its prompt is kept with it, not queued |
+| Bind | `launchBind` | agent | The marked first prompt of a `starting` launch: the session is created rc on and the launch's prompt queued. Any other marked prompt is blocked |
+| Launch fails | `launchFail` | daemon | Not bound within 2 minutes, the agent's command failed, or an unsafe mode at binding. What was started is stopped |
+| End | `handle(End)` | device | Launched sessions only: Stop, then rc off, then the agent's process is stopped. A `starting` launch is cancelled |
 | Session end | `localSessionEnd` | PC | Close the session and set rc off. The turn counts as ended and pending approvals expire |
 | Idle close | `idleClose` | daemon (hourly) | rc off and idle for `offSessionCloseAfter` (default 7 days), with nothing in flight: close it |
 | Purge | (outside the model) | daemon (hourly) | Closed for `closedSessionRetention` (default 7 days): delete the session, its events and its attachments |
@@ -104,7 +117,7 @@ Before accepting connections:
 1. Mark all sessions unsynced. Expire pending approvals: their hook connections are gone and the decision has moved to the PC.
 2. Keep sessions that were stopping or had `stop_requested` in that state. Deny their tools until a stop is confirmed (`Stop`, `Interrupt`, the next PC input, or for Codex a different `turn_id`).
 3. Discard queued instructions and tell devices why.
-4. Launches: mark `starting` launches as failed (no automatic retry). Terminate leftover Codex `exec` processes. Send a wake to re-sync bound Codex launches.
+4. Launches: mark `starting` launches as failed ("the rca daemon restarted", no automatic retry), and run `claude stop` for the Claude ones that have a short id. Terminate leftover Codex `exec` processes: those whose command line carries the marker of a launch the daemon has. Send a wake to each bound Codex launch whose session is active with rc on: its `Stop` hook stopped waiting when the daemon went away, and the wake's turn re-syncs the session. A bound Claude launch has no such path: until its session's next hook, instructions for it are refused as for any unsynced session, and it can be continued at the PC (`claude attach`) or ended.
 
 The agents keep running during a daemon restart. Hooks that run while the daemon is down return immediately.
 
