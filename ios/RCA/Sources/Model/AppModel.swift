@@ -19,21 +19,28 @@ final class AppModel: PushHosts {
 
     private var keys: DeviceKeys?
     private var active = false
+    private let store: HostStore
+    private let identity: @MainActor () throws -> DeviceKeys
 
-    init(push: PushService = PushService()) {
+    init(
+        push: PushService = PushService(), store: HostStore = .standard,
+        identity: @escaping @MainActor () throws -> DeviceKeys = DeviceIdentity.load
+    ) {
         self.push = push
+        self.store = store
+        self.identity = identity
         loadKeys()
         if let keys {
-            hosts = HostStore.standard.load().map { connection(for: $0, keys: keys) }
+            hosts = store.load().map { connection(for: $0, keys: keys) }
         } else {
-            HostStore.standard.excludeFromBackup()
+            store.excludeFromBackup()
         }
         push.model = self
     }
 
     private func loadKeys() {
         do {
-            keys = try DeviceIdentity.load()
+            keys = try identity()
             keyError = nil
         } catch {
             keyError = String(describing: error)
@@ -71,19 +78,28 @@ final class AppModel: PushHosts {
 
     // MARK: Pairing
 
+    struct SaveFailed: Error, CustomStringConvertible {
+        var description: String { String(localized: "Couldn't save the paired Mac.") }
+    }
+
     /// Adds (or replaces) a host after pairing, and connects to it. A host paired again
     /// keeps what its stored copy knows that is newer than the (possibly delayed) answer.
-    func add(_ paired: PairedHost) {
-        guard let keys else { return }
+    /// Throws if it can't be stored: then nothing changes, and it isn't connected to (its
+    /// first channel would acknowledge an address this device hasn't kept).
+    func add(_ paired: PairedHost) throws {
+        guard let keys else { throw ConnectionError.unexpected(keyError ?? "no device keys") }
         var paired = paired
-        if let old = host(paired.id.text) {
-            paired = old.host.pairedAgain(as: paired)
-            old.stop()
-            hosts.removeAll { $0 === old }
-        }
+        let old = host(paired.id.text)
+        if let old { paired = old.host.pairedAgain(as: paired) }
         let connection = connection(for: paired, keys: keys)
-        hosts.append(connection)
-        save()
+        let before = hosts
+        hosts = hosts.filter { $0 !== old } + [connection]
+        guard save() else {
+            hosts = before
+            Log.shared.add("cannot store the paired Mac \(paired.id.text.prefix(6))")
+            throw SaveFailed()
+        }
+        old?.stop()
         openHost = connection.id
         if active { connection.start() }
         // The address sent with the pairing request is acknowledged over the first channel,
@@ -116,7 +132,7 @@ final class AppModel: PushHosts {
 
     @discardableResult
     private func save() -> Bool {
-        HostStore.standard.save(hosts.map(\.host))
+        store.save(hosts.map(\.host))
     }
 
     /// The device model identifier, such as `iPhone18,1`.

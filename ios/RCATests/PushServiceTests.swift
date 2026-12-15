@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Network
 import RCAKit
 import Synchronization
 import Testing
@@ -430,6 +431,47 @@ struct PushServiceTests {
         #expect(connection.stored(.same(gen: 2), changed: false) == .same(gen: 2))
     }
 
+    @Test func aFailedSaveEndsTheChannelAndTheNextWelcomeIsStored() async throws {
+        let hosts = FakeHosts()
+        let address = try hosts.macAddress(gen: 2)
+        let rotated = Self.key(5, 5)
+        let welcome = try JSONEncoder().encode([
+            "t": JSONValue.string("welcome"), "clock": .integer(1), "sessions": .array([]),
+            "host": .object([
+                "name": .string("mac"), "version": .string("1"),
+                "discovery_key": .string(Base64URL.encode(rotated.key)), "discovery_epoch": .integer(5),
+                "push": .object(["body": .string(address.body), "sig": .string(address.sig)]),
+            ]),
+        ])
+        let daemon = try await LoopbackDaemon(hostKey: hosts.hostKey, device: hosts.device.signing.publicKey, welcome: welcome)
+        let host = PairedHost(key: hosts.hostKey.publicKey, name: "mac", boxKey: hosts.hostBox.publicKey,
+                              discoveryKey: Self.key(1, 1))
+        let connection = HostConnection(host: host, keys: hosts.device.deviceKeys)
+        var storing = false
+        var stored: [PairedHost] = []
+        connection.hostChanged = { [unowned connection] in
+            if storing { stored.append(connection.host) }
+            return storing
+        }
+        let endpoint = daemon.endpoint
+        connection.connect = { host, keys, hello throws(ConnectionError) in
+            try await ChannelSession.connect(to: host, keys: keys, hello: hello, at: endpoint)
+        }
+        connection.start()
+        defer { connection.stop() }
+        // The welcome's key and address can't be stored: rolled back, not acknowledged, and
+        // the channel ends.
+        #expect(await eventually { daemon.ended(0) })
+        #expect(daemon.acks(on: 0).isEmpty)
+        #expect(connection.host.discoveryEpoch == 1 && connection.host.hostPush == nil)
+        storing = true
+        // The next channel's welcome brings them again, and they are stored.
+        #expect(await eventually { !daemon.acks(on: 1).isEmpty })
+        #expect(daemon.acks(on: 1).first?["gen"] == .integer(2))
+        #expect(connection.host.discoveryKey == rotated.key && connection.host.discoveryEpoch == 5)
+        #expect(stored.last?.discoveryEpoch == 5 && stored.last?.hostPushGen == 2)
+    }
+
     @Test func aChannelMessageCantRollTheDiscoveryKeyBack() async throws {
         let hosts = FakeHosts()
         let connection = hosts.connection
@@ -539,4 +581,117 @@ struct DeadlineTests {
         #expect(result == 0)
         #expect(clock.now - start < .seconds(5))
     }
+}
+
+/// A daemon on 127.0.0.1 for one paired device: on each channel it answers the handshake,
+/// sends `welcome` once `hello` arrives, and keeps what the device sent.
+nonisolated final class LoopbackDaemon: Sendable {
+    struct Closed: Error {}
+    /// An accepted connection. (`NWConnection` is thread-safe but not marked `Sendable`.)
+    struct Accepted: @unchecked Sendable { let nw: NWConnection }
+
+    private let listener: NWListener
+    let port: NWEndpoint.Port
+    let welcome: Data
+    /// Per channel: the messages the device sent, and whether the channel has ended.
+    final class Channels: Sendable {
+        let list = Mutex<[(messages: [[String: JSONValue]], ended: Bool)]>([])
+        func withLock<R>(_ body: (inout [(messages: [[String: JSONValue]], ended: Bool)]) -> R) -> R {
+            list.withLock { body(&$0) }
+        }
+    }
+    let channels = Channels()
+
+    init(hostKey: P256.Signing.PrivateKey, device: P256.Signing.PublicKey, welcome: Data) async throws {
+        self.welcome = welcome
+        let params = NWParameters.tcp
+        params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        listener = try NWListener(using: params)
+        let (ready, readyNow) = AsyncStream<Bool>.makeStream()
+        let channels = channels
+        listener.newConnectionHandler = { nw in
+            let accepted = Accepted(nw: nw)
+            Task { await Self.serve(accepted, hostKey: hostKey, device: device, welcome: welcome, channels: channels) }
+        }
+        listener.stateUpdateHandler = { state in
+            switch state {
+            case .ready: readyNow.yield(true)
+            case .failed: readyNow.yield(false)
+            default: break
+            }
+        }
+        listener.start(queue: DispatchQueue(label: "rca.test.daemon"))
+        var states = ready.makeAsyncIterator()
+        guard await states.next() == true, let port = listener.port else { throw Closed() }
+        self.port = port
+    }
+
+    deinit { listener.cancel() }
+
+    var endpoint: NWEndpoint { .hostPort(host: "127.0.0.1", port: port) }
+
+    private static func serve(
+        _ accepted: Accepted, hostKey: P256.Signing.PrivateKey, device: P256.Signing.PublicKey, welcome: Data,
+        channels: Channels
+    ) async {
+        let nw = accepted.nw
+        nw.start(queue: DispatchQueue(label: "rca.test.daemon.connection"))
+        let index = channels.withLock { $0.append((messages: [], ended: false)); return $0.count - 1 }
+        defer {
+            nw.cancel()
+            channels.withLock { $0[index].ended = true }
+        }
+        do {
+            let h = try HostHandshake.respond(hostKey: hostKey, m1: try await frame(nw))
+            send(nw, h.m2)
+            let channel = try h.finish(m3: try await frame(nw), check: .key(device))
+            while true {
+                guard let plain = try channel.open(try await frame(nw)), !plain.isEmpty,
+                      let message = try? JSONDecoder().decode([String: JSONValue].self, from: plain)
+                else { continue }
+                channels.withLock { $0[index].messages.append(message) }
+                if message["t"] == .string("hello") { send(nw, try channel.seal(welcome)) }
+            }
+        } catch {}
+    }
+
+    private static func frame(_ nw: NWConnection) async throws -> Data {
+        let header = try await read(nw, 4)
+        let length = try LocalFrame.length(header: header)
+        return length == 0 ? Data() : try await read(nw, length)
+    }
+
+    private static func read(_ nw: NWConnection, _ count: Int) async throws -> Data {
+        try await withCheckedThrowingContinuation { k in
+            nw.receive(minimumIncompleteLength: count, maximumLength: count) { data, _, _, error in
+                if let error { k.resume(throwing: error) } else if let data, data.count == count {
+                    k.resume(returning: data)
+                } else {
+                    k.resume(throwing: Closed())
+                }
+            }
+        }
+    }
+
+    private static func send(_ nw: NWConnection, _ payload: Data) {
+        nw.send(content: try? LocalFrame.encode(payload), completion: .idempotent)
+    }
+
+    /// The channels so far.
+    var count: Int { channels.withLock { $0.count } }
+    func ended(_ index: Int) -> Bool { channels.withLock { $0.count > index && $0[index].ended } }
+    func acks(on index: Int) -> [[String: JSONValue]] {
+        channels.withLock { $0.count > index ? $0[index].messages : [] }.filter { $0["op"] == .string("address.ack") }
+    }
+}
+
+/// Waits until `condition` holds, for up to `limit`.
+@MainActor
+func eventually(_ limit: Duration = .seconds(10), _ condition: () -> Bool) async -> Bool {
+    let end = ContinuousClock.now + limit
+    while !condition() {
+        if ContinuousClock.now >= end { return false }
+        try? await Task.sleep(for: .milliseconds(20))
+    }
+    return true
 }

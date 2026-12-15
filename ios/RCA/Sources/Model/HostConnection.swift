@@ -28,6 +28,10 @@ final class HostConnection: Identifiable {
     var pendingAddress: (() -> Signed?)?
     /// The host acknowledged this device's addresses (the result of `push.addresses`).
     var addressesAcked: (([(slot: String, gen: UInt64)]) -> Void)?
+    /// Opens a channel to the host: on the local network, or as a test sets it.
+    var connect: (PairedHost, DeviceKeys, Hello) async throws(ConnectionError) -> ChannelSession.Connected = {
+        host, keys, hello throws(ConnectionError) in try await ChannelSession.connect(to: host, keys: keys, hello: hello)
+    }
 
     private let keys: DeviceKeys
     private var session: ChannelSession?
@@ -48,6 +52,8 @@ final class HostConnection: Identifiable {
     /// An address the host hasn't acknowledged is offered again this often over a channel.
     private static let offerAgain: Duration = .seconds(300)
     private var offering = false
+    /// Host details from the channel couldn't be stored, and were rolled back.
+    private var unstored = false
 
     init(host: PairedHost, keys: DeviceKeys) {
         id = host.id.text
@@ -151,15 +157,17 @@ final class HostConnection: Identifiable {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
         let build = Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "")
         let hello = Hello(app: .init(version: version, build: build), resume: resume, history: 300)
-        let connected = try await ChannelSession.connect(to: host, keys: keys, hello: hello)
+        let connected = try await connect(host, keys, hello)
         let session = connected.session
         defer { Task { await session.close() } }
         guard current(generation) else { throw ConnectionError.closed }
         self.session = session
         Log.shared.add("host \(id.prefix(6)): connected")
+        unstored = false
         // Found here: the next search tries this address if no tag answers.
-        if host.update(reachedAt: connected.address) { _ = store() }
+        if host.update(reachedAt: connected.address), !store() { unstored = true }
         handle(connected.welcome)
+        try endIfUnstored(&online)
         if state == .online { online = true }
         let reoffer = Task { [weak self] in
             while !Task.isCancelled {
@@ -171,9 +179,21 @@ final class HostConnection: Identifiable {
         for try await data in session.messages {
             guard current(generation) else { throw ConnectionError.closed }
             handle(data)
+            try endIfUnstored(&online)
             if state == .online { online = true }
         }
         throw await session.closeReason ?? ConnectionError.closed
+    }
+
+    /// Ends the channel once host details from it couldn't be stored (they were rolled
+    /// back): the next channel's welcome brings them again, a rotated discovery key included,
+    /// also from a Mac that can't push. It doesn't count as having been online, so the
+    /// backoff grows while storing keeps failing.
+    private func endIfUnstored(_ online: inout Bool) throws(ConnectionError) {
+        guard unstored else { return }
+        unstored = false
+        online = false
+        throw .unexpected(String(localized: "This device couldn't store the Mac's details."))
     }
 
     private func handle(_ data: Data) {
@@ -249,10 +269,12 @@ final class HostConnection: Identifiable {
     }
 
     /// The address update to acknowledge once the host is stored (if it `changed`): none if
-    /// it couldn't be, so the Mac offers the address again rather than take it as kept.
+    /// it couldn't be, so the Mac offers the address again rather than take it as kept, and
+    /// the channel ends.
     func stored(_ update: AddressUpdate, changed: Bool) -> AddressUpdate {
-        if changed, !store() { return .ignored }
-        return update
+        guard changed, !store() else { return update }
+        unstored = true
+        return .ignored
     }
 
     /// Stores the host. If it can't be, the host goes back to how it was last stored, so the

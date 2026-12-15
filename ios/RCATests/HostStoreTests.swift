@@ -184,3 +184,41 @@ struct HostStoreTests {
         #expect(store.load().map(\.id) == [b.id])
     }
 }
+
+@MainActor
+struct PairingStorageTests {
+    let directory = URL.temporaryDirectory.appending(path: "pairing-\(UUID().uuidString)")
+    let device = SoftwareDeviceKeys()
+
+    func model(store url: URL) -> AppModel {
+        let push = PushService(
+            config: PushConfig(env: "sandbox", topic: "com.example.rca", gateway: nil), directory: directory)
+        let keys = device.deviceKeys
+        return AppModel(push: push, store: HostStore(url: url, secrets: MemorySecrets()), identity: { keys })
+    }
+
+    func paired() -> PairedHost {
+        PairedHost(key: P256.Signing.PrivateKey().publicKey, name: "mac", boxKey: P256.KeyAgreement.PrivateKey().publicKey,
+                   discoveryKey: DiscoveryKey(key: Data(repeating: 1, count: 32), epoch: 1), lastAddress: "192.0.2.1:7400")
+    }
+
+    @Test func aPairedMacThatCantBeSavedIsntAdded() throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        // Where hosts.json goes is a directory: it can't be written.
+        let url = directory.appending(path: "hosts.json")
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        let model = model(store: url)
+        #expect(throws: AppModel.SaveFailed.self) { try model.add(paired()) }
+        #expect(model.hosts.isEmpty && model.openHost == nil, "not added, so never connected")
+    }
+
+    @Test func aPairedMacIsSavedBeforeItIsAdded() throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appending(path: "hosts.json")
+        let model = model(store: url)
+        let host = paired()
+        try model.add(host)
+        #expect(model.hosts.map(\.id) == [host.id.text] && model.openHost == host.id.text)
+        #expect(HostStore(url: url, secrets: MemorySecrets()).load().first?.id == host.id)
+    }
+}

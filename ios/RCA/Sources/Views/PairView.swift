@@ -175,7 +175,7 @@ struct PairView: View {
                 let host = try await pairing.outcome()
                 // The sheet closed meanwhile (for example, the app locked): not added.
                 try Task.checkCancellation()
-                model.add(host)
+                try model.add(host)
                 step = .done(host.name)
                 try? await Task.sleep(for: .seconds(1.5))
                 // Another link may have started meanwhile: then this sheet is its.
