@@ -159,8 +159,16 @@ final class Notifier {
             text = String(localized: "Not done: \(entry.summary). The request changed — open rca to review it again")
         } else {
             let why = result.message ?? result.code ?? String(localized: "refused")
-            text = String(localized: "Not done: \(entry.summary) (\(why))")
+            text = String(localized: "Not done: \(entry.summary) (\(why))") + Self.replyText(entry)
         }
         await tell(text, id: entry.commandID)
+    }
+
+    /// A reply's text, so a refused one needn't be written again.
+    private static func replyText(_ entry: OutboxEntry) -> String {
+        guard let object = try? JSONSerialization.jsonObject(with: entry.json) as? [String: Any],
+              object["op"] as? String == "prompt.send", let text = object["text"] as? String
+        else { return "" }
+        return "\n" + text
     }
 }

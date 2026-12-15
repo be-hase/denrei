@@ -568,25 +568,55 @@ public enum SessionRules {
         return list.flatMap(lines(suggestion:))
     }
 
+    /// Every kind says what it does, and anything not known exactly is shown as it is: a
+    /// rule that isn't shown must not be granted unseen.
     private static func lines(suggestion: JSONValue) -> [String] {
         guard case .object(let o) = suggestion else { return [suggestion.compactJSON] }
-        let behavior = o["behavior"].flatMap(\.text).map { $0 == "allow" ? "" : "\($0): " } ?? ""
+        let behavior = o["behavior"].flatMap(\.text)
         switch o["type"].flatMap(\.text) {
-        case "addRules", "replaceRules":
-            guard case .array(let rules)? = o["rules"] else { return [suggestion.compactJSON] }
-            return rules.map { rule in
-                guard case .object(let r) = rule, let tool = r["toolName"].flatMap(\.text) else { return rule.compactJSON }
-                let content = r["ruleContent"].flatMap(\.text)
-                return behavior + (content.map { "\(tool)(\($0))" } ?? tool)
-            }
+        case "addRules" where behavior == "allow":
+            guard let rules = rules(o) else { return [suggestion.compactJSON] }
+            return rules
+        case "addRules":
+            guard let rules = rules(o), let behavior else { return [suggestion.compactJSON] }
+            return rules.map { "\(behavior.capitalized): \($0)" }
+        case "replaceRules":
+            guard let rules = rules(o), let behavior else { return [suggestion.compactJSON] }
+            return rules.isEmpty
+                ? ["Removes every \(behavior) rule"]
+                : ["Replaces every \(behavior) rule with: \(rules.joined(separator: ", "))"]
+        case "removeRules":
+            guard let rules = rules(o), let behavior else { return [suggestion.compactJSON] }
+            return rules.map { "Removes the \(behavior) rule \($0)" }
         case "addDirectories":
-            guard case .array(let dirs)? = o["directories"] else { return [suggestion.compactJSON] }
-            return dirs.map { "Access to \($0.text ?? $0.compactJSON)" }
+            guard let dirs = directories(o) else { return [suggestion.compactJSON] }
+            return dirs.map { "Access to \($0)" }
+        case "removeDirectories":
+            guard let dirs = directories(o) else { return [suggestion.compactJSON] }
+            return dirs.map { "No more access to \($0)" }
         case "setMode":
-            return ["Mode: \(o["mode"].flatMap(\.text) ?? "?")"]
+            guard let mode = o["mode"].flatMap(\.text) else { return [suggestion.compactJSON] }
+            return ["Mode: \(mode)"]
         default:
             return [suggestion.compactJSON]
         }
+    }
+
+    /// `Tool(content)` for each rule; nil if any isn't one.
+    private static func rules(_ o: [String: JSONValue]) -> [String]? {
+        guard case .array(let list)? = o["rules"] else { return nil }
+        var out: [String] = []
+        for rule in list {
+            guard case .object(let r) = rule, let tool = r["toolName"].flatMap(\.text) else { return nil }
+            out.append(r["ruleContent"].flatMap(\.text).map { "\(tool)(\($0))" } ?? tool)
+        }
+        return out
+    }
+
+    private static func directories(_ o: [String: JSONValue]) -> [String]? {
+        guard case .array(let list)? = o["directories"] else { return nil }
+        let dirs = list.compactMap(\.text)
+        return dirs.count == list.count ? dirs : nil
     }
 }
 

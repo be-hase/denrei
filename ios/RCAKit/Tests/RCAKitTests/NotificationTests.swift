@@ -135,9 +135,20 @@ import Testing
             .object(["type": .string("addDirectories"), "directories": .array([.string("/work/other")])]),
             .object(["type": .string("setMode"), "mode": .string("acceptEdits")]),
             .object(["type": .string("unknown"), "x": .integer(1)]),
+            // What takes rules away says so, an empty replacement included.
+            .object(["type": .string("replaceRules"), "behavior": .string("ask"), "rules": .array([])]),
+            .object(["type": .string("removeRules"), "behavior": .string("deny"), "rules": .array([
+                .object(["toolName": .string("Bash"), "ruleContent": .string("rm *")]),
+            ])]),
+            .object(["type": .string("addRules"), "behavior": .string("deny"), "rules": .array([
+                .object(["toolName": .string("Read")]),
+            ])]),
+            .object(["type": .string("addRules"), "rules": .array([.object(["toolName": .string("Bash")])])]),
         ])
         #expect(SessionRules.lines(rules) == [
             "Bash(npm run *)", "WebFetch", "Access to /work/other", "Mode: acceptEdits", #"{"type":"unknown","x":1}"#,
+            "Removes every ask rule", "Removes the deny rule Bash(rm *)", "Deny: Read",
+            #"{"rules":[{"toolName":"Bash"}],"type":"addRules"}"#,
         ])
         #expect(SessionRules.lines(nil).isEmpty && SessionRules.lines(.array([])).isEmpty)
     }

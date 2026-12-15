@@ -405,8 +405,7 @@ final class HostConnection: Identifiable {
             replaying = false
             // The host counts the app as showing events from here: said at once (a channel
             // starts in the foreground; this also corrects one that didn't).
-            let shown = foreground?() ?? true
-            Task { try? await session?.send(Command(.appState(foreground: shown))) }
+            tellForeground()
             for model in sessions.values { model.caughtUp() }
             offerAddress()
             flushOutbox()
@@ -511,6 +510,14 @@ final class HostConnection: Identifiable {
         }
     }
 
+    /// Tells the host whether the app is in the foreground (after `caught_up`, and when the
+    /// app comes back to it with the channel open).
+    func tellForeground() {
+        guard let session, state == .online, !replaying else { return }
+        let shown = foreground?() ?? true
+        Task { try? await session.send(Command(.appState(foreground: shown))) }
+    }
+
     // MARK: Outbox and preferences
 
     /// Sends the outbox's commands for this host, in order, each with its own command id:
@@ -565,7 +572,13 @@ final class HostConnection: Identifiable {
 
     /// A command from the outbox has its result.
     private func settled(_ commandID: String, _ result: CommandResult) {
-        guard let entry = try? outbox?.remove(commandID) else { return }
+        guard let outbox, let entry = outbox.entries.first(where: { $0.commandID == commandID }) else { return }
+        do {
+            _ = try outbox.remove(commandID)
+        } catch {
+            // Sent again later, it gets this result again: the user is told now all the same.
+            Log.shared.add("host \(id.prefix(6)): cannot take \(entry.summary) out of the outbox: \(error)")
+        }
         if result.ok {
             Log.shared.add("host \(id.prefix(6)): \(entry.summary) done")
             if result.message != nil { outboxSettled?(entry, result) }

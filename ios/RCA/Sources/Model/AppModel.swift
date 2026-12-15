@@ -87,7 +87,11 @@ final class AppModel: PushHosts {
     func becameActive() {
         active = true
         watchNetwork()
-        for h in hosts { h.start() }
+        for h in hosts {
+            h.start()
+            // A channel still open (the app was only briefly away): it shows events again.
+            h.tellForeground()
+        }
         push.becameActive()
     }
 
@@ -199,9 +203,7 @@ final class AppModel: PushHosts {
             guard let self else { return }
             Task { await self.notifier.settled(entry, result) }
         }
-        connection.foreground = { [weak self] in
-            self?.active == true && UIApplication.shared.applicationState == .active
-        }
+        connection.foreground = { [weak self] in self?.active == true }
         let id = connection.id
         connection.preferences = { (Settings.shared.prefsToSend(), Settings.shared.prefsSent(to: id)) }
         connection.preferencesStored = { Settings.shared.setPrefsSent($0, to: id) }

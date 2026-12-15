@@ -88,7 +88,7 @@ struct ApprovalDetail: View {
                     if approval.complete {
                         let rules = SessionRules.lines(approval.sessionRules)
                         if !rules.isEmpty {
-                            Text("Allow for This Session also allows, until the session ends: \(rules.joined(separator: ", "))")
+                            Text("Allow for This Session also applies, until the session ends: \(rules.joined(separator: "; "))")
                                 .font(.caption)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }

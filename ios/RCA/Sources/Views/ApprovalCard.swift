@@ -147,7 +147,7 @@ struct SessionRulesText: View {
             if lines.isEmpty {
                 Text("Allow for this session adds no rule here: it allows this request only.")
             } else {
-                Text("Allow for this session also allows, until the session ends: \(lines.joined(separator: ", "))")
+                Text("Allow for this session also applies, until the session ends: \(lines.joined(separator: "; "))")
             }
         }
         .font(.caption)
