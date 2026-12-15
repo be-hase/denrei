@@ -177,15 +177,17 @@ Everything can be built from this repository. A self-built iOS app is a differen
 cd gateway
 npm ci
 npx wrangler login
-npx wrangler deploy
-npx wrangler secret put APNS_KEY_P8 < ~/secure/AuthKey_XXXXXXXXXX.p8
-npx wrangler secret put APNS_KEY_ID
-npx wrangler secret put APNS_TEAM_ID
-npx wrangler secret put GATEWAY_KEY           # an Ed25519 private key (PKCS#8, base64) for bindings
-# TOPIC_IOS, TOPIC_MAC and APNS_ENVIRONMENT are variables in wrangler.jsonc.
-# Deploy one gateway per APNs environment: sandbox for development builds, production for release builds.
+# TOPIC_IOS, TOPIC_MAC and APNS_ENVIRONMENT are variables in wrangler.jsonc: put your bundle IDs there.
+# Deploy one gateway per APNs environment: --env sandbox for development builds, --env production for release builds.
+npx wrangler deploy --env sandbox
+npx wrangler secret put APNS_KEY_P8 --env sandbox < ~/secure/AuthKey_XXXXXXXXXX.p8
+npx wrangler secret put APNS_KEY_ID --env sandbox
+npx wrangler secret put APNS_TEAM_ID --env sandbox
+npm run --silent gen-key | npx wrangler secret put GATEWAY_KEY --env sandbox   # an Ed25519 private key (PKCS#8, base64) for bindings
 curl https://<your-gateway>/v1/healthz        # ok
 ```
+
+[gateway/README.md](../../gateway/README.md) describes the configuration and the rate limits.
 
 ### Build the host side
 

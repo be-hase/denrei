@@ -1,0 +1,386 @@
+// The gateway's endpoints (docs/spec/04-transport.md#push-gateway).
+
+import { type ApnsResult, sendApns, uuid } from "./apns";
+import { b64url, fromUtf8, unb64url, utf8 } from "./bytes";
+import {
+  BINDING_LIFETIME,
+  CTX_ADDRESS,
+  CTX_BINDING,
+  CTX_REQUEST,
+  challengeInput,
+  confirmMessage,
+  renewMessage,
+  signedBytes,
+} from "./canonical";
+import { type Config, type Env, loadConfig } from "./config";
+import { hmac, hmacVerify, p256PublicKey, p256Verify } from "./crypto";
+import { Refusal, forbidden, malformed, tooLarge } from "./errors";
+import {
+  type BindLimits,
+  type PushLimits,
+  bindLimits,
+  ipKey,
+  pushLimits,
+  tokenKey,
+} from "./limits";
+import {
+  type App,
+  type BindingBody,
+  CHALLENGE_APPS,
+  type Signed,
+  bindingJson,
+  decodeBody,
+  parseJson,
+  readAddress,
+  readApp,
+  readBinding,
+  readKey,
+  readRequest,
+  readSigned,
+  readToken,
+} from "./objects";
+import { type ApnsPlan, MAX_PAYLOAD, bindingTopic, challengePlan, checkCombination, planPush } from "./payloads";
+
+/** The largest request body, in bytes. */
+export const MAX_BODY = 8 * 1024;
+/** How long a challenge, and a renewal's `t`, stay valid: less than 10 minutes. */
+export const CHALLENGE_LIFETIME = 600;
+/** How far ahead a push request's `expires` may be. */
+export const MAX_EXPIRY = 600;
+/**
+ * Clock difference tolerated between the gateway and the apps, in seconds, for times that
+ * should be in the past or at most a fixed time ahead.
+ */
+export const CLOCK_SKEW = 60;
+
+export interface Deps {
+  /** Unix time in seconds. */
+  now(): number;
+  /** Fetches from APNs. */
+  fetch: typeof fetch;
+  bindLimits: BindLimits;
+  pushLimits: PushLimits;
+  log(entry: Record<string, unknown>): void;
+}
+
+export function defaultDeps(env: Env): Deps {
+  return {
+    now: () => Math.floor(Date.now() / 1000),
+    fetch: (input, init) => fetch(input, init),
+    bindLimits: bindLimits(env.BIND_LIMITER),
+    pushLimits: pushLimits(env.PUSH_LIMITER),
+    log: (entry) => console.log(JSON.stringify(entry)),
+  };
+}
+
+function json(status: number, value: unknown, headers: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(value), {
+    status,
+    headers: { "content-type": "application/json", ...headers },
+  });
+}
+
+/** Reads a request body of at most `MAX_BODY` bytes, as UTF-8. */
+async function readBody(req: Request): Promise<string> {
+  const declared = req.headers.get("content-length");
+  if (declared !== null && Number(declared) > MAX_BODY) throw tooLarge("request body over 8 KiB");
+  if (req.body === null) return "";
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > MAX_BODY) {
+      await reader.cancel();
+      throw tooLarge("request body over 8 KiB");
+    }
+    chunks.push(value);
+  }
+  const all = new Uint8Array(size);
+  let at = 0;
+  for (const c of chunks) {
+    all.set(c, at);
+    at += c.byteLength;
+  }
+  try {
+    return fromUtf8(all);
+  } catch {
+    throw malformed("request body: not UTF-8");
+  }
+}
+
+/** Logged facts about one request; never tokens, keys or payloads. */
+type Facts = Record<string, unknown>;
+
+export async function handle(req: Request, env: Env, deps: Deps): Promise<Response> {
+  const path = new URL(req.url).pathname;
+  const facts: Facts = { path };
+  const routes: Record<string, (cfg: Config) => Promise<Response>> = {
+    "/v1/bind": async (cfg) => bind(await readBody(req), req, cfg, deps, facts),
+    "/v1/bind/confirm": async (cfg) => confirm(await readBody(req), cfg, deps),
+    "/v1/push": async (cfg) => push(await readBody(req), cfg, deps, facts),
+    // TODO(M11): `POST /v1/bind/child` issues child bindings for Live Activity tokens
+    // (`ios-liveactivity`, `ios-start`), which can't receive a challenge: the app names its
+    // own `ios` binding in a request signed by the same owner, and the child binding (with the
+    // topic TOPIC_IOS) expires no later than the parent. `/v1/push` already accepts such
+    // bindings, for `liveactivity` pushes of the matching events only.
+  };
+
+  if (path === "/v1/healthz") {
+    if (req.method !== "GET" && req.method !== "HEAD") return json(405, { error: "method" });
+    return new Response("ok", { headers: { "content-type": "text/plain" } });
+  }
+  const route = routes[path];
+  if (route === undefined) return json(404, { error: "not found" });
+  if (req.method !== "POST") return json(405, { error: "method" }, { allow: "POST" });
+
+  let res: Response;
+  try {
+    let cfg: Config;
+    try {
+      cfg = await loadConfig(env);
+    } catch (e) {
+      facts.config = e instanceof Error ? e.message : String(e);
+      throw new Refusal(500, "misconfigured");
+    }
+    res = await route(cfg);
+  } catch (e) {
+    if (e instanceof Refusal) {
+      facts.reason = e.reason;
+      const headers: Record<string, string> =
+        e.retryAfter !== undefined ? { "retry-after": String(e.retryAfter) } : {};
+      res = json(e.status, { error: e.reason }, headers);
+    } else {
+      facts.reason = e instanceof Error ? e.message : String(e);
+      res = json(500, { error: "internal" });
+    }
+  }
+  facts.status = res.status;
+  deps.log(facts);
+  return res;
+}
+
+/** Turns an APNs result into the gateway's response. */
+function answer(result: ApnsResult, ok: Response, facts: Facts): Response {
+  if (result.ok) return ok;
+  facts.apns = result.status;
+  facts.apnsReason = result.reason;
+  if (result.unregistered) return json(410, { error: "Unregistered" });
+  return json(502, { error: "APNs", reason: result.reason });
+}
+
+function deliver(
+  cfg: Config,
+  deps: Deps,
+  token: string,
+  plan: ApnsPlan,
+  expiration: number,
+  options: { collapseId?: string; apnsId?: string } = {},
+): Promise<ApnsResult> {
+  const payload = JSON.stringify(plan.payload);
+  if (utf8(payload).length > MAX_PAYLOAD) throw tooLarge("APNs payload over 4096 bytes");
+  return sendApns(deps.fetch, cfg.environment, cfg.apns, deps.now(), {
+    token,
+    plan,
+    payload,
+    expiration,
+    ...options,
+  });
+}
+
+async function ownerKey(owner: string, what: string): Promise<CryptoKey> {
+  const key = await p256PublicKey(unb64url(owner)!);
+  if (key === null) throw malformed(`${what}: not a P-256 public key`);
+  return key;
+}
+
+function sigBytes(s: string, what: string): Uint8Array {
+  const sig = unb64url(s);
+  if (sig === null) throw malformed(`${what}: not base64url`);
+  return sig;
+}
+
+/** Checks the gateway's own signature on a binding, then reads it. */
+async function openBinding(cfg: Config, b: Signed): Promise<BindingBody> {
+  const sig = sigBytes(b.sig, "binding.sig");
+  if (!(await cfg.gateway.verify(signedBytes(CTX_BINDING, b.body), sig))) {
+    throw forbidden("binding signature");
+  }
+  return readBinding(decodeBody(b, "binding"));
+}
+
+/** Whether `t`, a time that should have just passed, is fresh. */
+function fresh(t: number, now: number): boolean {
+  return t <= now + CLOCK_SKEW && now - t < CHALLENGE_LIFETIME;
+}
+
+interface BindFields {
+  token: string;
+  app: App;
+  owner: string;
+  key: CryptoKey;
+  env: string;
+  topic: string;
+}
+
+async function bindFields(o: Record<string, unknown>, cfg: Config, what: string): Promise<BindFields> {
+  const token = readToken(o, what);
+  const app = readApp(o, what);
+  if (!CHALLENGE_APPS.includes(app)) {
+    throw malformed(`${what}.app: Live Activity tokens can't receive a challenge`);
+  }
+  const owner = readKey(o, "owner", what);
+  return {
+    token,
+    app,
+    owner,
+    key: await ownerKey(owner, `${what}.owner`),
+    env: cfg.environment,
+    topic: bindingTopic(app, cfg.topics),
+  };
+}
+
+async function checkRenewal(v: unknown, f: BindFields, cfg: Config, now: number): Promise<void> {
+  if (typeof v !== "object" || v === null || Array.isArray(v)) throw malformed("renew: not an object");
+  const r = v as Record<string, unknown>;
+  const signed = readSigned(r.binding, "renew.binding");
+  const t = r.t;
+  if (typeof t !== "number" || !Number.isSafeInteger(t) || t < 0) throw malformed("renew.t: not a Unix time");
+  if (typeof r.sig !== "string") throw malformed("renew.sig: not a string");
+  const sig = sigBytes(r.sig, "renew.sig");
+
+  const b = await openBinding(cfg, signed);
+  if (
+    b.token !== f.token ||
+    b.app !== f.app ||
+    b.owner !== f.owner ||
+    b.env !== f.env ||
+    b.topic !== f.topic
+  ) {
+    throw forbidden("renew.binding: for another token, app or owner");
+  }
+  if (now >= b.expires) throw forbidden("renew.binding: expired");
+  if (!fresh(t, now)) throw forbidden("renew.t: not fresh");
+  if (!(await p256Verify(f.key, renewMessage(signed.sig, t), sig))) {
+    throw forbidden("renew signature");
+  }
+}
+
+/** `POST /v1/bind`: pushes a challenge to the token. */
+async function bind(text: string, req: Request, cfg: Config, deps: Deps, facts: Facts): Promise<Response> {
+  const o = parseJson(text, "bind");
+  const f = await bindFields(o, cfg, "bind");
+  const now = deps.now();
+  const tk = await tokenKey(cfg.gateway.limitKey, f.env, f.topic, f.token);
+
+  let verdict;
+  if (o.renew !== undefined) {
+    await checkRenewal(o.renew, f, cfg, now);
+    facts.renewal = true;
+    verdict = await deps.bindLimits.renewal(tk, now);
+  } else {
+    const ip = req.headers.get("cf-connecting-ip") ?? "unknown";
+    verdict = await deps.bindLimits.challenge(tk, await ipKey(cfg.gateway.limitKey, ip), now);
+  }
+  if (!verdict.ok) throw new Refusal(429, "rate limited", verdict.retryAfter);
+
+  const t = now;
+  const c = await hmac(cfg.gateway.bindKey, challengeInput(f.env, f.topic, f.token, f.app, f.owner, t));
+  const result = await deliver(cfg, deps, f.token, challengePlan(f.topic, c, t), t + CHALLENGE_LIFETIME);
+  return answer(result, json(202, { ok: true }), facts);
+}
+
+/** `POST /v1/bind/confirm`: checks the answer to a challenge and signs the binding. */
+async function confirm(text: string, cfg: Config, deps: Deps): Promise<Response> {
+  const w = "confirm";
+  const o = parseJson(text, w);
+  const f = await bindFields(o, cfg, w);
+  const t = o.t;
+  if (typeof t !== "number" || !Number.isSafeInteger(t) || t < 0) throw malformed("confirm.t: not a Unix time");
+  if (typeof o.c !== "string") throw malformed("confirm.c: not a string");
+  const c = unb64url(o.c);
+  if (c === null || c.length !== 32) throw malformed("confirm.c: not 32 bytes");
+  if (typeof o.sig !== "string") throw malformed("confirm.sig: not a string");
+  const sig = sigBytes(o.sig, "confirm.sig");
+
+  const now = deps.now();
+  if (!fresh(t, now)) throw forbidden("challenge expired");
+  if (!(await hmacVerify(cfg.gateway.bindKey, challengeInput(f.env, f.topic, f.token, f.app, f.owner, t), c))) {
+    throw forbidden("challenge");
+  }
+  if (!(await p256Verify(f.key, confirmMessage(c), sig))) throw forbidden("confirm signature");
+
+  const body = b64url(
+    utf8(
+      bindingJson({
+        v: 1,
+        token: f.token,
+        app: f.app,
+        env: f.env,
+        topic: f.topic,
+        owner: f.owner,
+        issued: t,
+        expires: t + BINDING_LIFETIME,
+      }),
+    ),
+  );
+  const bsig = b64url(await cfg.gateway.sign(signedBytes(CTX_BINDING, body)));
+  return json(200, { binding: { body, sig: bsig } });
+}
+
+/** `POST /v1/push`: checks the binding, the address and the request, then sends to APNs. */
+async function push(text: string, cfg: Config, deps: Deps, facts: Facts): Promise<Response> {
+  const outer = parseJson(text, "push");
+  const address = readSigned(outer.address, "address");
+  const request = readSigned(outer.request, "request");
+  const a = readAddress(decodeBody(address, "address"));
+  const now = deps.now();
+
+  // 1. The binding: the gateway's own signature, and its validity for this deployment.
+  const b = await openBinding(cfg, a.binding);
+  if (b.env !== cfg.environment || b.topic !== bindingTopic(b.app, cfg.topics)) {
+    throw forbidden("binding for another deployment");
+  }
+  if (now >= b.expires) throw forbidden("binding expired");
+
+  // 2. The address: signed by the binding's owner, and not expired.
+  const owner = await p256PublicKey(unb64url(b.owner)!);
+  if (owner === null) throw forbidden("binding.owner: not a P-256 public key");
+  if (!(await p256Verify(owner, signedBytes(CTX_ADDRESS, address.body), sigBytes(address.sig, "address.sig")))) {
+    throw forbidden("address signature");
+  }
+  if (now >= a.expires) throw forbidden("address expired");
+
+  // 3. The request: signed by the address's sender.
+  const sender = await ownerKey(a.sender, "address.sender");
+  if (!(await p256Verify(sender, signedBytes(CTX_REQUEST, request.body), sigBytes(request.sig, "request.sig")))) {
+    throw forbidden("request signature");
+  }
+  const r = readRequest(decodeBody(request, "request"));
+  facts.id = r.id;
+  facts.kind = r.kind;
+
+  // 4. The request names this address.
+  if (r.address_sig !== address.sig) throw forbidden("request for another address");
+
+  // 5. The request's expiry: not past, and at most 600 s ahead.
+  if (now >= r.expires) throw forbidden("request expired");
+  if (r.expires > now + MAX_EXPIRY + CLOCK_SKEW) throw forbidden("request expires too late");
+
+  // 6. The binding's app, the address's purpose and the kind fit together.
+  checkCombination(b.app, a.purpose, r);
+
+  const plan = planPush(b.app, r, cfg.topics);
+  const payload = JSON.stringify(plan.payload);
+  if (utf8(payload).length > MAX_PAYLOAD) throw tooLarge("APNs payload over 4096 bytes");
+
+  const verdict = await deps.pushLimits.take(await tokenKey(cfg.gateway.limitKey, b.env, b.topic, b.token));
+  if (!verdict.ok) throw new Refusal(429, "rate limited", verdict.retryAfter);
+
+  const options: { collapseId?: string; apnsId: string } = { apnsId: uuid(unb64url(r.id)!) };
+  if (r.collapse !== undefined) options.collapseId = r.collapse;
+  const result = await deliver(cfg, deps, b.token, plan, r.expires, options);
+  return answer(result, json(200, { ok: true }), facts);
+}
