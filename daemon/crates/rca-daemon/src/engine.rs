@@ -276,12 +276,15 @@ impl Session {
     /// PC. A deferred stop waits for them.
     /// Requests the PC decides are kept until their tool runs, which one denied there
     /// never does: past a bound, the oldest is forgotten.
-    fn make_room(&mut self) {
-        if self.approvals.iter().filter(|a| !a.device_open).count() >= MAX_HANDED_BACK
-            && let Some(i) = self.approvals.iter().position(|a| !a.device_open)
-        {
-            self.approvals.remove(i);
+    /// Returns the record that closes it in the store, if it was stored.
+    fn make_room(&mut self) -> Option<ApprovalRec> {
+        if self.approvals.iter().filter(|a| !a.device_open).count() < MAX_HANDED_BACK {
+            return None;
         }
+        let i = self.approvals.iter().position(|a| !a.device_open)?;
+        let a = self.approvals.remove(i);
+        a.n?;
+        Some(Engine::approval_rec(&self.rec.id, &a, "expired"))
     }
 
     fn open_or_handed_back(&self) -> usize {
@@ -1245,7 +1248,9 @@ impl Engine {
             let stale = (!prompt && self.is_stale_hook(&sid, &input))
                 || (prompt && self.is_older_codex_turn(&sid, &input))
                 || (event == "Interrupt" && self.is_stale_interrupt(&sid, &input))
-                || (event == "Stop" && self.stop_from_before(&sid))
+                || (event == "Stop"
+                    && self.stop_from_before(&sid)
+                    && !self.codex_newer_turn(&sid, &input))
                 || (!prompt && event != "SessionEnd" && self.stale_gen(&sid, &input));
             if !stale && !prompt && event != "SessionEnd" {
                 if self.is_unseen_turn(&sid, &input) {
@@ -1693,11 +1698,25 @@ impl Engine {
     /// earlier turn, unless it names the current Codex turn (which a device continued).
     fn stale_gen(&self, sid: &str, input: &Value) -> bool {
         self.stop_from_before(sid)
+            && !self.codex_newer_turn(sid, input)
             && !self.sessions.get(sid).is_some_and(|s| {
                 s.rec.agent == Agent::Codex
                     && prompt_id(input).is_some()
                     && prompt_id(input) == s.rec.turn_prompt_id
             })
+    }
+
+    /// A Codex hook naming a turn newer than the current one (UUIDv7 order): current,
+    /// whatever generation it arrived in.
+    fn codex_newer_turn(&self, sid: &str, input: &Value) -> bool {
+        let (Some(s), Some(pid)) = (self.sessions.get(sid), prompt_id(input)) else {
+            return false;
+        };
+        s.rec.agent == Agent::Codex
+            && s.rec
+                .turn_prompt_id
+                .as_ref()
+                .is_some_and(|cur| turn_newer(cur, &pid) == Some(true))
     }
 
     /// Codex input of a turn older than the current one (its hook was handled late): it
@@ -2256,7 +2275,9 @@ impl Engine {
         let omitted_input = omitted(input).iter().any(|p| p.starts_with("/tool_input"));
         if omitted_input || size > MAX_APPROVAL_INPUT {
             // Kept, never shown: a stop requested meanwhile waits for the PC's answer.
-            s.make_room();
+            if let Some(rec) = s.make_room() {
+                self.ops.push(StoreOp::Approval(rec));
+            }
             s.approvals.push(Approval {
                 key,
                 n: None,
@@ -2300,7 +2321,9 @@ impl Engine {
         let command = (tool == "Bash")
             .then(|| s_str(&tool_input, "command").map(str::to_owned))
             .flatten();
-        s.make_room();
+        if let Some(rec) = s.make_room() {
+            self.ops.push(StoreOp::Approval(rec));
+        }
         s.approvals.push(Approval {
             key,
             n: None,

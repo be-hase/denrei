@@ -1283,6 +1283,8 @@ fn requests_left_to_the_pc_are_kept_within_a_bound() {
             });
     }
     assert!(e.sessions[SID].approvals.len() <= MAX_HANDED_BACK);
+    // Those forgotten are closed in the store too, so a restart doesn't load them all.
+    assert!(e.store.pending_approvals().unwrap().len() <= MAX_HANDED_BACK);
 }
 
 #[test]

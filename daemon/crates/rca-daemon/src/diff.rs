@@ -41,14 +41,14 @@ pub fn tool_diff(tool: &str, input: &Value, mask: &dyn Fn(&str) -> String) -> Op
     }
     let path = input.get("file_path").and_then(Value::as_str)?;
     let current = read_regular(path);
+    // A file there that wasn't read (too large, not text): what the edit changes in it
+    // can't be shown.
+    if current.is_none() && std::fs::symlink_metadata(path).is_ok() {
+        return Some(format!("{path}: changes a file {TOO_LARGE}"));
+    }
     let (old, new) = match tool {
         "Write" => {
             let content = input.get("content").and_then(Value::as_str)?;
-            // A file there that wasn't read (too large, not text): what the write replaces
-            // can't be shown.
-            if current.is_none() && std::fs::symlink_metadata(path).is_ok() {
-                return Some(format!("{path}: replaces a file {TOO_LARGE}"));
-            }
             (current.clone().unwrap_or_default(), content.to_owned())
         }
         "Edit" => {
@@ -234,6 +234,9 @@ mod tests {
         let input = json!({"file_path": path.to_str().unwrap(), "content": "short"});
         let d = tool_diff("Write", &input, &|s: &str| s.to_owned()).unwrap();
         assert!(is_summary(&d), "{d}");
+        let input = json!({"file_path": path.to_str().unwrap(), "old_string": "x", "new_string": "y", "replace_all": true});
+        let d = tool_diff("Edit", &input, &|s: &str| s.to_owned()).unwrap();
+        assert!(is_summary(&d), "{d}");
         // A new file is shown whole.
         let input =
             json!({"file_path": dir.path().join("new.txt").to_str().unwrap(), "content": "short"});
@@ -328,11 +331,10 @@ mod tests {
         assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
         let mask = |t: &str| t.to_owned();
         let input = json!({"file_path": fifo, "old_string": "a", "new_string": "b"});
-        // Without a writer, a blocking open would hang here. The FIFO is treated as unreadable.
-        let missing = json!({"file_path": "/nonexistent/x", "old_string": "a", "new_string": "b"});
-        let expected = tool_diff("Edit", &missing, &mask)
-            .map(|d| d.replace("/nonexistent/x", fifo.to_str().unwrap()));
-        assert_eq!(tool_diff("Edit", &input, &mask), expected);
+        // Without a writer, a blocking open would hang here. The FIFO is treated as unreadable:
+        // what the edit changes there isn't shown.
+        let d = tool_diff("Edit", &input, &mask).unwrap();
+        assert!(is_summary(&d), "{d}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

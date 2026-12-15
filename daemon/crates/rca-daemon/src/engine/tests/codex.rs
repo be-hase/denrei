@@ -1380,3 +1380,33 @@ fn with_rc_off_an_interrupt_reports_a_sent_instruction_unknown() {
         vec![PromptState::Unknown]
     );
 }
+
+#[test]
+fn an_interrupt_of_a_newer_turn_counts_whatever_generation_it_came_in() {
+    let lab = Lab::new();
+    let mut e = engine();
+    let _w = lab.on_and_wait(&mut e);
+    let arrived = e.sessions[&lab.sid].rec.turn_gen;
+    // Another turn began meanwhile (seen by a hook that came in after).
+    done(lab.hook_with(
+        &mut e,
+        "pre_tool_use_bash",
+        json!({"turn_id": "01a27877-0000-7000-8000-00000000000c"}),
+    ));
+    let newer = "01a27878-0000-7000-8000-00000000000d";
+    let mut input = lab.input("interrupt");
+    input["turn_id"] = json!(newer);
+    e.hook(HookCall {
+        agent: Agent::Codex,
+        event: "Interrupt".into(),
+        input,
+        diff: None,
+        diff_token: None,
+        sandbox: None,
+        transcript: None,
+        turn_gen: Some(arrived),
+    });
+    let s = &e.sessions[&lab.sid].rec;
+    assert_eq!(s.turn_prompt_id.as_deref(), Some(newer));
+    assert_eq!(s.turn, TurnState::Idle);
+}

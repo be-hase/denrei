@@ -289,7 +289,13 @@ impl Planner {
                 // Resolved before its alert left: neither is sent. The withdrawal it
                 // displaced, of the one shown before, goes instead.
                 Some((AlertKind::Approval, m)) if m == n => {
-                    slot.pending = slot.displaced.take();
+                    if slot.shown == n {
+                        // A copy (queued again after falling behind) of one already shown:
+                        // the withdrawal goes in its place.
+                        slot.pending = Some(t.clone());
+                    } else {
+                        slot.pending = slot.displaced.take();
+                    }
                     return;
                 }
                 // A newer approval replaces the notification, if it leaves.

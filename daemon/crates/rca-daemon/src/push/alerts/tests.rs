@@ -515,3 +515,19 @@ fn an_approval_whose_diff_is_only_its_size_is_not_complete() {
         false
     );
 }
+
+#[test]
+fn a_copy_of_a_shown_approval_resolved_before_it_leaves_is_withdrawn() {
+    let mut p = Planner::default();
+    let a = p.observe(&approval(1, 1), true).unwrap();
+    p.enqueue("d", &a, 100);
+    let first = p.take_due(100).remove(0).1;
+    p.sent("d", &first, 100);
+    // Queued again after the worker fell behind, then resolved.
+    p.enqueue("d", &a, 101);
+    let w = p.observe(&resolved(2, 1), true).unwrap();
+    p.enqueue("d", &w, 102);
+    let due = p.take_due(110);
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].1.kind, AlertKind::Resolved);
+}
