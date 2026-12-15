@@ -168,8 +168,9 @@ public enum SignalMessage {
     }
 }
 
-/// The ids of signaling messages seen, kept until they would be dropped anyway.
-public struct ReplayGuard: Sendable {
+/// The ids of signaling messages seen, kept until they would be dropped anyway. Codable, so
+/// it can outlive the process (a push may wake the app anew each time).
+public struct ReplayGuard: Sendable, Codable, Equatable {
     /// Ids are remembered this long; messages expire at most this far ahead.
     static let window: UInt64 = 600
     /// Allowed difference between the host's clock and the device's.
@@ -179,6 +180,27 @@ public struct ReplayGuard: Sendable {
     private var seen: [Data: UInt64] = [:]
 
     public init() {}
+
+    /// Stored as base64url ids and the times they are kept until.
+    public init(from decoder: any Decoder) throws {
+        let stored = try decoder.singleValueContainer().decode([String: UInt64].self)
+        for (id, until) in stored.prefix(Self.maxSeen) {
+            if let bytes = try? Base64URL.decode(id) { seen[bytes] = until }
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(Dictionary(uniqueKeysWithValues: seen.map { (Base64URL.encode($0.key), $0.value) }))
+    }
+
+    /// Drops the ids no longer needed.
+    public mutating func prune(now: UInt64) {
+        seen = seen.filter { $0.value > now }
+    }
+
+    /// How many ids are kept.
+    public var count: Int { seen.count }
 
     /// Whether a message with `id` and `expires` is new and not expired; remembers its id.
     public mutating func accept(id: Data, expires: UInt64, now: UInt64) -> Bool {
@@ -235,6 +257,17 @@ extension PairedHost {
               address.fits(owner: key, sender: device, app: Self.hostSlot, now: now)
         else { return nil }
         return address
+    }
+
+    /// Keeps the Mac app's address from a `host.address` push, and the discovery key it was
+    /// issued with, together: the key only with an address that wins the generation check,
+    /// so an older push can't roll the key back.
+    public mutating func update(
+        hostAddress signed: Signed?, discoveryKey key: Data?, device: P256.Signing.PublicKey, now: UInt64 = unixNow()
+    ) -> AddressUpdate {
+        let result = update(hostPush: signed, device: device, now: now)
+        if case .new = result, let key { discoveryKey = key }
+        return result
     }
 
     /// The gateway answered `410` for the address with this `sig`: it isn't used again, and

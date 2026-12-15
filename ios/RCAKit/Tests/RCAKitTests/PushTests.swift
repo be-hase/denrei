@@ -166,19 +166,20 @@ func binding(owner: P256.Signing.PublicKey, token: String = String(repeating: "a
     let host = P256.Signing.PrivateKey()
     let token = String(repeating: "ab", count: 32)
     let t0: UInt64 = 1_765_700_000
+    let gw = "https://gateway.example.test"
 
     func registered() -> PushRegistration {
         var r = PushRegistration(env: "sandbox", topic: "com.example.rca")
-        _ = r.set(token: token, env: "sandbox", topic: "com.example.rca")
+        _ = r.set(token: token, env: "sandbox", topic: "com.example.rca", gateway: gw)
         return r
     }
 
     @Test func bindsANewTokenAndRenewsNearTheEnd() throws {
         var r = PushRegistration(env: "sandbox", topic: "com.example.rca")
         #expect(!r.needsBinding(owner: device.publicKey, now: t0), "no token yet")
-        let check1 = r.set(token: token, env: "sandbox", topic: "com.example.rca")
+        let check1 = r.set(token: token, env: "sandbox", topic: "com.example.rca", gateway: gw)
         #expect(check1)
-        let check2 = !r.set(token: token, env: "sandbox", topic: "com.example.rca")
+        let check2 = !r.set(token: token, env: "sandbox", topic: "com.example.rca", gateway: gw)
         #expect(check2)
         #expect(r.needsBinding(owner: device.publicKey, now: t0))
         try r.accept(binding: binding(owner: device.publicKey, issued: t0), owner: device.publicKey, now: t0)
@@ -187,9 +188,49 @@ func binding(owner: P256.Signing.PublicKey, token: String = String(repeating: "a
         #expect(!r.needsBinding(owner: device.publicKey, now: end - PushLifetime.renewBefore))
         #expect(r.needsBinding(owner: device.publicKey, now: end - PushLifetime.renewBefore + 1))
         // A new token makes the binding useless.
-        _ = r.set(token: String(repeating: "cd", count: 32), env: "sandbox", topic: "com.example.rca")
+        _ = r.set(token: String(repeating: "cd", count: 32), env: "sandbox", topic: "com.example.rca", gateway: gw)
         #expect(r.currentBinding(owner: device.publicKey, now: t0) == nil)
         #expect(r.needsBinding(owner: device.publicKey, now: t0))
+    }
+
+    @Test func aBindingFromAnotherGatewayIsNone() throws {
+        var r = registered()
+        try r.accept(binding: binding(owner: device.publicKey, issued: t0), owner: device.publicKey, now: t0)
+        #expect(r.currentBinding(owner: device.publicKey, now: t0) != nil)
+        // The gateway moved: its binding can't be checked there, so a fresh one is needed.
+        let moved = r.set(token: token, env: "sandbox", topic: "com.example.rca", gateway: "https://other.example.test")
+        #expect(moved)
+        #expect(r.currentBinding(owner: device.publicKey, now: t0) == nil)
+        #expect(r.needsBinding(owner: device.publicKey, now: t0))
+        #expect(try r.address(for: host.publicKey, signer: device, now: t0) == nil)
+        // One from the new gateway counts.
+        try r.accept(binding: binding(owner: device.publicKey, issued: t0), owner: device.publicKey, now: t0)
+        #expect(r.bindingGateway == "https://other.example.test")
+        #expect(r.currentBinding(owner: device.publicKey, now: t0) != nil)
+        // Without a gateway, there is no binding.
+        _ = r.set(token: token, env: "sandbox", topic: "com.example.rca", gateway: nil)
+        #expect(r.currentBinding(owner: device.publicKey, now: t0) == nil)
+        #expect(throws: RCAError.self) {
+            try r.accept(binding: binding(owner: device.publicKey, issued: t0), owner: device.publicKey, now: t0)
+        }
+    }
+
+    @Test func aRefusedBindingIsDropped() throws {
+        var r = registered()
+        try r.accept(binding: binding(owner: device.publicKey, issued: t0), owner: device.publicKey, now: t0)
+        r.dropBinding()
+        #expect(r.binding == nil && r.currentBinding(owner: device.publicKey, now: t0) == nil)
+        #expect(r.needsBinding(owner: device.publicKey, now: t0))
+    }
+
+    @Test func storedWithoutTheGatewayOfItsBindingItNeedsANewOne() throws {
+        var r = registered()
+        try r.accept(binding: binding(owner: device.publicKey, issued: t0), owner: device.publicKey, now: t0)
+        var json = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(r)) as? [String: Any])
+        #expect(json["binding_gateway"] as? String == gw)
+        json["binding_gateway"] = nil
+        let old = try JSONDecoder().decode(PushRegistration.self, from: JSONSerialization.data(withJSONObject: json))
+        #expect(old.currentBinding(owner: device.publicKey, now: t0) == nil)
     }
 
     @Test func refusesBindingsForAnotherTokenAppOrOwner() {
@@ -285,6 +326,26 @@ func binding(owner: P256.Signing.PublicKey, token: String = String(repeating: "a
         let check9 = host.update(hostPush: try hostAddress(gen: 6), device: device.publicKey, now: t0) == .new(gen: 6)
         #expect(check9)
         #expect(host.usableHostPush(device: device.publicKey, now: t0)?.body.gen == 6)
+    }
+
+    @Test func aPushChangesTheDiscoveryKeyOnlyWithANewerAddress() throws {
+        var host = pairedHost()
+        let key2 = Data(repeating: 2, count: 32), key3 = Data(repeating: 3, count: 32)
+        let check1 = host.update(hostAddress: try hostAddress(gen: 5), discoveryKey: key2, device: device.publicKey, now: t0)
+        #expect(check1 == .new(gen: 5) && host.discoveryKey == key2)
+        // An older push, with the key of its time: neither rolls back.
+        let check2 = host.update(hostAddress: try hostAddress(gen: 4), discoveryKey: key3, device: device.publicKey, now: t0)
+        #expect(check2 == .ignored && host.discoveryKey == key2)
+        // The same generation again: acknowledged, the key left alone.
+        let check3 = host.update(hostAddress: try hostAddress(gen: 5), discoveryKey: key3, device: device.publicKey, now: t0)
+        #expect(check3 == .same(gen: 5) && host.discoveryKey == key2)
+        // An address that isn't for this device carries no key either.
+        let other = P256.Signing.PrivateKey().publicKey
+        let check4 = host.update(
+            hostAddress: try hostAddress(gen: 9, sender: other), discoveryKey: key3, device: device.publicKey, now: t0)
+        #expect(check4 == .ignored && host.discoveryKey == key2)
+        let check5 = host.update(hostAddress: try hostAddress(gen: 6), discoveryKey: key3, device: device.publicKey, now: t0)
+        #expect(check5 == .new(gen: 6) && host.discoveryKey == key3)
     }
 
     @Test func thePairRequestCarriesTheDevicesAddresses() throws {
@@ -456,6 +517,44 @@ final class FakeGateway: Sendable {
     }
 }
 
+@Suite struct ExactNumberTests {
+    @Test func signedRequestsTakeOnlyExactIntegers() throws {
+        let sender = P256.Signing.PrivateKey()
+        let address = Signed(body: "e30", sig: "AAAA")
+        func body(_ payload: JSONValue) throws(RCAError) -> PushBody {
+            try PushBody(sender: sender, address: address, request: RequestBody(kind: "sealed", expires: 1, payload: payload))
+        }
+        let limit = Int64(1 << 53) - 1
+        _ = try body(.object(["n": .integer(limit), "m": .integer(-limit), "a": .array([.integer(1), .string("x")])]))
+        for bad: JSONValue in [
+            .integer(limit + 1), .integer(-limit - 1), .number(1.5), .number(1e20),
+            .object(["deep": .array([.integer(Int64.max)])]),
+        ] {
+            #expect(throws: RCAError.self) { try body(bad) }
+        }
+        // A large integer read from JSON stays a large integer, and is refused rather than rounded.
+        let read = try JSONDecoder().decode(JSONValue.self, from: Data("9007199254740993".utf8))
+        #expect(read == .integer(9_007_199_254_740_993))
+        #expect(!read.exactInJSON)
+    }
+}
+
+@Suite struct ReplayGuardTests {
+    @Test func survivesBeingStored() throws {
+        let t0: UInt64 = 1_765_700_000
+        var guard_ = ReplayGuard()
+        let id = Data(repeating: 7, count: 16)
+        let check1 = guard_.accept(id: id, expires: t0 + 300, now: t0)
+        #expect(check1)
+        var stored = try JSONDecoder().decode(ReplayGuard.self, from: JSONEncoder().encode(guard_))
+        #expect(stored == guard_)
+        let check2 = !stored.accept(id: id, expires: t0 + 300, now: t0 + 10)
+        #expect(check2, "a replay after a restart")
+        stored.prune(now: t0 + 601)
+        #expect(stored.count == 0)
+    }
+}
+
 @Suite struct GatewayClientTests {
     let owner = P256.Signing.PrivateKey()
 
@@ -491,6 +590,14 @@ final class FakeGateway: Sendable {
         body = try fake.lastBody()
         #expect(body["c"] as? String == Base64URL.encode(c) && body["t"] as? Int == 9 && body["owner"] as? String == ownerText)
         try owner.publicKey.verify(Base64URL.decode(body["sig"] as! String), over: PushBytes.confirmMessage(c))
+    }
+
+    @Test func eachRequestHasItsTimeout() async throws {
+        let fake = FakeGateway(.init(status: 202, body: #"{"ok":true}"#))
+        #expect(try GatewayClient(base: "https://gw.example", send: fake.send).timeout == 15)
+        let quick = try GatewayClient(base: "https://gw.example", timeout: 8, send: fake.send)
+        try await quick.bind(token: "ab", app: "ios", owner: "o")
+        #expect(fake.requests.withLock { $0.last?.timeoutInterval } == 8)
     }
 
     @Test(arguments: [

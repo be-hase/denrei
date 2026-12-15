@@ -65,9 +65,52 @@ struct PushSchedule: Equatable {
     mutating func reset() { self = PushSchedule() }
 }
 
+/// What the push side needs from the app: the device's keys and the paired hosts.
+@MainActor
+protocol PushHosts: AnyObject {
+    var hosts: [HostConnection] { get }
+    func host(_ id: String) -> HostConnection?
+    func deviceKeys() throws -> DeviceKeys
+    /// The box private key, which opens the pushes hosts seal to this device.
+    func boxKey() throws -> P256.KeyAgreement.PrivateKey?
+}
+
+/// Runs `work`, but returns `fallback` once `limit` has passed (and cancels `work`).
+@MainActor
+func withDeadline<T: Sendable>(
+    _ limit: Duration, fallback: T, _ work: @escaping @MainActor @Sendable () async -> T
+) async -> T {
+    await withTaskGroup(of: T?.self) { group in
+        group.addTask { await work() }
+        group.addTask {
+            try? await Task.sleep(for: limit)
+            return nil
+        }
+        let first = await group.next() ?? nil
+        group.cancelAll()
+        return first ?? fallback
+    }
+}
+
+extension URL {
+    /// Keeps the file out of backups: it holds this device's push token or host locators,
+    /// which belong to this device only.
+    func excludeFromBackup() {
+        var url = self
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? url.setResourceValues(values)
+    }
+}
+
 /// This device's push side: the APNs registration and its binding at the gateway, the
 /// device's push addresses for its hosts, and the sealed pushes exchanged with them
 /// (docs/spec/04-transport.md#bindings, docs/spec/05-protocol.md#signaling-messages).
+///
+/// In the foreground, a worker binds and gives each host this device's address. A push that
+/// wakes the app in the background does only what it must, within `backgroundBudget`: it
+/// confirms a challenge, or keeps a new address of the Mac app's and acknowledges it (and
+/// gives that host this device's pending address). The rest waits for the foreground.
 @MainActor
 @Observable
 final class PushService {
@@ -85,44 +128,71 @@ final class PushService {
     private(set) var registration: PushRegistration
 
     /// The app's state; set by its owner.
-    weak var model: AppModel?
+    weak var model: (any PushHosts)?
+
+    /// All a background push may take: iOS gives the app about 30 seconds.
+    static let backgroundBudget: Duration = .seconds(20)
+    /// Each request made from the background.
+    static let backgroundTimeout: TimeInterval = 8
 
     private let config: PushConfig
+    /// For the foreground worker.
     private let gateway: GatewayClient?
+    /// For background work: short timeouts.
+    private let quick: GatewayClient?
     private let url: URL
-    private var challenge: (c: Data, t: UInt64)?
+    private let seenURL: URL
+    /// A bind challenge to confirm, and the token it came for.
+    private var challenge: (c: Data, t: UInt64, token: String)?
+    /// The bind attempts for `bindsToken`.
     private var binds = PushSchedule()
+    private var bindsToken: String?
     private var resends: [String: PushSchedule] = [:]
-    private var replay = ReplayGuard()
+    private var replay: ReplayGuard
     private var ticking: Task<Void, Never>?
     private var again = false
     private var timer: Task<Void, Never>?
+    private var active = false
 
     /// How often the steps run while the app is active.
     private static let interval: Duration = .seconds(300)
 
-    init(config: PushConfig = .bundle, url: URL = URL.applicationSupportDirectory.appending(path: "push.json")) {
+    /// `directory` holds `push.json` (the registration) and `push-seen.json` (the ids of the
+    /// messages received). `send` replaces the network, in tests.
+    init(
+        config: PushConfig = .bundle, directory: URL = URL.applicationSupportDirectory,
+        send: GatewayClient.Send? = nil
+    ) {
         self.config = config
-        self.url = url
-        gateway = config.gateway.flatMap { try? GatewayClient(base: $0) }
+        url = directory.appending(path: "push.json")
+        seenURL = directory.appending(path: "push-seen.json")
+        gateway = config.gateway.flatMap { try? GatewayClient(base: $0, send: send) }
+        quick = config.gateway.flatMap { try? GatewayClient(base: $0, timeout: Self.backgroundTimeout, send: send) }
         var registration = (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(PushRegistration.self, from: $0) }
             ?? PushRegistration(env: config.env, topic: config.topic)
-        // Another build (environment or bundle ID): its token and binding don't apply.
-        if registration.env != config.env || registration.topic != config.topic {
-            _ = registration.set(token: nil, env: config.env, topic: config.topic)
-        }
+        // Another build (environment or bundle ID): its token doesn't apply. Another gateway:
+        // the token does, but the binding needs to be made there.
+        let token = registration.env == config.env && registration.topic == config.topic ? registration.token : nil
+        _ = registration.set(token: token, env: config.env, topic: config.topic, gateway: config.gateway)
         self.registration = registration
+        replay = (try? Data(contentsOf: seenURL)).flatMap { try? JSONDecoder().decode(ReplayGuard.self, from: $0) }
+            ?? ReplayGuard()
         status = gateway == nil ? .unconfigured : .waitingForToken
     }
 
     private func save() {
+        write(registration, to: url)
+    }
+
+    private func write(_ value: some Encodable, to url: URL) {
         do {
-            let data = try JSONEncoder().encode(registration)
+            let data = try JSONEncoder().encode(value)
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             // Read by pushes that arrive in the background, after the first unlock.
             try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            url.excludeFromBackup()
         } catch {
-            Log.shared.add("cannot save the push registration: \(error)")
+            Log.shared.add("cannot save \(url.lastPathComponent): \(error)")
         }
     }
 
@@ -130,8 +200,7 @@ final class PushService {
 
     func registered(token: Data) {
         let hex = token.map { String(format: "%02x", $0) }.joined()
-        if registration.set(token: hex, env: config.env, topic: config.topic) {
-            binds.reset()
+        if registration.set(token: hex, env: config.env, topic: config.topic, gateway: config.gateway) {
             challenge = nil
             save()
             Log.shared.add("push: new APNs token")
@@ -147,6 +216,7 @@ final class PushService {
     // MARK: Foreground
 
     func becameActive() {
+        active = true
         tick()
         timer?.cancel()
         timer = Task { [weak self] in
@@ -159,6 +229,7 @@ final class PushService {
     }
 
     func enteredBackground() {
+        active = false
         timer?.cancel()
         timer = nil
     }
@@ -185,119 +256,169 @@ final class PushService {
     }
 
     private func step() async {
-        guard let gateway, let token = registration.token, let model, let keys = try? model.deviceKeys() else { return }
-        await bind(gateway, token: token, keys: keys)
-        await refreshAddresses(gateway, keys: keys, model: model)
+        guard let gateway, registration.token != nil, let model, let keys = try? model.deviceKeys() else { return }
+        await bind(gateway, keys: keys)
+        await refreshAddresses(gateway, keys: keys, hosts: model.hosts)
     }
 
-    private func bind(_ gateway: GatewayClient, token: String, keys: DeviceKeys) async {
+    /// The bind attempts of `token`: those of another token don't count.
+    private func schedule(for token: String) -> PushSchedule {
+        bindsToken == token ? binds : PushSchedule()
+    }
+
+    private func setSchedule(_ schedule: PushSchedule, for token: String) {
+        bindsToken = token
+        binds = schedule
+    }
+
+    private func bind(_ gateway: GatewayClient, keys: DeviceKeys) async {
+        _ = await confirmChallenge(gateway, keys: keys)
+        guard let token = registration.token else { return }
         let now = unixNow()
         let owner = keys.signer.publicKey
-        if let (c, t) = challenge {
-            if PushSchedule.fresh(challenge: t, now: now) {
-                do {
-                    let binding = try await gateway.confirm(
-                        token: token, app: PushRegistration.app, owner: keys.signer, t: t, c: c)
-                    try registration.accept(binding: binding, owner: owner, now: unixNow())
-                    challenge = nil
-                    binds.reset()
-                    save()
-                    Log.shared.add("push: bound")
-                } catch {
-                    Log.shared.add("push: cannot confirm the binding: \(error)")
-                    // A network failure may pass: the challenge is tried again while fresh.
-                    if case .network? = error as? GatewayError {} else { challenge = nil }
-                }
-            } else {
-                challenge = nil
-            }
-        }
         let current = registration.currentBinding(owner: owner, now: now)
         if let current { status = .bound(until: Date(timeIntervalSince1970: TimeInterval(current.body.expires))) }
-        guard registration.needsBinding(owner: owner, now: now), binds.due(now) else { return }
+        var schedule = schedule(for: token)
+        guard registration.needsBinding(owner: owner, now: now), schedule.due(now) else { return }
         if current == nil { status = .binding }
         do {
             // A binding that is still valid is renewed under the owner's own budget.
             let renew = try current.map { try GatewayClient.renewal(of: $0.signed, t: now, signer: keys.signer) }
-            try await gateway.bind(
-                token: token, app: PushRegistration.app, owner: Base64URL.encode(owner.sec1), renew: renew)
+            do {
+                try await gateway.bind(
+                    token: token, app: PushRegistration.app, owner: Base64URL.encode(owner.sec1), renew: renew)
+            } catch {
+                // The answer is about a token that has been replaced meanwhile: ignored.
+                guard registration.token == token else { return }
+                if renew != nil, case .refused(403, _) = error {
+                    // The gateway won't renew this binding (it may not be one it can check):
+                    // bind afresh at once.
+                    Log.shared.add("push: the gateway refused the renewal (\(error)); binding anew")
+                    registration.dropBinding()
+                    save()
+                    setSchedule(PushSchedule(), for: token)
+                    again = true
+                    return
+                }
+                throw error
+            }
+            guard registration.token == token else { return }
             // The challenge comes as a quiet push; without one, ask again later.
-            binds.tried(now: now, delay: PushSchedule.bindDelay)
+            schedule.tried(now: now, delay: PushSchedule.bindDelay)
+            setSchedule(schedule, for: token)
         } catch {
+            guard registration.token == token else { return }
             Log.shared.add("push: cannot ask for a binding: \(error)")
-            binds.tried(now: now, delay: PushSchedule.bindDelay, retryAfter: (error as? GatewayError)?.retryAfter)
-            if current == nil { status = .failed(String(describing: error)) }
+            schedule.tried(now: now, delay: PushSchedule.bindDelay, retryAfter: (error as? GatewayError)?.retryAfter)
+            setSchedule(schedule, for: token)
+            if registration.currentBinding(owner: owner, now: unixNow()) == nil {
+                status = .failed(String(describing: error))
+            }
+        }
+    }
+
+    /// Confirms the pending challenge, if it is for the current token and fresh. True when it
+    /// gave a binding.
+    private func confirmChallenge(_ gateway: GatewayClient, keys: DeviceKeys) async -> Bool {
+        guard let (c, t, token) = challenge else { return false }
+        challenge = nil
+        let now = unixNow()
+        guard token == registration.token, PushSchedule.fresh(challenge: t, now: now) else { return false }
+        let owner = keys.signer.publicKey
+        do {
+            let binding = try await gateway.confirm(token: token, app: PushRegistration.app, owner: keys.signer, t: t, c: c)
+            guard registration.token == token else { return false }
+            try registration.accept(binding: binding, owner: owner, now: unixNow())
+            setSchedule(PushSchedule(), for: token)
+            save()
+            if let current = registration.currentBinding(owner: owner, now: unixNow()) {
+                status = .bound(until: Date(timeIntervalSince1970: TimeInterval(current.body.expires)))
+            }
+            Log.shared.add("push: bound")
+            return true
+        } catch {
+            Log.shared.add("push: cannot confirm the binding: \(error)")
+            // A network failure may pass: the challenge is tried again while fresh.
+            if case .network? = error as? GatewayError, challenge == nil, registration.token == token {
+                challenge = (c, t, token)
+            }
+            return false
         }
     }
 
     /// Issues this device's address for each host where needed, and gives the host the one
     /// it hasn't acknowledged: over the channel when there is one, otherwise as a quiet
     /// sealed `push.addresses`, with backoff.
-    private func refreshAddresses(_ gateway: GatewayClient, keys: DeviceKeys, model: AppModel) async {
-        let now = unixNow()
-        let paired = Set(model.hosts.map(\.id))
-        var changed = false
+    private func refreshAddresses(_ gateway: GatewayClient, keys: DeviceKeys, hosts: [HostConnection]) async {
+        let paired = Set(hosts.map(\.id))
+        var forgotten = false
         for id in registration.issued.keys where !paired.contains(id) {
             if let key = try? KeyID(text: id) { registration.forget(host: key) }
             resends[id] = nil
-            changed = true
+            forgotten = true
         }
-        for connection in model.hosts {
-            let host = connection.host
-            let issued: PushRegistration.Issued
-            do {
-                guard let (rec, fresh) = try registration.address(for: host.key, signer: keys.signer, now: now) else {
-                    continue
-                }
-                if fresh {
-                    changed = true
-                    resends[connection.id] = nil
-                }
-                issued = rec
-            } catch {
-                Log.shared.add("push: cannot issue an address: \(error)")
-                continue
-            }
-            guard issued.pending else { continue }
+        if forgotten { save() }
+        for connection in hosts {
             switch connection.state {
             case .online:
+                _ = issue(for: connection, keys: keys)
                 connection.offerAddress()
-                continue
             case .connecting:
                 // The channel will take it, or the next run pushes it.
-                continue
+                _ = issue(for: connection, keys: keys)
             case .offline, .failed:
-                break
+                await pushPendingAddress(to: connection, keys: keys, via: gateway)
             }
-            var schedule = resends[connection.id] ?? PushSchedule()
-            guard schedule.due(now) else { continue }
-            let message = SignalMessage.pushAddresses([PushRegistration.app: issued.address], now: now)
-            switch await send(message, to: connection, keys: keys, via: gateway) {
-            case .sent, .gone:
-                schedule.tried(now: now, delay: PushSchedule.resendDelay)
-            case .later(let retryAfter):
-                schedule.tried(now: now, delay: PushSchedule.resendDelay, retryAfter: retryAfter)
-            case .noAddress:
-                break
-            }
-            resends[connection.id] = schedule
         }
-        if changed { save() }
+    }
+
+    /// This device's current address for a host, issued anew where needed. A new one is
+    /// stored before it goes anywhere, so its generation is never handed out twice.
+    private func issue(for connection: HostConnection, keys: DeviceKeys) -> PushRegistration.Issued? {
+        do {
+            guard let (rec, fresh) = try registration.address(for: connection.host.key, signer: keys.signer, now: unixNow())
+            else { return nil }
+            if fresh {
+                save()
+                resends[connection.id] = nil
+            }
+            return rec
+        } catch {
+            Log.shared.add("push: cannot issue an address: \(error)")
+            return nil
+        }
+    }
+
+    /// Pushes this device's address to a host that hasn't acknowledged it, when its backoff
+    /// allows.
+    private func pushPendingAddress(to connection: HostConnection, keys: DeviceKeys, via gateway: GatewayClient) async {
+        guard let issued = issue(for: connection, keys: keys), issued.pending else { return }
+        let now = unixNow()
+        var schedule = resends[connection.id] ?? PushSchedule()
+        guard schedule.due(now) else { return }
+        let message = SignalMessage.pushAddresses([PushRegistration.app: issued.address], now: now)
+        switch await send(message, to: connection, keys: keys, via: gateway) {
+        case .sent, .gone:
+            schedule.tried(now: now, delay: PushSchedule.resendDelay)
+        case .later(let retryAfter):
+            schedule.tried(now: now, delay: PushSchedule.resendDelay, retryAfter: retryAfter)
+        case .noAddress:
+            break
+        }
+        resends[connection.id] = schedule
     }
 
     /// The device's address for a host about to be paired, for the pairing request. A new
     /// one each time: the new enrollment at the host holds only what this request carries, so
-    /// it stays pending until the host acknowledges it over a channel.
+    /// it stays pending until the host acknowledges it over a channel. Stored before it is
+    /// returned.
     func pairingAddresses(hostKey: P256.Signing.PublicKey, keys: DeviceKeys) -> [String: Signed] {
         let id = KeyID(publicKey: hostKey)
         registration.forget(host: id)
         resends[id.text] = nil
-        guard gateway != nil else {
-            save()
-            return [:]
-        }
+        defer { save() }
+        guard gateway != nil else { return [:] }
         do {
-            defer { save() }
             guard let (rec, _) = try registration.address(for: hostKey, signer: keys.signer, now: unixNow()) else {
                 return [:]
             }
@@ -332,11 +453,12 @@ final class PushService {
 
     // MARK: Sealed pushes
 
-    private enum Sent {
+    enum Sent: Equatable {
         case sent
         /// No usable address of the host's for this device.
         case noAddress
-        /// The gateway answered `410`: the address isn't used again.
+        /// The gateway refused the host's address for good (`410`, or `403` for its
+        /// binding): it isn't used again, and only a newer one replaces it.
         case gone
         /// Try again later, not before `retryAfter` if given.
         case later(UInt64?)
@@ -360,6 +482,12 @@ final class PushService {
             Log.shared.add("push: the Mac's push address is no longer registered")
             connection.updateHost { $0.hostPushGone(sig: body.address.sig) }
             return .gone
+        } catch .refused(403, let reason) where reason.hasPrefix("binding") {
+            // The Mac app's binding can't be used at this gateway (it moved, or the binding
+            // ended): wait for a new address.
+            Log.shared.add("push: the gateway refused the Mac's address (\(reason))")
+            connection.updateHost { $0.hostPushGone(sig: body.address.sig) }
+            return .gone
         } catch {
             Log.shared.add("push: cannot push to the Mac: \(error)")
             return .later(error.retryAfter)
@@ -368,14 +496,25 @@ final class PushService {
 
     // MARK: Received pushes
 
-    /// Handles a remote notification: a bind challenge, or a sealed message from a host.
+    /// Handles a remote notification (a bind challenge, or a sealed message from a host)
+    /// within `backgroundBudget`.
     func received(_ userInfo: [AnyHashable: Any]) async -> UIBackgroundFetchResult {
-        switch PushPayload(userInfo) {
+        let payload = PushPayload(userInfo)
+        return await withDeadline(Self.backgroundBudget, fallback: .failed) { [weak self] in
+            guard let self else { return .noData }
+            return await handle(payload)
+        }
+    }
+
+    private func handle(_ payload: PushPayload?) async -> UIBackgroundFetchResult {
+        switch payload {
         case .bindChallenge(let c, let t)?:
-            guard gateway != nil, registration.token != nil else { return .noData }
-            challenge = (c, t)
-            await tick().value
-            return .newData
+            guard let quick, let token = registration.token, let keys = try? model?.deviceKeys() else { return .noData }
+            challenge = (c, t, token)
+            let bound = await confirmChallenge(quick, keys: keys)
+            // The addresses wait for the foreground; when it is now, they go at once.
+            if bound, active { tick() }
+            return bound ? .newData : .failed
         case .sealed(let from, let sealed)?:
             return await receivedSealed(from: from, sealed)
         case nil:
@@ -387,29 +526,39 @@ final class PushService {
         guard let model, let connection = model.host(from), let keys = try? model.deviceKeys() else { return .noData }
         let json: Data
         do {
-            guard let box = try DeviceIdentity.boxKey() else { return .noData }
+            guard let box = try model.boxKey() else { return .noData }
             json = try SealedPush.fromHost(sealed, host: connection.host, deviceID: keys.id, box: box)
         } catch {
             Log.shared.add("push: cannot open a push from the Mac: \(error)")
             return .failed
         }
-        switch Signal.parse(json, now: unixNow(), replay: &replay) {
+        let now = unixNow()
+        replay.prune(now: now)
+        let signal = Signal.parse(json, now: now, replay: &replay)
+        // Kept before acting on it, so a replay is refused also after the app restarts.
+        if signal != nil { write(replay, to: seenURL) }
+        switch signal {
         case .hostAddress(let push, let discoveryKey)?:
             var update = AddressUpdate.ignored
             connection.updateHost { host in
-                var changed = host.update(discoveryKey: discoveryKey)
-                update = host.update(hostPush: push, device: keys.signer.publicKey)
-                if case .new = update { changed = true }
-                return changed
+                // The key only with an address newer than the one held.
+                update = host.update(hostAddress: push, discoveryKey: discoveryKey, device: keys.signer.publicKey)
+                if case .new = update { return true }
+                return false
             }
             let gen: UInt64
             switch update {
             case .new(let g), .same(let g): gen = g
             case .ignored: return .noData
             }
-            await acknowledge(gen: gen, to: connection, keys: keys)
-            // A new address of the host's may let this device's own reach it now.
-            await tick().value
+            guard let quick else { return .newData }
+            // The acknowledgement goes by push at once: a channel may take too long.
+            _ = await send(SignalMessage.addressAck(slot: PairedHost.hostSlot, gen: gen), to: connection, keys: keys, via: quick)
+            if case .new = update {
+                // A new address of the Mac's: this device's own pending one can reach it now.
+                resends[connection.id] = nil
+                await pushPendingAddress(to: connection, keys: keys, via: quick)
+            }
             return .newData
         case .addressAck(let slot, let gen)?:
             acknowledged(host: connection.host.id, [(slot, gen)])
@@ -420,16 +569,6 @@ final class PushService {
         case nil:
             return .noData
         }
-    }
-
-    /// Acknowledges the Mac app's address: over the channel, or as a sealed push.
-    private func acknowledge(gen: UInt64, to connection: HostConnection, keys: DeviceKeys) async {
-        if connection.state == .online, (try? await connection.send(.addressAck(slot: PairedHost.hostSlot, gen: gen))) != nil {
-            return
-        }
-        guard let gateway else { return }
-        let message = SignalMessage.addressAck(slot: PairedHost.hostSlot, gen: gen)
-        _ = await send(message, to: connection, keys: keys, via: gateway)
     }
 
     // MARK: Display

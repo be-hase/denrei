@@ -220,6 +220,24 @@ public struct RequestBody: Decodable, Sendable, Equatable {
     }
 }
 
+extension JSONValue {
+    /// Largest integer every JSON reader keeps exact (2^53 − 1).
+    static let maxExactInteger: Int64 = (1 << 53) - 1
+
+    /// Whether every number in it is an integer within ±(2^53 − 1), which serializes the
+    /// same everywhere. Other numbers (fractions, exponents, larger integers) come out
+    /// differently in different JSON writers.
+    public var exactInJSON: Bool {
+        switch self {
+        case .null, .bool, .string: true
+        case .integer(let n): n >= -Self.maxExactInteger && n <= Self.maxExactInteger
+        case .number: false
+        case .array(let items): items.allSatisfy(\.exactInJSON)
+        case .object(let fields): fields.values.allSatisfy(\.exactInJSON)
+        }
+    }
+}
+
 /// The JSON body of `POST /v1/push`.
 public struct PushBody: Sendable {
     public let address: Signed
@@ -227,6 +245,11 @@ public struct PushBody: Sendable {
 
     /// Signs `request` for `address` with the sender's key, filling in `address_sig`.
     public init(sender: some MessageSigner, address: Signed, request: RequestBody) throws(RCAError) {
+        // Signed bytes must come out the same in every implementation: numbers only as
+        // integers that every JSON reader keeps exact.
+        guard [request.alert, request.payload].allSatisfy({ $0?.exactInJSON ?? true }) else {
+            throw .malformed("a number that isn't an integer within ±(2^53 − 1)")
+        }
         var request = request
         request.addressSig = address.sig
         self.address = address

@@ -233,3 +233,11 @@ rca dev-client --local                      # the session list and commands, ove
 ```
 
 `scripts/local-e2e.py` runs the same steps in a temporary directory, and also checks that revoking the device ends its live connection. With `--swift <path>`, the script plays the device with `rca-swift-dev`, a terminal client built on the app's Swift package, so the client code of the iOS app is checked against the daemon as well.
+
+`scripts/push-e2e.py` checks sealed pushes through the gateway without a phone or the Mac app:
+
+```sh
+python3 scripts/push-e2e.py daemon/target/debug/rca ios/RCAKit/.build/debug/rca-swift-dev
+```
+
+It runs the daemon with `[push] gateway` set to a fake on this machine, which plays the gateway and APNs and checks the signatures a real gateway checks. The script plays the Mac app (it hands the daemon an APNs token and delivers its pushes over the control socket), and `rca-swift-dev` plays the device with a token of its own. Both tokens are bound through challenge pushes; the device pairs, then, with no channel open, sends `push.addresses` as a sealed push, which the daemon opens and acknowledges with a sealed push back. It also checks that a tampered push, a replayed one and one from a revoked device are ignored.

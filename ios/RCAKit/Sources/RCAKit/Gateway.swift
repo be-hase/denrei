@@ -43,14 +43,19 @@ public struct GatewayClient: Sendable {
     public typealias Send = @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse)
 
     public let base: URL
+    /// How long one request may take, in seconds.
+    public let timeout: TimeInterval
     private let send: Send
 
     static let maxAnswer = 64 * 1024
     /// Waited after a `429` without a usable `Retry-After`.
     static let defaultRetryAfter: UInt64 = 60
 
-    public init(base text: String, send: Send? = nil) throws(GatewayError) {
+    /// `timeout` bounds each request: short ones for work in the background, where the
+    /// app has about 30 seconds in all.
+    public init(base text: String, timeout: TimeInterval = 15, send: Send? = nil) throws(GatewayError) {
         base = try Self.check(text)
+        self.timeout = timeout
         self.send = send ?? Self.urlSession
     }
 
@@ -128,7 +133,7 @@ public struct GatewayClient: Sendable {
     // MARK: Sending
 
     private func post(_ path: String, _ body: Data) async throws(GatewayError) -> Data {
-        var request = URLRequest(url: base.appending(path: path), timeoutInterval: 15)
+        var request = URLRequest(url: base.appending(path: path), timeoutInterval: timeout)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = body

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import RCAKit
 import UIKit
@@ -5,7 +6,7 @@ import UIKit
 /// The app's state: this device's keys and the paired hosts with their connections.
 @MainActor
 @Observable
-final class AppModel {
+final class AppModel: PushHosts {
     private(set) var hosts: [HostConnection] = []
     /// Set when the keys can't be read (for example, before the first unlock).
     private(set) var keyError: String?
@@ -42,6 +43,10 @@ final class AppModel {
         if keys == nil { loadKeys() }
         guard let keys else { throw ConnectionError.unexpected(keyError ?? "no device keys") }
         return keys
+    }
+
+    func boxKey() throws -> P256.KeyAgreement.PrivateKey? {
+        try DeviceIdentity.boxKey()
     }
 
     func host(_ id: String) -> HostConnection? {

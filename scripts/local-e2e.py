@@ -19,17 +19,18 @@ Everything lives in a temporary directory; nothing touches your own rca setup.
 
 import argparse
 import base64
-import contextlib
 import hashlib
 import hmac
 import json
 import os
-import re
-import signal
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.parse
+
+sys.dont_write_bytecode = True  # no __pycache__ next to the scripts
+from e2e_support import Daemon, deadline, read_until, spawn
 
 parser = argparse.ArgumentParser(description="End-to-end check of the local path.")
 parser.add_argument("rca", help="the rca binary")
@@ -55,26 +56,6 @@ def bonjour_names(seconds=3):
     proc.kill()
     out = proc.communicate()[0]
     return {l.split()[-1] for l in out.splitlines() if " Add " in l}
-
-
-@contextlib.contextmanager
-def deadline(seconds, what, proc):
-    """Fails (and kills `proc`) if the block takes longer than `seconds`. Not nestable."""
-    def expire(*_):
-        proc.kill()
-        raise SystemExit(f"timed out waiting for {what}")
-    previous = signal.signal(signal.SIGALRM, expire)
-    signal.alarm(seconds)
-    try:
-        yield
-    finally:
-        signal.alarm(0)
-        signal.signal(signal.SIGALRM, previous)
-
-
-def spawn(args, env):
-    return subprocess.Popen(args, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, text=True, bufsize=1)
 
 
 class RustDevice:
@@ -178,40 +159,10 @@ class SwiftDevice:
 
 
 def main(work: str) -> None:
-    host_env = dict(os.environ, RCA_HOME=os.path.join(work, "host"),
-                    RCA_CONTROL_SOCK=os.path.join(work, "host.sock"), RCA_LOG="info",
-                    NO_COLOR="1")
-
-    def rca(args, env, **kw):
-        kw.setdefault("timeout", 60)
-        return subprocess.run([RCA] + args, env=env, capture_output=True, text=True, **kw)
-
-    def read_until(proc, pred, what):
-        seen = []
-        with deadline(30, what, proc):
-            while True:
-                line = proc.stdout.readline()
-                if not line:
-                    raise SystemExit(f"ended before {what}:\n" + "".join(seen))
-                seen.append(line)
-                if pred(line):
-                    return line
-
-    r = rca(["init"], host_env)
-    assert r.returncode == 0, r.stderr
-    log_path = os.path.join(work, "daemon.log")
-    log = open(log_path, "w")
-    daemon = subprocess.Popen([RCA, "daemon"], env=host_env, stdout=log, stderr=log)
+    daemon = Daemon(RCA, work)
+    host_env = daemon.env
     try:
-        for _ in range(50):
-            time.sleep(0.2)
-            m = re.search(r"local path listening.*port=(\d+)",
-                          re.sub(r"\x1b\[[0-9;]*m", "", open(log_path).read()))
-            if m:
-                break
-        else:
-            raise SystemExit("the local path did not start:\n" + open(log_path).read())
-        addr = f"127.0.0.1:{m.group(1)}"
+        addr = daemon.addr
         print(f"daemon listening on {addr}")
         def make(name):
             if ARGS.swift:
@@ -259,7 +210,7 @@ def main(work: str) -> None:
         # an update rather than in the welcome.
         watcher = spawn(other.connect_args(), other.env)
         read_until(watcher, other.welcomed, "the other device's welcome")
-        r = rca(["devices", "revoke", "e2e-device"], host_env)
+        r = daemon.run(["devices", "revoke", "e2e-device"])
         assert r.returncode == 0, r.stderr
         try:
             code = live.wait(timeout=10)
@@ -280,8 +231,7 @@ def main(work: str) -> None:
         print("a revoked device can't connect")
         print("local e2e: ok")
     finally:
-        daemon.send_signal(signal.SIGTERM)
-        daemon.wait(timeout=10)
+        daemon.stop()
 
 
 with tempfile.TemporaryDirectory(prefix="rca-e2e-") as work:

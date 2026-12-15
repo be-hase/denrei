@@ -222,6 +222,8 @@ struct HostStore {
             try FileManager.default.createDirectory(
                 at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONEncoder().encode(file).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            // What it may hold (a discovery key, push addresses) belongs to this device only.
+            url.excludeFromBackup()
         } catch {
             Log.shared.add("cannot save the hosts: \(error)")
             return

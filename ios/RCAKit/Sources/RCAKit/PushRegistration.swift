@@ -14,8 +14,13 @@ public struct PushRegistration: Codable, Sendable, Equatable {
     public private(set) var env: String
     /// The app's bundle ID, the binding's topic.
     public private(set) var topic: String
+    /// The gateway in use; `nil` when there is none.
+    public private(set) var gateway: String?
     /// The binding for `token`, as the gateway issued it.
     public private(set) var binding: Signed?
+    /// The gateway that issued `binding`. A binding from another one (after a migration)
+    /// isn't used: another gateway can't check it.
+    public private(set) var bindingGateway: String?
     /// The device-wide counter of issued addresses: the last `gen` used.
     public private(set) var generation: UInt64 = 0
     /// The address issued to each host, by host id.
@@ -48,19 +53,30 @@ public struct PushRegistration: Codable, Sendable, Equatable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case token, env, topic, binding, generation, issued
+        case token, env, topic, gateway, binding, generation, issued
+        case bindingGateway = "binding_gateway"
     }
 
     // MARK: Token and binding
 
-    /// Keeps the app's APNs registration. True if it changed; a new token needs a new
-    /// binding, and new addresses.
-    public mutating func set(token: String?, env: String, topic: String) -> Bool {
-        guard token != self.token || env != self.env || topic != self.topic else { return false }
+    /// Keeps the app's APNs registration and the gateway it binds at. True if it changed; a
+    /// new token or gateway needs a new binding, and new addresses.
+    public mutating func set(token: String?, env: String, topic: String, gateway: String?) -> Bool {
+        guard token != self.token || env != self.env || topic != self.topic || gateway != self.gateway else {
+            return false
+        }
         self.token = token
         self.env = env
         self.topic = topic
+        self.gateway = gateway
         return true
+    }
+
+    /// Forgets the binding: the gateway refused it, so the next one is a fresh binding, not a
+    /// renewal.
+    public mutating func dropBinding() {
+        binding = nil
+        bindingGateway = nil
     }
 
     /// The binding in use: one for the current token, this app and `owner`, not yet expired.
@@ -71,8 +87,8 @@ public struct PushRegistration: Codable, Sendable, Equatable {
     }
 
     private func fits(_ body: BindingBody, owner: P256.Signing.PublicKey) -> Bool {
-        token != nil && body.token == token && body.app == Self.app && body.env == env && body.topic == topic
-            && body.owner == Base64URL.encode(owner.sec1)
+        token != nil && gateway != nil && bindingGateway == gateway && body.token == token && body.app == Self.app
+            && body.env == env && body.topic == topic && body.owner == Base64URL.encode(owner.sec1)
     }
 
     /// Whether to ask for a binding: there is a token, and no binding for it, or one with
@@ -83,13 +99,18 @@ public struct PushRegistration: Codable, Sendable, Equatable {
         return body.expires - now < PushLifetime.renewBefore
     }
 
-    /// Keeps a binding from the gateway if it is one for the current token and this device,
-    /// issued for a recent challenge.
+    /// Keeps a binding from the current gateway if it is one for the current token and this
+    /// device, issued for a recent challenge.
     public mutating func accept(binding: Signed, owner: P256.Signing.PublicKey, now: UInt64) throws(RCAError) {
         let body = try binding.decode(BindingBody.self)
         let plausible = body.issued <= now + ReplayGuard.clockSkew
             && body.expires <= body.issued + PushLifetime.binding && now < body.expires
-        guard fits(body, owner: owner), plausible else { throw .malformed("a binding for another token or app") }
+        let previous = bindingGateway
+        bindingGateway = gateway
+        guard fits(body, owner: owner), plausible else {
+            bindingGateway = previous
+            throw .malformed("a binding for another token or app")
+        }
         self.binding = binding
     }
 
