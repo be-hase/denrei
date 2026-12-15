@@ -3602,6 +3602,8 @@ impl Engine {
             }
             Ok(Some((stored, _))) => {
                 if let Ok(r) = serde_json::from_str::<CommandResult>(&stored) {
+                    // Asked again: the device's next channel gets it again.
+                    self.keep_sealed_result(&device.id, &r);
                     return r;
                 }
             }

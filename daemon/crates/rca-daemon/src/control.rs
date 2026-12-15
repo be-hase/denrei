@@ -1750,6 +1750,14 @@ async fn send_sealed_results<I: ClientIo>(
         }
         e.sealed_results(&id)
     };
+    // Those on their way already are left out now, before a send below can take in an
+    // acknowledgement that forgets one.
+    let page: Vec<_> = {
+        let in_flight = results.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+        page.into_iter()
+            .filter(|r| !in_flight.contains(&r.command_id))
+            .collect()
+    };
     for r in page {
         if !client.authorized(&lock(engine)) {
             bail!("the device was revoked");
