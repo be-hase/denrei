@@ -90,7 +90,8 @@ public struct ShareQueue: Sendable {
         }
     }
 
-    /// Keeps an instruction with its staged images. They go if it can't be kept.
+    /// Keeps an instruction with its staged images. If it can't be kept they stay staged:
+    /// the caller tries again or lets them go.
     @discardableResult
     public func add(
         host: String, session: String, text: String, staged: [SharedInstruction.SharedImage],
@@ -107,7 +108,6 @@ public struct ShareQueue: Sendable {
             }
             return entry
         } catch {
-            unstage(staged)
             if let failure = error as? Failure { throw failure }
             throw .unwritable(String(describing: error))
         }
@@ -125,7 +125,12 @@ public struct ShareQueue: Sendable {
             unstage(staged)
             throw error
         }
-        return try add(host: host, session: session, text: text, staged: staged, nowMS: nowMS)
+        do {
+            return try add(host: host, session: session, text: text, staged: staged, nowMS: nowMS)
+        } catch {
+            unstage(staged)
+            throw error
+        }
     }
 
     /// The bytes of one of its images.
@@ -165,6 +170,39 @@ public struct ShareQueue: Sendable {
             return (true, list.remove(at: i))
         }
         unstage((removed ?? nil)?.images ?? [])
+    }
+
+    /// Takes what another queue holds (one kept where shares no longer wait), and removes
+    /// that one: its images are copied here, its entries are kept here (not twice), and only
+    /// then does it go. If that can't be done now it stays as it is, for the next time.
+    public func takeOver(_ other: ShareQueue) {
+        let fm = FileManager.default
+        guard other.file.url != file.url, fm.fileExists(atPath: other.file.url.path(percentEncoded: false)) else {
+            return
+        }
+        do {
+            try FileLock.with(other.file.url) {
+                let theirs = try other.file.load() ?? []
+                try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+                for image in theirs.flatMap(\.images) where !image.file.contains("/") {
+                    let to = folder.appending(path: image.file)
+                    let from = other.folder.appending(path: image.file)
+                    guard !fm.fileExists(atPath: to.path(percentEncoded: false)),
+                          fm.fileExists(atPath: from.path(percentEncoded: false)) else { continue }
+                    try fm.copyItem(at: from, to: to)
+                }
+                try file.update(initial: []) { list in
+                    let here = Set(list.map(\.id))
+                    let taken = theirs.filter { !here.contains($0.id) }
+                    list.append(contentsOf: taken)
+                    return (!taken.isEmpty, ())
+                }
+                try fm.removeItem(at: other.file.url)
+            }
+            try? fm.removeItem(at: other.folder)
+        } catch {
+            // Left for the next time.
+        }
     }
 
     /// Image files no entry names, written more than `strayAfter` ago, go.

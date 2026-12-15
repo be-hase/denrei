@@ -316,6 +316,7 @@ final class LiveActivities {
     func retry() {
         let now = unixNow()
         // An end the host hasn't taken in time (one that always refuses it) is let go.
+        for (id, r) in records where r.ending && r.endedAt == nil { records[id]?.endedAt = now }
         for (id, r) in records where r.ending && now >= (r.endedAt ?? now) + Self.endFor {
             Log.shared.add("live activity: its end not taken in time; let go")
             records[id] = nil
@@ -406,7 +407,7 @@ final class LiveActivities {
         guard let address = r.address, let commandID = r.commandID, let sentAt = r.sentAt else { return }
         // The reference goes until the host has taken the activity; later tokens need none.
         let op = Command.Op.liveActivityToken(
-            activity: id, session: r.session, address: address, ref: r.refTaken == true ? nil : r.ref)
+            activity: id, session: r.session, address: address, ref: r.refTaken == true || r.acked > 0 ? nil : r.ref)
         if connection.state == .online {
             do {
                 let result = try await connection.send(op, commandID: commandID, sentAt: sentAt)
@@ -501,7 +502,7 @@ final class LiveActivities {
     private func acked(host: String, activity: String, gen: UInt64) {
         guard var r = records[activity], r.host == host, gen > r.acked, gen <= (r.gen ?? 0) else { return }
         // The host has it: the session's other activity goes, and its reference is taken.
-        if r.acked == 0 { replaceOthers(host: r.host, session: r.session, keeping: activity) }
+        if r.acked == 0, !r.ending { replaceOthers(host: r.host, session: r.session, keeping: activity) }
         if r.ref != nil { r.refTaken = true }
         r.acked = gen
         r.retryAt = nil
@@ -540,11 +541,12 @@ final class LiveActivities {
         records[activity].map { ($0.host, $0.session) }
     }
 
-    /// Stop: `turn.stop` to the host and session the app recorded. The turn is the app's own
-    /// when it knows it (the content, and so its `gen`, is the gateway's to change), else the
-    /// content's. The command is kept in the outbox, with the time of the tap, before it goes
-    /// anywhere: over the channel when one is up, otherwise sealed (for a few seconds at
-    /// most), and otherwise on the next channel. What couldn't be sent, or was refused, is
+    /// Stop: `turn.stop` for the content's `gen` to the host and session the app recorded.
+    /// The content is the gateway's to change: when the app knows the session's turn, it
+    /// stops only that turn, and only if it is the one shown. The command is kept in the
+    /// outbox, with the time of the tap, before it goes anywhere: over the channel when one
+    /// is up (sealed too if the channel doesn't take it in time), otherwise sealed (for a few
+    /// seconds at most), and otherwise on the next channel. What couldn't be sent, or was refused, is
     /// told in a notification that opens the session.
     func stop(activity: String, gen: Int) async -> Bool {
         guard let model, let r = records[activity], !r.ending, let connection = model.host(r.host) else {
@@ -554,13 +556,21 @@ final class LiveActivities {
             return false
         }
         let target = OpenTarget(host: r.host, session: r.session)
-        var turn = Int64(gen)
-        if connection.state == .online, let session = connection.sessions[r.session] {
+        let turn = Int64(gen)
+        // What the app knows of the session decides over the content: a turn other than the
+        // one shown is never stopped from here. Known once the channel has caught up (before,
+        // the host checks the turn shown).
+        if connection.caughtUp, let session = connection.sessions[r.session] {
             guard session.summary.turn != .idle else {
                 await model.notifier.tell(String(localized: "Not stopped: nothing is running in this session."), opening: target)
                 return false
             }
-            if let own = session.turnGen { turn = own }
+            if let own = session.turnGen, own != turn {
+                await model.notifier.tell(
+                    String(localized: "Not stopped: the turn shown has ended, and another one runs. Open rca to stop it."),
+                    opening: target)
+                return false
+            }
         }
         let entry: OutboxEntry
         do {
@@ -576,10 +586,11 @@ final class LiveActivities {
             return false
         }
         // Over the channel: its result (a refusal, or what the Mac says) is told as the
-        // outbox's are.
+        // outbox's are. One the channel doesn't take in time goes sealed too (the Mac runs
+        // it once).
         if connection.state == .online {
             connection.flushOutbox()
-            return true
+            if await written(entry.commandID, outbox: model.notifier.outbox) { return true }
         }
         guard let keys = try? model.deviceKeys(), let post = model.push.actionPost else {
             Log.shared.add("live activity: Stop with no channel or gateway")
@@ -589,26 +600,17 @@ final class LiveActivities {
             return false
         }
         let host = connection.host, json = entry.json
-        let sent = await withTaskGroup(of: Bool?.self) { group in
-            group.addTask {
-                guard let body = try? SealedPush.toHost(json, host: host, keys: keys, urgent: true) else { return false }
-                do {
-                    try await post(body)
-                    return true
-                } catch {
-                    return false
-                }
+        let sent = await withDeadline(Self.stopFor, fallback: false) {
+            guard let body = try? SealedPush.toHost(json, host: host, keys: keys, urgent: true) else { return false }
+            do {
+                try await post(body)
+                return true
+            } catch {
+                return false
             }
-            group.addTask {
-                try? await Task.sleep(for: Self.stopFor)
-                return nil
-            }
-            let first = await group.next() ?? nil
-            group.cancelAll()
-            return first
         }
-        Log.shared.add("live activity: Stop \(sent == true ? "sent" : "not sent")")
-        if sent == true {
+        Log.shared.add("live activity: Stop \(sent ? "sent" : "not sent")")
+        if sent {
             try? model.notifier.outbox.pushed(entry.commandID, nowMS: Date.now.unixMilliseconds)
             return true
         }
@@ -617,8 +619,19 @@ final class LiveActivities {
         return false
     }
 
-    /// How long a Stop away from the app tries to push.
+    /// How long a Stop away from the app tries to push, or waits for the channel.
     static let stopFor: Duration = .seconds(10)
+
+    /// Whether the outbox command was written to the channel (or settled) in time.
+    private func written(_ commandID: String, outbox: Outbox) async -> Bool {
+        let end = ContinuousClock.now + Self.stopFor
+        while ContinuousClock.now < end, !Task.isCancelled {
+            guard let entry = outbox.entries.first(where: { $0.commandID == commandID }) else { return true }
+            if entry.pushed != nil { return true }
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+        return false
+    }
 
     /// Live Activities turned off: they end here too, at once. A detail level lowered applies
     /// to those shown at once.
@@ -653,6 +666,7 @@ final class LiveActivities {
     /// address and command. A reference the host took isn't sent again.
     func pairedAgain(host: String) {
         for (id, var r) in records where r.host == host && !r.ending {
+            if r.acked > 0, r.ref != nil { r.refTaken = true }
             r.address = nil
             r.gen = nil
             r.acked = 0

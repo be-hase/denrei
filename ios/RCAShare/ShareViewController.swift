@@ -108,7 +108,7 @@ struct ShareView: View {
             .navigationTitle("Send to a Session")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: cancelled) }
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: cancelled).disabled(saving) }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Send") { Task { await send() } }
                         .disabled(loading || saving || target == nil
@@ -201,6 +201,8 @@ struct ShareView: View {
     }
 
     private func cancelled() {
+        // Not while it is being kept: it is, or isn't, as Send says.
+        guard !saving else { return }
         loader?.cancel()
         SharedPaths.shares.unstage(images)
         images = []
@@ -257,11 +259,12 @@ nonisolated enum ShareLoading {
     static let deadline: Duration = .seconds(20)
 
     /// Reads an image from its file (never whole into memory), prepares it and stages it in
-    /// the queue; given up after `deadline`, or when the task is cancelled.
+    /// the queue; given up after `deadline`, or when the task is cancelled (the load is
+    /// cancelled then, and not waited for).
     static func stage(
         _ provider: NSItemProvider, into queue: ShareQueue, longEdge: Int, format: ImagePreparation.Format
     ) async -> Staged {
-        let once = Once()
+        let once = Once<Staged>()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<Staged, Never>) in
                 once.start(continuation)
@@ -281,7 +284,7 @@ nonisolated enum ShareLoading {
                         result = .unreadable
                     }
                     // Too late: what was staged goes.
-                    if !once.finish(result), case .staged(let image) = result { queue.unstage([image]) }
+                    if !once.finish(result, loaded: true), case .staged(let image) = result { queue.unstage([image]) }
                 }
                 once.progress(progress)
                 Task {
@@ -294,73 +297,77 @@ nonisolated enum ShareLoading {
         }
     }
 
-    /// A text or link item as text, or nil when it can't be read in time.
+    /// A text or link item as text; nil when it can't be read, or not within `deadline`
+    /// (then it isn't waited for).
     static func text(_ provider: NSItemProvider, _ type: UTType) async -> String? {
-        // The provider is used by that task only, while the other one waits.
-        let held = Held(provider)
-        return await withTaskGroup(of: String?.self) { group in
-            group.addTask {
-                let item = try? await held.provider.loadItem(forTypeIdentifier: type.identifier)
-                if let url = item as? URL { return url.absoluteString }
-                if let string = item as? String { return string }
-                if let data = item as? Data { return String(data: data, encoding: .utf8) }
-                return nil
+        let once = Once<String?>()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<String?, Never>) in
+                once.start(continuation)
+                provider.loadItem(forTypeIdentifier: type.identifier, options: nil) { item, _ in
+                    let text: String? = if let url = item as? URL {
+                        url.absoluteString
+                    } else if let string = item as? String {
+                        string
+                    } else if let data = item as? Data {
+                        String(data: data, encoding: .utf8)
+                    } else {
+                        nil
+                    }
+                    once.finish(text, loaded: true)
+                }
+                Task {
+                    try? await Task.sleep(for: deadline)
+                    once.finish(nil)
+                }
             }
-            group.addTask {
-                try? await Task.sleep(for: deadline)
-                return nil
-            }
-            let first = await group.next() ?? nil
-            group.cancelAll()
-            return first
+        } onCancel: {
+            once.finish(nil)
         }
     }
 
-    struct Held: @unchecked Sendable {
-        let provider: NSItemProvider
-        init(_ provider: NSItemProvider) { self.provider = provider }
-    }
-
-    /// Resumes a continuation once, and cancels the load when it isn't the load that ends it.
-    final class Once: @unchecked Sendable {
+    /// Resumes a continuation once, and cancels the load when it isn't the load that ends
+    /// it.
+    final class Once<Value: Sendable>: @unchecked Sendable {
         private let lock = OSAllocatedUnfairLock()
-        private var continuation: CheckedContinuation<Staged, Never>?
+        private var continuation: CheckedContinuation<Value, Never>?
         private var loading: Progress?
         private var finished = false
         /// How it ended, before there was a continuation (cancelled at once).
-        private var early: Staged?
+        private var early: Value?
 
-        func start(_ continuation: CheckedContinuation<Staged, Never>) {
-            let early = lock.withLock { () -> Staged? in
-                if self.early == nil { self.continuation = continuation }
-                return self.early
+        func start(_ continuation: CheckedContinuation<Value, Never>) {
+            let early = lock.withLock { () -> Value?? in
+                if !finished { self.continuation = continuation }
+                return finished ? .some(self.early) : nil
             }
-            if let early { continuation.resume(returning: early) }
+            if let early { continuation.resume(returning: early!) }
         }
 
         func progress(_ progress: Progress) {
             let cancel = lock.withLock { () -> Bool in
-                loading = progress
+                if !finished { loading = progress }
                 return finished
             }
             if cancel { progress.cancel() }
         }
 
-        /// True if this ended it.
+        /// True if this ended it. The load is cancelled unless it is what ended (`loaded`).
         @discardableResult
-        func finish(_ result: Staged) -> Bool {
+        func finish(_ result: Value, loaded: Bool = false) -> Bool {
             let (ended, continuation, loading) = lock.withLock {
-                () -> (Bool, CheckedContinuation<Staged, Never>?, Progress?) in
+                () -> (Bool, CheckedContinuation<Value, Never>?, Progress?) in
                 guard !finished else { return (false, nil, nil) }
                 finished = true
                 let waiting = self.continuation
                 self.continuation = nil
                 if waiting == nil { early = result }
+                defer { self.loading = nil }
                 return (true, waiting, self.loading)
             }
             guard ended else { return false }
-            if case .staged = result {} else { loading?.cancel() }
             continuation?.resume(returning: result)
+            if !loaded { loading?.cancel() }
             return true
         }
     }

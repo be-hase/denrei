@@ -72,6 +72,7 @@ extension AppModel {
     /// device outbox (as it was shared, with its id as its `command_id`), and one for a Mac
     /// no longer paired fails. Image files nothing names any more go.
     func takeShares() {
+        SharedPaths.moveOutOfAppGroup()
         let queue = SharedPaths.shares
         for entry in queue.entries where entry.failure == nil {
             guard let connection = host(entry.host) else {
@@ -159,6 +160,9 @@ extension HostConnection {
                     sharedRefused(entry, failed.description)
                 } catch let refused as AttachmentTransfer.Failure {
                     sharedRefused(entry, ImageDraft.describe(refused))
+                } catch ConnectionError.channel(.tooLarge) {
+                    // No channel takes it.
+                    sharedRefused(entry, String(localized: "too long to send"))
                 } catch is ConnectionError {
                     // The connection: tried again on the next one.
                     Log.shared.add("shared instruction: not sent yet")

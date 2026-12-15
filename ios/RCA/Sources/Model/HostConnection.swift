@@ -173,6 +173,8 @@ final class HostConnection: Identifiable {
     private var hostCursor: Int64?
     /// Between `welcome` and `caught_up`: events are history and don't change state.
     private var replaying = false
+    /// Online, and past the replay: what the sessions show is current.
+    var caughtUp: Bool { state == .online && !replaying }
     private var wanted = false
     /// Moves on with every start and stop, so a loop that was stopped can't touch the state
     /// of the one that replaced it.

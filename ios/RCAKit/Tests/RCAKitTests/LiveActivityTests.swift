@@ -138,4 +138,22 @@ import Testing
         queue.unstage([cancelled])
         #expect(queue.data(of: cancelled) == nil)
     }
+
+    @Test func sharesKeptElsewhereAreTakenOverOnce() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "rca-share-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let old = ShareQueue(directory: dir.appending(path: "old"))
+        let queue = ShareQueue(directory: dir.appending(path: "new"))
+        let image = PreparedImage(data: Data([1, 2, 3]), mime: "image/png", width: 1, height: 1)
+        let moved = try old.add(host: "h", session: "s", text: "look", images: [image])
+        let here = try queue.add(host: "h", session: "s", text: "", images: [])
+        queue.takeOver(old)
+        #expect(queue.entries.map(\.id) == [here.id, moved.id])
+        #expect(queue.data(of: moved.images[0]) == Data([1, 2, 3]))
+        #expect(!FileManager.default.fileExists(atPath: old.file.url.path(percentEncoded: false)))
+        #expect(!FileManager.default.fileExists(atPath: old.folder.path(percentEncoded: false)))
+        // Nothing left there: nothing changes.
+        queue.takeOver(old)
+        #expect(queue.entries.count == 2)
+    }
 }

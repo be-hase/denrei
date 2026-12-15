@@ -289,6 +289,14 @@ public enum SharedPaths {
     /// What was shared to a session, waiting for the app (`ShareQueue`), in the share
     /// extension's own group.
     public static var shares: ShareQueue { ShareQueue(directory: AppGroup.shareDirectory) }
+    /// Shares, and the sessions offered, once kept in the app's group, where the other
+    /// extensions could read them: the shares move to the share extension's group, the
+    /// sessions go (the app writes them there anew). Run by the app.
+    public static func moveOutOfAppGroup() {
+        shares.takeOver(ShareQueue(directory: AppGroup.directory))
+        try? FileManager.default.removeItem(at: AppGroup.directory.appending(path: "sessions.json"))
+    }
+
     /// Settings the share extension reads (how images are prepared), in its own group's
     /// suite.
     public static var shareDefaults: UserDefaults {

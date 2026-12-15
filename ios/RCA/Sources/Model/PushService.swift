@@ -363,10 +363,12 @@ final class PushService {
     private func childBind(
         _ gateway: GatewayClient, token: String, app: String, parent: Signed, keys: DeviceKeys, now: UInt64
     ) async throws -> Signed {
+        // The parent token asked under, whatever it is by the time the answer comes.
+        let parentToken = registration.token
         do {
             return try await gateway.bindChild(token: token, app: app, parent: parent, owner: keys.signer, t: now)
         } catch {
-            if let after = error.retryAfter, let parentToken = registration.token {
+            if let after = error.retryAfter, let parentToken {
                 let until = unixNow() + after
                 let stored = Self.childBindAfter
                 if stored?.token != parentToken || (stored?.until ?? 0) < until {
