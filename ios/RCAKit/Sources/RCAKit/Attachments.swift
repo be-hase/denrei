@@ -91,12 +91,18 @@ public enum AttachmentTransfer {
         let sha = sha256(data)
         let span = 0...data.count
         var restarts = 0
+        // An ok chunk that said more than was sent: asked again with attach.begin, a few times
+        // in a row at most (a begin that confirms it starts the count again).
+        var claimed: Int?
+        var claims = 0
         upload: while true {
             let begun = try await send(.attachBegin(mime: mime, bytes: data.count, sha256: sha))
             let begin = try answer(begun)
             guard case .string(let id)? = begin["attachment_id"], var received = int(begin["received"]),
                   span.contains(received)
             else { throw Failure.badAnswer("attach.begin") }
+            if let at = claimed, received >= at { claims = 0 }
+            claimed = nil
             progress(received)
             // Each chunk moves on, or the daemon says it has less (bad_offset, below what was
             // sent): from there, a few times at most.
@@ -121,8 +127,9 @@ public enum AttachmentTransfer {
                         throw Failure.badAnswer("attach.chunk")
                     }
                     if at > end {
-                        guard restarts < 2 else { throw Failure.badAnswer("attach.chunk") }
-                        restarts += 1
+                        guard claims < 2 else { throw Failure.badAnswer("attach.chunk") }
+                        claims += 1
+                        claimed = at
                         continue upload
                     }
                     next = at

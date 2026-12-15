@@ -96,15 +96,20 @@ final class VoiceInput {
             }
             // Stopped or cancelled meanwhile: the microphone stays off.
             guard generation == self.generation else { return }
+            // Watched from before the session is taken, so that no change of route goes unseen.
+            let engine = AVAudioEngine()
+            let broken = Latch()
+            self.broken = broken
+            watchRoute(generation, headset: watchSilence, engine: engine, broken: broken)
             lease = try AudioRoute.forRecording()
             if watchSilence, !AudioRoute.headset { throw VoiceError.noHeadphones }
             let (stream, continuation) = AsyncStream<AnalyzerInput>.makeStream()
-            let engine = AVAudioEngine()
             let node = engine.inputNode
             let inputFormat = node.outputFormat(forBus: 0)
             let heard = VoiceActivity()
             node.installTap(onBus: 0, bufferSize: 4096, format: inputFormat,
-                            block: AudioFeed.tap(from: inputFormat, to: format, into: continuation, heard: heard))
+                            block: AudioFeed.tap(from: inputFormat, to: format, into: continuation, heard: heard,
+                                                 drop: watchSilence ? broken : nil))
             engine.prepare()
             try engine.start()
             guard generation == self.generation else {
@@ -119,9 +124,6 @@ final class VoiceInput {
             voiceHeard = heard
             textChanged = .now
             capturing = true
-            let broken = Latch()
-            self.broken = broken
-            watchRoute(generation, headset: watchSilence, engine: engine, broken: broken)
             results = Task { [weak self] in
                 do {
                     for try await result in transcriber.results {
@@ -249,12 +251,11 @@ final class VoiceInput {
                 try? await Task.sleep(for: .milliseconds(250))
                 guard let self, self.generation == generation, self.state == .listening else { return }
                 let said = !self.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                // Quiet in the audio and in what is recognized (which may lag behind), with
-                // the audio still coming through the headset.
-                let last = max(self.voiceHeard.last ?? started, self.textChanged)
-                let flowing = self.voiceHeard.lastBuffer.map { ContinuousClock.now - $0 < .milliseconds(500) } ?? false
-                guard !self.broken.isSet, AudioRoute.headset, flowing else { continue }
-                if said, ContinuousClock.now - last >= Self.silence {
+                // Two seconds of quiet audio heard without a gap, through the headset, and
+                // nothing new recognized meanwhile (it may lag behind).
+                guard !self.broken.isSet, AudioRoute.headset else { continue }
+                let quiet = self.voiceHeard.quiet >= Self.silence
+                if said, quiet, ContinuousClock.now - max(started, self.textChanged) >= Self.silence {
                     self.onSilence?()
                     return
                 }
@@ -301,6 +302,8 @@ final class VoiceActivity: Sendable {
         var last: ContinuousClock.Instant?
         /// When audio last came at all.
         var buffer: ContinuousClock.Instant?
+        /// Audio heard without a voice since the last voice or gap.
+        var quiet: Duration = .zero
         /// The level of the room, in dBFS: follows quiet at once, noise slowly.
         var floor: Float?
     }
@@ -313,14 +316,24 @@ final class VoiceActivity: Sendable {
     nonisolated init() {}
 
     nonisolated var last: ContinuousClock.Instant? { lock.withLock { $0.last } }
-    nonisolated var lastBuffer: ContinuousClock.Instant? { lock.withLock { $0.buffer } }
+    /// Contiguous audio without a voice, up to now.
+    nonisolated var quiet: Duration { lock.withLock { $0.quiet } }
 
     nonisolated func hear(_ buffer: AVAudioPCMBuffer) {
         let now = ContinuousClock.now
         let level = Self.level(buffer)
+        let length = Duration.seconds(Double(buffer.frameLength) / max(buffer.format.sampleRate, 1))
         lock.withLock {
+            // A gap (the engine paused) isn't quiet that was heard.
+            if let previous = $0.buffer, now - previous > length * 3 { $0.quiet = .zero }
             $0.buffer = now
-            if let level { Self.hear(level, at: now, in: &$0.floor, last: &$0.last) }
+            guard let level else {
+                $0.quiet = .zero
+                return
+            }
+            let voice = $0.last
+            Self.hear(level, at: now, in: &$0.floor, last: &$0.last)
+            $0.quiet = $0.last != voice ? .zero : $0.quiet + length
         }
     }
 
@@ -348,10 +361,12 @@ final class VoiceActivity: Sendable {
 private enum AudioFeed {
     nonisolated static func tap(
         from input: AVAudioFormat, to output: AVAudioFormat, into continuation: AsyncStream<AnalyzerInput>.Continuation,
-        heard: VoiceActivity
+        heard: VoiceActivity, drop: Latch?
     ) -> AVAudioNodeTapBlock {
         let converter = Converter(from: input, to: output)
         return { buffer, _ in
+            // Hands-free audio from a route that wasn't the headset is never used.
+            if drop?.isSet == true { return }
             heard.hear(buffer)
             guard let converted = converter.convert(buffer) else { return }
             continuation.yield(AnalyzerInput(buffer: converted))
@@ -465,14 +480,18 @@ enum AudioRoute {
     /// A headset is both what is heard and what hears: hands-free never uses the phone's
     /// own microphone or speaker.
     nonisolated static var headset: Bool {
-        headphones && AVAudioSession.sharedInstance().currentRoute.inputs.contains {
+        // One look at the route, for both ends.
+        let route = AVAudioSession.sharedInstance().currentRoute
+        return headphones(route) && route.inputs.contains {
             [.headsetMic, .bluetoothHFP, .bluetoothLE, .usbAudio].contains($0.portType)
         }
     }
 
     /// Headphones (wired, Bluetooth or USB) are what the audio goes to.
-    nonisolated static var headphones: Bool {
-        AVAudioSession.sharedInstance().currentRoute.outputs.contains {
+    nonisolated static var headphones: Bool { headphones(AVAudioSession.sharedInstance().currentRoute) }
+
+    nonisolated private static func headphones(_ route: AVAudioSessionRouteDescription) -> Bool {
+        route.outputs.contains {
             [.headphones, .bluetoothA2DP, .bluetoothHFP, .bluetoothLE, .usbAudio].contains($0.portType)
         }
     }
@@ -497,7 +516,8 @@ final class ReplyReader: NSObject, AVSpeechSynthesizerDelegate {
     func read(_ markdown: String) {
         let text = SpokenText.from(markdown: markdown)
         guard !text.isEmpty else { return }
-        synthesizer.stopSpeaking(at: .immediate)
+        // The one being read ends here, with its hold on the session.
+        stop()
         // Not without the audio session (a call, or listening took it).
         guard let lease = try? AudioRoute.forSpeaking(self) else { return }
         self.lease = lease
@@ -560,22 +580,29 @@ enum SpokenText {
     static func from(markdown: String) -> String {
         var out: [String] = []
         var inCode = false
-        /// The opening fence: only a like one, at least as long, closes it.
+        /// The opening fence: only a like one, at least as long and as deep in quotes, closes it.
         var fence = ""
+        var fenceDepth = 0
         var codeLines = 0
         for raw in markdown.components(separatedBy: "\n") {
             var line = raw.trimmingCharacters(in: .whitespaces)
             // A quote's own lines, code fences included, are read like any others.
-            while line.hasPrefix(">") { line = String(line.dropFirst()).trimmingCharacters(in: .whitespaces) }
+            var depth = 0
+            while line.hasPrefix(">") {
+                line = String(line.dropFirst()).trimmingCharacters(in: .whitespaces)
+                depth += 1
+            }
             if let marker = line.first, marker == "`" || marker == "~",
                case let run = String(line.prefix { $0 == marker }), run.count >= 3,
-               !inCode || (run.hasPrefix(fence) && line.dropFirst(run.count).trimmingCharacters(in: .whitespaces).isEmpty) {
+               !inCode || (run.hasPrefix(fence) && depth == fenceDepth
+                           && line.dropFirst(run.count).trimmingCharacters(in: .whitespaces).isEmpty) {
                 if inCode {
                     out.append(codeBlock(codeLines))
                     inCode = false
                 } else {
                     inCode = true
                     fence = run
+                    fenceDepth = depth
                     codeLines = 0
                 }
                 continue

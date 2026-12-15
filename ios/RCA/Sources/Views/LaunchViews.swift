@@ -333,6 +333,13 @@ struct NewSessionView: View {
                 do {
                     var withImages = request
                     withImages.attachments = try await images.upload(to: host).ids
+                    // Refused for its images while they uploaded (the answer to the earlier
+                    // request): those are uploaded anew.
+                    if let settled = host.settledLaunch, settled.attachmentsRefused == true,
+                       let refused = settled.request?.attachments, refused.contains(where: withImages.attachments.contains) {
+                        images.forgetUploads(refused)
+                        withImages.attachments = try await images.upload(to: host).ids
+                    }
                     launching = false
                     launch(withImages)
                 } catch {

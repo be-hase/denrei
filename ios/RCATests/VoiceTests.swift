@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import Testing
 @testable import RCA
@@ -40,6 +41,7 @@ struct VoiceTests {
         #expect(SpokenText.from(markdown: "> Quoted:\n> ```\n> a\n> b\n> ```") == "Quoted:\nCode block, 2 lines.")
         // Only a like fence closes one.
         #expect(SpokenText.from(markdown: "````\n> ~~~\n```\nsecret\n````\nAfter") == "Code block, 3 lines.\nAfter")
+        #expect(SpokenText.from(markdown: "```\n> ```\nsecret\n```") == "Code block, 2 lines.")
     }
 
     @Test func theVoiceFollowsTheText() {
@@ -62,6 +64,28 @@ struct VoiceTests {
         VoiceActivity.hear(-70, at: spoke + .milliseconds(100), in: &floor, last: &last)
         VoiceActivity.hear(-55, at: spoke + .milliseconds(200), in: &floor, last: &last)
         #expect(last == spoke + .milliseconds(200))
+    }
+
+    @Test func quietCountsOnlyAudioHeardWithoutAGap() async throws {
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1))
+        func buffer(_ amplitude: Float) throws -> AVAudioPCMBuffer {
+            let b = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4800))
+            b.frameLength = 4800
+            for i in 0..<4800 { b.floatChannelData![0][i] = i % 2 == 0 ? amplitude : -amplitude }
+            return b
+        }
+        let activity = VoiceActivity()
+        for _ in 0..<25 { activity.hear(try buffer(0.001)) }
+        #expect(activity.quiet >= .seconds(2))
+        // A voice starts it again.
+        activity.hear(try buffer(0.5))
+        #expect(activity.quiet == .zero)
+        for _ in 0..<5 { activity.hear(try buffer(0.001)) }
+        #expect(activity.quiet > .zero)
+        // A gap in the audio isn't quiet heard.
+        try await Task.sleep(for: .milliseconds(400))
+        activity.hear(try buffer(0.001))
+        #expect(activity.quiet < .milliseconds(200), "only the buffer after the gap")
     }
 
     @Test func dictationIsAddedToTheDraft() {
