@@ -1336,7 +1336,8 @@ impl Engine {
         };
         let a = s.allowing.remove(pos);
         let stopping = s.rec.turn == TurnState::Stopping || s.rec.stop_requested;
-        let same_turn = s.rec.turn_gen == a.turn_gen;
+        // An interrupt ends the turn without a new generation.
+        let same_turn = s.rec.turn_gen == a.turn_gen && s.rec.turn != TurnState::Idle;
         let fresh = reading
             .as_ref()
             .is_some_and(|(p, _)| s.rollout.as_ref() == Some(p));
@@ -1390,7 +1391,7 @@ impl Engine {
             AllowCheck::HandBack => self.hand_back_allow(sid, a),
         }
         self.commit();
-        if self.store_failed {
+        if self.store_failed || self.stopped {
             // Not recorded: it must not reach the agent.
             return AllowCheck::HandBack;
         }

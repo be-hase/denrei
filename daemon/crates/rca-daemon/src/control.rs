@@ -575,7 +575,8 @@ async fn perm_wait(
             tokio::pin!(read);
             let reading = loop {
                 tokio::select! {
-                    reading = &mut read => break reading,
+                    // The hook going away counts first.
+                    biased;
                     line = lines.next() => {
                         if !matches!(line, Ok(Some(_))) {
                             // The hook went away meanwhile: the allow never reaches Codex.
@@ -583,6 +584,7 @@ async fn perm_wait(
                             return Ok(());
                         }
                     }
+                    reading = &mut read => break reading,
                 }
             };
             match lock(engine).finish_allow(&sid, key, reading) {

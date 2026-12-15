@@ -640,7 +640,12 @@ fn the_last_check_before_an_allow_reads_the_rollout_again() {
 
 #[test]
 fn an_allow_checked_while_the_session_moved_on_doesnt_go_through() {
-    for meanwhile in ["the turn is stopped", "another rollout", "a new turn"] {
+    for meanwhile in [
+        "the turn is stopped",
+        "another rollout",
+        "a new turn",
+        "an interrupt",
+    ] {
         let lab = Lab::new();
         let mut e = engine();
         let mut w = lab.on_and_wait(&mut e);
@@ -673,12 +678,16 @@ fn an_allow_checked_while_the_session_moved_on_doesnt_go_through() {
                 );
                 AllowCheck::HandBack
             }
-            _ => {
+            "a new turn" => {
                 lab.hook_with(
                     &mut e,
                     "user_prompt_submit_on",
                     json!({"prompt": "something else", "turn_id": "01a27880-0000-7000-8000-000000000003"}),
                 );
+                AllowCheck::HandBack
+            }
+            _ => {
+                lab.hook(&mut e, "interrupt");
                 AllowCheck::HandBack
             }
         };

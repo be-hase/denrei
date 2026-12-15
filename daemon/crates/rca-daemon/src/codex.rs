@@ -129,6 +129,22 @@ pub fn of_turn_context(tc: &Value) -> Sandbox {
     if profile_fs == Some("unrestricted") || file_system == Some("unrestricted") {
         return Sandbox::Unsafe("has unrestricted file-system access".into());
     }
+    // A restricted file system whose rules let it write from `/` down isn't restricted.
+    let restricted = [
+        tc.pointer("/permission_profile/file_system"),
+        tc.get("file_system_sandbox_policy"),
+    ];
+    for policy in restricted.into_iter().flatten() {
+        match writes_root(policy) {
+            Ok(false) => {}
+            Ok(true) => return Sandbox::Unsafe("can write anywhere on the disk".into()),
+            Err(()) => {
+                return Sandbox::Unknown(
+                    "the latest turn's file-system rules aren't in a known shape".into(),
+                );
+            }
+        }
+    }
     if policy.is_none() && profile.is_none() && file_system.is_none() {
         return Sandbox::Unknown("the latest turn records no sandbox settings".into());
     }
@@ -141,7 +157,7 @@ pub fn of_turn_context(tc: &Value) -> Sandbox {
         ),
         (
             "permission_profile",
-            profile.is_none_or(|p| p == "managed" && profile_fs.is_none_or(|f| f == "restricted")),
+            profile.is_none_or(|p| p == "managed" && profile_fs == Some("restricted")),
         ),
         (
             "file_system_sandbox_policy",
@@ -152,6 +168,25 @@ pub fn of_turn_context(tc: &Value) -> Sandbox {
         return Sandbox::Unknown(format!("the latest turn's {field} isn't one rca knows"));
     }
     Sandbox::Safe
+}
+
+/// Whether a file-system policy's `entries` (if any) give write access to the root.
+fn writes_root(policy: &Value) -> Result<bool, ()> {
+    let Some(entries) = policy.get("entries") else {
+        return Ok(false);
+    };
+    let entries = entries.as_array().ok_or(())?;
+    for e in entries {
+        let path = e.get("path").ok_or(())?;
+        let access = e.get("access").and_then(Value::as_str).ok_or(())?;
+        let root = path.get("type").and_then(Value::as_str) == Some("special")
+            && path.pointer("/value/kind").and_then(Value::as_str) == Some("root");
+        // Any access but reading (or none) counts as writing.
+        if root && !matches!(access, "read" | "none" | "deny") {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The sandbox settings of a `turn_context`: each may be missing, but one that is there
@@ -283,6 +318,22 @@ mod tests {
             of_turn_context(&json!({"sandbox_policy": {"type": "read-only"}})),
             Sandbox::Safe
         );
+        // Rules that let it write from the root down aren't a sandbox.
+        let mut tc = workspace_write();
+        tc["permission_profile"]["file_system"]["entries"][0]["access"] = json!("write");
+        assert!(matches!(of_turn_context(&tc), Sandbox::Unsafe(_)));
+        let mut tc = workspace_write();
+        tc["file_system_sandbox_policy"]["entries"] = json!([
+            {"path": {"type": "special", "value": {"kind": "root"}}, "access": "write"}
+        ]);
+        assert!(matches!(of_turn_context(&tc), Sandbox::Unsafe(_)));
+        // A managed profile says how the file system is restricted.
+        let mut tc = workspace_write();
+        tc["permission_profile"]
+            .as_object_mut()
+            .unwrap()
+            .remove("file_system");
+        assert!(matches!(of_turn_context(&tc), Sandbox::Unknown(_)));
         // A setting that is there in another shape isn't taken as missing.
         for (pointer, value) in [
             ("/permission_profile/type", json!(123)),
@@ -290,6 +341,8 @@ mod tests {
             ("/permission_profile/file_system", json!(null)),
             ("/sandbox_policy", json!({"mode": "read-only"})),
             ("/file_system_sandbox_policy/kind", json!(["restricted"])),
+            ("/file_system_sandbox_policy/entries", json!({})),
+            ("/permission_profile/file_system/entries/0/access", json!(1)),
         ] {
             let mut tc = workspace_write();
             *tc.pointer_mut(pointer).unwrap() = value;
