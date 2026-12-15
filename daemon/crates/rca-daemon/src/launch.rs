@@ -926,12 +926,20 @@ fn is_leftover_exec(command: &str, l: &Leftover) -> bool {
         && command.ends_with(&format!(" -C {} {}", l.cwd, launch_prompt(&l.id)))
 }
 
-/// The leftover `exec` processes of `launches`, by launch id: processes whose command line
-/// is such an `exec` and that started after their launch was made. `None` when processes
-/// can't be listed.
-async fn find_leftovers(launches: &[Leftover]) -> Option<Vec<(u32, String)>> {
+/// A leftover `exec`: its pid, whether it leads its own process group (as the runner
+/// starts it), and its launch.
+struct Found {
+    pid: u32,
+    group: bool,
+    id: String,
+}
+
+/// The leftover `exec` processes of `launches`: processes whose command line is such an
+/// `exec` and that started after their launch was made. `None` when processes can't be
+/// listed.
+async fn find_leftovers(launches: &[Leftover]) -> Option<Vec<Found>> {
     let mut ps = tokio::process::Command::new("/bin/ps");
-    ps.args(["-axww", "-o", "pid=,etime=,command="]);
+    ps.args(["-axww", "-o", "pid=,pgid=,etime=,command="]);
     let Ok((true, out, _)) = run_command(ps).await else {
         tracing::warn!("cannot list processes to end leftover launches");
         return None;
@@ -945,10 +953,16 @@ async fn find_leftovers(launches: &[Leftover]) -> Option<Vec<(u32, String)>> {
             continue;
         };
         let mut parts = rest.trim_start().splitn(2, ' ');
+        let (Some(pgid), Some(rest)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        let mut parts = rest.trim_start().splitn(2, ' ');
         let (Some(etime), Some(command)) = (parts.next(), parts.next()) else {
             continue;
         };
-        let (Ok(pid), Some(age)) = (pid.parse::<u32>(), etime_secs(etime)) else {
+        let (Ok(pid), Ok(pgid), Some(age)) =
+            (pid.parse::<u32>(), pgid.parse::<u32>(), etime_secs(etime))
+        else {
             continue;
         };
         if pid == me {
@@ -960,43 +974,69 @@ async fn find_leftovers(launches: &[Leftover]) -> Option<Vec<(u32, String)>> {
             .iter()
             .find(|l| started + 1 >= l.created_at / 1000 && is_leftover_exec(command, l))
         {
-            found.push((pid, l.id.clone()));
+            found.push(Found {
+                pid,
+                group: pgid == pid,
+                id: l.id.clone(),
+            });
         }
     }
     Some(found)
 }
 
-/// Terminates the `exec` processes `launches` left (`SIGTERM`, then `SIGKILL` after
-/// [`STOP_GRACE`]). Returns the launches whose processes are still there, or `None` when
-/// processes can't be listed.
+/// Sends `sig` to a leftover, and to its process group when it leads one.
+fn signal_leftover(f: &Found, sig: libc::c_int) {
+    let target = if f.group {
+        -(f.pid as libc::pid_t)
+    } else {
+        f.pid as libc::pid_t
+    };
+    unsafe { libc::kill(target, sig) };
+}
+
+/// Terminates the `exec` processes `launches` left, with their process groups (`SIGTERM`,
+/// then `SIGKILL` after [`STOP_GRACE`]). Returns the launches whose processes are still
+/// there, or `None` when processes can't be listed.
 async fn kill_leftovers(launches: &[Leftover]) -> Option<Vec<String>> {
     if launches.is_empty() {
         return Some(Vec::new());
     }
     let found = find_leftovers(launches).await?;
-    for (pid, _) in &found {
-        tracing::info!(pid, "ending an exec left from before the restart");
-        unsafe { libc::kill(*pid as libc::pid_t, libc::SIGTERM) };
-    }
     if found.is_empty() {
         return Some(Vec::new());
     }
+    for f in &found {
+        tracing::info!(pid = f.pid, "ending an exec left from before the restart");
+        signal_leftover(f, libc::SIGTERM);
+    }
+    // Groups that outlive their leader still hold what it started.
+    let groups: Vec<&Found> = found.iter().filter(|f| f.group).collect();
+    let alive = |f: &Found| unsafe { libc::kill(-(f.pid as libc::pid_t), 0) } == 0;
     let deadline = tokio::time::Instant::now() + STOP_GRACE;
     loop {
         tokio::time::sleep(Duration::from_millis(200)).await;
         // Listed again, so a pid reused meanwhile isn't taken for one of them.
         let left = find_leftovers(launches).await?;
-        if left.is_empty() {
+        let groups_left: Vec<&&Found> = groups.iter().filter(|f| alive(f)).collect();
+        if left.is_empty() && groups_left.is_empty() {
             return Some(Vec::new());
         }
         if tokio::time::Instant::now() >= deadline {
-            for (pid, _) in &left {
-                tracing::warn!(pid, "a leftover exec didn't stop; killing it");
-                unsafe { libc::kill(*pid as libc::pid_t, libc::SIGKILL) };
+            for f in &left {
+                tracing::warn!(pid = f.pid, "a leftover exec didn't stop; killing it");
+                signal_leftover(f, libc::SIGKILL);
+            }
+            for f in &groups_left {
+                signal_leftover(f, libc::SIGKILL);
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
-            let left = find_leftovers(launches).await?;
-            return Some(left.into_iter().map(|(_, id)| id).collect());
+            let mut ids: Vec<String> = find_leftovers(launches)
+                .await?
+                .into_iter()
+                .map(|f| f.id)
+                .collect();
+            ids.extend(groups.iter().filter(|f| alive(f)).map(|f| f.id.clone()));
+            return Some(ids);
         }
     }
 }

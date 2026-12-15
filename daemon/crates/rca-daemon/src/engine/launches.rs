@@ -241,7 +241,13 @@ impl Engine {
                     l.rec.state = LaunchState::Failed;
                     l.rec.reason = Some("the rca daemon restarted".into());
                     self.launch_changed(id);
-                    if let Some(sid) = &rec.session_id {
+                    // Unless rc was turned on again at the PC since.
+                    if let Some(sid) = &rec.session_id
+                        && self
+                            .sessions
+                            .get(sid)
+                            .is_some_and(|s| s.rec.rc_epoch_at <= rec.updated_at)
+                    {
                         self.rc_off(sid, Origin::Pc, "the launch couldn't be confirmed");
                     }
                 }
@@ -257,15 +263,19 @@ impl Engine {
                 }
                 _ => {}
             }
-            let l = &self.launches[id];
-            if l.rec.agent == Agent::Claude && l.rec.stop_pending && l.rec.short_id.is_some() {
+            let l = self.launches.get_mut(id).expect("listed");
+            // Claude: nothing known to stop (ended before `--bg` answered).
+            if l.rec.agent == Agent::Claude && l.rec.short_id.is_none() {
+                l.rec.stop_pending = false;
+            }
+            let rec = l.rec.clone();
+            if rec.agent == Agent::Claude && rec.stop_pending && rec.short_id.is_some() {
                 self.act(Action::Stop {
                     id: id.clone(),
                     agent: Agent::Claude,
-                    short_id: l.rec.short_id.clone(),
+                    short_id: rec.short_id.clone(),
                 });
             }
-            let rec = self.launches[id].rec.clone();
             self.ops.push(StoreOp::Launch(Box::new(rec)));
         }
         // Their Stop hooks stopped waiting with the daemon: a wake re-syncs them, once what
@@ -281,6 +291,13 @@ impl Engine {
             self.maybe_wake(&sid, true);
         }
         let then: Vec<Action> = self.launch_actions.drain(before..).collect();
+        // An `exec` that ran at the restart may still be there: until it's gone its hooks
+        // are an exec's (its `Stop` returns at once, its `SessionEnd` keeps the session).
+        for l in self.launches.values_mut() {
+            if l.rec.agent == Agent::Codex && l.rec.exec_pid.is_some() {
+                l.exec_running = true;
+            }
+        }
         if leftovers.is_empty() {
             self.launch_actions.extend(then);
         } else {
@@ -986,6 +1003,15 @@ impl Engine {
         if s.rec.rc && s.rec.rc_epoch != epoch {
             return true;
         }
+        self.settle_exec_turn(sid);
+        true
+    }
+
+    /// Session `sid`'s turn ran in an `exec` that is gone: it is over.
+    fn settle_exec_turn(&mut self, sid: &str) {
+        let Some(s) = self.sessions.get_mut(sid) else {
+            return;
+        };
         if (s.turn_active() || s.rec.turn == TurnState::Stopping) && s.waiter.is_none() {
             s.rec.stop_requested = false;
             s.on_turn = false;
@@ -995,7 +1021,6 @@ impl Engine {
             self.close_approvals(sid, ApprovalResolution::Expired);
             self.set_turn(sid, TurnState::Idle, None);
         }
-        true
     }
 
     /// What launch `id` started was stopped.
@@ -1006,12 +1031,16 @@ impl Engine {
         if !l.rec.stop_pending && l.rec.exec_pid.is_none() {
             return;
         }
-        // An exec ended after a restart: the turn an End stopped is over.
+        // An exec that ran at a restart is gone: the turn an End stopped is over. (Without
+        // an exec, a resident turn's stop is confirmed by Codex, not here.)
+        l.exec_running = false;
         if l.rec.agent == Agent::Codex
+            && l.rec.exec_pid.is_some()
             && !matches!(l.rec.state, LaunchState::Starting | LaunchState::Bound)
             && let Some(sid) = l.rec.session_id.clone()
+            && self.sessions.get(&sid).is_some_and(|s| !s.rec.rc)
         {
-            self.exec_turn_over(id, &sid);
+            self.settle_exec_turn(&sid);
         }
         let Some(l) = self.launches.get_mut(id) else {
             return;

@@ -1126,3 +1126,85 @@ fn the_session_end_of_a_launch_exec_keeps_the_session() {
         [Action::Wake { .. }]
     ));
 }
+
+#[test]
+fn ending_a_resident_codex_turn_waits_for_codex() {
+    let lab = Lab::new();
+    let rollout = lab.root.join("rollout.jsonl");
+    std::fs::copy(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/codex/rollout.jsonl"),
+        &rollout,
+    )
+    .unwrap();
+    let rollout = rollout.to_str().unwrap().to_owned();
+    let mut e = lab.engine(Config::default());
+    let id = launch_id(&lab.start(&mut e, Agent::Codex, &lab.repo, "go"));
+    e.launch_started(&id, None, Some(4242));
+    done(codex_hook(
+        &mut e,
+        &rollout,
+        "UserPromptSubmit",
+        json!({"prompt": launch_prompt(&id)}),
+    ));
+    done(codex_hook(
+        &mut e,
+        &rollout,
+        "Stop",
+        json!({"stop_hook_active": false}),
+    ));
+    e.take_launch_actions();
+    e.launch_exec_exited(&id, None);
+    let Action::Wake { wake, .. } = e.take_launch_actions().remove(0) else {
+        panic!("expected a wake")
+    };
+    let turn =
+        json!({"prompt": wake_prompt(&wake), "turn_id": "01a27877-0000-7000-8000-000000000009"});
+    done(codex_hook(&mut e, &rollout, "UserPromptSubmit", turn));
+    let end = cmd(CommandOp::SessionEnd {
+        s: Some(CSID.into()),
+        launch: None,
+    });
+    assert!(e.command("phone", &end).ok);
+    assert_eq!(turn_of(&e, CSID), TurnState::Stopping);
+    // No exec to end: the runner reports the stop done, but the turn is Codex's to end.
+    e.launch_stopped(&id);
+    assert_eq!(turn_of(&e, CSID), TurnState::Stopping);
+}
+
+#[test]
+fn an_exec_from_before_a_restart_keeps_its_session() {
+    let lab = Lab::new();
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("rca.db");
+    let rollout = lab.root.join("rollout.jsonl");
+    std::fs::copy(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/codex/rollout.jsonl"),
+        &rollout,
+    )
+    .unwrap();
+    let rollout = rollout.to_str().unwrap().to_owned();
+    let id = {
+        let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+        e.set_launch_locations(lab.locations());
+        let id = launch_id(&lab.start(&mut e, Agent::Codex, &lab.repo, "go"));
+        e.launch_started(&id, None, Some(4242));
+        done(codex_hook(
+            &mut e,
+            &rollout,
+            "UserPromptSubmit",
+            json!({"prompt": launch_prompt(&id)}),
+        ));
+        id
+    };
+    let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+    // The old exec ends as it is terminated: its SessionEnd keeps the session.
+    done(codex_hook(
+        &mut e,
+        &rollout,
+        "SessionEnd",
+        json!({"reason": "other"}),
+    ));
+    assert!(e.session(CSID).unwrap().rc);
+    e.launch_stopped(&id);
+    assert!(!e.launches[&id].exec_running);
+}
