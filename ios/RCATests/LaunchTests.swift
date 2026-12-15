@@ -21,7 +21,8 @@ struct LaunchTests {
         let hosts = FakeHosts()
         let welcome = Data(#"""
             {"t":"welcome","clock":1,"sessions":[],"host":{"name":"mac","version":"1"},
-             "launches":[{"launch":"k1","agent":"claude","path":"/w/r","state":"starting","device":"phone"}]}
+             "launches":[{"launch":"k1","agent":"claude","path":"/w/r","state":"starting","device":"phone"},
+                         {"launch":"k3","agent":"claude","path":"/w/r","state":"bound","device":"phone","session":"claude:b"}]}
             """#.utf8)
         let daemon = try await LoopbackDaemon(
             hostKey: hosts.hostKey, device: hosts.device.signing.publicKey, welcome: welcome, answering: true,
@@ -30,6 +31,8 @@ struct LaunchTests {
                 Self.launchEvent(seq: 1, #""launch":"old","state":"bound","session":"claude:o""#),
                 Self.launchEvent(seq: 2, #""launch":"gone","state":"failed","reason":"not confirmed in time""#),
                 Self.launchEvent(seq: 3, #""launch":"k1","state":"starting""#),
+                // Older than the welcome's snapshot, which says bound.
+                Self.launchEvent(seq: 4, #""launch":"k3","state":"starting""#),
             ],
             afterCaughtUp: [
                 Self.launchEvent(seq: 4, #""launch":"k1","state":"bound","session":"claude:n","attach_hint":"claude attach n""#),
@@ -46,6 +49,7 @@ struct LaunchTests {
         #expect(host.launches["k1"]?.attachHint == "claude attach n")
         #expect(host.launch(of: "claude:n")?.id == "k1")
         #expect(host.launches["k2"]?.state == .starting && host.launches["k2"]?.device == "pad")
+        #expect(host.launches["k3"]?.state == .bound && host.launches["k3"]?.session == "claude:b")
         #expect(host.sessions.isEmpty, "host-wide events open no session")
     }
 
@@ -92,6 +96,11 @@ struct LaunchTests {
         #expect(host.launches["k7"]?.state == .starting && host.launches["k7"]?.path == "/w/p")
         let started = try #require(daemon.commands(on: 0, op: "launch.start").first)
         #expect(started["path"] == .string("/w/p") && started["worktree"] == nil && started["prompt"] == .string("go"))
+        // Sent again with its command id (its answer was lost): the same command to the Mac.
+        _ = try await host.launch(agent: .claude, in: plain, worktree: false, prompt: "", commandID: "retry")
+        _ = try await host.launch(agent: .claude, in: plain, worktree: false, prompt: "", commandID: "retry")
+        let retries = daemon.commands(on: 0, op: "launch.start").filter { $0["command_id"] == .string("retry") }
+        #expect(retries.count == 2 && retries.allSatisfy { $0["prompt"] == nil })
 
         await #expect(throws: HostConnection.CommandFailed.self) { try await host.end(launch: "nope") }
         do {
@@ -117,6 +126,7 @@ struct LaunchTests {
             agent: .claude,
             reason: "Workspace not trusted. Run `claude` in /w/r once and accept the trust prompt, then retry.") != nil)
         #expect(LaunchRefusal.advice(agent: .claude, reason: "not confirmed in time") == nil)
+        #expect(LaunchRefusal.advice(agent: .codex, reason: "hooks are not trusted") == nil)
         #expect(LaunchRefusal.advice(agent: .claude, reason: nil) == nil)
     }
 }

@@ -386,9 +386,9 @@ func launchOp(_ text: String) -> Command.Op? {
         return .launchStart(
             agent: agent, path: path, worktree: worktree, prompt: words.isEmpty ? nil : words.joined(separator: " "))
     case "/end" where words.count == 2 && words[0] == "launch":
-        return .sessionEnd(launch: words[1])
+        return .sessionEnd(.launch(words[1]))
     case "/end" where words.count == 2 && words[0] == "session":
-        return .sessionEnd(session: words[1])
+        return .sessionEnd(.session(words[1]))
     default:
         return nil
     }

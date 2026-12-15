@@ -721,10 +721,9 @@ final class HostConnection: Identifiable {
     }
 
     private func applyLaunch(_ launch: Launch) {
-        // Replayed history: a launch the welcome didn't list as active has ended since.
-        if replaying, launch.active, !welcomedLaunches.contains(launch.id), !startedSinceWelcome.contains(launch.id) {
-            return
-        }
+        // Replayed history can't make a launch active: the welcome's snapshot is newer for
+        // one it lists, and one it doesn't list has ended since.
+        if replaying, launch.active, !startedSinceWelcome.contains(launch.id) { return }
         launches[launch.id] = launch
     }
 
@@ -737,9 +736,10 @@ final class HostConnection: Identifiable {
     }
 
     /// Sends a command and waits for its result; throws when it fails or the connection ends.
+    /// A retry with the same `commandID` gets the same result, and isn't run again.
     @discardableResult
-    func send(_ op: Command.Op) async throws -> CommandResult {
-        let command = Command(op)
+    func send(_ op: Command.Op, commandID: String = UUIDv7.make()) async throws -> CommandResult {
+        let command = Command(op, commandID: commandID)
         let json = try JSONEncoder().encode(command)
         let result = try await send(json: { json }, id: command.id ?? command.commandID)
         guard result.ok else { throw CommandFailed(code: result.code, message: result.message) }

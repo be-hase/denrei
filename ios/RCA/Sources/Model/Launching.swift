@@ -13,10 +13,15 @@ extension HostConnection {
     }
 
     /// Starts `agent` in `candidate`; the launch id. What happens next arrives as
-    /// `launch.updated` events (`launches`).
-    func launch(agent: Agent, in candidate: LaunchCandidate, worktree: Bool, prompt: String) async throws -> String {
-        let result = try await send(.launchStart(
-            agent: agent, path: candidate.path, worktree: worktree && candidate.git, prompt: prompt))
+    /// `launch.updated` events (`launches`). Sent again with the same `commandID` (after a
+    /// timeout, say), it starts nothing more and gets the same id.
+    func launch(
+        agent: Agent, in candidate: LaunchCandidate, worktree: Bool, prompt: String, commandID: String = UUIDv7.make()
+    ) async throws -> String {
+        let result = try await send(
+            .launchStart(agent: agent, path: candidate.path, worktree: worktree && candidate.git,
+                         prompt: prompt.isEmpty ? nil : prompt),
+            commandID: commandID)
         guard case .object(let data)? = result.data, case .string(let id)? = data["launch"] else {
             throw CommandFailed(code: "bad_response", message: String(localized: "The Mac didn't say which launch it started."))
         }
@@ -25,9 +30,14 @@ extension HostConnection {
         return id
     }
 
-    /// Ends a launched session, or cancels or ends a launch.
-    func end(session: String? = nil, launch: String? = nil) async throws {
-        try await send(.sessionEnd(session: session, launch: launch))
+    /// Ends a launched session.
+    func end(session: String) async throws {
+        try await send(.sessionEnd(.session(session)))
+    }
+
+    /// Cancels a launch still starting, or ends the session of one that is bound.
+    func end(launch: String) async throws {
+        try await send(.sessionEnd(.launch(launch)))
     }
 
     /// The launch that started `session`, if this device knows it.
@@ -70,7 +80,7 @@ enum LaunchRefusal {
     /// What to do about a failed launch, beside its reason: Claude Code refuses to start in a
     /// directory whose workspace trust wasn't accepted, and the reason says how to accept it.
     static func advice(agent: Agent, reason: String?) -> String? {
-        guard let reason, reason.localizedCaseInsensitiveContains("trust") else { return nil }
+        guard agent == .claude, let reason, reason.localizedCaseInsensitiveContains("not trusted") else { return nil }
         return String(localized: "Once \(agent.displayName) trusts the folder on the Mac, launch again from here.")
     }
 }

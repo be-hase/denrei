@@ -41,12 +41,15 @@ public enum SealedPush {
         case noAddress
         /// The push wouldn't fit the gateway's budgets; send it over a channel instead.
         case tooLarge
+        /// A command that goes only over a channel (a launch).
+        case channelOnly
         case crypto(RCAError)
 
         public var description: String {
             switch self {
             case .noAddress: "the Mac has given this device no usable push address"
             case .tooLarge: "too large for a push"
+            case .channelOnly: "launch commands are sent only over a channel"
             case .crypto(let e): "cannot seal the message: \(e)"
             }
         }
@@ -58,6 +61,10 @@ public enum SealedPush {
     public static func toHost(
         _ message: Data, host: PairedHost, keys: DeviceKeys, urgent: Bool, now: UInt64 = unixNow()
     ) throws(Failure) -> PushBody {
+        if let object = try? JSONDecoder().decode([String: JSONValue].self, from: message),
+           object["t"] == .string("cmd"), case .string(let op)? = object["op"], Command.channelOnlyOps.contains(op) {
+            throw .channelOnly
+        }
         guard let address = host.usableHostPush(device: keys.signer.publicKey, now: now) else { throw .noAddress }
         let sealed: Data
         do {

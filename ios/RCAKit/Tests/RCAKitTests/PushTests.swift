@@ -510,6 +510,20 @@ func binding(owner: P256.Signing.PublicKey, token: String = String(repeating: "a
         }
     }
 
+    @Test func launchCommandsAreNeverSealed() throws {
+        let host = try pairedHost()
+        for op in Command.channelOnlyOps {
+            #expect(throws: SealedPush.Failure.channelOnly) {
+                try SealedPush.toHost(
+                    Data(#"{"t":"cmd","op":"\#(op)","command_id":"c","sent_at":1}"#.utf8), host: host,
+                    keys: deviceKeys.deviceKeys, urgent: true, now: t0)
+            }
+        }
+        _ = try SealedPush.toHost(
+            Data(#"{"t":"cmd","op":"turn.stop","s":"claude:a","command_id":"c","sent_at":1}"#.utf8), host: host,
+            keys: deviceKeys.deviceKeys, urgent: true, now: t0)
+    }
+
     @Test func aMessageTooLargeForAPushWaitsForAChannel() throws {
         let host = try pairedHost()
         let big = Data(#"{"t":"cmd","text":""#.utf8) + Data(repeating: 0x61, count: 3000) + Data(#""}"#.utf8)

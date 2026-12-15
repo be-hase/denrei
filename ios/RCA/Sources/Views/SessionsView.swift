@@ -17,6 +17,7 @@ struct SessionsView: View {
     @State private var newSession = false
     @State private var launchedList = false
     @State private var ending: SessionModel?
+    @State private var endingLaunch: Launch?
 
     /// Opens the session a notification named, once it is listed.
     private func openTarget() {
@@ -26,6 +27,10 @@ struct SessionsView: View {
     }
 
     var body: some View {
+        withDialogs(list)
+    }
+
+    private var list: some View {
         List {
             if host.state != .online {
                 Section {
@@ -39,7 +44,7 @@ struct SessionsView: View {
                 }
             }
             OutboxSection(host: host)
-            StartingSection(host: host, watching: $watching) { run($0) }
+            StartingSection(host: host, watching: $watching) { endingLaunch = $0 }
             ForEach(SessionSection.allCases) { section in
                 let rows = host.sessions(in: section)
                 if !rows.isEmpty {
@@ -105,25 +110,6 @@ struct SessionsView: View {
         .sheet(isPresented: $launchedList) {
             LaunchedListView(host: host)
         }
-        .confirmationDialog(
-            "End this session?",
-            isPresented: Binding(get: { ending != nil }, set: { if !$0 { ending = nil } }),
-            titleVisibility: .visible, presenting: ending
-        ) { s in
-            Button("End", role: .destructive) { run(.sessionEnd(session: s.id)) }
-        } message: { _ in
-            Text("This stops its current turn and its agent on the Mac.")
-        }
-        .onChange(of: model.openSession, initial: true) { _, _ in openTarget() }
-        .onChange(of: host.sessions.count) { _, _ in
-            openTarget()
-            #if DEBUG
-            // For trying the app in the simulator: open the first session.
-            if opened == nil, ProcessInfo.processInfo.environment["RCA_OPEN_SESSION"] != nil {
-                opened = host.sessions.values.first
-            }
-            #endif
-        }
         .alert("Rename", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("Label", text: $newLabel)
             Button("Cancel", role: .cancel) {}
@@ -138,6 +124,39 @@ struct SessionsView: View {
         }
         .alert(info ?? "", isPresented: Binding(get: { info != nil }, set: { if !$0 { info = nil } })) {
             Button("OK") {}
+        }
+    }
+
+    /// The confirmations of End.
+    private func withDialogs(_ content: some View) -> some View {
+        content
+        .confirmationDialog(
+            "End this session?",
+            isPresented: Binding(get: { ending != nil }, set: { if !$0 { ending = nil } }),
+            titleVisibility: .visible, presenting: ending
+        ) { s in
+            Button("End", role: .destructive) { run(.sessionEnd(.session(s.id))) }
+        } message: { _ in
+            Text("This stops its current turn and its agent on the Mac.")
+        }
+        .confirmationDialog(
+            LaunchView.endTitle,
+            isPresented: Binding(get: { endingLaunch != nil }, set: { if !$0 { endingLaunch = nil } }),
+            titleVisibility: .visible, presenting: endingLaunch
+        ) { launch in
+            Button("End", role: .destructive) { run(.sessionEnd(.launch(launch.id))) }
+        } message: { _ in
+            Text(LaunchView.endMessage)
+        }
+        .onChange(of: model.openSession, initial: true) { _, _ in openTarget() }
+        .onChange(of: host.sessions.count) { _, _ in
+            openTarget()
+            #if DEBUG
+            // For trying the app in the simulator: open the first session.
+            if opened == nil, ProcessInfo.processInfo.environment["RCA_OPEN_SESSION"] != nil {
+                opened = host.sessions.values.first
+            }
+            #endif
         }
     }
 
@@ -175,7 +194,7 @@ struct SessionsView: View {
 private struct StartingSection: View {
     let host: HostConnection
     @Binding var watching: String?
-    let run: (Command.Op) -> Void
+    let end: (Launch) -> Void
 
     var body: some View {
         let starting = host.launches.values.filter { $0.state == .starting }.sorted { $0.id < $1.id }
@@ -201,7 +220,7 @@ private struct StartingSection: View {
                     }
                     .buttonStyle(.plain)
                     .swipeActions {
-                        Button("End", role: .destructive) { run(.sessionEnd(launch: launch.id)) }
+                        Button("End", role: .destructive) { end(launch) }
                     }
                 }
             }

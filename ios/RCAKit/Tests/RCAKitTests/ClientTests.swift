@@ -299,15 +299,15 @@ import Testing
         ] as NSDictionary)
         let start = try json(Command(.launchStart(agent: .codex, path: "/w/r", worktree: true, prompt: "go")))
         #expect(start["worktree"] as? Bool == true && start["prompt"] as? String == "go")
-        let end = try json(Command(.sessionEnd(launch: "k3")))
+        let end = try json(Command(.sessionEnd(.launch("k3"))))
         #expect(end["op"] as? String == "session.end" && end["launch"] as? String == "k3" && end["s"] == nil)
-        #expect(try json(Command(.sessionEnd(session: "claude:n")))["s"] as? String == "claude:n")
+        #expect(try json(Command(.sessionEnd(.session("claude:n"))))["s"] as? String == "claude:n")
         #expect(Command.Op.launchStart(agent: .claude, path: "/").channelOnly)
-        #expect(Command.Op.launchCandidates(agent: .claude).channelOnly && Command.Op.sessionEnd(launch: "k").channelOnly)
+        #expect(Command.Op.launchCandidates(agent: .claude).channelOnly && Command.Op.sessionEnd(.launch("k")).channelOnly)
         #expect(!Command.Op.turnStop(session: "s").channelOnly)
         // Never in the outbox, so never in a sealed push.
         #expect(throws: OutboxEntry.ChannelOnly.self) {
-            try OutboxEntry(command: Command(.sessionEnd(session: "claude:n")), host: "h", session: "claude:n", summary: "End")
+            try OutboxEntry(command: Command(.sessionEnd(.session("claude:n"))), host: "h", session: "claude:n", summary: "End")
         }
     }
 

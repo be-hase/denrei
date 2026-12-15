@@ -444,7 +444,13 @@ public struct Command: Encodable, Sendable {
         /// Starts `agent` in `path` (a candidate). The result's `data.launch` names it.
         case launchStart(agent: Agent, path: String, worktree: Bool = false, prompt: String? = nil)
         /// Ends a launched session, or a launch (one still starting is cancelled).
-        case sessionEnd(session: String? = nil, launch: String? = nil)
+        case sessionEnd(EndTarget)
+
+        /// What `session.end` ends: exactly one of the two.
+        public enum EndTarget: Sendable, Equatable {
+            case session(String)
+            case launch(String)
+        }
 
         /// Commands that go only over a channel, never in a sealed push.
         public var channelOnly: Bool {
@@ -454,6 +460,9 @@ public struct Command: Encodable, Sendable {
             }
         }
     }
+
+    /// The ops of the commands that go only over a channel (`Op.channelOnly`).
+    public static let channelOnlyOps: Set<String> = ["launch.candidates", "launch.start", "session.end"]
 
     public init(_ op: Op, id: String? = UUIDv7.make(), commandID: String = UUIDv7.make(), sentAt: Date = .now) {
         self.op = op
@@ -518,10 +527,12 @@ public struct Command: Encodable, Sendable {
             try c.put(path, "path")
             if worktree { try c.put(true, "worktree") }
             try c.put(prompt, "prompt")
-        case .sessionEnd(let s, let launch):
+        case .sessionEnd(let target):
             try c.put("session.end", "op")
-            try c.put(s, "s")
-            try c.put(launch, "launch")
+            switch target {
+            case .session(let s): try c.put(s, "s")
+            case .launch(let launch): try c.put(launch, "launch")
+            }
         }
     }
 }

@@ -19,22 +19,39 @@ struct NewSessionView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var agent: Agent = .claude
     @State private var query = ""
+    /// The directories listed, for `listed`.
     @State private var candidates: [LaunchCandidate] = []
     @State private var cursor: String?
+    @State private var listed = ListKey(agent: .claude, query: "")
+    /// Counts the lists asked for: a page that comes back for an older one is dropped.
+    @State private var generation = 0
     @State private var loading = false
     @State private var loadError: String?
+    /// A directory of `selectedAgent`'s list.
     @State private var selected: LaunchCandidate?
+    @State private var selectedAgent: Agent = .claude
     @State private var worktree = false
     @State private var prompt = ""
     @State private var launching = false
     @State private var error: String?
-    /// What the list shows: a page that comes back for an older agent or query is dropped.
-    @State private var listed = ListKey(agent: .claude, query: "")
+    /// What Launch sent and its command id, while the Mac's answer is unknown (a timeout, a
+    /// dropped channel): Launch sends it again unchanged, so nothing starts twice.
+    @State private var unanswered: (sent: Attempt, commandID: String)?
 
     private struct ListKey: Equatable {
         var agent: Agent
         var query: String
     }
+
+    private struct Attempt: Equatable {
+        var agent: Agent
+        var candidate: LaunchCandidate
+        var worktree: Bool
+        var prompt: String
+    }
+
+    /// The choices can't change while a launch is under way or unanswered.
+    private var locked: Bool { launching || unanswered != nil }
 
     var body: some View {
         NavigationStack {
@@ -46,39 +63,7 @@ struct NewSessionView: View {
                     }
                     .pickerStyle(.segmented)
                 }
-                Section {
-                    ForEach(candidates) { c in
-                        Button {
-                            selected = c
-                        } label: {
-                            CandidateRow(candidate: c, selected: selected?.path == c.path)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    if loading {
-                        HStack {
-                            Spacer()
-                            ProgressView()
-                            Spacer()
-                        }
-                    } else if let loadError {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(loadError).foregroundStyle(.secondary)
-                            Button("Try Again") { Task { await load(more: false) } }
-                        }
-                    } else if cursor != nil {
-                        Button("Load More") { Task { await load(more: true) } }
-                    } else if candidates.isEmpty {
-                        Text(query.isEmpty
-                             ? "\(agent.displayName) hasn't been used in any directory on this Mac yet."
-                             : "No recent directory matches.")
-                            .foregroundStyle(.secondary)
-                    }
-                } header: {
-                    Text("Directory")
-                } footer: {
-                    Text("Directories \(agent.displayName) was used in, newest first.")
-                }
+                directories
                 if let selected, selected.git {
                     Section {
                         Toggle("Worktree", isOn: $worktree)
@@ -90,20 +75,30 @@ struct NewSessionView: View {
                     TextField("What should it do?", text: $prompt, axis: .vertical)
                         .lineLimit(3...10)
                 }
+                if unanswered != nil {
+                    Section {
+                        Text("The Mac didn't answer. Launch sends the same request again, so it won't start twice.")
+                            .foregroundStyle(.secondary)
+                        Button("Change the Request") { unanswered = nil }
+                    }
+                }
                 if host.state != .online {
                     Section {
                         Text("Launches are sent only while connected to the Mac.").foregroundStyle(.secondary)
                     }
                 }
             }
+            .disabled(locked)
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search directories")
             .autocorrectionDisabled()
             .textInputAutocapitalization(.never)
             .navigationTitle("New Session")
             .navigationBarTitleDisplayMode(.inline)
+            // Once sent, the launch is the Mac's: the sheet stays until its answer.
+            .interactiveDismissDisabled(launching)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button("Cancel") { dismiss() }.disabled(launching)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     if launching {
@@ -114,7 +109,16 @@ struct NewSessionView: View {
                     }
                 }
             }
-            .task(id: ListKey(agent: agent, query: query)) {
+            .onChange(of: ListKey(agent: agent, query: query), initial: true) { _, key in
+                // What was listed for another agent or query can't be picked any more.
+                generation += 1
+                listed = key
+                candidates = []
+                cursor = nil
+                loadError = nil
+                if key.agent != selectedAgent { selected = nil }
+            }
+            .task(id: generation) {
                 // Typing: wait for a pause before asking the Mac.
                 if !query.isEmpty { try? await Task.sleep(for: .milliseconds(300)) }
                 guard !Task.isCancelled else { return }
@@ -122,11 +126,7 @@ struct NewSessionView: View {
             }
             .onChange(of: host.state) { _, state in
                 // Reconnected after a failed load: try again.
-                if state == .online, loadError != nil { Task { await load(more: false) } }
-            }
-            .onChange(of: agent) { _, _ in
-                // A directory of one agent can't be launched with another.
-                selected = nil
+                if state == .online, loadError != nil { generation += 1 }
             }
             .onChange(of: selected) { _, c in
                 if c?.git != true { worktree = false }
@@ -139,10 +139,50 @@ struct NewSessionView: View {
         }
     }
 
+    @ViewBuilder
+    private var directories: some View {
+        Section {
+            ForEach(candidates) { c in
+                Button {
+                    selected = c
+                    selectedAgent = listed.agent
+                } label: {
+                    CandidateRow(candidate: c, selected: selected?.path == c.path)
+                }
+                .buttonStyle(.plain)
+            }
+            if loading {
+                HStack {
+                    Spacer()
+                    ProgressView()
+                    Spacer()
+                }
+            } else if let loadError {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(loadError).foregroundStyle(.secondary)
+                    Button("Try Again") { generation += 1 }
+                }
+            } else if cursor != nil {
+                Button("Load More") { Task { await load(more: true) } }
+            } else if candidates.isEmpty {
+                Text(query.isEmpty
+                     ? "\(agent.displayName) hasn't been used in any directory on this Mac yet."
+                     : "No recent directory matches.")
+                    .foregroundStyle(.secondary)
+            }
+        } header: {
+            Text("Directory")
+        } footer: {
+            Text("Directories \(agent.displayName) was used in, newest first.")
+        }
+    }
+
+    /// The first page of `listed` (from `.task`, whenever `generation` moves), or the next.
     private func load(more: Bool) async {
-        let key = ListKey(agent: agent, query: query)
+        let asked = generation
+        let key = listed
+        let from = more ? cursor : nil
         if !more {
-            listed = key
             candidates = []
             cursor = nil
         }
@@ -152,36 +192,53 @@ struct NewSessionView: View {
         }
         loading = true
         loadError = nil
-        defer { if listed == key { loading = false } }
+        defer { if generation == asked { loading = false } }
         do {
-            let page = try await host.candidates(agent: key.agent, query: key.query, cursor: more ? cursor : nil)
-            guard listed == key else { return }
+            let page = try await host.candidates(agent: key.agent, query: key.query, cursor: from)
+            guard generation == asked else { return }
             // A page may repeat one the list has, if the Mac's list changed in between.
             let known = Set(candidates.map(\.path))
             candidates += page.candidates.filter { !known.contains($0.path) }
             cursor = page.cursor
         } catch {
-            guard listed == key else { return }
+            guard generation == asked else { return }
             loadError = LaunchRefusal.text(error)
         }
     }
 
     private func launch() async {
-        guard let selected, !launching else { return }
+        guard !launching else { return }
+        let request: Attempt
+        let commandID: String
+        if let unanswered {
+            (request, commandID) = unanswered
+        } else {
+            guard let selected, selectedAgent == agent else { return }
+            let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+            request = Attempt(agent: agent, candidate: selected, worktree: worktree && selected.git, prompt: text)
+            commandID = UUIDv7.make()
+        }
+        unanswered = (request, commandID)
         launching = true
         defer { launching = false }
-        let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
-            let id = try await host.launch(agent: agent, in: selected, worktree: worktree, prompt: text)
+            let id = try await host.launch(
+                agent: request.agent, in: request.candidate, worktree: request.worktree, prompt: request.prompt,
+                commandID: commandID)
+            unanswered = nil
             dismiss()
             launched(id)
+        } catch let failed as HostConnection.CommandFailed {
+            // Refused: the Mac keeps that answer for this command id, so a new try is a new one.
+            unanswered = nil
+            error = LaunchRefusal.text(failed)
+            if failed.code == "not_found" {
+                // No longer a candidate: show the list as it is now.
+                selected = nil
+                generation += 1
+            }
         } catch {
             self.error = LaunchRefusal.text(error)
-            if let failed = error as? HostConnection.CommandFailed, failed.code == "not_found" {
-                // No longer a candidate: show the list as it is now.
-                self.selected = nil
-                await load(more: false)
-            }
         }
     }
 }
@@ -223,13 +280,24 @@ struct LaunchView: View {
     let host: HostConnection
     let launchID: String
     @State private var ending = false
+    @State private var confirming = false
     @State private var error: String?
 
     var body: some View {
         let launch = host.launches[launchID]
         Group {
-            if let sid = launch?.session, let session = host.sessions[sid] {
+            if let launch, launch.state != .failed, launch.state != .cancelled,
+               let sid = launch.session, let session = host.sessions[sid] {
                 SessionView(host: host, session: session)
+                    .safeAreaInset(edge: .top, spacing: 0) {
+                        if launch.state == .ended {
+                            Text("This launched session was ended.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity)
+                                .padding(6)
+                                .background(.bar)
+                        }
+                    }
             } else if let launch {
                 status(launch)
             } else {
@@ -270,7 +338,7 @@ struct LaunchView: View {
                 Text(launch.path).font(.caption).foregroundStyle(.secondary)
                 if launch.worktree { Text("In a new worktree").font(.caption).foregroundStyle(.secondary) }
                 if launch.state == .starting {
-                    Button("End", role: .destructive) { Task { await end() } }
+                    Button("End", role: .destructive) { confirming = true }
                         .buttonStyle(.bordered)
                         .disabled(ending || host.state != .online)
                 }
@@ -278,8 +346,16 @@ struct LaunchView: View {
             .padding()
             .navigationTitle(place)
             .navigationBarTitleDisplayMode(.inline)
+            .confirmationDialog(LaunchView.endTitle, isPresented: $confirming, titleVisibility: .visible) {
+                Button("End", role: .destructive) { Task { await end() } }
+            } message: {
+                Text(LaunchView.endMessage)
+            }
         }
     }
+
+    static let endTitle = String(localized: "End this launch?")
+    static let endMessage = String(localized: "It stops on the Mac. If it has started meanwhile, its session ends.")
 
     private func end() async {
         ending = true
@@ -398,6 +474,10 @@ struct LaunchedListView: View {
                 }
             }
             .environment(\.editMode, .constant(.active))
+            .onChange(of: items.map(\.target)) { _, targets in
+                // A row gone (ended elsewhere) leaves the selection.
+                selection.formIntersection(targets.map(Self.key))
+            }
             .navigationTitle("Launched")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -408,13 +488,18 @@ struct LaunchedListView: View {
                     if ending {
                         ProgressView()
                     } else {
-                        Button("End Selected (\(selection.count))", role: .destructive) { confirming = true }
-                            .disabled(selection.isEmpty || host.state != .online)
+                        let chosen = items.filter { selection.contains(Self.key($0.target)) }
+                        Button("End Selected (\(chosen.count))", role: .destructive) { confirming = true }
+                            .disabled(chosen.isEmpty || host.state != .online)
                     }
                 }
             }
-            .confirmationDialog("End \(selection.count) sessions?", isPresented: $confirming, titleVisibility: .visible) {
+            .confirmationDialog(
+                "End \(items.filter { selection.contains(Self.key($0.target)) }.count) sessions?",
+                isPresented: $confirming, titleVisibility: .visible
+            ) {
                 Button("End", role: .destructive) {
+                    // What is still listed: one ended meanwhile is gone from the list.
                     let chosen = items.filter { selection.contains(Self.key($0.target)) }
                     Task { await end(chosen) }
                 }
