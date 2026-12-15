@@ -161,7 +161,8 @@ impl Mapping {
                     renew_at: retry_at(now, expires),
                     expires,
                 };
-                self.pmp_ip = None;
+                // NAT-PMP: the address last answered stands until another comes, so the
+                // mapping request's answer alone renews.
                 self.pmp_port = None;
                 self.requests(LIFETIME)
             }
@@ -228,9 +229,19 @@ impl Mapping {
             Answer::Ignored => Outcome::Ignored,
             Answer::Partial => Outcome::Partial,
             Answer::Refused => {
-                // A renewal refused: the mapping holds until it expires.
-                if !matches!(self.state, State::Mapped { .. }) {
-                    self.state = State::Failed;
+                // A renewal refused: the mapping holds until it expires, and isn't asked
+                // for again.
+                match self.state {
+                    State::Mapped {
+                        external, expires, ..
+                    } => {
+                        self.state = State::Mapped {
+                            external,
+                            renew_at: expires,
+                            expires,
+                        };
+                    }
+                    _ => self.state = State::Failed,
                 }
                 Outcome::Failed
             }
@@ -251,10 +262,15 @@ impl Mapping {
                     return Outcome::Failed;
                 }
                 // Renewed at half the lifetime granted, however short a renewal's grant; a
-                // second's wait at the least, so a router granting near nothing isn't asked
-                // again at once (the mapping is then given up at its expiry).
+                // second after the grant at the least, so a router granting near nothing
+                // isn't asked again at once (the mapping is then given up at its expiry).
                 let expires = at + lifetime;
-                let renew_at = (at + lifetime / 2).max(now + Duration::from_secs(1));
+                if expires <= now {
+                    // Lapsed already (NAT-PMP's address came too late).
+                    self.state = State::Failed;
+                    return Outcome::Failed;
+                }
+                let renew_at = (at + (lifetime / 2).max(Duration::from_secs(1))).min(expires);
                 self.state = State::Mapped {
                     external,
                     renew_at,
@@ -787,6 +803,59 @@ pub(crate) mod tests {
             );
             assert_eq!(m.poll(t0).len(), 2, "asked again in NAT-PMP");
         }
+    }
+
+    #[test]
+    fn nat_pmp_renewals_need_only_the_mapping_answer() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let ext = SocketAddrV4::new(Ipv4Addr::new(198, 51, 100, 7), 61001);
+        let pmp = |m: &mut Mapping, now: Instant| {
+            let req = m.poll(now).remove(0);
+            assert_eq!(
+                m.input(0, gateway(), &pmp_answer(&req, INTERNAL, 0), now),
+                Outcome::Partial
+            );
+            m.poll(now)
+        };
+        let mut m = Mapping::new(0, INTERNAL, gateway(), t0);
+        let reqs = pmp(&mut m, t0);
+        m.input(0, gateway(), &pmp_answer(&reqs[0], ext, 60), t0);
+        m.input(0, gateway(), &pmp_answer(&reqs[1], ext, 60), t0);
+        assert_eq!(m.deadline(), Some(at(30_000)));
+        // The address answer of the renewal is lost: the mapping answer alone renews, with
+        // a short grant renewed at half of it.
+        let reqs = m.poll(at(30_000));
+        assert_eq!(
+            m.input(0, gateway(), &pmp_answer(&reqs[1], ext, 4), at(30_000)),
+            Outcome::Mapped(ext)
+        );
+        assert_eq!(m.deadline(), Some(at(32_000)));
+        // A grant whose address comes after it lapsed isn't a mapping.
+        let mut m = Mapping::new(0, INTERNAL, gateway(), t0);
+        let reqs = pmp(&mut m, t0);
+        m.input(0, gateway(), &pmp_answer(&reqs[1], ext, 60), t0);
+        m.input(0, gateway(), &pmp_answer(&reqs[0], ext, 60), at(400));
+        let reqs = m.poll(at(30_000));
+        let mut fresh = Mapping::new(0, INTERNAL, gateway(), t0);
+        let first = pmp(&mut fresh, t0);
+        assert_eq!(
+            fresh.input(0, gateway(), &pmp_answer(&first[1], ext, 60), t0),
+            Outcome::Partial
+        );
+        assert_eq!(
+            fresh.input(0, gateway(), &pmp_answer(&first[0], ext, 60), at(61_000)),
+            Outcome::Failed
+        );
+        assert_eq!(fresh.external(), None);
+        // A refused renewal: kept until it expires, and not asked for again.
+        let mut refused = pmp_answer(&reqs[1], ext, 0);
+        refused[3] = 2;
+        assert_eq!(m.input(0, gateway(), &refused, at(30_000)), Outcome::Failed);
+        assert_eq!(m.external(), Some(ext));
+        assert_eq!(m.deadline(), Some(at(60_000)));
+        assert!(m.poll(at(60_000)).is_empty());
+        assert_eq!(m.external(), None);
     }
 
     #[test]

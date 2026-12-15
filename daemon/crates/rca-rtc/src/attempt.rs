@@ -516,7 +516,7 @@ impl Attempt {
             return;
         };
         if ctx.now >= until {
-            self.gather_step(ctx);
+            self.finish_gathering(ctx);
             return;
         }
         if let Some(g) = gateway.filter(std::net::Ipv4Addr::is_private)
