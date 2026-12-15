@@ -108,11 +108,17 @@ struct SessionView: View {
             guard host.state == .online, voice.vocabulary.isEmpty else { return }
             if let vocabulary = try? await host.vocabulary(.session(session.id)) { voice.vocabulary = vocabulary.terms }
         }
+        .onChange(of: live) { _, live in
+            // Closed, or no longer controlled from here: nothing more is read or heard.
+            if !live { quiet() }
+        }
         .onChange(of: session.latestReply) { _, reply in
-            guard let reply, Settings.shared.readRepliesAloud, scenePhase == .active, !lock.locked, !voice.active else { return }
+            guard let reply, live, Settings.shared.readRepliesAloud, scenePhase == .active, !lock.locked, !voice.active
+            else { return }
             reader.finished = {
                 // Hands-free: with headphones, listen again for the next instruction.
-                guard Settings.shared.handsFree, AudioRoute.headphones, scenePhase == .active, !lock.locked else { return }
+                guard live, Settings.shared.handsFree, AudioRoute.headphones, scenePhase == .active, !lock.locked
+                else { return }
                 handsFree += 1
             }
             reader.read(reply.markdown)
@@ -128,6 +134,9 @@ struct SessionView: View {
             Text(error ?? "")
         }
     }
+
+    /// Open and controlled from devices: replies are read and instructions heard.
+    private var live: Bool { session.summary.status == .active && session.summary.rc }
 
     /// Nothing is read or heard once the session isn't shown.
     private func quiet() {

@@ -310,6 +310,8 @@ final class VoiceActivity: Sendable {
         var buffer: ContinuousClock.Instant?
         /// Clearly quiet audio heard since the last voice, gap or sound near a voice.
         var quiet: Duration = .zero
+        /// The length of the last buffer.
+        var length: Duration = .zero
         /// The level of the room, in dBFS: follows quiet at once, noise slowly.
         var floor: Float?
     }
@@ -317,6 +319,8 @@ final class VoiceActivity: Sendable {
     private let lock = OSAllocatedUnfairLock(initialState: Heard())
     /// How far above the room's level a voice is (dB), and the least a voice is (dBFS).
     nonisolated static let margin: Float = 6
+    /// Quiet is no more than this above the room's level (dB).
+    nonisolated static let quietMargin: Float = 3
     nonisolated static let least: Float = -60
 
     nonisolated init() {}
@@ -325,7 +329,8 @@ final class VoiceActivity: Sendable {
     /// Contiguous clearly quiet audio up to the last buffer, if audio still comes.
     nonisolated var quiet: Duration {
         lock.withLock { heard in
-            guard let buffer = heard.buffer, ContinuousClock.now - buffer < .milliseconds(300) else { return .zero }
+            // The next buffer is due: one late means the audio stalled.
+            guard let buffer = heard.buffer, ContinuousClock.now - buffer < heard.length * 1.5 else { return .zero }
             return heard.quiet
         }
     }
@@ -338,6 +343,7 @@ final class VoiceActivity: Sendable {
             // A gap (the engine paused) isn't quiet that was heard.
             if let previous = $0.buffer, now - previous > length * 3 { $0.quiet = .zero }
             $0.buffer = now
+            $0.length = length
             guard let level else {
                 $0.quiet = .zero
                 return
@@ -345,8 +351,8 @@ final class VoiceActivity: Sendable {
             let voice = $0.last
             let room = $0.floor ?? level
             Self.hear(level, at: now, in: &$0.floor, last: &$0.last)
-            // A voice, or a sound near one (soft speech), isn't quiet.
-            let near = level > max(room + Self.margin - 2, Self.least)
+            // A voice, or anything clearly above the room (soft speech), isn't quiet.
+            let near = level > max(room + Self.quietMargin, Self.least)
             $0.quiet = $0.last != voice || near ? .zero : $0.quiet + length
         }
     }
@@ -357,8 +363,15 @@ final class VoiceActivity: Sendable {
     ) {
         let room = floor ?? level
         if level > max(room + margin, least) { last = now }
-        // Down to a quieter room at once; up by a little per buffer (about 1 dB a second).
-        floor = level < room ? level : room + 0.1
+        // Down to a quieter room at once; up by a little per buffer (about 1 dB a second),
+        // but not while the sound is clearly above it (soft speech isn't the room).
+        if level < room {
+            floor = level
+        } else if level <= room + quietMargin {
+            floor = room + 0.1
+        } else {
+            floor = room
+        }
     }
 
     /// The buffer's RMS level in dBFS (its first channel), when it is float audio.
@@ -387,8 +400,9 @@ private enum AudioFeed {
                     return
                 }
             }
-            heard.hear(buffer)
+            // Only audio the recognizer gets counts.
             guard let converted = converter.convert(buffer) else { return }
+            heard.hear(buffer)
             continuation.yield(AnalyzerInput(buffer: converted))
         }
     }
