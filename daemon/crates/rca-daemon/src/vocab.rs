@@ -40,8 +40,8 @@ pub async fn terms(dir: Option<&Path>, diffs: &[String], diffs_cut: bool) -> (Ve
                 if let Ok((text, _)) = &current {
                     out.push(text.trim());
                 }
-                // One more than is taken, to tell whether there were more.
-                let count = format!("--count={}", MAX_BRANCHES + 1);
+                // More than are taken, to tell whether there were more.
+                let count = format!("--count={}", MAX_BRANCHES * 2);
                 let branches = git(
                     dir,
                     &[
@@ -75,10 +75,10 @@ pub async fn terms(dir: Option<&Path>, diffs: &[String], diffs_cut: bool) -> (Ve
         }
         None => None,
     };
-    let (ids, more) = identifiers(diffs);
-    partial |= more;
-    for id in ids {
-        out.push(&id);
+    let ids = identifiers(diffs);
+    let (taken, rest) = ids.split_at(ids.len().min(MAX_IDENTIFIERS));
+    for id in taken {
+        out.push(id);
     }
     if let Some(text) = tracked {
         for name in file_names(&text) {
@@ -89,6 +89,8 @@ pub async fn terms(dir: Option<&Path>, diffs: &[String], diffs_cut: bool) -> (Ve
             out.push(&name);
         }
     }
+    // Identifiers past their limit that the list doesn't have anyway.
+    partial |= rest.iter().any(|w| out.eligible(w));
     (out.list, partial)
 }
 
@@ -174,8 +176,8 @@ async fn git(dir: &Path, args: &[&str]) -> Result<(String, bool), Failed> {
 }
 
 /// Identifier-like words of the changed lines of `diffs` (with an underscore, or both cases),
-/// most frequent first, and whether there were more than are taken.
-pub fn identifiers(diffs: &[String]) -> (Vec<String>, bool) {
+/// most frequent first.
+pub fn identifiers(diffs: &[String]) -> Vec<String> {
     let mut count: HashMap<&str, (usize, usize)> = HashMap::new();
     let mut order = 0;
     for diff in diffs {
@@ -196,13 +198,7 @@ pub fn identifiers(diffs: &[String]) -> (Vec<String>, bool) {
     }
     let mut list: Vec<(&str, (usize, usize))> = count.into_iter().collect();
     list.sort_by(|a, b| b.1.0.cmp(&a.1.0).then(a.1.1.cmp(&b.1.1)));
-    let more = list.len() > MAX_IDENTIFIERS;
-    let ids = list
-        .into_iter()
-        .take(MAX_IDENTIFIERS)
-        .map(|(w, _)| w.to_owned())
-        .collect();
-    (ids, more)
+    list.into_iter().map(|(w, _)| w.to_owned()).collect()
 }
 
 fn words(text: &str) -> impl Iterator<Item = &str> {
@@ -245,8 +241,7 @@ mod tests {
     #[test]
     fn identifiers_from_diffs() {
         let diff = "--- a/x.rs\n+++ b/x.rs\n@@ -1 +1 @@\n-let old_name = HostConnection::new();\n+let new_name = HostConnection::new([REDACTED]);\n context_word stays out\n".to_owned();
-        let (ids, more) = identifiers(&[diff]);
-        assert!(!more);
+        let ids = identifiers(&[diff]);
         assert_eq!(ids[0], "HostConnection");
         assert!(ids.contains(&"old_name".to_owned()) && ids.contains(&"new_name".to_owned()));
         assert!(

@@ -27,13 +27,18 @@ const MIGRATIONS: &[&str] = &[
 
 /// The index of migration 0012, which adds `attachments.shown`.
 const SHOWN_MIGRATION: usize = 11;
+/// Marks the attachments that stored events name; an event that isn't JSON names none.
 const SHOWN_BACKFILL: &str = "UPDATE attachments SET shown = 1 WHERE kind = 'agent'
-   OR EXISTS (SELECT 1 FROM events e, json_each(e.body_json, '$.attachments') j
+   OR EXISTS (SELECT 1 FROM events e,
+                json_each(CASE WHEN json_valid(e.body_json) THEN e.body_json ELSE '{}' END,
+                          '$.attachments') j
               WHERE e.session_id = attachments.session_id AND e.kind = 'message.user'
-                AND json_extract(j.value, '$.id') = attachments.id)
+                AND CASE WHEN j.type = 'object' THEN json_extract(j.value, '$.id') END
+                    = attachments.id)
    OR EXISTS (SELECT 1 FROM events e
               WHERE e.session_id = attachments.session_id AND e.kind = 'tool.finished'
-                AND json_extract(e.body_json, '$.image.id') = attachments.id)";
+                AND json_extract(CASE WHEN json_valid(e.body_json) THEN e.body_json
+                                      ELSE '{}' END, '$.image.id') = attachments.id)";
 
 fn has_column(conn: &rusqlite::Connection, table: &str, column: &str) -> rusqlite::Result<bool> {
     let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
@@ -1459,7 +1464,11 @@ mod shown_tests {
             "INSERT INTO events (session_id, seq, kind, body_json, created_at)
              VALUES ('claude:s', 1, 'message.user',
                      '{\"text\":\"queued\",\"attachments\":[{\"id\":\"named\"}]}', 0),
-                    ('claude:s', 2, 'tool.finished', '{\"image\":{\"id\":\"read_back\"}}', 0)",
+                    ('claude:s', 2, 'tool.finished', '{\"image\":{\"id\":\"read_back\"}}', 0),
+                    ('claude:s', 3, 'message.user', '', 0),
+                    ('claude:s', 5, 'message.user', '{\"attachments\":[\"queued\",3]}', 0),
+                    ('claude:s', 6, 'message.user', '{\"attachments\":\"queued\"}', 0),
+                    ('claude:s', 4, 'tool.finished', 'not json', 0)",
             [],
         )
         .unwrap();

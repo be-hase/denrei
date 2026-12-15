@@ -217,10 +217,10 @@ pub fn finish_upload(
                 _ => {}
             }
             std::fs::hard_link(part, &tmp).map_err(EndError::Io)?;
-            if let Err(e) = std::fs::rename(&tmp, done) {
-                let _ = std::fs::remove_file(&tmp);
-                return Err(EndError::Io(e));
-            }
+            let renamed = std::fs::rename(&tmp, done);
+            // Renaming a link over another of the same file leaves both.
+            let _ = std::fs::remove_file(&tmp);
+            renamed.map_err(EndError::Io)?;
             Ok(c)
         }
         Err(e @ (EndError::Io(_) | EndError::NotRun)) => Err(e),
@@ -539,6 +539,7 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert_eq!(read_chunk(&dir.join("a.png"), 0, 1 << 20).unwrap(), data);
+        assert!(!dir.join("a.link").exists());
         assert_eq!(read_chunk(&dir.join("a.png"), 10, 5).unwrap(), data[10..15]);
         // Never written over, never read through a link.
         assert!(write_new(&dir.join("a.png"), b"x").is_err());
