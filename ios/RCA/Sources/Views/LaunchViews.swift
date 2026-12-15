@@ -55,10 +55,9 @@ struct NewSessionView: View {
     /// request is sent: one sent unchanged keeps its command id, so the Mac doesn't start it
     /// twice.
     @State private var editing = false
-    /// The request put back in the form: picking its directory again brings back its Worktree.
-    /// The directory and Worktree to put back when that directory (for that agent) is picked
-    /// again: of a request put back, then as last chosen (also once a search cleared it).
-    @State private var restored: LaunchRequest?
+    /// Worktree as chosen for each agent and directory (or as a request put back had it),
+    /// brought back when that directory is picked again for that agent.
+    @State private var worktrees: [String: Bool] = [:]
 
     private struct ListKey: Equatable {
         var agent: Agent
@@ -203,7 +202,7 @@ struct NewSessionView: View {
                 quiet()
                 // Closed by the lock (not by Cancel or a launch): kept for the next opening.
                 // Whatever it holds, even emptied: the agent and Worktree chosen are part of it.
-                if lock.locked, !taken { host.launchDraft = (prompt, images, editing, agent, restored) }
+                if lock.locked, !taken { host.launchDraft = (prompt, images, editing, agent, worktrees) }
             }
             .onChange(of: scenePhase) { _, phase in
                 // Nothing is heard once the app isn't in front.
@@ -213,8 +212,8 @@ struct NewSessionView: View {
                 if locked { quiet() }
             }
             .onChange(of: selected) { _, c in
-                if let c, let restored, c.path == restored.candidate.path, restored.agent == agent {
-                    worktree = restored.worktree && c.git
+                if let c, let chosen = worktrees[Self.key(agent, c.path)] {
+                    worktree = chosen && c.git
                 } else if c?.git != true {
                     worktree = false
                 }
@@ -482,8 +481,10 @@ struct NewSessionView: View {
         }
     }
 
+    private static func key(_ agent: Agent, _ path: String) -> String { agent.rawValue + "\u{0}" + path }
+
     private func remember() {
-        if let selected { restored = LaunchRequest(agent: agent, candidate: selected, worktree: worktree, prompt: "") }
+        if let selected { worktrees[Self.key(agent, selected.path)] = worktree }
     }
 
     /// The form as the lock closed it, given back once.
@@ -494,7 +495,7 @@ struct NewSessionView: View {
         if images.isEmpty { images = draft.images }
         // The agent, and the directory and Worktree to pick again from the list as it is now.
         agent = draft.agent
-        if let form = draft.form { restored = form }
+        worktrees.merge(draft.worktrees) { _, saved in saved }
         // Still changing the request it was changing (the form as saved, nothing put back
         // from the request): if the Mac took that one meanwhile, its answer says so without
         // closing the change.
@@ -511,7 +512,7 @@ struct NewSessionView: View {
     /// Puts a request given up back in the form, to change and send anew: the agent and the
     /// prompt (the directory is picked again from the list as it is now).
     private func restore(_ attempt: UnansweredLaunch) {
-        restored = attempt.request
+        worktrees[Self.key(attempt.request.agent, attempt.request.candidate.path)] = attempt.request.worktree
         agent = attempt.request.agent
         if prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { prompt = attempt.request.prompt }
         // Its images, as uploaded: sent unchanged, the request is still the same one.
