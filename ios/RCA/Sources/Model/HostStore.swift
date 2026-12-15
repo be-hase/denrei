@@ -213,8 +213,9 @@ struct HostStore {
     /// and the file is written only once those are stored, so at every moment one copy of
     /// each exists. A locator the Keychain refuses stays in the file, with its revision. A
     /// host without one (its item couldn't be read) keeps the item it has. Items of hosts no
-    /// longer listed go after the file. False if a locator was stored nowhere: the Keychain
-    /// refused it and the file couldn't be written.
+    /// longer listed go after the file. True only if the file (the list of hosts) was
+    /// written and each locator is stored, in the Keychain or in that file: a host whose
+    /// locator reached only the Keychain isn't stored if the file doesn't list it.
     @discardableResult
     func save(_ hosts: [PairedHost]) -> Bool {
         let before = readEntries() ?? []
@@ -224,7 +225,6 @@ struct HostStore {
         }
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys  // the same locator encodes the same: not rewritten
-        var refused = false
         let file = hosts.map { host -> Entry in
             var stripped = host
             var locator = Locator(host)
@@ -238,7 +238,6 @@ struct HostStore {
             } catch {
                 // Kept in the file rather than lost; moved again at the next start.
                 Log.shared.add("cannot keep how to find host \(host.id.text.prefix(6)) in the Keychain: \(error)")
-                refused = true
                 return Entry(host: stripped, revision: locator.revision)
             }
         }
@@ -250,7 +249,7 @@ struct HostStore {
             url.excludeFromBackup()
         } catch {
             Log.shared.add("cannot save the hosts: \(error)")
-            return !refused
+            return false
         }
         let kept = Set(hosts.map(\.id))
         for gone in before.compactMap(\.host?.id) where !kept.contains(gone) {

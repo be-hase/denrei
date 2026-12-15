@@ -38,6 +38,7 @@ The channel never passes through a server. Notifications and the actions taken o
 
 - `host_id` and `device_id` are the first 16 bytes of SHA-256 over the compressed public signing key, written in lowercase base32. They identify themselves: anyone can check that an id belongs to a key.
 - P-256 is used everywhere so the device signing key can live in the Secure Enclave ([ADR-0005](../adr/0005-p256-identities-and-e2e.md)).
+- The daemon's state directory (`~/Library/Application Support/rca`: the database, with the discovery key, and the host keys) is left out of Time Machine backups, and is never restored or copied to another Mac ([09-setup-and-operations](09-setup-and-operations.md#backups)). A restored copy would bring back discovery keys and push address generations that devices have moved past, and a copied one would give two Macs the same host identity.
 - Signatures are 64 bytes, `r || s`. Verifiers accept either form of `s`: the Secure Enclave doesn't produce low-S signatures, so requiring them would reject devices.
 
 ## Pairing

@@ -403,35 +403,31 @@ struct PushServiceTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let hosts = FakeHosts()
         let (service, fake) = await bound(hosts)
-        hosts.storing = false
-        let push = try hosts.hostAddressPush(gen: 1, discoveryKey: Self.key(2, 2))
-        let before = fake.paths.count
-        #expect(await service.received(push) == .failed)
-        #expect(fake.paths.count == before, "not acknowledged")
-        // Over the channel too: nothing to acknowledge.
         let connection = hosts.connection
-        let (update, changed) = connection.applyHostDetails(discoveryKey: nil, push: try hosts.macAddress(gen: 2))
+        hosts.storing = false
+        let address = try hosts.macAddress(gen: 1)
+        let before = fake.paths.count
+        #expect(await service.received(try hosts.hostAddressPush(address: address, discoveryKey: Self.key(2, 2))) == .failed)
+        #expect(fake.paths.count == before, "not acknowledged")
+        // Not kept in memory either: the host sends it again, and then it is new.
+        #expect(connection.host.hostPush == nil && connection.host.discoveryEpoch == 1)
+        hosts.storing = true
+        #expect(await service.received(try hosts.hostAddressPush(address: address, discoveryKey: Self.key(2, 2))) == .newData)
+        let ack = try hosts.opened(try #require(fake.sent.withLock { Array($0[before...]) }.first))
+        #expect(ack["t"] == .string("address.ack") && ack["gen"] == .integer(1))
+        #expect(connection.host.hostPushGen == 1 && connection.host.discoveryEpoch == 2)
+
+        // Over the channel: nothing to acknowledge, and the same address offered again is new.
+        hosts.storing = false
+        let next = try hosts.macAddress(gen: 2)
+        var (update, changed) = connection.applyHostDetails(discoveryKey: nil, push: next)
         #expect(update == .new(gen: 2) && changed)
         #expect(connection.stored(update, changed: changed) == .ignored)
+        #expect(connection.host.hostPushGen == 1, "back to what was stored")
         hosts.storing = true
-        #expect(connection.stored(update, changed: changed) == .new(gen: 2))
+        (update, changed) = connection.applyHostDetails(discoveryKey: nil, push: next)
+        #expect(update == .new(gen: 2) && connection.stored(update, changed: changed) == .new(gen: 2))
         #expect(connection.stored(.same(gen: 2), changed: false) == .same(gen: 2))
-    }
-
-    @Test func aWelcomeStatesTheKeyWhateverItsEpoch() throws {
-        let hosts = FakeHosts()
-        let connection = hosts.connection
-        _ = connection.applyHostDetails(discoveryKey: Self.key(8, 8), push: nil)
-        // The Mac's database was restored: its welcome has a lower epoch, and is taken.
-        let welcome = connection.applyHostDetails(discoveryKey: Self.key(5, 5), push: nil, welcome: true)
-        #expect(welcome.changed && connection.host.discoveryKey == Self.key(5, 5).key && connection.host.discoveryEpoch == 5)
-        // A `host` message still needs a higher epoch.
-        let older = connection.applyHostDetails(discoveryKey: Self.key(4, 4), push: nil)
-        #expect(!older.changed && connection.host.discoveryEpoch == 5)
-        // The address in a welcome still goes by its generation.
-        _ = connection.applyHostDetails(discoveryKey: nil, push: try hosts.macAddress(gen: 3))
-        let stale = connection.applyHostDetails(discoveryKey: Self.key(5, 5), push: try hosts.macAddress(gen: 2), welcome: true)
-        #expect(stale.0 == .ignored && !stale.changed && connection.host.hostPushGen == 3)
     }
 
     @Test func aChannelMessageCantRollTheDiscoveryKeyBack() async throws {

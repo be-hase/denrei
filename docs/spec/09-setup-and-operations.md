@@ -150,6 +150,11 @@ Checks the following and prints OK, WARN or FAIL with a fix for each. It never c
 | Lost phone | — | Revoke it in the Mac app, or `rca devices revoke <name>` |
 | Moving to a new Mac | — | Install the Mac app on the new Mac and pair again. The old host can be removed from the app |
 
+## Backups
+
+- The daemon leaves its state directory (`~/Library/Application Support/rca`: the database and the host keys) out of Time Machine backups at every start, as `tmutil addexclusion` does. The configuration file and the logs are backed up as usual.
+- Restoring the Mac from a backup, or moving to a new Mac, means pairing the devices again: the restored Mac is a new host to them. Copying a state directory back in (from another backup tool, or another Mac) is unsupported. Devices only ever move forward with the host's discovery key epochs and address generations ([05-protocol](05-protocol.md#hello)), so an older copy would leave them unable to find the host or take its pushes. The daemon doesn't try to detect such a copy: anything it could check would be copied along with it.
+
 ## Upgrades
 
 - The Mac app contains the daemon and the CLI, so they always match. Updating the app restarts the daemon. Update the plugins together with it; running sessions keep the old hooks until they are restarted.

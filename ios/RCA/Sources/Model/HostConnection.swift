@@ -16,6 +16,8 @@ final class HostConnection: Identifiable {
 
     nonisolated let id: String
     private(set) var host: PairedHost
+    /// `host` as last stored (or as given), which a change that can't be stored reverts to.
+    private var storedHost: PairedHost
     private(set) var state: State = .offline
     private(set) var sessions: [String: SessionModel] = [:]
     private(set) var hostName: String
@@ -50,6 +52,7 @@ final class HostConnection: Identifiable {
     init(host: PairedHost, keys: DeviceKeys) {
         id = host.id.text
         self.host = host
+        storedHost = host
         self.keys = keys
         hostName = host.name
     }
@@ -186,7 +189,7 @@ final class HostConnection: Identifiable {
             state = .online
             replaying = true
             hostName = w.host.name
-            var (push, changed) = applyHostDetails(discoveryKey: w.host.discoveryKey, push: w.host.push, welcome: true)
+            var (push, changed) = applyHostDetails(discoveryKey: w.host.discoveryKey, push: w.host.push)
             if host.name != w.host.name {
                 host.name = w.host.name
                 changed = true
@@ -238,15 +241,11 @@ final class HostConnection: Identifiable {
     // MARK: Push addresses
 
     /// Applies a discovery key and push address from the channel, each by its own rule: the
-    /// address by its generation; the key by its epoch, except that `welcome`'s is taken
-    /// whatever its epoch (it states the host's key as the channel opens). A `host` message
-    /// written before a newer key or address arrived another way can't roll either back. True
-    /// in `changed` if the host changed.
-    func applyHostDetails(discoveryKey: DiscoveryKey?, push: Signed?, welcome: Bool = false) -> (AddressUpdate, changed: Bool) {
-        guard welcome else { return host.update(hostAddress: push, discoveryKey: discoveryKey, device: keys.signer.publicKey) }
-        let keyChanged = host.adopt(discoveryKey: discoveryKey)
-        let (update, changed) = host.update(hostAddress: push, discoveryKey: nil, device: keys.signer.publicKey)
-        return (update, changed || keyChanged)
+    /// address by its generation, the key by its epoch. A message written before a newer key
+    /// or address arrived another way can't roll either back. True in `changed` if the host
+    /// changed.
+    func applyHostDetails(discoveryKey: DiscoveryKey?, push: Signed?) -> (AddressUpdate, changed: Bool) {
+        host.update(hostAddress: push, discoveryKey: discoveryKey, device: keys.signer.publicKey)
     }
 
     /// The address update to acknowledge once the host is stored (if it `changed`): none if
@@ -256,11 +255,16 @@ final class HostConnection: Identifiable {
         return update
     }
 
-    /// Stores the host. False if it couldn't be.
+    /// Stores the host. If it can't be, the host goes back to how it was last stored, so the
+    /// same change offered again is new again (and isn't acknowledged as one already kept).
+    /// False then.
     private func store() -> Bool {
-        guard let hostChanged else { return true }
-        if hostChanged() { return true }
+        if hostChanged?() ?? true {
+            storedHost = host
+            return true
+        }
         Log.shared.add("host \(id.prefix(6)): cannot store its new details")
+        host = storedHost
         return false
     }
 

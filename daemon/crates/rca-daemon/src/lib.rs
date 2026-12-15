@@ -37,6 +37,11 @@ pub async fn run(
     // Bind first: if another daemon is running, its state must not be touched.
     let bound = control::bind(paths)?;
     control::ensure_private_dir(&paths.data)?;
+    // The state (database, host keys) isn't to be restored from a backup: devices would
+    // see discovery keys and address generations they have moved past.
+    if let Err(e) = paths::exclude_from_backup(&paths.data) {
+        tracing::warn!(error = %e, dir = %paths.data.display(), "cannot leave the state out of backups");
+    }
     let store = Store::open(&paths.db)?;
     let transport = cfg.transport.clone();
     let engine: SharedEngine = Arc::new(Mutex::new(Engine::new(cfg, store)?));

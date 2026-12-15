@@ -247,31 +247,33 @@ func connect(dir: String, at endpoint: NWEndpoint?, session target: String?) asy
     }
     let session = connected.session
 
-    /// Keeps what lets the host be found again: its discovery key and address.
-    func keep(_ changed: Bool) {
-        guard changed else { return }
-        do { try identity.save(dir: dir) } catch { warn("cannot save \(dir): \(error)") }
-    }
-    /// Keeps the Mac app's push address for this device, and acknowledges it.
-    func keepPush(_ push: Signed?) async -> Bool {
-        let update = identity.host!.update(hostPush: push, device: identity.keys.signing.publicKey)
+    /// Keeps the host details from `welcome` or `host` (and the address the host was reached
+    /// at), and acknowledges the Mac app's push address for this device once they are saved.
+    /// If they can't be, nothing is acknowledged and the host goes back to how it was saved,
+    /// so the address offered again is new again.
+    func take(discoveryKey: DiscoveryKey?, push: Signed?, reachedAt address: String? = nil) async {
+        let saved = identity.host!
+        var (update, changed) = identity.host!.update(
+            hostAddress: push, discoveryKey: discoveryKey, device: identity.keys.signing.publicKey)
+        if identity.host!.update(reachedAt: address) { changed = true }
+        if changed {
+            do { try identity.save(dir: dir) } catch {
+                warn("cannot save \(dir), so the push address isn't acknowledged: \(error)")
+                identity.host = saved
+                return
+            }
+        }
         switch update {
         case .new(let gen), .same(let gen):
             do { try await session.send(Command(.addressAck(slot: PairedHost.hostSlot, gen: gen))) } catch {
                 warn("cannot acknowledge the push address: \(error)")
             }
-            if case .new = update { return true }
-            return false
         case .ignored:
-            return false
+            break
         }
     }
     guard case .welcome(let welcome) = try? ServerMessage(json: connected.welcome) else { fail("expected welcome first") }
-    // The welcome states the host's current key: taken whatever its epoch.
-    let newKey = identity.host!.adopt(discoveryKey: welcome.host.discoveryKey)
-    let newAddress = identity.host!.update(reachedAt: connected.address)
-    let newPush = await keepPush(welcome.host.push)
-    keep(newKey || newAddress || newPush)
+    await take(discoveryKey: welcome.host.discoveryKey, push: welcome.host.push, reachedAt: connected.address)
     print(printable(String(decoding: connected.welcome, as: UTF8.self)))
 
     Task.detached {
@@ -302,9 +304,7 @@ func connect(dir: String, at endpoint: NWEndpoint?, session target: String?) asy
             if case .host(let update) = message {
                 // A device was revoked at the Mac (the tags change), or the Mac app has a new
                 // push address for this device.
-                let newKey = identity.host!.update(discoveryKey: update.discoveryKey)
-                let newPush = await keepPush(update.push)
-                keep(newKey || newPush)
+                await take(discoveryKey: update.discoveryKey, push: update.push)
             }
             print(printable(String(decoding: json, as: UTF8.self)))
         }

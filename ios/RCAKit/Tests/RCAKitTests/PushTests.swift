@@ -373,31 +373,15 @@ func binding(owner: P256.Signing.PublicKey, token: String = String(repeating: "a
         #expect(host.discoveryKey == key(6, 6).key && host.discoveryEpoch == 6)
     }
 
-    @Test func aWelcomesKeyIsTakenWhateverItsEpoch() {
-        var host = pairedHost()
-        let key = { (byte: UInt8, epoch: UInt64) in DiscoveryKey(key: Data(repeating: byte, count: 32), epoch: epoch) }
-        let first = host.update(discoveryKey: key(8, 8))
-        #expect(first)
-        // The host's database was restored: its welcome states an older epoch, with a new key.
-        let restored = host.adopt(discoveryKey: key(5, 5))
-        #expect(restored && host.discoveryKey == key(5, 5).key && host.discoveryEpoch == 5)
-        let same = host.adopt(discoveryKey: key(5, 5))
-        #expect(!same, "the same one")
-        let none = host.adopt(discoveryKey: nil)
-        #expect(!none && host.discoveryEpoch == 5)
-        // Others still need a higher epoch.
-        let older = host.update(discoveryKey: key(4, 4))
-        #expect(!older && host.discoveryKey == key(5, 5).key)
-    }
-
     @Test func pairingAgainKeepsWhatIsNewer() throws {
         let key = { (byte: UInt8, epoch: UInt64) in DiscoveryKey(key: Data(repeating: byte, count: 32), epoch: epoch) }
         var stored = pairedHost()
         _ = stored.update(discoveryKey: key(7, 7))
         _ = stored.update(hostPush: try hostAddress(gen: 6), device: device.publicKey, now: t0)
-        func answer(_ discovery: DiscoveryKey, gen: UInt64?) throws -> PairedHost {
+        _ = stored.update(reachedAt: "192.0.2.1:7400")
+        func answer(_ discovery: DiscoveryKey, gen: UInt64?, at address: String? = "192.0.2.7:7400") throws -> PairedHost {
             var host = PairedHost(key: hostKey.publicKey, name: "mac 2", boxKey: stored.boxKey, discoveryKey: discovery,
-                                  lastAddress: "192.0.2.7:7400")
+                                  lastAddress: address)
             if let gen { _ = host.update(hostPush: try hostAddress(gen: gen), device: device.publicKey, now: t0) }
             return host
         }
@@ -405,11 +389,16 @@ func binding(owner: P256.Signing.PublicKey, token: String = String(repeating: "a
         let delayed = stored.pairedAgain(as: try answer(key(3, 3), gen: 4))
         #expect(delayed.discoveryKey == key(7, 7).key && delayed.discoveryEpoch == 7 && delayed.hostPushGen == 6)
         #expect(delayed.name == "mac 2" && delayed.lastAddress == "192.0.2.7:7400")
-        let noAddress = stored.pairedAgain(as: try answer(key(3, 3), gen: nil))
-        #expect(noAddress.hostPush == stored.hostPush)
+        let noAddress = stored.pairedAgain(as: try answer(key(3, 3), gen: nil, at: nil))
+        #expect(noAddress.hostPush == stored.hostPush && noAddress.lastAddress == "192.0.2.1:7400")
+        // A tie keeps the stored key, and the stored address with what is known about it.
+        #expect(stored.hostPushGone(sig: try #require(stored.hostPush).sig))
+        let tie = stored.pairedAgain(as: try answer(key(8, 7), gen: 6))
+        #expect(tie.discoveryKey == key(7, 7).key && tie.hostPush == stored.hostPush && tie.hostPushGone)
         // A newer answer replaces both.
         let newer = stored.pairedAgain(as: try answer(key(9, 9), gen: 8))
         #expect(newer.discoveryKey == key(9, 9).key && newer.discoveryEpoch == 9 && newer.hostPushGen == 8)
+        #expect(!newer.hostPushGone)
     }
 
     @Test func theEpochIsStoredWithTheKey() throws {

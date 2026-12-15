@@ -89,7 +89,7 @@ struct HostStoreTests {
         #expect(try #require(store.load().first).discoveryEpoch == 1)
     }
 
-    @Test func savingSaysWhenALocatorIsStoredNowhere() throws {
+    @Test func savingSucceedsOnlyWithTheFileWritten() throws {
         let mac = host(key: 1)
         #expect(store.save([mac]))
         // The Keychain refuses it, but the file keeps it.
@@ -99,9 +99,11 @@ struct HostStoreTests {
         try FileManager.default.removeItem(at: url)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         #expect(!store.save([mac]))
-        // The Keychain alone is enough.
+        // A new host whose locator reached only the Keychain: the file doesn't list it.
         secrets.refusingWrites = false
-        #expect(store.save([mac]))
+        let other = host(key: 2)
+        #expect(!store.save([mac, other]))
+        #expect(secrets.items["host.\(other.id.text).locator"] != nil)
     }
 
     @Test func aLocatorTheKeychainRefusedWinsAtTheNextStart() throws {
