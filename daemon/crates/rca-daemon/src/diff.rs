@@ -75,11 +75,25 @@ pub fn tool_diff(tool: &str, input: &Value, mask: &dyn Fn(&str) -> String) -> Op
         _ => return None,
     };
     let (masked_old, masked_new) = (mask(&old), mask(&new));
-    // A change only within masked text would not show: say the diff isn't available.
-    if changed_lines(&old, &new) != changed_lines(&masked_old, &masked_new) {
+    // A change within masked text would not show (wholly, or beside a visible one on the
+    // same line): say the diff isn't available.
+    if touches_masked(&old, &new, mask)
+        || changed_lines(&old, &new) != changed_lines(&masked_old, &masked_new)
+    {
         return Some(unavailable(path));
     }
     Some(unified(path, &masked_old, &masked_new))
+}
+
+/// Whether a line the change removes or adds holds text the masker hides.
+fn touches_masked(old: &str, new: &str, mask: &dyn Fn(&str) -> String) -> bool {
+    TextDiff::from_lines(old, new)
+        .iter_all_changes()
+        .filter(|c| c.tag() != similar::ChangeTag::Equal)
+        .any(|c| {
+            let line = c.value();
+            mask(line) != line
+        })
 }
 
 /// How many lines a change adds and removes.
@@ -291,7 +305,11 @@ mod tests {
         let input = json!({"file_path": path.to_str().unwrap(), "old_string": "secret1", "new_string": "secret2"});
         let d = tool_diff("Edit", &input, &mask).unwrap();
         assert!(is_summary(&d), "{d}");
-        // A visible change is shown, masked.
+        // Nor one beside a visible change on the same line.
+        let input = json!({"file_path": path.to_str().unwrap(), "old_string": "KEY=secret1", "new_string": "KEY2=secret2"});
+        let d = tool_diff("Edit", &input, &mask).unwrap();
+        assert!(is_summary(&d), "{d}");
+        // A visible change is shown.
         let input = json!({"file_path": path.to_str().unwrap(), "old_string": "other", "new_string": "more"});
         let d = tool_diff("Edit", &input, &mask).unwrap();
         assert!(d.contains("+more"), "{d}");

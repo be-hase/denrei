@@ -1307,6 +1307,74 @@ fn a_second_stop_keeps_what_was_queued_after_the_first() {
 }
 
 #[test]
+fn a_second_stop_keeps_what_was_queued_after_a_deferred_one() {
+    let mut e = engine();
+    let mut w = on_and_wait(&mut e);
+    deliver(&mut e, &mut w, "go");
+    let _p = permission(&mut e, "t1", "ls");
+    // Handed back to the PC: a stop now waits for its answer.
+    e.sessions
+        .get_mut(SID)
+        .unwrap()
+        .approvals
+        .iter_mut()
+        .for_each(|a| {
+            a.device_open = false;
+            a.tx = None;
+        });
+    let stop = || {
+        cmd(CommandOp::TurnStop {
+            s: SID.into(),
+            generation: None,
+        })
+    };
+    assert!(e.command("dev", &stop()).ok);
+    assert!(e.sessions[SID].rec.stop_requested);
+    assert!(send(&mut e, "next").ok);
+    let r = e.command("dev", &stop());
+    assert_eq!(r.message.as_deref(), Some("already stopping"));
+    assert_eq!(e.session(SID).unwrap().queue, 1);
+}
+
+#[test]
+fn a_notebook_edit_is_shown_as_partial() {
+    let mut e = engine();
+    let mut w = on_and_wait(&mut e);
+    deliver(&mut e, &mut w, "go");
+    let mut events = e.subscribe();
+    let reply = hook(
+        &mut e,
+        "PermissionRequest",
+        json!({"tool_name": "NotebookEdit", "tool_input": {"notebook_path": "/w/a.ipynb", "cell_id": "c1", "edit_mode": "delete"}}),
+    );
+    assert!(matches!(reply, HookReply::PermWait(_)));
+    assert!(drain(&mut events).iter().any(|b| matches!(
+        b,
+        EventBody::ApprovalRequested {
+            diff_partial: true,
+            ..
+        }
+    )));
+}
+
+#[test]
+fn requests_waiting_on_devices_are_bounded() {
+    let mut e = engine();
+    let mut w = on_and_wait(&mut e);
+    deliver(&mut e, &mut w, "go");
+    let mut waits = Vec::new();
+    for i in 0..MAX_WAITING {
+        waits.push(permission(&mut e, &format!("t{i}"), "ls"));
+    }
+    let reply = hook(
+        &mut e,
+        "PermissionRequest",
+        json!({"tool_name": "Bash", "tool_input": {"command": "ls"}}),
+    );
+    assert!(matches!(reply, HookReply::Done(None)), "left to the PC");
+}
+
+#[test]
 fn open_approvals_are_read_back_from_the_log() {
     let mut e = engine();
     let mut w = on_and_wait(&mut e);

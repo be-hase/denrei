@@ -194,6 +194,9 @@ struct InflightTool {
 /// Requests left to the PC kept per session (`Session::make_room`).
 const MAX_HANDED_BACK: usize = 32;
 
+/// Requests waiting on devices per session; more are left to the PC.
+const MAX_WAITING: usize = 32;
+
 pub struct Session {
     pub rec: SessionRec,
     queue: VecDeque<PromptRec>,
@@ -2238,9 +2241,16 @@ impl Engine {
         // A file edit whose diff couldn't be computed (in time, or at all) can't show what
         // it changes.
         let diff = diff.or_else(|| {
-            matches!(tool.as_str(), "Write" | "Edit" | "MultiEdit")
-                .then(|| s_str(&tool_input, "file_path").map(crate::diff::unavailable))
-                .flatten()
+            matches!(
+                tool.as_str(),
+                "Write" | "Edit" | "MultiEdit" | "NotebookEdit"
+            )
+            .then(|| {
+                s_str(&tool_input, "file_path")
+                    .or_else(|| s_str(&tool_input, "notebook_path"))
+                    .map(crate::diff::unavailable)
+            })
+            .flatten()
         });
         let suggestions = input
             .get("permission_suggestions")
@@ -2329,6 +2339,10 @@ impl Engine {
             .flatten();
         if let Some(rec) = s.make_room() {
             self.ops.push(StoreOp::Approval(rec));
+        }
+        // Requests waiting behind the one shown are bounded too: past that, the PC asks.
+        if s.approvals.iter().filter(|a| a.device_open).count() >= MAX_WAITING {
+            return HookReply::Done(None);
         }
         s.approvals.push(Approval {
             key,
@@ -3451,6 +3465,10 @@ impl Engine {
     }
 
     fn stop_turn(&mut self, device: &str, sid: &str, id: &str) -> CommandResult {
+        // A stop already asked for (deferred behind a PC approval): as while stopping.
+        if self.sessions[sid].rec.stop_requested {
+            return CommandResult::ok(id, Some("already stopping".to_owned()));
+        }
         match self.sessions[sid].rec.turn {
             TurnState::Idle => {
                 // A stop from the app with nothing running still clears the queue (a sealed
