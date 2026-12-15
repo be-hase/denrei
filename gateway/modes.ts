@@ -9,6 +9,12 @@ export interface Deployment {
   /** Rate-limit namespace IDs: any integers unique among your account's rate limiters. */
   pushNamespace: string;
   bindNamespace: string;
+  /**
+   * Whether Workers Logs take the Worker's logs, kept by Cloudflare and streamed by
+   * `cf observability tail`. Off for production, which keeps no request logs
+   * (docs/spec/09-setup-and-operations.md#privacy).
+   */
+  logs: boolean;
 }
 
 export const deployments: Record<string, Deployment> = {
@@ -17,12 +23,14 @@ export const deployments: Record<string, Deployment> = {
     apnsEnvironment: "sandbox",
     pushNamespace: "4701",
     bindNamespace: "4711",
+    logs: true,
   },
   production: {
     name: "rca-gateway-production",
     apnsEnvironment: "production",
     pushNamespace: "4702",
     bindNamespace: "4712",
+    logs: false,
   },
 };
 
@@ -31,6 +39,7 @@ const local: Deployment = {
   apnsEnvironment: "sandbox",
   pushNamespace: "4700",
   bindNamespace: "4710",
+  logs: false,
 };
 
 const modes: Record<string, Deployment> = { ...deployments, test: local, development: local };

@@ -308,7 +308,7 @@ The official builds ([ADR-0011](../adr/0011-official-builds-and-push-gateway.md)
    curl https://<your-production-gateway>/v1/healthz        # ok
    ```
 
-   The production gateway keeps no request logs, for the App Privacy answer [below](#privacy): in the Cloudflare dashboard, turn the Worker's Workers Logs (persistent logs) off, check that no Logpush job takes its requests, and check both again after each deploy. `npx cf observability tail` shows live logs without keeping them.
+   The production gateway keeps no request logs, for the App Privacy answer [below](#privacy): `cloudflare.config.ts` turns its Workers Logs, traces and Logpush off on every deploy (`logs` in `gateway/modes.ts`). After the first deploy, check in the Cloudflare dashboard that the Worker's Workers Logs are off and that no Logpush job takes its requests. The dashboard's live view shows live logs without keeping them; `npx cf observability tail` needs Workers Logs, so it works only for the sandbox gateway.
 
    The APNs key is a Cloudflare secret (`APNS_KEY_P8`), with its Key ID, the Team ID and the `GATEWAY_KEY`. It is in no other place: not in the repository (`secrets*.json` and `.env*` are ignored by git), not in an `.xcconfig`, and never in the apps. `secrets.production.json` (mode `0600`) is the only copy of the `GATEWAY_KEY`: back it up, and keep it off shared machines. Later deploys of the same gateway (`npm run deploy:production`) keep the secrets; pass `--secrets-file` again only when they change.
 

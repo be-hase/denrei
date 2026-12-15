@@ -126,7 +126,7 @@ curl https://rca-gateway-sandbox.<your-subdomain>.workers.dev/v1/healthz   # ok
 
 `npm run secrets` writes `secrets.<mode>.json` with mode `0600` (through a temporary file, renamed over the old one). To change the APNs values later, run it again without `--new-gateway-key`: it keeps the file's `GATEWAY_KEY`. It never makes a key on its own. Without a secrets file, or with one that has no `GATEWAY_KEY`, it stops unless you pass `--new-gateway-key`, because a new key would make every app bind again. If you've lost the file of a running gateway, restore it from your backup; there's no way to read the key back from Cloudflare. With `--new-gateway-key` it refuses to replace a key that is already in the file. It never prints the file's contents.
 
-For release builds, repeat with `production` for `sandbox`. Pass `--secrets-file` on the first deploy and whenever the secrets change; later deploys keep them (`npm run deploy:sandbox`, `npm run deploy:production`). Then put the gateway's URL in your builds' `Local.xcconfig` files. `npx cf observability tail --worker rca-gateway-sandbox` follows its logs.
+For release builds, repeat with `production` for `sandbox`. Pass `--secrets-file` on the first deploy and whenever the secrets change; later deploys keep them (`npm run deploy:sandbox`, `npm run deploy:production`). Then put the gateway's URL in your builds' `Local.xcconfig` files. `npx cf observability tail --worker rca-gateway-sandbox` follows its logs. The production gateway has no Workers Logs (`logs` in `modes.ts`): use the dashboard's live view, which keeps nothing.
 
 `npm run --silent gen-key` prints a new `GATEWAY_KEY` on its own, for a secrets file you write yourself (JSON or `.env` format, with only these four keys).
 

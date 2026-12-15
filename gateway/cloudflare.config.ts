@@ -16,6 +16,14 @@ export default defineConfig(({ mode }) => {
       name: d.name,
       compatibilityDate: "2026-12-01",
       entrypoint,
+      // Set on every deploy, so the dashboard can't leave them otherwise. Without Workers
+      // Logs, and with no Logpush, nothing keeps the Worker's logs or traces.
+      logpush: false,
+      observability: {
+        enabled: d.logs,
+        logs: { enabled: d.logs, persist: d.logs, invocationLogs: d.logs },
+        traces: { enabled: false, persist: false },
+      },
       env: {
         /** The iOS app's bundle ID. */
         TOPIC_IOS: bindings.text("com.example.rca"),
