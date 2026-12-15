@@ -31,7 +31,8 @@
 //         /attach <file>            prepares the image as the app does (oriented, at most
 //                                   2048 px, JPEG or PNG, without metadata such as its
 //                                   location), uploads it (attach.begin, attach.chunk,
-//                                   attach.end) and prints "attached <id>"
+//                                   attach.end) and prints "attached <id>", or
+//                                   "attach failed: <code>: <message>"
 //         /attach --raw <file> <mime>   uploads the file's bytes as they are
 //         /get <id> <file>          downloads attachment <id> (attach.get), checks its
 //                                   SHA-256, writes it to <file> and prints "got <id> <bytes>"
@@ -357,6 +358,8 @@ func connect(dir: String, at endpoint: NWEndpoint?, session target: String?) asy
                         }
                         let attachment = try await AttachmentTransfer.upload(data, mime: mime, send: request)
                         print("attached \(attachment.id)")
+                    } catch let AttachmentTransfer.Failure.refused(code, message) {
+                        print("attach failed: \(code): \(message ?? "")")
                     } catch {
                         print("attach failed: \(error)")
                     }
@@ -371,6 +374,8 @@ func connect(dir: String, at endpoint: NWEndpoint?, session target: String?) asy
                         let got = try await AttachmentTransfer.download(words[1], send: request)
                         try got.data.write(to: URL(fileURLWithPath: words[2]))
                         print("got \(words[1]) \(got.data.count)")
+                    } catch let AttachmentTransfer.Failure.refused(code, message) {
+                        print("get failed: \(code): \(message ?? "")")
                     } catch {
                         print("get failed: \(error)")
                     }
