@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Network
 import RCAKit
 import UIKit
 
@@ -16,11 +17,16 @@ final class AppModel: PushHosts {
     var openHost: String?
     /// APNs, the gateway binding and the push addresses.
     let push: PushService
+    /// The internet path, when the build has a gateway: offers go out through it.
+    let internet: InternetPath?
 
     private var keys: DeviceKeys?
     private var active = false
     private let store: HostStore
     private let identity: @MainActor () throws -> DeviceKeys
+    /// Watches the network while the app is active.
+    private var monitor: NWPathMonitor?
+    private var network: (satisfied: Bool, interfaces: [String])?
 
     init(
         push: PushService = PushService(), store: HostStore = .standard,
@@ -29,6 +35,7 @@ final class AppModel: PushHosts {
         self.push = push
         self.store = store
         self.identity = identity
+        internet = push.offers.map { InternetPath(post: $0) }
         loadKeys()
         if let keys {
             hosts = store.load().map { connection(for: $0, keys: keys) }
@@ -58,6 +65,8 @@ final class AppModel: PushHosts {
         try DeviceIdentity.boxKey()
     }
 
+    var internetAnswers: InternetAnswers? { internet?.answers }
+
     func host(_ id: String) -> HostConnection? {
         hosts.first { $0.id == id }
     }
@@ -66,14 +75,44 @@ final class AppModel: PushHosts {
 
     func becameActive() {
         active = true
+        watchNetwork()
         for h in hosts { h.start() }
         push.becameActive()
     }
 
     func enteredBackground() {
         active = false
+        monitor?.cancel()
+        monitor = nil
+        network = nil
         for h in hosts { h.stop() }
         push.enteredBackground()
+    }
+
+    /// Gives the internet path the interfaces in the order `NWPathMonitor` reports them (the
+    /// one in use first), and tells the connections when the network changes.
+    private func watchNetwork() {
+        guard monitor == nil else { return }
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            let satisfied = path.status == .satisfied
+            let interfaces = path.availableInterfaces.map(\.name)
+            Task { @MainActor in self?.networkChanged(satisfied: satisfied, interfaces: interfaces) }
+        }
+        monitor.start(queue: DispatchQueue(label: "rca.network"))
+        self.monitor = monitor
+    }
+
+    private func networkChanged(satisfied: Bool, interfaces: [String]) {
+        guard active else { return }
+        let before = network
+        network = (satisfied, interfaces)
+        internet?.setInterfaces(interfaces)
+        // The first report is how the network is now; so is a repeat of the last one.
+        guard let before, before.satisfied != satisfied || before.interfaces != interfaces else { return }
+        Log.shared.add("network: \(satisfied ? "up" : "down"), \(interfaces.joined(separator: " "))")
+        guard satisfied else { return }
+        for h in hosts { h.networkChanged(interfaces: before.interfaces != interfaces) }
     }
 
     // MARK: Pairing
@@ -117,6 +156,7 @@ final class AppModel: PushHosts {
 
     private func connection(for host: PairedHost, keys: DeviceKeys) -> HostConnection {
         let connection = HostConnection(host: host, keys: keys)
+        connection.internet = internet
         // The discovery key changes when the Mac revokes another device: keep the latest.
         connection.hostChanged = { [weak self] in self?.save() ?? false }
         connection.pendingAddress = { [weak self, weak connection] in

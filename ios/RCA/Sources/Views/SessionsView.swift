@@ -14,7 +14,7 @@ struct SessionsView: View {
         List {
             if host.state != .online {
                 Section {
-                    StateLabel(state: host.state).foregroundStyle(.secondary)
+                    StateLabel(host: host).foregroundStyle(.secondary)
                 }
             }
             ForEach(SessionSection.allCases) { section in

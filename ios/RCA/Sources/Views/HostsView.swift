@@ -102,7 +102,7 @@ private struct HostRow: View {
                 .foregroundStyle(host.state == .online ? .green : .secondary)
             VStack(alignment: .leading) {
                 Text(host.hostName).font(.headline)
-                StateLabel(state: host.state).font(.caption).foregroundStyle(.secondary)
+                StateLabel(host: host).font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
             if host.needsAttention > 0 {
@@ -117,14 +117,25 @@ private struct HostRow: View {
     }
 }
 
+/// A host's connection state: how far connecting has got, why it failed, or the path in use.
 struct StateLabel: View {
-    let state: HostConnection.State
+    let host: HostConnection
 
     var body: some View {
-        switch state {
+        switch host.state {
         case .offline: Text("Offline")
-        case .connecting: Text("Connecting…")
-        case .online: Text("Online")
+        case .connecting:
+            if let note = host.note {
+                Text("Connecting… \(note)").lineLimit(3)
+            } else {
+                Text("Connecting…")
+            }
+        case .online:
+            switch host.path {
+            case .internet?: Text("Online · internet")
+            case .local?: Text("Online · local network")
+            case nil: Text("Online")
+            }
         case .failed(let why): Text("Not connected: \(why)").lineLimit(3)
         }
     }

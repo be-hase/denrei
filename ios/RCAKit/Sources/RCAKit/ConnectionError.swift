@@ -20,6 +20,12 @@ public enum ConnectionError: Error, Equatable, Sendable, CustomStringConvertible
     case pairingRefused(String)
     /// Closed by this side.
     case closed
+    /// The Mac didn't answer the internet path's offer in time: the Mac app isn't running,
+    /// the Mac is asleep or offline, or a push was delayed.
+    case noAnswer
+    /// The Mac answered, but the two networks couldn't connect directly; says what
+    /// `rca-rtc` saw.
+    case noDirectPath(String)
 
     /// The reason the peer gave for aborting the handshake, such as "this device is not
     /// paired". Cleartext and unauthenticated: anyone on the network could have sent it, so
@@ -40,6 +46,8 @@ public enum ConnectionError: Error, Equatable, Sendable, CustomStringConvertible
         case .unexpected(let what): "unexpected: \(what)"
         case .pairingRefused(let why): "pairing failed: \(why)"
         case .closed: "closed"
+        case .noAnswer: "the Mac didn't answer over the internet"
+        case .noDirectPath(let detail): "this network can't connect directly to the Mac (\(detail))"
         }
     }
 }

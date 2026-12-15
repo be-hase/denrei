@@ -8,6 +8,17 @@ candidates, so build one apart from the usual target directory:
     cargo build --manifest-path daemon/Cargo.toml --features e2e-unsignaled-classes --target-dir daemon/target/e2e
     python3 scripts/internet-e2e.py daemon/target/e2e/debug/rca
 
+With `--swift <path>`, the device is `rca-swift-dev`, the Swift client of ios/RCAKit, on its
+own `rca-rtc` (the static library, with the same feature, in an xcframework of its own):
+
+    RCA_RTC_FEATURES=e2e-unsignaled-classes scripts/build-rtc-xcframework.sh ios/build/e2e/RcaRtc.xcframework
+    RCA_RTC_XCFRAMEWORK=../build/e2e/RcaRtc.xcframework swift build --package-path ios/RCAKit --scratch-path ios/RCAKit/.build-e2e
+    python3 scripts/internet-e2e.py daemon/target/e2e/debug/rca --swift ios/RCAKit/.build-e2e/debug/rca-swift-dev
+
+It binds its own APNs token at the fake gateway, so the daemon's answer reaches it as a push.
+With `--pair-over-internet` as well, it also pairs over the internet path (a `pair.offer` with
+the link's pairing address), which needs a daemon that answers pairing offers.
+
 The script plays the Mac app (it hands the daemon an APNs token and delivers the pushes for
 that token over the control socket) and the device's APNs (it hands the device the pushes
 for its token). The fake gateway issues bindings through challenge pushes and routes push
@@ -40,8 +51,16 @@ from e2e_support import Daemon, deadline, read_until, spawn
 
 parser = argparse.ArgumentParser(description="End-to-end check of the internet path.")
 parser.add_argument("rca", help="an rca binary built with --features e2e-unsignaled-classes")
+parser.add_argument("--swift", metavar="PATH", help="use this rca-swift-dev as the device")
+parser.add_argument("--pair-over-internet", action="store_true",
+                    help="with --swift: pair over the internet path too (the daemon must answer pair.offer)")
 ARGS = parser.parse_args()
 RCA = os.path.abspath(ARGS.rca)
+SWIFT = ARGS.swift and os.path.abspath(ARGS.swift)
+if ARGS.pair_over_internet and not SWIFT:
+    parser.error("--pair-over-internet needs --swift")
+# rca-rtc on loopback, which only a test build allows.
+RTC_CONFIG = json.dumps({"stun": [], "interfaces": ["lo0"], "e2e_allow_unsignaled_classes": True})
 
 ENV = "sandbox"
 TOPICS = {"mac": "com.example.rca.mac", "ios": "com.example.rca"}
@@ -144,6 +163,101 @@ def post(url, body):
         assert r.status == 200
 
 
+def feed(proc, gateway, token):
+    """Plays the device's APNs: every push for `token` goes to `proc`'s stdin while it runs."""
+    def run():
+        while proc.poll() is None:
+            payload = gateway.take(token, 0.5)
+            if payload is not None:
+                try:
+                    proc.stdin.write(json.dumps(payload) + "\n")
+                    proc.stdin.flush()
+                except (BrokenPipeError, ValueError):
+                    return
+    threading.Thread(target=run, daemon=True).start()
+
+
+def confirm_pairing(pair, dev, prefix):
+    """Compares the words at both ends, then confirms at `rca pair`."""
+    words_mac = read_until(pair, lambda l: l.startswith("Words:"), "the words").split(":", 1)[1].strip()
+    words_dev = read_until(dev, lambda l: l.startswith(prefix), "the device words", seconds=40)
+    words_dev = words_dev.split(":", 1)[1].strip() if prefix.startswith("Words") else words_dev.strip()
+    assert words_mac == words_dev, (words_mac, words_dev)
+    pair.stdin.write("y\n")
+    pair.stdin.flush()
+    assert pair.wait(timeout=30) == 0, pair.stdout.read()
+    assert dev.wait(timeout=30) == 0, dev.stdout.read()
+
+
+def dev_client(work, daemon, gateway):
+    # Paired over the local path while the Mac app has a binding, so the answer carries
+    # the Mac app's address for the device.
+    dev_env = dict(os.environ, RCA_HOME=os.path.join(work, "dev"),
+                   RCA_CONTROL_SOCK=os.path.join(work, "dev.sock"), NO_PROXY="127.0.0.1,localhost")
+    pair = spawn([RCA, "pair"], daemon.env)
+    link = read_until(pair, lambda l: l.startswith("rca://pair"), "the link").strip()
+    dev = spawn([RCA, "dev-client", "--pair", link, "--addr", daemon.addr, "--name", "e2e-device"], dev_env)
+    confirm_pairing(pair, dev, "    ")
+    print("paired over the local path")
+
+    token = secrets.token_hex(32)
+    client = spawn([RCA, "dev-client", "--internet", "--token", token], dev_env)
+    line = read_until(client, lambda l: l.startswith('{"push"'), "the offer")
+    post(gateway.url, json.loads(line)["push"])
+    print("the device's rtc.offer went through the gateway to the Mac app")
+    feed(client, gateway, token)
+    opened = read_until(client, lambda l: l.startswith('{"open"'), "the data channel", seconds=30)
+    print(f"the daemon answered through the gateway, and the data channel opened ({json.loads(opened)['open']})")
+    welcome = json.loads(read_until(client, lambda l: l.startswith('{"welcome"'), "the welcome"))
+    assert welcome["welcome"]["t"] == "welcome", welcome
+    assert client.wait(timeout=10) == 0, client.stdout.read()
+    print("the channel handshake ran on the data channel, and the device got its welcome")
+
+
+def swift_device(work, daemon, gateway):
+    env = dict(os.environ, NO_PROXY="127.0.0.1,localhost")
+    d = os.path.join(work, "swift-device")
+    token = secrets.token_hex(32)
+    bind = spawn([SWIFT, "bind", "--dir", d, "--gateway", gateway.url, "--token", token, "--env", ENV,
+                  "--topic", TOPICS["ios"]], env)
+    read_until(bind, lambda l: '"bind.requested"' in l, "the device's bind request")
+    challenge = gateway.take(token, 10)
+    assert challenge and "bind" in challenge["rca"], challenge
+    bind.stdin.write(json.dumps(challenge) + "\n")
+    bind.stdin.flush()
+    assert json.loads(read_until(bind, lambda l: l.startswith("{"), "the device's binding")).get("ok") is True
+    assert bind.wait(timeout=10) == 0
+    print("the device's token is bound")
+
+    pair = spawn([RCA, "pair"], daemon.env)
+    link = read_until(pair, lambda l: l.startswith("rca://pair"), "the link").strip()
+    if ARGS.pair_over_internet:
+        assert "pa=" in link, f"the link has no pairing address: {link}"
+        dev = spawn([SWIFT, "pair", link, "--internet", "--gateway", gateway.url, "--rtc-config", RTC_CONFIG,
+                     "--dir", d, "--name", "e2e-swift"], env)
+        feed(dev, gateway, token)
+        confirm_pairing(pair, dev, "Words:")
+        print("paired over the internet path: pair.offer, its answer, and the pairing handshake on the data channel")
+        status = daemon.control({"type": "app", "cmd": "status"})["output"]["internet"]
+        assert status["last"]["mode"] == "pairing" and status["last"]["result"] == "connected", status
+    else:
+        dev = spawn([SWIFT, "pair", link, "--addr", daemon.addr, "--dir", d, "--name", "e2e-swift"], env)
+        confirm_pairing(pair, dev, "Words:")
+        print("paired over the local path")
+
+    client = spawn([SWIFT, "connect", "--internet", "--dir", d, "--gateway", gateway.url,
+                    "--rtc-config", RTC_CONFIG], env)
+    feed(client, gateway, token)
+    read_until(client, lambda l: '"offer.sent"' in l, "the offer")
+    print("the device's rtc.offer went through the gateway to the Mac app")
+    opened = read_until(client, lambda l: l.startswith('{"open"'), "the data channel", seconds=30)
+    print(f"the daemon answered through the gateway, and the data channel opened ({json.loads(opened)['open']})")
+    welcome = json.loads(read_until(client, lambda l: '"t":"welcome"' in l, "the welcome"))
+    assert welcome["t"] == "welcome", welcome
+    assert client.wait(timeout=10) == 0, client.stdout.read()
+    print("the channel handshake ran on the data channel, and the device got its welcome")
+
+
 def main(work):
     gateway = FakeGateway()
     daemon = None
@@ -173,46 +287,10 @@ def main(work):
         assert status["internet"]["enabled"] is True, status["internet"]
         print("the Mac app's token is bound: the internet path is on")
 
-        # Paired over the local path while the Mac app has a binding, so the answer carries
-        # the Mac app's address for the device.
-        dev_env = dict(os.environ, RCA_HOME=os.path.join(work, "dev"),
-                       RCA_CONTROL_SOCK=os.path.join(work, "dev.sock"), NO_PROXY="127.0.0.1,localhost")
-        pair = spawn([RCA, "pair"], daemon.env)
-        link = read_until(pair, lambda l: l.startswith("rca://pair"), "the link").strip()
-        dev = spawn([RCA, "dev-client", "--pair", link, "--addr", daemon.addr, "--name", "e2e-device"], dev_env)
-        words_mac = read_until(pair, lambda l: l.startswith("Words:"), "the words").split(":", 1)[1].strip()
-        words_dev = read_until(dev, lambda l: l.startswith("    "), "the device words").strip()
-        assert words_mac == words_dev, (words_mac, words_dev)
-        pair.stdin.write("y\n")
-        pair.stdin.flush()
-        assert pair.wait(timeout=30) == 0, pair.stdout.read()
-        assert dev.wait(timeout=30) == 0, dev.stdout.read()
-        print("paired over the local path")
-
-        token = secrets.token_hex(32)
-        client = spawn([RCA, "dev-client", "--internet", "--token", token], dev_env)
-        line = read_until(client, lambda l: l.startswith('{"push"'), "the offer")
-        post(gateway.url, json.loads(line)["push"])
-        print("the device's rtc.offer went through the gateway to the Mac app")
-
-        # The device's APNs: every push for its token, until it has connected.
-        def device_apns():
-            while client.poll() is None:
-                payload = gateway.take(token, 0.5)
-                if payload is not None:
-                    try:
-                        client.stdin.write(json.dumps(payload) + "\n")
-                        client.stdin.flush()
-                    except (BrokenPipeError, ValueError):
-                        return
-
-        threading.Thread(target=device_apns, daemon=True).start()
-        opened = read_until(client, lambda l: l.startswith('{"open"'), "the data channel", seconds=30)
-        print(f"the daemon answered through the gateway, and the data channel opened ({json.loads(opened)['open']})")
-        welcome = json.loads(read_until(client, lambda l: l.startswith('{"welcome"'), "the welcome"))
-        assert welcome["welcome"]["t"] == "welcome", welcome
-        assert client.wait(timeout=10) == 0, client.stdout.read()
-        print("the channel handshake ran on the data channel, and the device got its welcome")
+        if SWIFT:
+            swift_device(work, daemon, gateway)
+        else:
+            dev_client(work, daemon, gateway)
 
         internet = daemon.control({"type": "app", "cmd": "status"})["output"]["internet"]
         assert internet["last"]["result"] == "connected" and internet["last"]["mode"] == "device", internet

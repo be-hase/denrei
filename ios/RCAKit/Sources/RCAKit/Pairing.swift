@@ -295,20 +295,77 @@ public struct Pairing: Sendable {
     /// This device's signing key: the sender of the Mac app's address in the answer.
     let device: P256.Signing.PublicKey
 
-    /// Pairs with the daemon announcing the link's pairing tag on the local network. A
-    /// candidate that fails (another service under the same name, a stale announcement) is
-    /// skipped: only the handshake with the pinned host key counts.
+    /// How long the local path has to find the pairing tag before the internet path starts
+    /// too (docs/spec/06-security.md#pairing).
+    public static let internetAfter: Duration = .seconds(2)
+
+    /// Pairs with the daemon announcing the link's pairing tag on the local network, and,
+    /// when the link has a pairing address and `internet` is given with `push`'s `ios`
+    /// address (where the Mac's answer goes), over the internet path if the tag doesn't show
+    /// up within `internetAfter` or a local candidate fails. A candidate that fails (another
+    /// service under the same name, a stale announcement) is skipped: only the handshake with
+    /// the pinned host key counts. The ticket goes to the first path whose handshake the
+    /// daemon takes: so a path wins only with the daemon's first authenticated record on its
+    /// channel (the acknowledgement of the pairing request), and only then is the other path
+    /// closed.
     /// `progress` tells whether the ticket may have gone out, which would make the link useless
     /// whatever happens next. `push` holds the device's push addresses for the host, by slot
     /// (`ios`), with the host signing key as sender; empty while the app has no binding.
     public static func start(
         _ link: PairingLink, keys: DeviceKeys, name: String, model: String, browsing timeout: Duration = browseTimeout,
-        push: [String: Signed] = [:], progress: Progress? = nil
+        push: [String: Signed] = [:], progress: Progress? = nil, internet: InternetPath? = nil,
+        internetAfter: Duration = internetAfter
     ) async throws(ConnectionError) -> Pairing {
-        try await LocalPath.first(tags: [link.pairingTag], timeout: timeout) { endpoint throws(ConnectionError) in
-            try await start(link, keys: keys, name: name, model: model, at: endpoint, push: push, progress: progress)
+        let internetPath: (@Sendable () async throws(ConnectionError) -> Pairing)? =
+            if let internet, link.pairingAddress != nil, let reply = push[PushRegistration.app] {
+                { () throws(ConnectionError) -> Pairing in
+                    let pairing = try await internet.pair(
+                        link, keys: keys, name: name, model: model, reply: reply, push: push, progress: progress)
+                    try await pairing.confirmed()
+                    return pairing
+                }
+            } else {
+                nil
+            }
+        let (pairing, _) = try await PathChoice.first(
+            internetAfter: internetAfter,
+            local: { search throws(ConnectionError) -> Pairing in
+                try await LocalPath.first(tags: [link.pairingTag], timeout: timeout) { endpoint throws(ConnectionError) in
+                    if case .service = endpoint { search.found() }
+                    do throws(ConnectionError) {
+                        let pairing = try await start(
+                            link, keys: keys, name: name, model: model, at: endpoint, push: push, progress: progress)
+                        // Only one path wins the ticket: the daemon's first record says it was this one.
+                        if internetPath != nil { try await pairing.confirmed() }
+                        return pairing
+                    } catch {
+                        search.failed()
+                        throw error
+                    }
+                }
+            },
+            internet: internetPath,
+            discard: { await $0.cancel() })
+        return pairing
+    }
+
+    /// Waits for the daemon's first authenticated record on the pairing channel: it shows
+    /// that this channel's handshake won the ticket.
+    public func confirmed() async throws(ConnectionError) {
+        do throws(ConnectionError) {
+            try await withDeadline(Self.confirmWithin, "the Mac to take the pairing request", onTimeout: { [session] reason in
+                Task { await session.end(reason) }
+            }) { () async throws(ConnectionError) in
+                try await session.heardFromDaemon()
+            }
+        } catch {
+            await session.end(error)
+            throw error
         }
     }
+
+    /// The daemon acknowledges the pairing request within about 1 s.
+    static let confirmWithin: Duration = .seconds(5)
 
     /// How far a pairing attempt got.
     public final class Progress: Sendable {

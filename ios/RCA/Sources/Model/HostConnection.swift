@@ -1,5 +1,6 @@
 import Foundation
 import RCAKit
+import Synchronization
 
 /// The live connection to one paired Mac: connects while the app is in the foreground,
 /// keeps the sessions, and sends commands.
@@ -19,6 +20,10 @@ final class HostConnection: Identifiable {
     /// `host` as last stored (or as given), which a change that can't be stored reverts to.
     private var storedHost: PairedHost
     private(set) var state: State = .offline
+    /// The path of the channel while online.
+    private(set) var path: ChannelPath?
+    /// How far connecting has got, while `connecting` (an internet attempt waits for the Mac).
+    private(set) var note: String?
     private(set) var sessions: [String: SessionModel] = [:]
     private(set) var hostName: String
     /// Called when `host` changed in a way worth storing (a new discovery key or push
@@ -28,10 +33,14 @@ final class HostConnection: Identifiable {
     var pendingAddress: (() -> Signed?)?
     /// The host acknowledged this device's addresses (the result of `push.addresses`).
     var addressesAcked: (([(slot: String, gen: UInt64)]) -> Void)?
-    /// Opens a channel to the host: on the local network, or as a test sets it.
-    var connect: (PairedHost, DeviceKeys, Hello) async throws(ConnectionError) -> ChannelSession.Connected = {
-        host, keys, hello throws(ConnectionError) in try await ChannelSession.connect(to: host, keys: keys, hello: hello)
-    }
+    /// The internet path, when the build has a gateway.
+    var internet: InternetPath?
+    typealias Connect = (PairedHost, DeviceKeys, Hello, @escaping @Sendable (InternetProgress) -> Void) async throws(
+        ConnectionError
+    ) -> ChannelSession.Connected
+    /// Opens a channel to the host, as a test sets it. Otherwise on whichever path finishes
+    /// first: the local network, or the internet path through `internet`.
+    var connect: Connect?
 
     private let keys: DeviceKeys
     private var session: ChannelSession?
@@ -96,47 +105,119 @@ final class HostConnection: Identifiable {
         session = nil
         failPending(ConnectionError.closed)
         state = .offline
+        path = nil
+        note = nil
     }
 
     private func current(_ generation: Int) -> Bool {
         generation == self.generation && !Task.isCancelled
     }
 
+    /// The network changed (`NWPathMonitor`): a connection that is waiting to try again
+    /// tries at once, and one under way or online starts over when the interfaces changed
+    /// (its sockets may be on one that is gone) (docs/spec/04-transport.md#choosing-a-path).
+    func networkChanged(interfaces: Bool) {
+        guard wanted else { return }
+        switch state {
+        case .failed, .offline: break
+        case .connecting, .online: guard interfaces else { return }
+        }
+        Log.shared.add("host \(id.prefix(6)): the network changed; connecting again")
+        stop()
+        start()
+    }
+
+    /// Whether the host can be looked for at all: on the local network, or over the internet
+    /// path once it has given this device a push address.
+    private var reachable: Bool {
+        host.discoveryKey != nil || host.lastAddress != nil
+            || (internet != nil && host.usableHostPush(device: keys.signer.publicKey) != nil)
+    }
+
+    /// The retry backoff (docs/spec/04-transport.md#connection-lifecycle-device): 0.5 s to
+    /// 30 s, or 5 s to 60 s after an internet attempt, which costs two pushes.
+    struct Backoff {
+        static let local: ClosedRange<Duration> = .milliseconds(500) ... .seconds(30)
+        static let internet: ClosedRange<Duration> = .seconds(5) ... .seconds(60)
+        private var local = Backoff.local.lowerBound
+        private var internet = Backoff.internet.lowerBound
+
+        /// The wait before the next try, with jitter (75 % to 125 %), after a try that sent an
+        /// internet offer or not.
+        mutating func next(offered: Bool) -> Duration {
+            let delay = offered ? internet : local
+            if offered {
+                internet = min(internet * 2, Backoff.internet.upperBound)
+            } else {
+                local = min(local * 2, Backoff.local.upperBound)
+            }
+            return delay * Double.random(in: 0.75...1.25)
+        }
+
+        mutating func reset() { self = Backoff() }
+    }
+
     private func run(_ generation: Int) async {
-        guard host.discoveryKey != nil || host.lastAddress != nil else {
+        guard reachable else {
             // Nothing to look for on the network.
             guard generation == self.generation else { return }
             state = .failed(String(localized: "Pair this Mac again to find it on the local network."))
             loop = nil
             return
         }
-        var delay: Duration = .seconds(1)
+        var backoff = Backoff()
         while wanted, current(generation) {
             state = .connecting
+            note = nil
             var wasOnline = false
+            let offered = Offered()
             do {
-                try await connectOnce(generation, online: &wasOnline)
+                try await connectOnce(generation, online: &wasOnline, offered: offered)
             } catch let error as ConnectionError {
                 guard current(generation), error != .closed else { break }
                 failPending(error)
                 session = nil
+                path = nil
                 state = .failed(Self.explain(error))
                 Log.shared.add("host \(id.prefix(6)): \(error.description)")
             } catch {
                 guard current(generation) else { break }
                 failPending(error)
                 session = nil
+                path = nil
                 state = .failed(String(describing: error))
             }
+            note = nil
             guard wanted, current(generation) else { break }
             // A connection that worked starts the backoff over.
-            if wasOnline { delay = .seconds(1) }
-            try? await Task.sleep(for: delay)
-            delay = min(delay * 2, .seconds(30))
+            if wasOnline { backoff.reset() }
+            try? await Task.sleep(for: backoff.next(offered: offered.value))
         }
         guard generation == self.generation else { return }
         if state == .connecting || state == .online { state = .offline }
+        path = nil
+        note = nil
         loop = nil
+    }
+
+    /// Whether a try sent an internet offer, which sets the backoff.
+    nonisolated private final class Offered: Sendable {
+        private let flag = Mutex(false)
+        var value: Bool { flag.withLock { $0 } }
+        func set() { flag.withLock { $0 = true } }
+    }
+
+    /// What the host list shows while an internet attempt is under way.
+    private func progressed(_ progress: InternetProgress, _ generation: Int) {
+        guard current(generation), state == .connecting else { return }
+        note = switch progress {
+        case .offered:
+            String(localized: "Asking the Mac over the internet…")
+        case .noAnswerYet:
+            String(localized: "The Mac didn't answer yet. Its app may not be running, the Mac may be asleep or offline, or the push was delayed. Still trying…")
+        case .answered:
+            String(localized: "The Mac answered. Connecting directly…")
+        }
     }
 
     /// Why connecting failed, for the host list. A refusal arrives before the host is
@@ -145,6 +226,10 @@ final class HostConnection: Identifiable {
         switch error {
         case .notFound:
             String(localized: "The Mac wasn't found on this network. Is it awake, with rca running, on the same Wi-Fi or Personal Hotspot?")
+        case .noAnswer:
+            String(localized: "The Mac didn't answer. Its app may not be running, the Mac may be asleep or offline, or the push was delayed.")
+        case .noDirectPath:
+            String(localized: "This network can't connect directly to the Mac. Try the iPhone's Personal Hotspot, or the same Wi-Fi as the Mac.")
         case _ where error.refusal != nil:
             String(localized: "The Mac refused this device (\(error.refusal ?? "")). If it was removed there, pair again.")
         default:
@@ -152,20 +237,33 @@ final class HostConnection: Identifiable {
         }
     }
 
-    private func connectOnce(_ generation: Int, online: inout Bool) async throws {
+    private func connectOnce(_ generation: Int, online: inout Bool, offered: Offered) async throws {
         let resume = Hello.Resume(host: hostCursor, sessions: sessions.mapValues(\.lastSeq).filter { $0.value > 0 })
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
         let build = Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "")
         let hello = Hello(app: .init(version: version, build: build), resume: resume, history: 300)
-        let connected = try await connect(host, keys, hello)
+        let progress: @Sendable (InternetProgress) -> Void = { [weak self] progress in
+            if progress == .offered { offered.set() }
+            Task { @MainActor in self?.progressed(progress, generation) }
+        }
+        let connected: ChannelSession.Connected
+        if let connect {
+            connected = try await connect(host, keys, hello, progress)
+        } else {
+            connected = try await ChannelSession.connect(
+                to: host, keys: keys, hello: hello, internet: internet, reply: pendingAddress?(), progress: progress)
+        }
         let session = connected.session
         defer { Task { await session.close() } }
         guard current(generation) else { throw ConnectionError.closed }
         self.session = session
-        Log.shared.add("host \(id.prefix(6)): connected")
+        path = connected.path
+        note = nil
+        Log.shared.add("host \(id.prefix(6)): connected (\(connected.path.logged))")
         unstored = false
         // Found here: the next search tries this address if no tag answers. Only a cache: if
-        // it can't be stored, that is logged and nothing else changes.
+        // it can't be stored, that is logged and nothing else changes. The internet path has
+        // no such address.
         if host.update(reachedAt: connected.address) { storeCache() }
         handle(connected.welcome)
         try endIfUnstored(&online)
@@ -381,5 +479,15 @@ final class HostConnection: Identifiable {
         let waiters = pending
         pending.removeAll()
         for (_, w) in waiters { w.resume(throwing: error) }
+    }
+}
+
+extension ChannelPath {
+    /// For the log.
+    var logged: String {
+        switch self {
+        case .local: "local network"
+        case .internet(let pair): "internet, \(pair)"
+        }
     }
 }

@@ -170,7 +170,8 @@ struct PairView: View {
                 let keys = try model.deviceKeys()
                 let push = model.push.pairingAddresses(hostKey: link.hostKey, keys: keys)
                 let pairing = try await Pairing.start(
-                    link, keys: keys, name: name, model: AppModel.model, push: push, progress: progress)
+                    link, keys: keys, name: name, model: AppModel.model, push: push, progress: progress,
+                    internet: model.internet)
                 step = .compare(words: pairing.words, pairing: pairing)
                 let host = try await pairing.outcome()
                 // The sheet closed meanwhile (for example, the app locked): not added.
@@ -224,6 +225,10 @@ struct PairView: View {
             String(localized: "Can't reach the Mac: \(why). If local network access is off for rca, turn it on in Settings.")
         case .pairingRefused(let why):
             String(localized: "Not paired: \(why)")
+        case .noAnswer:
+            String(localized: "The Mac didn't answer over the internet. Is rca pair still running there? Its app may not be running, or the push was delayed.")
+        case .noDirectPath:
+            String(localized: "This network can't connect directly to the Mac. Try the iPhone's Personal Hotspot, or the same Wi-Fi as the Mac.")
         default:
             error.description
         }

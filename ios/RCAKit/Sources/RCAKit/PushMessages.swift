@@ -98,6 +98,10 @@ public enum Signal: Sendable, Equatable {
     case hostAddress(push: Signed, discoveryKey: DiscoveryKey)
     /// `address.ack`: the host acknowledges this device's address in `slot`.
     case addressAck(slot: String, gen: UInt64)
+    /// `rtc.answer`: the host's `ice` for the device's attempt (16 bytes).
+    case rtcAnswer(attempt: Data, ice: Ice)
+    /// `rtc.reject`: the host turned the attempt down (`busy`, `revoked`, `pairing_closed`).
+    case rtcReject(attempt: Data, code: String)
     /// A message this version doesn't act on.
     case other(String)
 
@@ -118,6 +122,14 @@ public enum Signal: Sendable, Equatable {
         case "address.ack":
             guard let slot = message.slot, let gen = message.gen else { return nil }
             return .addressAck(slot: slot, gen: gen)
+        case "rtc.answer":
+            // A malformed ice drops the message (docs/spec/05-protocol.md#signaling-messages).
+            guard let attempt = message.attempt, let object = message.ice, let ice = try? Ice(value: object)
+            else { return nil }
+            return .rtcAnswer(attempt: attempt, ice: ice)
+        case "rtc.reject":
+            guard let attempt = message.attempt, let code = message.code else { return nil }
+            return .rtcReject(attempt: attempt, code: code)
         default:
             return .other(message.t)
         }
@@ -132,9 +144,13 @@ public enum Signal: Sendable, Equatable {
         let discoveryEpoch: UInt64?
         let slot: String?
         let gen: UInt64?
+        /// 16 bytes.
+        let attempt: Data?
+        let ice: JSONValue?
+        let code: String?
 
         enum CodingKeys: String, CodingKey {
-            case t, id, expires, push, slot, gen
+            case t, id, expires, push, slot, gen, attempt, ice, code
             case discoveryKey = "discovery_key"
             case discoveryEpoch = "discovery_epoch"
         }
@@ -149,6 +165,10 @@ public enum Signal: Sendable, Equatable {
             discoveryEpoch = try? c.decodeIfPresent(UInt64.self, forKey: .discoveryEpoch)
             slot = try? c.decodeIfPresent(String.self, forKey: .slot)
             gen = try? c.decodeIfPresent(UInt64.self, forKey: .gen)
+            attempt = (try? c.decodeIfPresent(String.self, forKey: .attempt))
+                .flatMap { try? Base64URL.decode($0) }.flatMap { $0.count == 16 ? $0 : nil }
+            ice = try? c.decodeIfPresent(JSONValue.self, forKey: .ice)
+            code = try? c.decodeIfPresent(String.self, forKey: .code)
         }
     }
 }

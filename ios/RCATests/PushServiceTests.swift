@@ -1,7 +1,7 @@
 import CryptoKit
 import Foundation
 import Network
-import RCAKit
+@testable import RCAKit
 import Synchronization
 import Testing
 @testable import RCA
@@ -71,6 +71,7 @@ final class FakeHosts: PushHosts {
     func host(_ id: String) -> HostConnection? { hosts.first { $0.id == id } }
     func deviceKeys() throws -> DeviceKeys { device.deviceKeys }
     func boxKey() throws -> P256.KeyAgreement.PrivateKey? { device.box }
+    let internetAnswers: InternetAnswers? = InternetAnswers()
 
     /// A binding body as the gateway issues it (its signature isn't checked by apps).
     nonisolated static func binding(token: String, app: String, topic: String, owner: P256.Signing.PublicKey, issued: UInt64) -> Signed {
@@ -105,6 +106,35 @@ final class FakeHosts: PushHosts {
                                      recipient: device.box.publicKey, payload: JSONEncoder().encode(message))
         return ["aps": ["content-available": 1], "rca": ["v": 1, "f": connection.host.id.text, "s": Base64URL.encode(sealed)]]
     }
+
+    /// A sealed push from `signer` (the paired host by default) carrying `message`.
+    func sealedPush(_ message: [String: JSONValue], from signer: P256.Signing.PrivateKey? = nil) throws -> [AnyHashable: Any] {
+        let signer = signer ?? hostKey
+        let id = KeyID(publicKey: signer.publicKey)
+        let sealed = try Sealed.seal(.push, hostID: id, deviceID: device.deviceKeys.id, signer: signer,
+                                     recipient: device.box.publicKey, payload: JSONEncoder().encode(message))
+        return ["aps": ["alert": ["title": "rca", "body": "Your Mac answered"], "mutable-content": 1],
+                "rca": ["v": 1, "f": id.text, "s": Base64URL.encode(sealed)]]
+    }
+
+    /// `rtc.answer` for `attempt`, or `rtc.reject` with `code`.
+    static func rtcReply(attempt: Data, code: String? = nil) throws -> [String: JSONValue] {
+        var message: [String: JSONValue] = [
+            "id": .string(PushBody.randomID()), "expires": .integer(Int64(unixNow() + 60)),
+            "attempt": .string(Base64URL.encode(attempt)),
+        ]
+        if let code {
+            message["t"] = .string("rtc.reject")
+            message["code"] = .string(code)
+        } else {
+            message["t"] = .string("rtc.answer")
+            message["ice"] = try JSONDecoder().decode(JSONValue.self, from: answerIce.json)
+        }
+        return message
+    }
+
+    static let answerIce = try! Ice(
+        ufrag: "abcd", pwd: String(repeating: "p", count: 22), fingerprint: Data(repeating: 7, count: 32), candidates: [])
 
     /// Opens a push request the device sent to the host: the signaling message in it.
     func opened(_ sent: FakePushGateway.Sent) throws -> [String: JSONValue] {
@@ -454,7 +484,7 @@ struct PushServiceTests {
             return storing
         }
         let endpoint = daemon.endpoint
-        connection.connect = { host, keys, hello throws(ConnectionError) in
+        connection.connect = { host, keys, hello, _ throws(ConnectionError) in
             try await ChannelSession.connect(to: host, keys: keys, hello: hello, at: endpoint)
         }
         connection.start()
@@ -485,7 +515,7 @@ struct PushServiceTests {
             return false
         }
         let endpoint = daemon.endpoint
-        connection.connect = { host, keys, hello throws(ConnectionError) in
+        connection.connect = { host, keys, hello, _ throws(ConnectionError) in
             try await ChannelSession.connect(to: host, keys: keys, hello: hello, at: endpoint)
         }
         connection.start()
@@ -542,6 +572,56 @@ struct PushServiceTests {
         var reread = file
         reread.removeAllCachedResourceValues()
         #expect(try reread.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
+    }
+
+    @Test func anAnswerReachesItsPendingAttemptOnce() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let hosts = FakeHosts()
+        let service = PushService(config: config, directory: directory)
+        service.model = hosts
+        let answers = try #require(hosts.internetAnswers)
+        let attempt = Data(repeating: 9, count: 16)
+        let events = try answers.open(host: hosts.hostKey.publicKey, mode: .device, attempt: attempt)
+        let push = try hosts.sealedPush(FakeHosts.rtcReply(attempt: attempt))
+        #expect(await service.received(push) == .newData)
+        #expect(try await events.next() == .reply(.answer(FakeHosts.answerIce)))
+        // The same push again is a replay.
+        #expect(await service.received(push) == .noData)
+        // One for an attempt that isn't pending is dropped.
+        let other = try hosts.sealedPush(FakeHosts.rtcReply(attempt: Data(repeating: 8, count: 16)))
+        #expect(await service.received(other) == .noData)
+        // A rejection reaches it too.
+        let reject = try hosts.sealedPush(FakeHosts.rtcReply(attempt: attempt, code: "busy"))
+        #expect(await service.received(reject) == .newData)
+        #expect(try await events.next() == .reply(.reject("busy")))
+    }
+
+    @Test func aPairingAnswerOpensWithTheKeyFromTheLink() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let hosts = FakeHosts()
+        let service = PushService(config: config, directory: directory)
+        service.model = hosts
+        let answers = try #require(hosts.internetAnswers)
+        // A Mac that isn't paired yet: only its pairing attempt's answer is taken.
+        let mac = P256.Signing.PrivateKey()
+        let attempt = Data(repeating: 5, count: 16)
+        let push = try hosts.sealedPush(FakeHosts.rtcReply(attempt: attempt), from: mac)
+        #expect(await service.received(push) == .noData)
+        let events = try answers.open(host: mac.publicKey, mode: .pairing, attempt: attempt)
+        let again = try hosts.sealedPush(FakeHosts.rtcReply(attempt: attempt), from: mac)
+        #expect(await service.received(again) == .newData)
+        #expect(try await events.next() == .reply(.answer(FakeHosts.answerIce)))
+        // Signed by another key under that Mac's id: not opened.
+        let forged = try hosts.sealedPush(FakeHosts.rtcReply(attempt: attempt), from: P256.Signing.PrivateKey())
+        var tampered = forged
+        tampered["rca"] = ["v": 1, "f": KeyID(publicKey: mac.publicKey).text, "s": (forged["rca"] as! [String: Any])["s"]!]
+        #expect(await service.received(tampered) == .failed)
+        // Anything else from it is ignored.
+        let other = try hosts.sealedPush(
+            ["t": .string("address.ack"), "id": .string(PushBody.randomID()), "expires": .integer(Int64(unixNow() + 60)),
+             "slot": .string("ios"), "gen": .integer(1)], from: mac)
+        #expect(await service.received(other) == .noData)
+        answers.close(host: KeyID(publicKey: mac.publicKey), attempt: attempt)
     }
 
     @Test func ignoresPushesThatArentForIt() async {

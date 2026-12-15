@@ -10,10 +10,14 @@
 //       challenge. Prints {"ok": true, "expires": ...} once bound, or at once if the
 //       binding needs no renewal. Defaults: sandbox, com.example.rca.
 //   rca-swift-dev pair <link> --dir <dir> [--addr <host:port>] [--name <name>]
+//                 [--internet --gateway <url> [--rtc-config <json>]]
 //       Pairs the device (with the keys of an earlier bind, or new ones). Prints the
 //       fingerprint words as "Words: ...", then the outcome, and keeps the identity in
 //       <dir>/device.json (mode 0600). With a binding, the pairing request carries the
-//       device's push address for the host ("ios").
+//       device's push address for the host ("ios"). With --internet, it pairs over the
+//       internet path only, as the app does when the pairing tag isn't on the network: it
+//       sends a pair.offer with the link's pairing address through the gateway, and reads the
+//       pushes the device receives, one APNs payload as a JSON line each, from stdin.
 //   rca-swift-dev connect --dir <dir> [--addr <host:port>] [--session <id>]
 //       Connects as the paired device and sends hello. Every message from the daemon is
 //       printed as one JSON line. Each line read from stdin is sent as prompt.send to the
@@ -21,6 +25,13 @@
 //       when the connection ends otherwise (the daemon closes it, the device is revoked).
 //       The Mac app's push address for the device (welcome and host updates) is kept and
 //       acknowledged.
+//   rca-swift-dev connect --internet --dir <dir> --gateway <url> [--rtc-config <json>]
+//       Connects as the paired device over the internet path only: sends an rtc.offer through
+//       the gateway with the Mac app's address for the device, and reads the pushes the
+//       device receives, one APNs payload as a JSON line each, from stdin. Prints
+//       {"open": <candidate pair>} when the data channel opens, then the welcome, and exits.
+//       --rtc-config is the rca-rtc configuration as JSON ({"stun": [...], "interfaces":
+//       [...]}, and the switches of a test build of rca-rtc).
 //   rca-swift-dev push <message-json> --dir <dir> [--gateway <url>] [--urgent true|false]
 //                 [--address <body.sig>]
 //       Seals a message to the paired host as the device and wraps it as a sealed push
@@ -69,7 +80,9 @@ let usage = """
     usage: rca-swift-dev bind --dir <dir> --gateway <url> --token <hex> [--env sandbox|production]
                          [--topic <bundle id>]
            rca-swift-dev pair <link> --dir <dir> [--addr <host:port>] [--name <name>]
+                         [--internet --gateway <url> [--rtc-config <json>]]
            rca-swift-dev connect --dir <dir> [--addr <host:port>] [--session <id>]
+           rca-swift-dev connect --internet --dir <dir> --gateway <url> [--rtc-config <json>]
            rca-swift-dev push <message-json> --dir <dir> [--gateway <url>] [--urgent true|false]
                          [--address <body.sig>]
            rca-swift-dev receive <push-json> --dir <dir>
@@ -134,7 +147,9 @@ func parse(_ args: ArraySlice<String>) -> (positional: [String], options: [Strin
     var options: [String: String] = [:]
     var rest = args
     while let arg = rest.popFirst() {
-        if arg.hasPrefix("--") {
+        if arg == "--internet" {
+            options["internet"] = "true"
+        } else if arg.hasPrefix("--") {
             guard let value = rest.popFirst() else { fail("\(arg) needs a value\n\(usage)") }
             options[String(arg.dropFirst(2))] = value
         } else {
@@ -425,7 +440,7 @@ func receive(_ text: String, dir: String) {
             identity.push = registration
             do { try identity.save(dir: dir) } catch { fail("cannot save \(dir): \(error)") }
         }
-    case .other?:
+    case .other?, .rtcAnswer?, .rtcReject?:
         break
     case nil:
         fail("a signaling message that is malformed, expired or replayed")
@@ -440,8 +455,16 @@ let endpoint = options["addr"].map { addr -> NWEndpoint in
     return endpoint
 }
 switch positional.first {
+case "pair" where positional.count == 2 && options["internet"] != nil:
+    guard let gateway = options["gateway"] else { fail("--internet needs --gateway\n\(usage)") }
+    await pairInternet(
+        link: positional[1], dir: dir, name: options["name"] ?? "rca-swift-dev", gateway: gateway,
+        config: options["rtc-config"])
 case "pair" where positional.count == 2:
     await pair(link: positional[1], dir: dir, at: endpoint, name: options["name"] ?? "rca-swift-dev")
+case "connect" where positional.count == 1 && options["internet"] != nil:
+    guard let gateway = options["gateway"] else { fail("--internet needs --gateway\n\(usage)") }
+    await connectInternet(dir: dir, gateway: gateway, config: options["rtc-config"])
 case "connect" where positional.count == 1:
     await connect(dir: dir, at: endpoint, session: options["session"])
 case "push" where positional.count == 2:

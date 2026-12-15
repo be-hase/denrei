@@ -73,6 +73,8 @@ protocol PushHosts: AnyObject {
     func deviceKeys() throws -> DeviceKeys
     /// The box private key, which opens the pushes hosts seal to this device.
     func boxKey() throws -> P256.KeyAgreement.PrivateKey?
+    /// The pending internet attempts, which take the answers to them.
+    var internetAnswers: InternetAnswers? { get }
 }
 
 /// Runs `work`, but returns `fallback` once `limit` has passed, and cancels `work`. It
@@ -505,6 +507,13 @@ final class PushService {
 
     // MARK: Sealed pushes
 
+    /// Posts the internet path's offers (sealed and urgent), in the foreground: `nil` when
+    /// the build names no gateway.
+    var offers: InternetPath.Post? {
+        guard let gateway else { return nil }
+        return { body throws(GatewayError) in try await gateway.push(body) }
+    }
+
     enum Sent: Equatable {
         case sent
         /// No usable address of the host's for this device.
@@ -575,26 +584,30 @@ final class PushService {
     }
 
     private func receivedSealed(from: String, _ sealed: Data) async -> UIBackgroundFetchResult {
-        guard let model, let connection = model.host(from), let keys = try? model.deviceKeys() else { return .noData }
-        let json: Data
-        do {
-            guard let box = try model.boxKey() else { return .noData }
-            json = try SealedPush.fromHost(sealed, host: connection.host, deviceID: keys.id, box: box)
-        } catch {
-            Log.shared.add("push: cannot open a push from the Mac: \(error)")
-            return .failed
+        guard let model, let keys = try? model.deviceKeys() else { return .noData }
+        guard let connection = model.host(from) else {
+            // A host being paired over the internet path: only the answer to its attempt.
+            guard let answers = model.internetAnswers, let hostKey = answers.pairingKey(for: from) else { return .noData }
+            switch open(sealed, keys: keys, model: model, opener: { sealed, box throws in
+                try SealedPush.fromHost(sealed, hostKey: hostKey, deviceID: keys.id, box: box)
+            }) {
+            case .signal(let signal):
+                return deliver(signal, answers: answers, from: KeyID(publicKey: hostKey))
+            case .result(let result):
+                return result
+            }
         }
-        let now = unixNow()
-        let seen = replay
-        replay.prune(now: now)
-        let signal = Signal.parse(json, now: now, replay: &replay)
-        // Kept before acting on it, so a replay is refused also after the app restarts. If it
-        // can't be kept, the message isn't acted on (nor acknowledged): the host sends it again.
-        if signal != nil, !write(replay, to: seenURL) {
-            replay = seen
-            return .failed
+        let signal: Signal?
+        switch open(sealed, keys: keys, model: model, opener: { sealed, box throws in
+            try SealedPush.fromHost(sealed, host: connection.host, deviceID: keys.id, box: box)
+        }) {
+        case .signal(let s): signal = s
+        case .result(let result): return result
         }
         switch signal {
+        case .rtcAnswer?, .rtcReject?:
+            guard let answers = model.internetAnswers else { return .noData }
+            return deliver(signal, answers: answers, from: connection.host.id)
         case .hostAddress(let push, let discoveryKey)?:
             var update = AddressUpdate.ignored
             var changed = false
@@ -630,6 +643,48 @@ final class PushService {
         }
     }
 
+    private enum Opened {
+        case signal(Signal?)
+        case result(UIBackgroundFetchResult)
+    }
+
+    /// Opens a sealed push and checks it against the replay guard, which is kept before the
+    /// message is acted on, so a replay is refused also after the app restarts. If it can't
+    /// be kept, the message isn't acted on (nor acknowledged): the host sends it again.
+    private func open(
+        _ sealed: Data, keys: DeviceKeys, model: any PushHosts,
+        opener: (Data, P256.KeyAgreement.PrivateKey) throws -> Data
+    ) -> Opened {
+        let json: Data
+        do {
+            guard let box = try model.boxKey() else { return .result(.noData) }
+            json = try opener(sealed, box)
+        } catch {
+            Log.shared.add("push: cannot open a push from the Mac: \(error)")
+            return .result(.failed)
+        }
+        let now = unixNow()
+        let seen = replay
+        replay.prune(now: now)
+        let signal = Signal.parse(json, now: now, replay: &replay)
+        if signal != nil, !write(replay, to: seenURL) {
+            replay = seen
+            return .result(.failed)
+        }
+        return .signal(signal)
+    }
+
+    /// Hands an `rtc.answer` or `rtc.reject` to the attempt it names, if one is pending for
+    /// that host (docs/spec/04-transport.md#signaling): others are dropped.
+    private func deliver(_ signal: Signal?, answers: InternetAnswers, from host: KeyID) -> UIBackgroundFetchResult {
+        guard let signal, signal.isRtc else { return .noData }
+        guard answers.deliver(signal, from: host) else {
+            Log.shared.add("push: dropped an answer for no pending attempt")
+            return .noData
+        }
+        return .newData
+    }
+
     // MARK: Display
 
     var summary: String {
@@ -640,6 +695,16 @@ final class PushService {
         case .binding: String(localized: "Registering")
         case .bound(let until): String(localized: "Registered until \(until.formatted(date: .abbreviated, time: .omitted))")
         case .failed(let why): String(localized: "Failed (\(why))")
+        }
+    }
+}
+
+extension Signal {
+    /// An answer to an internet attempt, or its rejection.
+    var isRtc: Bool {
+        switch self {
+        case .rtcAnswer, .rtcReject: true
+        default: false
         }
     }
 }

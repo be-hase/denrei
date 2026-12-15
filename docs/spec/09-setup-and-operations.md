@@ -215,11 +215,14 @@ cd mac && xcodegen && xcodebuild -scheme RCAMac -configuration Release   # bundl
 ### Build the iOS app
 
 ```sh
+scripts/build-rtc-xcframework.sh           # rca-rtc for the app, in ios/build/RcaRtc.xcframework
 cp ios/Config/Local.xcconfig.example ios/Config/Local.xcconfig   # your bundle ID, team and gateway
 cd ios
 xcodegen
 open RCA.xcodeproj                          # run on your device
 ```
+
+RCAKit links the internet path's library, `rca-rtc`, as the binary target `RcaRtc`, an xcframework with a slice for iOS devices, one for the simulator and one for macOS (arm64), which `swift test` and `rca-swift-dev` use. Build it before `swift build`, `swift test`, `xcodegen` or `xcodebuild`, and again after `rca-rtc` changes; it needs the Rust targets `aarch64-apple-ios`, `aarch64-apple-ios-sim` and `aarch64-apple-darwin` (`rustup target add`). The library is built for size with full LTO, and adds about 3.6 MB to the app's executable. `RCA_RTC_XCFRAMEWORK` points RCAKit at another xcframework, relative to `ios/RCAKit` (the end-to-end test build below uses it).
 
 Without a device, the app runs in the simulator (no Secure Enclave there: it uses a software key in the Keychain). The simulator shares the Mac's network, so it finds a daemon on the same Mac over the local path. A debug build takes a pairing link from the launch environment, because the simulator can't scan a QR code:
 
@@ -250,3 +253,17 @@ python3 scripts/push-e2e.py daemon/target/debug/rca ios/RCAKit/.build/debug/rca-
 ```
 
 It runs the daemon with `[push] gateway` set to a fake on this machine, which plays the gateway and APNs and checks the signatures a real gateway checks. The script plays the Mac app (it hands the daemon an APNs token and delivers its pushes over the control socket), and `rca-swift-dev` plays the device with a token of its own. Both tokens are bound through challenge pushes; the device pairs, then, with no channel open, sends `push.addresses` as a sealed push, which the daemon opens and acknowledges with a sealed push back. It also checks that a tampered push, a replayed one and one from a revoked device are ignored, and that the device still paired gets the discovery key that replaced the revoked device's, with a higher epoch, as a `host.address` push (about a minute after the revocation).
+
+`scripts/internet-e2e.py` checks the internet path on one machine, through a fake gateway: the device's `rtc.offer` goes out as a sealed push, the daemon's `rtc.answer` comes back the same way, and the data channel opens over loopback and carries the channel handshake. Loopback candidates are refused outside test builds, so the daemon and the device's library are built with the `e2e-unsignaled-classes` feature, apart from the usual outputs:
+
+```sh
+cargo build --manifest-path daemon/Cargo.toml --features e2e-unsignaled-classes --target-dir daemon/target/e2e
+python3 scripts/internet-e2e.py daemon/target/e2e/debug/rca            # the device is rca dev-client
+
+RCA_RTC_FEATURES=e2e-unsignaled-classes scripts/build-rtc-xcframework.sh ios/build/e2e/RcaRtc.xcframework
+RCA_RTC_XCFRAMEWORK=../build/e2e/RcaRtc.xcframework \
+  swift build --package-path ios/RCAKit --scratch-path ios/RCAKit/.build-e2e
+python3 scripts/internet-e2e.py daemon/target/e2e/debug/rca --swift ios/RCAKit/.build-e2e/debug/rca-swift-dev
+```
+
+`RCA_RTC_FEATURES` needs an output of its own, so the xcframework the app links never has the feature. With `--swift`, `rca-swift-dev` plays the device, with its own APNs token bound at the fake gateway. `--pair-over-internet` also pairs it over the internet path, with a `pair.offer`, which needs a daemon that answers pairing offers.

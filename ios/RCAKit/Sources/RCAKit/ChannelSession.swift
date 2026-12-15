@@ -71,6 +71,10 @@ public actor ChannelSession {
     private nonisolated let transport: any FrameTransport
     private nonisolated let inbox = Inbox<Data>(
         maxCount: ChannelSession.messageQueue.count, maxBytes: ChannelSession.messageQueue.bytes, size: \.count)
+    /// Gets one item when the first record after the handshake has opened: the daemon's first
+    /// authenticated record on this channel.
+    private nonisolated let firstRecord = Inbox<Void>()
+    private var heardRecord = false
     /// When the daemon was last heard from; updated by the reading loop.
     private nonisolated let hearing = HearingClock()
     private nonisolated let timers: ChannelTimers
@@ -204,8 +208,11 @@ public actor ChannelSession {
         /// The daemon's `welcome` (UTF-8 JSON), the first message. `session.messages` goes on
         /// after it.
         public let welcome: Data
-        /// Where the host was reached (`ip:port`), to keep as `PairedHost.lastAddress`.
+        /// Where the host was reached on the local network (`ip:port`), to keep as
+        /// `PairedHost.lastAddress`. `nil` over the internet path.
         public let address: String?
+        /// The path the channel runs on.
+        public let path: ChannelPath
     }
 
     /// Connects to a paired host as this device: looks for the host's discovery tags on the
@@ -235,7 +242,7 @@ public actor ChannelSession {
 
     static func connect(
         to host: PairedHost, keys: DeviceKeys, hello: Hello, over transport: any FrameTransport,
-        timers: ChannelTimers = ChannelTimers()
+        path: ChannelPath = .local, timers: ChannelTimers = ChannelTimers()
     ) async throws(ConnectionError) -> Connected {
         let session = try await open(
             over: transport, mode: .device, hostKey: host.key, deviceID: keys.id, auth: .key(keys.signer),
@@ -249,7 +256,8 @@ public actor ChannelSession {
                 throw .unexpected("expected welcome from the daemon")
             }
             try transport.checkCancellation()
-            return Connected(session: session, welcome: welcome, address: transport.remoteAddress)
+            return Connected(
+                session: session, welcome: welcome, address: path == .local ? transport.remoteAddress : nil, path: path)
         } catch {
             await session.end(error)
             throw error
@@ -380,6 +388,10 @@ public actor ChannelSession {
             finish(.channel(error))
             return .end
         }
+        if !heardRecord {
+            heardRecord = true
+            firstRecord.append(())
+        }
         // A duplicate, or an ack-only record.
         guard let plaintext, !plaintext.isEmpty else { return .skip }
         guard String(data: plaintext, encoding: .utf8) != nil else {
@@ -433,5 +445,13 @@ public actor ChannelSession {
         liveness?.cancel()
         transport.close(reason)
         inbox.finish(reason)
+        firstRecord.finish(reason)
+    }
+
+    /// Waits for the daemon's first authenticated record on this channel (an acknowledgement
+    /// counts). During pairing, it shows that this channel's handshake won the ticket. Throws
+    /// the reason the session ended, if it ends first. One waiter at a time.
+    nonisolated func heardFromDaemon() async throws(ConnectionError) {
+        try await firstRecord.next()
     }
 }
