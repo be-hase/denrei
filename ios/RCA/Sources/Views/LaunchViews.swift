@@ -183,6 +183,8 @@ struct NewSessionView: View {
                 if state == .online, loadError != nil { generation += 1 }
             }
             .onChange(of: SettledShown(settled: host.settledLaunch, openable: settledOpenable), initial: true) { _, now in
+                // The form as the lock left it first, whichever comes first.
+                takeDraft()
                 // The answer to a launch whose wait was given up (also while this was closed):
                 // a send under way takes it when it ends. A launch not known here yet (the
                 // app restarted, the Mac not reached) waits until it can be opened.
@@ -194,19 +196,7 @@ struct NewSessionView: View {
                 guard let path = selected?.path, host.state == .online else { return }
                 if let vocabulary = try? await host.vocabulary(.path(path)) { voice.vocabulary = vocabulary.terms }
             }
-            .onAppear {
-                // Closed by the lock before: as it was.
-                if let draft = host.launchDraft {
-                    host.launchDraft = nil
-                    if prompt.isEmpty { prompt = draft.prompt }
-                    if images.isEmpty { images = draft.images }
-                    // Still changing the request it was changing, if that is still unanswered.
-                    if draft.editing, let unanswered = host.unansweredLaunch {
-                        restore(unanswered)
-                        editing = true
-                    }
-                }
-            }
+            .onAppear { takeDraft() }
             .onDisappear {
                 quiet()
                 // Closed by the lock (not by Cancel or a launch): kept for the next opening.
@@ -485,6 +475,24 @@ struct NewSessionView: View {
             // Its images are no longer taken as uploaded, also by a form being changed.
             if settled.attachmentsRefused == true, let ids = settled.request?.attachments { images.forgetUploads(ids) }
             editing = false
+        }
+    }
+
+    /// The form as the lock closed it, given back once.
+    private func takeDraft() {
+        guard let draft = host.launchDraft else { return }
+        host.launchDraft = nil
+        if prompt.isEmpty { prompt = draft.prompt }
+        if images.isEmpty { images = draft.images }
+        // Still changing the request it was changing (the form as saved, nothing put back
+        // from the request): if the Mac took that one meanwhile, its answer says so without
+        // closing the change.
+        if draft.editing {
+            if let unanswered = host.unansweredLaunch {
+                restored = unanswered.request
+                agent = unanswered.request.agent
+            }
+            editing = true
         }
     }
 
