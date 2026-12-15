@@ -132,6 +132,8 @@ impl PushPrefs {
 pub(super) struct Channel {
     device: Option<String>,
     foreground: bool,
+    /// The backlog was sent: only then is what the app shows current.
+    caught_up: bool,
 }
 
 /// What an alert needs to know about a session.
@@ -190,7 +192,8 @@ pub(super) struct Channels {
 
 impl Engine {
     /// A channel opened, for a paired device or (`None`) a local client. Returns its id.
-    /// It counts as in the foreground until `app.state` says otherwise.
+    /// It counts as in the foreground once it has caught up (`channel_caught_up`) and until
+    /// `app.state` says otherwise.
     pub fn channel_opened(&mut self, device: Option<&str>) -> u64 {
         let was = device.is_some_and(|d| self.device_in_foreground(d));
         self.channels.next += 1;
@@ -200,6 +203,7 @@ impl Engine {
             Channel {
                 device: device.map(str::to_owned),
                 foreground: true,
+                caught_up: false,
             },
         );
         self.note_foreground(device.map(str::to_owned), was);
@@ -212,6 +216,18 @@ impl Engine {
             .as_deref()
             .is_some_and(|d| self.device_in_foreground(d));
         self.channels.open.remove(&id);
+        self.note_foreground(device, was);
+    }
+
+    /// The channel's backlog was sent (`caught_up`).
+    pub fn channel_caught_up(&mut self, id: u64) {
+        let device = self.channels.open.get(&id).and_then(|c| c.device.clone());
+        let was = device
+            .as_deref()
+            .is_some_and(|d| self.device_in_foreground(d));
+        if let Some(c) = self.channels.open.get_mut(&id) {
+            c.caught_up = true;
+        }
         self.note_foreground(device, was);
     }
 
@@ -281,7 +297,7 @@ impl Engine {
         self.channels
             .open
             .values()
-            .any(|c| c.foreground && c.device.as_deref() == Some(device))
+            .any(|c| c.foreground && c.caught_up && c.device.as_deref() == Some(device))
     }
 
     /// The device's preferences (the defaults if it never sent any).

@@ -191,6 +191,9 @@ struct InflightTool {
     agent_id: Option<String>,
 }
 
+/// Requests left to the PC kept per session (`Session::make_room`).
+const MAX_HANDED_BACK: usize = 32;
+
 pub struct Session {
     pub rec: SessionRec,
     queue: VecDeque<PromptRec>,
@@ -271,6 +274,16 @@ impl Session {
 
     /// Approvals still pending: open on devices, handed back to the PC, or shown only at the
     /// PC. A deferred stop waits for them.
+    /// Requests the PC decides are kept until their tool runs, which one denied there
+    /// never does: past a bound, the oldest is forgotten.
+    fn make_room(&mut self) {
+        if self.approvals.iter().filter(|a| !a.device_open).count() >= MAX_HANDED_BACK
+            && let Some(i) = self.approvals.iter().position(|a| !a.device_open)
+        {
+            self.approvals.remove(i);
+        }
+    }
+
     fn open_or_handed_back(&self) -> usize {
         self.approvals
             .iter()
@@ -1694,10 +1707,11 @@ impl Engine {
             return false;
         };
         s.rec.agent == Agent::Codex
-            && s.rec
-                .turn_prompt_id
-                .as_ref()
-                .is_some_and(|cur| *cur != pid && turn_newer(cur, &pid) == Some(false))
+            && (s.interrupted.as_ref() == Some(&pid)
+                || s.rec
+                    .turn_prompt_id
+                    .as_ref()
+                    .is_some_and(|cur| *cur != pid && turn_newer(cur, &pid) == Some(false)))
     }
 
     /// A `Stop` handled after a newer turn began (it waited on the transcript read): it ends
@@ -2196,10 +2210,10 @@ impl Engine {
                 .then(|| s_str(&tool_input, "command").map(str::to_owned))
                 .flatten()
         });
-        // A Write whose diff couldn't be read in time (or was dropped) can't show what it
-        // replaces.
+        // A file edit whose diff couldn't be computed (in time, or at all) can't show what
+        // it changes.
         let diff = diff.or_else(|| {
-            (tool == "Write")
+            matches!(tool.as_str(), "Write" | "Edit" | "MultiEdit")
                 .then(|| s_str(&tool_input, "file_path").map(crate::diff::unavailable))
                 .flatten()
         });
@@ -2242,6 +2256,7 @@ impl Engine {
         let omitted_input = omitted(input).iter().any(|p| p.starts_with("/tool_input"));
         if omitted_input || size > MAX_APPROVAL_INPUT {
             // Kept, never shown: a stop requested meanwhile waits for the PC's answer.
+            s.make_room();
             s.approvals.push(Approval {
                 key,
                 n: None,
@@ -2285,6 +2300,7 @@ impl Engine {
         let command = (tool == "Bash")
             .then(|| s_str(&tool_input, "command").map(str::to_owned))
             .flatten();
+        s.make_room();
         s.approvals.push(Approval {
             key,
             n: None,
@@ -2719,6 +2735,8 @@ impl Engine {
             s.interrupted = ended;
         }
         if !self.rc_is_on(sid) {
+            // An instruction handed to the turn and not yet taken up may never have been.
+            self.report_unknown_delivery(sid);
             // The turn ended: a pending or deferred stop is over, and so are its approvals.
             let deferred = self.sessions[sid].rec.stop_requested;
             if was_stopping || deferred {

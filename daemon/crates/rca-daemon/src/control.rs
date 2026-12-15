@@ -1255,6 +1255,7 @@ pub async fn serve_client<I: ClientIo>(
         .await?;
     }
     io.send(&ServerMessage::CaughtUp).await?;
+    lock(&engine).channel_caught_up(channel);
     if let Some(id) = &client.paired_id {
         // Results of commands the device sent as sealed pushes. Each is forgotten once it
         // was written in full; one the connection loses goes to the next channel.

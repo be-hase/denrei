@@ -1343,3 +1343,40 @@ fn with_rc_off_an_interrupt_ends_a_deferred_stop() {
     assert_eq!(s.rec.turn, TurnState::Idle);
     assert!(s.approvals.is_empty());
 }
+
+#[test]
+fn input_of_an_interrupted_turn_handled_late_starts_nothing() {
+    let lab = Lab::new();
+    let mut e = engine();
+    let mut w = lab.on_and_wait(&mut e);
+    lab.deliver(&mut e, &mut w, "go").unwrap();
+    lab.hook(&mut e, "pre_tool_use_bash");
+    lab.hook(&mut e, "interrupt");
+    let gen_ = e.sessions[&lab.sid].rec.turn_gen;
+    let turn = e.sessions[&lab.sid].rec.turn_prompt_id.clone();
+    lab.hook_with(
+        &mut e,
+        "user_prompt_submit_on",
+        json!({"prompt": "more", "turn_id": turn}),
+    );
+    assert_eq!(e.sessions[&lab.sid].rec.turn_gen, gen_);
+    assert_eq!(e.session(&lab.sid).unwrap().turn, TurnState::Idle);
+}
+
+#[test]
+fn with_rc_off_an_interrupt_reports_a_sent_instruction_unknown() {
+    let lab = Lab::new();
+    let mut e = engine();
+    let mut events = e.subscribe();
+    let mut w = lab.on_and_wait(&mut e);
+    lab.deliver(&mut e, &mut w, "go on").unwrap();
+    assert!(e.sessions[&lab.sid].sent.is_some());
+    let r = e.command("dev", &cmd(CommandOp::SessionRcOff { s: lab.sid.clone() }));
+    assert!(r.ok, "{r:?}");
+    drain(&mut events);
+    lab.hook(&mut e, "interrupt");
+    assert_eq!(
+        prompt_states(&drain(&mut events)),
+        vec![PromptState::Unknown]
+    );
+}

@@ -1245,6 +1245,47 @@ fn a_stop_denies_a_tool_hook_whose_turn_is_unclear() {
 }
 
 #[test]
+fn an_edit_without_its_diff_is_shown_as_not_available() {
+    let mut e = engine();
+    let mut w = on_and_wait(&mut e);
+    deliver(&mut e, &mut w, "go");
+    let mut events = e.subscribe();
+    let reply = hook(
+        &mut e,
+        "PermissionRequest",
+        json!({"tool_name": "Edit", "tool_input": {"file_path": "/w/a.txt", "old_string": "a", "new_string": "b", "replace_all": true}}),
+    );
+    assert!(matches!(reply, HookReply::PermWait(_)));
+    assert!(drain(&mut events).iter().any(|b| matches!(
+        b,
+        EventBody::ApprovalRequested {
+            diff_partial: true,
+            ..
+        }
+    )));
+}
+
+#[test]
+fn requests_left_to_the_pc_are_kept_within_a_bound() {
+    let mut e = engine();
+    let mut w = on_and_wait(&mut e);
+    deliver(&mut e, &mut w, "go");
+    for i in 0..(MAX_HANDED_BACK + 5) {
+        let _p = permission(&mut e, &format!("t{i}"), "ls");
+        e.sessions
+            .get_mut(SID)
+            .unwrap()
+            .approvals
+            .iter_mut()
+            .for_each(|a| {
+                a.device_open = false;
+                a.tx = None;
+            });
+    }
+    assert!(e.sessions[SID].approvals.len() <= MAX_HANDED_BACK);
+}
+
+#[test]
 fn open_approvals_are_read_back_from_the_log() {
     let mut e = engine();
     let mut w = on_and_wait(&mut e);
@@ -1262,6 +1303,7 @@ fn open_approvals_are_read_back_from_the_log() {
 fn a_device_counts_as_shown_an_event_after_3_s_in_the_foreground() {
     let mut e = engine();
     let ch = e.channel_opened(Some("phone"));
+    e.channel_caught_up(ch);
     let opened = now_ms();
     let at = opened - 10_000;
     // In the foreground for less than 3 s after it: not known yet.
@@ -1418,6 +1460,9 @@ fn foreground_follows_app_state_and_closing() {
     let mut e = engine();
     let a = e.channel_opened(Some("dev1"));
     let local = e.channel_opened(None);
+    // While the backlog is still being sent, what the app shows isn't current.
+    assert!(!e.device_in_foreground("dev1"));
+    e.channel_caught_up(a);
     assert!(e.device_in_foreground("dev1"));
     e.channel_foreground(a, false);
     assert!(!e.device_in_foreground("dev1"));
