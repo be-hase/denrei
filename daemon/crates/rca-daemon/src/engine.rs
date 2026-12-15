@@ -331,8 +331,6 @@ pub struct Session {
     interrupted: Option<String>,
     /// Launched sessions: the launch (`launches.rs`).
     launch: Option<rca_proto::LaunchRef>,
-    /// The current turn checks a launch or a wake: not mirrored, and no tools.
-    check_turn: bool,
     /// A Claude launch bound before `claude --bg` named the session it started: devices
     /// can't send to it until that confirms it (in memory; a restart fails such a launch).
     provisional: bool,
@@ -342,13 +340,15 @@ impl Session {
     fn new(rec: SessionRec) -> Self {
         let rollout = rec.transcript_path.clone();
         let pc_turn_seq = rec.last_seq;
+        // A launch's check turn stays one across a restart: not mirrored, no tools.
+        let on_turn = rec.check_turn;
         Self {
             rec,
             queue: VecDeque::new(),
             waiter: None,
             approvals: Vec::new(),
             inflight: Vec::new(),
-            on_turn: false,
+            on_turn,
             last_final: None,
             sent_summary: None,
             sent: None,
@@ -360,7 +360,6 @@ impl Session {
             conn_seq: 0,
             interrupted: None,
             launch: None,
-            check_turn: false,
             provisional: false,
         }
     }
@@ -481,6 +480,9 @@ pub struct Engine {
     launch_tx: Option<mpsc::UnboundedSender<crate::launch::Action>>,
     /// What the current launch command read off the lock (`set_launch_reads`).
     launch_reads: Option<crate::launch::Reads>,
+    /// The command being run: when its channel received it, and the channel's clock offset
+    /// (`set_command_clock`).
+    command_clock: Option<(i64, i64)>,
     /// Where the agents keep their history.
     locations: crate::launch::Locations,
 }
@@ -718,6 +720,7 @@ impl Engine {
             launch_actions: Vec::new(),
             launch_tx: None,
             launch_reads: None,
+            command_clock: None,
             locations: crate::launch::Locations::from_env(),
         };
         engine.recover()?;
@@ -2013,7 +2016,7 @@ impl Engine {
         };
         s.inflight.clear();
         s.on_turn = false;
-        s.check_turn = false;
+        s.rec.check_turn = false;
         s.rec.stop_requested = false;
         s.rec.turn_prompt_id = prompt_id(input);
         self.set_turn(sid, TurnState::Running, Some(Origin::Pc));
@@ -2137,7 +2140,7 @@ impl Engine {
             let s = self.sessions.get_mut(sid)?;
             let new_turn = pid.is_none() || pid != s.rec.turn_prompt_id;
             if is_user && new_turn {
-                s.check_turn = false;
+                s.rec.check_turn = false;
             }
             let leftover = s.rec.stop_requested || !s.approvals.is_empty();
             if is_user && leftover && new_turn {
@@ -2179,7 +2182,7 @@ impl Engine {
             let s = self.sessions.get_mut(sid).expect("checked");
             s.inflight.clear();
             s.on_turn = false;
-            s.check_turn = false;
+            s.rec.check_turn = false;
             s.rec.stop_requested = false;
             s.rec.synced = true;
             s.rec.turn_prompt_id = pid;
@@ -2312,6 +2315,7 @@ impl Engine {
                 last_seq: 0,
                 transcript_path: None,
                 transcript_offset: 0,
+                check_turn: false,
             };
             self.sessions.insert(sid.to_owned(), Session::new(rec));
         }
@@ -2336,7 +2340,7 @@ impl Engine {
         s.rec.last_active_at = now;
         s.inflight.clear();
         s.on_turn = true;
-        s.check_turn = false;
+        s.rec.check_turn = false;
         // Read outside the lock before the hook. Without that read, mirroring starts from
         // the end of the transcript as the next hook finds it.
         let (last_prompt, last_reply, offset) = match self.hook_transcript.take() {
@@ -2419,7 +2423,7 @@ impl Engine {
             return None;
         }
         // A launch's check turn never uses tools, rc on or not.
-        if s.check_turn {
+        if s.rec.check_turn {
             self.hook_seen(sid);
             return deny_tool(CHECK_REASON);
         }
@@ -2876,7 +2880,7 @@ impl Engine {
         let s = self.sessions.get_mut(sid).expect("rc on");
         s.inflight.clear();
         s.on_turn = false;
-        s.check_turn = false;
+        s.rec.check_turn = false;
         s.rec.stop_requested = false;
         s.rec.synced = true;
         if s.rec.agent == Agent::Codex {
@@ -3512,6 +3516,26 @@ impl Engine {
         self.store_failed
     }
 
+    /// Sets when the next commands' channel received them (ms since the Unix epoch, before
+    /// anything was read for them) and the channel's clock offset (the daemon's clock minus
+    /// the device's, from its `hello`). `None`: received now, on the daemon's clock.
+    pub fn set_command_clock(&mut self, clock: Option<(i64, i64)>) {
+        self.command_clock = clock;
+    }
+
+    /// A device's `sent_at`, corrected to the daemon's clock.
+    fn on_daemon_clock(&self, sent_at: i64) -> i64 {
+        sent_at.saturating_add(self.command_clock.map_or(0, |(_, offset)| offset))
+    }
+
+    /// Whether a command sent at `sent_at` (the device's clock) was received more than
+    /// `staleThreshold` after it was sent.
+    pub(super) fn sent_too_long_ago(&self, sent_at: i64) -> bool {
+        let received = self.command_clock.map_or_else(now_ms, |(at, _)| at);
+        received.saturating_sub(self.on_daemon_clock(sent_at))
+            > self.cfg.stale_threshold.as_millis() as i64
+    }
+
     /// Common acceptance rules for commands that act on a running session.
     #[allow(clippy::result_large_err)]
     fn check_live(&self, sid: &str, sent_at: i64) -> Result<(), CommandResult> {
@@ -3525,11 +3549,10 @@ impl Engine {
         if !s.rec.synced || s.provisional {
             return err("unsynced", "checking session state, try again in a moment");
         }
-        let now = now_ms();
-        if now.saturating_sub(sent_at) > self.cfg.stale_threshold.as_millis() as i64 {
+        if self.sent_too_long_ago(sent_at) {
             return err("stale", "this command was sent too long ago");
         }
-        if sent_at < s.rec.rc_epoch_at {
+        if self.on_daemon_clock(sent_at) < s.rec.rc_epoch_at {
             return err(
                 "old_epoch",
                 "the session was reconnected after this command was sent",
@@ -3721,7 +3744,7 @@ impl Engine {
                         "this session is not connected (rc is off)",
                     );
                 }
-                if cmd.sent_at < self.sessions[sid].rec.rc_epoch_at {
+                if self.on_daemon_clock(cmd.sent_at) < self.sessions[sid].rec.rc_epoch_at {
                     return CommandResult::err(
                         id,
                         "old_epoch",

@@ -387,11 +387,18 @@ async fn launch_reads(
     cmd: &rca_proto::Command,
 ) -> Option<crate::launch::Reads> {
     let (agent, path) = Engine::launch_reads_wanted(cmd)?;
+    let page = Engine::launch_page_wanted(cmd);
     let loc = lock(engine).launch_locations();
     bounded_read(
         format!("history:{}", agent.as_str()),
         crate::launch::HISTORY_TIMEOUT,
-        move || crate::launch::read(agent, path.as_deref(), &loc),
+        move || {
+            let reads = crate::launch::read(agent, path.as_deref(), &loc);
+            match page {
+                Some((query, cursor)) => reads.paged(query.as_deref(), cursor.as_deref()),
+                None => reads,
+            }
+        },
     )
     .await
 }
@@ -1333,6 +1340,16 @@ fn host_update(key: Option<DiscoveryKey>, push: Option<rca_proto::push::Signed>)
     }
 }
 
+/// Commands that launch or end launched sessions.
+fn is_launch_command(op: &rca_proto::CommandOp) -> bool {
+    matches!(
+        op,
+        rca_proto::CommandOp::LaunchCandidates { .. }
+            | rca_proto::CommandOp::LaunchStart { .. }
+            | rca_proto::CommandOp::SessionEnd { .. }
+    )
+}
+
 fn too_long(id: &str) -> bool {
     id.chars().count() > MAX_COMMAND_ID
 }
@@ -1354,6 +1371,12 @@ pub async fn serve_client<I: ClientIo>(
     let hello = match serde_json::from_str::<ClientMessage>(&first) {
         Ok(ClientMessage::Hello(h)) => h,
         _ => bail!("expected hello"),
+    };
+    // The daemon's clock minus the device's: corrects `sent_at` of its commands.
+    let clock_offset = if hello.clock > 0 {
+        crate::launch::now_ms().saturating_sub(hello.clock)
+    } else {
+        0
     };
     let channel = lock(&engine).channel_opened(client.paired_id.as_deref());
     let _guard = ClientGuard(engine.clone(), channel);
@@ -1499,6 +1522,7 @@ pub async fn serve_client<I: ClientIo>(
                 if line.trim().is_empty() {
                     continue;
                 }
+                let received = crate::launch::now_ms();
                 let reply = match serde_json::from_str::<ClientMessage>(&line) {
                     Ok(ClientMessage::Cmd(cmd)) => {
                         let check = base_check(&engine, &cmd).await;
@@ -1509,7 +1533,8 @@ pub async fn serve_client<I: ClientIo>(
                         }
                         e.set_base_check(check);
                         e.set_launch_reads(reads);
-                        if cmd.id.as_deref().is_some_and(too_long) {
+                        e.set_command_clock(Some((received, clock_offset)));
+                        let result = if cmd.id.as_deref().is_some_and(too_long) {
                             // Too long to echo back in a result that must fit one record.
                             CommandResult::err("", "bad_request", "command ids are at most 64 characters")
                         } else if too_long(&cmd.command_id) {
@@ -1529,9 +1554,22 @@ pub async fn serve_client<I: ClientIo>(
                             }
                         } else if let Some(id) = &client.paired_id {
                             e.device_command(&device, id, &cmd)
+                        } else if is_launch_command(&cmd.op) && !e.local_launches_allowed() {
+                            // Launches are a paired device's to ask for.
+                            CommandResult {
+                                id: cmd.id.clone(),
+                                ..CommandResult::err(
+                                    &cmd.command_id,
+                                    "not_allowed",
+                                    "launch commands come from paired devices (local clients need \
+                                     [launch] dev_local_clients = true)",
+                                )
+                            }
                         } else {
                             e.command(&device, &cmd)
-                        }
+                        };
+                        e.set_command_clock(None);
+                        result
                     }
                     Ok(ClientMessage::Hello(_)) => CommandResult::err("", "bad_request", "hello was already sent"),
                     Err(e) => CommandResult::err("", "bad_request", format!("cannot parse message: {e}")),

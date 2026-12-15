@@ -20,6 +20,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0007_handoffs.sql"),
     include_str!("../migrations/0008_launches.sql"),
     include_str!("../migrations/0009_launch_stops.sql"),
+    include_str!("../migrations/0010_launch_secrets.sql"),
 ];
 
 /// `meta` key of [`Store::session_floor`].
@@ -92,6 +93,8 @@ pub struct SessionRec {
     pub last_seq: i64,
     pub transcript_path: Option<String>,
     pub transcript_offset: u64,
+    /// The current turn is a launch's check turn: not mirrored, no tools.
+    pub check_turn: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -160,9 +163,14 @@ pub struct LaunchRec {
     pub reason: Option<String>,
     pub short_id: Option<String>,
     pub session_id: Option<String>,
+    /// Codex: the running `exec`, by pid, start time and executable (all set, or none).
     pub exec_pid: Option<i64>,
+    pub exec_start: Option<String>,
+    pub exec_path: Option<String>,
     /// What was started is to be stopped; cleared once the runner has done it.
     pub stop_pending: bool,
+    /// The secret of the launch's marker. Never sent to devices.
+    pub secret: String,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -248,12 +256,14 @@ impl Store {
                     tx.execute(
                         "INSERT INTO launches (id, device_id, device_name, command_id, agent, path, cwd, worktree,
                            prompt, sent_at, state, reason, short_id, session_id, exec_pid, created_at, updated_at,
-                           stop_pending)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+                           stop_pending, secret, exec_start, exec_path)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
+                           ?19, ?20, ?21)
                          ON CONFLICT (id) DO UPDATE SET state = excluded.state, reason = excluded.reason,
                            short_id = excluded.short_id, session_id = excluded.session_id,
                            exec_pid = excluded.exec_pid, updated_at = excluded.updated_at,
-                           stop_pending = excluded.stop_pending, prompt = excluded.prompt",
+                           stop_pending = excluded.stop_pending, prompt = excluded.prompt,
+                           exec_start = excluded.exec_start, exec_path = excluded.exec_path",
                         params![
                             l.id,
                             l.device_id,
@@ -272,7 +282,10 @@ impl Store {
                             l.exec_pid,
                             l.created_at,
                             l.updated_at,
-                            l.stop_pending
+                            l.stop_pending,
+                            l.secret,
+                            l.exec_start,
+                            l.exec_path
                         ],
                     )?;
                 }
@@ -366,7 +379,7 @@ impl Store {
             "SELECT id, agent, agent_session_id, cwd, label, surface, status, rc, rc_epoch, rc_epoch_at, synced,
                     turn_state, turn_gen, turn_origin, turn_prompt_id, delivery_command_id, stop_requested,
                     approval_seq, created_by, created_at, last_active_at, closed_at, last_seq,
-                    transcript_path, transcript_offset
+                    transcript_path, transcript_offset, check_turn
              FROM sessions",
         )?;
         let rows = stmt.query_map([], session_from_row)?;
@@ -376,7 +389,8 @@ impl Store {
     pub fn load_launches(&self) -> rusqlite::Result<Vec<LaunchRec>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, device_id, device_name, command_id, agent, path, cwd, worktree, prompt, sent_at,
-                    state, reason, short_id, session_id, exec_pid, created_at, updated_at, stop_pending
+                    state, reason, short_id, session_id, exec_pid, created_at, updated_at, stop_pending,
+                    secret, exec_start, exec_path
              FROM launches ORDER BY created_at",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -402,6 +416,9 @@ impl Store {
                 created_at: r.get(15)?,
                 updated_at: r.get(16)?,
                 stop_pending: r.get(17)?,
+                secret: r.get(18)?,
+                exec_start: r.get(19)?,
+                exec_path: r.get(20)?,
             })
         })?;
         rows.collect()
@@ -1011,8 +1028,9 @@ fn upsert_session(tx: &rusqlite::Transaction<'_>, s: &SessionRec) -> rusqlite::R
     tx.execute(
         "INSERT INTO sessions (id, agent, agent_session_id, cwd, label, surface, status, rc, rc_epoch, rc_epoch_at,
            synced, turn_state, turn_gen, turn_origin, turn_prompt_id, delivery_command_id, stop_requested,
-           approval_seq, created_by, created_at, last_active_at, closed_at, last_seq, transcript_path, transcript_offset)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)
+           approval_seq, created_by, created_at, last_active_at, closed_at, last_seq, transcript_path, transcript_offset,
+           check_turn)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)
          ON CONFLICT (id) DO UPDATE SET cwd = excluded.cwd, label = excluded.label, surface = excluded.surface,
            status = excluded.status, rc = excluded.rc, rc_epoch = excluded.rc_epoch, rc_epoch_at = excluded.rc_epoch_at,
            synced = excluded.synced, turn_state = excluded.turn_state, turn_gen = excluded.turn_gen,
@@ -1020,7 +1038,8 @@ fn upsert_session(tx: &rusqlite::Transaction<'_>, s: &SessionRec) -> rusqlite::R
            delivery_command_id = excluded.delivery_command_id, stop_requested = excluded.stop_requested,
            approval_seq = excluded.approval_seq, last_active_at = excluded.last_active_at,
            closed_at = excluded.closed_at, last_seq = excluded.last_seq,
-           transcript_path = excluded.transcript_path, transcript_offset = excluded.transcript_offset",
+           transcript_path = excluded.transcript_path, transcript_offset = excluded.transcript_offset,
+           check_turn = excluded.check_turn",
         params![
             s.id,
             s.agent.as_str(),
@@ -1047,6 +1066,7 @@ fn upsert_session(tx: &rusqlite::Transaction<'_>, s: &SessionRec) -> rusqlite::R
             s.last_seq,
             s.transcript_path,
             s.transcript_offset as i64,
+            s.check_turn,
         ],
     )?;
     Ok(())
@@ -1080,6 +1100,7 @@ fn session_from_row(r: &Row<'_>) -> rusqlite::Result<SessionRec> {
         last_seq: r.get(22)?,
         transcript_path: r.get(23)?,
         transcript_offset: r.get::<_, i64>(24)?.max(0) as u64,
+        check_turn: r.get(25)?,
     })
 }
 
@@ -1115,6 +1136,7 @@ mod tests {
             last_seq: 7,
             transcript_path: Some("/t".into()),
             transcript_offset: 99,
+            check_turn: true,
         }
     }
 

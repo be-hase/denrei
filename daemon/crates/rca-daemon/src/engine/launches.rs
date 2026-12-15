@@ -78,6 +78,19 @@ fn info(rec: &LaunchRec) -> LaunchInfo {
     }
 }
 
+/// The `exec` of Codex launch `rec` as it was started, if all of it is known.
+fn leftover_of(rec: &LaunchRec) -> Option<Leftover> {
+    Some(Leftover {
+        id: rec.id.clone(),
+        secret: launch::Secret(rec.secret.clone()),
+        exec: launch::ExecIdentity {
+            pid: rec.exec_pid?,
+            start: rec.exec_start.clone()?,
+            exe: rec.exec_path.clone()?,
+        },
+    })
+}
+
 fn err(id: &str, code: &str, msg: impl Into<String>) -> CommandResult {
     CommandResult::err(id, code, msg)
 }
@@ -99,8 +112,12 @@ impl Engine {
     }
 
     /// Actions not handed to a runner (tests).
+    /// The actions for the runner so far, without the timer cleanups (`Forget`).
+    #[cfg(test)]
     pub fn take_launch_actions(&mut self) -> Vec<Action> {
-        std::mem::take(&mut self.launch_actions)
+        let mut all = std::mem::take(&mut self.launch_actions);
+        all.retain(|a| !matches!(a, Action::Forget { .. }));
+        all
     }
 
     pub fn launch_locations(&self) -> launch::Locations {
@@ -111,6 +128,16 @@ impl Engine {
         self.locations = loc;
     }
 
+    /// `launch.candidates`: the query and cursor of the page it asks for.
+    pub fn launch_page_wanted(cmd: &Command) -> Option<(Option<String>, Option<String>)> {
+        match &cmd.op {
+            CommandOp::LaunchCandidates { query, cursor, .. } => {
+                Some((query.clone(), cursor.clone()))
+            }
+            _ => None,
+        }
+    }
+
     /// What `cmd` needs read off the lock: the agent, and the path `launch.start` names.
     pub fn launch_reads_wanted(cmd: &Command) -> Option<(Agent, Option<String>)> {
         match &cmd.op {
@@ -118,6 +145,11 @@ impl Engine {
             CommandOp::LaunchStart { agent, path, .. } => Some((*agent, Some(path.clone()))),
             _ => None,
         }
+    }
+
+    /// Whether local clients (not paired devices) may use launch commands.
+    pub fn local_launches_allowed(&self) -> bool {
+        self.cfg.dev_local_clients
     }
 
     /// Hands over what the next launch command read off the lock.
@@ -136,14 +168,11 @@ impl Engine {
             return;
         };
         // One from before a restart: only a cleanup like the restart's can end its `exec`.
-        if l.leftover {
+        if l.leftover
+            && let Some(left) = leftover_of(&l.rec)
+        {
             l.rec.stop_pending = true;
             l.stop_failed = false;
-            let left = Leftover {
-                id: id.to_owned(),
-                cwd: l.rec.cwd.clone(),
-                created_at: l.rec.created_at,
-            };
             self.act(Action::KillLeftovers {
                 launches: vec![left],
                 then: Vec::new(),
@@ -177,6 +206,10 @@ impl Engine {
         let rec = l.rec.clone();
         self.ops.push(StoreOp::Launch(Box::new(rec.clone())));
         self.emit("", EventBody::LaunchUpdated(info(&rec)));
+        // Over: its timers (bind, wakes) end.
+        if !matches!(rec.state, LaunchState::Starting | LaunchState::Bound) {
+            self.act(Action::Forget { id: id.to_owned() });
+        }
     }
 
     /// Launches that count toward `maxLaunched`.
@@ -246,16 +279,19 @@ impl Engine {
         for id in &ids {
             let l = self.launches.get_mut(id).expect("listed");
             let rec = l.rec.clone();
-            // Codex: any `exec` that may have outlived the daemon (one that exited isn't
-            // found).
-            if rec.agent == Agent::Codex {
+            // Codex: an `exec` that ran at the restart may have outlived the daemon. One
+            // known to have exited is skipped, and so is one not known well enough to be
+            // told from other processes (it bound before the runner stored it).
+            if rec.agent == Agent::Codex
+                && let Some(left) = leftover_of(&rec)
+            {
                 l.rec.stop_pending = true;
                 l.leftover = true;
-                leftovers.push(Leftover {
-                    id: id.clone(),
-                    cwd: rec.cwd.clone(),
-                    created_at: rec.created_at,
-                });
+                leftovers.push(left);
+            } else if rec.agent == Agent::Codex && rec.exec_pid.is_some() {
+                tracing::warn!(launch = %id, "an exec from before the restart can't be checked; left alone");
+                l.rec.exec_pid = None;
+                l.rec.stop_pending = false;
             }
             let orphaned = rec.state == LaunchState::Bound
                 && !rec
@@ -305,6 +341,19 @@ impl Engine {
                         l.bind_epoch = s.rec.rc_epoch;
                     }
                 }
+                // Ended, with what it started still to stop: an End of its session tries
+                // again.
+                _ if l.rec.stop_pending => {
+                    if let Some(sid) = &rec.session_id
+                        && let Some(s) = self.sessions.get_mut(sid)
+                        && s.launch.is_none()
+                    {
+                        s.launch = Some(LaunchRef {
+                            id: rec.id.clone(),
+                            attach_hint: attach_hint(&rec),
+                        });
+                    }
+                }
                 _ => {}
             }
             let l = self.launches.get_mut(id).expect("listed");
@@ -338,7 +387,7 @@ impl Engine {
         // An `exec` that ran at the restart may still be there: until it's gone its hooks
         // are an exec's (its `Stop` returns at once, its `SessionEnd` keeps the session).
         for l in self.launches.values_mut() {
-            if l.rec.agent == Agent::Codex && l.rec.exec_pid.is_some() {
+            if l.leftover {
                 l.exec_running = true;
             }
         }
@@ -433,9 +482,7 @@ impl Engine {
                 query,
                 cursor,
             } => {
-                let Some(all) = reads
-                    .filter(|r| r.agent == *agent)
-                    .and_then(|r| r.candidates)
+                let Some(reads) = reads.filter(|r| r.agent == *agent && r.candidates.is_some())
                 else {
                     return err(
                         id,
@@ -443,8 +490,12 @@ impl Engine {
                         "reading the agent's history took too long",
                     );
                 };
-                let Some((page, next)) = launch::page(&all, query.as_deref(), cursor.as_deref())
-                else {
+                // Made off the lock as a rule.
+                let reads = match reads.page {
+                    Some(_) => reads,
+                    None => reads.paged(query.as_deref(), cursor.as_deref()),
+                };
+                let Some((page, next)) = reads.page.flatten() else {
                     return err(id, "bad_request", "not a cursor this command returned");
                 };
                 let mut r = CommandResult::ok(id, None);
@@ -523,7 +574,7 @@ impl Engine {
         if !attachments.is_empty() {
             return err(id, "unsupported", "attachments are not supported yet");
         }
-        if now_ms().saturating_sub(cmd.sent_at) > self.cfg.stale_threshold.as_millis() as i64 {
+        if self.sent_too_long_ago(cmd.sent_at) {
             return err(id, "stale", "this command was sent too long ago");
         }
         if self.counting() >= self.cfg.max_launched {
@@ -558,7 +609,10 @@ impl Engine {
             short_id: None,
             session_id: None,
             exec_pid: None,
+            exec_start: None,
+            exec_path: None,
             stop_pending: false,
+            secret: launch::new_secret(),
             created_at: now,
             updated_at: now,
         };
@@ -579,8 +633,10 @@ impl Engine {
             },
         );
         self.launch_changed(&launch_id);
+        let secret = launch::Secret(self.launches[&launch_id].rec.secret.clone());
         self.act(Action::Start {
             id: launch_id.clone(),
+            secret,
             agent,
             cwd,
             worktree,
@@ -657,6 +713,17 @@ impl Engine {
                     self.launch_changed(&launch_id);
                     return CommandResult::ok(id, Some("ended".to_owned()));
                 }
+                // Not yet confirmed as the session it started: the launch is cancelled, and
+                // the session, maybe another one, only leaves it.
+                if self.sessions.get(&sid).is_some_and(|s| s.provisional) {
+                    self.unbind(&launch_id, &format!("the launch was ended from {device}"));
+                    let l = self.launches.get_mut(&launch_id).expect("checked");
+                    l.rec.state = LaunchState::Cancelled;
+                    l.rec.reason = Some(format!("ended from {device}"));
+                    self.stop_launch(&launch_id);
+                    self.launch_changed(&launch_id);
+                    return CommandResult::ok(id, Some("cancelled".to_owned()));
+                }
                 if self.sessions.get(&sid).is_some_and(|s| s.turn_active()) {
                     let _ = self.stop_turn(device, &sid, id);
                 }
@@ -685,6 +752,31 @@ impl Engine {
 
     // ------------------------------------------------------------ hooks
 
+    /// Whether a session in `cwd` (a hook's) runs where launch `id` started: its directory,
+    /// or for a worktree launch a worktree of it (Claude Code's under
+    /// `<dir>/.claude/worktrees/`, Codex's of the same repository).
+    fn in_launch_dir(&self, id: &str, cwd: Option<&str>) -> bool {
+        let Some(l) = self.launches.get(id) else {
+            return false;
+        };
+        let Some(cwd) = cwd.and_then(|c| std::fs::canonicalize(c).ok()) else {
+            return false;
+        };
+        let dir = std::path::Path::new(&l.rec.cwd);
+        if cwd == dir {
+            return true;
+        }
+        if !l.rec.worktree {
+            return false;
+        }
+        match l.rec.agent {
+            Agent::Claude => cwd
+                .strip_prefix(dir.join(".claude/worktrees"))
+                .is_ok_and(|rest| rest.components().next().is_some()),
+            Agent::Codex => launch::worktree_of(&cwd, dir),
+        }
+    }
+
     /// A `UserPromptSubmit` with a marked prompt: binds a launch, starts a wake's turn, or
     /// is blocked so the model never sees it.
     pub(super) fn on_marked(
@@ -697,7 +789,18 @@ impl Engine {
         let unexpected =
             || block("rca: this launch confirmation isn't expected (expired or already used).");
         match marker {
-            Some(Marker::Launch(id)) => {
+            Some(Marker::Launch(secret)) => {
+                // Every launch's secret is compared, each in full.
+                let mut found = None;
+                for (lid, l) in &self.launches {
+                    if !l.rec.secret.is_empty() && launch::same_secret(&l.rec.secret, &secret) {
+                        found = Some(lid.clone());
+                    }
+                }
+                let Some(id) = found else {
+                    tracing::info!(sid, "blocked a launch prompt of no launch");
+                    return unexpected();
+                };
                 // Claude: once `claude --bg` named its session, only that one.
                 let fits = self.launches.get(&id).is_some_and(|l| {
                     l.rec.state == LaunchState::Starting
@@ -710,6 +813,11 @@ impl Engine {
                 }) && !self.sessions.contains_key(sid);
                 if !fits {
                     tracing::info!(sid, launch = %id, "blocked an unexpected launch prompt");
+                    return unexpected();
+                }
+                // The session runs where the launch was started (or in a worktree of it).
+                if !self.in_launch_dir(&id, s_str(input, "cwd")) {
+                    tracing::warn!(sid, launch = %id, "blocked a launch prompt from another directory");
                     return unexpected();
                 }
                 self.bind(agent, sid, input, &id)
@@ -737,7 +845,7 @@ impl Engine {
                 let s = self.sessions.get_mut(sid).expect("rc on");
                 s.inflight.clear();
                 s.on_turn = true;
-                s.check_turn = true;
+                s.rec.check_turn = true;
                 s.rec.stop_requested = false;
                 s.rec.synced = true;
                 s.rec.turn_prompt_id = prompt_id(input);
@@ -795,15 +903,10 @@ impl Engine {
         let l = self.launches.get_mut(id).expect("checked");
         l.rec.state = LaunchState::Bound;
         l.rec.session_id = Some(sid.to_owned());
-        // Codex: the bind comes from its `exec`, which may bind before its pid is reported;
-        // stored with the binding, a restart knows the `exec` ran.
-        if agent == Agent::Codex && l.exec_running && l.rec.exec_pid.is_none() {
-            l.rec.exec_pid = Some(0);
-        }
         let rec = l.rec.clone();
         let s = self.sessions.get_mut(sid).expect("connected");
         let epoch = s.rec.rc_epoch;
-        s.check_turn = true;
+        s.rec.check_turn = true;
         // Claude: until `claude --bg` names this session, devices can't send to it.
         s.provisional = agent == Agent::Claude && rec.short_id.is_none();
         s.launch = Some(LaunchRef {
@@ -934,6 +1037,12 @@ impl Engine {
         let Some(l) = self.launches.get_mut(&launch_id) else {
             return false;
         };
+        // The cleanup after a restart couldn't end its `exec`: tried again, and the wake
+        // follows once the `exec` is gone (`launch_stopped`).
+        if l.leftover && l.stop_failed && l.rec.state == LaunchState::Bound {
+            self.stop_launch(&launch_id);
+            return false;
+        }
         if l.rec.agent != Agent::Codex
             || l.rec.state != LaunchState::Bound
             || l.exec_running
@@ -983,12 +1092,19 @@ impl Engine {
 
     // ------------------------------------------------------------ runner reports
 
-    pub fn launch_started(&mut self, id: &str, short_id: Option<String>, pid: Option<i64>) {
+    pub fn launch_started(
+        &mut self,
+        id: &str,
+        short_id: Option<String>,
+        exec: Option<launch::ExecIdentity>,
+    ) {
         let Some(l) = self.launches.get_mut(id) else {
             return;
         };
-        if pid.is_some() {
-            l.rec.exec_pid = pid;
+        if let Some(x) = exec {
+            l.rec.exec_pid = Some(x.pid);
+            l.rec.exec_start = Some(x.start);
+            l.rec.exec_path = Some(x.exe);
         }
         let known = l.rec.short_id.clone();
         if known.is_none() {
@@ -1066,12 +1182,28 @@ impl Engine {
         self.commit();
     }
 
+    /// Codex: the running `exec` of launch `id` is now `exec` (it replaced itself).
+    pub fn launch_exec_settled(&mut self, id: &str, exec: launch::ExecIdentity) {
+        let Some(l) = self.launches.get_mut(id) else {
+            return;
+        };
+        if l.rec.exec_pid != Some(exec.pid) {
+            return;
+        }
+        l.rec.exec_start = Some(exec.start);
+        l.rec.exec_path = Some(exec.exe);
+        self.ops.push(StoreOp::Launch(Box::new(l.rec.clone())));
+        self.commit();
+    }
+
     pub fn launch_exec_exited(&mut self, id: &str, reason: Option<String>) {
         let Some(l) = self.launches.get_mut(id) else {
             return;
         };
         l.exec_running = false;
         l.rec.exec_pid = None;
+        l.rec.exec_start = None;
+        l.rec.exec_path = None;
         let (state, sid) = (l.rec.state, l.rec.session_id.clone());
         let rec = l.rec.clone();
         self.ops.push(StoreOp::Launch(Box::new(rec)));
@@ -1125,7 +1257,7 @@ impl Engine {
         if (s.turn_active() || s.rec.turn == TurnState::Stopping) && s.waiter.is_none() {
             s.rec.stop_requested = false;
             s.on_turn = false;
-            s.check_turn = false;
+            s.rec.check_turn = false;
             s.inflight.clear();
             self.dirty.insert(sid.to_owned());
             self.close_approvals(sid, ApprovalResolution::Expired);
@@ -1185,6 +1317,8 @@ impl Engine {
         };
         l.rec.stop_pending = false;
         l.rec.exec_pid = None;
+        l.rec.exec_start = None;
+        l.rec.exec_path = None;
         let rec = l.rec.clone();
         self.ops.push(StoreOp::Launch(Box::new(rec)));
         self.commit();
@@ -1272,7 +1406,7 @@ impl Engine {
                 // Should it run after all, it is still a check turn: no tools.
                 self.settle_exec_turn(&sid);
                 if let Some(s) = self.sessions.get_mut(&sid) {
-                    s.check_turn = true;
+                    s.rec.check_turn = true;
                 }
                 tracing::warn!(sid, "a wake's turn didn't run");
                 self.emit(
@@ -1319,8 +1453,11 @@ impl launch::Report for Reporter {
     fn stopped(&self, id: &str) {
         self.with(|e| e.launch_stopped(id));
     }
-    fn started(&self, id: &str, short_id: Option<String>, pid: Option<i64>) {
-        self.with(|e| e.launch_started(id, short_id, pid));
+    fn started(&self, id: &str, short_id: Option<String>, exec: Option<launch::ExecIdentity>) {
+        self.with(|e| e.launch_started(id, short_id, exec));
+    }
+    fn exec_settled(&self, id: &str, exec: launch::ExecIdentity) {
+        self.with(|e| e.launch_exec_settled(id, exec));
     }
     fn start_failed(&self, id: &str, reason: String, short_id: Option<String>) {
         self.with(|e| e.launch_start_failed(id, reason, short_id));

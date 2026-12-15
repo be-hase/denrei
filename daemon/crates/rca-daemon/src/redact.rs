@@ -52,17 +52,21 @@ impl Redactor {
 
     /// Masks every string inside a JSON value except top-level fields under the given keys
     /// that hold a string or a list of strings (ids and protocol values a custom pattern must
-    /// not rewrite). Nested values, such as a tool's input, are always masked whatever their
-    /// keys.
+    /// not rewrite), and the `id` of an object under one of those keys (a reference such as
+    /// `session.updated`'s `launch`). Other nested values, such as a tool's input, are always
+    /// masked whatever their keys.
     pub fn value_keeping(&self, v: &mut Value, keep: &[&str]) {
         match v {
             Value::Object(map) => {
                 for (k, item) in map.iter_mut() {
+                    let kept = keep.contains(&k.as_str());
                     let plain = item.is_string()
                         || item
                             .as_array()
                             .is_some_and(|a| a.iter().all(Value::is_string));
-                    if !(plain && keep.contains(&k.as_str())) {
+                    if kept && item.is_object() {
+                        self.value_keeping(item, &["id"]);
+                    } else if !(plain && kept) {
                         self.value(item);
                     }
                 }
@@ -98,9 +102,13 @@ mod tests {
         let mut v = json!({
             "id": "secret-1",
             "input": {"id": "secret-2", "list": [{"kind": "secret-3"}]},
+            "launch": {"id": "secret-4", "attach_hint": "secret-5"},
         });
-        r.value_keeping(&mut v, &["id", "kind"]);
+        r.value_keeping(&mut v, &["id", "kind", "launch"]);
         assert_eq!(v["id"], "secret-1");
+        // A reference under a kept key keeps its id.
+        assert_eq!(v["launch"]["id"], "secret-4");
+        assert_eq!(v["launch"]["attach_hint"], REDACTED);
         assert_eq!(v["input"]["id"], REDACTED);
         assert_eq!(v["input"]["list"][0]["kind"], REDACTED);
     }

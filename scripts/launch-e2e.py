@@ -19,6 +19,7 @@ Claude or Codex setup.
 import argparse
 import json
 import os
+import re
 import sys
 import tempfile
 import time
@@ -205,6 +206,12 @@ def pair(daemon, work, name):
     return env
 
 
+def is_marker(prompt, launch_id):
+    """Whether prompt starts with a launch marker: a 32-character secret, not the launch id."""
+    m = re.match(r"\[rca ([a-z2-7]{32})\] ", prompt)
+    return bool(m) and launch_id not in m.group(1)
+
+
 def main(work):
     work = os.path.realpath(work)
     repo, plain = os.path.join(work, "repo"), os.path.join(work, "plain")
@@ -249,7 +256,8 @@ def main(work):
         assert "claude attach " in line, line
         run = wait_for(log, lambda r: r.get("argv", [None])[0] == "--bg", "claude --bg")
         assert run["cwd"] == repo and run["argv"][0] == "--bg" and len(run["argv"]) == 2, run
-        assert run["argv"][1].startswith(f"[rca {claude_id}] "), run
+        # The marker carries the launch's secret, not the id devices see.
+        assert is_marker(run["argv"][1], claude_id), run
         bound = wait_for(log, lambda r: r.get("hook") == "UserPromptSubmit" and r["agent"] == "claude",
                          "the bind prompt")
         assert bound["out"] is None, bound  # it runs
@@ -275,7 +283,7 @@ def main(work):
         assert "codex resume " in line, line
         session = line.split("→ ", 1)[1].split(";")[0].strip()
         run = wait_for(log, lambda r: r.get("argv", [None])[0] == "exec", "codex exec")
-        assert run["argv"][-1].startswith(f"[rca {codex_id}] ") and "-C" in run["argv"], run
+        assert is_marker(run["argv"][-1], codex_id) and "-C" in run["argv"], run
         queued = wait_for(log, lambda r: r.get("argv", [None])[0] == "queue", "codex queue")
         assert queued["cwd"] == repo and "--resume" in queued["argv"], queued
         got = wait_for(log, lambda r: "delivered" in r and r["agent"] == "codex", "the Codex instruction")

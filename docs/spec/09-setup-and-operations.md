@@ -96,11 +96,12 @@ allow_unsafe_modes = false
 [limits]
 queue_limit = 5
 stale_threshold = "10m"
-max_launched = 5
+max_launched = 5                # 1 to 50
 
 [launch]
 # claude = "/path/to/claude"    # the agent commands launches run; by default the first found in
 # codex = "/path/to/codex"      # ~/.local/bin, /opt/homebrew/bin, /usr/local/bin, then PATH
+# dev_local_clients = false     # development only: lets local clients (not paired devices) launch
 
 [events]
 retain_per_session = 5000

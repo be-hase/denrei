@@ -65,7 +65,7 @@ Daemon → device:
 }
 ```
 
-- The daemon computes the clock offset between the device and itself from `clock`, the receive time and the round trip. It uses the offset to correct `sent_at` of later commands for the staleness check ([03-session-lifecycle](03-session-lifecycle.md)).
+- The daemon computes the clock offset between the device and itself from `clock` and the time it receives the `hello` (its clock minus the device's). It uses the offset to correct `sent_at` of later commands on that channel, for the staleness check against the time each command was received and for the epoch checks ([03-session-lifecycle](03-session-lifecycle.md)). A `clock` of 0 or less gives no correction.
 - `host.push` is the Mac app's current push address for this device (absent while the Mac app has no APNs token), renewed well before it expires. `host.discovery_key` is the current discovery key, which changes when a device is revoked ([04-transport](04-transport.md#discovery)), and `host.discovery_epoch` its epoch. The device keeps the address with the highest `gen` and the key with the highest epoch.
 - After `welcome`, the daemon sends the events after each `resume` cursor, then live events. For a session the device has no cursor for (a new one, or a fresh install), `want.history` asks for up to that many of its latest events (at most 1000; 0, the default, sends none). If a cursor is older than the retained log, `gaps` says so, and the app shows "earlier history is no longer available".
 - `launches` lists the launches that count toward `maxLaunched` (`starting`, and `bound` whose session is rc on), in the form of `launch.updated` (without `t`, `s`, `seq` and `at`). Absent when there are none. A bound session's summary carries its `launch`.
@@ -160,7 +160,7 @@ How launches work on the host is in [02-agent-adapters](02-agent-adapters.md#lau
  "cursor": "50"}
 ```
 
-`name` is the last component of `path`, `last_used` is in ms since the Unix epoch, and the list is newest first. `query` keeps the candidates whose path contains it, ignoring case. A page holds at most 50; `cursor` is present when there are more, and is sent back as it is to get the next page. Paths and names are not masked: they are the user's own directories.
+`name` is the last component of `path`, `last_used` is in ms since the Unix epoch, and the list is newest first. `query` keeps the candidates whose path contains it, ignoring case. A page holds at most 50, and at most 128 KiB encoded (at least one); `cursor` is present when there are more, and is sent back as it is to get the next page. Paths and names are not masked: they are the user's own directories.
 
 `launch.start` checks, in order: `agent` and `path` (a candidate of that agent: `not_found` otherwise), `worktree` (only for a `git` candidate: `bad_request`), `attachments` (`unsupported` until M10), staleness (`stale`) and the limit (`limit`). Then it records the launch as `starting`, starts the agent and answers `{"ok": true, "data": {"launch": "k3v9q2xa"}}`. The answer doesn't wait for the agent: what happens next arrives as `launch.updated` events. A retry with the same `command_id` returns the same answer and starts nothing.
 
@@ -174,7 +174,9 @@ A launch's `state`:
 | `cancelled` | Ended from a device before it was bound |
 | `ended` | Ended from a device after it was bound, or its session was purged |
 
-`session.end` with `s` ends a launched session, and with `launch` a launch: one still `starting` is cancelled and what was started is stopped; one that is bound ends its session. Ending stops the current turn, sets rc off (`session.disconnected` with `by: device`) and stops the agent's process as [02](02-agent-adapters.md#launching-sessions-from-a-device) describes for each agent. The result is ok once that is under way; a launch or session already ended answers ok again, and if stopping what it started failed earlier, the stop is tried again (`launch.stop_failed` notice if it fails again). A session or launch that wasn't launched, or isn't known, is refused (`not_launched`, `no_session`).
+`session.end` with `s` ends a launched session, and with `launch` a launch: one still `starting` is cancelled and what was started is stopped; one that is bound ends its session. Ending stops the current turn, sets rc off (`session.disconnected` with `by: device`) and stops the agent's process as [02](02-agent-adapters.md#launching-sessions-from-a-device) describes for each agent. The result is ok once that is under way; a launch or session already ended answers ok again, and if stopping what it started failed earlier, the stop is tried again (`launch.stop_failed` notice if it fails again). A session or launch that wasn't launched, or isn't known, is refused (`not_launched`, `no_session`). Ending a launch bound before it was confirmed as the session it started (Claude Code, before `claude --bg` answered) cancels it: the session only leaves it and goes rc off, and its turn isn't stopped.
+
+Launch commands are a paired device's: from a local client they are refused (`not_allowed`) unless the daemon's config allows it for development ([02](02-agent-adapters.md#limits)).
 
 ### Sealed one-shot messages
 

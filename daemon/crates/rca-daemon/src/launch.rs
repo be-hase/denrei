@@ -32,10 +32,10 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
 
 const ID_CHARS: &[u8] = b"abcdefghijklmnopqrstuvwxyz234567";
 
-/// A new launch or wake id: 8 random characters of lowercase base32.
-pub fn new_id() -> String {
+/// `n` random characters of lowercase base32, from the OS's random source.
+fn random_chars(n: usize) -> String {
     use rand_core::RngCore;
-    let mut bytes = [0u8; 8];
+    let mut bytes = vec![0u8; n];
     rand_core::OsRng.fill_bytes(&mut bytes);
     bytes
         .iter()
@@ -43,14 +43,41 @@ pub fn new_id() -> String {
         .collect()
 }
 
+/// A new launch or wake id: 8 random characters of lowercase base32.
+pub fn new_id() -> String {
+    random_chars(8)
+}
+
+/// Characters of a launch's secret.
+const SECRET_LEN: usize = 32;
+
+/// A new launch secret: 32 random characters of lowercase base32 (160 bits). Its marker is
+/// what binds the launch; it is never sent to devices or logged.
+pub fn new_secret() -> String {
+    random_chars(SECRET_LEN)
+}
+
 fn is_id(s: &str) -> bool {
     s.len() == 8 && s.bytes().all(|b| ID_CHARS.contains(&b))
+}
+
+fn is_secret(s: &str) -> bool {
+    s.len() == SECRET_LEN && s.bytes().all(|b| ID_CHARS.contains(&b))
+}
+
+/// Whether secrets `a` and `b` are equal, in a time that depends only on their lengths.
+pub fn same_secret(a: &str, b: &str) -> bool {
+    a.len() == b.len()
+        && a.bytes()
+            .zip(b.bytes())
+            .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+            == 0
 }
 
 /// What a marked prompt carries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Marker {
-    /// `[rca <launch id>]`: the first prompt of a launch.
+    /// `[rca <launch secret>]`: the first prompt of a launch.
     Launch(String),
     /// `[rca-wake <wake id>]`: a Codex resume confirmation.
     Wake(String),
@@ -67,7 +94,7 @@ pub fn marker(prompt: &str) -> Option<Option<Marker>> {
     let id = rest
         .split_once(']')
         .map(|(id, _)| id)
-        .filter(|id| is_id(id));
+        .filter(|id| if wake { is_id(id) } else { is_secret(id) });
     Some(id.map(|id| {
         if wake {
             Marker::Wake(id.to_owned())
@@ -83,8 +110,8 @@ pub fn is_marked(prompt: &str) -> bool {
 }
 
 /// The first prompt of launch `id`.
-pub fn launch_prompt(id: &str) -> String {
-    format!("[rca {id}] rca launch check. Do not use tools; reply only 'ready'.")
+pub fn launch_prompt(secret: &str) -> String {
+    format!("[rca {secret}] rca launch check. Do not use tools; reply only 'ready'.")
 }
 
 /// The message of wake `id`.
@@ -304,8 +331,12 @@ pub fn history(agent: Agent, loc: &Locations) -> Vec<Candidate> {
     out
 }
 
+/// The encoded size a page of candidates stays within (a result must fit one record).
+const PAGE_BYTES: usize = 128 * 1024;
+
 /// One page of candidates: those whose path contains `query` (ignoring case), from
-/// `cursor` on. Returns the page and the cursor of the next one.
+/// `cursor` on, at most `PAGE` of them and `PAGE_BYTES` encoded (but at least one).
+/// Returns the page and the cursor of the next one.
 pub fn page(
     all: &[Candidate],
     query: Option<&str>,
@@ -320,13 +351,18 @@ pub fn page(
         .iter()
         .filter(|c| q.as_ref().is_none_or(|q| c.path.to_lowercase().contains(q)))
         .collect();
-    let page: Vec<Candidate> = matching
-        .iter()
-        .skip(start)
-        .take(PAGE)
-        .map(|c| (*c).clone())
-        .collect();
-    let next = (start + PAGE < matching.len()).then(|| (start + PAGE).to_string());
+    let mut page = Vec::new();
+    let mut bytes = 0;
+    for c in matching.iter().skip(start).take(PAGE) {
+        let size = serde_json::to_vec(c).map_or(0, |v| v.len()) + 1;
+        if !page.is_empty() && bytes + size > PAGE_BYTES {
+            break;
+        }
+        bytes += size;
+        page.push((*c).clone());
+    }
+    let end = start + page.len();
+    let next = (end < matching.len()).then(|| end.to_string());
     Some((page, next))
 }
 
@@ -340,6 +376,53 @@ pub struct Reads {
     pub resolved: Option<Result<String, String>>,
     /// Codex: whether `config.toml` sets `sandbox_mode`.
     pub sandbox_set: bool,
+    /// `launch.candidates`: the page asked for, made off the lock too (`None` inside: not a
+    /// cursor of these candidates).
+    pub page: Option<Option<(Vec<Candidate>, Option<String>)>>,
+}
+
+impl Reads {
+    /// Makes the page `query` and `cursor` ask for.
+    pub fn paged(mut self, query: Option<&str>, cursor: Option<&str>) -> Self {
+        self.page = self
+            .candidates
+            .as_deref()
+            .map(|all| page(all, query, cursor));
+        self
+    }
+}
+
+/// The repository's Git directory for a directory in a work tree: the `.git` directory
+/// above it, or for a linked worktree the one its `.git` file names (`gitdir:
+/// <repository>/.git/worktrees/<name>`). `None` outside Git, or when it can't be read.
+fn common_git_dir(dir: &Path) -> Option<PathBuf> {
+    for d in dir.ancestors() {
+        let git = d.join(".git");
+        let Ok(meta) = std::fs::symlink_metadata(&git) else {
+            continue;
+        };
+        if meta.is_dir() {
+            return git.canonicalize().ok();
+        }
+        let mut text = String::new();
+        open_regular(&git)?
+            .take(4096)
+            .read_to_string(&mut text)
+            .ok()?;
+        let named = text.lines().next()?.strip_prefix("gitdir:")?.trim();
+        let gitdir = d.join(named).canonicalize().ok()?;
+        let worktrees = gitdir.parent()?;
+        if worktrees.file_name()? != "worktrees" {
+            return None;
+        }
+        return Some(worktrees.parent()?.to_path_buf());
+    }
+    None
+}
+
+/// Whether directory `cwd` is in a work tree of the repository directory `dir` is in.
+pub fn worktree_of(cwd: &Path, dir: &Path) -> bool {
+    matches!((common_git_dir(cwd), common_git_dir(dir)), (Some(a), Some(b)) if a == b)
 }
 
 /// The real path of directory `p`.
@@ -373,6 +456,7 @@ pub fn read(agent: Agent, path: Option<&str>, loc: &Locations) -> Reads {
         candidates,
         resolved,
         sandbox_set,
+        page: None,
     }
 }
 
@@ -434,6 +518,8 @@ pub enum Action {
     /// Starts the agent for launch `id`.
     Start {
         id: String,
+        /// The marker's secret (not shown in `Debug`).
+        secret: Secret,
         agent: Agent,
         cwd: String,
         worktree: bool,
@@ -459,16 +545,34 @@ pub enum Action {
         launches: Vec<Leftover>,
         then: Vec<Action>,
     },
+    /// Launch `id` is over: its timers end.
+    Forget { id: String },
 }
 
-/// A Codex launch whose `exec` may have outlived the daemon.
+/// A launch secret, kept out of `Debug` output.
+#[derive(Clone, PartialEq)]
+pub struct Secret(pub String);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secret(..)")
+    }
+}
+
+/// What identifies a running `exec`: its pid, its start time and its executable.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExecIdentity {
+    pub pid: i64,
+    pub start: String,
+    pub exe: String,
+}
+
+/// A Codex launch whose `exec` may have outlived the daemon: the `exec` as it was started.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Leftover {
     pub id: String,
-    /// The directory its `exec` was started in (`-C`).
-    pub cwd: String,
-    /// When the launch was made (ms since the Unix epoch): its `exec` started after it.
-    pub created_at: i64,
+    pub secret: Secret,
+    pub exec: ExecIdentity,
 }
 
 /// What the runner reports back.
@@ -477,8 +581,10 @@ pub trait Report: Send + Sync + 'static {
     fn wanted(&self, id: &str) -> bool;
     /// Whether wake `wake` of launch `id` is still the one in flight.
     fn wake_wanted(&self, id: &str, wake: &str) -> bool;
-    /// `claude --bg` succeeded (with its short id), or `exec` started (with its pid).
-    fn started(&self, id: &str, short_id: Option<String>, pid: Option<i64>);
+    /// `claude --bg` succeeded (with its short id), or `exec` started (with its identity).
+    fn started(&self, id: &str, short_id: Option<String>, exec: Option<ExecIdentity>);
+    /// Codex: `exec` turned out to run another executable (it replaced itself).
+    fn exec_settled(&self, id: &str, exec: ExecIdentity);
     /// The agent's command failed before the launch was bound, or couldn't be started.
     /// `short_id`: `claude --bg` named the session it started before it failed.
     fn start_failed(&self, id: &str, reason: String, short_id: Option<String>);
@@ -512,20 +618,69 @@ impl Bins {
     }
 }
 
+/// The agents' commands (and `ps`) that run at once; the others wait for a place.
+const MAX_COMMANDS: usize = 8;
+static COMMAND_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(MAX_COMMANDS);
+/// Output kept of each stream of a command: the start of its standard output (where
+/// `claude --bg` names its session), the end of its error output (where the reason is).
+const MAX_OUTPUT: usize = 64 * 1024;
+
+/// Reads `r` to its end, keeping at most `MAX_OUTPUT` bytes: the first ones, or the last.
+async fn read_capped(mut r: impl tokio::io::AsyncRead + Unpin, keep_end: bool) -> Vec<u8> {
+    let mut kept = Vec::new();
+    let mut buf = [0u8; 8192];
+    while let Ok(n) = r.read(&mut buf).await {
+        if n == 0 {
+            break;
+        }
+        if keep_end {
+            kept.extend_from_slice(&buf[..n]);
+            if kept.len() > MAX_OUTPUT {
+                kept.drain(..kept.len() - MAX_OUTPUT);
+            }
+        } else if kept.len() < MAX_OUTPUT {
+            let room = MAX_OUTPUT - kept.len();
+            kept.extend_from_slice(&buf[..n.min(room)]);
+        }
+    }
+    kept
+}
+
 /// Runs a command to its end within `COMMAND_TIMEOUT`: (success, stdout, stderr).
 async fn run_command(mut cmd: tokio::process::Command) -> std::io::Result<(bool, String, String)> {
+    let _slot = COMMAND_SLOTS
+        .acquire()
+        .await
+        .map_err(|_| std::io::Error::other("closed"))?;
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    let child = cmd.spawn()?;
-    match tokio::time::timeout(COMMAND_TIMEOUT, child.wait_with_output()).await {
-        Ok(out) => {
-            let out = out?;
+    let mut child = cmd.spawn()?;
+    let (out, err) = (child.stdout.take(), child.stderr.take());
+    let run = async {
+        let out = async {
+            match out {
+                Some(o) => read_capped(o, false).await,
+                None => Vec::new(),
+            }
+        };
+        let err = async {
+            match err {
+                Some(e) => read_capped(e, true).await,
+                None => Vec::new(),
+            }
+        };
+        let (out, err, status) = tokio::join!(out, err, child.wait());
+        status.map(|st| (st.success(), out, err))
+    };
+    match tokio::time::timeout(COMMAND_TIMEOUT, run).await {
+        Ok(r) => {
+            let (ok, out, err) = r?;
             Ok((
-                out.status.success(),
-                String::from_utf8_lossy(&out.stdout).into_owned(),
-                String::from_utf8_lossy(&out.stderr).into_owned(),
+                ok,
+                String::from_utf8_lossy(&out).into_owned(),
+                String::from_utf8_lossy(&err).into_owned(),
             ))
         }
         Err(_) => Err(std::io::Error::other("it took too long")),
@@ -547,6 +702,8 @@ pub struct Runner {
     /// Running `exec` processes by launch id: asking one to stop goes through the task that
     /// owns the child, so a pid is never signalled after it was reaped.
     execs: Arc<Mutex<HashMap<String, Arc<tokio::sync::Notify>>>>,
+    /// The timers of each launch, ended when it is over (`Forget`).
+    timers: Arc<Mutex<HashMap<String, Vec<tokio::task::AbortHandle>>>>,
 }
 
 impl Runner {
@@ -555,7 +712,25 @@ impl Runner {
             bins: Arc::new(bins),
             report,
             execs: Arc::default(),
+            timers: Arc::default(),
         }
+    }
+
+    /// Runs `f` after `after`, as a timer of launch `id`.
+    fn timer(
+        &self,
+        id: &str,
+        after: Duration,
+        f: impl std::future::Future<Output = ()> + Send + 'static,
+    ) {
+        let task = tokio::spawn(async move {
+            tokio::time::sleep(after).await;
+            f.await;
+        });
+        let mut timers = self.timers.lock().unwrap_or_else(|e| e.into_inner());
+        let list = timers.entry(id.to_owned()).or_default();
+        list.retain(|t| !t.is_finished());
+        list.push(task.abort_handle());
     }
 
     pub async fn run(self, mut rx: mpsc::UnboundedReceiver<Action>) {
@@ -569,6 +744,7 @@ impl Runner {
         match a {
             Action::Start {
                 id,
+                secret,
                 agent,
                 cwd,
                 worktree,
@@ -576,8 +752,7 @@ impl Runner {
             } => {
                 let report = self.report.clone();
                 let timer = id.clone();
-                tokio::spawn(async move {
-                    tokio::time::sleep(BIND_TIMEOUT).await;
+                self.timer(&id, BIND_TIMEOUT, async move {
                     report.bind_timeout(&timer);
                 });
                 if !self.report.wanted(&id) {
@@ -603,9 +778,12 @@ impl Runner {
                     return;
                 };
                 match agent {
-                    Agent::Claude => self.start_claude(&id, &bin, &cwd, worktree).await,
+                    Agent::Claude => {
+                        self.start_claude(&id, &secret.0, &bin, &cwd, worktree)
+                            .await
+                    }
                     Agent::Codex => {
-                        self.start_codex(&id, &bin, &cwd, worktree, sandbox_flag)
+                        self.start_codex(&id, &secret.0, &bin, &cwd, worktree, sandbox_flag)
                             .await
                     }
                 }
@@ -674,24 +852,21 @@ impl Runner {
                 cwd,
             } => self.wake(id, wake, thread, cwd).await,
             Action::KillLeftovers { launches, then } => {
-                let left = kill_leftovers(&launches).await;
-                for l in &launches {
-                    match &left {
-                        Some(ids) if !ids.contains(&l.id) => self.report.stopped(&l.id),
-                        Some(_) => self
-                            .report
-                            .stop_failed(&l.id, "its codex exec didn't end".into()),
-                        None => self
-                            .report
-                            .stop_failed(&l.id, "processes couldn't be listed".into()),
+                let results = kill_leftovers(&launches).await;
+                let mut failed = Vec::new();
+                for (id, result) in results {
+                    match result {
+                        Ok(()) => self.report.stopped(&id),
+                        Err(why) => {
+                            self.report.stop_failed(&id, why);
+                            failed.push(id);
+                        }
                     }
                 }
                 for a in then {
                     match &a {
                         // An earlier exec still holds the thread: no wake for it now.
-                        Action::Wake { id, wake, .. }
-                            if left.as_ref().is_none_or(|ids| ids.contains(id)) =>
-                        {
+                        Action::Wake { id, wake, .. } if failed.contains(id) => {
                             self.report.wake_failed(
                                 id,
                                 wake,
@@ -713,13 +888,23 @@ impl Runner {
                     }
                 }
             }
+            Action::Forget { id } => {
+                let timers = self
+                    .timers
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&id);
+                for t in timers.into_iter().flatten() {
+                    t.abort();
+                }
+            }
         }
     }
 
     async fn wake(&self, id: String, wake: String, thread: String, cwd: String) {
         let report = self.report.clone();
         let (timer, timer_wake) = (id.clone(), wake.clone());
-        tokio::spawn(async move {
+        self.timer(&id, Duration::ZERO, async move {
             let mut wait = WAKE_TIMEOUT;
             loop {
                 tokio::time::sleep(wait).await;
@@ -789,13 +974,13 @@ impl Runner {
         }
     }
 
-    async fn start_claude(&self, id: &str, bin: &Path, cwd: &str, worktree: bool) {
+    async fn start_claude(&self, id: &str, secret: &str, bin: &Path, cwd: &str, worktree: bool) {
         let mut cmd = tokio::process::Command::new(bin);
         cmd.arg("--bg");
         if worktree {
             cmd.arg("--worktree");
         }
-        cmd.arg(launch_prompt(id)).current_dir(cwd);
+        cmd.arg(launch_prompt(secret)).current_dir(cwd);
         match run_command(cmd).await {
             Ok((true, out, _)) => match short_id(&out) {
                 Some(short) => self.report.started(id, Some(short), None),
@@ -821,6 +1006,7 @@ impl Runner {
     async fn start_codex(
         &self,
         id: &str,
+        secret: &str,
         bin: &Path,
         cwd: &str,
         worktree: bool,
@@ -837,7 +1023,7 @@ impl Runner {
         // Its own process group, so a stop reaches what it started too.
         cmd.arg("-C")
             .arg(cwd)
-            .arg(launch_prompt(id))
+            .arg(launch_prompt(secret))
             .current_dir(cwd)
             .process_group(0)
             .stdin(Stdio::null())
@@ -856,7 +1042,16 @@ impl Runner {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(id.to_owned(), stop.clone());
-        self.report.started(id, None, child.id().map(i64::from));
+        // What a restart's cleanup checks before it signals anything: stored at once, before
+        // the `exec` can bind, and again if it changes as the `exec` settles.
+        let identity = child.id().and_then(|pid| exec_identity(pid as i32));
+        self.report.started(id, None, identity.clone());
+        if let Some(first) = identity
+            && let Some(settled) = settled_identity(first.pid as i32).await
+            && settled != first
+        {
+            self.report.exec_settled(id, settled);
+        }
         // Keep only the end of the error output, for the reason.
         let stderr = child.stderr.take().map(|mut err| {
             tokio::spawn(async move {
@@ -949,140 +1144,199 @@ impl Runner {
     }
 }
 
-/// `ps` elapsed time (`[[dd-]hh:]mm:ss`) in seconds.
-fn etime_secs(s: &str) -> Option<i64> {
-    let (days, rest) = match s.split_once('-') {
-        Some((d, r)) => (d.parse::<i64>().ok()?, r),
-        None => (0, s),
+/// A process as the system describes it: its start time, executable and process group.
+#[derive(Debug, Clone, PartialEq)]
+struct ProcInfo {
+    start: String,
+    exe: String,
+    pgid: i32,
+}
+
+#[cfg(target_os = "macos")]
+fn proc_info(pid: i32) -> Option<ProcInfo> {
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    let n = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            (&mut info as *mut libc::proc_bsdinfo).cast(),
+            size,
+        )
     };
-    let mut secs = 0i64;
-    for part in rest.split(':') {
-        secs = secs * 60 + part.parse::<i64>().ok()?;
-    }
-    Some(days * 86_400 + secs)
-}
-
-/// Whether `command` (a `ps` command line) is the `exec` of launch `l`, as the runner
-/// starts it: `exec --skip-git-repo-check …`, ending with `-C <its directory>` and exactly
-/// the launch's first prompt.
-fn is_leftover_exec(command: &str, l: &Leftover) -> bool {
-    command.contains(" exec --skip-git-repo-check ")
-        && command.ends_with(&format!(" -C {} {}", l.cwd, launch_prompt(&l.id)))
-}
-
-/// A leftover `exec`: its pid, whether it leads its own process group (as the runner
-/// starts it), and its launch.
-struct Found {
-    pid: u32,
-    group: bool,
-    id: String,
-}
-
-/// The leftover `exec` processes of `launches`: processes whose command line is such an
-/// `exec` and that started after their launch was made. `None` when processes can't be
-/// listed.
-async fn find_leftovers(launches: &[Leftover]) -> Option<Vec<Found>> {
-    let mut ps = tokio::process::Command::new("/bin/ps");
-    ps.args(["-axww", "-o", "pid=,pgid=,etime=,command="]);
-    let Ok((true, out, _)) = run_command(ps).await else {
-        tracing::warn!("cannot list processes to end leftover launches");
+    if n != size {
         return None;
-    };
-    let me = std::process::id();
-    let now = now_ms() / 1000;
-    let mut found = Vec::new();
-    for line in out.lines() {
-        let mut parts = line.trim_start().splitn(2, ' ');
-        let (Some(pid), Some(rest)) = (parts.next(), parts.next()) else {
-            continue;
-        };
-        let mut parts = rest.trim_start().splitn(2, ' ');
-        let (Some(pgid), Some(rest)) = (parts.next(), parts.next()) else {
-            continue;
-        };
-        let mut parts = rest.trim_start().splitn(2, ' ');
-        let (Some(etime), Some(command)) = (parts.next(), parts.next()) else {
-            continue;
-        };
-        let (Ok(pid), Ok(pgid), Some(age)) =
-            (pid.parse::<u32>(), pgid.parse::<u32>(), etime_secs(etime))
-        else {
-            continue;
-        };
-        if pid == me {
-            continue;
-        }
-        let started = now - age;
-        // A second's leeway for the rounding of both times.
-        if let Some(l) = launches
-            .iter()
-            .find(|l| started + 1 >= l.created_at / 1000 && is_leftover_exec(command, l))
-        {
-            found.push(Found {
-                pid,
-                group: pgid == pid,
-                id: l.id.clone(),
-            });
-        }
     }
-    Some(found)
+    let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    let len = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
+    if len <= 0 {
+        return None;
+    }
+    buf.truncate(len as usize);
+    Some(ProcInfo {
+        start: format!("{}.{:06}", info.pbi_start_tvsec, info.pbi_start_tvusec),
+        exe: String::from_utf8(buf).ok()?,
+        pgid: info.pbi_pgid as i32,
+    })
 }
 
-/// Sends `sig` to a leftover, and to its process group when it leads one.
-fn signal_leftover(f: &Found, sig: libc::c_int) {
-    let target = if f.group {
-        -(f.pid as libc::pid_t)
-    } else {
-        f.pid as libc::pid_t
-    };
-    unsafe { libc::kill(target, sig) };
+#[cfg(not(target_os = "macos"))]
+fn proc_info(pid: i32) -> Option<ProcInfo> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // After the command name: state, ppid, pgrp, … and the start time, 22nd overall.
+    let fields: Vec<&str> = stat.rsplit_once(')')?.1.split_whitespace().collect();
+    let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
+    Some(ProcInfo {
+        start: fields.get(19)?.to_string(),
+        exe: exe.to_str()?.to_owned(),
+        pgid: fields.get(2)?.parse().ok()?,
+    })
 }
 
-/// Terminates the `exec` processes `launches` left, with their process groups (`SIGTERM`,
-/// then `SIGKILL` after [`STOP_GRACE`]). Returns the launches whose processes are still
-/// there, or `None` when processes can't be listed.
-async fn kill_leftovers(launches: &[Leftover]) -> Option<Vec<String>> {
-    if launches.is_empty() {
-        return Some(Vec::new());
-    }
-    let found = find_leftovers(launches).await?;
-    if found.is_empty() {
-        return Some(Vec::new());
-    }
-    for f in &found {
-        tracing::info!(pid = f.pid, "ending an exec left from before the restart");
-        signal_leftover(f, libc::SIGTERM);
-    }
-    // Groups that outlive their leader still hold what it started.
-    let groups: Vec<&Found> = found.iter().filter(|f| f.group).collect();
-    let alive = |f: &Found| unsafe { libc::kill(-(f.pid as libc::pid_t), 0) } == 0;
-    let deadline = tokio::time::Instant::now() + STOP_GRACE;
-    loop {
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        // Listed again, so a pid reused meanwhile isn't taken for one of them.
-        let left = find_leftovers(launches).await?;
-        let groups_left: Vec<&&Found> = groups.iter().filter(|f| alive(f)).collect();
-        if left.is_empty() && groups_left.is_empty() {
-            return Some(Vec::new());
+/// The identity of the `exec` the runner just started.
+fn exec_identity(pid: i32) -> Option<ExecIdentity> {
+    let p = proc_info(pid)?;
+    Some(ExecIdentity {
+        pid: i64::from(pid),
+        start: p.start,
+        exe: p.exe,
+    })
+}
+
+/// Its identity once its executable has settled (a wrapper script, or `/bin/sh`, replaces
+/// itself with what it runs).
+async fn settled_identity(pid: i32) -> Option<ExecIdentity> {
+    let mut seen = proc_info(pid)?;
+    for _ in 0..10 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let now = proc_info(pid)?;
+        if now == seen {
+            break;
         }
-        if tokio::time::Instant::now() >= deadline {
-            for f in &left {
-                tracing::warn!(pid = f.pid, "a leftover exec didn't stop; killing it");
-                signal_leftover(f, libc::SIGKILL);
+        seen = now;
+    }
+    Some(ExecIdentity {
+        pid: i64::from(pid),
+        start: seen.start,
+        exe: seen.exe,
+    })
+}
+
+/// The command line of process `pid`.
+async fn command_line(pid: i32) -> Option<String> {
+    let mut ps = tokio::process::Command::new("/bin/ps");
+    ps.args(["-ww", "-o", "command=", "-p", &pid.to_string()]);
+    match run_command(ps).await {
+        Ok((true, out, _)) => Some(out.trim_end().to_owned()),
+        _ => None,
+    }
+}
+
+/// What a restart's cleanup finds of a leftover `exec`.
+#[derive(Debug, PartialEq)]
+enum Check {
+    /// It is gone (its pid is free or another process's, and no group of it remains).
+    Gone,
+    /// It runs, and is the launch's: same pid, start time and executable, and the
+    /// launch's marker in its command line. `group`: it leads its process group.
+    Ours { group: bool },
+    /// It can't be told: not signalled.
+    Unknown(String),
+}
+
+async fn check_leftover(l: &Leftover) -> Check {
+    let Ok(pid) = i32::try_from(l.exec.pid) else {
+        return Check::Unknown("its process id isn't valid".into());
+    };
+    if pid <= 1 {
+        return Check::Unknown("its process id isn't valid".into());
+    }
+    match proc_info(pid) {
+        // The start time names one process: another one with the pid means the exec
+        // ended, and its group with it (a pid isn't reused while its group exists).
+        Some(p) if p.start != l.exec.start => Check::Gone,
+        Some(p) if p.exe != l.exec.exe => {
+            Check::Unknown("its codex exec now runs another program".into())
+        }
+        Some(p) => match command_line(pid).await {
+            Some(c) if c.contains(&format!("[rca {}]", l.secret.0)) => Check::Ours {
+                group: p.pgid == pid,
+            },
+            Some(_) => Check::Unknown("its codex exec couldn't be recognized".into()),
+            None => Check::Unknown("processes couldn't be listed".into()),
+        },
+        None if group_alive(pid) => {
+            Check::Unknown("what its codex exec started still runs without it".into())
+        }
+        None => Check::Gone,
+    }
+}
+
+fn group_alive(pgid: i32) -> bool {
+    (unsafe { libc::kill(-pgid, 0) }) == 0
+}
+
+/// Whether the leftover found as ours still runs: its process, or its group.
+fn still_runs(l: &Leftover, group: bool) -> bool {
+    let pid = l.exec.pid as i32;
+    proc_info(pid).is_some_and(|p| p.start == l.exec.start) || (group && group_alive(pid))
+}
+
+fn signal(pid: i32, group: bool, sig: libc::c_int) {
+    unsafe { libc::kill(if group { -pid } else { pid }, sig) };
+}
+
+/// Terminates the `exec` processes `launches` left (with the groups they lead): `SIGTERM`,
+/// then `SIGKILL` after `STOP_GRACE`. Only a process verified as the launch's is signalled.
+/// Returns, per launch, whether it is gone, or why not.
+async fn kill_leftovers(launches: &[Leftover]) -> Vec<(String, Result<(), String>)> {
+    let mut out = Vec::new();
+    let mut ours = Vec::new();
+    for l in launches {
+        match check_leftover(l).await {
+            Check::Gone => out.push((l.id.clone(), Ok(()))),
+            Check::Unknown(why) => out.push((l.id.clone(), Err(why))),
+            Check::Ours { group } => {
+                tracing::info!(
+                    pid = l.exec.pid,
+                    "ending an exec left from before the restart"
+                );
+                signal(l.exec.pid as i32, group, libc::SIGTERM);
+                ours.push((l, group));
             }
-            for f in &groups_left {
-                signal_leftover(f, libc::SIGKILL);
+        }
+    }
+    let deadline = tokio::time::Instant::now() + STOP_GRACE;
+    while !ours.is_empty() {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        ours.retain(|(l, group)| {
+            let runs = still_runs(l, *group);
+            if !runs {
+                out.push((l.id.clone(), Ok(())));
+            }
+            runs
+        });
+        if tokio::time::Instant::now() >= deadline {
+            for (l, group) in &ours {
+                tracing::warn!(pid = l.exec.pid, "a leftover exec didn't stop; killing it");
+                // Still the same process (or its group, which keeps the pid from reuse).
+                if still_runs(l, *group) {
+                    signal(l.exec.pid as i32, *group, libc::SIGKILL);
+                }
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
-            let mut ids: Vec<String> = find_leftovers(launches)
-                .await?
-                .into_iter()
-                .map(|f| f.id)
-                .collect();
-            ids.extend(groups.iter().filter(|f| alive(f)).map(|f| f.id.clone()));
-            return Some(ids);
+            for (l, group) in ours.drain(..) {
+                let r = if still_runs(l, group) {
+                    Err("its codex exec didn't end".to_owned())
+                } else {
+                    Ok(())
+                };
+                out.push((l.id.clone(), r));
+            }
         }
     }
+    out
 }
 
 /// Milliseconds since the Unix epoch.
@@ -1101,10 +1355,13 @@ mod tests {
     fn markers() {
         let id = new_id();
         assert!(is_id(&id));
+        let secret = new_secret();
         assert_eq!(
-            marker(&launch_prompt(&id)),
-            Some(Some(Marker::Launch(id.clone())))
+            marker(&launch_prompt(&secret)),
+            Some(Some(Marker::Launch(secret)))
         );
+        // A launch marker carries the secret, not an id.
+        assert_eq!(marker(&launch_prompt(&id)), Some(None));
         assert_eq!(marker(&wake_prompt(&id)), Some(Some(Marker::Wake(id))));
         assert_eq!(marker("[rca nope] x"), Some(None));
         assert_eq!(marker("[rca-wake ABCDEFGH] x"), Some(None));
@@ -1240,28 +1497,81 @@ mod tests {
         assert_eq!((p.len(), next), (20, None));
         assert!(page(&all, None, Some(&usize::MAX.to_string())).is_none());
         assert!(page(&all, None, Some("x")).is_none());
+        // Long paths that need escaping: a page stays within its size, with a cursor.
+        let long: Vec<Candidate> = (0..50)
+            .map(|i| Candidate {
+                name: format!("d{i}"),
+                path: format!("/{}{i}", "\u{1}".repeat(1000)),
+                last_used: 1000 - i,
+                git: false,
+            })
+            .collect();
+        let (p, next) = page(&long, None, None).unwrap();
+        assert!(p.len() < 50 && serde_json::to_vec(&p).unwrap().len() <= PAGE_BYTES);
+        assert_eq!(next, Some(p.len().to_string()));
     }
 
     #[test]
-    fn leftover_execs_are_recognized_exactly() {
-        let prompt = launch_prompt("abcdefgh");
-        let l = Leftover {
+    fn worktrees_of_a_repository() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let repo = root.join("repo");
+        std::fs::create_dir_all(repo.join(".git/worktrees/w1")).unwrap();
+        std::fs::create_dir_all(root.join("other/.git")).unwrap();
+        let wt = root.join("wt/w1");
+        std::fs::create_dir_all(wt.join("src")).unwrap();
+        let gitdir = repo.join(".git/worktrees/w1");
+        std::fs::write(wt.join(".git"), format!("gitdir: {}\n", gitdir.display())).unwrap();
+        assert!(worktree_of(&wt.join("src"), &repo));
+        assert!(!worktree_of(&wt, &root.join("other")));
+        assert!(!worktree_of(&root.join("other"), &repo));
+    }
+
+    #[tokio::test]
+    async fn leftovers_are_signalled_only_when_verified() {
+        use std::os::unix::process::CommandExt;
+        let secret = new_secret();
+        // Waits on its input, which stays open, with the marker in its command line.
+        let mut child = std::process::Command::new("/bin/cat")
+            .args(["-", &launch_prompt(&secret)])
+            .stdin(Stdio::piped())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let pid = child.id() as i32;
+        let input = child.stdin.take();
+        let reaper = std::thread::spawn(move || child.wait());
+        let exec = settled_identity(pid).await.unwrap();
+        let l = |secret: &str, exec: ExecIdentity| Leftover {
             id: "abcdefgh".into(),
-            cwd: "/w".into(),
-            created_at: 0,
+            secret: Secret(secret.into()),
+            exec,
         };
-        assert!(is_leftover_exec(
-            &format!("/opt/codex exec --skip-git-repo-check -s workspace-write -C /w {prompt}"),
-            &l
+        // Another launch's secret, or another start time, isn't this process.
+        assert!(matches!(
+            check_leftover(&l(&new_secret(), exec.clone())).await,
+            Check::Unknown(_)
         ));
-        assert!(!is_leftover_exec(
-            &format!("/opt/codex exec --skip-git-repo-check -C /other {prompt}"),
-            &l
-        ));
-        assert!(!is_leftover_exec(&format!("vim exec-notes {prompt} x"), &l));
-        assert!(!is_leftover_exec("/bin/sh -c exec [rca abcdefgh]", &l));
-        assert_eq!(etime_secs("01:02"), Some(62));
-        assert_eq!(etime_secs("1-02:03:04"), Some(93_784));
-        assert_eq!(etime_secs("x"), None);
+        let other = ExecIdentity {
+            start: "1.000000".into(),
+            ..exec.clone()
+        };
+        assert_eq!(check_leftover(&l(&secret, other)).await, Check::Gone);
+        let ours = l(&secret, exec);
+        assert_eq!(check_leftover(&ours).await, Check::Ours { group: true });
+        let results = kill_leftovers(std::slice::from_ref(&ours)).await;
+        assert_eq!(results, vec![("abcdefgh".to_owned(), Ok(()))]);
+        reaper.join().unwrap().unwrap();
+        drop(input);
+        assert_eq!(check_leftover(&ours).await, Check::Gone);
+    }
+
+    #[test]
+    fn secrets_compare_whole() {
+        let a = new_secret();
+        assert!(is_secret(&a) && same_secret(&a, &a.clone()));
+        assert!(!same_secret(&a, &new_secret()));
+        assert!(!same_secret(&a, &a[..31]));
     }
 }

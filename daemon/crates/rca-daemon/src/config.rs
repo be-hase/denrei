@@ -32,11 +32,12 @@ pub const DEFAULT_FILE: &str = r##"# rca configuration (docs/spec/09-setup-and-o
 # [limits]
 # queue_limit = 5
 # stale_threshold = "10m"
-# max_launched = 5
+# max_launched = 5               # 1 to 50
 
 # [launch]
 # claude = "/path/to/claude"    # the agent commands launches run; by default the first found in
 # codex = "/path/to/codex"      # ~/.local/bin, /opt/homebrew/bin, /usr/local/bin, then PATH
+# dev_local_clients = false     # development only: lets local clients (not paired devices) launch
 
 # [events]
 # retain_per_session = 5000
@@ -64,6 +65,8 @@ pub struct Config {
     /// `[launch]`: the agent commands launches run, when set.
     pub claude_bin: Option<std::path::PathBuf>,
     pub codex_bin: Option<std::path::PathBuf>,
+    /// Development: local clients (not paired devices) may use launch commands.
+    pub dev_local_clients: bool,
     pub retain_per_session: i64,
     pub redact_extra_patterns: Vec<String>,
     pub host_name: String,
@@ -102,6 +105,7 @@ impl Default for Config {
             max_launched: 5,
             claude_bin: None,
             codex_bin: None,
+            dev_local_clients: false,
             retain_per_session: 5000,
             redact_extra_patterns: Vec::new(),
             host_name: default_host_name(),
@@ -205,6 +209,7 @@ struct RawConfig {
 struct RawLaunch {
     claude: Option<String>,
     codex: Option<String>,
+    dev_local_clients: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -420,11 +425,12 @@ impl Config {
                 Duration::from_secs(10),
                 MAX_WAIT,
             )?,
-            max_launched: raw
-                .limits
-                .max_launched
-                .unwrap_or(d.max_launched)
-                .clamp(1, 50),
+            max_launched: match raw.limits.max_launched {
+                None => d.max_launched,
+                Some(n @ 1..=50) => n,
+                Some(_) => bail!("limits.max_launched: must be between 1 and 50"),
+            },
+            dev_local_clients: raw.launch.dev_local_clients.unwrap_or(false),
             claude_bin,
             codex_bin,
             retain_per_session: raw
@@ -511,6 +517,17 @@ mod tests {
         assert!(Config::parse("[push]\ngateway = \"https://u:p@gw.example\"\n").is_err());
         assert!(Config::parse("[push]\nalerts_per_hour = 0\n").is_err());
         assert!(Config::parse("[push]\nother = 1\n").is_err());
+    }
+
+    #[test]
+    fn launch_settings() {
+        let c = Config::parse("").unwrap();
+        assert!(c.max_launched == 5 && !c.dev_local_clients);
+        let c = Config::parse("[limits]\nmax_launched = 1\n[launch]\ndev_local_clients = true\n")
+            .unwrap();
+        assert!(c.max_launched == 1 && c.dev_local_clients);
+        assert!(Config::parse("[limits]\nmax_launched = 0\n").is_err());
+        assert!(Config::parse("[limits]\nmax_launched = 51\n").is_err());
     }
 
     #[test]
