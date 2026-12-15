@@ -1,0 +1,18 @@
+[package]
+name = "rca-rtc"
+description = "rca internet path: WebRTC data channels on str0m, with sockets, gathering and a C ABI"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+getrandom.workspace = true
+libc.workspace = true
+mio.workspace = true
+rca-proto.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+socket2.workspace = true
+str0m.workspace = true
+thiserror.workspace = true

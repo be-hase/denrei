@@ -19,6 +19,7 @@ use rca_proto::push::{
     self, Address, BindingBody, CTX_ADDRESS, CTX_BINDING, CTX_REQUEST, Purpose, PushBody,
     RequestBody, Signed,
 };
+use rca_proto::rtc::{self, Candidate, Ice, Reassembler};
 use rca_proto::sealed::{self, Kind, box_public};
 use serde_json::{Value, json};
 
@@ -306,6 +307,185 @@ fn check_invalid_headers(v: &Value) {
     }
 }
 
+/// The compact `ice` object, candidate strings and their classes, and data channel
+/// fragments (docs/spec/05-protocol.md#signaling-messages, docs/spec/04-transport.md#ice).
+fn rtc_vectors() -> Value {
+    let ice = Ice {
+        ufrag: "aBcD1234".into(),
+        pwd: "zYxW+/0987abcdefghijKLmn".into(),
+        fingerprint: bytes32("rtc-fingerprint"),
+        candidates: vec![
+            "3854125057 1 1694498815 8.8.4.4 61000 srflx".into(),
+            "2191467233 1 1694498815 2606:4700:4700::1111 50001 host".into(),
+            "1052453380 1 2130706431 8.8.8.8 50000 host".into(),
+        ],
+    };
+    let candidates: Vec<Value> = ice
+        .candidates
+        .iter()
+        .map(String::as_str)
+        .chain(["7 1 2130706431 192.168.1.20 50000 host"])
+        .map(|s| {
+            let c = Candidate::parse(s).unwrap();
+            assert_eq!(c.to_string(), s);
+            json!({
+                "string": s,
+                "foundation": c.foundation,
+                "component": c.component,
+                "priority": c.priority,
+                "ip": c.addr.ip().to_string(),
+                "port": c.addr.port(),
+                "type": c.kind.as_str(),
+                "signaled": c.is_signaled_class(),
+            })
+        })
+        .collect();
+    let base = ice.to_value();
+    let with = |k: &str, v: Value| {
+        let mut x = base.clone();
+        x[k] = v;
+        x
+    };
+    let invalid_ice = vec![
+        with("u", json!("abc")),
+        with("u", json!("a".repeat(33))),
+        with("u", json!("abc-")),
+        with("p", json!("a".repeat(21))),
+        with("p", json!("a".repeat(65))),
+        with("fp", json!(b64(&[0; 31]))),
+        with("fp", json!(hex(&[0; 32]))),
+        with("c", json!(vec!["1 1 1 8.8.8.8 1 host"; 9])),
+        with("c", json!(["1 1 1 8.8.8.8 1 relay"])),
+        json!({"u": "aBcD1234", "p": "zYxW+/0987abcdefghijKLmn", "c": []}),
+    ];
+    let invalid_candidates = [
+        "1 1 1 8.8.8.8 1",
+        "1 1 1 8.8.8.8 1 host 0.0.0.0 0",
+        "1 2 1 8.8.8.8 1 host",
+        "1 1 0 8.8.8.8 1 host",
+        "1 1 4294967296 8.8.8.8 1 host",
+        "1 1 01 8.8.8.8 1 host",
+        "1 1 1 8.8.8.8 0 host",
+        "1 1 1 8.8.8.8 65536 host",
+        "1 1 1 8.8.8.8 1 prflx",
+        "1 1 1 fe80::1%en0 1 host",
+        "1 1 1 example.com 1 host",
+        "a_b 1 1 8.8.8.8 1 host",
+    ];
+    let classes: Vec<Value> = [
+        "8.8.8.8",
+        "100.128.0.1",
+        "2606:4700:4700::1111",
+        "10.0.0.1",
+        "172.16.0.1",
+        "192.168.0.1",
+        "100.64.0.1",
+        "127.0.0.1",
+        "169.254.0.1",
+        "0.0.0.0",
+        "255.255.255.255",
+        "224.0.0.1",
+        "192.0.2.1",
+        "::1",
+        "::ffff:8.8.8.8",
+        "fd00::1",
+        "fe80::1",
+        "ff02::1",
+        "2001:db8::1",
+    ]
+    .iter()
+    .map(|ip| json!({"ip": ip, "signaled": rtc::is_signaled_ip(ip.parse().unwrap())}))
+    .collect();
+    // Frames whose byte i is i % 251, split into messages.
+    let frames: Vec<Value> = [0usize, 1, 65535, 65536, 131070, 131071, local::MAX_FRAME]
+        .iter()
+        .map(|&len| {
+            let frame: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+            let msgs = rtc::split(&frame);
+            let mut r = Reassembler::default();
+            let now = std::time::Instant::now();
+            let mut out = None;
+            for m in &msgs {
+                out = r.push(m, now).unwrap();
+            }
+            assert_eq!(out.unwrap(), frame);
+            let m: Vec<Value> = msgs
+                .iter()
+                .map(|m| json!({"flags": m[0], "len": m.len()}))
+                .collect();
+            json!({"len": len, "messages": m})
+        })
+        .collect();
+    let small: Vec<Value> = [&b""[..], b"\x01m1"]
+        .iter()
+        .map(|f| json!({"frame": hex(f), "messages": rtc::split(f).iter().map(|m| hex(m)).collect::<Vec<_>>()}))
+        .collect();
+    let invalid_sequences: Vec<Vec<String>> = [
+        vec![vec![0x00, 1]],
+        vec![vec![0x01, 1]],
+        vec![vec![0x06]],
+        vec![vec![0x82]],
+        vec![vec![]],
+        vec![vec![0x03, 1], vec![0x02, 2]],
+    ]
+    .iter()
+    .map(|seq| seq.iter().map(|m| hex(m)).collect())
+    .collect();
+    json!({
+        "ice": {"object": base, "json": ice.to_json()},
+        "candidates": candidates,
+        "invalid_ice": invalid_ice,
+        "invalid_candidates": invalid_candidates,
+        "classes": classes,
+        "fragments": {
+            "max_message": rtc::MAX_MESSAGE,
+            "flag_more": rtc::FLAG_MORE,
+            "flag_first": rtc::FLAG_FIRST,
+            "pattern": "byte i of a frame is i % 251",
+            "frames": frames,
+            "small": small,
+            "invalid_sequences": invalid_sequences,
+        },
+    })
+}
+
+/// Checks what only the file can say: the invalid inputs fail, the valid ones round-trip.
+fn check_rtc(v: &Value) {
+    let r = &v["rtc"];
+    let ice = Ice::from_value(&r["ice"]["object"]).unwrap();
+    assert_eq!(
+        Ice::parse(r["ice"]["json"].as_str().unwrap().as_bytes()).unwrap(),
+        ice
+    );
+    for c in r["candidates"].as_array().unwrap() {
+        let p = Candidate::parse(c["string"].as_str().unwrap()).unwrap();
+        assert_eq!(p.priority as u64, c["priority"].as_u64().unwrap());
+        assert_eq!(p.is_signaled_class(), c["signaled"].as_bool().unwrap());
+    }
+    for bad in r["invalid_ice"].as_array().unwrap() {
+        assert!(Ice::from_value(bad).is_err(), "{bad}");
+    }
+    for bad in r["invalid_candidates"].as_array().unwrap() {
+        assert!(Candidate::parse(bad.as_str().unwrap()).is_err(), "{bad}");
+    }
+    let now = std::time::Instant::now();
+    for seq in r["fragments"]["invalid_sequences"].as_array().unwrap() {
+        let mut re = Reassembler::default();
+        let res: Result<Vec<_>, _> = seq
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| {
+                re.push(
+                    &HEXLOWER.decode(m.as_str().unwrap().as_bytes()).unwrap(),
+                    now,
+                )
+            })
+            .collect();
+        assert!(res.is_err(), "{seq}");
+    }
+}
+
 /// Gateway objects (docs/spec/04-transport.md#canonical-forms). The binding's Ed25519
 /// signature is deterministic; the P-256 ones are checked with verify.
 fn push_vectors() -> Value {
@@ -422,6 +602,7 @@ fn build() -> Value {
         "sealed": sealed_vectors(),
         "local": local_vectors(),
         "push": push_vectors(),
+        "rtc": rtc_vectors(),
     })
 }
 
@@ -438,6 +619,7 @@ fn vectors_match_the_checked_in_file() {
         std::fs::read_to_string(PATH).expect("run with RCA_UPDATE_VECTORS=1 to create the vectors");
     let on_disk: Value = serde_json::from_str(&on_disk).unwrap();
     check_invalid_headers(&on_disk);
+    check_rtc(&on_disk);
     assert!(
         on_disk == built,
         "protocol/vectors/rca-1.json is out of date; rerun with RCA_UPDATE_VECTORS=1 and review the diff"

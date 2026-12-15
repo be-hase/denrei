@@ -89,6 +89,8 @@ A channel made with the pairing handshake ([06-security](06-security.md#pairing)
 
 `push` holds the device's push addresses ([04-transport](04-transport.md#push-addresses)), with the host signing key as `sender`: one for the app (`ios`), and one for its Live Activity push-to-start token (`ios-start`) when it has one. Addresses for the update tokens of individual Live Activities are sent when an activity starts ([08-notifications](08-notifications.md#live-activities)). It is empty while the app has no APNs token; the addresses then arrive later over a channel (`push.addresses`).
 
+The daemon acknowledges `pair` like any record, within about 1 s ([Records](#records)). Only a channel whose `m3` consumed the ticket gets that far, so during pairing the device takes the daemon's first authenticated record on a channel, this acknowledgement or `paired`, as the sign that this path won the ticket, and only then closes its attempts on the other path ([04-transport](04-transport.md#signaling)).
+
 The daemon checks that the id of `sign_key` is the `device_id` of the handshake and verifies `proof`, then waits for the user to compare the fingerprint words at the Mac (up to 5 min). Daemon → device:
 
 ```json

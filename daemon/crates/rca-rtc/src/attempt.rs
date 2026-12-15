@@ -1,0 +1,948 @@
+//! One attempt: its sockets, its gathering, one str0m session through the direct API, the
+//! datagram-layer bounds, fragmentation and the attempt's timers.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::io;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+use rca_proto::rtc::{self as wire, Candidate as Compact, CandidateType, Ice, Reassembler};
+use str0m::channel::{ChannelConfig, ChannelId, Reliability};
+use str0m::crypto::{self, Fingerprint};
+use str0m::net::{Protocol, Receive};
+use str0m::{Candidate, CandidateKind, IceConnectionState, IceCreds, Input, Output, RtcConfig};
+
+use crate::guard::{Budget, Guard, Verdict};
+use crate::net::{SendError, classify};
+use crate::stun::{self, TxId};
+use crate::worker::AttemptFlags;
+use crate::{AttemptId, Event, EventKind, Reason, Role};
+
+/// The data channel's label. It is negotiated out of band on SCTP stream id 0.
+pub const LABEL: &str = "rca/1";
+/// Both SCTP message limits.
+pub const MAX_MESSAGE_SIZE: u32 = 65536;
+/// SCTP's buffered amount is capped here...
+pub const MAX_BUFFERED: usize = 512 * 1024;
+/// ...and the channel's buffered-amount-low threshold set here.
+pub const LOW_THRESHOLD: usize = 256 * 1024;
+/// Frames queued on an attempt that SCTP hasn't taken yet, as on the local path.
+pub const SEND_QUEUE: usize = 256;
+/// Frames delivered and not yet consumed.
+pub const MAX_UNCONSUMED_FRAMES: usize = 256;
+pub const MAX_UNCONSUMED_BYTES: usize = 4 * 1024 * 1024;
+/// Gathering ends this long after `begin` at the latest.
+pub const GATHER_LIMIT: Duration = Duration::from_secs(2);
+/// The gatherer's retransmits, after the first request.
+const GATHER_RETRANSMITS: [Duration; 3] = [
+    Duration::from_millis(250),
+    Duration::from_millis(500),
+    Duration::from_millis(1000),
+];
+/// Server-reflexive mappings are refreshed this often while the device waits for the answer.
+pub const KEEPALIVE: Duration = Duration::from_secs(10);
+/// A path lost after open must be back within this.
+pub const RECONNECT_LIMIT: Duration = Duration::from_secs(10);
+/// Consecutive failed sends toward every destination that drop a socket.
+const MAX_SEND_FAILURES: u32 = 5;
+/// Candidates taken from the peer, and the pairs they may make.
+const MAX_REMOTE: usize = wire::MAX_CANDIDATES;
+const MAX_PAIRS: usize = crate::guard::MAX_PAIRS;
+const UFRAG_CHARS: usize = 8;
+const PWD_CHARS: usize = 24;
+
+/// A random string of ice-chars from the OS random source: 64 symbols, 6 bits each.
+fn ice_string(n: usize) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut b = vec![0u8; n];
+    getrandom::fill(&mut b).expect("the OS random source is available");
+    b.iter()
+        .map(|x| ALPHABET[(x & 63) as usize] as char)
+        .collect()
+}
+
+/// What an attempt needs from its worker for one step.
+pub(crate) struct Ctx<'a> {
+    pub now: Instant,
+    pub budget: &'a mut Budget,
+    pub out: &'a mut Vec<Event>,
+    pub registry: &'a mio::Registry,
+}
+
+pub(crate) struct Sock {
+    pub io: mio::net::UdpSocket,
+    pub token: mio::Token,
+    pub local: SocketAddr,
+    pub index: u32,
+    /// The mapping a STUN server reported, if it differs from `local`.
+    srflx: Option<SocketAddr>,
+    /// The server whose answer gave the mapping (the keepalive's destination).
+    srflx_server: Option<SocketAddr>,
+    answered: bool,
+    /// Server addresses of this socket's family, once resolved.
+    servers: Vec<SocketAddr>,
+    pub dns_pending: usize,
+    failures: HashMap<SocketAddr, u32>,
+    failed: HashSet<SocketAddr>,
+    pub dead: bool,
+}
+
+impl Sock {
+    pub fn new(io: mio::net::UdpSocket, token: mio::Token, index: u32) -> io::Result<Sock> {
+        let local = io.local_addr()?;
+        Ok(Sock {
+            io,
+            token,
+            local,
+            index,
+            srflx: None,
+            srflx_server: None,
+            answered: false,
+            servers: Vec::new(),
+            dns_pending: 0,
+            failures: HashMap::new(),
+            failed: HashSet::new(),
+            dead: false,
+        })
+    }
+
+    fn gathered(&self) -> bool {
+        self.dead || self.answered || (self.dns_pending == 0 && self.servers.is_empty())
+    }
+}
+
+/// One gatherer transaction.
+struct GatherTx {
+    sock: usize,
+    server: SocketAddr,
+    sent: usize,
+    next: Option<Instant>,
+}
+
+pub(crate) struct Attempt {
+    pub id: AttemptId,
+    role: Role,
+    pub flags: Arc<AttemptFlags>,
+    rtc: str0m::Rtc,
+    chan: Option<ChannelId>,
+    pub socks: Vec<Sock>,
+    guard: Guard,
+    allow_any_class: bool,
+    open_by: Instant,
+    rtc_timeout: Instant,
+    local_ice: (String, String, [u8; 32]),
+    remote: Vec<Compact>,
+    remote_applied: bool,
+    gather_until: Option<Instant>,
+    gather_tx: HashMap<TxId, GatherTx>,
+    keepalive_at: Option<Instant>,
+    disconnected_at: Option<Instant>,
+    reasm: Reassembler,
+    queue: VecDeque<Vec<u8>>,
+    offset: usize,
+    written: u64,
+    unconsumed: VecDeque<usize>,
+    unconsumed_bytes: usize,
+    last_dtls: Option<(SocketAddr, SocketAddr)>,
+    open: bool,
+    pub closed: bool,
+}
+
+/// Settings an attempt starts with.
+pub(crate) struct Setup {
+    pub id: AttemptId,
+    pub role: Role,
+    pub flags: Arc<AttemptFlags>,
+    pub open_by: Instant,
+    pub socks: Vec<Sock>,
+    pub allow_any_class: bool,
+    pub ice_controlling: bool,
+}
+
+impl Attempt {
+    pub fn new(s: Setup, now: Instant) -> Attempt {
+        let cert = crypto::from_feature_flags()
+            .dtls_provider
+            .generate_certificate()
+            .expect("certificate generation");
+        let creds = IceCreds {
+            ufrag: ice_string(UFRAG_CHARS),
+            pass: ice_string(PWD_CHARS),
+        };
+        let mut cfg = RtcConfig::new()
+            .set_crypto_provider(Arc::new(crypto::from_feature_flags()))
+            .set_local_ice_credentials(creds.clone())
+            .set_dtls_cert(cert)
+            .set_fingerprint_verification(true)
+            .set_sctp_max_message_size(MAX_MESSAGE_SIZE)
+            .set_sctp_max_buffered_amount(MAX_BUFFERED)
+            .clear_codecs();
+        cfg.set_initial_stun_rto(Duration::from_millis(250));
+        cfg.set_max_stun_rto(Duration::from_secs(3));
+        cfg.set_max_stun_retransmits(9);
+        let mut rtc = cfg.build(now);
+        let fp = rtc.direct_api().local_dtls_fingerprint().clone();
+        assert_eq!(fp.hash_func, "sha-256");
+        let fp: [u8; 32] = fp.bytes.as_slice().try_into().expect("32-byte SHA-256");
+        rtc.direct_api().set_ice_controlling(s.ice_controlling);
+        for sock in &s.socks {
+            if let Ok(c) = Candidate::host(sock.local, "udp") {
+                rtc.add_local_candidate(c);
+            }
+        }
+        Attempt {
+            id: s.id,
+            role: s.role,
+            flags: s.flags,
+            rtc,
+            chan: None,
+            socks: s.socks,
+            guard: Guard::new(s.allow_any_class),
+            allow_any_class: s.allow_any_class,
+            open_by: s.open_by,
+            rtc_timeout: now,
+            local_ice: (creds.ufrag, creds.pass, fp),
+            remote: Vec::new(),
+            remote_applied: false,
+            gather_until: Some(now + GATHER_LIMIT),
+            gather_tx: HashMap::new(),
+            keepalive_at: None,
+            disconnected_at: None,
+            reasm: Reassembler::default(),
+            queue: VecDeque::new(),
+            offset: 0,
+            written: 0,
+            unconsumed: VecDeque::new(),
+            unconsumed_bytes: 0,
+            last_dtls: None,
+            open: false,
+            closed: false,
+        }
+    }
+
+    fn emit(&self, ctx: &mut Ctx, kind: EventKind) {
+        ctx.out.push(Event {
+            attempt: self.id,
+            kind,
+        });
+    }
+
+    pub fn close(&mut self, ctx: &mut Ctx, reason: Reason, detail: impl Into<String>) {
+        if self.closed {
+            return;
+        }
+        self.closed = true;
+        // Tell the peer, best effort: SCTP shutdown and a DTLS close_notify, sent at once.
+        if self.open && self.rtc.close().is_ok() {
+            self.drain(ctx);
+        }
+        self.rtc.disconnect();
+        for s in &mut self.socks {
+            if !s.dead {
+                let _ = ctx.registry.deregister(&mut s.io);
+                s.dead = true;
+            }
+        }
+        self.emit(
+            ctx,
+            EventKind::Closed {
+                reason,
+                detail: detail.into(),
+            },
+        );
+    }
+
+    // Gathering.
+
+    /// Adds resolved STUN server addresses for a socket, and sends to them at once.
+    pub fn add_servers(&mut self, ctx: &mut Ctx, sock: usize, addrs: Vec<SocketAddr>) {
+        let Some(s) = self.socks.get_mut(sock) else {
+            return;
+        };
+        for a in addrs {
+            if a.is_ipv6() != s.local.is_ipv6() || s.servers.contains(&a) {
+                continue;
+            }
+            s.servers.push(a);
+            if self.gather_until.is_some() && !s.answered && !s.dead {
+                let txid = stun::random_txid();
+                self.gather_tx.insert(
+                    txid,
+                    GatherTx {
+                        sock,
+                        server: a,
+                        sent: 0,
+                        next: Some(ctx.now),
+                    },
+                );
+            }
+        }
+        self.gather_step(ctx);
+    }
+
+    pub fn dns_done(&mut self, ctx: &mut Ctx, sock: usize, addrs: Vec<SocketAddr>) {
+        if let Some(s) = self.socks.get_mut(sock) {
+            s.dns_pending = s.dns_pending.saturating_sub(1);
+        }
+        self.add_servers(ctx, sock, addrs);
+    }
+
+    /// Sends what is due and ends gathering when it is complete.
+    fn gather_step(&mut self, ctx: &mut Ctx) {
+        let now = ctx.now;
+        let mut due: Vec<(TxId, usize, SocketAddr)> = Vec::new();
+        for (id, tx) in self.gather_tx.iter_mut() {
+            if tx.next.is_some_and(|t| t <= now) {
+                due.push((*id, tx.sock, tx.server));
+                tx.next = GATHER_RETRANSMITS.get(tx.sent).map(|d| now + *d);
+                tx.sent += 1;
+            }
+        }
+        for (id, sock, server) in due {
+            self.send_stun(ctx, sock, server, &stun::binding_request(id));
+        }
+        let Some(until) = self.gather_until else {
+            return;
+        };
+        if now >= until || self.socks.iter().all(Sock::gathered) {
+            self.finish_gathering(ctx);
+        }
+    }
+
+    fn finish_gathering(&mut self, ctx: &mut Ctx) {
+        self.gather_until = None;
+        for tx in self.gather_tx.values_mut() {
+            tx.next = None;
+        }
+        let ice = Ice {
+            ufrag: self.local_ice.0.clone(),
+            pwd: self.local_ice.1.clone(),
+            fingerprint: self.local_ice.2,
+            candidates: self.local_candidates(),
+        };
+        debug_assert!(ice.validate().is_ok());
+        if self.role == Role::Device && !self.remote_applied {
+            self.keepalive_at = Some(ctx.now + KEEPALIVE);
+        }
+        self.emit(ctx, EventKind::Gathered(ice.to_json()));
+    }
+
+    /// `ice.c`: one candidate per address family first (the server-reflexive one if there is
+    /// one, otherwise the best global host one), then the others by priority, highest first.
+    fn local_candidates(&mut self) -> Vec<String> {
+        let mut all: Vec<Compact> = Vec::new();
+        for s in self.socks.iter().filter(|s| !s.dead) {
+            if (self.allow_any_class || wire::is_signaled_ip(s.local.ip()))
+                && let Some(c) = Candidate::host(s.local, "udp")
+                    .ok()
+                    .and_then(|c| compact(&c))
+            {
+                all.push(c);
+            }
+            if let Some(m) = s.srflx
+                && let Some(c) = Candidate::server_reflexive(m, s.local, "udp")
+                    .ok()
+                    .and_then(|c| compact(&c))
+            {
+                all.push(c);
+            }
+        }
+        all.sort_by_key(|c| std::cmp::Reverse(c.priority));
+        let mut first: Vec<Compact> = Vec::new();
+        for v6 in [false, true] {
+            let fam = |c: &&Compact| c.addr.is_ipv6() == v6;
+            let pick = all
+                .iter()
+                .filter(fam)
+                .find(|c| c.kind == CandidateType::Srflx)
+                .or_else(|| all.iter().find(fam));
+            if let Some(c) = pick {
+                first.push(c.clone());
+            }
+        }
+        let mut out: Vec<String> = first.iter().map(Compact::to_string).collect();
+        for c in &all {
+            if !first.contains(c) {
+                out.push(c.to_string());
+            }
+        }
+        out.truncate(wire::MAX_CANDIDATES);
+        out
+    }
+
+    /// A datagram for one of the gatherer's transactions. Returns false if it isn't one.
+    fn gatherer_input(
+        &mut self,
+        ctx: &mut Ctx,
+        sock: usize,
+        from: SocketAddr,
+        data: &[u8],
+    ) -> bool {
+        let Some((_, id)) = stun::header(data) else {
+            return false;
+        };
+        let Some(tx) = self.gather_tx.get(&id) else {
+            return false;
+        };
+        if tx.sock != sock || tx.server != from {
+            return true;
+        }
+        let Some(mapped) = stun::mapped_address(data, &id) else {
+            return true;
+        };
+        if !(self.allow_any_class || wire::is_signaled_ip(mapped.ip())) {
+            return true;
+        }
+        let s = &mut self.socks[sock];
+        if s.answered {
+            return true;
+        }
+        s.answered = true;
+        s.srflx_server = Some(from);
+        if mapped != s.local {
+            s.srflx = Some(mapped);
+            if let Ok(c) = Candidate::server_reflexive(mapped, s.local, "udp") {
+                self.rtc.add_local_candidate(c);
+            }
+        }
+        for tx in self.gather_tx.values_mut().filter(|t| t.sock == sock) {
+            tx.next = None;
+        }
+        self.gather_step(ctx);
+        true
+    }
+
+    fn send_keepalives(&mut self, ctx: &mut Ctx) {
+        let targets: Vec<(usize, SocketAddr)> = self
+            .socks
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| !s.dead && s.srflx.is_some())
+            .filter_map(|(i, s)| Some((i, s.srflx_server?)))
+            .collect();
+        for (sock, server) in targets {
+            let id = stun::random_txid();
+            self.gather_tx.insert(
+                id,
+                GatherTx {
+                    sock,
+                    server,
+                    sent: GATHER_RETRANSMITS.len() + 1,
+                    next: None,
+                },
+            );
+            self.send_stun(ctx, sock, server, &stun::binding_request(id));
+        }
+    }
+
+    // The peer's values.
+
+    pub fn apply_remote(&mut self, ctx: &mut Ctx, ice: Ice, open_by: Instant) {
+        self.open_by = self.open_by.min(open_by);
+        self.remote_applied = true;
+        self.keepalive_at = None;
+        let device = self.role == Role::Device;
+        let mut api = self.rtc.direct_api();
+        api.set_remote_ice_credentials(IceCreds {
+            ufrag: ice.ufrag.clone(),
+            pass: ice.pwd.clone(),
+        });
+        api.set_remote_fingerprint(Fingerprint {
+            hash_func: "sha-256".into(),
+            bytes: ice.fingerprint.to_vec(),
+        });
+        // The DTLS and SCTP roles follow the attempt's direction, whatever ICE decides.
+        if let Err(e) = api.start_dtls(device) {
+            return self.close(ctx, Reason::Internal, format!("starting DTLS: {e}"));
+        }
+        api.start_sctp(device);
+        let id = api.create_data_channel(ChannelConfig {
+            label: LABEL.into(),
+            ordered: true,
+            reliability: Reliability::Reliable,
+            negotiated: Some(0),
+            protocol: String::new(),
+        });
+        self.chan = Some(id);
+        let live = |v6: bool| {
+            self.socks
+                .iter()
+                .filter(|s| !s.dead && s.local.is_ipv6() == v6)
+                .count()
+        };
+        let (v4, v6) = (live(false), live(true));
+        let mut pairs = 0;
+        for c in ice
+            .usable_candidates(self.allow_any_class)
+            .into_iter()
+            .take(MAX_REMOTE)
+        {
+            let n = if c.addr.is_ipv6() { v6 } else { v4 };
+            if pairs + n > MAX_PAIRS {
+                break;
+            }
+            pairs += n;
+            let kind = match c.kind {
+                CandidateType::Host => CandidateKind::Host,
+                CandidateType::Srflx => CandidateKind::ServerReflexive,
+            };
+            self.rtc.add_remote_candidate(Candidate::from_parts(
+                c.foundation.clone(),
+                1,
+                Protocol::Udp,
+                c.priority,
+                c.addr,
+                kind,
+                None,
+                None,
+                None,
+            ));
+            self.remote.push(c);
+        }
+        self.drain(ctx);
+    }
+
+    // Driving str0m.
+
+    /// One datagram received on socket `sock`.
+    pub fn input(&mut self, ctx: &mut Ctx, sock: usize, from: SocketAddr, data: &[u8]) {
+        if self.closed || self.gatherer_input(ctx, sock, from, data) {
+            return;
+        }
+        let local = self.socks[sock].local;
+        if !self.guard.inbound(local, from, data) {
+            return;
+        }
+        let Ok(contents) = data.try_into() else {
+            return;
+        };
+        let r = self.rtc.handle_input(Input::Receive(
+            ctx.now,
+            Receive {
+                proto: Protocol::Udp,
+                source: from,
+                destination: local,
+                contents,
+            },
+        ));
+        match r {
+            Ok(()) => self.drain(ctx),
+            Err(e) => self.fail(ctx, e),
+        }
+    }
+
+    fn fail(&mut self, ctx: &mut Ctx, e: str0m::RtcError) {
+        let detail = e.to_string();
+        let reason = match &e {
+            str0m::RtcError::RemoteSdp(m) if m.contains("fingerprint") => Reason::Fingerprint,
+            _ => Reason::Protocol,
+        };
+        self.close(ctx, reason, detail);
+    }
+
+    /// Drains str0m's output until it returns a timeout.
+    pub(crate) fn drain(&mut self, ctx: &mut Ctx) {
+        loop {
+            match self.rtc.poll_output() {
+                Ok(Output::Timeout(t)) => {
+                    self.rtc_timeout = t;
+                    return;
+                }
+                Ok(Output::Transmit(t)) => {
+                    self.transmit(ctx, t.source, t.destination, &t.contents);
+                }
+                Ok(Output::Event(e)) => {
+                    if !self.closed {
+                        self.on_event(ctx, e);
+                    }
+                }
+                Err(e) => {
+                    if !self.closed {
+                        self.fail(ctx, e);
+                    }
+                    return;
+                }
+            }
+            if !self.rtc.is_alive() {
+                return;
+            }
+        }
+    }
+
+    fn transmit(&mut self, ctx: &mut Ctx, src: SocketAddr, dst: SocketAddr, data: &[u8]) {
+        let Some(i) = self.socks.iter().position(|s| s.local == src && !s.dead) else {
+            return;
+        };
+        if self.socks[i].failed.contains(&dst) {
+            return;
+        }
+        match self.guard.outbound(src, dst, data, ctx.now, ctx.budget) {
+            Verdict::Send => {}
+            Verdict::Drop(_) => return,
+            Verdict::TooManyPairs => {
+                return self.close(ctx, Reason::Protocol, "more than 16 candidate pairs");
+            }
+        }
+        if stun::header(data).is_none() && stun::is_dtls(data) {
+            self.last_dtls = Some((src, dst));
+        }
+        self.send_raw(ctx, i, dst, data);
+    }
+
+    /// The gatherer's own requests: under the budget, not str0m's pairs.
+    fn send_stun(&mut self, ctx: &mut Ctx, sock: usize, to: SocketAddr, data: &[u8]) {
+        if self.socks[sock].dead || !ctx.budget.allow(to.ip(), ctx.now) {
+            return;
+        }
+        self.send_raw(ctx, sock, to, data);
+    }
+
+    fn send_raw(&mut self, ctx: &mut Ctx, i: usize, to: SocketAddr, data: &[u8]) {
+        let s = &mut self.socks[i];
+        match s.io.send_to(data, to) {
+            Ok(_) => {
+                s.failures.insert(to, 0);
+            }
+            Err(e) => {
+                let kind = classify(&e);
+                if kind == SendError::Socket {
+                    return self.drop_socket(ctx, i, &e.to_string());
+                }
+                *s.failures.entry(to).or_insert(0) += 1;
+                if kind == SendError::Destination {
+                    s.failed.insert(to);
+                }
+                if s.failures.values().all(|&n| n >= MAX_SEND_FAILURES) {
+                    self.drop_socket(ctx, i, &e.to_string());
+                }
+            }
+        }
+    }
+
+    /// Drops a socket and its candidates; the others carry on.
+    pub fn drop_socket(&mut self, ctx: &mut Ctx, i: usize, why: &str) {
+        let s = &mut self.socks[i];
+        if s.dead {
+            return;
+        }
+        s.dead = true;
+        let _ = ctx.registry.deregister(&mut s.io);
+        let local = s.local;
+        let srflx = s.srflx;
+        let mut api = self.rtc.direct_api();
+        if let Ok(c) = Candidate::host(local, "udp") {
+            api.invalidate_candidate(&c);
+        }
+        if let Some(m) = srflx
+            && let Ok(c) = Candidate::server_reflexive(m, local, "udp")
+        {
+            api.invalidate_candidate(&c);
+        }
+        if self.socks.iter().all(|s| s.dead) {
+            self.close(
+                ctx,
+                Reason::NoCandidates,
+                format!("no usable local socket ({why})"),
+            );
+        } else if self.gather_until.is_some() {
+            self.gather_step(ctx);
+        }
+    }
+
+    fn on_event(&mut self, ctx: &mut Ctx, e: str0m::Event) {
+        use str0m::Event as E;
+        match e {
+            E::IceConnectionStateChange(s) => match s {
+                IceConnectionState::Connected | IceConnectionState::Completed => {
+                    self.disconnected_at = None;
+                }
+                IceConnectionState::Disconnected if self.open => {
+                    self.disconnected_at.get_or_insert(ctx.now);
+                }
+                _ => {}
+            },
+            E::ChannelOpen(id, _) if Some(id) == self.chan => {
+                if let Some(mut ch) = self.rtc.channel(id) {
+                    ch.set_buffered_amount_low_threshold(LOW_THRESHOLD);
+                }
+                self.open = true;
+                self.guard.open = true;
+                self.keepalive_at = None;
+                self.flags.open.store(true, Ordering::Release);
+                let path = self.path();
+                self.emit(ctx, EventKind::Open(path));
+            }
+            E::ChannelData(d) if Some(d.id) == self.chan => self.on_message(ctx, &d.data),
+            E::ChannelBufferedAmountLow(id) if Some(id) == self.chan => self.flush(ctx),
+            E::ChannelClose(id) if Some(id) == self.chan => {
+                self.close(ctx, Reason::PeerClosed, "the peer closed the channel");
+            }
+            E::Closed => self.close(ctx, Reason::PeerClosed, "the peer closed the session"),
+            _ => {}
+        }
+    }
+
+    /// The selected pair, as DTLS uses it.
+    fn path(&self) -> String {
+        let Some((l, r)) = self.last_dtls else {
+            return String::new();
+        };
+        let mut local = format!("host {l}");
+        if let Some(m) = self
+            .socks
+            .iter()
+            .find(|s| s.local == l)
+            .and_then(|s| s.srflx)
+        {
+            local.push_str(&format!(" (srflx {m})"));
+        }
+        let kind = self
+            .remote
+            .iter()
+            .find(|c| c.addr == r)
+            .map_or("prflx", |c| c.kind.as_str());
+        format!("{local} -> {kind} {r}")
+    }
+
+    // Frames.
+
+    fn on_message(&mut self, ctx: &mut Ctx, data: &[u8]) {
+        match self.reasm.push(data, ctx.now) {
+            Err(e) => self.close(ctx, Reason::Protocol, e.to_string()),
+            Ok(None) => {}
+            Ok(Some(frame)) => {
+                if self.unconsumed.len() >= MAX_UNCONSUMED_FRAMES
+                    || self.unconsumed_bytes + frame.len() > MAX_UNCONSUMED_BYTES
+                {
+                    return self.close(
+                        ctx,
+                        Reason::Flooding,
+                        "the peer sent more than the caller consumed",
+                    );
+                }
+                self.unconsumed.push_back(frame.len());
+                self.unconsumed_bytes += frame.len();
+                self.emit(ctx, EventKind::Frame(frame));
+            }
+        }
+    }
+
+    pub fn consumed(&mut self, n: u32) {
+        for _ in 0..n {
+            match self.unconsumed.pop_front() {
+                Some(len) => self.unconsumed_bytes -= len,
+                None => break,
+            }
+        }
+    }
+
+    pub fn send(&mut self, ctx: &mut Ctx, frame: Vec<u8>) {
+        if self.closed || !self.open {
+            return;
+        }
+        if self.queue.len() >= SEND_QUEUE {
+            return self.close(ctx, Reason::SendQueueFull, "the send queue is full");
+        }
+        self.queue.push_back(frame);
+        self.flush(ctx);
+    }
+
+    /// Hands queued frames to SCTP one message at a time, from the current offset.
+    fn flush(&mut self, ctx: &mut Ctx) {
+        let Some(id) = self.chan.filter(|_| self.open && !self.closed) else {
+            return;
+        };
+        let before = self.written;
+        let mut error = None;
+        'frames: while let Some(frame) = self.queue.front() {
+            loop {
+                let (msg, next) = wire::message_at(frame, self.offset);
+                let Some(mut ch) = self.rtc.channel(id) else {
+                    error = Some("the channel is gone".to_string());
+                    break 'frames;
+                };
+                match ch.write(true, &msg) {
+                    Ok(true) => {}
+                    Ok(false) => break 'frames,
+                    Err(e) => {
+                        error = Some(e.to_string());
+                        break 'frames;
+                    }
+                }
+                if next == frame.len() {
+                    self.queue.pop_front();
+                    self.offset = 0;
+                    self.written += 1;
+                    break;
+                }
+                self.offset = next;
+            }
+        }
+        if let Some(e) = error {
+            return self.close(ctx, Reason::Protocol, e);
+        }
+        self.drain(ctx);
+        if self.written != before && !self.closed {
+            self.emit(ctx, EventKind::Written(self.written));
+        }
+    }
+
+    // Timers.
+
+    pub fn deadline(&self) -> Instant {
+        let mut d = self.rtc_timeout;
+        let mut at = |t: Option<Instant>| {
+            if let Some(t) = t {
+                d = d.min(t);
+            }
+        };
+        at((!self.open).then_some(self.open_by));
+        at(self.gather_until);
+        at(self.gather_tx.values().filter_map(|t| t.next).min());
+        at(self.keepalive_at);
+        at(self.disconnected_at.map(|t| t + RECONNECT_LIMIT));
+        at(self.reasm.deadline());
+        d
+    }
+
+    pub fn on_timeout(&mut self, ctx: &mut Ctx) {
+        let now = ctx.now;
+        if !self.open && now >= self.open_by {
+            let detail = self.not_connected_detail();
+            return self.close(ctx, Reason::NotConnected, detail);
+        }
+        if self
+            .disconnected_at
+            .is_some_and(|t| now >= t + RECONNECT_LIMIT)
+        {
+            return self.close(
+                ctx,
+                Reason::Disconnected,
+                "the path didn't come back within 10 s",
+            );
+        }
+        if self.reasm.check(now).is_err() {
+            return self.close(
+                ctx,
+                Reason::Protocol,
+                "a frame was left unfinished for 10 s",
+            );
+        }
+        if self.gather_until.is_some() || self.gather_tx.values().any(|t| t.next.is_some()) {
+            self.gather_step(ctx);
+        }
+        if self.keepalive_at.is_some_and(|t| now >= t) {
+            self.keepalive_at = Some(now + KEEPALIVE);
+            self.send_keepalives(ctx);
+        }
+        if now >= self.rtc_timeout && !self.closed {
+            match self.rtc.handle_input(Input::Timeout(now)) {
+                Ok(()) => self.drain(ctx),
+                Err(e) => self.fail(ctx, e),
+            }
+        }
+    }
+
+    fn not_connected_detail(&self) -> String {
+        if !self.remote_applied {
+            return "the peer's candidates never arrived".into();
+        }
+        let ours = |v6: bool| {
+            self.socks
+                .iter()
+                .any(|s| !s.dead && s.local.is_ipv6() == v6)
+        };
+        let theirs = |v6: bool| self.remote.iter().any(|c| c.addr.is_ipv6() == v6);
+        if !(ours(false) && theirs(false)) && !(ours(true) && theirs(true)) {
+            return "the two sides have no address family in common".into();
+        }
+        if !self.guard.answered {
+            return "no candidate pair answered".into();
+        }
+        "a candidate pair answered, but DTLS or SCTP didn't finish".into()
+    }
+
+    #[cfg(test)]
+    pub fn test_rtc(&mut self) -> (&mut str0m::Rtc, Option<ChannelId>) {
+        (&mut self.rtc, self.chan)
+    }
+
+    #[cfg(test)]
+    pub fn test_keepalive_due(&self) -> Option<Instant> {
+        self.keepalive_at
+    }
+
+    #[cfg(test)]
+    pub fn test_event(&mut self, ctx: &mut Ctx, e: str0m::Event) {
+        self.on_event(ctx, e);
+    }
+
+    #[cfg(test)]
+    pub fn test_guard_mut(&mut self) -> &mut Guard {
+        &mut self.guard
+    }
+}
+
+/// The compact form of a str0m candidate: its foundation and priority as str0m computes them.
+fn compact(c: &Candidate) -> Option<Compact> {
+    let sdp = c.to_sdp_string();
+    let foundation = sdp
+        .strip_prefix("candidate:")?
+        .split(' ')
+        .next()?
+        .to_owned();
+    let kind = match c.kind() {
+        CandidateKind::Host => CandidateType::Host,
+        CandidateKind::ServerReflexive => CandidateType::Srflx,
+        _ => return None,
+    };
+    let out = Compact {
+        foundation,
+        component: 1,
+        priority: c.prio(),
+        addr: c.addr(),
+        kind,
+    };
+    Compact::parse(&out.to_string()).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sctp_cap_and_threshold_invariant() {
+        // A refusal is always followed by a crossing below the threshold.
+        assert!(MAX_BUFFERED - LOW_THRESHOLD > MAX_MESSAGE_SIZE as usize);
+        assert_eq!(MAX_MESSAGE_SIZE as usize, wire::MAX_MESSAGE);
+    }
+
+    #[test]
+    fn credentials_are_random_ice_chars_within_limits() {
+        let a = ice_string(UFRAG_CHARS);
+        let b = ice_string(PWD_CHARS);
+        assert!(wire::UFRAG_LEN.contains(&a.len()) && wire::PWD_LEN.contains(&b.len()));
+        assert!(a.bytes().chain(b.bytes()).all(wire::is_ice_char));
+        assert_ne!(ice_string(PWD_CHARS), b);
+    }
+
+    #[test]
+    fn compact_candidates() {
+        let h = Candidate::host("8.8.8.8:5000".parse().unwrap(), "udp").unwrap();
+        let c = compact(&h).unwrap();
+        assert_eq!(c.kind, CandidateType::Host);
+        assert_eq!(c.priority, h.prio());
+        let r = Candidate::server_reflexive(
+            "8.8.4.4:6000".parse().unwrap(),
+            "192.168.1.2:5000".parse().unwrap(),
+            "udp",
+        )
+        .unwrap();
+        let c = compact(&r).unwrap();
+        // No related address: a private base never appears in signaling.
+        assert_eq!(c.to_string().split(' ').count(), 6);
+        assert!(c.to_string().ends_with(" 8.8.4.4 6000 srflx"));
+    }
+}

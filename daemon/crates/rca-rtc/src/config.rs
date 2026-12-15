@@ -1,0 +1,125 @@
+//! Instance configuration: the STUN servers and the interface settings. The C ABI takes it as
+//! JSON; nothing in it comes from a signaling message.
+
+use serde::Deserialize;
+
+pub const DEFAULT_STUN: &str = "stun:stun.cloudflare.com:3478";
+const DEFAULT_STUN_PORT: u16 = 3478;
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    /// STUN servers as `stun:host[:port]`. Empty leaves only host candidates.
+    pub stun: Vec<StunServer>,
+    /// Interfaces to use instead of the default selection, by name, in order.
+    pub interfaces: Option<Vec<String>>,
+    #[cfg(test)]
+    pub(crate) test: TestOptions,
+}
+
+/// Settings for tests that no configuration file or message can set.
+#[cfg(test)]
+#[derive(Debug, Clone, Default)]
+pub(crate) struct TestOptions {
+    /// Accept, signal and pair candidates of every class, and loopback interfaces.
+    pub allow_unsignaled_classes_for_tests: bool,
+    /// Override the ICE role the attempt starts with.
+    pub ice_controlling: Option<bool>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            stun: vec![StunServer::parse(DEFAULT_STUN).expect("valid default")],
+            interfaces: None,
+            #[cfg(test)]
+            test: TestOptions::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StunServer {
+    pub host: String,
+    pub port: u16,
+}
+
+impl StunServer {
+    pub fn parse(s: &str) -> Option<StunServer> {
+        let rest = s.strip_prefix("stun:")?;
+        let (host, port) = if let Some(r) = rest.strip_prefix('[') {
+            let (h, tail) = r.split_once(']')?;
+            let port = match tail {
+                "" => DEFAULT_STUN_PORT,
+                t => t.strip_prefix(':')?.parse().ok()?,
+            };
+            (h.to_owned(), port)
+        } else {
+            match rest.rsplit_once(':') {
+                Some((h, p)) if !h.contains(':') => (h.to_owned(), p.parse().ok()?),
+                Some(_) => return None,
+                None => (rest.to_owned(), DEFAULT_STUN_PORT),
+            }
+        };
+        if host.is_empty() || port == 0 || host.len() > 253 {
+            return None;
+        }
+        Some(StunServer { host, port })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Wire {
+    #[serde(default)]
+    stun: Option<Vec<String>>,
+    #[serde(default)]
+    interfaces: Option<Vec<String>>,
+}
+
+impl Config {
+    /// `{"stun": ["stun:host:port", ...], "interfaces": ["en0", ...]}`, both optional.
+    pub fn from_json(json: &[u8]) -> Result<Config, String> {
+        let w: Wire = serde_json::from_slice(json).map_err(|e| e.to_string())?;
+        let mut c = Config::default();
+        if let Some(list) = w.stun {
+            c.stun = list
+                .iter()
+                .map(|s| StunServer::parse(s).ok_or_else(|| format!("bad STUN server {s:?}")))
+                .collect::<Result<_, _>>()?;
+        }
+        c.interfaces = w.interfaces;
+        Ok(c)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stun_servers() {
+        let p = |s| StunServer::parse(s).map(|x| (x.host, x.port));
+        assert_eq!(p("stun:example.com"), Some(("example.com".into(), 3478)));
+        assert_eq!(
+            p("stun:example.com:19302"),
+            Some(("example.com".into(), 19302))
+        );
+        assert_eq!(p("stun:[2001:db8::1]:5"), Some(("2001:db8::1".into(), 5)));
+        assert_eq!(p("stun:[2001:db8::1]"), Some(("2001:db8::1".into(), 3478)));
+        assert_eq!(p("stun:2001:db8::1"), None);
+        assert_eq!(p("turn:example.com"), None);
+        assert_eq!(p("stun:"), None);
+        assert_eq!(p("stun:a:0"), None);
+    }
+
+    #[test]
+    fn json() {
+        let c = Config::from_json(br#"{}"#).unwrap();
+        assert_eq!(c.stun.len(), 1);
+        let c = Config::from_json(br#"{"stun": [], "interfaces": ["en0"]}"#).unwrap();
+        assert!(c.stun.is_empty());
+        assert_eq!(c.interfaces, Some(vec!["en0".into()]));
+        assert!(Config::from_json(br#"{"allow_unsignaled_classes_for_tests": true}"#).is_err());
+        assert!(Config::from_json(br#"{"stun": ["x"]}"#).is_err());
+    }
+}

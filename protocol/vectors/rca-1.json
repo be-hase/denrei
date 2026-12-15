@@ -220,6 +220,410 @@
     },
     "request_json": "{\"address_sig\":\"bhDnkGPLYgmDOqqUU-BqnQ7TMyedK0wgg9uUUSbnhW6ToCKoJ9dPiAUV-flnfg_hNRM4T3umcjDrNma7KszdxQ\",\"id\":\"8X-Sgsb62EybMnSW82jELQ\",\"kind\":\"sealed\",\"urgent\":true,\"from\":\"ykbjkeoztnf3kcbggijz4qhgjm\",\"expires\":1765700600,\"payload\":\"c2VhbGVkIG1lc3NhZ2U\"}"
   },
+  "rtc": {
+    "candidates": [
+      {
+        "component": 1,
+        "foundation": "3854125057",
+        "ip": "8.8.4.4",
+        "port": 61000,
+        "priority": 1694498815,
+        "signaled": true,
+        "string": "3854125057 1 1694498815 8.8.4.4 61000 srflx",
+        "type": "srflx"
+      },
+      {
+        "component": 1,
+        "foundation": "2191467233",
+        "ip": "2606:4700:4700::1111",
+        "port": 50001,
+        "priority": 1694498815,
+        "signaled": true,
+        "string": "2191467233 1 1694498815 2606:4700:4700::1111 50001 host",
+        "type": "host"
+      },
+      {
+        "component": 1,
+        "foundation": "1052453380",
+        "ip": "8.8.8.8",
+        "port": 50000,
+        "priority": 2130706431,
+        "signaled": true,
+        "string": "1052453380 1 2130706431 8.8.8.8 50000 host",
+        "type": "host"
+      },
+      {
+        "component": 1,
+        "foundation": "7",
+        "ip": "192.168.1.20",
+        "port": 50000,
+        "priority": 2130706431,
+        "signaled": false,
+        "string": "7 1 2130706431 192.168.1.20 50000 host",
+        "type": "host"
+      }
+    ],
+    "classes": [
+      {
+        "ip": "8.8.8.8",
+        "signaled": true
+      },
+      {
+        "ip": "100.128.0.1",
+        "signaled": true
+      },
+      {
+        "ip": "2606:4700:4700::1111",
+        "signaled": true
+      },
+      {
+        "ip": "10.0.0.1",
+        "signaled": false
+      },
+      {
+        "ip": "172.16.0.1",
+        "signaled": false
+      },
+      {
+        "ip": "192.168.0.1",
+        "signaled": false
+      },
+      {
+        "ip": "100.64.0.1",
+        "signaled": false
+      },
+      {
+        "ip": "127.0.0.1",
+        "signaled": false
+      },
+      {
+        "ip": "169.254.0.1",
+        "signaled": false
+      },
+      {
+        "ip": "0.0.0.0",
+        "signaled": false
+      },
+      {
+        "ip": "255.255.255.255",
+        "signaled": false
+      },
+      {
+        "ip": "224.0.0.1",
+        "signaled": false
+      },
+      {
+        "ip": "192.0.2.1",
+        "signaled": false
+      },
+      {
+        "ip": "::1",
+        "signaled": false
+      },
+      {
+        "ip": "::ffff:8.8.8.8",
+        "signaled": false
+      },
+      {
+        "ip": "fd00::1",
+        "signaled": false
+      },
+      {
+        "ip": "fe80::1",
+        "signaled": false
+      },
+      {
+        "ip": "ff02::1",
+        "signaled": false
+      },
+      {
+        "ip": "2001:db8::1",
+        "signaled": false
+      }
+    ],
+    "fragments": {
+      "flag_first": 2,
+      "flag_more": 1,
+      "frames": [
+        {
+          "len": 0,
+          "messages": [
+            {
+              "flags": 2,
+              "len": 1
+            }
+          ]
+        },
+        {
+          "len": 1,
+          "messages": [
+            {
+              "flags": 2,
+              "len": 2
+            }
+          ]
+        },
+        {
+          "len": 65535,
+          "messages": [
+            {
+              "flags": 2,
+              "len": 65536
+            }
+          ]
+        },
+        {
+          "len": 65536,
+          "messages": [
+            {
+              "flags": 3,
+              "len": 65536
+            },
+            {
+              "flags": 0,
+              "len": 2
+            }
+          ]
+        },
+        {
+          "len": 131070,
+          "messages": [
+            {
+              "flags": 3,
+              "len": 65536
+            },
+            {
+              "flags": 0,
+              "len": 65536
+            }
+          ]
+        },
+        {
+          "len": 131071,
+          "messages": [
+            {
+              "flags": 3,
+              "len": 65536
+            },
+            {
+              "flags": 1,
+              "len": 65536
+            },
+            {
+              "flags": 0,
+              "len": 2
+            }
+          ]
+        },
+        {
+          "len": 524288,
+          "messages": [
+            {
+              "flags": 3,
+              "len": 65536
+            },
+            {
+              "flags": 1,
+              "len": 65536
+            },
+            {
+              "flags": 1,
+              "len": 65536
+            },
+            {
+              "flags": 1,
+              "len": 65536
+            },
+            {
+              "flags": 1,
+              "len": 65536
+            },
+            {
+              "flags": 1,
+              "len": 65536
+            },
+            {
+              "flags": 1,
+              "len": 65536
+            },
+            {
+              "flags": 1,
+              "len": 65536
+            },
+            {
+              "flags": 0,
+              "len": 9
+            }
+          ]
+        }
+      ],
+      "invalid_sequences": [
+        [
+          "0001"
+        ],
+        [
+          "0101"
+        ],
+        [
+          "06"
+        ],
+        [
+          "82"
+        ],
+        [
+          ""
+        ],
+        [
+          "0301",
+          "0202"
+        ]
+      ],
+      "max_message": 65536,
+      "pattern": "byte i of a frame is i % 251",
+      "small": [
+        {
+          "frame": "",
+          "messages": [
+            "02"
+          ]
+        },
+        {
+          "frame": "016d31",
+          "messages": [
+            "02016d31"
+          ]
+        }
+      ]
+    },
+    "ice": {
+      "json": "{\"c\":[\"3854125057 1 1694498815 8.8.4.4 61000 srflx\",\"2191467233 1 1694498815 2606:4700:4700::1111 50001 host\",\"1052453380 1 2130706431 8.8.8.8 50000 host\"],\"fp\":\"ruqXQ7l8-Y1dcwCPGmwKj5OrnZBYeXvoYBsNMjyr6ks\",\"p\":\"zYxW+/0987abcdefghijKLmn\",\"u\":\"aBcD1234\"}",
+      "object": {
+        "c": [
+          "3854125057 1 1694498815 8.8.4.4 61000 srflx",
+          "2191467233 1 1694498815 2606:4700:4700::1111 50001 host",
+          "1052453380 1 2130706431 8.8.8.8 50000 host"
+        ],
+        "fp": "ruqXQ7l8-Y1dcwCPGmwKj5OrnZBYeXvoYBsNMjyr6ks",
+        "p": "zYxW+/0987abcdefghijKLmn",
+        "u": "aBcD1234"
+      }
+    },
+    "invalid_candidates": [
+      "1 1 1 8.8.8.8 1",
+      "1 1 1 8.8.8.8 1 host 0.0.0.0 0",
+      "1 2 1 8.8.8.8 1 host",
+      "1 1 0 8.8.8.8 1 host",
+      "1 1 4294967296 8.8.8.8 1 host",
+      "1 1 01 8.8.8.8 1 host",
+      "1 1 1 8.8.8.8 0 host",
+      "1 1 1 8.8.8.8 65536 host",
+      "1 1 1 8.8.8.8 1 prflx",
+      "1 1 1 fe80::1%en0 1 host",
+      "1 1 1 example.com 1 host",
+      "a_b 1 1 8.8.8.8 1 host"
+    ],
+    "invalid_ice": [
+      {
+        "c": [
+          "3854125057 1 1694498815 8.8.4.4 61000 srflx",
+          "2191467233 1 1694498815 2606:4700:4700::1111 50001 host",
+          "1052453380 1 2130706431 8.8.8.8 50000 host"
+        ],
+        "fp": "ruqXQ7l8-Y1dcwCPGmwKj5OrnZBYeXvoYBsNMjyr6ks",
+        "p": "zYxW+/0987abcdefghijKLmn",
+        "u": "abc"
+      },
+      {
+        "c": [
+          "3854125057 1 1694498815 8.8.4.4 61000 srflx",
+          "2191467233 1 1694498815 2606:4700:4700::1111 50001 host",
+          "1052453380 1 2130706431 8.8.8.8 50000 host"
+        ],
+        "fp": "ruqXQ7l8-Y1dcwCPGmwKj5OrnZBYeXvoYBsNMjyr6ks",
+        "p": "zYxW+/0987abcdefghijKLmn",
+        "u": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      {
+        "c": [
+          "3854125057 1 1694498815 8.8.4.4 61000 srflx",
+          "2191467233 1 1694498815 2606:4700:4700::1111 50001 host",
+          "1052453380 1 2130706431 8.8.8.8 50000 host"
+        ],
+        "fp": "ruqXQ7l8-Y1dcwCPGmwKj5OrnZBYeXvoYBsNMjyr6ks",
+        "p": "zYxW+/0987abcdefghijKLmn",
+        "u": "abc-"
+      },
+      {
+        "c": [
+          "3854125057 1 1694498815 8.8.4.4 61000 srflx",
+          "2191467233 1 1694498815 2606:4700:4700::1111 50001 host",
+          "1052453380 1 2130706431 8.8.8.8 50000 host"
+        ],
+        "fp": "ruqXQ7l8-Y1dcwCPGmwKj5OrnZBYeXvoYBsNMjyr6ks",
+        "p": "aaaaaaaaaaaaaaaaaaaaa",
+        "u": "aBcD1234"
+      },
+      {
+        "c": [
+          "3854125057 1 1694498815 8.8.4.4 61000 srflx",
+          "2191467233 1 1694498815 2606:4700:4700::1111 50001 host",
+          "1052453380 1 2130706431 8.8.8.8 50000 host"
+        ],
+        "fp": "ruqXQ7l8-Y1dcwCPGmwKj5OrnZBYeXvoYBsNMjyr6ks",
+        "p": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "u": "aBcD1234"
+      },
+      {
+        "c": [
+          "3854125057 1 1694498815 8.8.4.4 61000 srflx",
+          "2191467233 1 1694498815 2606:4700:4700::1111 50001 host",
+          "1052453380 1 2130706431 8.8.8.8 50000 host"
+        ],
+        "fp": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "p": "zYxW+/0987abcdefghijKLmn",
+        "u": "aBcD1234"
+      },
+      {
+        "c": [
+          "3854125057 1 1694498815 8.8.4.4 61000 srflx",
+          "2191467233 1 1694498815 2606:4700:4700::1111 50001 host",
+          "1052453380 1 2130706431 8.8.8.8 50000 host"
+        ],
+        "fp": "0000000000000000000000000000000000000000000000000000000000000000",
+        "p": "zYxW+/0987abcdefghijKLmn",
+        "u": "aBcD1234"
+      },
+      {
+        "c": [
+          "1 1 1 8.8.8.8 1 host",
+          "1 1 1 8.8.8.8 1 host",
+          "1 1 1 8.8.8.8 1 host",
+          "1 1 1 8.8.8.8 1 host",
+          "1 1 1 8.8.8.8 1 host",
+          "1 1 1 8.8.8.8 1 host",
+          "1 1 1 8.8.8.8 1 host",
+          "1 1 1 8.8.8.8 1 host",
+          "1 1 1 8.8.8.8 1 host"
+        ],
+        "fp": "ruqXQ7l8-Y1dcwCPGmwKj5OrnZBYeXvoYBsNMjyr6ks",
+        "p": "zYxW+/0987abcdefghijKLmn",
+        "u": "aBcD1234"
+      },
+      {
+        "c": [
+          "1 1 1 8.8.8.8 1 relay"
+        ],
+        "fp": "ruqXQ7l8-Y1dcwCPGmwKj5OrnZBYeXvoYBsNMjyr6ks",
+        "p": "zYxW+/0987abcdefghijKLmn",
+        "u": "aBcD1234"
+      },
+      {
+        "c": [],
+        "p": "zYxW+/0987abcdefghijKLmn",
+        "u": "aBcD1234"
+      }
+    ]
+  },
   "sealed": [
     {
       "info": "7263612d7365616c65642f317ee76b609db46eaff2bc2458404cc033c2829511d99b4bb5082632139e40e64b",

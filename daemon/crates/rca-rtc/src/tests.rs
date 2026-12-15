@@ -1,0 +1,668 @@
+//! Attempts end to end: two instances in one process on the loopback interface, which only a
+//! test configuration can enable.
+
+use std::collections::VecDeque;
+use std::net::{SocketAddr, UdpSocket};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
+
+use rca_proto::rtc::{FLAG_FIRST, Ice};
+
+use crate::config::TestOptions;
+use crate::guard::{BUDGET_PER_MINUTE, Dropped, Verdict};
+use crate::{AttemptId, Config, Error, Event, EventKind, Reason, Role, Rtc};
+
+const WAIT: Duration = Duration::from_secs(10);
+
+pub(crate) fn test_config() -> Config {
+    Config {
+        stun: Vec::new(),
+        interfaces: Some(vec!["lo0".into()]),
+        test: TestOptions {
+            allow_unsignaled_classes_for_tests: true,
+            ice_controlling: None,
+        },
+    }
+}
+
+pub(crate) struct Side {
+    pub rtc: Rtc,
+    rx: Receiver<Event>,
+    held: VecDeque<Event>,
+    timeout: Duration,
+}
+
+impl Side {
+    pub fn new(config: Config) -> Side {
+        let (rtc, rx) = Rtc::new(config).unwrap();
+        Side {
+            rtc,
+            rx,
+            held: VecDeque::new(),
+            timeout: WAIT,
+        }
+    }
+
+    /// The next event for `attempt` that `pick` accepts. Other events are kept for later
+    /// waits, in order; a `closed` nobody waits for fails the test.
+    #[track_caller]
+    pub fn wait<T>(
+        &mut self,
+        attempt: AttemptId,
+        mut pick: impl FnMut(&EventKind) -> Option<T>,
+    ) -> T {
+        let deadline = Instant::now() + self.timeout;
+        if let Some(pos) = self
+            .held
+            .iter()
+            .position(|e| e.attempt == attempt && pick(&e.kind).is_some())
+        {
+            let e = self.held.remove(pos).unwrap();
+            return pick(&e.kind).unwrap();
+        }
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.rx.recv_timeout(left) {
+                Ok(e) if e.attempt == attempt => {
+                    if let Some(t) = pick(&e.kind) {
+                        return t;
+                    }
+                    if let EventKind::Closed { reason, detail } = &e.kind {
+                        panic!("attempt {attempt} closed early: {reason:?} {detail}");
+                    }
+                    self.held.push_back(e);
+                }
+                Ok(e) => self.held.push_back(e),
+                Err(RecvTimeoutError::Timeout) => {
+                    let held: Vec<String> = self
+                        .held
+                        .iter()
+                        .map(|e| match &e.kind {
+                            EventKind::Frame(f) => format!("{} frame {}", e.attempt, f.len()),
+                            k => format!("{} {k:?}", e.attempt),
+                        })
+                        .collect();
+                    panic!("timed out waiting on {attempt}; held: {held:?}")
+                }
+                Err(RecvTimeoutError::Disconnected) => panic!("instance gone"),
+            }
+        }
+    }
+
+    #[track_caller]
+    pub fn gathered(&mut self, a: AttemptId) -> Ice {
+        let json = self.wait(a, |k| match k {
+            EventKind::Gathered(j) => Some(j.clone()),
+            _ => None,
+        });
+        Ice::parse(json.as_bytes()).unwrap()
+    }
+
+    #[track_caller]
+    pub fn open(&mut self, a: AttemptId) -> String {
+        self.wait(a, |k| match k {
+            EventKind::Open(p) => Some(p.clone()),
+            _ => None,
+        })
+    }
+
+    #[track_caller]
+    pub fn closed(&mut self, a: AttemptId) -> (Reason, String) {
+        self.wait(a, |k| match k {
+            EventKind::Closed { reason, detail } => Some((*reason, detail.clone())),
+            _ => None,
+        })
+    }
+
+    #[track_caller]
+    pub fn frame(&mut self, a: AttemptId) -> Vec<u8> {
+        self.wait(a, |k| match k {
+            EventKind::Frame(f) => Some(f.clone()),
+            _ => None,
+        })
+    }
+}
+
+fn pair(device: Config, host: Config) -> (Side, Side) {
+    (Side::new(device), Side::new(host))
+}
+
+/// The device offers, the host answers, and both channels open.
+fn connect(dev: &mut Side, host: &mut Side) -> (AttemptId, AttemptId) {
+    let d = dev.rtc.begin(Role::Device, WAIT).unwrap();
+    let offer = dev.gathered(d);
+    let h = host.rtc.begin(Role::Host, WAIT).unwrap();
+    host.rtc.apply_remote(h, &offer, WAIT).unwrap();
+    let answer = host.gathered(h);
+    dev.rtc.apply_remote(d, &answer, WAIT).unwrap();
+    let p = dev.open(d);
+    assert!(p.starts_with("host "), "{p}");
+    host.open(h);
+    (d, h)
+}
+
+fn pattern(len: usize, seed: u8) -> Vec<u8> {
+    (0..len)
+        .map(|i| (i as u8).wrapping_mul(31).wrapping_add(seed))
+        .collect()
+}
+
+#[test]
+fn loopback_frames_both_ways() {
+    let (mut dev, mut host) = pair(test_config(), test_config());
+    let (d, h) = connect(&mut dev, &mut host);
+    let sizes = [
+        0,
+        1,
+        65534,
+        65535,
+        65536,
+        131070,
+        131071,
+        300_000,
+        512 * 1024,
+    ];
+    for (i, &n) in sizes.iter().enumerate() {
+        dev.rtc.send(d, pattern(n, i as u8)).unwrap();
+        host.rtc.send(h, pattern(n, 100 + i as u8)).unwrap();
+    }
+    for (i, &n) in sizes.iter().enumerate() {
+        assert_eq!(
+            host.frame(h),
+            pattern(n, i as u8),
+            "device -> host, {n} bytes"
+        );
+        host.rtc.consumed(h, 1).unwrap();
+        assert_eq!(
+            dev.frame(d),
+            pattern(n, 100 + i as u8),
+            "host -> device, {n} bytes"
+        );
+        dev.rtc.consumed(d, 1).unwrap();
+    }
+    let total = sizes.len() as u64;
+    dev.wait(d, |k| {
+        matches!(k, EventKind::Written(n) if *n == total).then_some(())
+    });
+    // More frames than the receive bound, in windows the way the channel's acknowledgements
+    // pace them: what the caller consumes no longer counts.
+    for round in 0..6u32 {
+        for i in 0..200u32 {
+            dev.rtc
+                .send(d, (round * 1000 + i).to_be_bytes().to_vec())
+                .unwrap();
+        }
+        for i in 0..200u32 {
+            assert_eq!(host.frame(h), (round * 1000 + i).to_be_bytes());
+            host.rtc.consumed(h, 1).unwrap();
+        }
+    }
+    dev.rtc.close(d).unwrap();
+    assert_eq!(dev.closed(d).0, Reason::Local);
+    assert_eq!(host.closed(h).0, Reason::PeerClosed);
+    assert_eq!(dev.rtc.send(d, vec![]), Err(Error::Closed));
+    assert_eq!(dev.rtc.close(d), Err(Error::Closed));
+}
+
+#[test]
+fn both_sides_start_controlling() {
+    let mut host_cfg = test_config();
+    host_cfg.test.ice_controlling = Some(true);
+    let (mut dev, mut host) = pair(test_config(), host_cfg);
+    // The conflict is resolved by ICE; DTLS and SCTP keep the device as the client, so the
+    // channel opens and carries frames.
+    let (d, h) = connect(&mut dev, &mut host);
+    dev.rtc.send(d, b"m1".to_vec()).unwrap();
+    assert_eq!(host.frame(h), b"m1");
+}
+
+#[test]
+fn wrong_fingerprint_fails() {
+    let (mut dev, mut host) = pair(test_config(), test_config());
+    let d = dev.rtc.begin(Role::Device, WAIT).unwrap();
+    let offer = dev.gathered(d);
+    let h = host.rtc.begin(Role::Host, WAIT).unwrap();
+    host.rtc.apply_remote(h, &offer, WAIT).unwrap();
+    let mut answer = host.gathered(h);
+    answer.fingerprint[0] ^= 1;
+    dev.rtc.apply_remote(d, &answer, WAIT).unwrap();
+    let (reason, detail) = dev.closed(d);
+    assert_eq!(reason, Reason::Fingerprint, "{detail}");
+}
+
+#[test]
+fn deadlines() {
+    let mut dev = Side::new(test_config());
+    // No answer.
+    let t = Instant::now();
+    let a = dev
+        .rtc
+        .begin(Role::Device, Duration::from_millis(300))
+        .unwrap();
+    let (reason, detail) = dev.closed(a);
+    assert_eq!(reason, Reason::NotConnected);
+    assert!(detail.contains("never arrived"), "{detail}");
+    assert!(t.elapsed() < Duration::from_secs(3));
+    // `apply_remote` can't extend the deadline...
+    let silent = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = silent.local_addr().unwrap().port();
+    let ice = Ice {
+        ufrag: "abcd".into(),
+        pwd: "abcdefghijklmnopqrstuv".into(),
+        fingerprint: [1; 32],
+        candidates: vec![format!("1 1 2130706431 127.0.0.1 {port} host")],
+    };
+    let t = Instant::now();
+    let a = dev
+        .rtc
+        .begin(Role::Device, Duration::from_millis(400))
+        .unwrap();
+    dev.rtc
+        .apply_remote(a, &ice, Duration::from_secs(30))
+        .unwrap();
+    let (reason, detail) = dev.closed(a);
+    assert_eq!(reason, Reason::NotConnected);
+    assert!(detail.contains("no candidate pair answered"), "{detail}");
+    assert!(t.elapsed() < Duration::from_secs(3));
+    // ...only make it earlier.
+    let t = Instant::now();
+    let a = dev.rtc.begin(Role::Host, Duration::from_secs(30)).unwrap();
+    dev.rtc
+        .apply_remote(a, &ice, Duration::from_millis(400))
+        .unwrap();
+    assert_eq!(dev.closed(a).0, Reason::NotConnected);
+    assert!(t.elapsed() < Duration::from_secs(3));
+    // No family in common.
+    let a = dev
+        .rtc
+        .begin(Role::Host, Duration::from_millis(300))
+        .unwrap();
+    let none = Ice {
+        candidates: vec![],
+        ..ice
+    };
+    dev.rtc.apply_remote(a, &none, WAIT).unwrap();
+    let (_, detail) = dev.closed(a);
+    assert!(detail.contains("no address family in common"), "{detail}");
+}
+
+#[test]
+fn argument_and_state_checks() {
+    let mut dev = Side::new(test_config());
+    let a = dev.rtc.begin(Role::Device, WAIT).unwrap();
+    let good = dev.gathered(a);
+    let bad = Ice {
+        ufrag: "x".into(),
+        ..good.clone()
+    };
+    assert_eq!(dev.rtc.apply_remote(a, &bad, WAIT), Err(Error::Invalid));
+    let too_many = Ice {
+        candidates: vec!["1 1 1 8.8.8.8 1 host".into(); 9],
+        ..good.clone()
+    };
+    assert_eq!(
+        dev.rtc.apply_remote(a, &too_many, WAIT),
+        Err(Error::Invalid)
+    );
+    assert_eq!(dev.rtc.send(a, vec![1]), Err(Error::Refused), "not open");
+    assert_eq!(
+        dev.rtc.send(a, vec![0; 512 * 1024 + 1]),
+        Err(Error::Invalid)
+    );
+    let peer = Ice {
+        candidates: vec![],
+        ..good.clone()
+    };
+    dev.rtc.apply_remote(a, &peer, WAIT).unwrap();
+    assert_eq!(dev.rtc.apply_remote(a, &peer, WAIT), Err(Error::Refused));
+    assert_eq!(dev.rtc.close(999_999_999), Err(Error::Closed));
+    assert_eq!(dev.rtc.consumed(999_999_999, 1), Err(Error::Closed));
+    dev.rtc.close(a).unwrap();
+    assert_eq!(dev.closed(a).0, Reason::Local);
+}
+
+#[test]
+fn unconsumed_frames_are_flooding() {
+    let (mut dev, mut host) = pair(test_config(), test_config());
+    let (d, h) = connect(&mut dev, &mut host);
+    for i in 0..300u32 {
+        host.rtc.send(h, i.to_be_bytes().to_vec()).unwrap();
+    }
+    let (reason, _) = dev.wait(d, |k| match k {
+        EventKind::Closed { reason, detail } => Some((*reason, detail.clone())),
+        _ => None,
+    });
+    assert_eq!(reason, Reason::Flooding);
+    assert_eq!(host.closed(h).0, Reason::PeerClosed);
+}
+
+#[test]
+fn unconsumed_bytes_are_flooding() {
+    let (mut dev, mut host) = pair(test_config(), test_config());
+    let (d, h) = connect(&mut dev, &mut host);
+    for _ in 0..9 {
+        host.rtc.send(h, vec![7; 512 * 1024]).unwrap();
+    }
+    let reason = dev.wait(d, |k| match k {
+        EventKind::Closed { reason, .. } => Some(*reason),
+        _ => None,
+    });
+    assert_eq!(reason, Reason::Flooding);
+}
+
+#[test]
+fn send_queue_full_closes() {
+    let (mut dev, mut host) = pair(test_config(), test_config());
+    let (d, _h) = connect(&mut dev, &mut host);
+    // Queue more frames than fit, with no I/O in between.
+    dev.rtc
+        .shared()
+        .probe(move |w| {
+            w.with_attempt(d, |a, ctx| {
+                for _ in 0..400 {
+                    a.send(ctx, vec![0; 64 * 1024]);
+                }
+            })
+        })
+        .unwrap();
+    let reason = dev.wait(d, |k| match k {
+        EventKind::Closed { reason, .. } => Some(*reason),
+        _ => None,
+    });
+    assert_eq!(reason, Reason::SendQueueFull);
+}
+
+#[test]
+fn sctp_message_limit_is_65536() {
+    let (mut dev, mut host) = pair(test_config(), test_config());
+    let (d, h) = connect(&mut dev, &mut host);
+    let (tx, rx) = std::sync::mpsc::channel();
+    dev.rtc
+        .shared()
+        .probe(move |w| {
+            w.with_attempt(d, |a, ctx| {
+                let (rtc, chan) = a.test_rtc();
+                let mut ch = rtc.channel(chan.unwrap()).unwrap();
+                let too_big = ch.write(true, &vec![FLAG_FIRST; 65537]);
+                let mut max = vec![0u8; 65536];
+                max[0] = FLAG_FIRST;
+                let fits = ch.write(true, &max);
+                let _ = tx.send((too_big.is_err(), fits.ok()));
+                a.drain(ctx);
+            })
+        })
+        .unwrap();
+    assert_eq!(rx.recv_timeout(WAIT).unwrap(), (true, Some(true)));
+    assert_eq!(host.frame(h).len(), 65535);
+}
+
+#[test]
+fn open_channel_is_outside_the_budget_for_dtls_only() {
+    let (mut dev, mut host) = pair(test_config(), test_config());
+    let (d, h) = connect(&mut dev, &mut host);
+    let (tx, rx) = std::sync::mpsc::channel();
+    dev.rtc
+        .shared()
+        .probe(move |w| {
+            let now = Instant::now();
+            for ip in ["127.0.0.1", "::1"] {
+                for _ in 0..BUDGET_PER_MINUTE {
+                    w.budget.allow(ip.parse().unwrap(), now);
+                }
+            }
+            let budget = &mut w.budget;
+            let a = w.attempts.get_mut(&d).unwrap();
+            let l: SocketAddr = a.socks[0].local;
+            let r: SocketAddr = SocketAddr::new(l.ip(), 9);
+            let stun = crate::stun::binding_request([1; 12]);
+            let v = a.test_guard_mut().outbound(l, r, &stun, now, budget);
+            let _ = tx.send(v);
+        })
+        .unwrap();
+    assert_eq!(
+        rx.recv_timeout(WAIT).unwrap(),
+        Verdict::Drop(Dropped::Budget)
+    );
+    // DTLS still flows on the open channel.
+    for i in 0..40u8 {
+        dev.rtc.send(d, vec![i; 60_000]).unwrap();
+    }
+    for i in 0..40u8 {
+        assert_eq!(host.frame(h), vec![i; 60_000]);
+        host.rtc.consumed(h, 1).unwrap();
+    }
+}
+
+#[test]
+fn gathers_server_reflexive_candidates() {
+    // A STUN server on loopback: it first answers with a wrong transaction id, then right.
+    let server = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = server.local_addr().unwrap().port();
+    let mapped: SocketAddr = "8.8.4.4:4242".parse().unwrap();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 1500];
+        for _ in 0..8 {
+            let Ok((n, from)) = server.recv_from(&mut buf) else {
+                return;
+            };
+            let Some((_, id)) = crate::stun::header(&buf[..n]) else {
+                continue;
+            };
+            let mut wrong = id;
+            wrong[0] ^= 1;
+            let _ = server.send_to(&crate::stun::binding_success(wrong, mapped), from);
+            let _ = server.send_to(&crate::stun::binding_success(id, mapped), from);
+        }
+    });
+    let mut cfg = test_config();
+    cfg.stun = vec![crate::StunServer::parse(&format!("stun:127.0.0.1:{port}")).unwrap()];
+    let mut dev = Side::new(cfg);
+    let t = Instant::now();
+    let a = dev.rtc.begin(Role::Device, WAIT).unwrap();
+    let ice = dev.gathered(a);
+    // The IPv6 socket has no server of its family, and the IPv4 one got its answer: gathering
+    // ends before the 2 s limit.
+    assert!(
+        t.elapsed() < Duration::from_millis(1500),
+        "{:?}",
+        t.elapsed()
+    );
+    assert!(
+        ice.candidates[0].ends_with(" 8.8.4.4 4242 srflx"),
+        "{:?}",
+        ice.candidates
+    );
+    assert!(ice.candidates.iter().any(|c| c.contains(" 127.0.0.1 ")));
+    assert!(ice.candidates.iter().any(|c| c.contains(" ::1 ")));
+}
+
+#[test]
+fn gathering_ends_after_two_seconds_without_answers() {
+    let silent = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = silent.local_addr().unwrap().port();
+    let mut cfg = test_config();
+    cfg.stun = vec![crate::StunServer::parse(&format!("stun:127.0.0.1:{port}")).unwrap()];
+    let mut dev = Side::new(cfg);
+    let t = Instant::now();
+    let a = dev.rtc.begin(Role::Device, WAIT).unwrap();
+    let ice = dev.gathered(a);
+    let took = t.elapsed();
+    assert!(
+        took >= Duration::from_millis(1900) && took < Duration::from_secs(3),
+        "{took:?}"
+    );
+    assert!(ice.candidates.iter().all(|c| c.ends_with(" host")));
+    // The request and its three retransmits.
+    silent
+        .set_read_timeout(Some(Duration::from_millis(50)))
+        .unwrap();
+    let mut n = 0;
+    let mut buf = [0u8; 100];
+    while silent.recv_from(&mut buf).is_ok() {
+        n += 1;
+    }
+    assert_eq!(n, 4);
+}
+
+#[test]
+fn unsignaled_classes_need_the_test_option() {
+    // Without it, the loopback interface yields no socket at all.
+    let mut cfg = test_config();
+    cfg.test.allow_unsignaled_classes_for_tests = false;
+    let mut dev = Side::new(cfg);
+    let a = dev.rtc.begin(Role::Device, WAIT).unwrap();
+    assert_eq!(dev.closed(a).0, Reason::NoCandidates);
+}
+
+#[test]
+fn a_panic_poisons_the_instance() {
+    let mut dev = Side::new(test_config());
+    let a = dev.rtc.begin(Role::Device, WAIT).unwrap();
+    dev.gathered(a);
+    dev.rtc.shared().probe(|_| panic!("injected")).unwrap();
+    assert_eq!(dev.closed(a).0, Reason::Internal);
+    assert_eq!(dev.rtc.begin(Role::Device, WAIT), Err(Error::Poisoned));
+    assert_eq!(dev.rtc.close(a), Err(Error::Poisoned));
+    let Side { rtc, rx, .. } = dev;
+    drop(rtc);
+    let last = rx.recv_timeout(WAIT).unwrap();
+    assert_eq!(last.kind, EventKind::Released);
+}
+
+#[test]
+fn shutdown_closes_every_admitted_attempt() {
+    let (rtc, rx) = Rtc::new(test_config()).unwrap();
+    let mut ids = Vec::new();
+    for _ in 0..20 {
+        ids.push(rtc.begin(Role::Device, WAIT).unwrap());
+    }
+    drop(rtc);
+    let mut closed = Vec::new();
+    loop {
+        let e = rx.recv_timeout(WAIT).unwrap();
+        match e.kind {
+            EventKind::Closed { .. } => closed.push(e.attempt),
+            EventKind::Released => break,
+            _ => {}
+        }
+    }
+    closed.sort();
+    assert_eq!(closed, ids);
+    assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+}
+
+/// Hands the device's attempt an ICE state change, as str0m reports it.
+fn ice_state(side: &Side, a: AttemptId, state: str0m::IceConnectionState) {
+    side.rtc
+        .shared()
+        .probe(move |w| {
+            w.with_attempt(a, |att, ctx| {
+                att.test_event(ctx, str0m::Event::IceConnectionStateChange(state))
+            })
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_lost_path_must_come_back_within_10_s() {
+    use str0m::IceConnectionState::{Connected, Disconnected};
+    let (mut dev, mut host) = pair(test_config(), test_config());
+    let (d, _h) = connect(&mut dev, &mut host);
+    dev.timeout = Duration::from_secs(30);
+    let t = Instant::now();
+    ice_state(&dev, d, Disconnected);
+    std::thread::sleep(Duration::from_secs(2));
+    // Back in time: the limit starts over at the next loss.
+    ice_state(&dev, d, Connected);
+    std::thread::sleep(Duration::from_secs(1));
+    ice_state(&dev, d, Disconnected);
+    let (reason, detail) = dev.closed(d);
+    assert_eq!(reason, Reason::Disconnected, "{detail}");
+    let took = t.elapsed();
+    assert!(
+        took >= Duration::from_secs(13) && took < Duration::from_secs(15),
+        "{took:?}"
+    );
+}
+
+#[test]
+fn an_unfinished_frame_is_a_protocol_error() {
+    let (mut dev, mut host) = pair(test_config(), test_config());
+    let (d, h) = connect(&mut dev, &mut host);
+    dev.rtc
+        .shared()
+        .probe(move |w| {
+            w.with_attempt(d, |a, ctx| {
+                let (rtc, chan) = a.test_rtc();
+                let first = [rca_proto::rtc::FLAG_FIRST | rca_proto::rtc::FLAG_MORE, 1, 2];
+                assert!(
+                    rtc.channel(chan.unwrap())
+                        .unwrap()
+                        .write(true, &first)
+                        .unwrap()
+                );
+                a.drain(ctx);
+            })
+        })
+        .unwrap();
+    host.timeout = Duration::from_secs(20);
+    let t = Instant::now();
+    let (reason, detail) = host.closed(h);
+    assert_eq!(reason, Reason::Protocol, "{detail}");
+    let took = t.elapsed();
+    assert!(
+        took >= Duration::from_secs(9) && took < Duration::from_secs(12),
+        "{took:?}"
+    );
+}
+
+#[test]
+fn keepalive_refreshes_the_mapping_until_the_answer() {
+    let server = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = server.local_addr().unwrap().port();
+    let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = count.clone();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 1500];
+        while let Ok((n, from)) = server.recv_from(&mut buf) {
+            let Some((_, id)) = crate::stun::header(&buf[..n]) else {
+                continue;
+            };
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let mapped: SocketAddr = "8.8.4.4:4242".parse().unwrap();
+            let _ = server.send_to(&crate::stun::binding_success(id, mapped), from);
+        }
+    });
+    let mut cfg = test_config();
+    cfg.stun = vec![crate::StunServer::parse(&format!("stun:127.0.0.1:{port}")).unwrap()];
+    let mut dev = Side::new(cfg);
+    dev.timeout = Duration::from_secs(30);
+    let a = dev
+        .rtc
+        .begin(Role::Device, Duration::from_secs(30))
+        .unwrap();
+    let ice = dev.gathered(a);
+    let load = || count.load(std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(load(), 1, "answered at once, no retransmits");
+    std::thread::sleep(Duration::from_millis(10_500));
+    assert_eq!(load(), 2, "one keepalive after 10 s");
+    // The answer ends the keepalive.
+    dev.rtc
+        .apply_remote(
+            a,
+            &Ice {
+                candidates: vec![],
+                ..ice
+            },
+            Duration::from_secs(30),
+        )
+        .unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    dev.rtc
+        .shared()
+        .probe(move |w| {
+            let _ = tx.send(w.attempts.get(&a).map(|a| a.test_keepalive_due()));
+        })
+        .unwrap();
+    assert_eq!(rx.recv_timeout(WAIT).unwrap(), Some(None));
+}

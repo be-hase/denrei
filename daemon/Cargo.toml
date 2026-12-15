@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/rca-proto", "crates/rca-daemon", "crates/rca"]
+members = ["crates/rca-proto", "crates/rca-rtc", "crates/rca-daemon", "crates/rca"]
 
 [workspace.package]
 version = "0.1.0"
@@ -36,10 +36,27 @@ toml = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4", "v7"] }
+getrandom = "0.3"
+mio = { version = "1", features = ["os-poll", "net", "os-ext"] }
+socket2 = { version = "0.6", features = ["all"] }
+# Exact pins: the vendored patches below are made against these versions (ADR-0012).
+str0m = { version = "=0.26.0", default-features = false, features = ["rust-crypto"] }
 rca-proto = { path = "crates/rca-proto" }
+rca-rtc = { path = "crates/rca-rtc" }
 rca-daemon = { path = "crates/rca-daemon" }
 
 [profile.release]
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# Patched copies of two str0m crates, so the WebRTC stack builds without C and draws every
+# random value from the OS (docs/adr/0012-webrtc-with-str0m.md):
+# - str0m-rust-crypto: the DTLS certificate is generated with rcgen (no crypto backend) and a
+#   p256 signer, so dimpl's `rcgen` feature, which pulls in aws-lc-sys, stays off
+#   (src/cert.rs, src/dtls.rs, Cargo.toml).
+# - str0m-proto: its random source uses getrandom instead of fastrand (src/rng.rs, Cargo.toml).
+# The crate tests in rca-rtc check that the dependency tree has no C build.
+[patch.crates-io]
+str0m-rust-crypto = { path = "vendor/str0m-rust-crypto" }
+str0m-proto = { path = "vendor/str0m-proto" }

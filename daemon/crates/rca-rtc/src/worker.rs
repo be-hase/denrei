@@ -1,0 +1,727 @@
+//! The instance's thread: it waits on every attempt's sockets, a wake-up handle and the
+//! earliest timer (kqueue, through mio), and takes commands from a bounded queue.
+//!
+//! The command queue's mutex also guards the instance's `closing` flag. A call checks the
+//! flag and enqueues under that one lock, and shutdown sets the flag under it, so a command is
+//! either admitted before the cutoff, and then processed during shutdown, or refused with
+//! `closed`. Every attempt ends with exactly one `closed` event, so no admitted command is
+//! lost without one. `close` doesn't use the queue: it sets a flag on the attempt and wakes
+//! the thread, which acts on the flags before it takes the next command.
+
+use std::collections::{HashMap, VecDeque};
+use std::io;
+use std::net::SocketAddr;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use mio::{Events, Interest, Poll, Token, Waker};
+use rca_proto::local::MAX_FRAME;
+
+use crate::attempt::{Attempt, Ctx, Setup, Sock};
+use crate::config::Config;
+use crate::guard::Budget;
+use crate::{AttemptId, Error, Event, EventKind, Ice, Reason, Role, dns, iface, net};
+
+/// Commands waiting for the thread.
+pub const COMMAND_QUEUE: usize = 1024;
+const WAKER: Token = Token(0);
+/// Datagrams read from one socket before the others get a turn.
+const READ_BURST: usize = 64;
+const DNS_TIMEOUT: Duration = Duration::from_millis(1800);
+
+static NEXT_ATTEMPT: AtomicU64 = AtomicU64::new(1);
+
+pub(crate) type Sink = Box<dyn FnMut(Event) + Send>;
+
+pub(crate) enum Cmd {
+    Begin {
+        id: AttemptId,
+        role: Role,
+        open_by: Instant,
+    },
+    Apply {
+        id: AttemptId,
+        ice: Ice,
+        open_by: Instant,
+    },
+    Send {
+        id: AttemptId,
+        frame: Vec<u8>,
+    },
+    Consumed {
+        id: AttemptId,
+        n: u32,
+    },
+    SetInterfaces(Vec<String>),
+    #[cfg(test)]
+    Probe(Box<dyn FnOnce(&mut Worker) + Send>),
+}
+
+impl Cmd {
+    fn begins(&self) -> Option<AttemptId> {
+        match self {
+            Cmd::Begin { id, .. } => Some(*id),
+            _ => None,
+        }
+    }
+}
+
+/// What a call can see of an attempt without the thread.
+#[derive(Debug, Default)]
+pub(crate) struct AttemptFlags {
+    pub close: AtomicBool,
+    pub open: AtomicBool,
+    pub applied: AtomicBool,
+    /// `begin` has handed the id to its caller.
+    pub returned: AtomicBool,
+}
+
+impl AttemptFlags {
+    /// Waits, briefly, until `begin` has returned the attempt's id, so that no event for the
+    /// attempt reaches the caller before the id does. `begin` sets the flag right after it
+    /// enqueues, so this is a short wait at most; it is bounded in case the caller stalls.
+    fn await_returned(&self) {
+        let until = Instant::now() + Duration::from_secs(1);
+        while !self.returned.load(Ordering::Acquire) && Instant::now() < until {
+            std::thread::yield_now();
+        }
+    }
+}
+
+struct Queue {
+    closing: bool,
+    cmds: VecDeque<Cmd>,
+}
+
+/// The part of an instance that calls share with its thread.
+pub(crate) struct Shared {
+    queue: Mutex<Queue>,
+    waker: Arc<Waker>,
+    poisoned: AtomicBool,
+    attempts: Mutex<HashMap<AttemptId, Arc<AttemptFlags>>>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    // A panic never leaves these maps half-updated; poisoning is tracked separately.
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Shared {
+    fn check(&self) -> Result<(), Error> {
+        if lock(&self.queue).closing {
+            return Err(Error::Closed);
+        }
+        if self.poisoned.load(Ordering::Acquire) {
+            return Err(Error::Poisoned);
+        }
+        Ok(())
+    }
+
+    /// Checks `closing` and enqueues under the same lock.
+    fn admit(&self, cmd: Cmd) -> Result<(), Error> {
+        let mut q = lock(&self.queue);
+        if q.closing {
+            return Err(Error::Closed);
+        }
+        if self.poisoned.load(Ordering::Acquire) {
+            return Err(Error::Poisoned);
+        }
+        if q.cmds.len() >= COMMAND_QUEUE {
+            return Err(Error::Busy);
+        }
+        q.cmds.push_back(cmd);
+        drop(q);
+        let _ = self.waker.wake();
+        Ok(())
+    }
+
+    fn flags(&self, id: AttemptId) -> Result<Arc<AttemptFlags>, Error> {
+        lock(&self.attempts).get(&id).cloned().ok_or(Error::Closed)
+    }
+
+    /// Whether calls on the attempt can act: the instance is live and the attempt open.
+    pub fn known(&self, id: AttemptId) -> Result<(), Error> {
+        self.check()?;
+        self.flags(id).map(|_| ())
+    }
+
+    /// Starts an attempt. `publish` hands the id to the caller; the thread delivers no event
+    /// for the attempt before it has returned.
+    pub fn begin(
+        &self,
+        role: Role,
+        open_within: Duration,
+        publish: impl FnOnce(AttemptId),
+    ) -> Result<AttemptId, Error> {
+        self.check()?;
+        let now = Instant::now();
+        let open_by = now
+            .checked_add(open_within)
+            .unwrap_or(now + Duration::from_secs(86_400));
+        let id = NEXT_ATTEMPT.fetch_add(1, Ordering::Relaxed);
+        let flags: Arc<AttemptFlags> = Arc::default();
+        lock(&self.attempts).insert(id, flags.clone());
+        if let Err(e) = self.admit(Cmd::Begin { id, role, open_by }) {
+            lock(&self.attempts).remove(&id);
+            return Err(e);
+        }
+        publish(id);
+        flags.returned.store(true, Ordering::Release);
+        Ok(id)
+    }
+
+    pub fn apply_remote(
+        &self,
+        id: AttemptId,
+        ice: &Ice,
+        open_within: Duration,
+    ) -> Result<(), Error> {
+        self.check()?;
+        let now = Instant::now();
+        let open_by = now
+            .checked_add(open_within)
+            .unwrap_or(now + Duration::from_secs(86_400));
+        ice.validate().map_err(|_| Error::Invalid)?;
+        let f = self.flags(id)?;
+        if f.applied.swap(true, Ordering::AcqRel) {
+            return Err(Error::Refused);
+        }
+        let r = self.admit(Cmd::Apply {
+            id,
+            ice: ice.clone(),
+            open_by,
+        });
+        if r.is_err() {
+            f.applied.store(false, Ordering::Release);
+        }
+        r
+    }
+
+    pub fn send(&self, id: AttemptId, frame: Vec<u8>) -> Result<(), Error> {
+        self.check()?;
+        if frame.len() > MAX_FRAME {
+            return Err(Error::Invalid);
+        }
+        let f = self.flags(id)?;
+        if !f.open.load(Ordering::Acquire) {
+            return Err(Error::Refused);
+        }
+        self.admit(Cmd::Send { id, frame })
+    }
+
+    pub fn consumed(&self, id: AttemptId, n: u32) -> Result<(), Error> {
+        self.check()?;
+        self.flags(id)?;
+        self.admit(Cmd::Consumed { id, n })
+    }
+
+    pub fn close(&self, id: AttemptId) -> Result<(), Error> {
+        self.check()?;
+        let f = self.flags(id)?;
+        f.close.store(true, Ordering::Release);
+        let _ = self.waker.wake();
+        Ok(())
+    }
+
+    pub fn set_interfaces(&self, names: Vec<String>) -> Result<(), Error> {
+        self.admit(Cmd::SetInterfaces(names))
+    }
+
+    /// Sets `closing` and wakes the thread. Returns at once; safe from the event callback.
+    pub fn shutdown(&self) {
+        lock(&self.queue).closing = true;
+        let _ = self.waker.wake();
+    }
+
+    #[cfg(test)]
+    pub fn probe(&self, f: impl FnOnce(&mut Worker) + Send + 'static) -> Result<(), Error> {
+        self.admit(Cmd::Probe(Box::new(f)))
+    }
+
+    fn pop(&self) -> Option<Cmd> {
+        lock(&self.queue).cmds.pop_front()
+    }
+
+    fn is_closing(&self) -> bool {
+        lock(&self.queue).closing
+    }
+}
+
+/// Results from helper threads.
+enum Internal {
+    Resolved {
+        attempt: AttemptId,
+        sock: usize,
+        addrs: Vec<SocketAddr>,
+    },
+}
+
+pub(crate) struct Worker {
+    shared: Arc<Shared>,
+    config: Config,
+    order: Vec<String>,
+    poll: Poll,
+    sink: Sink,
+    pub(crate) attempts: HashMap<AttemptId, Attempt>,
+    tokens: HashMap<Token, (AttemptId, usize)>,
+    next_token: usize,
+    pub(crate) budget: Budget,
+    last_prune: Instant,
+    out: Vec<Event>,
+    internal_tx: mpsc::Sender<Internal>,
+    internal_rx: mpsc::Receiver<Internal>,
+    readable: Vec<Token>,
+}
+
+pub(crate) fn spawn(config: Config, sink: Sink) -> io::Result<Arc<Shared>> {
+    let poll = Poll::new()?;
+    let waker = Arc::new(Waker::new(poll.registry(), WAKER)?);
+    let shared = Arc::new(Shared {
+        queue: Mutex::new(Queue {
+            closing: false,
+            cmds: VecDeque::new(),
+        }),
+        waker,
+        poisoned: AtomicBool::new(false),
+        attempts: Mutex::new(HashMap::new()),
+    });
+    let (internal_tx, internal_rx) = mpsc::channel();
+    let now = Instant::now();
+    let mut w = Worker {
+        shared: shared.clone(),
+        config,
+        order: Vec::new(),
+        poll,
+        sink,
+        attempts: HashMap::new(),
+        tokens: HashMap::new(),
+        next_token: 1,
+        budget: Budget::new(now),
+        last_prune: now,
+        out: Vec::new(),
+        internal_tx,
+        internal_rx,
+        readable: Vec::new(),
+    };
+    std::thread::Builder::new()
+        .name("rca-rtc".into())
+        .spawn(move || w.main())?;
+    Ok(shared)
+}
+
+impl Worker {
+    fn main(&mut self) {
+        if catch_unwind(AssertUnwindSafe(|| self.run())).is_err() {
+            self.poisoned();
+        }
+        self.finish();
+    }
+
+    /// After a panic: every attempt closes with `internal`, and only shutdown still acts.
+    fn poisoned(&mut self) {
+        self.shared.poisoned.store(true, Ordering::Release);
+        let ids: Vec<(AttemptId, Arc<AttemptFlags>)> =
+            lock(&self.shared.attempts).drain().collect();
+        let _ = catch_unwind(AssertUnwindSafe(|| self.attempts.clear()));
+        self.tokens.clear();
+        self.out.clear();
+        for (id, flags) in ids {
+            flags.await_returned();
+            self.deliver(Event {
+                attempt: id,
+                kind: EventKind::Closed {
+                    reason: Reason::Internal,
+                    detail: "a panic in rca-rtc".into(),
+                },
+            });
+        }
+        let mut events = Events::with_capacity(8);
+        while !self.shared.is_closing() {
+            if self
+                .poll
+                .poll(&mut events, Some(Duration::from_secs(1)))
+                .is_err()
+            {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+        lock(&self.shared.queue).cmds.clear();
+    }
+
+    /// Hands one event to the sink. A panicking sink is contained.
+    fn deliver(&mut self, e: Event) {
+        let sink = &mut self.sink;
+        let _ = catch_unwind(AssertUnwindSafe(|| sink(e)));
+    }
+
+    fn flush(&mut self) {
+        // Closed attempts leave the call-visible table before their `closed` is delivered.
+        let closed: Vec<AttemptId> = self
+            .attempts
+            .iter()
+            .filter(|(_, a)| a.closed)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in closed {
+            if let Some(a) = self.attempts.remove(&id) {
+                for s in &a.socks {
+                    self.tokens.remove(&s.token);
+                }
+            }
+            lock(&self.shared.attempts).remove(&id);
+        }
+        // Events go out only from here: after the table is updated, and never under a lock.
+        let out = std::mem::take(&mut self.out);
+        for e in out {
+            (self.sink)(e);
+        }
+    }
+
+    fn run(&mut self) {
+        let mut events = Events::with_capacity(256);
+        let mut buf = vec![0u8; 65536];
+        loop {
+            loop {
+                if self.shared.is_closing() {
+                    return;
+                }
+                self.check_close_flags();
+                let Some(cmd) = self.shared.pop() else { break };
+                self.command(cmd);
+                self.flush();
+            }
+            while let Ok(i) = self.internal_rx.try_recv() {
+                self.internal(i);
+            }
+            self.timers();
+            self.flush();
+            let timeout = if self.readable.is_empty() {
+                self.next_deadline()
+                    .map(|d| d.saturating_duration_since(Instant::now()))
+            } else {
+                Some(Duration::ZERO)
+            };
+            if let Err(e) = self.poll.poll(&mut events, timeout)
+                && e.kind() != io::ErrorKind::Interrupted
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            for ev in events.iter() {
+                if ev.token() != WAKER && !self.readable.contains(&ev.token()) {
+                    self.readable.push(ev.token());
+                }
+            }
+            self.read_sockets(&mut buf);
+            self.flush();
+        }
+    }
+
+    /// Ends the instance: commands admitted before the cutoff are processed as shutdown, every
+    /// attempt closes with `local`, and `released` is the last event.
+    fn finish(&mut self) {
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            while let Some(cmd) = self.shared.pop() {
+                if let Some(id) = cmd.begins()
+                    && !self.attempts.contains_key(&id)
+                    && let Some(flags) = lock(&self.shared.attempts).remove(&id)
+                {
+                    flags.await_returned();
+                    self.out.push(Event {
+                        attempt: id,
+                        kind: EventKind::Closed {
+                            reason: Reason::Local,
+                            detail: "the instance closed".into(),
+                        },
+                    });
+                }
+            }
+            let ids: Vec<AttemptId> = self.attempts.keys().copied().collect();
+            for id in ids {
+                self.with_attempt(id, |a, ctx| {
+                    a.close(ctx, Reason::Local, "the instance closed")
+                });
+            }
+            self.flush();
+        }));
+        // Any attempt left (a panic above) still gets its one `closed`.
+        let left: Vec<(AttemptId, Arc<AttemptFlags>)> =
+            lock(&self.shared.attempts).drain().collect();
+        for (id, flags) in left {
+            flags.await_returned();
+            self.deliver(Event {
+                attempt: id,
+                kind: EventKind::Closed {
+                    reason: Reason::Local,
+                    detail: "the instance closed".into(),
+                },
+            });
+        }
+        self.deliver(Event {
+            attempt: 0,
+            kind: EventKind::Released,
+        });
+    }
+
+    pub(crate) fn with_attempt(&mut self, id: AttemptId, f: impl FnOnce(&mut Attempt, &mut Ctx)) {
+        let Some(a) = self.attempts.get_mut(&id) else {
+            return;
+        };
+        if a.closed {
+            return;
+        }
+        let mut ctx = Ctx {
+            now: Instant::now(),
+            budget: &mut self.budget,
+            out: &mut self.out,
+            registry: self.poll.registry(),
+        };
+        f(a, &mut ctx);
+    }
+
+    fn check_close_flags(&mut self) {
+        let ids: Vec<AttemptId> = self
+            .attempts
+            .iter()
+            .filter(|(_, a)| !a.closed && a.flags.close.load(Ordering::Acquire))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ids {
+            self.with_attempt(id, |a, ctx| {
+                a.close(ctx, Reason::Local, "closed by the caller")
+            });
+        }
+        if !self.out.is_empty() {
+            self.flush();
+        }
+    }
+
+    fn command(&mut self, cmd: Cmd) {
+        match cmd {
+            Cmd::Begin { id, role, open_by } => self.begin(id, role, open_by),
+            Cmd::Apply { id, ice, open_by } => {
+                self.with_attempt(id, |a, ctx| a.apply_remote(ctx, ice, open_by));
+            }
+            Cmd::Send { id, frame } => self.with_attempt(id, |a, ctx| a.send(ctx, frame)),
+            Cmd::Consumed { id, n } => self.with_attempt(id, |a, _| a.consumed(n)),
+            Cmd::SetInterfaces(names) => self.order = names,
+            #[cfg(test)]
+            Cmd::Probe(f) => f(self),
+        }
+    }
+
+    fn begin(&mut self, id: AttemptId, role: Role, open_by: Instant) {
+        let Some(flags) = lock(&self.shared.attempts).get(&id).cloned() else {
+            return;
+        };
+        flags.await_returned();
+        let closed = |reason, detail: String| Event {
+            attempt: id,
+            kind: EventKind::Closed { reason, detail },
+        };
+        if flags.close.load(Ordering::Acquire) {
+            lock(&self.shared.attempts).remove(&id);
+            self.out
+                .push(closed(Reason::Local, "closed by the caller".into()));
+            return;
+        }
+        #[cfg(test)]
+        let (allow_any, controlling) = (
+            self.config.test.allow_unsignaled_classes_for_tests,
+            self.config.test.ice_controlling,
+        );
+        #[cfg(not(test))]
+        let (allow_any, controlling) = (false, None);
+        let all = iface::enumerate();
+        let default_route = iface::default_route_addresses();
+        let addrs = iface::select(
+            &all,
+            &iface::Selection {
+                only: self.config.interfaces.as_deref(),
+                order: &self.order,
+                default_route: &default_route,
+                allow_loopback: allow_any,
+            },
+        );
+        let mut socks = Vec::new();
+        for a in &addrs {
+            let Ok(mut io) = net::bind(a.ip, a.index) else {
+                continue;
+            };
+            let token = Token(self.next_token);
+            if self
+                .poll
+                .registry()
+                .register(&mut io, token, Interest::READABLE)
+                .is_err()
+            {
+                continue;
+            }
+            match Sock::new(io, token, a.index) {
+                Ok(s) => {
+                    self.next_token += 1;
+                    self.tokens.insert(token, (id, socks.len()));
+                    socks.push(s);
+                }
+                Err(_) => continue,
+            }
+        }
+        if socks.is_empty() {
+            lock(&self.shared.attempts).remove(&id);
+            self.out.push(closed(
+                Reason::NoCandidates,
+                "no usable local address".into(),
+            ));
+            return;
+        }
+        let now = Instant::now();
+        let mut a = Attempt::new(
+            Setup {
+                id,
+                role,
+                flags,
+                open_by,
+                socks,
+                allow_any_class: allow_any,
+                ice_controlling: controlling.unwrap_or(role == Role::Device),
+            },
+            now,
+        );
+        // STUN servers: literals of the socket's family at once, the rest resolved per path.
+        let mut immediate: Vec<(usize, Vec<SocketAddr>)> = Vec::new();
+        let v4_ifaces: Vec<u32> = a
+            .socks
+            .iter()
+            .filter(|s| s.local.is_ipv4())
+            .map(|s| s.index)
+            .collect();
+        for (i, s) in a.socks.iter_mut().enumerate() {
+            let v6 = s.local.is_ipv6();
+            let v6_only_path = v6 && !v4_ifaces.contains(&s.index);
+            let mut lits = Vec::new();
+            for server in &self.config.stun {
+                match (
+                    dns::literal(&server.host, v6),
+                    dns::literal(&server.host, !v6),
+                ) {
+                    (Some(ip), _) => lits.push(SocketAddr::new(ip, server.port)),
+                    // An IPv6 literal is of no use to an IPv4 socket, nor an IPv4 literal to an
+                    // IPv6 socket whose interface has IPv4 too.
+                    (None, Some(_)) if !v6_only_path => {}
+                    // A name, or an IPv4 literal on an IPv6-only path (synthesis on NAT64
+                    // networks, best effort): resolved through the socket's interface.
+                    _ => {
+                        s.dns_pending += 1;
+                        let tx = self.internal_tx.clone();
+                        let waker = self.shared.waker.clone();
+                        let (host, port, index) = (server.host.clone(), server.port, s.index);
+                        let spawned = std::thread::Builder::new()
+                            .name("rca-rtc-dns".into())
+                            .spawn(move || {
+                                let addrs = dns::resolve(&host, port, index, v6, DNS_TIMEOUT);
+                                let _ = tx.send(Internal::Resolved {
+                                    attempt: id,
+                                    sock: i,
+                                    addrs,
+                                });
+                                let _ = waker.wake();
+                            });
+                        if spawned.is_err() {
+                            s.dns_pending -= 1;
+                        }
+                    }
+                }
+            }
+            immediate.push((i, lits));
+        }
+        self.attempts.insert(id, a);
+        for (i, lits) in immediate {
+            self.with_attempt(id, |a, ctx| a.add_servers(ctx, i, lits));
+        }
+    }
+
+    fn internal(&mut self, i: Internal) {
+        match i {
+            Internal::Resolved {
+                attempt,
+                sock,
+                addrs,
+            } => self.with_attempt(attempt, |a, ctx| a.dns_done(ctx, sock, addrs)),
+        }
+    }
+
+    fn next_deadline(&self) -> Option<Instant> {
+        let mut d = self
+            .attempts
+            .values()
+            .filter(|a| !a.closed)
+            .map(Attempt::deadline)
+            .min();
+        let prune = self.last_prune + Budget::PRUNE_EVERY;
+        d = Some(d.map_or(prune, |d| d.min(prune)));
+        d
+    }
+
+    fn timers(&mut self) {
+        let now = Instant::now();
+        if now >= self.last_prune + Budget::PRUNE_EVERY {
+            self.budget.prune(now);
+            self.last_prune = now;
+        }
+        let due: Vec<AttemptId> = self
+            .attempts
+            .iter()
+            .filter(|(_, a)| !a.closed && a.deadline() <= now)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in due {
+            self.with_attempt(id, |a, ctx| a.on_timeout(ctx));
+        }
+    }
+
+    fn read_sockets(&mut self, buf: &mut [u8]) {
+        let tokens = std::mem::take(&mut self.readable);
+        for token in tokens {
+            let Some(&(id, i)) = self.tokens.get(&token) else {
+                continue;
+            };
+            let mut more = true;
+            for _ in 0..READ_BURST {
+                let Some(a) = self.attempts.get_mut(&id) else {
+                    more = false;
+                    break;
+                };
+                if a.closed || a.socks[i].dead {
+                    more = false;
+                    break;
+                }
+                match a.socks[i].io.recv_from(buf) {
+                    Ok((n, from)) => {
+                        let data = &buf[..n];
+                        self.with_attempt(id, |a, ctx| a.input(ctx, i, from, data));
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        more = false;
+                        break;
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                    Err(e) => {
+                        let why = e.to_string();
+                        self.with_attempt(id, |a, ctx| a.drop_socket(ctx, i, &why));
+                        more = false;
+                        break;
+                    }
+                }
+            }
+            if more {
+                self.readable.push(token);
+            }
+            // Timers may have come due while reading a burst.
+            if !self.out.is_empty() {
+                self.flush();
+            }
+        }
+    }
+}

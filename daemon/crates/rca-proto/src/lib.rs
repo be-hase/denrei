@@ -8,6 +8,7 @@ pub mod handshake;
 pub mod ids;
 pub mod local;
 pub mod push;
+pub mod rtc;
 pub mod sealed;
 
 use std::collections::BTreeMap;
