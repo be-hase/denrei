@@ -482,14 +482,48 @@ impl Attempt {
 
     // Port mapping.
 
-    /// Sends the mapping's requests that are due; a mapping that gave up lets gathering end.
+    /// Sends the mapping's requests that are due; a mapping that gave up lets gathering end,
+    /// and one that lapsed takes its candidate out of str0m.
     fn map_step(&mut self, ctx: &mut Ctx) {
         let Some(m) = self.mapping.as_mut() else {
             return;
         };
         let (sock, gateway) = (m.sock, m.gateway);
-        for d in m.poll(ctx.now) {
-            self.send_stun(ctx, sock, gateway, &d);
+        let datagrams = m.poll(ctx.now);
+        let lapsed = !m.pending() && m.external().is_none();
+        for d in datagrams {
+            self.send_mapping(ctx, sock, gateway, &d);
+        }
+        if lapsed {
+            self.retract_mapped(sock);
+        }
+    }
+
+    /// A request to the router: under the budget, and apart from the ICE destinations'
+    /// failure counts (only an error of the socket itself drops it).
+    fn send_mapping(&mut self, ctx: &mut Ctx, sock: usize, to: SocketAddr, data: &[u8]) {
+        let s = &self.socks[sock];
+        if s.dead || !ctx.budget.allow(to.ip(), Instant::now()) {
+            return;
+        }
+        if let Err(e) = s.io.send_to(data, to)
+            && classify(&e) == SendError::Socket
+        {
+            self.drop_socket(ctx, sock, &e.to_string());
+        }
+    }
+
+    /// The router's mapping for `sock` changed or lapsed: its candidate leaves str0m, unless
+    /// the STUN server's mapping is the same address.
+    fn retract_mapped(&mut self, sock: usize) {
+        let s = &mut self.socks[sock];
+        let Some(m) = s.mapped.take() else {
+            return;
+        };
+        if s.srflx != Some(m)
+            && let Ok(c) = Candidate::server_reflexive(m, s.local, "udp")
+        {
+            self.rtc.direct_api().invalidate_candidate(&c);
         }
     }
 
@@ -503,8 +537,11 @@ impl Attempt {
             portmap::Outcome::Ignored => return false,
             portmap::Outcome::Mapped(external) => {
                 let external = SocketAddr::V4(external);
+                if self.socks[sock].mapped.is_some_and(|m| m != external) {
+                    self.retract_mapped(sock);
+                }
                 let s = &mut self.socks[sock];
-                // Signaled only while gathering lasts, and only once; a renewal keeps it.
+                // Signaled only while gathering lasts; a renewal to the same address keeps it.
                 if self.gather_until.is_some_and(|until| now < until)
                     && s.mapped.is_none()
                     && external != s.local

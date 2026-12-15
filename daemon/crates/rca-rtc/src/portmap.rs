@@ -21,8 +21,10 @@ const RETRANSMITS: [Duration; 3] = [
 ];
 /// A renewal that fails is tried again this often, until the mapping's lifetime is over.
 const RENEW_RETRY: Duration = Duration::from_secs(30);
-/// Lifetimes the router grants are kept between these, in seconds.
-const MIN_LIFETIME: u32 = 120;
+/// Renewals are at least this far apart, however short the lifetime granted.
+const MIN_RENEW: Duration = Duration::from_secs(1);
+/// The longest PCP message (RFC 6887, 7).
+const PCP_MAX: usize = 1100;
 
 const PCP_VERSION: u8 = 2;
 const PCP_MAP: u8 = 1;
@@ -76,6 +78,10 @@ pub struct Mapping {
     proto: Proto,
     nonce: [u8; 12],
     state: State,
+    /// A request went out: the router may hold a mapping, whatever it answered.
+    asked: bool,
+    /// The external address last granted, asked for again by renewals.
+    granted: Option<SocketAddrV4>,
     /// NAT-PMP: the router's external address and the mapped port, as their answers come.
     pmp_ip: Option<Ipv4Addr>,
     pmp_port: Option<(u16, u32)>,
@@ -93,6 +99,8 @@ impl Mapping {
             proto: Proto::Pcp,
             nonce,
             state: State::Asking { sent: 0, next: now },
+            asked: false,
+            granted: None,
             pmp_ip: None,
             pmp_port: None,
         }
@@ -159,28 +167,39 @@ impl Mapping {
         }
     }
 
-    /// The datagrams that delete the mapping (lifetime 0), if it may exist.
+    /// The datagrams that delete the mapping (lifetime 0), if one may exist: once anything
+    /// was asked, since an answer can be lost after the router mapped.
     pub fn delete(&self) -> Vec<Vec<u8>> {
-        match self.state {
-            State::Failed | State::Asking { sent: 0, .. } => Vec::new(),
-            _ => match self.proto {
-                Proto::Pcp => vec![self.pcp_request(0)],
-                Proto::NatPmp => vec![pmp_map(self.internal.port(), 0, 0)],
-            },
+        if !self.asked {
+            return Vec::new();
+        }
+        match self.proto {
+            Proto::Pcp => vec![self.pcp_request(0)],
+            Proto::NatPmp => vec![pmp_map(self.internal.port(), 0, 0)],
         }
     }
 
-    fn requests(&self, lifetime: u32) -> Vec<Vec<u8>> {
+    fn requests(&mut self, lifetime: u32) -> Vec<Vec<u8>> {
+        self.asked = true;
+        // The port granted last, or else the socket's own.
+        let port = self.granted.map_or(self.internal.port(), |g| g.port());
         match self.proto {
             Proto::Pcp => vec![self.pcp_request(lifetime)],
             Proto::NatPmp => vec![
                 vec![0, PMP_EXTERNAL],
-                pmp_map(self.internal.port(), self.internal.port(), lifetime),
+                pmp_map(self.internal.port(), port, lifetime),
             ],
         }
     }
 
     fn pcp_request(&self, lifetime: u32) -> Vec<u8> {
+        // The suggested external address and port: the ones granted last, or else any
+        // address and the socket's own port; zero in a delete.
+        let (ip, port) = match (lifetime, self.granted) {
+            (0, _) => (Ipv4Addr::UNSPECIFIED, 0),
+            (_, Some(g)) => (*g.ip(), g.port()),
+            (_, None) => (Ipv4Addr::UNSPECIFIED, self.internal.port()),
+        };
         let mut m = Vec::with_capacity(PCP_LEN);
         m.extend_from_slice(&[PCP_VERSION, PCP_MAP, 0, 0]);
         m.extend_from_slice(&lifetime.to_be_bytes());
@@ -188,9 +207,8 @@ impl Mapping {
         m.extend_from_slice(&self.nonce);
         m.extend_from_slice(&[UDP, 0, 0, 0]);
         m.extend_from_slice(&self.internal.port().to_be_bytes());
-        // The suggested external port and address: the same port, any address.
-        m.extend_from_slice(&self.internal.port().to_be_bytes());
-        m.extend_from_slice(&Ipv4Addr::UNSPECIFIED.to_ipv6_mapped().octets());
+        m.extend_from_slice(&port.to_be_bytes());
+        m.extend_from_slice(&ip.to_ipv6_mapped().octets());
         m
     }
 
@@ -222,10 +240,11 @@ impl Mapping {
                 Outcome::Partial
             }
             Answer::Mapped(external, lifetime) => {
-                let lifetime = Duration::from_secs(u64::from(lifetime.max(MIN_LIFETIME)));
+                let lifetime = Duration::from_secs(u64::from(lifetime));
+                self.granted = Some(external);
                 self.state = State::Mapped {
                     external,
-                    renew_at: now + lifetime / 2,
+                    renew_at: now + (lifetime / 2).max(MIN_RENEW).min(lifetime),
                     expires: now + lifetime,
                 };
                 Outcome::Mapped(external)
@@ -234,14 +253,17 @@ impl Mapping {
     }
 
     fn pcp_answer(&self, d: &[u8]) -> Answer {
-        if d.len() < 4 || d[1] != PCP_RESPONSE | PCP_MAP {
-            // A PCP server that speaks only an older version answers in it.
+        if d.len() < 4 || d[1] & PCP_RESPONSE == 0 {
+            return Answer::Ignored;
+        }
+        // Whatever the opcode it echoes.
+        if d[3] == PCP_UNSUPP_VERSION {
+            return Answer::UseNatPmp;
+        }
+        if d[1] != PCP_RESPONSE | PCP_MAP || d.len() > PCP_MAX || !d.len().is_multiple_of(4) {
             return Answer::Ignored;
         }
         let result = d[3];
-        if result == PCP_UNSUPP_VERSION {
-            return Answer::UseNatPmp;
-        }
         if d.len() < PCP_LEN || d[24..36] != self.nonce || d[36] != UDP {
             return Answer::Ignored;
         }
@@ -268,9 +290,10 @@ impl Mapping {
         }
         let result = u16::from_be_bytes([d[2], d[3]]);
         match d[1] {
-            // A NAT-PMP router's answer to a PCP request: version not supported.
+            // A NAT-PMP router's answer to a PCP request: version not supported, with the
+            // opcode 0 or 128 (RFC 6886, erratum 3618).
             op if self.proto == Proto::Pcp => {
-                if op & 0x80 != 0 && result == 1 {
+                if (op == 0 || op == PMP_RESPONSE) && result == 1 && d.len() >= 8 {
                     Answer::UseNatPmp
                 } else {
                     Answer::Ignored
@@ -430,11 +453,13 @@ mod sys {
             return None;
         }
         let result = (|| {
-            // The kernel answers at once; a second is plenty, and the worker never hangs here.
+            // The kernel answers within the write. The wait for it is bounded, as this runs on
+            // the worker: 100 ms a read, 250 ms in all.
             let wait = libc::timeval {
-                tv_sec: 1,
-                tv_usec: 0,
+                tv_sec: 0,
+                tv_usec: 100_000,
             };
+            let until = std::time::Instant::now() + std::time::Duration::from_millis(250);
             // SAFETY: `wait` is a timeval, as SO_RCVTIMEO takes.
             let set = unsafe {
                 libc::setsockopt(
@@ -455,7 +480,7 @@ mod sys {
             }
             // SAFETY: the pid has no preconditions.
             let me = unsafe { libc::getpid() };
-            for _ in 0..16 {
+            while std::time::Instant::now() < until {
                 // SAFETY: `buf` has room for `buf.len()` bytes.
                 let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
                 if n < hdr as isize {
@@ -573,7 +598,7 @@ pub(crate) mod tests {
     pub(crate) fn pmp_answer(req: &[u8], external: SocketAddrV4, lifetime: u32) -> Vec<u8> {
         if req[0] != 0 {
             // A NAT-PMP-only router: PCP's version isn't supported.
-            return vec![0, 0x80 | req[1], 0, 1, 0, 0, 0, 7];
+            return vec![0, PMP_RESPONSE, 0, 1, 0, 0, 0, 7];
         }
         match req[1] {
             PMP_EXTERNAL => {
@@ -620,13 +645,53 @@ pub(crate) mod tests {
         assert_eq!(m.input(0, gateway(), &ans, t0), Outcome::Mapped(ext));
         assert_eq!(m.external(), Some(ext));
         assert_eq!(m.deadline(), Some(t0 + Duration::from_secs(300)));
-        // Renewed at half the lifetime, with the same nonce.
+        // Renewed at half the lifetime, with the same nonce, asking for what was granted.
         assert!(m.poll(t0 + Duration::from_secs(299)).is_empty());
         let renew = m.poll(t0 + Duration::from_secs(300));
-        assert_eq!(renew, reqs);
+        assert_eq!(&renew[0][..42], &req[..42]);
+        assert_eq!(&renew[0][42..44], &61000u16.to_be_bytes());
+        assert_eq!(&renew[0][44..60], &ext.ip().to_ipv6_mapped().octets());
         let del = m.delete();
         assert_eq!(u32::from_be_bytes(del[0][4..8].try_into().unwrap()), 0);
         assert_eq!(&del[0][24..36], &req[24..36]);
+        assert_eq!(&del[0][40..44], &[req[40], req[41], 0, 0]);
+        assert_eq!(
+            &del[0][44..60],
+            &Ipv4Addr::UNSPECIFIED.to_ipv6_mapped().octets()
+        );
+    }
+
+    #[test]
+    fn short_grants_are_kept_as_granted() {
+        let t0 = Instant::now();
+        let mut m = Mapping::new(0, INTERNAL, gateway(), t0);
+        let req = m.poll(t0).remove(0);
+        let ext = SocketAddrV4::new(Ipv4Addr::new(198, 51, 100, 7), 61000);
+        assert_eq!(
+            m.input(0, gateway(), &pcp_answer(&req, 0, ext, 30), t0),
+            Outcome::Mapped(ext)
+        );
+        assert_eq!(m.deadline(), Some(t0 + Duration::from_secs(15)));
+        // Unanswered renewals until it expires at 30 s.
+        assert_eq!(m.poll(t0 + Duration::from_secs(15)).len(), 1);
+        assert_eq!(m.deadline(), Some(t0 + Duration::from_secs(30)));
+        assert_eq!(m.poll(t0 + Duration::from_secs(30)), Vec::<Vec<u8>>::new());
+        assert_eq!(m.external(), None);
+        // It may still exist on the router: deleted anyway.
+        assert_eq!(m.delete().len(), 1);
+    }
+
+    #[test]
+    fn a_mapping_asked_for_is_deleted_even_unanswered() {
+        let t0 = Instant::now();
+        let mut m = Mapping::new(0, INTERNAL, gateway(), t0);
+        assert!(m.delete().is_empty(), "nothing asked yet");
+        let mut now = t0;
+        while m.pending() {
+            m.poll(now);
+            now += Duration::from_millis(250);
+        }
+        assert_eq!(m.delete().len(), 1);
     }
 
     #[test]
@@ -651,6 +716,14 @@ pub(crate) mod tests {
         );
         let del = m.delete();
         assert_eq!(del, vec![pmp_map(INTERNAL.port(), 0, 0)]);
+        // Older NAT-PMP routers answer an unknown version with opcode 0.
+        let mut m = Mapping::new(0, INTERNAL, gateway(), t0);
+        m.poll(t0);
+        assert_eq!(
+            m.input(0, gateway(), &[0, 0, 0, 1, 0, 0, 0, 7], t0),
+            Outcome::Partial
+        );
+        assert_eq!(m.poll(t0).len(), 2, "asked again in NAT-PMP");
     }
 
     #[test]
@@ -675,11 +748,14 @@ pub(crate) mod tests {
         let mut m = Mapping::new(0, INTERNAL, gateway(), t0);
         let req = m.poll(t0).remove(0);
         let ext = SocketAddrV4::new(Ipv4Addr::new(198, 51, 100, 7), 61000);
-        // Truncated, or an unspecified address: not a mapping.
+        // Truncated, padded to no multiple of 4, or an unspecified address: not a mapping.
         assert_eq!(
             m.input(0, gateway(), &pcp_answer(&req, 0, ext, 600)[..40], t0),
             Outcome::Ignored
         );
+        let mut long = pcp_answer(&req, 0, ext, 600);
+        long.push(0);
+        assert_eq!(m.input(0, gateway(), &long, t0), Outcome::Ignored);
         let none = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0);
         assert_eq!(
             m.input(0, gateway(), &pcp_answer(&req, 0, none, 600), t0),
