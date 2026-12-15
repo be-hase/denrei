@@ -480,14 +480,18 @@ pub trait Report: Send + Sync + 'static {
     /// `claude --bg` succeeded (with its short id), or `exec` started (with its pid).
     fn started(&self, id: &str, short_id: Option<String>, pid: Option<i64>);
     /// The agent's command failed before the launch was bound, or couldn't be started.
-    fn start_failed(&self, id: &str, reason: String);
+    /// `short_id`: `claude --bg` named the session it started before it failed.
+    fn start_failed(&self, id: &str, reason: String, short_id: Option<String>);
     /// Codex: `exec` exited.
     fn exec_exited(&self, id: &str, reason: Option<String>);
     /// What launch `id` started was stopped (or is gone).
     fn stopped(&self, id: &str);
     fn bind_timeout(&self, id: &str);
     fn wake_failed(&self, id: &str, wake: &str, reason: String);
-    fn wake_timeout(&self, id: &str, wake: &str);
+    /// The wake's timeout: returns when to check again, if its turn may still be starting.
+    fn wake_timeout(&self, id: &str, wake: &str) -> Option<Duration>;
+    /// What launch `id` started couldn't be stopped (it is still to do).
+    fn stop_failed(&self, id: &str, reason: String);
 }
 
 /// The agents' commands, from the config or found where they are usually installed.
@@ -583,13 +587,19 @@ impl Runner {
                 }
                 // The directory checked is the one started in.
                 if resolve_dir(&cwd).as_deref() != Ok(cwd.as_str()) {
-                    self.report
-                        .start_failed(&id, "the directory changed before the agent started".into());
+                    self.report.start_failed(
+                        &id,
+                        "the directory changed before the agent started".into(),
+                        None,
+                    );
                     return;
                 }
                 let Some(bin) = self.bins.get(agent) else {
-                    self.report
-                        .start_failed(&id, format!("the {} command wasn't found", agent.as_str()));
+                    self.report.start_failed(
+                        &id,
+                        format!("the {} command wasn't found", agent.as_str()),
+                        None,
+                    );
                     return;
                 };
                 match agent {
@@ -612,11 +622,14 @@ impl Runner {
                     };
                     let Some(bin) = self.bins.get(agent) else {
                         tracing::warn!(launch = %id, "claude stop: the claude command wasn't found");
+                        self.report
+                            .stop_failed(&id, "the claude command wasn't found".into());
                         return;
                     };
                     // It exits 0 for a session it stopped or that had stopped; otherwise it is
                     // tried again a few times, then taken as a session that is gone. A
-                    // command that didn't finish leaves the stop to the next restart.
+                    // command that didn't finish leaves the stop to an End or the next
+                    // restart.
                     for attempt in 1..=STOP_ATTEMPTS {
                         let mut cmd = tokio::process::Command::new(&bin);
                         cmd.args(["stop", &short]);
@@ -633,6 +646,7 @@ impl Runner {
                             Ok((false, _, _)) => tokio::time::sleep(STOP_RETRY).await,
                             Err(e) => {
                                 tracing::warn!(launch = %id, error = %e, "claude stop failed");
+                                self.report.stop_failed(&id, format!("claude stop: {e}"));
                                 return;
                             }
                         }
@@ -662,8 +676,14 @@ impl Runner {
             Action::KillLeftovers { launches, then } => {
                 let left = kill_leftovers(&launches).await;
                 for l in &launches {
-                    if left.as_ref().is_some_and(|ids| !ids.contains(&l.id)) {
-                        self.report.stopped(&l.id);
+                    match &left {
+                        Some(ids) if !ids.contains(&l.id) => self.report.stopped(&l.id),
+                        Some(_) => self
+                            .report
+                            .stop_failed(&l.id, "its codex exec didn't end".into()),
+                        None => self
+                            .report
+                            .stop_failed(&l.id, "processes couldn't be listed".into()),
                     }
                 }
                 for a in then {
@@ -700,8 +720,14 @@ impl Runner {
         let report = self.report.clone();
         let (timer, timer_wake) = (id.clone(), wake.clone());
         tokio::spawn(async move {
-            tokio::time::sleep(WAKE_TIMEOUT).await;
-            report.wake_timeout(&timer, &timer_wake);
+            let mut wait = WAKE_TIMEOUT;
+            loop {
+                tokio::time::sleep(wait).await;
+                match report.wake_timeout(&timer, &timer_wake) {
+                    Some(next) => wait = next.max(Duration::from_secs(1)),
+                    None => break,
+                }
+            }
         });
         if !self.report.wake_wanted(&id, &wake) {
             return;
@@ -773,17 +799,22 @@ impl Runner {
         match run_command(cmd).await {
             Ok((true, out, _)) => match short_id(&out) {
                 Some(short) => self.report.started(id, Some(short), None),
-                None => self
-                    .report
-                    .start_failed(id, "claude --bg didn't name the session it started".into()),
+                None => self.report.start_failed(
+                    id,
+                    "claude --bg didn't name the session it started".into(),
+                    None,
+                ),
             },
             Ok((false, out, err)) => {
                 let why = first_line(&err)
                     .or_else(|| first_line(&out))
                     .unwrap_or_else(|| "claude --bg failed".into());
-                self.report.start_failed(id, why);
+                // A session it named before failing is stopped.
+                self.report.start_failed(id, why, short_id(&out));
             }
-            Err(e) => self.report.start_failed(id, format!("claude --bg: {e}")),
+            Err(e) => self
+                .report
+                .start_failed(id, format!("claude --bg: {e}"), None),
         }
     }
 
@@ -815,7 +846,8 @@ impl Runner {
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => {
-                self.report.start_failed(id, format!("codex exec: {e}"));
+                self.report
+                    .start_failed(id, format!("codex exec: {e}"), None);
                 return;
             }
         };

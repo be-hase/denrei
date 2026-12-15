@@ -1479,6 +1479,8 @@ impl Engine {
                     return HookReply::Done(None);
                 }
             } else {
+                // Any current hook shows a wake's turn ran (a new wake's turn sets it again).
+                self.wake_progressed(&sid);
                 // Codex: the sandbox is read from the rollout the latest hook named.
                 if agent == Agent::Codex
                     && let Some(s) = self.sessions.get_mut(&sid)

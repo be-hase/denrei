@@ -174,7 +174,7 @@ A launch's `state`:
 | `cancelled` | Ended from a device before it was bound |
 | `ended` | Ended from a device after it was bound, or its session was purged |
 
-`session.end` with `s` ends a launched session, and with `launch` a launch: one still `starting` is cancelled and what was started is stopped; one that is bound ends its session. Ending stops the current turn, sets rc off (`session.disconnected` with `by: device`) and stops the agent's process as [02](02-agent-adapters.md#launching-sessions-from-a-device) describes for each agent. The result is ok once that is under way; a launch or session already ended answers ok again. A session or launch that wasn't launched, or isn't known, is refused (`not_launched`, `no_session`).
+`session.end` with `s` ends a launched session, and with `launch` a launch: one still `starting` is cancelled and what was started is stopped; one that is bound ends its session. Ending stops the current turn, sets rc off (`session.disconnected` with `by: device`) and stops the agent's process as [02](02-agent-adapters.md#launching-sessions-from-a-device) describes for each agent. The result is ok once that is under way; a launch or session already ended answers ok again, and if stopping what it started failed earlier, the stop is tried again (`launch.stop_failed` notice if it fails again). A session or launch that wasn't launched, or isn't known, is refused (`not_launched`, `no_session`).
 
 ### Sealed one-shot messages
 

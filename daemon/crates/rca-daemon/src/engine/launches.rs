@@ -21,6 +21,22 @@ pub(super) struct Launch {
     pub prompt_queued: bool,
     /// The rc epoch the launch was bound in: its prompt is queued only in that one.
     pub bind_epoch: i64,
+    /// Codex: the wake whose turn was let run, until a later hook shows the turn went on.
+    pub woke: Option<Woke>,
+    /// Codex: an `exec` of it may have outlived a restart, and only the restart's cleanup
+    /// (or another like it) can end it.
+    pub leftover: bool,
+    /// An End is waiting on the stop: a failure to stop is shown.
+    pub end_asked: bool,
+    /// The last try to stop what it started failed: an End tries again.
+    pub stop_failed: bool,
+}
+
+/// A wake whose turn the daemon let run.
+pub(super) struct Woke {
+    pub(super) wake: String,
+    pub(super) at: i64,
+    pub(super) turn_gen: i64,
 }
 
 /// The output that lets a marked prompt run ([`LAUNCH_CONFIRMED`]).
@@ -119,11 +135,27 @@ impl Engine {
         let Some(l) = self.launches.get_mut(id) else {
             return;
         };
+        // One from before a restart: only a cleanup like the restart's can end its `exec`.
+        if l.leftover {
+            l.rec.stop_pending = true;
+            l.stop_failed = false;
+            let left = Leftover {
+                id: id.to_owned(),
+                cwd: l.rec.cwd.clone(),
+                created_at: l.rec.created_at,
+            };
+            self.act(Action::KillLeftovers {
+                launches: vec![left],
+                then: Vec::new(),
+            });
+            return;
+        }
         // A Codex launch's only process is its `exec`: once that is gone, nothing is left.
         if l.rec.agent == Agent::Codex && !l.exec_running {
             return;
         }
         l.rec.stop_pending = true;
+        l.stop_failed = false;
         let (agent, short_id) = (l.rec.agent, l.rec.short_id.clone());
         self.act(Action::Stop {
             id: id.to_owned(),
@@ -202,6 +234,10 @@ impl Engine {
                     wake: None,
                     prompt_queued: true,
                     bind_epoch: 0,
+                    woke: None,
+                    leftover: false,
+                    end_asked: false,
+                    stop_failed: false,
                 },
             );
         }
@@ -214,6 +250,7 @@ impl Engine {
             // found).
             if rec.agent == Agent::Codex {
                 l.rec.stop_pending = true;
+                l.leftover = true;
                 leftovers.push(Leftover {
                     id: id.clone(),
                     cwd: rec.cwd.clone(),
@@ -263,6 +300,9 @@ impl Engine {
                             id: rec.id.clone(),
                             attach_hint: attach_hint(&rec),
                         });
+                        // A later rc on at the PC is a new epoch, which a leftover's end
+                        // leaves alone.
+                        l.bind_epoch = s.rec.rc_epoch;
                     }
                 }
                 _ => {}
@@ -345,6 +385,22 @@ impl Engine {
         };
         if let Some(l) = self.launches.get_mut(&id) {
             l.wake = None;
+            l.woke = None;
+        }
+    }
+
+    /// A hook of session `sid` shows its turn went on: a wake's turn ran.
+    pub(super) fn wake_progressed(&mut self, sid: &str) {
+        let Some(id) = self
+            .sessions
+            .get(sid)
+            .and_then(|s| s.launch.as_ref())
+            .map(|l| l.id.clone())
+        else {
+            return;
+        };
+        if let Some(l) = self.launches.get_mut(&id) {
+            l.woke = None;
         }
     }
 
@@ -516,6 +572,10 @@ impl Engine {
                 wake: None,
                 prompt_queued: false,
                 bind_epoch: 0,
+                woke: None,
+                leftover: false,
+                end_asked: false,
+                stop_failed: false,
             },
         );
         self.launch_changed(&launch_id);
@@ -564,6 +624,12 @@ impl Engine {
             _ => return err(id, "bad_request", "name a session (s) or a launch"),
         };
         let state = self.launches[&launch_id].rec.state;
+        if matches!(state, LaunchState::Starting | LaunchState::Bound) {
+            self.launches
+                .get_mut(&launch_id)
+                .expect("checked")
+                .end_asked = true;
+        }
         match state {
             LaunchState::Starting => {
                 let l = self.launches.get_mut(&launch_id).expect("checked");
@@ -601,6 +667,17 @@ impl Engine {
                 self.stop_launch(&launch_id);
                 self.launch_changed(&launch_id);
                 CommandResult::ok(id, Some("ended".to_owned()))
+            }
+            // What it started isn't stopped yet (an earlier try failed): try again.
+            _ if self.launches[&launch_id].rec.stop_pending
+                && self.launches[&launch_id].stop_failed =>
+            {
+                self.launches
+                    .get_mut(&launch_id)
+                    .expect("checked")
+                    .end_asked = true;
+                self.stop_launch(&launch_id);
+                CommandResult::ok(id, Some("stopping".to_owned()))
             }
             _ => CommandResult::ok(id, Some("already ended".to_owned())),
         }
@@ -649,6 +726,7 @@ impl Engine {
                 if !self.rc_is_on(sid) || self.is_older_codex_turn(sid, input) {
                     return unexpected();
                 }
+                let turn_gen = self.sessions.get(sid).map_or(0, |s| s.rec.turn_gen);
                 if let Some(l) = self.launches.get_mut(&launch_id) {
                     l.wake = None;
                 }
@@ -664,6 +742,16 @@ impl Engine {
                 s.rec.synced = true;
                 s.rec.turn_prompt_id = prompt_id(input);
                 self.set_turn(sid, TurnState::Running, Some(Origin::Device));
+                // Until a later hook shows it ran, the wake's timeout still covers its turn
+                // (the hook client may not have got this answer, and blocked the prompt).
+                let turn_gen = self.sessions.get(sid).map_or(turn_gen, |s| s.rec.turn_gen);
+                if let Some(l) = self.launches.get_mut(&launch_id) {
+                    l.woke = Some(Woke {
+                        wake,
+                        at: now_ms(),
+                        turn_gen,
+                    });
+                }
                 confirm()
             }
             None => unexpected(),
@@ -707,6 +795,11 @@ impl Engine {
         let l = self.launches.get_mut(id).expect("checked");
         l.rec.state = LaunchState::Bound;
         l.rec.session_id = Some(sid.to_owned());
+        // Codex: the bind comes from its `exec`, which may bind before its pid is reported;
+        // stored with the binding, a restart knows the `exec` ran.
+        if agent == Agent::Codex && l.exec_running && l.rec.exec_pid.is_none() {
+            l.rec.exec_pid = Some(0);
+        }
         let rec = l.rec.clone();
         let s = self.sessions.get_mut(sid).expect("connected");
         let epoch = s.rec.rc_epoch;
@@ -935,8 +1028,15 @@ impl Engine {
         self.commit();
     }
 
-    pub fn launch_start_failed(&mut self, id: &str, reason: String) {
+    /// The agent's command failed. `short_id`: `claude --bg` named the session it started
+    /// before it failed, so that session is stopped.
+    pub fn launch_start_failed(&mut self, id: &str, reason: String, short_id: Option<String>) {
         let reason = self.redactor.text(&reason);
+        if let Some(l) = self.launches.get_mut(id)
+            && l.rec.short_id.is_none()
+        {
+            l.rec.short_id = short_id.clone();
+        }
         // Bound, but `claude --bg` failed: its session can't be confirmed.
         if let Some(l) = self.launches.get(id)
             && l.rec.state == LaunchState::Bound
@@ -950,10 +1050,12 @@ impl Engine {
         } else {
             self.fail_launch(id, reason, false);
         }
-        // Nothing was started, so nothing is left to stop.
-        if let Some(l) = self.launches.get_mut(id)
+        if short_id.is_some() {
+            self.stop_launch(id);
+        } else if let Some(l) = self.launches.get_mut(id)
             && l.rec.stop_pending
         {
+            // Nothing was started, so nothing is left to stop.
             l.rec.stop_pending = false;
             self.ops.push(StoreOp::Launch(Box::new(l.rec.clone())));
         }
@@ -1032,32 +1134,43 @@ impl Engine {
         let Some(l) = self.launches.get_mut(id) else {
             return;
         };
-        if !l.rec.stop_pending && l.rec.exec_pid.is_none() {
+        if !l.rec.stop_pending && l.rec.exec_pid.is_none() && !l.leftover {
             return;
         }
-        // An exec that ran at a restart is gone: the turn an End stopped is over, and so is
-        // one it still ran for its launch, which a wake re-syncs. (Without an exec, a
-        // resident turn's stop is confirmed by Codex, not here.)
         l.exec_running = false;
-        let (state, sid) = (l.rec.state, l.rec.session_id.clone());
+        l.end_asked = false;
+        l.stop_failed = false;
+        let leftover = std::mem::take(&mut l.leftover);
+        let (state, sid, ran) = (
+            l.rec.state,
+            l.rec.session_id.clone(),
+            l.rec.exec_pid.is_some(),
+        );
         if l.rec.agent == Agent::Codex
-            && l.rec.exec_pid.is_some()
             && let Some(sid) = sid
         {
             match state {
                 LaunchState::Starting => {}
+                // The cleanup after a restart is done: a turn its `exec` still ran is over,
+                // and the session is woken if it is still to be re-synced or has
+                // instructions queued (its `Stop` hooks returned at once until now).
                 LaunchState::Bound => {
-                    let its_own = self
-                        .sessions
-                        .get(&sid)
-                        .is_some_and(|s| s.launch.as_ref().map(|l| l.id.as_str()) == Some(id));
-                    if its_own {
-                        self.settle_exec_turn(&sid);
-                        self.maybe_wake(&sid, true);
+                    let its_own = if ran {
+                        self.exec_turn_over(id, &sid)
+                    } else {
+                        self.sessions
+                            .get(&sid)
+                            .is_some_and(|s| s.launch.as_ref().map(|l| l.id.as_str()) == Some(id))
+                    };
+                    if its_own && leftover {
+                        let force = self.sessions.get(&sid).is_some_and(|s| !s.rec.synced);
+                        self.maybe_wake(&sid, force);
                     }
                 }
+                // An `exec` that ran at a restart is gone: the turn an End stopped is over.
+                // (Without an `exec`, a resident turn's stop is confirmed by Codex.)
                 _ => {
-                    if self.sessions.get(&sid).is_some_and(|s| !s.rec.rc) {
+                    if ran && self.sessions.get(&sid).is_some_and(|s| !s.rec.rc) {
                         self.settle_exec_turn(&sid);
                     }
                 }
@@ -1070,6 +1183,40 @@ impl Engine {
         l.rec.exec_pid = None;
         let rec = l.rec.clone();
         self.ops.push(StoreOp::Launch(Box::new(rec)));
+        self.commit();
+    }
+
+    /// What launch `id` started couldn't be stopped: it stays to do (an End or a restart
+    /// tries again), and is shown when an End waits on it or an `exec` was known to run.
+    pub fn launch_stop_failed(&mut self, id: &str, reason: String) {
+        let Some(l) = self.launches.get_mut(id) else {
+            return;
+        };
+        if !l.rec.stop_pending {
+            return;
+        }
+        l.stop_failed = true;
+        let shown = std::mem::take(&mut l.end_asked) || l.rec.exec_pid.is_some();
+        let reason = self.redactor.text(&reason);
+        tracing::warn!(launch = %id, reason, "a launch's agent couldn't be stopped");
+        if shown {
+            let what = match l.rec.agent {
+                Agent::Claude => "the Claude session",
+                Agent::Codex => "the codex exec",
+            };
+            let sid = l.rec.session_id.clone().unwrap_or_default();
+            self.emit(
+                &sid,
+                EventBody::Notice {
+                    level: NoticeLevel::Warn,
+                    code: "launch.stop_failed".into(),
+                    text: format!(
+                        "rca couldn't stop {what} this launch started ({reason}). End tries \
+                         again; it can also be ended at the PC."
+                    ),
+                },
+            );
+        }
         self.commit();
     }
 
@@ -1098,9 +1245,45 @@ impl Engine {
         self.commit();
     }
 
-    pub fn launch_wake_timeout(&mut self, id: &str, wake: &str) {
+    /// The timeout of wake `wake`: it is withdrawn if no turn started, and so is a turn it
+    /// started that no later hook showed running. Returns when to check again, while such
+    /// a turn is younger than the timeout.
+    pub fn launch_wake_timeout(&mut self, id: &str, wake: &str) -> Option<std::time::Duration> {
+        let l = self.launches.get_mut(id)?;
+        if let Some(w) = l.woke.as_ref().filter(|w| w.wake == wake) {
+            let age = now_ms().saturating_sub(w.at).max(0) as u64;
+            let limit = launch::WAKE_TIMEOUT.as_millis() as u64;
+            if age < limit {
+                return Some(std::time::Duration::from_millis(limit - age));
+            }
+            let turn_gen = w.turn_gen;
+            l.woke = None;
+            let sid = l.rec.session_id.clone()?;
+            if self
+                .sessions
+                .get(&sid)
+                .is_some_and(|s| s.rec.turn_gen == turn_gen)
+            {
+                // Its turn never showed running: over, so the next instruction wakes again.
+                self.settle_exec_turn(&sid);
+                tracing::warn!(sid, "a wake's turn didn't run");
+                self.emit(
+                    &sid,
+                    EventBody::Notice {
+                        level: NoticeLevel::Warn,
+                        code: "launch.wake_failed".into(),
+                        text: "Codex didn't resume this session (its turn didn't run). Queued \
+                               instructions stay queued; the next one tries again."
+                            .into(),
+                    },
+                );
+            }
+            self.commit();
+            return None;
+        }
         self.wake_withdrawn(id, wake, "it didn't start a turn within 2 minutes");
         self.commit();
+        None
     }
 }
 
@@ -1131,8 +1314,8 @@ impl launch::Report for Reporter {
     fn started(&self, id: &str, short_id: Option<String>, pid: Option<i64>) {
         self.with(|e| e.launch_started(id, short_id, pid));
     }
-    fn start_failed(&self, id: &str, reason: String) {
-        self.with(|e| e.launch_start_failed(id, reason));
+    fn start_failed(&self, id: &str, reason: String, short_id: Option<String>) {
+        self.with(|e| e.launch_start_failed(id, reason, short_id));
     }
     fn exec_exited(&self, id: &str, reason: Option<String>) {
         self.with(|e| e.launch_exec_exited(id, reason));
@@ -1143,7 +1326,14 @@ impl launch::Report for Reporter {
     fn wake_failed(&self, id: &str, wake: &str, reason: String) {
         self.with(|e| e.launch_wake_failed(id, wake, reason));
     }
-    fn wake_timeout(&self, id: &str, wake: &str) {
-        self.with(|e| e.launch_wake_timeout(id, wake));
+    fn wake_timeout(&self, id: &str, wake: &str) -> Option<std::time::Duration> {
+        let mut e = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if e.stopped {
+            return None;
+        }
+        e.launch_wake_timeout(id, wake)
+    }
+    fn stop_failed(&self, id: &str, reason: String) {
+        self.with(|e| e.launch_stop_failed(id, reason));
     }
 }
