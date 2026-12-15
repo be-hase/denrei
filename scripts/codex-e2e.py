@@ -132,19 +132,26 @@ def main(work):
         client.stdin.write(INSTRUCTION + "\n")
         client.stdin.flush()
 
-        ev = events(client, lambda e: e.get("kind") == "tool.started" and e.get("name") == "apply_patch",
+        ours = lambda e: e.get("s") == sid
+        ev = events(client, lambda e: ours(e) and e.get("kind") == "tool.started" and e.get("name") == "apply_patch",
                     "the apply_patch")
         assert "hello.txt" in (ev.get("diff") or ""), ev
+        call = ev.get("tool_use_id")
+        assert call, ev
         print("the instruction arrived through the Stop hook, and its patch came back as a diff")
-        events(client, lambda e: e.get("kind") == "tool.finished" and e.get("ok"), "the patch's result")
-        events(client, lambda e: e.get("kind") == "message.assistant" and e.get("final"), "the reply")
+        ev = events(client, lambda e: ours(e) and e.get("kind") == "tool.finished" and e.get("tool_use_id") == call,
+                    "the patch's result")
+        assert ev.get("ok") is True, ev
+        ev = events(client, lambda e: ours(e) and e.get("kind") == "message.assistant" and e.get("final"),
+                    "the reply")
+        assert ev["markdown"].strip().strip(".").lower() == "done", ev
         with open(os.path.join(project, "hello.txt")) as f:
             assert f.read().strip() == "hi"
         print("the reply was mirrored, and hello.txt exists")
 
         client.stdin.write("/off\n")
         client.stdin.flush()
-        events(client, lambda e: e.get("kind") == "session.disconnected", "rc off")
+        events(client, lambda e: ours(e) and e.get("kind") == "session.disconnected", "rc off")
         assert codex.wait(timeout=120) == 0, open(os.path.join(work, "codex.log")).read()
         print("rc off released the wait, and codex exec ended")
         client.stdin.write("/quit\n")

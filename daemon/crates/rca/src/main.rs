@@ -517,8 +517,9 @@ fn doctor(paths: &Paths) -> ExitCode {
     }
     // Not failures: they matter only for Codex sessions.
     if found.contains(&"codex") {
-        let home = std::env::var_os("HOME").map_or_else(|| ".".into(), std::path::PathBuf::from);
-        match codexcheck::plugin_hooks(&home) {
+        // Hooks can differ by project (its own `.codex` hooks); this checks the current one.
+        let cwd = std::env::current_dir().unwrap_or_else(|_| ".".into());
+        match codexcheck::plugin_hooks(&cwd) {
             Ok(detail) => println!("ok    Codex plugin: {detail}"),
             Err(detail) => println!("WARN  Codex plugin: {detail}"),
         }

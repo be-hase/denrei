@@ -23,13 +23,21 @@ pub enum Sandbox {
     Unknown,
 }
 
-/// What identifies a version of the rollout, so an unchanged file isn't read again.
-pub type Stamp = (u64, Option<SystemTime>);
+/// What identifies a version of the rollout, so an unchanged file isn't read again: its
+/// path, device and inode, size and modification time.
+pub type Stamp = (String, u64, u64, u64, Option<SystemTime>);
 
 /// The rollout's current stamp, if it exists.
 pub fn stamp(path: &str) -> Option<Stamp> {
+    use std::os::unix::fs::MetadataExt;
     let m = std::fs::metadata(path).ok()?;
-    Some((m.len(), m.modified().ok()))
+    Some((
+        path.to_owned(),
+        m.dev(),
+        m.ino(),
+        m.len(),
+        m.modified().ok(),
+    ))
 }
 
 /// Reads the latest `turn_context` from the last 8 MiB of the rollout at `path`.
@@ -62,9 +70,9 @@ pub fn of_turn_context(tc: &Value) -> Sandbox {
     let s = |p: &str| tc.pointer(p).and_then(Value::as_str);
     let policy = s("/sandbox_policy/type");
     let profile = s("/permission_profile/type");
-    if policy.is_none() && profile.is_none() {
-        return Sandbox::Unknown;
-    }
+    let file_system = s("/file_system_sandbox_policy/kind");
+    // Each sign of no sandbox counts on its own; only a record with none of the fields is
+    // unknown.
     if policy == Some("danger-full-access") {
         return Sandbox::Unsafe("runs without a sandbox (danger-full-access)".into());
     }
@@ -76,24 +84,34 @@ pub fn of_turn_context(tc: &Value) -> Sandbox {
     {
         return Sandbox::Unsafe("has unrestricted file-system access".into());
     }
+    if policy.is_none() && profile.is_none() && file_system.is_none() {
+        return Sandbox::Unknown;
+    }
     Sandbox::Safe
 }
 
-/// rca's skill as the desktop app sends it: a Markdown link to its `SKILL.md`, such as
+/// rca's skill as the desktop app sends it: the whole prompt is a Markdown link to the
+/// skill's `SKILL.md` inside an `rca` plugin, such as
 /// `[$rca:on](/…/plugins/cache/rca/rca/0.1.0/skills/on/SKILL.md)`. Returns `rca:<name>`.
 pub fn skill_link(prompt: &str) -> Option<String> {
-    let rest = prompt.trim_start().strip_prefix('[')?;
+    let rest = prompt.trim().strip_prefix('[')?;
     let (label, rest) = rest.split_once("](")?;
-    let (target, _) = rest.split_once(')')?;
-    let label = label.trim().trim_start_matches('$');
-    if let Some(name) = label.strip_prefix("rca:") {
-        return Some(format!("rca:{name}"));
+    let target = rest.strip_suffix(')')?;
+    if target.contains(')') {
+        return None;
     }
-    // Only the label's own form, or the skill's file inside an `rca` plugin.
     let mut parts = target.rsplit('/');
     let (file, name, skills) = (parts.next()?, parts.next()?, parts.next()?);
     let in_rca = parts.any(|p| p == "rca");
-    (file == "SKILL.md" && skills == "skills" && in_rca).then(|| format!("rca:{name}"))
+    if file != "SKILL.md" || skills != "skills" || !in_rca {
+        return None;
+    }
+    // A label naming another skill is not this one.
+    let label = label.trim().trim_start_matches('$');
+    if label.contains(':') && label != format!("rca:{name}") {
+        return None;
+    }
+    Some(format!("rca:{name}"))
 }
 
 #[cfg(test)]
@@ -139,6 +157,11 @@ mod tests {
         read_only["sandbox_policy"] = json!({"type": "read-only"});
         assert_eq!(of_turn_context(&read_only), Sandbox::Safe);
         assert_eq!(of_turn_context(&json!({"cwd": "/w"})), Sandbox::Unknown);
+        // A sign of no sandbox counts even when the other fields are missing.
+        assert!(matches!(
+            of_turn_context(&json!({"file_system_sandbox_policy": {"kind": "unrestricted"}})),
+            Sandbox::Unsafe(_)
+        ));
     }
 
     #[test]
@@ -184,7 +207,20 @@ mod tests {
             ),
             None
         );
-        assert_eq!(skill_link("[$rca:status](x)"), Some("rca:status".into()));
+        // Only a link to the skill's file, and nothing else.
+        assert_eq!(skill_link("[$rca:status](x)"), None);
         assert_eq!(skill_link("see [docs](https://example.com)"), None);
+        assert_eq!(
+            skill_link(
+                "[$rca:on](/Users/u/.codex/plugins/cache/rca/rca/0.1.0/skills/on/SKILL.md) and more"
+            ),
+            None
+        );
+        assert_eq!(
+            skill_link(
+                "[$rca:off](/Users/u/.codex/plugins/cache/rca/rca/0.1.0/skills/on/SKILL.md)"
+            ),
+            None
+        );
     }
 }

@@ -38,7 +38,7 @@ pub fn run(agent: Agent, event: &str) -> i32 {
         return 0;
     };
     let paths = Paths::from_env();
-    let rca_command = is_rca_command(event, &input);
+    let rca_command = is_rca_command(agent, event, &input);
     let block = |reason: &str| {
         if rca_command {
             print_output(&json!({"decision": "block", "reason": format!("rca: {reason}")}));
@@ -146,10 +146,15 @@ fn print_output(v: &Value) {
 /// masking never sees half a secret.
 /// `mask` is applied to tool output before it is cut down.
 pub fn slim(event: &str, mut input: Value, mask: &dyn Fn(&str) -> String) -> Value {
-    if event == "PostToolUse"
-        && let Some(resp) = input.get_mut("tool_response")
-    {
-        *resp = slim_response(resp, mask);
+    if event == "PostToolUse" {
+        let tool = input
+            .get("tool_name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        if let Some(resp) = input.get_mut("tool_response") {
+            *resp = slim_response(&tool, resp, mask);
+        }
     }
     let mut omitted = Vec::new();
     omit_large(&mut input, String::new(), &mut omitted);
@@ -172,7 +177,7 @@ pub fn slim(event: &str, mut input: Value, mask: &dyn Fn(&str) -> String) -> Val
     input
 }
 
-fn slim_response(resp: &Value, mask: &dyn Fn(&str) -> String) -> Value {
+fn slim_response(tool: &str, resp: &Value, mask: &dyn Fn(&str) -> String) -> Value {
     match resp {
         Value::Object(m) if m.contains_key("stdout") || m.contains_key("stderr") => {
             let mut out = serde_json::Map::new();
@@ -188,7 +193,22 @@ fn slim_response(resp: &Value, mask: &dyn Fn(&str) -> String) -> Value {
             }
             Value::Object(out)
         }
-        Value::String(s) => Value::String(tail(&mask(s), 10, 2 * 1024)),
+        // Codex reports results as text. A command's output gets the room of Claude's `Bash`
+        // output, and a leading `Exit code: N` line, which says whether it failed, is kept.
+        Value::String(s) => {
+            let (lines, bytes) = if tool == "Bash" {
+                (40, 8 * 1024)
+            } else {
+                (10, 2 * 1024)
+            };
+            let masked = mask(s);
+            match masked.split_once('\n') {
+                Some((first, rest)) if first.starts_with("Exit code: ") => {
+                    Value::String(format!("{first}\n{}", tail(rest, lines, bytes)))
+                }
+                _ => Value::String(tail(&masked, lines, bytes)),
+            }
+        }
         Value::Object(m) => {
             // Keep small flags; drop file contents and the like.
             let mut out = serde_json::Map::new();
@@ -242,6 +262,26 @@ mod tests {
         let stdout = out["tool_response"]["stdout"].as_str().unwrap();
         assert!(stdout.starts_with("line 60"), "{stdout}");
         assert_eq!(out["tool_response"]["interrupted"], json!(false));
+    }
+
+    #[test]
+    fn keeps_codex_exit_codes_and_command_output() {
+        let long = (0..100)
+            .map(|i| format!("line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let input = json!({"tool_name": "apply_patch", "tool_response": format!("Exit code: 1\nWall time: 0 seconds\nOutput:\n{long}")});
+        let out = slim("PostToolUse", input, &|s| s.to_owned());
+        let text = out["tool_response"].as_str().unwrap();
+        assert!(text.starts_with("Exit code: 1\nline 90"), "{text}");
+        let input = json!({"tool_name": "Bash", "tool_response": long});
+        let out = slim("PostToolUse", input, &|s| s.to_owned());
+        assert!(
+            out["tool_response"]
+                .as_str()
+                .unwrap()
+                .starts_with("line 60")
+        );
     }
 
     #[test]

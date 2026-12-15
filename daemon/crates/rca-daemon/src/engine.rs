@@ -286,13 +286,16 @@ enum RcaCommand {
     Status,
 }
 
-fn parse_rca_command(event: &str, input: &Value) -> Option<RcaCommand> {
+fn parse_rca_command(agent: Agent, event: &str, input: &Value) -> Option<RcaCommand> {
     let name = if event == "UserPromptExpansion" {
         s_str(input, "command_name")?.to_owned()
     } else {
         let prompt = s_str(input, "prompt")?.trim();
-        match codex::skill_link(prompt) {
-            // The Codex desktop app sends a skill as a link to its SKILL.md.
+        // The Codex desktop app sends a skill as a link to its SKILL.md.
+        let link = (agent == Agent::Codex)
+            .then(|| codex::skill_link(prompt))
+            .flatten();
+        match link {
             Some(name) => name,
             None => {
                 let word = prompt.split_whitespace().next()?;
@@ -311,9 +314,9 @@ fn parse_rca_command(event: &str, input: &Value) -> Option<RcaCommand> {
 
 /// Whether a hook input names one of rca's commands. Used by the hook client when the daemon
 /// can't be reached.
-pub fn is_rca_command(event: &str, input: &Value) -> bool {
+pub fn is_rca_command(agent: Agent, event: &str, input: &Value) -> bool {
     matches!(event, "UserPromptExpansion" | "UserPromptSubmit")
-        && parse_rca_command(event, input).is_some()
+        && parse_rca_command(agent, event, input).is_some()
 }
 
 /// How rca's command `name` is typed in `agent`: `/rca:on` or `$rca:on`.
@@ -1079,19 +1082,21 @@ impl Engine {
     }
 
     /// Codex: why the session runs without a sandbox, from the latest `turn_context` in its
-    /// rollout (`path`, or the one recorded at rc on). `None` when it has one, when unsafe
-    /// modes are allowed, and when the rollout can't be read (logged as
-    /// `codex.sandbox_unknown`).
+    /// rollout: `path` (the current hook's), else the one read last, else the one recorded
+    /// at rc on. `None` when it has one, when unsafe modes are allowed, and when the rollout
+    /// can't be read (logged as `codex.sandbox_unknown`).
     fn codex_unsafe(&mut self, agent: Agent, sid: &str, path: Option<&str>) -> Option<String> {
         if agent != Agent::Codex || self.cfg.allow_unsafe_modes {
             return None;
         }
         let path = match path {
             Some(p) => Some(p.to_owned()),
-            None => self
-                .sessions
-                .get(sid)
-                .and_then(|s| s.rec.transcript_path.clone()),
+            None => self.sessions.get(sid).and_then(|s| {
+                s.sandbox
+                    .as_ref()
+                    .map(|(stamp, _)| stamp.0.clone())
+                    .or_else(|| s.rec.transcript_path.clone())
+            }),
         };
         let Some(path) = path else {
             tracing::warn!(
@@ -1131,16 +1136,17 @@ impl Engine {
         }
     }
 
-    /// Codex: turns rc off for a session found running without a sandbox. Returns true when
-    /// it did.
-    fn drop_unsafe_codex(&mut self, sid: &str) -> bool {
+    /// Codex: turns rc off for a session found running without a sandbox, reading the
+    /// rollout named by the current hook's `input` if there is one. Returns true when it did.
+    fn drop_unsafe_codex(&mut self, sid: &str, input: Option<&Value>) -> bool {
         let Some(agent) = self.sessions.get(sid).map(|s| s.rec.agent) else {
             return false;
         };
         if !self.rc_is_on(sid) {
             return false;
         }
-        match self.codex_unsafe(agent, sid, None) {
+        let path = input.and_then(|i| s_str(i, "transcript_path"));
+        match self.codex_unsafe(agent, sid, path) {
             Some(why) => {
                 self.turn_off_unsafe(sid, &why);
                 true
@@ -1191,11 +1197,19 @@ impl Engine {
 
     fn on_prompt(&mut self, agent: Agent, sid: &str, event: &str, input: &Value) -> Option<Value> {
         let pid = prompt_id(input);
-        if let Some(cmd) = parse_rca_command(event, input) {
-            if pid.is_some() && self.handled_commands.get(sid) == pid.as_ref() {
+        // Claude sends a command twice (`UserPromptExpansion`, then `UserPromptSubmit`) with
+        // one `prompt_id`. Codex has one hook per input, and more input for a running turn
+        // keeps its `turn_id`.
+        let dedup = if agent == Agent::Claude {
+            pid.clone()
+        } else {
+            None
+        };
+        if let Some(cmd) = parse_rca_command(agent, event, input) {
+            if dedup.is_some() && self.handled_commands.get(sid) == dedup.as_ref() {
                 return None;
             }
-            if let Some(p) = &pid {
+            if let Some(p) = &dedup {
                 self.handled_commands.insert(sid.to_owned(), p.clone());
             }
             return match cmd {
@@ -1207,7 +1221,7 @@ impl Engine {
         if event == "UserPromptExpansion" {
             return None;
         }
-        if pid.is_some() && self.handled_commands.get(sid) == pid.as_ref() {
+        if dedup.is_some() && self.handled_commands.get(sid) == dedup.as_ref() {
             return None;
         }
         let turn = self.sessions.get(sid)?.rec.turn;
@@ -1241,7 +1255,7 @@ impl Engine {
         let s = &self.sessions[sid];
         let same_turn =
             s.rec.synced && s.turn_active() && pid.is_some() && pid == s.rec.turn_prompt_id;
-        if !same_turn && self.drop_unsafe_codex(sid) {
+        if !same_turn && self.drop_unsafe_codex(sid, Some(input)) {
             return None;
         }
         if !same_turn {
@@ -1540,7 +1554,7 @@ impl Engine {
         if self.is_stale_hook(sid, input) {
             return HookReply::Done(None);
         }
-        if self.drop_unsafe_codex(sid) {
+        if self.drop_unsafe_codex(sid, Some(input)) {
             // Codex asks at the PC.
             return HookReply::Done(None);
         }
@@ -1739,7 +1753,7 @@ impl Engine {
         // A re-sync starts a new generation, even when the agent turns out to be idle.
         self.set_turn(sid, TurnState::Idle, resync.then_some(Origin::Pc));
 
-        if self.drop_unsafe_codex(sid) {
+        if self.drop_unsafe_codex(sid, Some(input)) {
             return HookReply::Done(None);
         }
 
@@ -1768,7 +1782,7 @@ impl Engine {
 
     fn take_for_delivery(&mut self, sid: &str) -> Option<Delivery> {
         let queued = self.sessions.get(sid).is_some_and(|s| !s.queue.is_empty());
-        if queued && self.drop_unsafe_codex(sid) {
+        if queued && self.drop_unsafe_codex(sid, None) {
             return None;
         }
         let s = self.sessions.get_mut(sid)?;
@@ -1842,6 +1856,10 @@ impl Engine {
 
     fn confirm_delivery_inner(&mut self, d: &Delivery) -> Option<Value> {
         let sid = d.sid.as_str();
+        // Checked again right before Codex continues: the offer may have waited.
+        if self.drop_unsafe_codex(sid, None) {
+            return None;
+        }
         let s = self.sessions.get_mut(sid)?;
         let ours = s.waiter.as_ref().is_some_and(|w| {
             w.id == d.waiter && w.delivering.as_deref() == Some(d.command_id.as_str())
@@ -2437,6 +2455,15 @@ impl Engine {
                 "the wait for this request ended; answer it at the PC",
             );
         }
+        // Checked again right before an allow: the request may have waited for days.
+        if decision != Decision::Deny && self.drop_unsafe_codex(sid, None) {
+            return CommandResult::err(
+                id,
+                "handed_back",
+                "the session now runs without a sandbox, so rc was turned off; answer it at the PC",
+            );
+        }
+        let s = self.sessions.get_mut(sid).expect("checked");
         let mut a = s.approvals.remove(pos);
         let mut message = None;
         let outcome = match decision {

@@ -309,3 +309,71 @@ fn an_unreadable_rollout_does_not_block() {
     let _w = lab.on_and_wait(&mut e);
     assert!(e.session(&lab.sid).unwrap().rc);
 }
+
+#[test]
+fn input_later_in_the_turn_of_rc_on_counts() {
+    let lab = Lab::new();
+    let mut e = engine();
+    let mut events = e.subscribe();
+    let _w = lab.on_and_wait(&mut e);
+    drain(&mut events);
+    // Typed at the PC while the Stop hook waits: Codex steers it into the same turn.
+    let r = lab.hook_with(
+        &mut e,
+        "user_prompt_submit_on",
+        json!({"prompt": "also check the tests"}),
+    );
+    assert_eq!(done(r), None);
+    let evs = drain(&mut events);
+    assert!(
+        evs.iter().any(|b| matches!(b,
+        EventBody::MessageUser { origin: Origin::Pc, text, .. } if text == "also check the tests"))
+    );
+    let out = done(lab.hook_with(
+        &mut e,
+        "user_prompt_submit_on",
+        json!({"prompt": "$rca:off"}),
+    ))
+    .unwrap();
+    assert_eq!(out["decision"], "block");
+    assert!(!e.session(&lab.sid).unwrap().rc);
+}
+
+#[test]
+fn an_allow_rechecks_the_sandbox() {
+    let lab = Lab::new();
+    let mut e = engine();
+    let mut w = lab.on_and_wait(&mut e);
+    assert!(lab.send(&mut e, "go").ok);
+    assert_eq!(w.rx.try_recv().unwrap(), WaitSignal::Wake);
+    let StopPoll::Deliver(d) = e.stop_poll(&w.sid, w.waiter) else {
+        panic!("expected a delivery")
+    };
+    e.confirm_delivery(&d).unwrap();
+    lab.hook(&mut e, "pre_tool_use_bash");
+    let HookReply::PermWait(mut p) = lab.hook(&mut e, "permission_request") else {
+        panic!("expected an approval wait")
+    };
+    // Meanwhile the session dropped its sandbox at the PC.
+    lab.new_turn_with(json!({"type": "danger-full-access"}));
+    let r = lab.decide(&mut e, 1, Decision::Allow);
+    assert_eq!(r.code.as_deref(), Some("handed_back"), "{r:?}");
+    assert!(!e.session(&lab.sid).unwrap().rc);
+    // The hook gets no allow: Codex asks at the PC.
+    assert!(p.rx.try_recv().is_err());
+}
+
+#[test]
+fn a_delivery_rechecks_the_sandbox() {
+    let lab = Lab::new();
+    let mut e = engine();
+    let mut w = lab.on_and_wait(&mut e);
+    assert!(lab.send(&mut e, "go").ok);
+    assert_eq!(w.rx.try_recv().unwrap(), WaitSignal::Wake);
+    let StopPoll::Deliver(d) = e.stop_poll(&w.sid, w.waiter) else {
+        panic!("expected a delivery")
+    };
+    lab.new_turn_with(json!({"type": "danger-full-access"}));
+    assert_eq!(e.confirm_delivery(&d), None);
+    assert!(!e.session(&lab.sid).unwrap().rc);
+}

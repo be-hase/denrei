@@ -9,6 +9,18 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+/// The hook events the plugin registers (`plugins/codex/hooks/hooks.json`), as
+/// `hooks/list` names them.
+const EVENTS: [&str; 7] = [
+    "userPromptSubmit",
+    "preToolUse",
+    "postToolUse",
+    "permissionRequest",
+    "stop",
+    "interrupt",
+    "sessionEnd",
+];
+
 /// How long `codex app-server` gets to answer.
 const APP_SERVER_WAIT: Duration = Duration::from_secs(15);
 
@@ -128,6 +140,20 @@ fn judge(listed: &Value) -> Result<String, String> {
         return Err("the rca plugin is not installed; run `codex plugin marketplace add be-hase/rca`, then `codex plugin add rca@rca`".into());
     };
     let plugin = first["pluginId"].as_str().unwrap_or("rca");
+    let missing: Vec<&str> = EVENTS
+        .into_iter()
+        .filter(|e| {
+            !hooks
+                .iter()
+                .any(|h| h.get("eventName").and_then(Value::as_str) == Some(*e))
+        })
+        .collect();
+    if !missing.is_empty() {
+        return Err(format!(
+            "{plugin} has no hooks for {}; reinstall it with `codex plugin add rca@rca`",
+            missing.join(", ")
+        ));
+    }
     let untrusted = hooks
         .iter()
         .filter(|h| {
@@ -164,11 +190,14 @@ fn judge(listed: &Value) -> Result<String, String> {
 mod tests {
     use super::*;
 
-    fn listed(states: &[(&str, &str)]) -> Value {
-        let hooks: Vec<Value> = states
+    /// The plugin's hooks with the trust states given, in order, then trusted.
+    fn listed(plugin: &str, states: &[&str]) -> Value {
+        let hooks: Vec<Value> = EVENTS
             .iter()
-            .map(|(plugin, trust)| {
-                json!({"key": format!("{plugin}:hooks/hooks.json:stop:0:0"), "eventName": "stop",
+            .enumerate()
+            .map(|(i, event)| {
+                let trust = states.get(i).copied().unwrap_or("trusted");
+                json!({"key": format!("{plugin}:hooks/hooks.json:{event}:0:0"), "eventName": event,
                        "pluginId": plugin, "trustStatus": trust, "enabled": true, "source": "plugin"})
             })
             .collect();
@@ -177,19 +206,28 @@ mod tests {
 
     #[test]
     fn judges_the_plugins_hooks() {
-        assert!(judge(&listed(&[])).unwrap_err().contains("not installed"));
+        let none =
+            json!({"data": [{"cwd": "/Users/u", "hooks": [], "warnings": [], "errors": []}]});
+        assert!(judge(&none).unwrap_err().contains("not installed"));
         assert!(
-            judge(&listed(&[("other@x", "trusted")]))
+            judge(&listed("other@x", &[]))
                 .unwrap_err()
                 .contains("not installed")
         );
-        let e = judge(&listed(&[("rca@rca", "trusted"), ("rca@rca", "untrusted")])).unwrap_err();
-        assert!(e.contains("1 of 2 hooks not trusted"), "{e}");
-        let e = judge(&listed(&[("rca@rca", "modified")])).unwrap_err();
+        let e = judge(&listed("rca@rca", &["trusted", "untrusted"])).unwrap_err();
+        assert!(e.contains("1 of 7 hooks not trusted"), "{e}");
+        let e = judge(&listed("rca@rca", &["modified"])).unwrap_err();
         assert!(e.contains("not trusted"), "{e}");
+        let mut partial = listed("rca@rca", &[]);
+        partial["data"][0]["hooks"]
+            .as_array_mut()
+            .unwrap()
+            .truncate(5);
+        let e = judge(&partial).unwrap_err();
+        assert!(e.contains("no hooks for interrupt, sessionEnd"), "{e}");
         assert_eq!(
-            judge(&listed(&[("rca@rca", "trusted"), ("rca@rca", "managed")])).unwrap(),
-            "rca@rca installed, its 2 hooks trusted"
+            judge(&listed("rca@rca", &["managed"])).unwrap(),
+            "rca@rca installed, its 7 hooks trusted"
         );
     }
 }
