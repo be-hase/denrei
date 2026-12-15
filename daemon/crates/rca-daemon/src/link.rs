@@ -945,9 +945,11 @@ impl ChannelIo {
         // Every record in it is kept, and sent again on a resumption.
         self.backlog.clear();
         self.ack_due = None;
-        if let Some(m) = &mut self.member {
+        if let Some(m) = &mut self.member
+            // Not when a resumption has a new transport on its way already.
+            && m.membership.channels.detached(&m.membership.id)
+        {
             m.detached_at = Some(Instant::now());
-            m.membership.channels.detached(&m.membership.id);
             if let Some(c) = m.engine_channel {
                 lock(&m.engine).channel_attached(c, false);
             }

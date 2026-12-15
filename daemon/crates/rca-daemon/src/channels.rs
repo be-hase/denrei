@@ -205,15 +205,15 @@ impl Channels {
     }
 
     /// Channel `id` lost its transport. When the device now has more than
-    /// [`MAX_DETACHED`] channels without one, the one that lost it first ends.
-    pub fn detached(&self, id: &[u8; 16]) {
+    /// [`MAX_DETACHED`] channels without one, the one that lost it first ends. False if
+    /// the channel has a new transport on its way (the one that ended is an old one).
+    pub fn detached(&self, id: &[u8; 16]) -> bool {
         let mut r = self.lock();
         let Some(e) = r.by_id.get_mut(id) else {
-            return;
+            return false;
         };
         if e.adopting {
-            // The transport that ended is the old one: the channel has a new one already.
-            return;
+            return false;
         }
         e.detached_at = Some(Instant::now());
         let device = e.device.clone();
@@ -229,6 +229,7 @@ impl Channels {
                 r.by_id.remove(k);
             }
         }
+        true
     }
 
     /// Channel `id`'s window passed: it ends, unless a resumption moved it meanwhile.

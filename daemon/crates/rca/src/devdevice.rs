@@ -462,6 +462,10 @@ impl DeviceConn {
                 f = pipe.rx.recv() => f,
                 () = tokio::time::sleep_until(due) => {
                     self.send_record(b"").await?;
+                    if self.pipe.is_none() {
+                        // The daemon took no more acknowledgements: the transport is done.
+                        return Ok(None);
+                    }
                     continue;
                 }
             };

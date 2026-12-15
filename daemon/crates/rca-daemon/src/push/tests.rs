@@ -1574,6 +1574,34 @@ async fn results_of_sealed_commands_reach_the_next_channel() {
 }
 
 #[tokio::test]
+async fn sealed_results_beyond_a_page_follow_as_the_device_takes_them() {
+    use rca_proto::{ClientMessage, ServerMessage};
+    let fx = Fixture::new().await.bound().await;
+    let d = fx.pair("phone");
+    let mut ids = Vec::new();
+    for _ in 0..101 {
+        let msg = command(json!({"op": "turn.stop", "s": "claude:none", "gen": 3}));
+        ids.push(msg["command_id"].as_str().unwrap().to_owned());
+        let Ok(ClientMessage::Cmd(cmd)) = serde_json::from_value(msg) else {
+            panic!("a command")
+        };
+        fx.e().sealed_command(&d.rec, &cmd, now_ms());
+    }
+    let (_in, mut out, _) = open_channel(&fx, &d, false).await;
+    let mut got = Vec::new();
+    while got.len() < ids.len() {
+        let Some(ServerMessage::Result(r)) = out.recv().await else {
+            panic!("expected a result")
+        };
+        got.push(r.command_id);
+    }
+    got.sort();
+    ids.sort();
+    assert_eq!(got, ids);
+    assert!(fx.e().sealed_results(&d.rec.id).is_empty());
+}
+
+#[tokio::test]
 async fn the_push_request_is_bounded() {
     let fx = Fixture::new().await;
     let services = crate::control::Services {
