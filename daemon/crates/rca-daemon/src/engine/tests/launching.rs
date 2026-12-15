@@ -1442,8 +1442,10 @@ fn a_leftover_not_ended_is_tried_again_by_end() {
     e.launch_stop_failed(&id, "its codex exec didn't end".into());
     assert!(e.launches[&id].rec.stop_pending);
     let shown = |evs: &[EventBody]| {
-        evs.iter()
-            .any(|b| matches!(b, EventBody::Notice { code, .. } if code == "launch.stop_failed"))
+        evs.iter().any(|b| {
+            matches!(b, EventBody::Notice { code, launch: Some(l), .. }
+                if code == "launch.stop_failed" && *l == id)
+        })
     };
     assert!(shown(&drain(&mut events)));
     let end = || {
@@ -1471,8 +1473,13 @@ fn a_leftover_not_ended_is_tried_again_by_end() {
     let r = e.command("phone", &end());
     assert_eq!(r.message.as_deref(), Some("stopping"));
     assert!(again(&mut e));
+    // Its success is told too.
     e.launch_stopped(&id);
     assert!(!e.launches[&id].rec.stop_pending);
+    assert!(drain(&mut events).iter().any(|b| {
+        matches!(b, EventBody::Notice { code, launch: Some(l), .. }
+            if code == "launch.stopped" && *l == id)
+    }));
     let r = e.command("phone", &end());
     assert_eq!(r.message.as_deref(), Some("already ended"));
 }
@@ -1920,8 +1927,11 @@ fn a_failed_cleanup_is_tried_again_while_its_turn_stops() {
         [Action::KillLeftovers { .. }, ..]
     ));
     e.launch_stop_failed(&id, "its codex exec didn't end".into());
-    e.sessions.get_mut(CSID).unwrap().rec.turn = TurnState::Stopping;
-    assert!(!e.maybe_wake(CSID, false));
+    // Re-synced, its turn being stopped: the instruction is queued, and the cleanup tried.
+    let s = e.sessions.get_mut(CSID).unwrap();
+    s.rec.turn = TurnState::Stopping;
+    s.rec.synced = true;
+    assert!(lab_send(&mut e, CSID, "go").ok);
     assert!(matches!(
         &e.take_launch_actions()[..],
         [Action::KillLeftovers { launches, .. }] if launches[0].id == id
@@ -1955,4 +1965,18 @@ fn a_check_turn_ending_after_a_restart_is_not_mirrored() {
         "{evs:?}"
     );
     assert!(!e.sessions[LSID].rec.check_turn);
+}
+
+#[test]
+fn launch_updates_name_their_command() {
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    let mut events = e.subscribe();
+    let r = lab.start(&mut e, Agent::Claude, &lab.repo, "go");
+    let id = launch_id(&r);
+    let first = launches(&drain(&mut events)).remove(0);
+    assert_eq!(first.launch, id);
+    assert_eq!(first.state, LaunchState::Starting);
+    assert_eq!(first.command_id.as_deref(), Some(r.command_id.as_str()));
+    assert_eq!(first.device, "phone");
 }

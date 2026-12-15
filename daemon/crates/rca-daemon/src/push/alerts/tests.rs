@@ -96,6 +96,7 @@ fn a_finished_turn_alerts_once_and_a_question_instead_of_it() {
         ev(
             4,
             EventBody::Notice {
+                launch: None,
                 level: rca_proto::NoticeLevel::Info,
                 code: "agent.idle_prompt".into(),
                 text: "Claude is waiting for your input".into(),
@@ -354,6 +355,7 @@ fn idle_prompt(seq: i64) -> Event {
     ev(
         seq,
         EventBody::Notice {
+            launch: None,
             level: rca_proto::NoticeLevel::Info,
             code: "agent.idle_prompt".into(),
             text: "Claude is waiting for your input".into(),

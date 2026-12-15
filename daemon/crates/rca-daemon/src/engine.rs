@@ -930,6 +930,7 @@ impl Engine {
             None => {
                 // A custom pattern changed the event's structure: withhold it.
                 ev.body = EventBody::Notice {
+                    launch: None,
                     level: NoticeLevel::Warn,
                     code: "event.withheld".into(),
                     text: "An event was withheld because masking changed its structure.".into(),
@@ -1602,6 +1603,7 @@ impl Engine {
         self.emit(
             sid,
             EventBody::Notice {
+                launch: None,
                 level: NoticeLevel::Warn,
                 code: "session.unsafe_mode".into(),
                 text: format!("The session {what}, so rc was turned off."),
@@ -2654,6 +2656,7 @@ impl Engine {
             self.emit(
                 sid,
                 EventBody::Notice {
+                    launch: None,
                     level: NoticeLevel::Warn,
                     code: "approval.at_pc".into(),
                     text,
@@ -2898,6 +2901,7 @@ impl Engine {
             self.emit(
                 sid,
                 EventBody::Notice {
+                    launch: None,
                     level: NoticeLevel::Info,
                     code: "turn.stopped".into(),
                     text: "Stopped.".into(),
@@ -3237,6 +3241,7 @@ impl Engine {
             self.emit(
                 sid,
                 EventBody::Notice {
+                    launch: None,
                     level: NoticeLevel::Info,
                     code: "turn.stopped".into(),
                     text: "Stopped.".into(),
@@ -3271,6 +3276,7 @@ impl Engine {
         self.emit(
             sid,
             EventBody::Notice {
+                launch: None,
                 level: NoticeLevel::Info,
                 code: format!(
                     "agent.{}",
@@ -3687,7 +3693,13 @@ impl Engine {
                         position: Some(position),
                     },
                 );
-                let woken = !waiting && !busy && self.maybe_wake(sid, false);
+                let woken = !waiting
+                    && if busy {
+                        self.retry_cleanup(sid);
+                        false
+                    } else {
+                        self.maybe_wake(sid, false)
+                    };
                 let message = if waiting {
                     "delivering".to_owned()
                 } else if woken {

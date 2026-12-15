@@ -273,6 +273,9 @@ pub struct LaunchInfo {
     pub reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attach_hint: Option<String>,
+    /// The `command_id` of the `launch.start` that asked for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command_id: Option<String>,
 }
 
 /// One entry of a session's event log.
@@ -397,6 +400,9 @@ pub enum EventBody {
         level: NoticeLevel,
         code: String,
         text: String,
+        /// The launch it is about (`launch.*` notices).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        launch: Option<String>,
     },
     /// Host-wide: a launch changed state.
     #[serde(rename = "launch.updated")]

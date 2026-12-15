@@ -1177,6 +1177,7 @@ mod tests {
             seq: 1,
             at: 3,
             body: EventBody::Notice {
+                launch: None,
                 level: NoticeLevel::Info,
                 code: "x".into(),
                 text: "hi".into(),

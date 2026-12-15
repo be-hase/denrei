@@ -34,6 +34,9 @@ pub(super) struct Launch {
     pub git_dir: Option<std::path::PathBuf>,
     /// The last try to stop what it started failed: an End tries again.
     pub stop_failed: bool,
+    /// Devices were told a stop failed (or may have been, before a restart): its success
+    /// is told too (`launch.stopped`).
+    pub failure_shown: bool,
 }
 
 /// A wake whose turn the daemon let run.
@@ -79,6 +82,7 @@ fn info(rec: &LaunchRec) -> LaunchInfo {
         session: rec.session_id.clone(),
         reason: rec.reason.clone(),
         attach_hint: attach_hint(rec),
+        command_id: Some(rec.command_id.clone()),
     }
 }
 
@@ -265,6 +269,7 @@ impl Engine {
     pub(super) fn recover_launches(&mut self) -> anyhow::Result<()> {
         for rec in self.store.load_launches()? {
             let id = rec.id.clone();
+            let rec_stop_pending = rec.stop_pending;
             self.launches.insert(
                 id,
                 Launch {
@@ -277,6 +282,7 @@ impl Engine {
                     leftover: false,
                     end_asked: false,
                     stop_failed: false,
+                    failure_shown: rec_stop_pending,
                     git_dir: None,
                 },
             );
@@ -637,6 +643,7 @@ impl Engine {
                 leftover: false,
                 end_asked: false,
                 stop_failed: false,
+                failure_shown: false,
                 git_dir: reads.git_dir.clone(),
             },
         );
@@ -1057,10 +1064,10 @@ impl Engine {
     /// Codex: wakes launched session `sid` when it has something queued (or `force`), no
     /// `Stop` hook waits, its `exec` has exited and no wake is in flight. Returns whether it
     /// sent one.
-    pub(super) fn maybe_wake(&mut self, sid: &str, force: bool) -> bool {
-        // The cleanup after a restart couldn't end its `exec`: tried again (whatever the
-        // turn's state: the `exec` ending may be what ends it), and the wake follows once
-        // the `exec` is gone (`launch_stopped`).
+    /// The cleanup after a restart couldn't end session `sid`'s `exec`: tries it again
+    /// (whatever the turn's state: the `exec` ending may be what ends it). The wake follows
+    /// once the `exec` is gone (`launch_stopped`).
+    pub(super) fn retry_cleanup(&mut self, sid: &str) -> bool {
         if let Some(l) = self.launch_of(sid)
             && l.leftover
             && l.stop_failed
@@ -1068,6 +1075,13 @@ impl Engine {
         {
             let id = l.rec.id.clone();
             self.stop_launch(&id);
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn maybe_wake(&mut self, sid: &str, force: bool) -> bool {
+        if self.retry_cleanup(sid) {
             return false;
         }
         let Some(s) = self.sessions.get(sid) else {
@@ -1124,6 +1138,7 @@ impl Engine {
         self.emit(
             &sid,
             EventBody::Notice {
+                launch: Some(id.to_owned()),
                 level: NoticeLevel::Warn,
                 code: "launch.wake_failed".into(),
                 text: format!(
@@ -1320,6 +1335,7 @@ impl Engine {
         l.exec_running = false;
         l.end_asked = false;
         l.stop_failed = false;
+        let told = std::mem::take(&mut l.failure_shown);
         let leftover = std::mem::take(&mut l.leftover);
         let (state, sid, ran) = (
             l.rec.state,
@@ -1364,7 +1380,22 @@ impl Engine {
         l.rec.exec_start = None;
         l.rec.exec_path = None;
         let rec = l.rec.clone();
-        self.ops.push(StoreOp::Launch(Box::new(rec)));
+        self.ops.push(StoreOp::Launch(Box::new(rec.clone())));
+        if told {
+            let what = match rec.agent {
+                Agent::Claude => "the Claude session",
+                Agent::Codex => "the codex exec",
+            };
+            self.emit(
+                &rec.session_id.unwrap_or_default(),
+                EventBody::Notice {
+                    launch: Some(id.to_owned()),
+                    level: NoticeLevel::Info,
+                    code: "launch.stopped".into(),
+                    text: format!("rca stopped {what} this launch started."),
+                },
+            );
+        }
         self.commit();
     }
 
@@ -1382,6 +1413,7 @@ impl Engine {
         let reason = self.redactor.text(&reason);
         tracing::warn!(launch = %id, reason, "a launch's agent couldn't be stopped");
         if shown {
+            l.failure_shown = true;
             let what = match l.rec.agent {
                 Agent::Claude => "the Claude session",
                 Agent::Codex => "the codex exec",
@@ -1390,6 +1422,7 @@ impl Engine {
             self.emit(
                 &sid,
                 EventBody::Notice {
+                    launch: Some(id.to_owned()),
                     level: NoticeLevel::Warn,
                     code: "launch.stop_failed".into(),
                     text: format!(
@@ -1456,6 +1489,7 @@ impl Engine {
                 self.emit(
                     &sid,
                     EventBody::Notice {
+                        launch: Some(id.to_owned()),
                         level: NoticeLevel::Warn,
                         code: "launch.wake_failed".into(),
                         text: "Codex didn't resume this session (its turn didn't run). Queued \

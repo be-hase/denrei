@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 use tokio::time::{sleep_until, timeout};
 
 use crate::engine::{
@@ -518,10 +518,17 @@ async fn handle(
             // A prompt that may bind a launch: where its session runs.
             let bind_dir = match Engine::bind_read_wanted(&event, &input) {
                 Some(cwd) => {
-                    bounded_read(format!("bind:{cwd}"), BIND_DIR_TIMEOUT, move || {
+                    let given = cwd.clone();
+                    // A read that doesn't finish binds nothing (not read again under the lock).
+                    let read = bounded_read(format!("bind:{cwd}"), BIND_DIR_TIMEOUT, move || {
                         crate::launch::bind_dir(&cwd)
                     })
-                    .await
+                    .await;
+                    Some(read.unwrap_or(crate::launch::BindDir {
+                        given,
+                        real: None,
+                        git: None,
+                    }))
                 }
                 None => None,
             };
@@ -1514,28 +1521,11 @@ pub async fn serve_client<I: ClientIo>(
                     io.send(&ServerMessage::Host(update)).await?;
                 }
             }
-            ev = rx.recv() => match ev {
-                Ok(ev) => {
-                    let cursor = cursors.entry(ev.s.clone()).or_insert(0);
-                    if ev.seq <= *cursor {
-                        continue;
-                    }
-                    *cursor = ev.seq;
-                    if !client.authorized(&lock(&engine)) {
-                        bail!("the device was revoked");
-                    }
-                    io.send(&ServerMessage::Event(ev)).await?;
+            ev = rx.recv() => {
+                if !forward(ev, &engine, &mut client, &mut io, &mut cursors).await? {
+                    return Ok(());
                 }
-                Err(RecvError::Lagged(_)) => {
-                    // Fell behind the live stream: catch up from the event log.
-                    let mut ids = lock(&engine).session_ids();
-                    ids.push(String::new());
-                    for sid in ids {
-                        replay(&engine, &mut client, &mut io, &mut cursors, &sid, None).await?;
-                    }
-                }
-                Err(RecvError::Closed) => return Ok(()),
-            },
+            }
             line = io.recv() => {
                 let Some(line) = line? else { return Ok(()) };
                 if line.trim().is_empty() {
@@ -1601,10 +1591,57 @@ pub async fn serve_client<I: ClientIo>(
                     Ok(ClientMessage::Hello(_)) => CommandResult::err("", "bad_request", "hello was already sent"),
                     Err(e) => CommandResult::err("", "bad_request", format!("cannot parse message: {e}")),
                 };
+                // What the command did (a launch's first `launch.updated`) goes out
+                // before its result.
+                loop {
+                    let ev = match rx.try_recv() {
+                        Ok(ev) => Ok(ev),
+                        Err(TryRecvError::Lagged(n)) => Err(RecvError::Lagged(n)),
+                        Err(TryRecvError::Closed) => Err(RecvError::Closed),
+                        Err(TryRecvError::Empty) => break,
+                    };
+                    if !forward(ev, &engine, &mut client, &mut io, &mut cursors).await? {
+                        return Ok(());
+                    }
+                }
                 io.send(&ServerMessage::Result(reply)).await?;
             }
         }
     }
+}
+
+/// Sends a live event on to the client, or catches up from the event log when the stream
+/// fell behind. `false` once the stream is closed.
+async fn forward<I: ClientIo>(
+    ev: Result<rca_proto::Event, RecvError>,
+    engine: &SharedEngine,
+    client: &mut Client,
+    io: &mut I,
+    cursors: &mut BTreeMap<String, i64>,
+) -> anyhow::Result<bool> {
+    match ev {
+        Ok(ev) => {
+            let cursor = cursors.entry(ev.s.clone()).or_insert(0);
+            if ev.seq <= *cursor {
+                return Ok(true);
+            }
+            *cursor = ev.seq;
+            if !client.authorized(&lock(engine)) {
+                bail!("the device was revoked");
+            }
+            io.send(&ServerMessage::Event(ev)).await?;
+        }
+        Err(RecvError::Lagged(_)) => {
+            // Fell behind the live stream: catch up from the event log.
+            let mut ids = lock(engine).session_ids();
+            ids.push(String::new());
+            for sid in ids {
+                replay(engine, client, io, cursors, &sid, None).await?;
+            }
+        }
+        Err(RecvError::Closed) => return Ok(false),
+    }
+    Ok(true)
 }
 
 #[cfg(test)]

@@ -421,17 +421,28 @@ fn common_git_dir(dir: &Path) -> Option<PathBuf> {
             .trim()
             .to_owned();
         let gitdir = d.join(named).canonicalize().ok()?;
-        let parent = gitdir.parent()?;
-        if parent.file_name()? != "worktrees" {
+        // Without a `commondir`, the repository's own Git directory (`--separate-git-dir`).
+        let Some(common) = read(&gitdir.join("commondir")) else {
             return Some(gitdir);
+        };
+        // A linked worktree the repository knows: its record, under the common directory's
+        // `worktrees/`, names this `.git` file (paths in it may be relative to the record).
+        let common = gitdir
+            .join(common.lines().next()?.trim())
+            .canonicalize()
+            .ok()?;
+        if gitdir.parent()? != common.join("worktrees") {
+            return None;
         }
-        // A linked worktree the repository knows: its record names this `.git` file.
         let back = read(&gitdir.join("gitdir"))?;
-        let back = Path::new(back.lines().next()?.trim()).canonicalize().ok()?;
+        let back = gitdir
+            .join(back.lines().next()?.trim())
+            .canonicalize()
+            .ok()?;
         if back != git.canonicalize().ok()? {
             return None;
         }
-        return Some(parent.parent()?.to_path_buf());
+        return Some(common);
     }
     None
 }
@@ -1624,6 +1635,7 @@ mod tests {
         std::fs::create_dir_all(wt.join("src")).unwrap();
         let gitdir = repo.join(".git/worktrees/w1");
         std::fs::write(wt.join(".git"), format!("gitdir: {}\n", gitdir.display())).unwrap();
+        std::fs::write(gitdir.join("commondir"), "../..\n").unwrap();
         // Not one the repository knows until its record names this `.git` file.
         assert!(!worktree_of(&wt.join("src"), &repo));
         std::fs::write(
@@ -1631,6 +1643,9 @@ mod tests {
             format!("{}\n", wt.join(".git").display()),
         )
         .unwrap();
+        assert!(worktree_of(&wt.join("src"), &repo));
+        // Paths relative to the record (`git worktree add --relative-paths`).
+        std::fs::write(gitdir.join("gitdir"), "../../../../wt/w1/.git\n").unwrap();
         assert!(worktree_of(&wt.join("src"), &repo));
         assert!(!worktree_of(&wt, &root.join("other")));
         assert!(!worktree_of(&root.join("other"), &repo));
@@ -1644,7 +1659,7 @@ mod tests {
         .unwrap();
         assert!(!worktree_of(&stray, &repo));
         // A repository whose Git directory is elsewhere (`--separate-git-dir`).
-        let store = root.join("store.git");
+        let store = root.join("data/worktrees/store.git");
         std::fs::create_dir_all(&store).unwrap();
         let sep = root.join("sep");
         std::fs::create_dir_all(sep.join("src")).unwrap();

@@ -27,10 +27,7 @@ import time
 sys.dont_write_bytecode = True  # no __pycache__ next to the scripts
 from e2e_support import Daemon, deadline, read_until, spawn
 
-parser = argparse.ArgumentParser(description="End-to-end check of launching from a device.")
-parser.add_argument("rca", help="the rca binary")
-ARGS = parser.parse_args()
-RCA = os.path.abspath(ARGS.rca)
+RCA = None  # the rca binary, set by the command line
 ROLLOUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "daemon", "crates",
                        "rca-daemon", "fixtures", "codex", "rollout.jsonl")
 
@@ -250,8 +247,10 @@ def main(work):
 
         # Claude: start, bind, the instruction, End.
         send("/launch claude 1 write the release notes")
-        line = until(lambda l: l.startswith("  launch ") and "is starting" in l, "the launch id")
-        claude_id = line.split()[1]
+        # The launch's first update comes before the result of launch.start.
+        line = until(lambda l: "] launch " in l and " starting: " in l, "the launch's first update")
+        claude_id = line.split("] launch ", 1)[1].split()[0]
+        until(lambda l: l.strip() == f"launch {claude_id} is starting", "the launch.start result", 10)
         line = until(lambda l: f"] launch {claude_id} " in l and " bound:" in l, "the Claude binding")
         assert "claude attach " in line, line
         run = wait_for(log, lambda r: r.get("argv", [None])[0] == "--bg", "claude --bg")
@@ -321,5 +320,9 @@ def main(work):
                     pass
 
 
-with tempfile.TemporaryDirectory(prefix="rca-e2e-") as work:
-    main(work)
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="End-to-end check of launching from a device.")
+    parser.add_argument("rca", help="the rca binary")
+    RCA = os.path.abspath(parser.parse_args().rca)
+    with tempfile.TemporaryDirectory(prefix="rca-e2e-") as work:
+        main(work)
