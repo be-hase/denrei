@@ -165,9 +165,22 @@ Sealed messages that set up the internet path or carry push addresses, sent as `
 
 `ice` is compact: `{"u": ufrag, "p": pwd, "fp": SHA-256 certificate fingerprint (32 bytes), "c": candidates}`. Each candidate is a string `"<foundation> <component> <priority> <ip> <port> <type>"`, with `type` `host` or `srflx`, UDP only, at most 8, only of the classes that may be signaled ([04-transport](04-transport.md#ice)), in the order `rca-rtc` lists them. A `srflx` candidate is sent without its related address (the local address it was mapped from), so a private address never appears in signaling. A receiver ignores a related address if one is present. Each side applies `ice` directly to its WebRTC session, with no SDP ([04-transport](04-transport.md#ice)). Binary values are base64url without padding.
 
+**Limits.** These are checked on offers and answers before anything reaches str0m, and `rca-rtc` generates values within them. An `ice` that breaks any of them is malformed: the message is dropped, with no answer and no reservation.
+- `u` is 4 to 32 ice-chars and `p` is 22 to 64 ice-chars, where an ice-char is one of `A-Z`, `a-z`, `0-9`, `+` and `/`.
+- `fp` is exactly 32 bytes.
+- `c` has at most 8 strings, each at most 128 bytes, with exactly six space-separated fields:
+  - the foundation, 1 to 32 ice-chars;
+  - the component, `1`;
+  - the priority, a decimal from 1 to 4294967295;
+  - an IPv4 or IPv6 address literal;
+  - the port, 1 to 65535;
+  - the type, `host` or `srflx`.
+
+A candidate that is well formed but of a class that isn't signaled is dropped without making the `ice` malformed.
+
 - The daemon answers an `rtc.offer` only from a paired, non-revoked device.
 - The daemon answers a `pair.offer` only for the open ticket, and only if `proof = HMAC-SHA-256(T, "rca-pair-offer/1" || attempt || sign_key || box_key || SHA-256(reply.body || "." || reply.sig))` is valid, where `attempt` is the 16 raw bytes, the keys are 65-byte SEC1, and `reply.body` and `reply.sig` are the base64url strings as sent. **Reservation.** One rule, applied atomically per ticket: the live ticket has at most one reservation, for one `(attempt, sign_key)`.
-  - Before reserving, the daemon checks that the message opens as sealed to the host, that `proof` is valid, and that `reply` is a valid address. A valid `reply` has a valid signature, its owner is `sign_key`, its sender is the host signing key, it hasn't expired, its binding's `app` is `ios` and its `purpose` is `peer`. The daemon also checks that `ice` is well formed: its structure, the sizes and the base64url values. Candidates dropped by their class ([04-transport](04-transport.md#ice)) aren't errors, but an `ice` with no usable candidate is. A message that fails any check is dropped without reserving anything.
+  - Before reserving, the daemon checks that the message opens as sealed to the host, that `proof` is valid, and that `reply` is a valid address. A valid `reply` has a valid signature, its owner is `sign_key`, its sender is the host signing key, it hasn't expired, its binding's `app` is `ios` and its `purpose` is `peer`. The daemon also checks that `ice` is well formed (Limits above). Candidates dropped by their class ([04-transport](04-transport.md#ice)) aren't errors, but an `ice` with no usable candidate is. A message that fails any check is dropped without reserving anything.
   - Only a valid `m3` on the data channel of that same attempt consumes the ticket. After that, a pairing that fails or drops needs a new ticket.
   - The reservation is released only for that same ticket and attempt, when the attempt closes before that `m3` or the answer can't be sent (the gateway refuses it). The ticket is then open again. A late close of an attempt never releases or consumes another reservation or another ticket.
   - If a local pairing handshake proves `T` first (a valid `m3` on the local path), it consumes the ticket, and the reserved attempt is closed.
