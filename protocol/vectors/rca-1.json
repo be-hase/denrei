@@ -56,6 +56,46 @@
         }
       ],
       "resume": "e32de543dcbadbc937c8f251ed7bb469cafe033289d374e83a103a2798578606",
+      "resumption": {
+        "forged_gap_d2h": {
+          "expect": "unauthenticated",
+          "record": "040000000000000005000000000000000243185e5b12210ed84bcfc8a157df4358bf4e2e87fce85268cb637f"
+        },
+        "gap_d2h": {
+          "expect": "gap",
+          "record": "040000000000000005000000000000000243185e5b12210ed84bcfc8a157df4358bf4e2e87fce85268cb637e"
+        },
+        "lost": [
+          {
+            "dir": "d2h",
+            "plaintext": "6c6f737420643268",
+            "record": "040000000000000003000000000000000198df647ac194a2c9bbbd4f981d5d0f9a5a5e1145879e9509"
+          },
+          {
+            "dir": "h2d",
+            "plaintext": "6c6f737420683264",
+            "record": "04000000000000000100000000000000038eb099bf74ae134808e25fa24dec1e0fc6e27516da6856b7"
+          }
+        ],
+        "macA": "466c76a6c36ff4d461275bb79fb48ed91ac5428a20a04cc0946593c748e3c8de",
+        "macD": "556850d6d209c8598421099103030a78fb8be6d9d70c25201d31a0145771256d",
+        "macH": "cda727bcac87efeea25bb13ddbc6ffb97d4f8d9a1a3cfe697a788e989ca86cb9",
+        "nD": "ea732d97814de9cf0fd18a23beefb6895d9c5d2c0254726a46fb692788a39b03",
+        "nH": "ba856e1b0a17720c85810a4c76adff862ead63a5dce1a803f03e67180fc1c746",
+        "next_d": 1,
+        "next_h": 3,
+        "r1": "0501c2829511d99b4bb5082632139e40e64b4398b1e1148a5e7d0d52f1b5544fafb4ea732d97814de9cf0fd18a23beefb6895d9c5d2c0254726a46fb692788a39b03",
+        "r2": "06ba856e1b0a17720c85810a4c76adff862ead63a5dce1a803f03e67180fc1c7460000000000000003cda727bcac87efeea25bb13ddbc6ffb97d4f8d9a1a3cfe697a788e989ca86cb9",
+        "r3": "070000000000000001556850d6d209c8598421099103030a78fb8be6d9d70c25201d31a0145771256d",
+        "r4": "08466c76a6c36ff4d461275bb79fb48ed91ac5428a20a04cc0946593c748e3c8de",
+        "resent_d2h": [
+          "040000000000000003000000000000000198df647ac194a2c9bbbd4f981d5d0f9a5a5e1145879e9509"
+        ],
+        "resent_h2d": [
+          "04000000000000000100000000000000038eb099bf74ae134808e25fa24dec1e0fc6e27516da6856b7"
+        ],
+        "tr2": "c8e602f2b1529c0b5ef22eec4cad71551b5942f254caa94d4f93f4f628589017"
+      },
       "th2": "94476aee5f2d7924db9ffc547a8c6e865c0b29a4209c76b769308dfa85af1ef0",
       "th3": "3164f0b78bb7c16d9801c2e79ab9180b1e15568e61a68d7141c32a55b9896631"
     },

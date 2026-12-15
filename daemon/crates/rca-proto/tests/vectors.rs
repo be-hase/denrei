@@ -10,8 +10,8 @@ use p256::ecdsa::SigningKey;
 use rand_core::{CryptoRng, RngCore};
 use rca_proto::fingerprint;
 use rca_proto::handshake::{
-    Channel, DeviceAuth, DeviceHandshake, Ephemeral, HostCheck, HostHandshake, Mode, derive_keys,
-    pairing_proof, verify_pairing_proof,
+    Channel, DeviceAuth, DeviceHandshake, DeviceResume, Ephemeral, HostCheck, HostHandshake,
+    HostResume, Mode, derive_keys, pairing_proof, verify_pairing_proof,
 };
 use rca_proto::ids::{b64, encode_id, id_of, pub_bytes, sha256, sign, unb64, verify};
 use rca_proto::local;
@@ -185,6 +185,9 @@ fn handshake(mode: Mode) -> Value {
         "fingerprint": fingerprint::words(&th3),
         "records": records,
     });
+    if mode == Mode::Device {
+        v["resumption"] = resumption(&mut dc, &mut hc, device_id);
+    }
     if mode == Mode::Pairing {
         v["ticket"] = json!(hex(&ticket));
         v["pairing_tag"] = json!(local::pairing_tag(&ticket));
@@ -193,6 +196,81 @@ fn handshake(mode: Mode) -> Value {
         v["pairing_proof"] = json!(hex(&proof));
     }
     v
+}
+
+/// After the exchange, a record in each direction is lost with the transport, and the
+/// channel resumes on another: R1 to R4, the records each side sends again, and a gap after
+/// it.
+fn resumption(dc: &mut Channel, hc: &mut Channel, device_id: rca_proto::ids::Id) -> Value {
+    let lost_d = dc.seal(b"lost d2h").unwrap();
+    let lost_h = hc.seal(b"lost h2d").unwrap();
+    let (n_d, n_h) = (bytes32("resume/nD"), bytes32("resume/nH"));
+    let (d, r1) = DeviceResume::start(dc, device_id, n_d);
+    let (h, r2) = HostResume::respond(hc, &r1, n_h).unwrap();
+    let (r3, next_h, confirm) = d.finish(dc, &r2).unwrap();
+    let (next_d, r4) = h.finish(hc, &r3).unwrap();
+    confirm.check(dc, &r4).unwrap();
+    // Recomputed independently of the resumption code.
+    let tr2 = sha256(&[
+        b"rca-resume/1",
+        &device_id,
+        &dc.channel_id,
+        &n_d,
+        &n_h,
+        &next_h.to_be_bytes(),
+    ]);
+    let mac = |label: &[u8], parts: &[&[u8]]| {
+        use hmac::{Hmac, Mac};
+        let mut m = <Hmac<sha2::Sha256> as Mac>::new_from_slice(&dc.resume).unwrap();
+        m.update(label);
+        for p in parts {
+            m.update(p);
+        }
+        m.finalize().into_bytes().to_vec()
+    };
+    let mac_h = mac(b"rca/1 resume host", &[&tr2]);
+    let mac_d = mac(b"rca/1 resume device", &[&tr2, &next_d.to_be_bytes()]);
+    let mac_a = mac(b"rca/1 resume done", &[&tr2, &next_d.to_be_bytes()]);
+    assert_eq!(&r2[41..], mac_h.as_slice());
+    assert_eq!(&r3[9..], mac_d.as_slice());
+    assert_eq!(&r4[1..], mac_a.as_slice());
+    let again_d = dc.resend(next_h).unwrap();
+    let again_h = hc.resend(next_d).unwrap();
+    assert_eq!(again_d, vec![lost_d.clone()]);
+    assert_eq!(again_h, vec![lost_h.clone()]);
+    assert_eq!(hc.open(&again_d[0]).unwrap().unwrap(), b"lost d2h");
+    assert_eq!(dc.open(&again_h[0]).unwrap().unwrap(), b"lost h2d");
+    // After the resumption, a record that skips one: authenticated, it is a gap that ends
+    // the channel; changed, it can't be authenticated, and closes only the transport.
+    let _skipped = dc.seal(b"skipped").unwrap();
+    let gap = dc.seal(b"after a gap").unwrap();
+    let mut forged = gap.clone();
+    let last = forged.len() - 1;
+    forged[last] ^= 1;
+    assert!(matches!(hc.open(&forged), Err(rca_proto::ProtoError::Crypto)));
+    assert!(matches!(hc.open(&gap), Err(rca_proto::ProtoError::OutOfOrder)));
+    json!({
+        "lost": [
+            {"dir": "d2h", "plaintext": hex(b"lost d2h"), "record": hex(&lost_d)},
+            {"dir": "h2d", "plaintext": hex(b"lost h2d"), "record": hex(&lost_h)},
+        ],
+        "nD": hex(&n_d),
+        "nH": hex(&n_h),
+        "next_h": next_h,
+        "next_d": next_d,
+        "r1": hex(&r1),
+        "r2": hex(&r2),
+        "r3": hex(&r3),
+        "r4": hex(&r4),
+        "tr2": hex(&tr2),
+        "macH": hex(&mac_h),
+        "macD": hex(&mac_d),
+        "macA": hex(&mac_a),
+        "resent_d2h": again_d.iter().map(|r| hex(r)).collect::<Vec<_>>(),
+        "resent_h2d": again_h.iter().map(|r| hex(r)).collect::<Vec<_>>(),
+        "gap_d2h": {"record": hex(&gap), "expect": "gap"},
+        "forged_gap_d2h": {"record": hex(&forged), "expect": "unauthenticated"},
+    })
 }
 
 /// Records in both directions, including a piggybacked ack.

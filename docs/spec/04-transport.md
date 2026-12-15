@@ -30,13 +30,13 @@ The channel's encryption doesn't depend on the path. Every path carries the same
 
 ### Framing
 
-Each frame is `u32 length (big-endian) || payload`, with a payload of at most 512 KiB. A connection carries one channel. The first frame from the device is the handshake's `m1` ([06-security](06-security.md#channel-handshake)).
+Each frame is `u32 length (big-endian) || payload`, with a payload of at most 512 KiB. A connection carries one channel. The first frame from the device is the handshake's `m1` ([06-security](06-security.md#channel-handshake)), or `r1` to resume a channel on this connection ([06-security](06-security.md#channel-resumption)); after an `abort` that answers `r1`, it may be `m1`.
 
 ### Limits
 
 - At most 16 connections that haven't finished the handshake, each with 5 s to do so. Further connections are closed at once. A channel resumption counts as a handshake until `r3` is verified.
 - A pairing handshake is accepted only while a ticket is open. The ticket is used up only when a handshake proves knowledge of `T` (a valid `m3`), so a connection that fails before that doesn't block the real device.
-- Keepalive: when a side has sent nothing for 20 s, it sends an empty record (an acknowledgement). A side that hears nothing for 45 s closes the connection.
+- Keepalive: when a side has sent nothing for 20 s, it sends an empty record (an acknowledgement). A side that hears nothing for 45 s closes the connection (the channel itself can still be resumed, [06-security](06-security.md#channel-resumption)).
 
 ## Internet path
 
@@ -89,11 +89,11 @@ device                         gateway               Mac app ─ daemon
   - The remote `ice` is applied exactly once.
   - **Repeated offers.** A later offer for the same attempt, with a new message `id` and the same `ice`, gets the cached answer again. The cached answer goes out as a new message with a fresh `id` and the original `expires`, and the attempt keeps its sockets, credentials and deadline. A later offer with a different `ice` is dropped. An answer the gateway refuses doesn't end the attempt: it lives until its deadline, so a repeated offer (which may carry a newer `reply`) can still get the answer.
   - **Answers.** The device applies an `rtc.answer` only if it is signed by the pinned host (during pairing, the host key from the QR code) and names an attempt the device has pending, in that attempt's mode. Other answers are dropped.
-  - On the data channel, `m1` must match the attempt. In device mode, its `device_id` must be the offer's device. In pairing mode, the pairing handshake must use the `pair.offer`'s keys. Otherwise the attempt closes.
+  - On the data channel, `m1` must match the attempt. In device mode, its `device_id` must be the offer's device. In pairing mode, the pairing handshake must use the `pair.offer`'s keys. Otherwise the attempt closes. A device-mode attempt may carry `r1` instead, to resume a channel of the offer's device ([06-security](06-security.md#channel-resumption)); a pairing attempt can't.
   - Revoking a device closes its open and pending attempts. A pending one (its channel not open yet) gets `rtc.reject` with `revoked`, at the address its offer was answered with: the revocation drops the device's addresses, so this is the last push the device gets.
   - Attempt ids that are done (opened, failed or closed) are kept until their expiry, and messages for them are dropped.
   - **Retries.** While no answer has come and the attempt's deadline holds, the device retries by sending the same attempt again: the same attempt id and `ice`, with a new message `id`. Once the attempt has failed or its deadline has passed, a retry is a new attempt. For pairing over the internet, any new attempt also needs a new ticket, whether or not the old one is still open ([05-protocol](05-protocol.md#signaling-messages)), so there is a single rule.
-  - **The winner** is the first channel to finish its handshake, on either path ([Choosing a path](#choosing-a-path)). Once one does, the device closes its other attempts to that host. Opening a data channel alone decides nothing.
+  - **The winner** is the first channel to finish its handshake, on either path ([Choosing a path](#choosing-a-path)). Once one does, the device closes its other attempts to that host. Opening a data channel alone decides nothing. A resumption is decided by the host's `r4`.
   - **Pairing** shares one ticket between the paths, and only the daemon knows which path's `m3` consumed it: the other path's handshake then fails at the daemon. So in pairing mode the device keeps its other attempts until the daemon's first authenticated record arrives on the finished channel (the acknowledgement of `pair`, sent within about 1 s, or `paired`), which proves the daemon awarded the ticket to that path. In device mode nothing is shared, and the end of the handshake decides.
 - **Deadlines.** Each attempt has one deadline on the monotonic clock: `open_by`, by which its data channel must open.
   - **Wall clock.** The wall-clock `expires` of a signaling message is converted to the monotonic clock once, by the caller, when the message is created or received: `now + (expires - wall clock now)`, capped at 60 s. `rca-rtc` takes deadlines only as relative times.
@@ -226,7 +226,7 @@ app foreground ─▶ choose a path ─▶ resume the channel ──────
 app background ─▶ keep alive while iOS allows (beginBackgroundTask) ─▶ close cleanly
 ```
 
-- **Channel resumption.** Within 10 minutes of losing its transport, a channel moves to a new one without a handshake: the app sends `r1` in place of `m1` on the new connection or data channel, and both sides send again what the other hasn't acknowledged ([06-security](06-security.md#channel-resumption)). Nothing is lost and no `hello` is needed. The app also moves a channel on purpose: when the host appears on the local network while it uses the internet path, it connects locally and resumes the channel there, then lets the internet attempt close (the daemon closes the old transport once the resumption succeeds), and the reverse when the local network goes away.
+- **Channel resumption.** Within 10 minutes of losing its transport, a channel moves to a new one without a handshake: the app sends `r1` in place of `m1` on the new connection or data channel, and both sides send again what the other hasn't acknowledged ([06-security](06-security.md#channel-resumption)). Nothing is lost and no `hello` is needed. The app also moves a channel on purpose: when the host appears on the local network while it uses the internet path, it connects locally and resumes the channel there, then lets the internet attempt close (the daemon closes the old transport once it has sent `r4`), and the reverse when the local network goes away.
 - **Fast resume.** When the channel can't be resumed (the host refused, or the app lost it), the app makes a new one. It keeps its last sequence numbers per session; after the handshake it sends `hello` with them, and the daemon replies with the missing events, then streams live ([05-protocol](05-protocol.md#hello)).
 - **Device outbox.** Commands created while offline (typed instructions, decisions from notifications) are stored in the App Group container and sent in order after reconnecting. Each has a `command_id` and a creation time. A command sent as a push stays in the outbox as "sent, unconfirmed" until a channel shows its result. The app shows commands that are older than `staleThreshold` as "not sent" and lets the user send them again or discard them.
 - **Host unreachable.** The app shows the host as unreachable, with the time it was last connected and the reason of the last attempt. Sending is disabled; queueing locally is allowed.

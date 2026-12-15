@@ -9,6 +9,10 @@
 //! M2      02 | eH(65) | nH(32) | sigH(64)
 //! M3      03 | sigD(64)  or, when pairing, macD(32)
 //! RECORD  04 | seq(u64 BE) | ack(u64 BE) | AES-256-GCM ciphertext and tag
+//! R1      05 | version(1) | device_id(16) | channel_id(16) | nD(32)
+//! R2      06 | nH(32) | next_h(u64 BE) | macH(32)
+//! R3      07 | next_d(u64 BE) | macD(32)
+//! R4      08 | macA(32)
 //! ABORT   0f | reason (UTF-8)
 //!
 //! TH2 = SHA-256("rca-hs/1" || mode || host_id || device_id || eD || nD || eH || nH)
@@ -16,7 +20,14 @@
 //! sigH = ECDSA(host, TH2), sigD = ECDSA(device, TH3), macD = HMAC-SHA-256(T, TH3)
 //! PRK = HKDF-Extract(salt = TH3, ikm = ECDH(eD, eH)); keys expanded with "rca/1 …" labels
 //! nonce = 00000000 || seq, aad = "rca/1" || channel_id || seq || ack
+//!
+//! TR2 = SHA-256("rca-resume/1" || device_id || channel_id || nD || nH || next_h)
+//! macH = HMAC(resume, "rca/1 resume host" || TR2)
+//! macD = HMAC(resume, "rca/1 resume device" || TR2 || next_d)
+//! macA = HMAC(resume, "rca/1 resume done" || TR2 || next_d)
 //! ```
+
+use std::collections::VecDeque;
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
@@ -35,7 +46,18 @@ pub const MSG_M1: u8 = 0x01;
 pub const MSG_M2: u8 = 0x02;
 pub const MSG_M3: u8 = 0x03;
 pub const MSG_RECORD: u8 = 0x04;
+pub const MSG_R1: u8 = 0x05;
+pub const MSG_R2: u8 = 0x06;
+pub const MSG_R3: u8 = 0x07;
+pub const MSG_R4: u8 = 0x08;
 pub const MSG_ABORT: u8 = 0x0f;
+
+/// Record bytes a side keeps unacknowledged before it holds back new application messages
+/// (docs/spec/05-protocol.md#records).
+pub const WINDOW: usize = 8 * 1024 * 1024;
+
+/// Ack-only records a side may keep beyond [`WINDOW`] before it counts the peer as stalled.
+pub const ACK_ALLOWANCE: usize = 64 * 1024;
 
 /// Largest plaintext of one record.
 pub const MAX_RECORD_PLAINTEXT: usize = 256 * 1024;
@@ -51,6 +73,12 @@ pub const MAX_KEY_BYTES: u64 = 1 << 36;
 
 const M1_LEN: usize = 1 + 1 + 1 + 16 + 65 + 32;
 const M2_LEN: usize = 1 + 65 + 32 + 64;
+const R1_LEN: usize = 1 + 1 + 16 + 16 + 32;
+const R2_LEN: usize = 1 + 32 + 8 + 32;
+const R3_LEN: usize = 1 + 8 + 32;
+const R4_LEN: usize = 1 + 32;
+/// Bytes a record adds to its plaintext.
+const RECORD_OVERHEAD: usize = 17 + 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -303,6 +331,10 @@ pub struct Channel {
     recv_next: u64,
     recv_bytes: u64,
     peer_ack: u64,
+    /// The records sent and not yet acknowledged, from seq `kept_from` on, and their size.
+    kept: VecDeque<Vec<u8>>,
+    kept_from: u64,
+    kept_bytes: usize,
 }
 
 pub struct ChannelKeys {
@@ -350,6 +382,9 @@ impl Channel {
             recv_next: 0,
             recv_bytes: 0,
             peer_ack: 0,
+            kept: VecDeque::new(),
+            kept_from: 0,
+            kept_bytes: 0,
         }
     }
 
@@ -369,10 +404,20 @@ impl Channel {
         .concat()
     }
 
-    /// Encrypts one application message into a record.
+    /// Encrypts one application message into a record, or an empty one into an ack-only
+    /// record. An application message must fit the window ([`Self::fits`]); ack-only records
+    /// may go [`ACK_ALLOWANCE`] beyond it, and fail with [`ProtoError::Stalled`] after that.
     pub fn seal(&mut self, plaintext: &[u8]) -> Result<Vec<u8>, ProtoError> {
         if plaintext.len() > MAX_RECORD_PLAINTEXT {
             return Err(ProtoError::TooLarge);
+        }
+        let limit = if plaintext.is_empty() {
+            WINDOW + ACK_ALLOWANCE
+        } else {
+            WINDOW
+        };
+        if self.kept_bytes + plaintext.len() + RECORD_OVERHEAD > limit {
+            return Err(ProtoError::Stalled);
         }
         if self.send_seq >= MAX_RECORDS || self.sent_bytes + plaintext.len() as u64 > MAX_KEY_BYTES
         {
@@ -397,7 +442,55 @@ impl Channel {
         out.extend_from_slice(&seq.to_be_bytes());
         out.extend_from_slice(&ack.to_be_bytes());
         out.extend_from_slice(&ct);
+        // Kept until acknowledged, to be sent again byte for byte after a resumption.
+        self.kept_bytes += out.len();
+        self.kept.push_back(out.clone());
         Ok(out)
+    }
+
+    /// Forgets the records below `next`, which the peer has.
+    fn release(&mut self, next: u64) {
+        while self.kept_from < next {
+            let Some(r) = self.kept.pop_front() else {
+                break;
+            };
+            self.kept_bytes -= r.len();
+            self.kept_from += 1;
+        }
+    }
+
+    /// The records to send again on a resumed channel, whose peer expects `next`: those
+    /// still kept from `next` on, unchanged (those below it that aren't kept any more were
+    /// acknowledged meanwhile). Fails when `next` is above what was sent.
+    pub fn resend(&mut self, next: u64) -> Result<Vec<Vec<u8>>, ProtoError> {
+        if next > self.send_seq {
+            return Err(ProtoError::ResumePoint);
+        }
+        self.release(next);
+        self.peer_ack = self.peer_ack.max(next);
+        Ok(self.kept.iter().cloned().collect())
+    }
+
+    /// Bytes of the records sent and not yet acknowledged.
+    pub fn unacked_bytes(&self) -> usize {
+        self.kept_bytes
+    }
+
+    /// Whether an application message of `len` bytes fits the window now (and [`Self::seal`]
+    /// takes it).
+    pub fn fits(&self, len: usize) -> bool {
+        len <= MAX_RECORD_PLAINTEXT && self.kept_bytes + len + RECORD_OVERHEAD <= WINDOW
+    }
+
+    /// The next seq expected from the peer (the `ack` of the next record sent): every
+    /// record below it was received.
+    pub fn next_expected(&self) -> u64 {
+        self.recv_next
+    }
+
+    /// The seq of the next record this side seals.
+    pub fn next_seq(&self) -> u64 {
+        self.send_seq
     }
 
     /// Decrypts a record. Returns `None` for a duplicate (already received).
@@ -417,9 +510,6 @@ impl Channel {
         if seq < self.recv_next {
             return Ok(None);
         }
-        if seq > self.recv_next {
-            return Err(ProtoError::OutOfOrder);
-        }
         if self.recv_next >= MAX_RECORDS {
             return Err(ProtoError::Exhausted);
         }
@@ -434,6 +524,11 @@ impl Channel {
                 },
             )
             .map_err(|_| ProtoError::Crypto)?;
+        // Authenticated, and not the next one: a gap. (One that doesn't decrypt is only a
+        // record that can't be authenticated.)
+        if seq > self.recv_next {
+            return Err(ProtoError::OutOfOrder);
+        }
         // `ack` is the next seq the peer expects from us: it can't exceed what we sent.
         if ack > self.send_seq {
             return Err(ProtoError::Malformed("ack"));
@@ -444,12 +539,188 @@ impl Channel {
         self.recv_bytes += pt.len() as u64;
         self.recv_next += 1;
         self.peer_ack = self.peer_ack.max(ack);
+        self.release(self.peer_ack);
         Ok(Some(pt))
     }
 
     /// Records the peer has acknowledged (the next seq it expects from us).
     pub fn peer_ack(&self) -> u64 {
         self.peer_ack
+    }
+}
+
+fn tr2(device_id: &Id, channel_id: &[u8; 16], n_d: &[u8], n_h: &[u8], next_h: u64) -> [u8; 32] {
+    sha256(&[
+        b"rca-resume/1",
+        device_id,
+        channel_id,
+        n_d,
+        n_h,
+        &next_h.to_be_bytes(),
+    ])
+}
+
+fn resume_mac(key: &[u8; 32], parts: &[&[u8]]) -> Hmac<Sha256> {
+    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key).expect("any key length");
+    for p in parts {
+        mac.update(p);
+    }
+    mac
+}
+
+/// Device side of a channel resumption (docs/spec/06-security.md#channel-resumption), after
+/// sending R1.
+pub struct DeviceResume {
+    device_id: Id,
+    n_d: [u8; 32],
+}
+
+impl DeviceResume {
+    /// Starts resuming `channel` on a new transport. Returns R1.
+    pub fn start(channel: &Channel, device_id: Id, n_d: [u8; 32]) -> (Self, Vec<u8>) {
+        let mut r1 = Vec::with_capacity(R1_LEN);
+        r1.extend_from_slice(&[MSG_R1, VERSION]);
+        r1.extend_from_slice(&device_id);
+        r1.extend_from_slice(&channel.channel_id);
+        r1.extend_from_slice(&n_d);
+        (Self { device_id, n_d }, r1)
+    }
+
+    /// Checks R2 and returns R3, `next_h` (the seq the host expects next: the records to
+    /// send again start there, [`Channel::resend`]) and what to check R4 against. Records go
+    /// on the new transport only after R4.
+    pub fn finish(
+        self,
+        channel: &Channel,
+        r2: &[u8],
+    ) -> Result<(Vec<u8>, u64, ResumeConfirm), ProtoError> {
+        if r2.first() == Some(&MSG_ABORT) {
+            return Err(ProtoError::Aborted(
+                String::from_utf8_lossy(&r2[1..]).into_owned(),
+            ));
+        }
+        if r2.len() != R2_LEN || r2[0] != MSG_R2 {
+            return Err(ProtoError::Malformed("r2"));
+        }
+        let n_h = &r2[1..33];
+        let next_h = u64::from_be_bytes(r2[33..41].try_into().expect("8 bytes"));
+        let tr2 = tr2(&self.device_id, &channel.channel_id, &self.n_d, n_h, next_h);
+        resume_mac(&channel.resume, &[b"rca/1 resume host", &tr2])
+            .verify_slice(&r2[41..73])
+            .map_err(|_| ProtoError::BadSignature)?;
+        // Authenticated, but asks for records never sent: the channel can't go on.
+        if next_h > channel.send_seq {
+            return Err(ProtoError::ResumePoint);
+        }
+        let next_d = channel.recv_next;
+        let mac_d = resume_mac(
+            &channel.resume,
+            &[b"rca/1 resume device", &tr2, &next_d.to_be_bytes()],
+        )
+        .finalize()
+        .into_bytes();
+        let mut r3 = Vec::with_capacity(R3_LEN);
+        r3.push(MSG_R3);
+        r3.extend_from_slice(&next_d.to_be_bytes());
+        r3.extend_from_slice(&mac_d);
+        Ok((r3, next_h, ResumeConfirm { tr2, next_d }))
+    }
+}
+
+/// What the device checks the host's R4 against.
+pub struct ResumeConfirm {
+    tr2: [u8; 32],
+    next_d: u64,
+}
+
+impl ResumeConfirm {
+    /// Checks R4: the host moved the channel to this transport.
+    pub fn check(&self, channel: &Channel, r4: &[u8]) -> Result<(), ProtoError> {
+        if r4.first() == Some(&MSG_ABORT) {
+            return Err(ProtoError::Aborted(
+                String::from_utf8_lossy(&r4[1..]).into_owned(),
+            ));
+        }
+        if r4.len() != R4_LEN || r4[0] != MSG_R4 {
+            return Err(ProtoError::Malformed("r4"));
+        }
+        resume_mac(
+            &channel.resume,
+            &[b"rca/1 resume done", &self.tr2, &self.next_d.to_be_bytes()],
+        )
+        .verify_slice(&r4[1..])
+        .map_err(|_| ProtoError::BadSignature)
+    }
+}
+
+/// Host side of a channel resumption, after sending R2.
+pub struct HostResume {
+    tr2: [u8; 32],
+}
+
+impl HostResume {
+    /// Peeks at R1: the device and the channel it names.
+    pub fn peek(r1: &[u8]) -> Result<(Id, [u8; 16]), ProtoError> {
+        if r1.len() != R1_LEN || r1[0] != MSG_R1 {
+            return Err(ProtoError::Malformed("r1"));
+        }
+        if r1[1] != VERSION {
+            return Err(ProtoError::Version(r1[1]));
+        }
+        Ok((
+            r1[2..18].try_into().expect("16 bytes"),
+            r1[18..34].try_into().expect("16 bytes"),
+        ))
+    }
+
+    /// Answers R1 for `channel` (the one R1 names) with R2, with a fresh `n_h`. The caller
+    /// must have found `channel` among the device channels it keeps, made by the device R1
+    /// names: this checks only the channel id. It checks again, with the device's current
+    /// enrollment, before it moves the channel (docs/spec/06-security.md#channel-resumption).
+    pub fn respond(
+        channel: &Channel,
+        r1: &[u8],
+        n_h: [u8; 32],
+    ) -> Result<(Self, Vec<u8>), ProtoError> {
+        let (device_id, channel_id) = Self::peek(r1)?;
+        if channel_id != channel.channel_id {
+            return Err(ProtoError::Malformed("r1 channel"));
+        }
+        let next_h = channel.recv_next;
+        let tr2 = tr2(&device_id, &channel_id, &r1[34..66], &n_h, next_h);
+        let mac_h = resume_mac(&channel.resume, &[b"rca/1 resume host", &tr2])
+            .finalize()
+            .into_bytes();
+        let mut r2 = Vec::with_capacity(R2_LEN);
+        r2.push(MSG_R2);
+        r2.extend_from_slice(&n_h);
+        r2.extend_from_slice(&next_h.to_be_bytes());
+        r2.extend_from_slice(&mac_h);
+        Ok((Self { tr2 }, r2))
+    }
+
+    /// Checks R3 (in constant time) and returns `next_d`, the seq the device expects next
+    /// (the records to send again start there, [`Channel::resend`]), and R4, to send once
+    /// the channel has moved to this transport.
+    pub fn finish(self, channel: &Channel, r3: &[u8]) -> Result<(u64, Vec<u8>), ProtoError> {
+        if r3.len() != R3_LEN || r3[0] != MSG_R3 {
+            return Err(ProtoError::Malformed("r3"));
+        }
+        let next_d = &r3[1..9];
+        resume_mac(&channel.resume, &[b"rca/1 resume device", &self.tr2, next_d])
+            .verify_slice(&r3[9..41])
+            .map_err(|_| ProtoError::BadSignature)?;
+        let next = u64::from_be_bytes(next_d.try_into().expect("8 bytes"));
+        if next > channel.send_seq {
+            return Err(ProtoError::ResumePoint);
+        }
+        let mac_a = resume_mac(&channel.resume, &[b"rca/1 resume done", &self.tr2, next_d])
+            .finalize()
+            .into_bytes();
+        let mut r4 = Vec::with_capacity(R4_LEN);
+        r4.push(MSG_R4);
+        r4.extend_from_slice(&mac_a);
+        Ok((next, r4))
     }
 }
 
@@ -580,6 +851,144 @@ mod tests {
             h.finish(&m3, HostCheck::Key(device.verifying_key()))
                 .is_err()
         );
+    }
+
+    fn channels() -> (Channel, Channel, Id) {
+        let (host, device) = pair();
+        let device_id = id_of(device.verifying_key());
+        let (d, m1) = DeviceHandshake::start(
+            Mode::Device,
+            *host.verifying_key(),
+            device_id,
+            Ephemeral::random(&mut OsRng),
+        );
+        let (h, m2) = HostHandshake::respond(&host, &m1, Ephemeral::random(&mut OsRng)).unwrap();
+        let (m3, dc) = d.finish(&m2, DeviceAuth::Key(&device)).unwrap();
+        let hc = h
+            .finish(&m3, HostCheck::Key(device.verifying_key()))
+            .unwrap();
+        (dc, hc, device_id)
+    }
+
+    fn resume(dc: &Channel, hc: &Channel, device_id: Id) -> (u64, u64) {
+        let (d, r1) = DeviceResume::start(dc, device_id, [1; 32]);
+        assert_eq!(
+            HostResume::peek(&r1).unwrap(),
+            (device_id, hc.channel_id)
+        );
+        let (h, r2) = HostResume::respond(hc, &r1, [2; 32]).unwrap();
+        let (r3, next_h, confirm) = d.finish(dc, &r2).unwrap();
+        let (next_d, r4) = h.finish(hc, &r3).unwrap();
+        confirm.check(dc, &r4).unwrap();
+        (next_h, next_d)
+    }
+
+    #[test]
+    fn a_channel_resumes_and_sends_again_what_was_lost() {
+        let (mut dc, mut hc, device_id) = channels();
+        let d0 = dc.seal(b"d0").unwrap();
+        let d1 = dc.seal(b"d1").unwrap();
+        let h0 = hc.seal(b"h0").unwrap();
+        let _h1 = hc.seal(b"h1").unwrap();
+        assert_eq!(hc.open(&d0).unwrap().unwrap(), b"d0");
+        assert_eq!(dc.open(&h0).unwrap().unwrap(), b"h0");
+        // d1 and h1 are lost with the transport.
+        assert_eq!((dc.unacked_bytes() > 0, hc.unacked_bytes() > 0), (true, true));
+        let (next_h, next_d) = resume(&dc, &hc, device_id);
+        assert_eq!((next_h, next_d), (1, 1));
+        let again_d = dc.resend(next_h).unwrap();
+        assert_eq!(again_d, vec![d1.clone()], "byte for byte");
+        let again_h = hc.resend(next_d).unwrap();
+        assert_eq!(again_h.len(), 1);
+        assert_eq!(hc.open(&again_d[0]).unwrap().unwrap(), b"d1");
+        assert_eq!(dc.open(&again_h[0]).unwrap().unwrap(), b"h1");
+        // A copy that still comes on the old transport is a duplicate.
+        assert_eq!(hc.open(&d1).unwrap(), None);
+        // A gap is an error.
+        let _skipped = dc.seal(b"d2").unwrap();
+        let d3 = dc.seal(b"d3").unwrap();
+        assert!(matches!(hc.open(&d3), Err(ProtoError::OutOfOrder)));
+        // A gap that can't be authenticated is only a bad record.
+        let mut forged = d3.clone();
+        let last = forged.len() - 1;
+        forged[last] ^= 1;
+        assert!(matches!(hc.open(&forged), Err(ProtoError::Crypto)));
+        // What was acknowledged is forgotten; asking from below it gets what is kept.
+        assert_eq!(hc.next_expected(), 2);
+        let ack = hc.seal(b"").unwrap();
+        dc.open(&ack).unwrap();
+        assert_eq!(dc.resend(1).unwrap().len(), 2);
+        assert!(dc.resend(dc.next_seq() + 1).is_err());
+        assert_eq!(dc.resend(2).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn the_window_holds_back_messages_but_not_acks() {
+        let (mut dc, _hc, _) = channels();
+        let big = vec![0u8; MAX_RECORD_PLAINTEXT];
+        while dc.fits(big.len()) {
+            dc.seal(&big).unwrap();
+        }
+        assert!(dc.unacked_bytes() <= WINDOW);
+        assert!(matches!(dc.seal(&big), Err(ProtoError::Stalled)));
+        assert!(!dc.fits(MAX_RECORD_PLAINTEXT + 1) && !dc.fits(usize::MAX));
+        let mut acks = 0;
+        while dc.seal(b"").is_ok() {
+            acks += 1;
+        }
+        assert!(acks > 0 && dc.unacked_bytes() <= WINDOW + ACK_ALLOWANCE);
+    }
+
+    #[test]
+    fn a_resumption_needs_the_channel_secret() {
+        let (dc, hc, device_id) = channels();
+        let (other, _, other_id) = channels();
+        // Not this channel.
+        let (_, r1) = DeviceResume::start(&other, other_id, [1; 32]);
+        assert!(HostResume::respond(&hc, &r1, [2; 32]).is_err());
+        // The right channel id, without its secret.
+        let mut forged = Channel::derive(Role::Device, &[7; 32], [8; 32]);
+        forged.channel_id = dc.channel_id;
+        let (d, r1) = DeviceResume::start(&forged, device_id, [1; 32]);
+        let (h, r2) = HostResume::respond(&hc, &r1, [2; 32]).unwrap();
+        assert!(matches!(d.finish(&forged, &r2), Err(ProtoError::BadSignature)));
+        let (d, _) = DeviceResume::start(&dc, device_id, [1; 32]);
+        let (r3, _, _) = d.finish(&dc, &r2).unwrap();
+        assert!(h.finish(&forged, &r3).is_err());
+        // An R3 from an earlier resumption doesn't answer a new challenge.
+        let (d, r1) = DeviceResume::start(&dc, device_id, [1; 32]);
+        let (_, r2) = HostResume::respond(&hc, &r1, [2; 32]).unwrap();
+        let (old_r3, _, _) = d.finish(&dc, &r2).unwrap();
+        let (h, _) = HostResume::respond(&hc, &r1, [3; 32]).unwrap();
+        assert!(matches!(h.finish(&hc, &old_r3), Err(ProtoError::BadSignature)));
+        // A changed next_d is caught.
+        let (d, r1) = DeviceResume::start(&dc, device_id, [4; 32]);
+        let (h, r2) = HostResume::respond(&hc, &r1, [5; 32]).unwrap();
+        let (mut r3, _, confirm) = d.finish(&dc, &r2).unwrap();
+        r3[8] ^= 1;
+        assert!(h.finish(&hc, &r3).is_err());
+        // R4 is checked too: one for another resumption, or a changed one, is refused.
+        let (d, r1) = DeviceResume::start(&dc, device_id, [6; 32]);
+        let (h, r2) = HostResume::respond(&hc, &r1, [7; 32]).unwrap();
+        let (r3, _, this) = d.finish(&dc, &r2).unwrap();
+        let (_, mut r4) = h.finish(&hc, &r3).unwrap();
+        assert!(matches!(confirm.check(&dc, &r4), Err(ProtoError::BadSignature)));
+        this.check(&dc, &r4).unwrap();
+        r4[1] ^= 1;
+        assert!(this.check(&dc, &r4).is_err());
+        assert!(matches!(this.check(&dc, &abort("gone")), Err(ProtoError::Aborted(_))));
+        // A resumption point beyond what was sent is authenticated, and ends the channel.
+        let mut ahead = Channel::derive(Role::Host, &[0; 32], [0; 32]);
+        ahead.channel_id = hc.channel_id;
+        ahead.resume = hc.resume;
+        ahead.recv_next = dc.next_seq() + 1;
+        let (d, r1) = DeviceResume::start(&dc, device_id, [8; 32]);
+        let (_, r2) = HostResume::respond(&ahead, &r1, [9; 32]).unwrap();
+        assert!(matches!(d.finish(&dc, &r2), Err(ProtoError::ResumePoint)));
+        assert!(matches!(
+            DeviceResume::start(&dc, device_id, [1; 32]).0.finish(&dc, &abort("unknown channel")),
+            Err(ProtoError::Aborted(_))
+        ));
     }
 
     #[test]

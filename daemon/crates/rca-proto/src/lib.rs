@@ -37,6 +37,22 @@ pub enum ProtoError {
     Aborted(String),
     #[error("the channel has carried its maximum number of records")]
     Exhausted,
+    #[error("the peer doesn't acknowledge what it was sent")]
+    Stalled,
+    #[error("the peer asks for records that were never sent")]
+    ResumePoint,
+}
+
+impl ProtoError {
+    /// From [`handshake::Channel::open`]: the record couldn't be authenticated (malformed,
+    /// oversized, or it doesn't decrypt), so it says nothing about the channel. Such a
+    /// record closes the transport; any other error ends the channel.
+    pub fn is_unauthenticated(&self) -> bool {
+        matches!(
+            self,
+            Self::Crypto | Self::TooLarge | Self::Malformed("record")
+        )
+    }
 }
 
 /// Protocol identifier carried in handshakes.
