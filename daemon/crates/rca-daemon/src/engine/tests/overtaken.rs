@@ -227,10 +227,16 @@ fn a_stop_is_compared_only_while_an_earlier_instruction_could_still_arrive() {
     assert!(r.ok, "{r:?}");
     let r = e.device_command(&d.rec.name, &d.rec.id, &reply(&e, "now", now_ms()));
     assert_eq!(r.code.as_deref(), Some("stopped"));
+    // Stopped again on the corrected clock: that doesn't lengthen the first stop's window.
+    let corrected = now_ms();
+    let r = e.device_command(&d.rec.name, &d.rec.id, &stop(&e, corrected));
+    assert!(r.ok, "{r:?}");
+    let r = e.device_command(&d.rec.name, &d.rec.id, &reply(&e, "now", corrected));
+    assert_eq!(r.code.as_deref(), Some("stopped"));
     // Once nothing sent before the stop could pass the freshness checks any more.
     let window = e.stop_window();
     let s = e.sessions.get_mut(SID).unwrap();
-    s.stops.get_mut(&d.rec.id).unwrap().1 -= window + 1;
-    let r = e.device_command(&d.rec.name, &d.rec.id, &reply(&e, "now", now_ms()));
+    s.stops.get_mut(&d.rec.id).unwrap()[0].1 -= window + 1;
+    let r = e.device_command(&d.rec.name, &d.rec.id, &reply(&e, "now", corrected));
     assert!(r.ok, "{r:?}");
 }

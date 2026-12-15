@@ -83,6 +83,9 @@ pub struct Mapping {
     asked: bool,
     /// The external address last granted, asked for again by renewals.
     granted: Option<SocketAddrV4>,
+    /// A renewal was refused: the mapping holds until it expires, and a late answer to an
+    /// earlier request doesn't take it up again.
+    refused: bool,
     /// NAT-PMP: the router's external address and the mapped port, as their answers come;
     /// the port's lifetime counts from when its answer came.
     pmp_ip: Option<Ipv4Addr>,
@@ -103,6 +106,7 @@ impl Mapping {
             state: State::Asking { sent: 0, next: now },
             asked: false,
             granted: None,
+            refused: false,
             pmp_ip: None,
             pmp_port: None,
         }
@@ -235,6 +239,7 @@ impl Mapping {
                     State::Mapped {
                         external, expires, ..
                     } => {
+                        self.refused = true;
                         self.state = State::Mapped {
                             external,
                             renew_at: expires,
@@ -252,6 +257,7 @@ impl Mapping {
                 }
                 Outcome::Partial
             }
+            Answer::Mapped(..) if self.refused => Outcome::Ignored,
             Answer::Mapped(external, lifetime, at) => {
                 let lifetime = Duration::from_secs(u64::from(lifetime));
                 self.granted = Some(external);
@@ -331,10 +337,16 @@ impl Mapping {
                 }
             }
             o if o == PMP_RESPONSE + PMP_EXTERNAL && d.len() >= 12 => {
-                if result != 0 {
+                let ip = Ipv4Addr::new(d[8], d[9], d[10], d[11]);
+                if result != 0 || ip.is_unspecified() {
+                    // A renewal keeps the address last answered: only the mapping
+                    // request's answer decides it.
+                    if self.pmp_ip.is_some() {
+                        return Answer::Ignored;
+                    }
                     return Answer::Refused;
                 }
-                self.pmp_ip = Some(Ipv4Addr::new(d[8], d[9], d[10], d[11]));
+                self.pmp_ip = Some(ip);
                 self.pmp_done()
             }
             o if o == PMP_RESPONSE + PMP_MAP_UDP && d.len() >= 16 => {
@@ -358,10 +370,9 @@ impl Mapping {
 
     fn pmp_done(&self) -> Answer {
         match (self.pmp_ip, self.pmp_port) {
-            (Some(ip), Some((port, lifetime, at))) if !ip.is_unspecified() => {
+            (Some(ip), Some((port, lifetime, at))) => {
                 Answer::Mapped(SocketAddrV4::new(ip, port), lifetime, at)
             }
-            (Some(ip), Some(_)) if ip.is_unspecified() => Answer::Refused,
             _ => Answer::Partial,
         }
     }
@@ -831,6 +842,11 @@ pub(crate) mod tests {
             Outcome::Mapped(ext)
         );
         assert_eq!(m.deadline(), Some(at(32_000)));
+        // Its address answer failing then changes nothing.
+        let mut failed = pmp_answer(&reqs[0], ext, 0);
+        failed[3] = 3;
+        assert_eq!(m.input(0, gateway(), &failed, at(30_100)), Outcome::Ignored);
+        assert_eq!(m.deadline(), Some(at(32_000)));
         // A grant whose address comes after it lapsed isn't a mapping.
         let mut m = Mapping::new(0, INTERNAL, gateway(), t0);
         let reqs = pmp(&mut m, t0);
@@ -853,6 +869,12 @@ pub(crate) mod tests {
         refused[3] = 2;
         assert_eq!(m.input(0, gateway(), &refused, at(30_000)), Outcome::Failed);
         assert_eq!(m.external(), Some(ext));
+        assert_eq!(m.deadline(), Some(at(60_000)));
+        // A late grant answering an earlier request doesn't take renewals up again.
+        assert_eq!(
+            m.input(0, gateway(), &pmp_answer(&reqs[1], ext, 60), at(30_200)),
+            Outcome::Ignored
+        );
         assert_eq!(m.deadline(), Some(at(60_000)));
         assert!(m.poll(at(60_000)).is_empty());
         assert_eq!(m.external(), None);

@@ -334,11 +334,12 @@ pub struct Session {
     /// A Claude launch bound before `claude --bg` named the session it started: devices
     /// can't send to it until that confirms it (in memory; a restart fails such a launch).
     provisional: bool,
-    /// The latest stop each sender sent, by its own clock, and when it was taken (the
-    /// daemon's clock; a restart's time after one): an instruction it sent before that
+    /// The stops each sender sent, by its own clock, and when each was taken (the
+    /// daemon's clock; a restart's time after one): an instruction it sent before one that
     /// arrives after it (a sealed push can overtake another) is refused, for as long as
-    /// such an instruction could still be accepted (`stop_window`).
-    stops: HashMap<String, (i64, i64)>,
+    /// such an instruction could still be accepted (`stop_window`). Only the stops that no
+    /// later-taken stop with a later send time covers are kept.
+    stops: HashMap<String, Vec<(i64, i64)>>,
 }
 
 impl Session {
@@ -862,7 +863,7 @@ impl Engine {
         let now = now_ms();
         for (sid, owner, sent_at) in self.store.stops()? {
             if let Some(s) = self.sessions.get_mut(&sid) {
-                s.stops.insert(owner, (sent_at, now));
+                s.stops.insert(owner, vec![(sent_at, now)]);
             }
         }
         let ids: Vec<String> = self.sessions.keys().cloned().collect();
@@ -3817,7 +3818,7 @@ impl Engine {
     /// Whether a command sent at `sent_at` (the device's clock) was received more than
     /// `staleThreshold` after it was sent.
     pub(super) fn sent_too_long_ago(&self, sent_at: i64) -> bool {
-        let received = self.command_clock.map_or_else(now_ms, |(at, _)| at);
+        let received = self.received_at();
         received.saturating_sub(self.on_daemon_clock(sent_at))
             > self.cfg.stale_threshold.as_millis() as i64
     }
@@ -3924,12 +3925,11 @@ impl Engine {
                 }
                 // Sent before a stop from the same sender, and overtaken by it.
                 let owner = Self::owner_of(device, device_id);
-                let window = self.stop_window();
-                if self.sessions[sid]
-                    .stops
-                    .get(&owner)
-                    .is_some_and(|(at, taken)| cmd.sent_at < *at && now_ms() - taken <= window)
-                {
+                let (window, received) = (self.stop_window(), self.received_at());
+                if self.sessions[sid].stops.get(&owner).is_some_and(|v| {
+                    v.iter()
+                        .any(|(at, taken)| cmd.sent_at < *at && received - taken <= window)
+                }) {
                     let r = CommandResult::err(
                         id,
                         "stopped",
@@ -4188,21 +4188,26 @@ impl Engine {
     /// A stop from `owner` sent at `sent_at` (its clock) was taken: what it sent before
     /// is refused from now on.
     fn note_stop(&mut self, sid: &str, owner: &str, sent_at: i64) {
-        let window = self.stop_window();
+        let (window, now) = (self.stop_window(), self.received_at());
         let Some(s) = self.sessions.get_mut(sid) else {
             return;
         };
-        let now = now_ms();
-        let at = match s.stops.get(owner) {
-            Some((at, taken)) if now - taken <= window => (*at).max(sent_at),
-            _ => sent_at,
-        };
-        s.stops.insert(owner.to_owned(), (at, now));
+        // Each stop keeps its own window; one taken now covers those sent no later.
+        let v = s.stops.entry(owner.to_owned()).or_default();
+        v.retain(|(at, taken)| now - taken <= window && *at > sent_at);
+        v.push((sent_at, now));
+        // Stored: the latest, compared again for a window after a restart.
+        let latest = v.iter().map(|(at, _)| *at).max().unwrap_or(sent_at);
         self.ops.push(StoreOp::Stop {
             session_id: sid.to_owned(),
             owner: owner.to_owned(),
-            sent_at: at,
+            sent_at: latest,
         });
+    }
+
+    /// When the command being run was received (the daemon's clock).
+    fn received_at(&self) -> i64 {
+        self.command_clock.map_or_else(now_ms, |(at, _)| at)
     }
 
     fn reject_prompt(&mut self, sid: &str, command_id: &str, r: &CommandResult) {

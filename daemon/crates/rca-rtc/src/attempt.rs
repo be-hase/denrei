@@ -342,6 +342,11 @@ impl Attempt {
     /// Sends what is due and ends gathering when it is complete.
     fn gather_step(&mut self, ctx: &mut Ctx) {
         let now = ctx.now;
+        // Past the limit nothing more goes out, whoever calls.
+        if !self.closed && self.gather_until.is_some_and(|until| now >= until) {
+            self.finish_gathering(ctx);
+            return;
+        }
         let mut due: Vec<(TxId, usize, SocketAddr)> = Vec::new();
         for (id, tx) in self.gather_tx.iter_mut() {
             if tx.next.is_some_and(|t| t <= now) {

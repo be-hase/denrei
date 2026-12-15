@@ -19,6 +19,9 @@ pub(super) struct Launch {
     /// The device's prompt was queued in the bound session. A Claude launch's is queued
     /// once `claude --bg`'s short id shows the bound session is the one it started.
     pub prompt_queued: bool,
+    /// Its device was revoked before the prompt was queued: nothing is queued for it (in
+    /// memory; a restart fails a launch still waiting to be confirmed).
+    pub prompt_dropped: bool,
     /// The rc epoch the launch was bound in: its prompt is queued only in that one.
     pub bind_epoch: i64,
     /// Codex: the wake whose turn was let run, until a later hook shows the turn went on.
@@ -277,6 +280,7 @@ impl Engine {
                     exec_running: false,
                     wake: None,
                     prompt_queued: true,
+                    prompt_dropped: false,
                     bind_epoch: 0,
                     woke: None,
                     leftover: false,
@@ -640,6 +644,7 @@ impl Engine {
                 exec_running: agent == Agent::Codex,
                 wake: None,
                 prompt_queued: false,
+                prompt_dropped: false,
                 bind_epoch: 0,
                 woke: None,
                 leftover: false,
@@ -1010,6 +1015,9 @@ impl Engine {
         let Some(sid) = rec.session_id.as_deref() else {
             return;
         };
+        if self.launches[id].prompt_dropped {
+            return;
+        }
         // Its images now belong to the session too (its `Read` of them is allowed), and go
         // with it, also when the prompt is dropped.
         self.bind_attachments(&rec.attachments, Some(sid), None);
@@ -1069,13 +1077,14 @@ impl Engine {
                     self.stop_launch(&id);
                     self.launch_changed(&id);
                 }
-                LaunchState::Bound if !l.prompt_queued => {
-                    // Nothing left to queue once it confirms; its images aren't handed on.
+                LaunchState::Bound if !l.prompt_queued && !l.prompt_dropped => {
+                    // Nothing is queued once it confirms, and its images aren't handed on.
+                    l.prompt_dropped = true;
+                    let had = !l.rec.prompt.trim().is_empty() || !l.rec.attachments.is_empty();
                     l.rec.prompt.clear();
-                    l.rec.attachments.clear();
                     let (command_id, sid) = (l.rec.command_id.clone(), l.rec.session_id.clone());
                     self.ops.push(StoreOp::Launch(Box::new(l.rec.clone())));
-                    if let Some(sid) = sid.filter(|sid| self.sessions.contains_key(sid)) {
+                    if let Some(sid) = sid.filter(|sid| had && self.sessions.contains_key(sid)) {
                         self.emit(
                             &sid,
                             EventBody::PromptState {
