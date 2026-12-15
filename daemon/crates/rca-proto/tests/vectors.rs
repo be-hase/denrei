@@ -247,8 +247,14 @@ fn resumption(dc: &mut Channel, hc: &mut Channel, device_id: rca_proto::ids::Id)
     let mut forged = gap.clone();
     let last = forged.len() - 1;
     forged[last] ^= 1;
-    assert!(matches!(hc.open(&forged), Err(rca_proto::ProtoError::Crypto)));
-    assert!(matches!(hc.open(&gap), Err(rca_proto::ProtoError::OutOfOrder)));
+    assert!(matches!(
+        hc.open(&forged),
+        Err(rca_proto::ProtoError::Crypto)
+    ));
+    assert!(matches!(
+        hc.open(&gap),
+        Err(rca_proto::ProtoError::OutOfOrder)
+    ));
     json!({
         "lost": [
             {"dir": "d2h", "plaintext": hex(b"lost d2h"), "record": hex(&lost_d)},

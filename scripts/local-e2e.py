@@ -2,8 +2,9 @@
 """End-to-end check of the local path with a development client.
 
 Runs a daemon, checks that it announces the pairing tag with Bonjour, pairs a device client
-over TCP, connects, then revokes the device and checks that its live connection ends and it
-can't reconnect.
+over TCP, connects, breaks the connection while events stream and resumes the channel on a
+new one (no handshake, no event lost or repeated), then revokes the device and checks that
+its live connection ends and it can't reconnect.
 
     cargo build --manifest-path daemon/Cargo.toml
     python3 scripts/local-e2e.py daemon/target/debug/rca
@@ -30,7 +31,7 @@ import time
 import urllib.parse
 
 sys.dont_write_bytecode = True  # no __pycache__ next to the scripts
-from e2e_support import Daemon, deadline, read_until, spawn
+from e2e_support import Daemon, deadline, hook, read_until, spawn
 
 parser = argparse.ArgumentParser(description="End-to-end check of the local path.")
 parser.add_argument("rca", help="the rca binary")
@@ -158,6 +159,53 @@ class SwiftDevice:
         client.stdin.flush()
 
 
+def resume_mid_stream(daemon, device):
+    """Events stream to the device while its connection breaks; the channel is resumed on a
+    new connection, and every event arrives once, in order."""
+    handshakes = daemon.log_text().count("device connected")
+    client = spawn(device.connect_args() + ["--raw"], device.env)
+    read_until(client, device.connected, "the connection")
+    hook(daemon, "UserPromptExpansion", {"command_name": "rca:on", "prompt": "/rca:on", "prompt_id": "p0"})
+    hook(daemon, "UserPromptSubmit", {"prompt": "/rca:on", "prompt_id": "p0"})
+
+    def command(text):
+        client.stdin.write(text + "\n")
+        client.stdin.flush()
+
+    for n in range(30):
+        hook(daemon, "PostToolUse", {"tool_name": "Read", "tool_input": {"file_path": f"/tmp/e2e-{n}"},
+                                     "tool_use_id": f"t{n}"})
+        if n == 10:
+            command("/drop")
+            time.sleep(0.5)  # the daemon sees the connection end, and keeps what it seals
+        if n == 20:
+            command("/resume")
+    hook(daemon, "PostToolUse", {"tool_name": "Read", "tool_input": {"file_path": "/tmp/e2e-last"},
+                                 "tool_use_id": "t-last"})
+    seqs, seen = [], {"resumed": False}
+
+    def until_last(line):
+        if not line.startswith("{"):
+            return False
+        msg = json.loads(line)
+        if msg.get("resumed"):
+            assert msg["resumed"] == "local", msg
+            seen["resumed"] = True
+        if msg.get("s") == "claude:e2e-session" and "seq" in msg:
+            seqs.append(msg["seq"])
+            return seen["resumed"] and msg.get("tool_use_id") == "t-last"
+        return False
+
+    read_until(client, until_last, "the events after the resumption")
+    assert seqs == list(range(seqs[0], seqs[0] + len(seqs))), seqs
+    log = daemon.log_text()
+    assert "device channel resumed" in log, log[-2000:]
+    assert log.count("device connected") == handshakes + 1, "a handshake besides the first"
+    command("/quit")
+    client.wait(timeout=10)
+    print(f"the channel moved to a new connection mid-stream: {len(seqs)} events, each once, in order")
+
+
 def main(work: str) -> None:
     daemon = Daemon(RCA, work)
     host_env = daemon.env
@@ -201,6 +249,8 @@ def main(work: str) -> None:
             device.check_connection(client)
             assert client.wait(timeout=10) == 0, client.stdout.read()
         print("connected over the local path")
+        if not ARGS.swift:
+            resume_mid_stream(daemon, device)
 
         live = spawn(device.connect_args(), device.env)
         with deadline(30, "the live connection", live):

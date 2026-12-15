@@ -140,6 +140,8 @@ pub(super) struct Channel {
     foreground: bool,
     /// The backlog was sent: only then is what the app shows current.
     caught_up: bool,
+    /// It has a transport: a channel kept for resumption without one shows nothing.
+    attached: bool,
 }
 
 /// What an alert needs to know about a session.
@@ -210,6 +212,7 @@ impl Engine {
                 device: device.map(str::to_owned),
                 foreground: true,
                 caught_up: false,
+                attached: true,
             },
         );
         self.note_foreground(device.map(str::to_owned), was);
@@ -233,6 +236,18 @@ impl Engine {
             .is_some_and(|d| self.device_in_foreground(d));
         if let Some(c) = self.channels.open.get_mut(&id) {
             c.caught_up = true;
+        }
+        self.note_foreground(device, was);
+    }
+
+    /// Whether the channel has a transport now (it is kept for resumption without one).
+    pub fn channel_attached(&mut self, id: u64, attached: bool) {
+        let device = self.channels.open.get(&id).and_then(|c| c.device.clone());
+        let was = device
+            .as_deref()
+            .is_some_and(|d| self.device_in_foreground(d));
+        if let Some(c) = self.channels.open.get_mut(&id) {
+            c.attached = attached;
         }
         self.note_foreground(device, was);
     }
@@ -300,10 +315,9 @@ impl Engine {
 
     /// Whether a channel of `device` is open in the foreground.
     pub fn device_in_foreground(&self, device: &str) -> bool {
-        self.channels
-            .open
-            .values()
-            .any(|c| c.foreground && c.caught_up && c.device.as_deref() == Some(device))
+        self.channels.open.values().any(|c| {
+            c.foreground && c.caught_up && c.attached && c.device.as_deref() == Some(device)
+        })
     }
 
     /// The device's preferences (the defaults if it never sent any).

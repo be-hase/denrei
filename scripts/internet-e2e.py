@@ -28,7 +28,10 @@ gateway checks).
 It pairs the device over the local path, then checks that the device's `rtc.offer`, sent
 through the gateway, gets an `rtc.answer` back the same way, that the data channel opens and
 carries the channel handshake to a `welcome`, and that the daemon's status and `rca doctor`
-report the internet path's last attempt.
+report the internet path's last attempt. With the Rust device it then moves a channel between
+the paths while events stream: from the internet path to the local one, and after a broken
+connection back to a new data channel, each time without a handshake, and checks that every
+event arrives once, in order.
 
 Everything lives in a temporary directory; nothing touches your own rca setup.
 """
@@ -47,7 +50,7 @@ import time
 import urllib.request
 
 sys.dont_write_bytecode = True  # no __pycache__ next to the scripts
-from e2e_support import Daemon, deadline, read_until, spawn
+from e2e_support import Daemon, deadline, hook, read_until, spawn
 
 parser = argparse.ArgumentParser(description="End-to-end check of the internet path.")
 parser.add_argument("rca", help="an rca binary built with --features e2e-unsignaled-classes")
@@ -165,6 +168,16 @@ def post(url, body):
         assert r.status == 200
 
 
+STDIN = threading.Lock()
+
+
+def write_line(proc, line):
+    """One line to `proc`'s stdin, whole, whichever thread writes."""
+    with STDIN:
+        proc.stdin.write(line + "\n")
+        proc.stdin.flush()
+
+
 def feed(proc, gateway, token):
     """Plays the device's APNs: every push for `token` goes to `proc`'s stdin while it runs."""
     def run():
@@ -172,8 +185,7 @@ def feed(proc, gateway, token):
             payload = gateway.take(token, 0.5)
             if payload is not None:
                 try:
-                    proc.stdin.write(json.dumps(payload) + "\n")
-                    proc.stdin.flush()
+                    write_line(proc, json.dumps(payload))
                 except (BrokenPipeError, ValueError):
                     return
     threading.Thread(target=run, daemon=True).start()
@@ -214,6 +226,64 @@ def dev_client(work, daemon, gateway):
     assert welcome["welcome"]["t"] == "welcome", welcome
     assert client.wait(timeout=10) == 0, client.stdout.read()
     print("the channel handshake ran on the data channel, and the device got its welcome")
+    switch_paths(daemon, gateway, dev_env, token)
+
+
+def switch_paths(daemon, gateway, dev_env, token):
+    """A channel made on the internet path moves to the local path and back while events
+    stream, without a handshake; every event arrives once, in order."""
+    handshakes = daemon.log_text().count("device connected")
+    client = spawn([RCA, "dev-client", "--internet", "--token", token, "--switch", "--addr", daemon.addr],
+                   dev_env)
+    post(gateway.url, json.loads(read_until(client, lambda l: l.startswith('{"push"'), "the offer"))["push"])
+    feed(client, gateway, token)
+    read_until(client, lambda l: l.startswith('{"welcome"'), "the welcome", seconds=40)
+    hook(daemon, "UserPromptExpansion", {"command_name": "rca:on", "prompt": "/rca:on", "prompt_id": "p0"})
+    hook(daemon, "UserPromptSubmit", {"prompt": "/rca:on", "prompt_id": "p0"})
+    seqs = []
+
+    def tools(names):
+        for n in names:
+            hook(daemon, "PostToolUse", {"tool_name": "Read", "tool_input": {"file_path": f"/tmp/e2e-{n}"},
+                                         "tool_use_id": f"t{n}"})
+
+    def collect(done):
+        def pred(line):
+            if line.startswith("{"):
+                msg = json.loads(line)
+                if msg.get("t") == "event" and msg.get("s") == "claude:e2e-session":
+                    seqs.append(msg["seq"])
+                return done(msg)
+            return False
+        return pred
+
+    # Internet to local, with events still on their way over the data channel.
+    tools(range(0, 10))
+    write_line(client, "/resume local")
+    tools(range(10, 15))
+    read_until(client, collect(lambda m: m.get("resumed") == "local"), "the move to the local path")
+    # The connection breaks; events go on meanwhile; then back to a new data channel.
+    tools(range(15, 20))
+    write_line(client, "/drop")
+    time.sleep(0.5)
+    tools(range(20, 25))
+    write_line(client, "/resume internet")
+    offer = read_until(client, collect(lambda m: "push" in m), "the second offer")
+    post(gateway.url, json.loads(offer)["push"])
+    read_until(client, collect(lambda m: m.get("resumed") == "internet"), "the move back to the internet path",
+               seconds=40)
+    tools(range(25, 30))
+    tools(["last"])
+    read_until(client, collect(lambda m: m.get("t") == "event" and m.get("tool_use_id") == "tlast"),
+               "the last event")
+    assert seqs == list(range(seqs[0], seqs[0] + len(seqs))), seqs
+    log = daemon.log_text()
+    assert log.count("device channel resumed") >= 2, log[-3000:]
+    assert log.count("device connected") == handshakes + 1, "a handshake besides the first"
+    write_line(client, "/quit")
+    client.wait(timeout=10)
+    print(f"the channel moved from the internet path to the local one and back mid-stream: {len(seqs)} events, "
+          "each once, in order, with no new handshake")
 
 
 def swift_device(work, daemon, gateway):

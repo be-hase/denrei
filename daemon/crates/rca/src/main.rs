@@ -85,6 +85,11 @@ enum Cmd {
         #[cfg(feature = "e2e-unsignaled-classes")]
         #[arg(long, value_name = "HEX", default_value = "")]
         token: String,
+        /// With --internet: stay after the welcome, and take /drop, /resume local and
+        /// /resume internet from standard input (local at --addr).
+        #[cfg(feature = "e2e-unsignaled-classes")]
+        #[arg(long)]
+        switch: bool,
     },
     /// Create the host keys.
     Init,
@@ -182,17 +187,23 @@ fn run(cmd: Cmd) -> anyhow::Result<ExitCode> {
             internet,
             #[cfg(feature = "e2e-unsignaled-classes")]
             token,
-        } => {
             #[cfg(feature = "e2e-unsignaled-classes")]
-            if internet {
-                runtime()?.block_on(devinternet::connect(&paths.data, &token))?;
-                return Ok(ExitCode::SUCCESS);
-            }
+            switch,
+        } => {
             let local_addr = || match addr {
                 Some(a) => Ok(a),
                 None => local_port(&paths)
                     .map(|port| std::net::SocketAddr::from(([127, 0, 0, 1], port))),
             };
+            #[cfg(feature = "e2e-unsignaled-classes")]
+            if internet {
+                let switch = if switch { Some(local_addr()?) } else { None };
+                let rt = runtime()?;
+                let result = rt.block_on(devinternet::connect(&paths.data, &token, switch));
+                rt.shutdown_background();
+                result?;
+                return Ok(ExitCode::SUCCESS);
+            }
             if let Some(link) = pair {
                 let addr = local_addr()?;
                 runtime()?.block_on(devdevice::pair(&paths.data, addr, &link, &name))?;

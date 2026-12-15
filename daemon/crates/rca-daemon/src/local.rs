@@ -342,13 +342,6 @@ async fn write_frames(mut wr: OwnedWriteHalf, mut rx: mpsc::Receiver<Out>) -> an
                 then();
                 let _ = done.send(());
             }
-            Out::Tracked { frame, then } => {
-                let frame = encode_frame(&frame)?;
-                timeout(WRITE_TIMEOUT, wr.write_all(&frame))
-                    .await
-                    .context("a write stalled")??;
-                then();
-            }
         }
     }
     let _ = wr.shutdown().await;

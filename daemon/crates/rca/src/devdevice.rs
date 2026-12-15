@@ -12,7 +12,9 @@ use p256::SecretKey;
 use p256::ecdsa::SigningKey;
 use rand_core::OsRng;
 use rca_daemon::pairing::{PairRequest, PairResponse, parse_link};
-use rca_proto::handshake::{Channel, DeviceAuth, DeviceHandshake, Ephemeral, Mode, pairing_proof};
+use rca_proto::handshake::{
+    Channel, DeviceAuth, DeviceHandshake, DeviceResume, Ephemeral, Mode, pairing_proof,
+};
 use rca_proto::ids::{b64, id_of, parse_pub, pub_bytes, unb64};
 use rca_proto::local::{encode_frame, frame_len};
 use rca_proto::{ClientMessage, fingerprint, sealed::box_public};
@@ -127,11 +129,97 @@ impl Identity {
     }
 }
 
-/// An open channel to the daemon over the local path.
+/// A transport the channel runs on: frames in, payloads out. Dropping it closes it.
+pub(crate) struct Pipe {
+    rx: mpsc::Receiver<anyhow::Result<Vec<u8>>>,
+    tx: mpsc::Sender<Vec<u8>>,
+    tasks: Vec<tokio::task::AbortHandle>,
+    /// "local" or "internet".
+    pub kind: &'static str,
+}
+
+impl Drop for Pipe {
+    fn drop(&mut self) {
+        for t in &self.tasks {
+            t.abort();
+        }
+    }
+}
+
+impl Pipe {
+    pub(crate) fn new(
+        kind: &'static str,
+        rx: mpsc::Receiver<anyhow::Result<Vec<u8>>>,
+        tx: mpsc::Sender<Vec<u8>>,
+        tasks: Vec<tokio::task::AbortHandle>,
+    ) -> Self {
+        Self {
+            rx,
+            tx,
+            tasks,
+            kind,
+        }
+    }
+
+    /// A TCP connection to the daemon's local path.
+    pub(crate) async fn tcp(addr: SocketAddr) -> anyhow::Result<Self> {
+        let (mut rd, Writer(frames)) = open(addr).await?;
+        let (in_tx, rx) = mpsc::channel(64);
+        let (tx, mut out) = mpsc::channel::<Vec<u8>>(64);
+        let reader = tokio::spawn(async move {
+            loop {
+                let next = rd.next().await.transpose();
+                let end = !matches!(next, Some(Ok(_)));
+                if let Some(item) = next
+                    && in_tx.send(item).await.is_err()
+                {
+                    return;
+                }
+                if end {
+                    return;
+                }
+            }
+        });
+        let writer = tokio::spawn(async move {
+            while let Some(payload) = out.recv().await {
+                let Ok(frame) = encode_frame(&payload) else {
+                    return;
+                };
+                if frames.send(frame).await.is_err() {
+                    return;
+                }
+            }
+        });
+        Ok(Self::new(
+            "local",
+            rx,
+            tx,
+            vec![reader.abort_handle(), writer.abort_handle()],
+        ))
+    }
+
+    pub(crate) async fn send(&self, payload: Vec<u8>) -> anyhow::Result<()> {
+        self.tx
+            .send(payload)
+            .await
+            .map_err(|_| anyhow::anyhow!("the connection closed"))
+    }
+
+    /// The next frame, within `within`.
+    pub(crate) async fn expect(&mut self, within: Duration) -> anyhow::Result<Vec<u8>> {
+        timeout(within, self.rx.recv())
+            .await
+            .context("the daemon did not answer")?
+            .context("the daemon closed the connection")?
+    }
+}
+
+/// An open channel to the daemon. It outlives its transport: [`DeviceConn::resume`] moves it
+/// to another (docs/spec/06-security.md#channel-resumption).
 pub struct DeviceConn {
-    rd: FrameReader,
-    wr: Writer,
+    pipe: Option<Pipe>,
     channel: Channel,
+    device_id: [u8; 16],
     /// Records received since the last record sent (which carries the ack).
     unacked: u64,
     unacked_bytes: usize,
@@ -248,10 +336,52 @@ async fn handshake(
 }
 
 impl DeviceConn {
+    /// A new channel on `pipe`, with a full handshake.
+    pub(crate) async fn handshake(
+        mut pipe: Pipe,
+        host_key: &[u8],
+        key: &SigningKey,
+    ) -> anyhow::Result<Self> {
+        let host_key = parse_pub(host_key)?;
+        let device_id = id_of(key.verifying_key());
+        let (hs, m1) = DeviceHandshake::start(
+            Mode::Device,
+            host_key,
+            device_id,
+            Ephemeral::random(&mut OsRng),
+        );
+        pipe.send(m1).await?;
+        let m2 = pipe.expect(Duration::from_secs(30)).await?;
+        let (m3, channel) = hs.finish(&m2, DeviceAuth::Key(key))?;
+        pipe.send(m3).await?;
+        Ok(Self {
+            pipe: Some(pipe),
+            channel,
+            device_id,
+            unacked: 0,
+            unacked_bytes: 0,
+            ack_due: None,
+            last_sent: Instant::now(),
+        })
+    }
+
     async fn send_record(&mut self, plaintext: &[u8]) -> anyhow::Result<()> {
-        let permit = self.wr.reserve().await?;
-        let record = self.channel.seal(plaintext)?;
-        permit.send(encode_frame(&record)?);
+        match &self.pipe {
+            // Room first, so a record is never sealed and then dropped by a cancelled caller.
+            Some(pipe) => {
+                let permit = pipe
+                    .tx
+                    .reserve()
+                    .await
+                    .map_err(|_| anyhow::anyhow!("the connection closed"))?;
+                permit.send(self.channel.seal(plaintext)?);
+            }
+            // Kept, and sent again once the channel is resumed.
+            None if !plaintext.is_empty() => {
+                self.channel.seal(plaintext)?;
+            }
+            None => return Ok(()),
+        }
         self.unacked = 0;
         self.unacked_bytes = 0;
         self.ack_due = None;
@@ -263,20 +393,58 @@ impl DeviceConn {
         self.send_record(&serde_json::to_vec(msg)?).await
     }
 
-    /// The next application message. Cancel-safe while waiting; a due acknowledgement or
+    /// The transport the channel is on, if any.
+    pub fn transport(&self) -> Option<&'static str> {
+        self.pipe.as_ref().map(|p| p.kind)
+    }
+
+    /// Closes the transport without a word, as a broken connection would. The channel is
+    /// kept for [`Self::resume`].
+    pub fn drop_transport(&mut self) {
+        self.pipe = None;
+    }
+
+    /// Moves the channel to `pipe`: R1 to R4, then the records the daemon is missing, again.
+    /// Returns where the daemon's records resumed (`next_h`).
+    pub async fn resume(&mut self, mut pipe: Pipe) -> anyhow::Result<u64> {
+        let mut n_d = [0u8; 32];
+        rand_core::RngCore::fill_bytes(&mut OsRng, &mut n_d);
+        let (r, r1) = DeviceResume::start(&self.channel, self.device_id, n_d);
+        pipe.send(r1).await?;
+        let r2 = pipe.expect(Duration::from_secs(5)).await?;
+        let (r3, next_h, confirm) = r.finish(&self.channel, &r2)?;
+        // From R3 on the daemon may have moved the channel: the old transport is done.
+        self.pipe = None;
+        pipe.send(r3).await?;
+        let r4 = pipe.expect(Duration::from_secs(5)).await?;
+        confirm.check(&self.channel, &r4)?;
+        for record in self.channel.resend(next_h)? {
+            pipe.send(record).await?;
+        }
+        self.pipe = Some(pipe);
+        self.ack_due = Some(Instant::now());
+        Ok(next_h)
+    }
+
+    /// The next application message, or `None` once the transport ended. Without a
+    /// transport it waits forever. Cancel-safe while waiting; a due acknowledgement or
     /// keepalive is written in full before reading on.
     pub async fn next(&mut self) -> anyhow::Result<Option<String>> {
         loop {
             let due = self.ack_due.unwrap_or(self.last_sent + KEEPALIVE);
+            let Some(pipe) = self.pipe.as_mut() else {
+                return std::future::pending().await;
+            };
             let frame = tokio::select! {
-                f = self.rd.next() => f?,
+                f = pipe.rx.recv() => f,
                 () = tokio::time::sleep_until(due) => {
                     self.send_record(b"").await?;
                     continue;
                 }
             };
-            let Some(frame) = frame else {
-                return Ok(None);
+            let frame = match frame {
+                Some(f) => f?,
+                None => return Ok(None),
             };
             if let Some(pt) = self.channel.open(&frame)?
                 && !pt.is_empty()
@@ -298,29 +466,8 @@ impl DeviceConn {
 pub async fn connect(dir: &Path, addr: SocketAddr) -> anyhow::Result<(DeviceConn, Identity)> {
     let id = Identity::load(dir)?;
     let key = id.sign_key()?;
-    let device_id = id_of(key.verifying_key());
-    let (mut rd, wr) = open(addr).await?;
-    let channel = handshake(
-        &mut rd,
-        &wr,
-        Mode::Device,
-        &unb64(&id.host_key)?,
-        device_id,
-        DeviceAuth::Key(&key),
-    )
-    .await?;
-    Ok((
-        DeviceConn {
-            rd,
-            wr,
-            channel,
-            unacked: 0,
-            unacked_bytes: 0,
-            ack_due: None,
-            last_sent: Instant::now(),
-        },
-        id,
-    ))
+    let conn = DeviceConn::handshake(Pipe::tcp(addr).await?, &unb64(&id.host_key)?, &key).await?;
+    Ok((conn, id))
 }
 
 /// Pairs a new dev device from a pairing link, with the daemon at `addr`.

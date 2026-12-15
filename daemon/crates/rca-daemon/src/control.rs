@@ -120,6 +120,8 @@ pub struct Services {
     pub push: Option<PushService>,
     /// The internet path, when the host keys and the push service are there.
     pub internet: Option<crate::internet::Internet>,
+    /// Device channels kept for resumption.
+    pub channels: crate::channels::Channels,
 }
 
 pub type SharedEngine = Arc<Mutex<Engine>>;
@@ -1051,6 +1053,7 @@ fn devices_cli(engine: &SharedEngine, services: &Services, cmd: &str, args: &Val
                 if let Some(internet) = &services.internet {
                     internet.revoke(id);
                 }
+                services.channels.end_device(id);
             }
             reply
         }
@@ -1351,8 +1354,11 @@ pub trait ClientIo: Send {
         &mut self,
         msg: &ServerMessage,
     ) -> impl std::future::Future<Output = anyhow::Result<()>> + Send;
-    /// Sends `msg` and runs `then` once it was written in full. If it never is (the
-    /// connection ends first), `then` is dropped without running.
+    /// The engine's number for the channel, once it has one.
+    fn opened(&mut self, _engine_channel: u64) {}
+    /// Sends `msg` and runs `then` once the client has it: for a device channel, once the
+    /// device acknowledged it. If it never does (the channel ends first), `then` is dropped
+    /// without running.
     fn send_then(
         &mut self,
         msg: &ServerMessage,
@@ -1739,6 +1745,7 @@ pub async fn serve_client<I: ClientIo>(
     };
     let channel = lock(&engine).channel_opened(client.paired_id.as_deref());
     let _guard = ClientGuard(engine.clone(), channel);
+    io.opened(channel);
     let mut host_rx;
     // The host details this channel has: only changes are sent.
     let mut sent_host: (Option<DiscoveryKey>, Option<rca_proto::push::Signed>);
@@ -1785,7 +1792,7 @@ pub async fn serve_client<I: ClientIo>(
         .await?;
     }
     // In the foreground (alerts it saw held back) only from when the device has all of it:
-    // once `caught_up` has been written, not when it was queued.
+    // once it has `caught_up`, not when that was queued.
     let caught_up = engine.clone();
     io.send_then(
         &ServerMessage::CaughtUp,
@@ -1793,8 +1800,8 @@ pub async fn serve_client<I: ClientIo>(
     )
     .await?;
     if let Some(id) = &client.paired_id {
-        // Results of commands the device sent as sealed pushes. Each is forgotten once it
-        // was written in full; one the connection loses goes to the next channel.
+        // Results of commands the device sent as sealed pushes. Each is forgotten once the
+        // device has it; one the channel loses goes to the next channel.
         let results = lock(&engine).sealed_results(id);
         for r in results {
             let (command_id, device_id) = (r.command_id.clone(), id.clone());

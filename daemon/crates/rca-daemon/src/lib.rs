@@ -4,6 +4,7 @@
 
 pub mod attach;
 pub mod bonjour;
+pub mod channels;
 pub mod codex;
 pub mod config;
 pub mod control;
@@ -96,11 +97,13 @@ pub async fn run(
     let push_worker = push.clone().map(|p| tokio::spawn(p.run()));
     let alerts = push.clone().map(|p| tokio::spawn(push::alerts::run(p)));
     let live = push.clone().map(|p| tokio::spawn(push::live::run(p)));
+    let channels = channels::Channels::default();
     let ctx = keys.as_ref().map(|k| {
         Arc::new(link::LinkCtx {
             engine: engine.clone(),
             keys: k.clone(),
             pairing: pairing.clone(),
+            channels: channels.clone(),
         })
     });
     // Offers come as pushes: without the push service there is no internet path.
@@ -135,6 +138,7 @@ pub async fn run(
         pairing,
         push,
         internet,
+        channels: channels.clone(),
     };
 
     let maint = engine.clone();
@@ -176,6 +180,7 @@ pub async fn run(
     if let Some(i) = &internet_path {
         i.shutdown();
     }
+    channels.end_all();
     // Connection tasks may still run: stop all writes before another daemon can start.
     engine.lock().unwrap_or_else(|e| e.into_inner()).shutdown();
     drop(bound);

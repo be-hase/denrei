@@ -79,7 +79,9 @@ as a paired device (--device), what the app does with pushes and Live Activities
                       sign the address of a Live Activity's token for the selected session
                       and send it (liveactivity.token); ref: from a remote start
   /la-end <activity>  the activity ended on the device
-  /open <sealed>      open something the host sealed to this device, such as a reference";
+  /open <sealed>      open something the host sealed to this device, such as a reference
+  /drop               close the connection without a word, as a broken one; the channel is kept
+  /resume             resume the channel on a new connection, without a handshake";
 
 struct State {
     sessions: BTreeMap<String, SessionSummary>,
@@ -478,6 +480,27 @@ pub async fn run(opts: Options) -> anyhow::Result<()> {
                 let Some(input) = input? else { return Ok(()) };
                 let input = input.trim();
                 if input.is_empty() {
+                    continue;
+                }
+                if let (Conn::Device(d), Some(addr)) = (&mut conn, opts.device)
+                    && matches!(input, "/drop" | "/resume")
+                {
+                    if input == "/drop" {
+                        d.drop_transport();
+                        println!("{}", serde_json::json!({"dropped": true}));
+                        continue;
+                    }
+                    let resumed = match crate::devdevice::Pipe::tcp(addr).await {
+                        Ok(pipe) => d.resume(pipe).await,
+                        Err(e) => Err(e),
+                    };
+                    match resumed {
+                        Ok(next) => println!(
+                            "{}",
+                            serde_json::json!({"resumed": d.transport(), "next_h": next})
+                        ),
+                        Err(e) => println!("resuming failed: {e:#}"),
+                    }
                     continue;
                 }
                 let Some(op) = parse_input(&mut st, input) else { continue };

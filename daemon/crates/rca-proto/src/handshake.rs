@@ -707,9 +707,12 @@ impl HostResume {
             return Err(ProtoError::Malformed("r3"));
         }
         let next_d = &r3[1..9];
-        resume_mac(&channel.resume, &[b"rca/1 resume device", &self.tr2, next_d])
-            .verify_slice(&r3[9..41])
-            .map_err(|_| ProtoError::BadSignature)?;
+        resume_mac(
+            &channel.resume,
+            &[b"rca/1 resume device", &self.tr2, next_d],
+        )
+        .verify_slice(&r3[9..41])
+        .map_err(|_| ProtoError::BadSignature)?;
         let next = u64::from_be_bytes(next_d.try_into().expect("8 bytes"));
         if next > channel.send_seq {
             return Err(ProtoError::ResumePoint);
@@ -872,10 +875,7 @@ mod tests {
 
     fn resume(dc: &Channel, hc: &Channel, device_id: Id) -> (u64, u64) {
         let (d, r1) = DeviceResume::start(dc, device_id, [1; 32]);
-        assert_eq!(
-            HostResume::peek(&r1).unwrap(),
-            (device_id, hc.channel_id)
-        );
+        assert_eq!(HostResume::peek(&r1).unwrap(), (device_id, hc.channel_id));
         let (h, r2) = HostResume::respond(hc, &r1, [2; 32]).unwrap();
         let (r3, next_h, confirm) = d.finish(dc, &r2).unwrap();
         let (next_d, r4) = h.finish(hc, &r3).unwrap();
@@ -893,7 +893,10 @@ mod tests {
         assert_eq!(hc.open(&d0).unwrap().unwrap(), b"d0");
         assert_eq!(dc.open(&h0).unwrap().unwrap(), b"h0");
         // d1 and h1 are lost with the transport.
-        assert_eq!((dc.unacked_bytes() > 0, hc.unacked_bytes() > 0), (true, true));
+        assert_eq!(
+            (dc.unacked_bytes() > 0, hc.unacked_bytes() > 0),
+            (true, true)
+        );
         let (next_h, next_d) = resume(&dc, &hc, device_id);
         assert_eq!((next_h, next_d), (1, 1));
         let again_d = dc.resend(next_h).unwrap();
@@ -951,7 +954,10 @@ mod tests {
         forged.channel_id = dc.channel_id;
         let (d, r1) = DeviceResume::start(&forged, device_id, [1; 32]);
         let (h, r2) = HostResume::respond(&hc, &r1, [2; 32]).unwrap();
-        assert!(matches!(d.finish(&forged, &r2), Err(ProtoError::BadSignature)));
+        assert!(matches!(
+            d.finish(&forged, &r2),
+            Err(ProtoError::BadSignature)
+        ));
         let (d, _) = DeviceResume::start(&dc, device_id, [1; 32]);
         let (r3, _, _) = d.finish(&dc, &r2).unwrap();
         assert!(h.finish(&forged, &r3).is_err());
@@ -960,7 +966,10 @@ mod tests {
         let (_, r2) = HostResume::respond(&hc, &r1, [2; 32]).unwrap();
         let (old_r3, _, _) = d.finish(&dc, &r2).unwrap();
         let (h, _) = HostResume::respond(&hc, &r1, [3; 32]).unwrap();
-        assert!(matches!(h.finish(&hc, &old_r3), Err(ProtoError::BadSignature)));
+        assert!(matches!(
+            h.finish(&hc, &old_r3),
+            Err(ProtoError::BadSignature)
+        ));
         // A changed next_d is caught.
         let (d, r1) = DeviceResume::start(&dc, device_id, [4; 32]);
         let (h, r2) = HostResume::respond(&hc, &r1, [5; 32]).unwrap();
@@ -972,11 +981,17 @@ mod tests {
         let (h, r2) = HostResume::respond(&hc, &r1, [7; 32]).unwrap();
         let (r3, _, this) = d.finish(&dc, &r2).unwrap();
         let (_, mut r4) = h.finish(&hc, &r3).unwrap();
-        assert!(matches!(confirm.check(&dc, &r4), Err(ProtoError::BadSignature)));
+        assert!(matches!(
+            confirm.check(&dc, &r4),
+            Err(ProtoError::BadSignature)
+        ));
         this.check(&dc, &r4).unwrap();
         r4[1] ^= 1;
         assert!(this.check(&dc, &r4).is_err());
-        assert!(matches!(this.check(&dc, &abort("gone")), Err(ProtoError::Aborted(_))));
+        assert!(matches!(
+            this.check(&dc, &abort("gone")),
+            Err(ProtoError::Aborted(_))
+        ));
         // A resumption point beyond what was sent is authenticated, and ends the channel.
         let mut ahead = Channel::derive(Role::Host, &[0; 32], [0; 32]);
         ahead.channel_id = hc.channel_id;
@@ -986,7 +1001,9 @@ mod tests {
         let (_, r2) = HostResume::respond(&ahead, &r1, [9; 32]).unwrap();
         assert!(matches!(d.finish(&dc, &r2), Err(ProtoError::ResumePoint)));
         assert!(matches!(
-            DeviceResume::start(&dc, device_id, [1; 32]).0.finish(&dc, &abort("unknown channel")),
+            DeviceResume::start(&dc, device_id, [1; 32])
+                .0
+                .finish(&dc, &abort("unknown channel")),
             Err(ProtoError::Aborted(_))
         ));
     }

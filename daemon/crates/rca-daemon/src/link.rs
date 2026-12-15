@@ -4,20 +4,22 @@
 //! ([`Out`]). The task runs the channel handshake, then either the application protocol (the
 //! same as a local client) or a pairing.
 
-use std::collections::VecDeque;
-use std::sync::Arc;
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use anyhow::{Context, bail};
 use rand_core::OsRng;
 use rca_proto::handshake::{
-    Channel, Ephemeral, HostCheck, HostHandshake, Mode, abort, verify_pairing_proof,
+    Channel, Ephemeral, HostCheck, HostHandshake, HostResume, MSG_R1, Mode, WINDOW, abort,
+    verify_pairing_proof,
 };
 use rca_proto::ids::{Id, b64, encode_id, id_of, parse_pub, unb64};
 use rca_proto::{ProtoError, ServerMessage, fingerprint};
 use tokio::sync::{OwnedSemaphorePermit, mpsc, oneshot};
 use tokio::time::{Instant, timeout, timeout_at};
 
+use crate::channels::{Attach, Channels, Enrollment, Membership, RESUME_WINDOW};
 use crate::control::{Client, ClientIo, SharedEngine, serve_client};
 use crate::engine::check_device_name;
 use crate::keys::HostKeys;
@@ -49,6 +51,8 @@ pub struct LinkCtx {
     pub engine: SharedEngine,
     pub keys: Arc<HostKeys>,
     pub pairing: Pairing,
+    /// Device channels, kept for resumption.
+    pub channels: Channels,
 }
 
 fn lock(engine: &SharedEngine) -> std::sync::MutexGuard<'_, crate::engine::Engine> {
@@ -68,13 +72,6 @@ pub enum Out {
         deadline: Instant,
         then: Box<dyn FnOnce() + Send>,
         done: oneshot::Sender<()>,
-    },
-    /// A frame whose writing is followed up: the path runs `then` right after the complete
-    /// write. A frame that is never written (the connection ends first) drops `then`
-    /// without running it.
-    Tracked {
-        frame: Vec<u8>,
-        then: Box<dyn FnOnce() + Send>,
     },
 }
 
@@ -99,8 +96,10 @@ pub enum Expect {
     },
 }
 
-/// Runs one connection: `rx` yields its frames, `out` takes what to send. The handshake
-/// must finish by `deadline`; the `unauthenticated` permit is released once it has.
+/// Runs one connection: `rx` yields its frames, `out` takes what to send. The handshake (or
+/// resumption) must finish by `deadline`; the `unauthenticated` permit is released once it
+/// has. A device channel runs on its own task, which outlives the connection; the
+/// connection's task ends when the channel lets the connection go.
 /// `expect` binds the channel to an internet attempt; local connections have none.
 pub struct PeerTask {
     pub ctx: Arc<LinkCtx>,
@@ -125,10 +124,26 @@ impl PeerTask {
     }
 
     pub async fn run(mut self, mut rx: mpsc::Receiver<Vec<u8>>) -> anyhow::Result<()> {
-        let m1 = timeout_at(self.deadline, rx.recv())
+        let mut m1 = timeout_at(self.deadline, rx.recv())
             .await
             .context("no handshake")?
             .context("peer left")?;
+        if m1.first() == Some(&MSG_R1) {
+            match self.resume(&m1, rx).await? {
+                None => return Ok(()),
+                // Refused, with the transport left open for a new channel.
+                Some(back) => {
+                    rx = back;
+                    m1 = timeout_at(self.deadline, rx.recv())
+                        .await
+                        .context("no handshake")?
+                        .context("peer left")?;
+                    if m1.first() == Some(&MSG_R1) {
+                        return self.refuse("one resumption per connection").await;
+                    }
+                }
+            }
+        }
         let (mode, device_id) = match HostHandshake::peek(&m1) {
             Ok(v) => v,
             Err(ProtoError::Version(v)) => {
@@ -159,6 +174,8 @@ impl PeerTask {
                 };
                 let key = parse_pub(&rec.sign_key)?;
                 let channel = self.handshake(&m1, &mut rx, HostCheck::Key(&key)).await?;
+                let id = channel.channel_id;
+                let channel = Arc::new(Mutex::new(channel));
                 // Checked again: the device may have been revoked during the handshake, or
                 // be one whose pairing is still being answered.
                 let name = {
@@ -174,23 +191,53 @@ impl PeerTask {
                             if let Some(register) = self.register.take() {
                                 register(&device_text);
                             }
+                            // Kept from now on, so a revocation ends it too.
+                            let membership = self.ctx.channels.add(
+                                id,
+                                Enrollment {
+                                    device: &device_text,
+                                    sign_key: &d.sign_key,
+                                    added_at: d.added_at,
+                                },
+                                channel.clone(),
+                            );
                             e.device_seen(&device_text);
-                            Some((d.name, d.added_at))
+                            Some((d.name, d.added_at, membership))
                         }
                         _ => None,
                     }
                 };
-                let Some((name, enrolled_at)) = name else {
+                let Some((name, enrolled_at, membership)) = name else {
                     return self.refuse("this device is not paired").await;
                 };
                 tracing::info!(device = name, "device connected");
                 let client = Client::device(name, device_text, enrolled_at);
-                serve_client(
-                    self.ctx.engine.clone(),
-                    client,
-                    ChannelIo::new(channel, rx, self.out.clone()),
-                )
-                .await
+                let (release, released) = oneshot::channel();
+                let link = Link {
+                    rx,
+                    out: self.out.clone(),
+                    _release: Some(release),
+                };
+                let member = Member {
+                    membership,
+                    engine: self.ctx.engine.clone(),
+                    engine_channel: None,
+                    detached_at: None,
+                };
+                let io = ChannelIo::new(channel, link, Some(member));
+                let engine = self.ctx.engine.clone();
+                tokio::spawn(async move {
+                    match serve_client(engine, client, io).await {
+                        Ok(()) => tracing::debug!("a device channel ended"),
+                        Err(e) => {
+                            tracing::debug!(error = %format!("{e:#}"), "a device channel ended");
+                        }
+                    }
+                });
+                // Until the channel lets this connection go (it ended, broke, or the channel
+                // moved to another).
+                let _ = released.await;
+                Ok(())
             }
             Mode::Pairing => {
                 // An internet attempt uses the ticket its offer reserved.
@@ -247,6 +294,113 @@ impl PeerTask {
         }
     }
 
+    /// Answers R1 and checks R3, by the handshake deadline, then moves the channel to this
+    /// connection (docs/spec/06-security.md#channel-resumption). `None` once the channel
+    /// has let the connection go again; `Some` gives the input back after a refusal that
+    /// leaves the connection open, for a new channel.
+    async fn resume(
+        &mut self,
+        r1: &[u8],
+        mut rx: mpsc::Receiver<Vec<u8>>,
+    ) -> anyhow::Result<Option<mpsc::Receiver<Vec<u8>>>> {
+        let (device_id, channel_id) = match HostResume::peek(r1) {
+            Ok(v) => v,
+            Err(ProtoError::Version(v)) => {
+                self.send(abort(&format!("unsupported resumption version {v}")))
+                    .await?;
+                return Ok(Some(rx));
+            }
+            Err(_) => return self.refuse("malformed resumption").await,
+        };
+        match &self.expect {
+            None => {}
+            Some(Expect::Device(id)) if *id == device_id => {}
+            _ => {
+                return self
+                    .refuse("this connection was offered for another device")
+                    .await;
+            }
+        }
+        let device_text = encode_id(&device_id);
+        let mut n_h = [0u8; 32];
+        rand_core::RngCore::fill_bytes(&mut OsRng, &mut n_h);
+        let answered = self
+            .ctx
+            .channels
+            .answer(&channel_id, &device_text)
+            .and_then(|(channel, generation)| {
+                let r = HostResume::respond(&lock_channel(&channel), r1, n_h).ok()?;
+                Some((channel, generation, r))
+            });
+        let Some((channel, generation, (resumption, r2))) = answered else {
+            self.send(abort("unknown channel")).await?;
+            return Ok(Some(rx));
+        };
+        self.send(r2).await?;
+        let r3 = timeout_at(self.deadline, rx.recv())
+            .await
+            .context("no resumption reply")?
+            .context("peer left")?;
+        if Instant::now() > self.deadline {
+            bail!("the resumption took too long");
+        }
+        let finished = resumption.finish(&lock_channel(&channel), &r3);
+        drop(channel);
+        let (next, r4) = match finished {
+            Ok(v) => v,
+            Err(ProtoError::ResumePoint) => {
+                self.ctx.channels.end(&channel_id);
+                return self.refuse("the device asks for records never sent").await;
+            }
+            Err(_) => return self.refuse("resumption failed").await,
+        };
+        self.unauthenticated = None;
+        let (release, released) = oneshot::channel();
+        let attach = Attach {
+            rx,
+            out: self.out.clone(),
+            release,
+            next,
+            r4,
+        };
+        // As for a new channel: a revocation either comes first, and the resumption is
+        // refused, or finds the channel on this connection.
+        let committed = {
+            let mut e = lock(&self.ctx.engine);
+            match e.active_device(&device_text) {
+                Some(d)
+                    if !self.ctx.pairing.is_staged(&device_text)
+                        && Instant::now() <= self.deadline =>
+                {
+                    let enrollment = Enrollment {
+                        device: &device_text,
+                        sign_key: &d.sign_key,
+                        added_at: d.added_at,
+                    };
+                    let ok = self
+                        .ctx
+                        .channels
+                        .commit(&channel_id, generation, enrollment, attach)
+                        .is_ok();
+                    if ok {
+                        if let Some(register) = self.register.take() {
+                            register(&device_text);
+                        }
+                        e.device_seen(&device_text);
+                    }
+                    ok
+                }
+                _ => false,
+            }
+        };
+        if !committed {
+            return self.refuse("the channel can't be resumed").await;
+        }
+        tracing::info!(device = device_text, "device channel resumed");
+        let _ = released.await;
+        Ok(None)
+    }
+
     /// Answers M1 and checks M3, by the handshake deadline.
     async fn handshake(
         &mut self,
@@ -287,7 +441,12 @@ impl PeerTask {
         keys: Option<(Vec<u8>, Vec<u8>)>,
         events: &mpsc::Sender<PairEvent>,
     ) -> anyhow::Result<String> {
-        let mut io = ChannelIo::new(channel, rx, self.out.clone());
+        let link = Link {
+            rx,
+            out: self.out.clone(),
+            _release: None,
+        };
+        let mut io = ChannelIo::new(Arc::new(Mutex::new(channel)), link, None);
         let mut result = self
             .pair_inner(&mut io, device_id, ticket, keys, events)
             .await;
@@ -389,7 +548,7 @@ impl PeerTask {
             id_of(&key) == device_id,
             "the signing key does not match the device id"
         );
-        verify_pairing_proof(&device_id, &key, &io.channel.th3, &unb64(&req.proof)?)
+        verify_pairing_proof(&device_id, &key, &io.th3(), &unb64(&req.proof)?)
             .context("bad proof of possession")?;
         let box_key = unb64(&req.box_key)?;
         parse_pub(&box_key).context("bad box key")?;
@@ -400,7 +559,7 @@ impl PeerTask {
             );
         }
 
-        let words = fingerprint::words(&io.channel.th3).map(str::to_owned);
+        let words = fingerprint::words(&io.th3()).map(str::to_owned);
         let (reply, decision) = oneshot::channel();
         events
             .send(PairEvent::Candidate {
@@ -506,38 +665,86 @@ impl std::fmt::Display for TooLarge {
 
 impl std::error::Error for TooLarge {}
 
-/// The application protocol over one encrypted channel.
-pub struct ChannelIo {
-    channel: Channel,
+fn lock_channel(channel: &Mutex<Channel>) -> MutexGuard<'_, Channel> {
+    channel.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The transport a channel uses now.
+struct Link {
     rx: mpsc::Receiver<Vec<u8>>,
     out: mpsc::Sender<Out>,
-    /// Messages read early (while sending), not yet returned by `recv`.
+    /// Dropped when the channel lets the transport go: the connection's task then ends.
+    _release: Option<oneshot::Sender<()>>,
+}
+
+/// What a device channel needs to outlive its transport.
+struct Member {
+    membership: Membership,
+    engine: SharedEngine,
+    /// The engine's number for the channel, once the application protocol has one.
+    engine_channel: Option<u64>,
+    /// Since when it has had no transport.
+    detached_at: Option<Instant>,
+}
+
+/// What happened while waiting.
+enum Step {
+    /// Something was done; look again.
+    Progress,
+    /// The channel is over: its transport ended and it can't be resumed (a pairing channel),
+    /// or it wasn't resumed in time.
+    Over,
+}
+
+/// The application protocol over one encrypted channel. A device channel outlives its
+/// transport: a resumption hands it another (docs/spec/06-security.md#channel-resumption).
+pub struct ChannelIo {
+    channel: Arc<Mutex<Channel>>,
+    link: Option<Link>,
+    member: Option<Member>,
+    /// Frames for the transport, in order, not yet handed to it.
+    backlog: VecDeque<Out>,
+    /// Messages received and not yet returned by `recv`: the channel's, not the transport's.
     inbox: VecDeque<String>,
-    /// Records received and not yet acknowledged, and their size.
+    inbox_bytes: usize,
+    /// Messages received and not yet acknowledged, and their size.
     unacked: u64,
     unacked_bytes: usize,
     /// When an ack-only record is due, if any.
     ack_due: Option<Instant>,
-    /// When something was last sent, for the keepalive.
+    /// When something was last handed to the transport, for the keepalive.
     last_sent: Instant,
+    /// Run once the peer acknowledges the record with that seq.
+    on_ack: BTreeMap<u64, Box<dyn FnOnce() + Send>>,
 }
 
 impl ChannelIo {
-    fn new(channel: Channel, rx: mpsc::Receiver<Vec<u8>>, out: mpsc::Sender<Out>) -> Self {
+    fn new(channel: Arc<Mutex<Channel>>, link: Link, member: Option<Member>) -> Self {
         Self {
             channel,
-            rx,
-            out,
+            link: Some(link),
+            member,
+            backlog: VecDeque::new(),
             inbox: VecDeque::new(),
+            inbox_bytes: 0,
             unacked: 0,
             unacked_bytes: 0,
             ack_due: None,
             last_sent: Instant::now(),
+            on_ack: BTreeMap::new(),
         }
     }
 
+    fn channel(&self) -> MutexGuard<'_, Channel> {
+        lock_channel(&self.channel)
+    }
+
+    fn th3(&self) -> [u8; 32] {
+        self.channel().th3
+    }
+
     async fn send_json<T: serde::Serialize>(&mut self, msg: &T) -> anyhow::Result<()> {
-        self.send_sealed(msg, Out::Frame).await
+        self.send_sealed(msg, Out::Frame, None).await
     }
 
     /// Sends `msg` as an [`Out::Commit`]. The receiver resolves once it was written and
@@ -549,61 +756,125 @@ impl ChannelIo {
         then: Box<dyn FnOnce() + Send>,
     ) -> anyhow::Result<oneshot::Receiver<()>> {
         let (done, written) = oneshot::channel();
-        self.send_sealed(msg, |frame| Out::Commit {
-            frame,
-            deadline,
-            then,
-            done,
-        })
+        self.send_sealed(
+            msg,
+            |frame| Out::Commit {
+                frame,
+                deadline,
+                then,
+                done,
+            },
+            None,
+        )
         .await?;
         Ok(written)
     }
 
+    /// Seals `msg` once the window has room, and returns once its record was handed to the
+    /// transport, or kept while there is none. `on_ack` runs when the peer acknowledges it.
     async fn send_sealed<T: serde::Serialize>(
         &mut self,
         msg: &T,
         wrap: impl FnOnce(Vec<u8>) -> Out,
+        on_ack: Option<Box<dyn FnOnce() + Send>>,
     ) -> anyhow::Result<()> {
         let bytes = serde_json::to_vec(msg)?;
         if bytes.len() > rca_proto::handshake::MAX_RECORD_PLAINTEXT {
             return Err(TooLarge.into());
         }
-        // Room first: a sealed record that never leaves would leave a gap in the sequence.
         // Input keeps being taken in meanwhile (acknowledgements, mostly), so a long run of
-        // sends doesn't fill the input queue.
-        let out = self.out.clone();
-        let permit = loop {
-            while let Ok(record) = self.rx.try_recv() {
-                self.accept(&record)?;
+        // sends doesn't leave the transport's input waiting.
+        self.drain()?;
+        while !self.channel().fits(bytes.len()) {
+            if let Step::Over = self.step().await? {
+                bail!("the device left");
             }
-            tokio::select! {
-                p = out.reserve() => break p.map_err(|_| anyhow::anyhow!("the connection closed"))?,
-                r = self.rx.recv() => match r {
-                    Some(record) => self.accept(&record)?,
-                    None => bail!("the device left"),
-                },
-            }
+        }
+        let (seq, record) = {
+            let mut c = self.channel();
+            (c.next_seq(), c.seal(&bytes)?)
         };
-        let record = self.channel.seal(&bytes)?;
-        permit.send(wrap(record));
+        if let Some(then) = on_ack {
+            self.on_ack.insert(seq, then);
+        }
         // Every record carries the current ack.
         self.unacked = 0;
         self.unacked_bytes = 0;
         self.ack_due = None;
-        self.last_sent = Instant::now();
+        if self.link.is_some() {
+            self.backlog.push_back(wrap(record));
+        }
+        // Without a transport the record waits among the kept ones, for a resumption.
+        loop {
+            self.pump();
+            if self.link.is_none() || self.backlog.is_empty() {
+                return Ok(());
+            }
+            if let Step::Over = self.step().await? {
+                bail!("the device left");
+            }
+        }
+    }
+
+    /// Takes in what the transport already holds. Never awaits.
+    fn drain(&mut self) -> anyhow::Result<()> {
+        while let Some(link) = &mut self.link {
+            match link.rx.try_recv() {
+                Ok(record) => self.accept(&record)?,
+                Err(mpsc::error::TryRecvError::Empty) => break,
+                Err(mpsc::error::TryRecvError::Disconnected) => self.detach(),
+            }
+        }
         Ok(())
     }
 
+    /// Hands queued frames to the transport while it has room. Never awaits.
+    fn pump(&mut self) {
+        while !self.backlog.is_empty() {
+            let Some(link) = &self.link else { return };
+            let closed = match link.out.try_reserve() {
+                Ok(permit) => {
+                    let out = self.backlog.pop_front().expect("not empty");
+                    permit.send(out);
+                    self.last_sent = Instant::now();
+                    false
+                }
+                Err(mpsc::error::TrySendError::Full(())) => return,
+                Err(mpsc::error::TrySendError::Closed(())) => true,
+            };
+            if closed {
+                self.detach();
+            }
+        }
+    }
+
     /// Opens a record: an application message goes to the inbox, an ack-only record only
-    /// updates the channel. Never awaits.
+    /// updates the channel. One that can't be authenticated closes the transport; an
+    /// authenticated error ends the channel. Never awaits.
     fn accept(&mut self, record: &[u8]) -> anyhow::Result<()> {
-        let Some(pt) = self.channel.open(record)? else {
-            return Ok(()); // a duplicate
+        let opened = self.channel().open(record);
+        let pt = match opened {
+            Ok(Some(pt)) => pt,
+            Ok(None) => return Ok(()), // a duplicate
+            Err(e) if e.is_unauthenticated() => {
+                tracing::debug!(error = %e, "a record that can't be authenticated");
+                self.detach();
+                return Ok(());
+            }
+            Err(e) => return Err(e.into()),
         };
+        let acked = self.channel().peer_ack();
+        while let Some(entry) = self.on_ack.first_entry() {
+            if *entry.key() >= acked {
+                break;
+            }
+            entry.remove()();
+        }
         if pt.is_empty() {
             return Ok(());
         }
-        if self.inbox.len() >= PEER_QUEUE {
+        self.inbox_bytes += pt.len();
+        if self.inbox_bytes > WINDOW {
             bail!("the device sends faster than it is served");
         }
         self.inbox
@@ -611,67 +882,208 @@ impl ChannelIo {
         self.unacked += 1;
         self.unacked_bytes += record.len();
         if self.unacked >= ACK_EVERY || self.unacked_bytes >= ACK_BYTES {
-            self.ack_now();
+            self.ack_now()?;
         } else if self.ack_due.is_none() {
             self.ack_due = Some(Instant::now() + ACK_DELAY);
         }
         Ok(())
     }
 
-    /// Sends an ack-only record now if there is room, or retries shortly.
-    fn ack_now(&mut self) {
-        match self.out.try_reserve() {
-            Ok(permit) => match self.channel.seal(b"") {
-                Ok(ack) => {
-                    permit.send(Out::Frame(ack));
-                    self.unacked = 0;
-                    self.unacked_bytes = 0;
-                    self.ack_due = None;
-                    self.last_sent = Instant::now();
-                }
-                Err(e) => {
-                    tracing::warn!(error = %e, "cannot acknowledge");
-                    self.ack_due = None;
-                }
-            },
-            Err(_) => self.ack_due = Some(Instant::now() + Duration::from_millis(100)),
+    /// Queues an ack-only record (or a keepalive). One the peer leaves unacknowledged too
+    /// long closes the transport.
+    fn ack_now(&mut self) -> anyhow::Result<()> {
+        if self.link.is_none() {
+            self.ack_due = None;
+            return Ok(());
+        }
+        let sealed = self.channel().seal(b"");
+        match sealed {
+            Ok(ack) => {
+                self.backlog.push_back(Out::Frame(ack));
+                self.unacked = 0;
+                self.unacked_bytes = 0;
+                self.ack_due = None;
+                self.last_sent = Instant::now();
+                self.pump();
+                Ok(())
+            }
+            Err(ProtoError::Stalled) => {
+                tracing::debug!("the device doesn't acknowledge; closing its transport");
+                self.detach();
+                Ok(())
+            }
+            Err(e) => Err(e.into()),
         }
     }
 
-    /// Waits for the next record, sending a due acknowledgement or a keepalive meanwhile.
-    /// `None` when the peer is gone. Cancel-safe.
-    async fn next_record(&mut self) -> Option<Vec<u8>> {
-        loop {
-            let due = self.ack_due.unwrap_or(self.last_sent + KEEPALIVE);
-            tokio::select! {
-                r = self.rx.recv() => return r,
-                () = tokio::time::sleep_until(due) => self.ack_now(),
+    /// Lets the transport go. A device channel is kept for a resumption; a pairing channel
+    /// is over.
+    fn detach(&mut self) {
+        if self.link.take().is_none() {
+            return;
+        }
+        // Every record in it is kept, and sent again on a resumption.
+        self.backlog.clear();
+        self.ack_due = None;
+        if let Some(m) = &mut self.member {
+            m.detached_at = Some(Instant::now());
+            m.membership.channels.detached(&m.membership.id);
+            if let Some(c) = m.engine_channel {
+                lock(&m.engine).channel_attached(c, false);
+            }
+            tracing::debug!("a device channel lost its transport");
+        }
+    }
+
+    /// Takes the transport a resumption hands over: `r4`, then the records the device is
+    /// missing, byte for byte. The transport the channel had is let go. Never awaits.
+    fn adopt(&mut self, a: Attach) -> anyhow::Result<()> {
+        let records = self.channel().resend(a.next)?;
+        let old = self.link.replace(Link {
+            rx: a.rx,
+            out: a.out,
+            _release: Some(a.release),
+        });
+        self.backlog.clear();
+        self.backlog.push_back(Out::Frame(a.r4));
+        self.backlog.extend(records.into_iter().map(Out::Frame));
+        drop(old);
+        // The device learns this side's ack soon, from a record if not from the resent ones.
+        self.ack_due = Some(Instant::now());
+        let acked = self.channel().peer_ack();
+        while let Some(entry) = self.on_ack.first_entry() {
+            if *entry.key() >= acked {
+                break;
+            }
+            entry.remove()();
+        }
+        if let Some(m) = &mut self.member {
+            m.detached_at = None;
+            if let Some(c) = m.engine_channel {
+                lock(&m.engine).channel_attached(c, true);
             }
         }
+        self.pump();
+        Ok(())
+    }
+
+    /// Waits for one thing to happen and handles it: a record from the peer, room on the
+    /// transport, a due acknowledgement or keepalive, or a resumption. Fails when the
+    /// channel was ended. Cancel-safe: everything it changes, it changes without awaiting.
+    async fn step(&mut self) -> anyhow::Result<Step> {
+        enum Ev {
+            Record(Option<Vec<u8>>),
+            Room(Option<mpsc::OwnedPermit<Out>>),
+            Due,
+            Attach(Option<Attach>),
+            Ended,
+            Expired,
+        }
+        self.pump();
+        let ev = {
+            let Self {
+                link,
+                member,
+                backlog,
+                ack_due,
+                last_sent,
+                ..
+            } = &mut *self;
+            match link {
+                Some(link) => {
+                    let due = ack_due.unwrap_or(*last_sent + KEEPALIVE);
+                    let out = link.out.clone();
+                    let writable = !backlog.is_empty();
+                    let (attach, alive) = match member {
+                        Some(m) => (
+                            Some(&mut m.membership.attach),
+                            Some(&mut m.membership.alive),
+                        ),
+                        None => (None, None),
+                    };
+                    let attach = async {
+                        match attach {
+                            Some(a) => a.recv().await,
+                            None => std::future::pending().await,
+                        }
+                    };
+                    let ended = async {
+                        match alive {
+                            Some(a) => {
+                                let _ = a.changed().await;
+                            }
+                            None => std::future::pending().await,
+                        }
+                    };
+                    tokio::select! {
+                        r = link.rx.recv() => Ev::Record(r),
+                        p = out.reserve_owned(), if writable => Ev::Room(p.ok()),
+                        () = tokio::time::sleep_until(due) => Ev::Due,
+                        a = attach => Ev::Attach(a),
+                        () = ended => Ev::Ended,
+                    }
+                }
+                None => {
+                    let Some(m) = member else {
+                        return Ok(Step::Over);
+                    };
+                    let until = m.detached_at.unwrap_or_else(Instant::now) + RESUME_WINDOW;
+                    tokio::select! {
+                        a = m.membership.attach.recv() => Ev::Attach(a),
+                        _ = m.membership.alive.changed() => Ev::Ended,
+                        () = tokio::time::sleep_until(until) => Ev::Expired,
+                    }
+                }
+            }
+        };
+        match ev {
+            Ev::Record(Some(record)) => self.accept(&record)?,
+            Ev::Record(None) => self.detach(),
+            Ev::Room(Some(permit)) => {
+                if let Some(out) = self.backlog.pop_front() {
+                    permit.send(out);
+                    self.last_sent = Instant::now();
+                }
+            }
+            Ev::Room(None) => self.detach(),
+            Ev::Due => self.ack_now()?,
+            Ev::Attach(Some(a)) => self.adopt(a)?,
+            Ev::Attach(None) | Ev::Ended => bail!("the channel was ended"),
+            Ev::Expired => {
+                if let Some(m) = &self.member
+                    && m.membership.channels.expire(&m.membership.id)
+                {
+                    tracing::debug!("a device channel wasn't resumed in time");
+                    return Ok(Step::Over);
+                }
+            }
+        }
+        Ok(Step::Progress)
     }
 
     /// Resolves when the peer is gone, or sends something that isn't valid. Used while no
     /// message is expected; acknowledgements keep flowing meanwhile.
     async fn closed(&mut self) {
-        while let Some(record) = self.next_record().await {
-            if self.accept(&record).is_err() {
-                return;
-            }
-        }
+        while let Ok(Step::Progress) = self.step().await {}
     }
 }
 
 impl ClientIo for ChannelIo {
+    fn opened(&mut self, engine_channel: u64) {
+        if let Some(m) = &mut self.member {
+            m.engine_channel = Some(engine_channel);
+        }
+    }
+
     async fn recv(&mut self) -> anyhow::Result<Option<String>> {
         loop {
             if let Some(msg) = self.inbox.pop_front() {
+                self.inbox_bytes -= msg.len();
                 return Ok(Some(msg));
             }
-            let Some(record) = self.next_record().await else {
+            if let Step::Over = self.step().await? {
                 return Ok(None);
-            };
-            // From here on nothing awaits, so a cancelled recv never loses a message.
-            self.accept(&record)?;
+            }
         }
     }
 
@@ -684,15 +1096,7 @@ impl ClientIo for ChannelIo {
                 }
                 ServerMessage::Result(r) => {
                     tracing::warn!("a command result too large to send was replaced");
-                    let stand_in = rca_proto::CommandResult {
-                        id: r.id.clone(),
-                        command_id: r.command_id.clone(),
-                        ok: false,
-                        code: Some("too_large".into()),
-                        message: Some("the result is too large to send".into()),
-                        data: None,
-                    };
-                    self.send_json(&ServerMessage::Result(stand_in)).await
+                    self.send_json(&ServerMessage::Result(too_large(r))).await
                 }
                 // The device's cursor moves past it: a stand-in keeps the sequence whole.
                 ServerMessage::Event(ev) => {
@@ -725,26 +1129,347 @@ impl ClientIo for ChannelIo {
         let msg = match msg {
             ServerMessage::Result(r) if !fits => {
                 tracing::warn!("a command result too large to send was replaced");
-                stand_in = ServerMessage::Result(rca_proto::CommandResult {
-                    id: r.id.clone(),
-                    command_id: r.command_id.clone(),
-                    ok: false,
-                    code: Some("too_large".into()),
-                    message: Some("the result is too large to send".into()),
-                    data: None,
-                });
+                stand_in = ServerMessage::Result(too_large(r));
                 &stand_in
             }
             _ => msg,
         };
-        self.send_sealed(msg, |frame| Out::Tracked { frame, then })
-            .await
+        self.send_sealed(msg, Out::Frame, Some(then)).await
+    }
+}
+
+/// The stand-in for a command result too large for one record.
+fn too_large(r: &rca_proto::CommandResult) -> rca_proto::CommandResult {
+    rca_proto::CommandResult {
+        id: r.id.clone(),
+        command_id: r.command_id.clone(),
+        ok: false,
+        code: Some("too_large".into()),
+        message: Some("the result is too large to send".into()),
+        data: None,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::HookCall;
+    use crate::push::tests::{Device, Fixture};
+    use rca_proto::Agent;
+    use rca_proto::handshake::{DeviceAuth, DeviceHandshake, DeviceResume};
+    use serde_json::{Value, json};
+
+    const WAIT: Duration = Duration::from_secs(5);
+
+    /// One connection, as the device sees it.
+    struct Conn {
+        tx: mpsc::Sender<Vec<u8>>,
+        rx: mpsc::Receiver<Out>,
+    }
+
+    impl Conn {
+        fn open(ctx: &Arc<LinkCtx>) -> Self {
+            let (in_tx, in_rx) = mpsc::channel(PEER_QUEUE);
+            let (out_tx, out_rx) = mpsc::channel(PEER_QUEUE);
+            let peer = PeerTask {
+                ctx: ctx.clone(),
+                out: out_tx,
+                deadline: Instant::now() + HANDSHAKE_TIMEOUT,
+                unauthenticated: None,
+                register: None,
+                expect: None,
+            };
+            tokio::spawn(peer.run(in_rx));
+            Self {
+                tx: in_tx,
+                rx: out_rx,
+            }
+        }
+
+        async fn send(&self, frame: Vec<u8>) {
+            self.tx.send(frame).await.unwrap();
+        }
+
+        /// The next frame, or `None` once the daemon closed the connection.
+        async fn frame(&mut self) -> Option<Vec<u8>> {
+            match timeout(WAIT, self.rx.recv())
+                .await
+                .expect("a frame in time")?
+            {
+                Out::Frame(f) => Some(f),
+                Out::Commit { frame, .. } => Some(frame),
+            }
+        }
+    }
+
+    struct Phone {
+        d: Device,
+        channel: Channel,
+        conn: Conn,
+    }
+
+    impl Phone {
+        async fn connect(ctx: &Arc<LinkCtx>, d: Device) -> Self {
+            let mut conn = Conn::open(ctx);
+            let (hs, m1) = DeviceHandshake::start(
+                Mode::Device,
+                *ctx.keys.sign.verifying_key(),
+                id_of(d.sign.verifying_key()),
+                Ephemeral::random(&mut OsRng),
+            );
+            conn.send(m1).await;
+            let m2 = conn.frame().await.unwrap();
+            let (m3, channel) = hs.finish(&m2, DeviceAuth::Key(&d.sign)).unwrap();
+            conn.send(m3).await;
+            let mut p = Self { d, channel, conn };
+            let hello =
+                json!({"t": "hello", "app": {"version": "0"}, "clock": crate::util::now_ms()});
+            p.send(&hello).await;
+            assert_eq!(p.message().await["t"], "welcome");
+            p
+        }
+
+        async fn send(&mut self, msg: &Value) {
+            let record = self
+                .channel
+                .seal(&serde_json::to_vec(msg).unwrap())
+                .unwrap();
+            self.conn.send(record).await;
+        }
+
+        /// The next application message, or `None` once the connection closed.
+        async fn try_message(&mut self) -> Option<Value> {
+            loop {
+                let f = self.conn.frame().await?;
+                if let Some(pt) = self.channel.open(&f).unwrap()
+                    && !pt.is_empty()
+                {
+                    return Some(serde_json::from_slice(&pt).unwrap());
+                }
+            }
+        }
+
+        async fn message(&mut self) -> Value {
+            self.try_message().await.expect("a message")
+        }
+
+        /// Events up to `caught_up`, or up to the session's event `seq`.
+        async fn events_until(&mut self, done: impl Fn(&Value) -> bool) -> Vec<i64> {
+            let mut seqs = Vec::new();
+            loop {
+                let m = self.message().await;
+                if m["t"] == "event" && m["s"] != "" {
+                    seqs.push(m["seq"].as_i64().unwrap());
+                }
+                if done(&m) {
+                    return seqs;
+                }
+            }
+        }
+
+        /// Resumes the channel on a new connection: R1 to R4, then what the device sends
+        /// again.
+        async fn resume(&mut self, ctx: &Arc<LinkCtx>) -> anyhow::Result<()> {
+            let mut conn = Conn::open(ctx);
+            let device_id = id_of(self.d.sign.verifying_key());
+            let (r, r1) = DeviceResume::start(&self.channel, device_id, [3; 32]);
+            conn.send(r1).await;
+            let r2 = conn.frame().await.context("closed")?;
+            let (r3, next_h, confirm) = r.finish(&self.channel, &r2)?;
+            conn.send(r3).await;
+            let r4 = conn.frame().await.context("closed")?;
+            confirm.check(&self.channel, &r4)?;
+            for record in self.channel.resend(next_h)? {
+                conn.send(record).await;
+            }
+            self.conn = conn;
+            Ok(())
+        }
+    }
+
+    fn ctx(fx: &Fixture) -> Arc<LinkCtx> {
+        Arc::new(LinkCtx {
+            engine: fx.engine.clone(),
+            keys: fx.keys.clone(),
+            pairing: fx.pairing.clone(),
+            channels: Channels::default(),
+        })
+    }
+
+    fn hook(fx: &Fixture, event: &str, extra: Value) {
+        let mut input = json!({"session_id": "s1", "cwd": "/tmp", "prompt_id": "p0",
+            "permission_mode": "default"});
+        for (k, v) in extra.as_object().unwrap() {
+            input[k] = v.clone();
+        }
+        lock(&fx.engine).hook(HookCall {
+            agent: Agent::Claude,
+            event: event.into(),
+            input,
+            diff: None,
+            diff_token: None,
+            sandbox: None,
+            transcript: None,
+            turn_gen: None,
+            base: None,
+            arrival: None,
+        });
+    }
+
+    /// A tool use in session s1: events for the device.
+    fn tool_use(fx: &Fixture, n: u32) {
+        let read = json!({"tool_name": "Read", "tool_input": {"file_path": format!("/tmp/{n}")},
+            "tool_use_id": format!("t{n}")});
+        hook(fx, "PostToolUse", read);
+    }
+
+    async fn until(what: &str, f: impl Fn() -> bool) {
+        let by = Instant::now() + WAIT;
+        while !f() {
+            assert!(Instant::now() < by, "waited too long for {what}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    async fn rc_on(fx: &Fixture, phone: &mut Phone) -> i64 {
+        hook(
+            fx,
+            "UserPromptExpansion",
+            json!({"command_name": "rca:on", "prompt": "/rca:on"}),
+        );
+        hook(fx, "UserPromptSubmit", json!({"prompt": "/rca:on"}));
+        tool_use(fx, 0);
+        let last = lock(&fx.engine).last_seq("claude:s1");
+        let seqs = phone
+            .events_until(|m| m["seq"] == last && m["s"] != "")
+            .await;
+        *seqs.last().unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_channel_moves_to_a_new_connection_and_nothing_is_lost() {
+        let fx = Fixture::new().await;
+        let ctx = ctx(&fx);
+        let mut phone = Phone::connect(&ctx, fx.pair("phone")).await;
+        assert_eq!(phone.message().await["t"], "caught_up");
+        let seen = rc_on(&fx, &mut phone).await;
+        // Records the device sent that the daemon never got are sent again too.
+        let lost = phone
+            .channel
+            .seal(br#"{"t":"app.state","foreground":true}"#)
+            .unwrap();
+        drop(lost);
+        // The connection breaks; the channel waits without it, and goes on meanwhile.
+        let old = std::mem::replace(&mut phone.conn, Conn::open(&ctx));
+        drop(old);
+        until("the channel to lose its transport", || {
+            ctx.channels.counts() == (1, 1)
+        })
+        .await;
+        for n in 1..=3 {
+            tool_use(&fx, n);
+        }
+        let last = lock(&fx.engine).last_seq("claude:s1");
+        phone.resume(&ctx).await.unwrap();
+        assert_eq!(ctx.channels.counts(), (1, 0));
+        let seqs = phone
+            .events_until(|m| m["seq"] == last && m["s"] != "")
+            .await;
+        let want: Vec<i64> = (seen + 1..=last).collect();
+        assert_eq!(seqs, want, "every event once, in order");
+        // And the channel goes on.
+        tool_use(&fx, 4);
+        let last = lock(&fx.engine).last_seq("claude:s1");
+        let seqs = phone
+            .events_until(|m| m["seq"] == last && m["s"] != "")
+            .await;
+        assert_eq!(seqs.first(), Some(&(want.last().unwrap() + 1)));
+    }
+
+    #[tokio::test]
+    async fn a_resumption_while_the_old_connection_lives_takes_the_channel_over() {
+        let fx = Fixture::new().await;
+        let ctx = ctx(&fx);
+        let mut phone = Phone::connect(&ctx, fx.pair("phone")).await;
+        assert_eq!(phone.message().await["t"], "caught_up");
+        let seen = rc_on(&fx, &mut phone).await;
+        let mut old = std::mem::replace(&mut phone.conn, Conn::open(&ctx));
+        phone.resume(&ctx).await.unwrap();
+        // The old connection is let go.
+        while timeout(WAIT, old.rx.recv())
+            .await
+            .expect("closed in time")
+            .is_some()
+        {}
+        tool_use(&fx, 1);
+        let last = lock(&fx.engine).last_seq("claude:s1");
+        let seqs = phone
+            .events_until(|m| m["seq"] == last && m["s"] != "")
+            .await;
+        assert_eq!(seqs, vec![seen + 1]);
+    }
+
+    #[tokio::test]
+    async fn an_unknown_channel_is_refused_and_a_handshake_may_follow() {
+        let fx = Fixture::new().await;
+        let ctx = ctx(&fx);
+        let d = fx.pair("phone");
+        // A channel the daemon doesn't keep (another daemon's, or one that ended).
+        let (stray, _) = crate::channels::tests::channel_pair();
+        let mut conn = Conn::open(&ctx);
+        let (r, r1) = DeviceResume::start(&stray, id_of(d.sign.verifying_key()), [1; 32]);
+        conn.send(r1).await;
+        let answer = conn.frame().await.unwrap();
+        assert!(matches!(
+            r.finish(&stray, &answer),
+            Err(ProtoError::Aborted(m)) if m == "unknown channel"
+        ));
+        // The same connection carries a new channel.
+        let (hs, m1) = DeviceHandshake::start(
+            Mode::Device,
+            *ctx.keys.sign.verifying_key(),
+            id_of(d.sign.verifying_key()),
+            Ephemeral::random(&mut OsRng),
+        );
+        conn.send(m1).await;
+        let m2 = conn.frame().await.unwrap();
+        assert!(hs.finish(&m2, DeviceAuth::Key(&d.sign)).is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_resumption_needs_the_channel_secret_and_a_paired_device() {
+        let fx = Fixture::new().await;
+        let ctx = ctx(&fx);
+        let mut phone = Phone::connect(&ctx, fx.pair("phone")).await;
+        let device_id = id_of(phone.d.sign.verifying_key());
+        drop(std::mem::replace(&mut phone.conn, Conn::open(&ctx)));
+        until("the channel to lose its transport", || {
+            ctx.channels.counts() == (1, 1)
+        })
+        .await;
+        // R3 made without the channel's secret: refused, and the channel is still kept.
+        let mut conn = Conn::open(&ctx);
+        let (r, r1) = DeviceResume::start(&phone.channel, device_id, [1; 32]);
+        conn.send(r1).await;
+        let r2 = conn.frame().await.unwrap();
+        let (mut r3, _, _) = r.finish(&phone.channel, &r2).unwrap();
+        r3[20] ^= 1;
+        conn.send(r3).await;
+        assert_eq!(
+            conn.frame().await.unwrap()[0],
+            rca_proto::handshake::MSG_ABORT
+        );
+        assert!(conn.frame().await.is_none(), "closed");
+        assert_eq!(ctx.channels.counts(), (1, 1));
+        // Revoked: the channel ends, and can't be resumed.
+        {
+            let mut e = lock(&fx.engine);
+            e.revoke_device("phone").unwrap();
+            ctx.channels.end_device(&phone.d.rec.id);
+        }
+        assert_eq!(ctx.channels.counts(), (0, 0));
+        assert!(phone.resume(&ctx).await.is_err());
+    }
 
     /// A claim dropped mid-pairing (its connection failed) still ends the attempt.
     #[tokio::test]

@@ -177,17 +177,6 @@ async fn write_frames(
                 then();
                 let _ = done.send(());
             }
-            Out::Tracked { frame, then } => {
-                let by = Instant::now() + WRITE_TIMEOUT;
-                let room = written_up_to(&mut written, (queued + 1).saturating_sub(SEND_WINDOW));
-                timeout_at(by, room).await.context("a write stalled")??;
-                queue(rtc, id, frame, by).await?;
-                queued += 1;
-                timeout_at(by, written_up_to(&mut written, queued))
-                    .await
-                    .context("a write stalled")??;
-                then();
-            }
         }
     }
     // The last frames reach SCTP before the attempt closes.
