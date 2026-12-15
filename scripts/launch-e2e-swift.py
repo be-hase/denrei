@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+"""End-to-end check of launching sessions from the Swift client, with fake agents.
+
+The same setup as launch-e2e.py (its fake `claude` and `codex`, and a temporary Claude and
+Codex history), driven by `rca-swift-dev`, the Swift client of ios/RCAKit, instead of
+`rca dev-client`. The device lists the candidates, is refused a Worktree for a directory
+outside Git and a directory that isn't a candidate, launches Claude Code (seeing the
+launch's first update before the answer, then the binding, the session it names and the
+fake getting its first instruction), ends it (and ends it again), is refused an unknown
+launch, then launches Codex in a worktree and ends it.
+
+    cargo build --manifest-path daemon/Cargo.toml
+    swift build --package-path ios/RCAKit
+    python3 scripts/launch-e2e-swift.py daemon/target/debug/rca ios/RCAKit/.build/debug/rca-swift-dev
+
+No real agent runs. Everything lives in a temporary directory; nothing touches your own rca,
+Claude or Codex setup.
+"""
+
+import argparse
+import importlib.util
+import json
+import os
+import sys
+import tempfile
+
+sys.dont_write_bytecode = True  # no __pycache__ next to the scripts
+from e2e_support import Daemon, read_until, spawn
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+spec = importlib.util.spec_from_file_location("launch_e2e", os.path.join(HERE, "launch-e2e.py"))
+launch = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(launch)
+
+
+def main(work, swift):
+    work = os.path.realpath(work)
+    repo, plain = os.path.join(work, "repo"), os.path.join(work, "plain")
+    os.makedirs(os.path.join(repo, ".git"))
+    os.makedirs(plain)
+    bin_dir, log = launch.write_fakes(work)
+    os.environ["CLAUDE_CONFIG_DIR"], os.environ["CODEX_HOME"] = launch.write_history(work, repo, plain)
+    config = (f"[launch]\nclaude = {json.dumps(os.path.join(bin_dir, 'claude'))}\n"
+              f"codex = {json.dumps(os.path.join(bin_dir, 'codex'))}\n")
+    daemon = Daemon(launch.RCA, work, config)
+    client = None
+    try:
+        home = os.path.join(work, "swift")
+        env = dict(os.environ, NO_PROXY="127.0.0.1,localhost")
+        p = spawn([launch.RCA, "pair"], daemon.env)
+        link = read_until(p, lambda l: l.startswith("rca://pair"), "the link").strip()
+        dev = spawn([swift, "pair", link, "--addr", daemon.addr, "--dir", home, "--name", "swift"], env)
+        read_until(p, lambda l: l.startswith("Words:"), "the words")
+        read_until(dev, lambda l: l.startswith("Words:"), "the device words")
+        p.stdin.write("y\n")
+        p.stdin.flush()
+        assert p.wait(timeout=30) == 0 and dev.wait(timeout=30) == 0
+        client = spawn([swift, "connect", "--dir", home, "--addr", daemon.addr], env)
+
+        def send(line):
+            client.stdin.write(line + "\n")
+            client.stdin.flush()
+
+        def message(pred, what):
+            return json.loads(read_until(client, lambda l: l.startswith("{") and pred(json.loads(l)), what))
+
+        def result(what):
+            return message(lambda m: m.get("t") == "result", what)
+
+        def update(pred, what):
+            return message(lambda m: m.get("kind") == "launch.updated" and pred(m), what)
+
+        message(lambda m: m.get("t") == "welcome", "the welcome")
+        message(lambda m: m.get("t") == "caught_up", "caught_up")
+
+        send("/candidates claude")
+        r = result("the candidates")
+        c = r["data"]["candidates"]
+        assert r["ok"] and [x["path"] for x in c] == [repo, plain] and c[0]["git"] and not c[1]["git"], r
+        send("/candidates claude PLAIN")
+        r = result("the candidates for a query")
+        assert [x["path"] for x in r["data"]["candidates"]] == [plain], r
+        print("the candidates are listed, and searched")
+
+        send(f"/launch --worktree claude {plain} no")
+        r = result("a Worktree outside Git")
+        assert not r["ok"] and r["code"] == "bad_request", r
+        send(f"/launch claude {work}/nowhere hi")
+        r = result("a directory that isn't a candidate")
+        assert not r["ok"] and r["code"] == "not_found", r
+        print("a Worktree outside Git and a directory that isn't a candidate are refused")
+
+        # Claude: its first update comes before the answer, then the binding.
+        send(f"/launch claude {repo} write the release notes")
+        first = update(lambda m: m.get("agent") == "claude", "the launch's first update")
+        r = result("the launch.start result")
+        lid = r["data"]["launch"]
+        assert first["launch"] == lid and first["state"] == "starting" and first.get("command_id"), first
+        assert first["device"] == "swift", first
+        ev = update(lambda m: m.get("launch") == lid and m["state"] == "bound", "the Claude binding")
+        assert ev["s"] == "" and ev["attach_hint"].startswith("claude attach "), ev
+        sid = ev["session"]
+        su = message(lambda m: m.get("kind") == "session.updated" and m.get("s") == sid and "launch" in m,
+                     "the launched session")
+        assert su["surface"] == "launched" and su["launch"]["id"] == lid, su
+        got = launch.wait_for(log, lambda r: "delivered" in r and r["agent"] == "claude", "the instruction")
+        assert got["delivered"] == "[rca] write the release notes", got
+        print("a Claude launch is bound, and its session gets the first instruction")
+
+        # End: what it causes comes before its result; again, it answers ok again.
+        send(f"/end session {sid}")
+        update(lambda m: m.get("launch") == lid and m["state"] == "ended", "the launch ended")
+        assert result("End")["ok"]
+        send(f"/end session {sid}")
+        assert result("End again")["ok"]
+        send("/end launch abcdefgh")
+        r = result("End of an unknown launch")
+        assert not r["ok"] and r["code"] == "no_session", r
+        print("End ends the launch, again answers ok, and an unknown launch is refused")
+
+        # Codex, in a worktree.
+        send(f"/launch --worktree codex {repo} add a test")
+        first = update(lambda m: m.get("agent") == "codex", "the Codex launch's first update")
+        r = result("the Codex launch.start result")
+        cid = r["data"]["launch"]
+        assert first["launch"] == cid and first["state"] == "starting" and first["worktree"], first
+        ev = update(lambda m: m.get("launch") == cid and m["state"] in ("bound", "failed"), "the Codex binding")
+        assert ev["state"] == "bound" and ev["attach_hint"].startswith("codex resume "), ev
+        send(f"/end launch {cid}")
+        update(lambda m: m.get("launch") == cid and m["state"] in ("ended", "cancelled"), "the Codex launch ended")
+        assert result("End of the Codex launch")["ok"]
+        print("a Codex launch in a worktree is bound, and ended")
+
+        send("/quit")
+        assert client.wait(timeout=10) == 0
+        client = None
+        unknown = [r for r in launch.records(log) if r.get("unknown")]
+        assert not unknown, unknown
+        print("swift launch e2e: ok")
+    except BaseException:
+        print("fake agents:\n" + "".join(json.dumps(r) + "\n" for r in launch.records(log)), file=sys.stderr)
+        print("daemon log (end):\n" + daemon.log_text()[-4000:], file=sys.stderr)
+        raise
+    finally:
+        if client is not None:
+            client.kill()
+        daemon.stop()
+        # Fake sessions still running (each removes its file when it ends).
+        for name in os.listdir(os.path.join(work, "fake-state")):
+            path = os.path.join(work, "fake-state", name)
+            if len(name) == 8:
+                try:
+                    os.kill(int(open(path).read()), 15)
+                except (OSError, ValueError):
+                    pass
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="End-to-end check of launching from the Swift client.")
+    parser.add_argument("rca", help="the rca binary")
+    parser.add_argument("swift", help="the rca-swift-dev binary")
+    args = parser.parse_args()
+    launch.RCA = os.path.abspath(args.rca)
+    with tempfile.TemporaryDirectory(prefix="rca-e2e-") as work:
+        main(work, os.path.abspath(args.swift))
