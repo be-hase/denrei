@@ -19,10 +19,11 @@ const RETRANSMITS: [Duration; 3] = [
     Duration::from_millis(500),
     Duration::from_millis(1000),
 ];
-/// A renewal that fails is tried again this often, until the mapping's lifetime is over.
+/// A renewal that isn't answered is tried again after half the time left, between these.
 const RENEW_RETRY: Duration = Duration::from_secs(30);
-/// Renewals are at least this far apart, however short the lifetime granted.
-const MIN_RENEW: Duration = Duration::from_secs(1);
+const MIN_RETRY: Duration = Duration::from_secs(4);
+/// A first grant shorter than this isn't used (too short to renew reliably).
+const MIN_GRANT: Duration = Duration::from_secs(60);
 /// The longest PCP message (RFC 6887, 7).
 const PCP_MAX: usize = 1100;
 
@@ -156,7 +157,7 @@ impl Mapping {
                 }
                 self.state = State::Mapped {
                     external,
-                    renew_at: (now + RENEW_RETRY).min(expires),
+                    renew_at: retry_at(now, expires),
                     expires,
                 };
                 self.pmp_ip = None;
@@ -242,10 +243,22 @@ impl Mapping {
             Answer::Mapped(external, lifetime) => {
                 let lifetime = Duration::from_secs(u64::from(lifetime));
                 self.granted = Some(external);
+                let renewal = matches!(self.state, State::Mapped { .. });
+                if !renewal && lifetime < MIN_GRANT {
+                    // Deleted when the attempt closes, as anything asked for is.
+                    self.state = State::Failed;
+                    return Outcome::Failed;
+                }
+                let expires = now + lifetime;
+                let renew_at = if lifetime >= MIN_GRANT {
+                    now + lifetime / 2
+                } else {
+                    retry_at(now, expires)
+                };
                 self.state = State::Mapped {
                     external,
-                    renew_at: now + (lifetime / 2).max(MIN_RENEW).min(lifetime),
-                    expires: now + lifetime,
+                    renew_at,
+                    expires,
                 };
                 Outcome::Mapped(external)
             }
@@ -291,9 +304,11 @@ impl Mapping {
         let result = u16::from_be_bytes([d[2], d[3]]);
         match d[1] {
             // A NAT-PMP router's answer to a PCP request: version not supported, with the
-            // opcode 0 or 128 (RFC 6886, erratum 3618).
+            // opcode 0 or 128 (RFC 6886, erratum 3618), or 129 (the MAP request's answer, as
+            // some routers send).
             op if self.proto == Proto::Pcp => {
-                if (op == 0 || op == PMP_RESPONSE) && result == 1 && d.len() >= 8 {
+                let unsupported = [0, PMP_RESPONSE, PMP_RESPONSE + PMP_MAP_UDP];
+                if unsupported.contains(&op) && result == 1 && d.len() >= 8 {
                     Answer::UseNatPmp
                 } else {
                     Answer::Ignored
@@ -334,6 +349,13 @@ impl Mapping {
             _ => Answer::Partial,
         }
     }
+}
+
+/// When an unanswered renewal goes again: after half the time left, within bounds, and at
+/// the expiry at the latest (when the mapping is given up).
+fn retry_at(now: Instant, expires: Instant) -> Instant {
+    let left = expires.saturating_duration_since(now);
+    (now + (left / 2).clamp(MIN_RETRY, RENEW_RETRY)).min(expires)
 }
 
 enum Answer {
@@ -662,23 +684,45 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn short_grants_are_kept_as_granted() {
+    fn grants_are_kept_as_granted_and_renewals_retried_until_expiry() {
         let t0 = Instant::now();
+        let ext = SocketAddrV4::new(Ipv4Addr::new(198, 51, 100, 7), 61000);
+        // Too short to use: deleted at the end anyway.
         let mut m = Mapping::new(0, INTERNAL, gateway(), t0);
         let req = m.poll(t0).remove(0);
-        let ext = SocketAddrV4::new(Ipv4Addr::new(198, 51, 100, 7), 61000);
         assert_eq!(
             m.input(0, gateway(), &pcp_answer(&req, 0, ext, 30), t0),
+            Outcome::Failed
+        );
+        assert_eq!(m.delete().len(), 1);
+
+        let mut m = Mapping::new(0, INTERNAL, gateway(), t0);
+        let req = m.poll(t0).remove(0);
+        assert_eq!(
+            m.input(0, gateway(), &pcp_answer(&req, 0, ext, 60), t0),
             Outcome::Mapped(ext)
         );
-        assert_eq!(m.deadline(), Some(t0 + Duration::from_secs(15)));
-        // Unanswered renewals until it expires at 30 s.
-        assert_eq!(m.poll(t0 + Duration::from_secs(15)).len(), 1);
-        assert_eq!(m.deadline(), Some(t0 + Duration::from_secs(30)));
-        assert_eq!(m.poll(t0 + Duration::from_secs(30)), Vec::<Vec<u8>>::new());
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        assert_eq!(m.deadline(), Some(at(30)));
+        // Unanswered renewals after half the time left, 4 s apart at least, until 60 s.
+        let mut sent = Vec::new();
+        while let Some(due) = m.deadline() {
+            if !m.poll(due).is_empty() {
+                sent.push(due.duration_since(t0).as_millis());
+            }
+        }
+        assert_eq!(sent, [30_000, 45_000, 52_500, 56_500]);
         assert_eq!(m.external(), None);
-        // It may still exist on the router: deleted anyway.
-        assert_eq!(m.delete().len(), 1);
+        // Renewed with a short grant meanwhile: kept until it ends.
+        let mut m = Mapping::new(0, INTERNAL, gateway(), t0);
+        let req = m.poll(t0).remove(0);
+        m.input(0, gateway(), &pcp_answer(&req, 0, ext, 60), t0);
+        let renew = m.poll(at(30)).remove(0);
+        assert_eq!(
+            m.input(0, gateway(), &pcp_answer(&renew, 0, ext, 10), at(30)),
+            Outcome::Mapped(ext)
+        );
+        assert_eq!(m.deadline(), Some(at(35)));
     }
 
     #[test]
@@ -716,14 +760,16 @@ pub(crate) mod tests {
         );
         let del = m.delete();
         assert_eq!(del, vec![pmp_map(INTERNAL.port(), 0, 0)]);
-        // Older NAT-PMP routers answer an unknown version with opcode 0.
-        let mut m = Mapping::new(0, INTERNAL, gateway(), t0);
-        m.poll(t0);
-        assert_eq!(
-            m.input(0, gateway(), &[0, 0, 0, 1, 0, 0, 0, 7], t0),
-            Outcome::Partial
-        );
-        assert_eq!(m.poll(t0).len(), 2, "asked again in NAT-PMP");
+        // Others answer an unknown version with opcode 0, or 129.
+        for op in [0, 129] {
+            let mut m = Mapping::new(0, INTERNAL, gateway(), t0);
+            m.poll(t0);
+            assert_eq!(
+                m.input(0, gateway(), &[0, op, 0, 1, 0, 0, 0, 7], t0),
+                Outcome::Partial
+            );
+            assert_eq!(m.poll(t0).len(), 2, "asked again in NAT-PMP");
+        }
     }
 
     #[test]

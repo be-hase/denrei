@@ -291,6 +291,11 @@ enum Internal {
         sock: usize,
         addrs: Vec<SocketAddr>,
     },
+    /// The default gateway, for a port mapping.
+    Gateway {
+        attempt: AttemptId,
+        gateway: Option<std::net::Ipv4Addr>,
+    },
 }
 
 pub(crate) struct Worker {
@@ -714,7 +719,7 @@ impl Worker {
             return;
         }
         let now = Instant::now();
-        let mapping = self.mapping_for(&socks, &default_route, now);
+        let (mapping, map_socket) = self.mapping_for(&socks, &default_route, now);
         let mut a = Attempt::new(
             Setup {
                 id,
@@ -725,6 +730,7 @@ impl Worker {
                 allow_any_class: allow_any,
                 ice_controlling: controlling.unwrap_or(role == Role::Device),
                 mapping,
+                map_socket,
             },
             now,
         );
@@ -777,37 +783,57 @@ impl Worker {
         }
         self.attempts.insert(id, a);
         self.with_attempt(id, |a, ctx| a.start(ctx, immediate));
+        if map_socket.is_some() {
+            // Read off the worker: the routing table can be slow to answer.
+            let tx = self.internal_tx.clone();
+            let waker = self.shared.waker.clone();
+            let spawned = std::thread::Builder::new()
+                .name("rca-rtc-gateway".into())
+                .spawn(move || {
+                    let gateway = portmap::default_gateway();
+                    let _ = tx.send(Internal::Gateway {
+                        attempt: id,
+                        gateway,
+                    });
+                    let _ = waker.wake();
+                });
+            if spawned.is_err() {
+                self.with_attempt(id, |a, ctx| a.gateway_found(ctx, None));
+            }
+        }
     }
 
     /// A port mapping for the IPv4 socket on the default route, when that is a private
-    /// address and the default gateway is too (docs/spec/04-transport.md#port-mapping).
+    /// address (docs/spec/04-transport.md#port-mapping): the socket, whose mapping is asked
+    /// for once the default gateway is known. Tests give the gateway, and get the mapping.
+    #[allow(unused_variables)]
     fn mapping_for(
         &self,
         socks: &[Sock],
         default_route: &[std::net::IpAddr],
         now: Instant,
-    ) -> Option<Mapping> {
+    ) -> (Option<Mapping>, Option<(usize, std::net::SocketAddrV4)>) {
         #[cfg(test)]
         if let Some(gateway) = self.config.test.port_mapping_gateway {
-            return socks.iter().enumerate().find_map(|(i, s)| match s.local {
+            let mapping = socks.iter().enumerate().find_map(|(i, s)| match s.local {
                 SocketAddr::V4(local) => Some(Mapping::new(i, local, gateway, now)),
                 SocketAddr::V6(_) => None,
             });
+            return (mapping, None);
         }
         if !self.config.port_mapping {
-            return None;
+            return (None, None);
         }
-        let gateway = portmap::default_gateway().filter(|g| g.is_private())?;
-        socks.iter().enumerate().find_map(|(i, s)| match s.local {
+        let socket = socks.iter().enumerate().find_map(|(i, s)| match s.local {
             SocketAddr::V4(local)
                 if local.ip().is_private()
                     && default_route.contains(&std::net::IpAddr::V4(*local.ip())) =>
             {
-                let to = SocketAddr::new(gateway.into(), portmap::SERVER_PORT);
-                Some(Mapping::new(i, local, to, now))
+                Some((i, local))
             }
             _ => None,
-        })
+        });
+        (None, socket)
     }
 
     fn internal(&mut self, i: Internal) {
@@ -817,6 +843,9 @@ impl Worker {
                 sock,
                 addrs,
             } => self.with_attempt(attempt, |a, ctx| a.dns_done(ctx, sock, addrs)),
+            Internal::Gateway { attempt, gateway } => {
+                self.with_attempt(attempt, |a, ctx| a.gateway_found(ctx, gateway))
+            }
         }
     }
 

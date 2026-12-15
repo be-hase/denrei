@@ -160,6 +160,8 @@ pub(crate) struct Attempt {
     gather_tx: HashMap<TxId, GatherTx>,
     /// The router's port mapping for one IPv4 socket, while asked for or held.
     mapping: Option<Mapping>,
+    /// The socket to map, while the default gateway is being looked up.
+    map_pending: Option<(usize, std::net::SocketAddrV4)>,
     keepalive_at: Option<Instant>,
     disconnected_at: Option<Instant>,
     reasm: Reassembler,
@@ -183,6 +185,8 @@ pub(crate) struct Setup {
     pub allow_any_class: bool,
     pub ice_controlling: bool,
     pub mapping: Option<Mapping>,
+    /// A socket to map once the default gateway is known ([`Attempt::gateway_found`]).
+    pub map_socket: Option<(usize, std::net::SocketAddrV4)>,
 }
 
 impl Attempt {
@@ -237,6 +241,7 @@ impl Attempt {
             gather_started: false,
             gather_tx: HashMap::new(),
             mapping: s.mapping,
+            map_pending: s.map_socket,
             keepalive_at: None,
             disconnected_at: None,
             reasm: Reassembler::default(),
@@ -351,7 +356,8 @@ impl Attempt {
         let Some(until) = self.gather_until.filter(|_| !self.closed) else {
             return;
         };
-        let mapping_pending = self.mapping.as_ref().is_some_and(Mapping::pending);
+        let mapping_pending =
+            self.map_pending.is_some() || self.mapping.as_ref().is_some_and(Mapping::pending);
         if now >= until
             || (self.gather_started && !mapping_pending && self.socks.iter().all(Sock::gathered))
         {
@@ -499,18 +505,33 @@ impl Attempt {
         }
     }
 
-    /// A request to the router: under the budget, and apart from the ICE destinations'
-    /// failure counts (only an error of the socket itself drops it).
+    /// The default gateway was looked up: the mapping is asked for, if gathering still lasts
+    /// and the gateway's address is private.
+    pub fn gateway_found(&mut self, ctx: &mut Ctx, gateway: Option<std::net::Ipv4Addr>) {
+        let Some((sock, local)) = self.map_pending.take() else {
+            return;
+        };
+        if self.closed || self.gather_until.is_none() {
+            return;
+        }
+        if let Some(g) = gateway.filter(std::net::Ipv4Addr::is_private)
+            && !self.socks[sock].dead
+        {
+            let to = SocketAddr::new(g.into(), portmap::SERVER_PORT);
+            self.mapping = Some(Mapping::new(sock, local, to, ctx.now));
+            self.map_step(ctx);
+        }
+        self.gather_step(ctx);
+    }
+
+    /// A request to the router: under the budget, and apart from the socket's health. A
+    /// request that can't be sent is as one lost; ICE's own sends judge the socket.
     fn send_mapping(&mut self, ctx: &mut Ctx, sock: usize, to: SocketAddr, data: &[u8]) {
         let s = &self.socks[sock];
         if s.dead || !ctx.budget.allow(to.ip(), Instant::now()) {
             return;
         }
-        if let Err(e) = s.io.send_to(data, to)
-            && classify(&e) == SendError::Socket
-        {
-            self.drop_socket(ctx, sock, &e.to_string());
-        }
+        let _ = s.io.send_to(data, to);
     }
 
     /// The router's mapping for `sock` changed or lapsed: its candidate leaves str0m, unless
