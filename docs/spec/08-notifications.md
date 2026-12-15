@@ -24,9 +24,44 @@ daemon PushSender ──(HTTPS, signed request)──▶ push gateway ──(HTT
 | Refresh | Silent nudge to update widgets | `background`, 5 | — |
 | Live Activity | State changes of a tracked session | `liveactivity`, 5 (10 for "needs you") | — |
 
-`<s>` is the first 16 bytes of SHA-256 over `host_id || session id`, in base32, so collapse ids stay short and don't reveal the session. During quiet hours, alerts use the interruption level `passive`.
+`<s>` is the first 16 bytes of SHA-256 over the host id (its base64url text) followed by the session id (UTF-8), in base32 (RFC 4648 alphabet, lowercase, no padding: 26 characters), so collapse ids stay short and don't reveal the session. It is also the alert's `thread-id`. During quiet hours, alerts use the interruption level `passive`.
 
-Pushes are not sent to a device that has an active channel with the app in the foreground. The app shows the event itself. Approvals that are decided before the push is delivered are withdrawn with a superseding push to the same collapse id ("Decided on another device").
+What produces each kind, from the session's events (only while the session is rc on, except for rc off itself):
+
+- **Approval**: each `approval.requested`.
+- **Question**: a final `message.assistant` whose text, trimmed, ends with `?` or `？`; or a `notice` `agent.idle_prompt` (Claude Code waits for input).
+- **Turn finished**: `turn.updated` to `idle` ending a turn that had a final reply that wasn't a question, if the turn was started from a device (`origin: device`), or any such turn when the preference is `all`. The one-line turn that answers `on` has no mirrored reply, so it never alerts.
+- **Connected / disconnected**: `session.connected`, `session.disconnected`.
+- **Problem**: `prompt.state` `unknown`, and the `notice` `session.unsafe_mode`.
+
+Alerts go to every paired device that has an `ios` push address, that the kind is on for ([preferences](#quiet-hours-and-preferences)), and that has no channel open in the foreground: the app shows the event itself. A channel counts as in the foreground from its `hello` until the app sends `app.state` with `foreground: false` (when it moves to the background and keeps the channel only to finish its work) or the channel closes ([05-protocol](05-protocol.md#commands-device--daemon)). This is checked again right before each alert leaves.
+
+**Withdrawal.** When an approval that was alerted is resolved (decided on a device, answered at the PC, expired or handed back), the daemon replaces that notification with an `approval.resolved` alert to the same collapse id: priority 5, `passive`, so it makes no sound. Its text says what happened, for example "Allowed from iPhone", "Answered at the Mac" or "No longer waiting". This also confirms a decision sent from a notification. An approval resolved before its alert left is not alerted at all.
+
+## Alert content
+
+The sealed message (`s` in the payload below) is sealed by the host to the device ([06-security](06-security.md#sealed-messages)). Its plaintext is a JSON object:
+
+```json
+{"t": "alert", "id": "<16 bytes, base64url>", "kind": "approval", "s": "claude:6f1e…", "agent": "claude",
+ "label": "Session 1", "dir": "my-repo", "level": "time-sensitive",
+ "title": "Claude · my-repo needs approval", "body": "Bash: rm -rf dist && npm run build",
+ "event": {"s": "claude:6f1e…", "seq": 812, "at": 1765700000123, "kind": "approval.requested", "n": 4, "…": "…"},
+ "complete": true, "epoch": 3, "gen": 12, "running": true}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `id` | 16 random bytes. Ids already seen are ignored, so a replayed push shows nothing new |
+| `kind` | `approval`, `approval.resolved`, `question`, `turn`, `connection` or `problem` |
+| `s`, `agent`, `label`, `dir` | The session, its agent, its label and the last component of its directory (masked) |
+| `level` | The interruption level the push was sent with. `passive` (quiet hours, withdrawals) means no sound; otherwise the extension sets the default sound |
+| `title`, `body` | The text to show, already composed and masked. `body` is at most 200 characters |
+| `event` | The event that caused the alert, exactly as the event log has it ([05-protocol](05-protocol.md#events-daemon--device)), so the app can show it before it connects. For `approval`, the `approval.requested` event; for `approval.resolved`, that event; for `question` and `turn`, the final `message.assistant` (or the `notice`); for `connection`, the `session.connected` or `session.disconnected`; for `problem`, the `prompt.state` or `notice`. Absent if it didn't fit |
+| `complete` | `approval` only: the `event` carries the request's whole `input` (and `digest`) and the request is `displayable`. Only then may the extension offer **Allow** |
+| `epoch`, `gen`, `running` | The session's rc epoch, its turn generation, and whether that turn is still running, when the alert was made. A **Reply** sends `prompt.send` with `epoch` and `after_seq` = `event.seq`; a **Stop** (offered only while `running`) sends `turn.stop` with `gen` ([05-protocol](05-protocol.md#sealed-one-shot-messages)) |
+
+Fields an app doesn't know are ignored. An alert that doesn't fit the push ([below](#alert-payloads)) is shortened in this order: the `diff` of an approval is dropped; then the approval's `input` is replaced by `{}` and `command` dropped, and `complete` becomes false; then the message text in `event` is cut; then `event` is dropped. A shortened approval therefore never offers **Allow**.
 
 ## Alert payloads
 
@@ -79,10 +114,26 @@ The purpose is a glanceable status of the sessions you care about, on the lock s
 
 ## Quiet hours and preferences
 
-- Per device and per kind: on or off. Quiet hours turn approvals and questions into passive notifications (no sound) instead of dropping them.
-- Preferences are stored on the daemon (`push.prefs`), so they apply even when the app hasn't run for a while.
+- Per device and per kind: on or off. Quiet hours turn alerts into passive notifications (no sound) instead of dropping them.
+- Preferences are stored on the daemon (`push.prefs`, [05-protocol](05-protocol.md#commands-device--daemon)), so they apply even when the app hasn't run for a while. The app sends them over a channel when the user changes them, and when its UTC offset has changed since it last sent them. The daemon answers with the preferences it stored.
+
+```json
+{"approval": true, "question": true, "turn": "device", "connection": false, "problem": true,
+ "quiet": {"start": 1320, "end": 420, "utc_offset": 32400}, "live_activity": "minimal"}
+```
+
+| Field | Values (default) |
+| --- | --- |
+| `approval`, `question`, `connection`, `problem` | Booleans (`true`, `true`, `false`, `true`) |
+| `turn` | `off`, `device` (turns started from a device) or `all` (`device`) |
+| `quiet` | Absent or `null` for none. `start` and `end` are minutes after local midnight (0 to 1439); the window runs from `start` up to `end` and wraps past midnight when `start > end`; equal values mean none. `utc_offset` is the device's offset from UTC in seconds (−50400 to 50400), which the daemon uses to find the device's local time |
+| `live_activity` | `minimal` or `standard` (`minimal`); used from M11 |
+
+A field that is missing takes its default, and a field with a value outside these is refused (`bad_request`) without storing anything. A device that never sent preferences gets the defaults.
 
 ## Rate limits
 
-- At most 1 alert per session per 10 s (coalesced into the latest), and 60 per hour per device.
-- The gateway also limits pushes per recipient token (30 per minute) and returns `429` beyond that. The daemon then backs off and keeps only the latest push per collapse id.
+- At most 1 alert per session and collapse id per 10 s, to each device: alerts that come sooner wait, and only the latest is sent at the end of the 10 s. A withdrawal replaces an approval alert that is still waiting (nothing is sent for either).
+- At most 60 alerts per hour per device. Beyond that, alerts are dropped (and logged) until the hour's count goes down.
+- The gateway also limits pushes per recipient token (30 per minute) and returns `429` beyond that. The daemon then holds every push to that device until `Retry-After`, keeping only the latest alert per collapse id.
+- An alert that hasn't left when its content is no longer true is dropped: an approval that was resolved, a turn that a newer one replaced. An alert's push expires at most 8 minutes after it is sent, and an approval's no later than its `wait_until`.
