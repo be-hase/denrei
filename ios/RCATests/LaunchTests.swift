@@ -13,14 +13,16 @@ struct LaunchTests {
         }
     }
 
-    static func launchEvent(seq: Int, _ fields: String) -> Data {
+    nonisolated static func launchEvent(seq: Int, _ fields: String) -> Data {
         Data(#"{"t":"event","s":"","seq":\#(seq),"at":1,"kind":"launch.updated","agent":"claude","path":"/w/r","device":"pad",\#(fields)}"#.utf8)
     }
 
     @Test func launchesFollowTheWelcomeTheReplayAndLiveEvents() async throws {
         let hosts = FakeHosts()
         let welcome = Data(#"""
-            {"t":"welcome","clock":1,"sessions":[],"host":{"name":"mac","version":"1"},
+            {"t":"welcome","clock":1,"host":{"name":"mac","version":"1"},
+             "sessions":[{"id":"claude:r","agent":"claude","cwd":"/w/r","surface":"launched","rc":false,"status":"active",
+                          "turn":"idle","launch":{"id":"k9","attach_hint":"claude attach r"}}],
              "launches":[{"launch":"k1","agent":"claude","path":"/w/r","state":"starting","device":"phone"},
                          {"launch":"k3","agent":"claude","path":"/w/r","state":"bound","device":"phone","session":"claude:b"}]}
             """#.utf8)
@@ -50,14 +52,21 @@ struct LaunchTests {
         #expect(host.launch(of: "claude:n")?.id == "k1")
         #expect(host.launches["k2"]?.state == .starting && host.launches["k2"]?.device == "pad")
         #expect(host.launches["k3"]?.state == .bound && host.launches["k3"]?.session == "claude:b")
-        #expect(host.sessions.isEmpty, "host-wide events open no session")
+        #expect(host.sessions.count == 1, "host-wide events open no session")
+        // Disconnected (rc off), so not in welcome.launches, yet still running: End stays.
+        #expect(host.launches["k9"] == nil && host.sessions["claude:r"]?.endable(in: host) == true)
     }
 
     @Test func launchCommandsGoOverTheChannel() async throws {
         let hosts = FakeHosts()
         let welcome = Data(#"{"t":"welcome","clock":1,"sessions":[],"host":{"name":"mac","version":"1"}}"#.utf8)
         let daemon = try await LoopbackDaemon(
-            hostKey: hosts.hostKey, device: hosts.device.signing.publicKey, welcome: welcome, answering: true
+            hostKey: hosts.hostKey, device: hosts.device.signing.publicKey, welcome: welcome, answering: true,
+            ahead: { message in
+                // A new launch's first event comes before the answer; a stored answer has none.
+                guard message["op"] == .string("launch.start"), message["command_id"] != .string("retry") else { return [] }
+                return [Self.launchEvent(seq: 1, #""launch":"k7","state":"starting""#)]
+            }
         ) { message in
             switch message["op"] {
             case .string("launch.candidates"):
@@ -68,7 +77,7 @@ struct LaunchTests {
                     "cursor": .string("50"),
                 ])]
             case .string("launch.start"):
-                return ["data": .object(["launch": .string("k7")])]
+                return ["data": .object(["launch": .string(message["command_id"] == .string("retry") ? "k8" : "k7")])]
             case .string("session.end") where message["launch"] == .string("nope"):
                 return ["ok": .bool(false), "code": .string("no_session")]
             default:
@@ -91,16 +100,19 @@ struct LaunchTests {
 
         // Worktree only for a Git candidate.
         let plain = LaunchCandidate(name: "p", path: "/w/p", lastUsed: 0, git: false)
-        let id = try await host.launch(agent: .claude, in: plain, worktree: true, prompt: "go")
+        let id = try await host.launch(LaunchRequest(agent: .claude, candidate: plain, worktree: true, prompt: "go"))
         #expect(id == "k7")
-        #expect(host.launches["k7"]?.state == .starting && host.launches["k7"]?.path == "/w/p")
+        #expect(host.launches["k7"]?.state == .starting && host.launches["k7"]?.path == "/w/r")
         let started = try #require(daemon.commands(on: 0, op: "launch.start").first)
         #expect(started["path"] == .string("/w/p") && started["worktree"] == nil && started["prompt"] == .string("go"))
         // Sent again with its command id (its answer was lost): the same command to the Mac.
-        _ = try await host.launch(agent: .claude, in: plain, worktree: false, prompt: "", commandID: "retry")
-        _ = try await host.launch(agent: .claude, in: plain, worktree: false, prompt: "", commandID: "retry")
+        let again = LaunchRequest(agent: .claude, candidate: plain, worktree: false, prompt: "")
+        _ = try await host.launch(again, commandID: "retry")
+        _ = try await host.launch(again, commandID: "retry")
         let retries = daemon.commands(on: 0, op: "launch.start").filter { $0["command_id"] == .string("retry") }
         #expect(retries.count == 2 && retries.allSatisfy { $0["prompt"] == nil })
+        // A stored answer for a launch the welcome didn't list, with no event: no longer active.
+        #expect(host.launches["k8"]?.state == .ended && host.launches["k8"]?.reason != nil)
 
         await #expect(throws: HostConnection.CommandFailed.self) { try await host.end(launch: "nope") }
         do {

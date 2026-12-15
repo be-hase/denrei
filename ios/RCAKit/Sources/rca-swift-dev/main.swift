@@ -375,12 +375,14 @@ func launchOp(_ text: String) -> Command.Op? {
         return v
     }
     switch name {
-    case "/candidates" where !words.isEmpty:
+    case "/candidates":
         let cursor = value("--cursor")
+        guard !words.isEmpty else { return nil }
         let agent = Agent(rawValue: words.removeFirst())
         return .launchCandidates(agent: agent, query: words.isEmpty ? nil : words.joined(separator: " "), cursor: cursor)
-    case "/launch" where words.count >= 2:
+    case "/launch":
         let worktree = flag("--worktree")
+        guard words.count >= 2 else { return nil }
         let agent = Agent(rawValue: words.removeFirst())
         let path = words.removeFirst()
         return .launchStart(

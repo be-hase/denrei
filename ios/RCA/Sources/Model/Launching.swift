@@ -4,6 +4,29 @@ import RCAKit
 // Launching sessions from this device (docs/spec/05-protocol.md#launching): over a channel
 // only, never through the outbox or a sealed push.
 
+/// What New session sends.
+struct LaunchRequest: Equatable {
+    var agent: Agent
+    var candidate: LaunchCandidate
+    /// Only for a Git candidate.
+    var worktree: Bool
+    var prompt: String
+
+    init(agent: Agent, candidate: LaunchCandidate, worktree: Bool, prompt: String) {
+        self.agent = agent
+        self.candidate = candidate
+        self.worktree = worktree && candidate.git
+        self.prompt = prompt
+    }
+}
+
+/// A launch sent whose answer didn't come (a timeout, a dropped channel): sent again with
+/// the same command id, it starts nothing twice.
+struct UnansweredLaunch: Equatable {
+    var request: LaunchRequest
+    var commandID: String
+}
+
 extension HostConnection {
     /// One page of the directories `agent` was used in, newest first.
     func candidates(agent: Agent, query: String?, cursor: String?) async throws -> LaunchCandidates {
@@ -12,21 +35,19 @@ extension HostConnection {
         return LaunchCandidates(data: result.data)
     }
 
-    /// Starts `agent` in `candidate`; the launch id. What happens next arrives as
-    /// `launch.updated` events (`launches`). Sent again with the same `commandID` (after a
-    /// timeout, say), it starts nothing more and gets the same id.
-    func launch(
-        agent: Agent, in candidate: LaunchCandidate, worktree: Bool, prompt: String, commandID: String = UUIDv7.make()
-    ) async throws -> String {
+    /// Starts `request`; the launch id. What happens next arrives as `launch.updated`
+    /// events (`launches`). Sent again with the same `commandID` (after a timeout, say), it
+    /// starts nothing more and gets the same id.
+    func launch(_ request: LaunchRequest, commandID: String = UUIDv7.make()) async throws -> String {
         let result = try await send(
-            .launchStart(agent: agent, path: candidate.path, worktree: worktree && candidate.git,
-                         prompt: prompt.isEmpty ? nil : prompt),
+            .launchStart(agent: request.agent, path: request.candidate.path, worktree: request.worktree,
+                         prompt: request.prompt.isEmpty ? nil : request.prompt),
             commandID: commandID)
         guard case .object(let data)? = result.data, case .string(let id)? = data["launch"] else {
             throw CommandFailed(code: "bad_response", message: String(localized: "The Mac didn't say which launch it started."))
         }
-        // Until its first event comes, it is starting.
-        noteLaunch(Launch(id: id, agent: agent, path: candidate.path, worktree: worktree && candidate.git, state: .starting))
+        acceptedLaunch(Launch(
+            id: id, agent: request.agent, path: request.candidate.path, worktree: request.worktree, state: .starting))
         return id
     }
 
@@ -80,7 +101,7 @@ enum LaunchRefusal {
     /// What to do about a failed launch, beside its reason: Claude Code refuses to start in a
     /// directory whose workspace trust wasn't accepted, and the reason says how to accept it.
     static func advice(agent: Agent, reason: String?) -> String? {
-        guard agent == .claude, let reason, reason.localizedCaseInsensitiveContains("not trusted") else { return nil }
+        guard agent == .claude, let reason, reason.localizedCaseInsensitiveContains("workspace not trusted") else { return nil }
         return String(localized: "Once \(agent.displayName) trusts the folder on the Mac, launch again from here.")
     }
 }

@@ -32,6 +32,9 @@ final class HostConnection: Identifiable {
     /// a replayed event can't make another one active again.
     private var welcomedLaunches: Set<String> = []
     private var startedSinceWelcome: Set<String> = []
+    /// The launch New session sent last, while its answer is unknown: kept here, beyond the
+    /// sheet, so a new try reuses its command id.
+    var unansweredLaunch: UnansweredLaunch?
     private(set) var hostName: String
     /// Called when `host` changed in a way worth storing (a new discovery key or push
     /// address). False if it couldn't be stored.
@@ -436,7 +439,9 @@ final class HostConnection: Identifiable {
             }
             // The welcome lists the active ones; one missing has ended meanwhile, and the
             // replay may say how (`caughtUp` settles it otherwise).
+            // A bound launch whose session is open but rc off isn't listed, yet still runs.
             welcomedLaunches = Set(w.launches.map(\.id))
+                .union(w.sessions.filter { $0.status != .closed }.compactMap(\.launchID))
             startedSinceWelcome = []
             for launch in w.launches { launches[launch.id] = launch }
         case .event(let e):
@@ -713,11 +718,19 @@ final class HostConnection: Identifiable {
         }
     }
 
-    /// A launch this device just started, until its first `launch.updated` arrives (which
-    /// may already have).
-    func noteLaunch(_ launch: Launch) {
+    /// A launch the Mac took from this device. Its first `launch.updated` comes before the
+    /// answer; without one, the answer was a stored one (a command sent again) for a launch
+    /// that isn't active now, since the welcome doesn't list it either.
+    func acceptedLaunch(_ launch: Launch) {
         startedSinceWelcome.insert(launch.id)
-        if launches[launch.id] == nil { launches[launch.id] = launch }
+        guard launches[launch.id] == nil else { return }
+        var launch = launch
+        // During the replay, its first event may still be on its way.
+        if !replaying, !welcomedLaunches.contains(launch.id) {
+            launch.state = .ended
+            launch.reason = String(localized: "It isn't running on the Mac any more.")
+        }
+        launches[launch.id] = launch
     }
 
     private func applyLaunch(_ launch: Launch) {
