@@ -609,7 +609,10 @@ import Testing
             Issue.record("not shown as an alert")
             return
         }
-        #expect(key == keyA && replayed.record == b.record && r.records.get(keyA)?.approval?.n == 5)
+        // The newer one's text, quietly, with nothing to act on: not A's record (it would
+        // show under B's text), nor B's (an action already taken on A would answer B).
+        #expect(key == keyA && replayed.body == b.body && replayed.record == nil)
+        #expect(r.records.get(keyA)?.approval == nil && r.records.get(keyA)?.session == "claude:1")
     }
 
     @Test func aWithdrawalOpensItsSession() throws {

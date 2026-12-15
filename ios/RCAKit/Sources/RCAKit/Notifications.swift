@@ -455,7 +455,7 @@ public struct AlertRecords: Sendable {
     }
 
     /// Stores `record` under `key` in place of what is there: for a payload shown with
-    /// another alert's text.
+    /// another alert's text, a record with nothing to act on.
     public func replace(_ record: AlertRecord, key: String) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let temp = directory.appending(path: ".\(key).\(UUID().uuidString).tmp")
@@ -659,11 +659,24 @@ public struct AlertReceiver {
             p.body = latest.body
             p.sound = false
             p.level = .passive
-            let record = latest.record.flatMap(records.get)
-            // Filed under this payload in place of its own record (a replay's, from when it
-            // first showed), which must not show or act under the latest's text.
-            guard (try? records.replace(record ?? Self.route(p, alert: alert, host: host, now: now), key: key)) != nil else {
-                return .generic(why: "cannot file the latest alert's record")
+            var record = latest.record.flatMap(records.get)
+            let own = records.get(key)
+            if own != nil, own == record {
+                // The latest itself, replayed: its record stays.
+            } else if own == nil {
+                // A payload not filed before (delivered late): the latest's record is filed
+                // under it, so its actions work here too.
+                if let latest = record { try? records.put(latest, key: key) }
+                if records.get(key) != record { record = nil }
+                if record == nil { try? records.put(Self.route(p, alert: alert, host: host, now: now), key: key) }
+            } else {
+                // A replay's own record, from when it first showed, must neither show nor act
+                // under the latest's text, nor be swapped for another request's under an
+                // action already taken on it: it becomes one with nothing to act on.
+                record = nil
+                guard (try? records.replace(Self.route(p, alert: alert, host: host, now: now), key: key)) != nil else {
+                    return .generic(why: "cannot file the latest alert's record")
+                }
             }
             p.category = record != nil ? latest.category : (latest.category != nil ? AlertCategory.approvalOpen : nil)
             p.record = record
