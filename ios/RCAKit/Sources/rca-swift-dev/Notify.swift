@@ -95,6 +95,9 @@ func act(_ text: String, action name: String, reply: String?, dir: String, gatew
     case .tooLarge(let id):
         printJSON(["ok": false, "command_id": id, "error": "too large for a push"])
         exit(1)
+    case .notKept(let why):
+        printJSON(["ok": false, "error": printable(why)])
+        exit(1)
     case .refused(let why):
         printJSON(["ok": false, "error": why.description])
         exit(1)

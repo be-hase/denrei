@@ -130,6 +130,8 @@ public struct ActionSender: Sendable {
         case notSent(commandID: String, why: String)
         /// Too large for a push (a long reply): in the outbox, for the next channel.
         case tooLarge(commandID: String)
+        /// Couldn't be put in the outbox: nothing was sent, and nothing will be.
+        case notKept(why: String)
         case refused(ActionRefusal)
     }
 
@@ -160,7 +162,7 @@ public struct ActionSender: Sendable {
                 summary: Self.summary(action, record: record), approval: action.decides ? record.approval?.n : nil)
             guard try outbox.add(entry) else { return .refused(.answered) }
         } catch {
-            return .notSent(commandID: command.commandID, why: "cannot keep the command: \(error)")
+            return .notKept(why: "cannot keep the command: \(error)")
         }
         let body: PushBody
         do {

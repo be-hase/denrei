@@ -324,6 +324,35 @@ public struct AlertRecords: Sendable {
         return true
     }
 
+    /// The latest approval alert, or its withdrawal, shown for a session (they share the
+    /// collapse id `appr:`), with the record its actions act on.
+    public struct Latest: Codable, Sendable, Equatable {
+        public var seq: Int64
+        public var title: String
+        public var body: String
+        public var category: String?
+        public var record: String?
+    }
+
+    /// Notes `shown` as the latest of its session's approval alerts, unless one about a
+    /// later event was shown: that one is returned, to show again in place of an alert
+    /// delivered late (APNs keeps no order), so a withdrawal or its correction stays.
+    public func latestApproval(host: String, session: String, shown: Latest) -> Latest? {
+        let name = Self.key(sealed: Data("\(host)\n\(session)\nappr".utf8))
+        let file = directory.appending(path: "\(name).latest")
+        if let data = try? Data(contentsOf: file), let latest = try? JSONDecoder().decode(Latest.self, from: data),
+           latest.seq > shown.seq {
+            return latest
+        }
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try JSONEncoder().encode(shown).write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        } catch {
+            // Without it, only a late alert's order is lost.
+        }
+        return nil
+    }
+
     /// Stores `record` under `key`, unless one is there already (the same payload again).
     public func put(_ record: AlertRecord, key: String) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -361,7 +390,7 @@ public struct AlertRecords: Sendable {
         guard let urls = try? files.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.contentModificationDateKey])
         else { return }
         let cutoff = Date(timeIntervalSince1970: TimeInterval(now) - TimeInterval(Self.lifetime))
-        for url in urls where url.pathExtension == "json" || url.pathExtension == "seen" {
+        for url in urls where ["json", "seen", "latest"].contains(url.pathExtension) {
             let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
             if let date, date < cutoff { try? files.removeItem(at: url) }
         }
@@ -464,6 +493,24 @@ public struct AlertReceiver {
         }
         var presentation = AlertPlan.present(alert, host: host.id, now: now, approvalsOpenApp: approvalsOpenApp)
         let key = AlertRecords.key(sealed: sealed)
+        if alert.kind == .approval || alert.kind == .approvalResolved, let seq = alert.event?.seq,
+           let latest = records.latestApproval(
+               host: host.id.text, session: alert.session,
+               shown: .init(seq: seq, title: presentation.title, body: presentation.body,
+                            category: presentation.category, record: presentation.record != nil ? key : nil)) {
+            // Delivered after a later one, which it would replace: that one shows again,
+            // quietly, its actions on its verified record (filed under this payload too).
+            let record = latest.record.flatMap(records.get)
+            if let record { try? records.put(record, key: key) }
+            let filed = record != nil && records.get(key) == record
+            presentation.title = latest.title
+            presentation.body = latest.body
+            presentation.category = filed ? latest.category : (latest.category != nil ? AlertCategory.approvalOpen : nil)
+            presentation.record = filed ? record : nil
+            presentation.sound = false
+            presentation.level = .passive
+            return .alert(presentation, key: key)
+        }
         if let record = presentation.record {
             do {
                 // The same approval again: it replaces the first quietly (same collapse id).
@@ -585,6 +632,9 @@ extension AlertRecord.Approval {
 /// What Allow for this session grants, for showing: Claude's permission suggestions
 /// (docs/spec/05-protocol.md, `approval.requested`), one line each.
 public enum SessionRules {
+    /// What masking puts in place of a secret.
+    static let masked = "[REDACTED]"
+
     public static func lines(_ rules: JSONValue?) -> [String] {
         guard case .array(let list)? = rules else { return [] }
         return list.flatMap { lines(suggestion: $0) ?? [$0.compactJSON] }
@@ -601,8 +651,9 @@ public enum SessionRules {
     /// What one suggestion does; nil if it isn't known exactly (then it is shown as it is:
     /// a rule that isn't shown must not be granted unseen).
     private static func lines(suggestion: JSONValue) -> [String]? {
-        guard case .object(let o) = suggestion else { return nil }
-        // Only values known exactly (one masked, for example, isn't).
+        // Only values known exactly: one masked in part (docs/spec/06-security.md#masking)
+        // isn't, nor anything of a shape not read here.
+        guard case .object(let o) = suggestion, !suggestion.containsText(SessionRules.masked) else { return nil }
         let behavior = o["behavior"].flatMap(\.text).flatMap { ["allow", "deny", "ask"].contains($0) ? $0 : nil }
         switch o["type"].flatMap(\.text) {
         case "addRules" where behavior == "allow":
@@ -639,8 +690,12 @@ public enum SessionRules {
         guard case .array(let list)? = o["rules"] else { return nil }
         var out: [String] = []
         for rule in list {
-            guard case .object(let r) = rule, let tool = r["toolName"].flatMap(\.text) else { return nil }
-            out.append(r["ruleContent"].flatMap(\.text).map { "\(tool)(\($0))" } ?? tool)
+            guard case .object(let r) = rule, let tool = r["toolName"].flatMap(\.text), !tool.isEmpty else { return nil }
+            switch r["ruleContent"] {
+            case nil, .null?: out.append(tool)
+            case .string(let content)?: out.append("\(tool)(\(content))")
+            default: return nil
+            }
         }
         return out
     }
@@ -653,6 +708,16 @@ public enum SessionRules {
 }
 
 extension JSONValue {
+    /// Whether a string anywhere in it (keys included) contains `needle`.
+    func containsText(_ needle: String) -> Bool {
+        switch self {
+        case .string(let s): s.contains(needle)
+        case .array(let list): list.contains { $0.containsText(needle) }
+        case .object(let o): o.contains { $0.key.contains(needle) || $0.value.containsText(needle) }
+        default: false
+        }
+    }
+
     var text: String? {
         if case .string(let s) = self { return s }
         return nil

@@ -36,6 +36,9 @@ final class SessionModel: Identifiable {
     private(set) var items: [TimelineItem] = []
     /// The open approval, if any (only the latest can be answered).
     private(set) var approval: Event.ApprovalRequest?
+    /// The latest approval resolved, and how (a later `approval.resolved` for the same
+    /// request, `expired`, replaces the first).
+    private(set) var lastResolved: (n: Int64, decision: Decision)?
     /// Between a welcome and its `caught_up`. The welcome says only whether an approval is
     /// open, not which: one kept from before may have been answered and replaced meanwhile,
     /// so until the replay is over it shows but can't be answered.
@@ -165,6 +168,7 @@ final class SessionModel: Identifiable {
             if live || summary.turn == .awaitingApproval { approval = a }
         case let .approvalResolved(n, decision, _):
             if approval?.n == n { approval = nil }
+            lastResolved = (n, decision)
             append(TimelineItem(id: id, at: at,
                                 kind: .notice(text: Self.describe(decision), level: .info)))
         case let .turnUpdated(state, _, _):

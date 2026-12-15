@@ -39,10 +39,11 @@ import Testing
 
     func alert(
         kind: String = "approval", event: String? = nil, complete: Bool = true, level: String = "time-sensitive",
-        running: Bool = true, agent: String = "claude", session: String = "claude:1", id: Data = Data(repeating: 7, count: 16)
+        running: Bool = true, agent: String = "claude", session: String = "claude:1", id: Data = Data(repeating: 7, count: 16),
+        body: String = "Bash: ls"
     ) -> Data {
         let e = event.map { #","event":\#($0)"# } ?? ""
-        return Data(#"{"t":"alert","id":"\#(Base64URL.encode(id))","kind":"\#(kind)","s":"\#(session)","agent":"\#(agent)","label":"Session 1","dir":"my-repo","level":"\#(level)","title":"Claude · my-repo needs approval","body":"Bash: ls"\#(e),"complete":\#(complete),"epoch":3,"gen":12,"running":\#(running)}"#.utf8)
+        return Data(#"{"t":"alert","id":"\#(Base64URL.encode(id))","kind":"\#(kind)","s":"\#(session)","agent":"\#(agent)","label":"Session 1","dir":"my-repo","level":"\#(level)","title":"Claude · my-repo needs approval","body":"\#(body)"\#(e),"complete":\#(complete),"epoch":3,"gen":12,"running":\#(running)}"#.utf8)
     }
 
     func push(_ message: Data, from host: PairedHost? = nil) throws -> [AnyHashable: Any] {
@@ -127,6 +128,53 @@ import Testing
         #expect(next.sound && next.level == .timeSensitive)
     }
 
+    @Test func anAlertDeliveredLateLeavesTheLaterOneShown() throws {
+        let r = try receiver()
+        func resolved(_ seq: Int, _ decision: String) -> String {
+            #"{"s":"claude:1","seq":\#(seq),"at":1765700000200,"kind":"approval.resolved","n":4,"decision":"\#(decision)"}"#
+        }
+        func receive(_ message: Data) throws -> AlertPresentation? {
+            guard case .alert(let p, _) = r.receive(try push(message), now: now) else { return nil }
+            return p
+        }
+        _ = try receive(alert(event: approvalEvent()))
+        let allowed = try receive(alert(kind: "approval.resolved", event: resolved(813, "allow"), level: "passive",
+                                        id: Data(repeating: 1, count: 16), body: "Allowed from iPhone"))
+        #expect(allowed?.body == "Allowed from iPhone")
+        // The correction, then the earlier withdrawal and the approval again, late.
+        let expired = try receive(alert(kind: "approval.resolved", event: resolved(814, "expired"), level: "passive",
+                                        id: Data(repeating: 2, count: 16), body: "No longer waiting"))
+        #expect(expired?.body == "No longer waiting")
+        for (id, message) in [
+            (3, alert(kind: "approval.resolved", event: resolved(813, "allow"), level: "passive",
+                      id: Data(repeating: 3, count: 16), body: "Allowed from iPhone")),
+            (4, alert(event: approvalEvent(), id: Data(repeating: 4, count: 16))),
+        ] {
+            let late = try receive(message)
+            #expect(late?.body == "No longer waiting", "\(id)")
+            #expect(late?.category == nil && late?.record == nil && late?.level == .passive && late?.sound == false)
+        }
+    }
+
+    @Test func aLateWithdrawalLeavesANewerApprovalActionable() throws {
+        let r = try receiver()
+        let newer = approvalEvent().replacingOccurrences(of: #""n":4"#, with: #""n":5"#)
+            .replacingOccurrences(of: #""seq":812"#, with: #""seq":900"#)
+        guard case .alert(let shown, _) = r.receive(try push(alert(event: newer, body: "Bash: make")), now: now),
+              case .alert(let late, let key) = r.receive(
+                  try push(alert(kind: "approval.resolved",
+                                 event: #"{"s":"claude:1","seq":813,"at":1765700000200,"kind":"approval.resolved","n":4,"decision":"allow"}"#,
+                                 level: "passive", id: Data(repeating: 1, count: 16), body: "Allowed from iPhone")),
+                  now: now)
+        else {
+            Issue.record("not shown as alerts")
+            return
+        }
+        #expect(late.body == "Bash: make" && late.category == shown.category && late.category == AlertCategory.approval)
+        #expect(late.record?.approval?.n == 5 && r.records.get(key) == late.record && !late.sound)
+        #expect(late.record?.isShown(title: late.title, subtitle: "", body: late.body) == true)
+    }
+
     @Test func aPartialDiffWithholdsAllow() throws {
         let event = approvalEvent(diffPartial: true)
         guard case .alert(let p, _) = try receiver().receive(try push(alert(event: event)), now: now) else {
@@ -170,12 +218,21 @@ import Testing
             .object(["type": .string("addRules"), "rules": .array([.object(["toolName": .string("Bash")])])]),
             .object(["type": .string("replaceRules"), "behavior": .string("[REDACTED]"), "rules": .array([])]),
             .object(["type": .string("removeDirectories"), "directories": .array([.string("/work/reports")])]),
+            // Masked in part, or of a shape not read: shown as it is.
+            .object(["type": .string("addRules"), "behavior": .string("allow"), "rules": .array([
+                .object(["toolName": .string("Bash"), "ruleContent": .string("curl -H [REDACTED] *")]),
+            ])]),
+            .object(["type": .string("addRules"), "behavior": .string("allow"), "rules": .array([
+                .object(["toolName": .string("Bash"), "ruleContent": .integer(1)]),
+            ])]),
         ])
         #expect(SessionRules.lines(rules) == [
             "Bash(npm run *)", "WebFetch", "Access to /work/other", "Mode: acceptEdits", #"{"type":"unknown","x":1}"#,
             "Removes every ask rule", "Removes the deny rule Bash(rm *)", "Deny: Read",
             #"{"rules":[{"toolName":"Bash"}],"type":"addRules"}"#,
             #"{"behavior":"[REDACTED]","rules":[],"type":"replaceRules"}"#, "Removes the added directory /work/reports",
+            #"{"behavior":"allow","rules":[{"ruleContent":"curl -H [REDACTED] *","toolName":"Bash"}],"type":"addRules"}"#,
+            #"{"behavior":"allow","rules":[{"ruleContent":1,"toolName":"Bash"}],"type":"addRules"}"#,
         ])
         #expect(SessionRules.lines(nil).isEmpty && SessionRules.lines(.array([])).isEmpty)
         // Raw JSON next to it: Allow for this session isn't offered on the notification.
@@ -183,6 +240,9 @@ import Testing
         #expect(SessionRules.allKnown(.array([.object([
             "type": .string("addRules"), "behavior": .string("allow"),
             "rules": .array([.object(["toolName": .string("Bash"), "ruleContent": .string("ls")])]),
+        ])])))
+        #expect(!SessionRules.allKnown(.array([.object([
+            "type": .string("addDirectories"), "directories": .array([.string("/work/[REDACTED]")]),
         ])])))
     }
 

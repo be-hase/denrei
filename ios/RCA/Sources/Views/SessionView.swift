@@ -93,12 +93,18 @@ struct SessionView: View {
             // Usually the Mac hands the request back at once (a file to edit no longer as
             // shown): it is answered there. Otherwise the card shows the request as it is now.
             // Nothing is sent again either way.
-            for _ in 0..<10 where session.approval?.n == approval.n {
+            for _ in 0..<20 where session.lastResolved?.n != approval.n {
                 try? await Task.sleep(for: .milliseconds(150))
             }
-            self.error = session.approval?.n == approval.n
-                ? String(localized: "This request changed; look at it again.")
-                : String(localized: "This request went back to the Mac. Answer it at the Mac.")
+            if let resolved = session.lastResolved, resolved.n == approval.n {
+                self.error = resolved.decision == .handedBack
+                    ? String(localized: "This request went back to the Mac. Answer it at the Mac.")
+                    : String(localized: "This request changed, and is no longer waiting: \(SessionModel.describe(resolved.decision)).")
+            } else if session.approval?.n == approval.n {
+                self.error = String(localized: "This request changed; look at it again.")
+            } else {
+                self.error = String(localized: "This request changed, and is no longer waiting here.")
+            }
         } catch {
             self.error = String(describing: error)
         }

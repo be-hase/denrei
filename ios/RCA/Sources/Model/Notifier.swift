@@ -93,11 +93,14 @@ final class Notifier {
             model.host(record.host)?.flushOutbox()
         case .notSent(let id, let why):
             Log.shared.add("notification action: \(action.rawValue) not sent: \(why)")
-            guard !sendsNow(id, record.host, model) else { return }
+            guard waits(id), !sendsNow(id, record.host, model) else { return }
             await tell(String(localized: "Not sent — open rca to retry"), id: id)
+        case .notKept(let why):
+            Log.shared.add("notification action: \(action.rawValue) not kept: \(why)")
+            await tell(String(localized: "Not sent — try again"), id: UUIDv7.make())
         case .tooLarge(let id):
             Log.shared.add("notification action: \(action.rawValue) too large for a push")
-            guard !sendsNow(id, record.host, model) else { return }
+            guard waits(id), !sendsNow(id, record.host, model) else { return }
             await tell(String(localized: "Too long to send from a notification — open rca to send it"), id: id)
         case .refused(let why):
             Log.shared.add("notification action: \(action.rawValue) refused: \(why)")
@@ -105,6 +108,14 @@ final class Notifier {
                 await tell(String(localized: "Not sent: the request went back to the Mac"), id: UUIDv7.make())
             }
         }
+    }
+
+    /// Whether the command still waits in the outbox: an open channel may have sent it and
+    /// seen its result meanwhile (the user was told then, if there was anything to tell).
+    private func waits(_ commandID: String) -> Bool {
+        if outbox.entries.contains(where: { $0.commandID == commandID }) { return true }
+        Log.shared.add("notification action: settled meanwhile (\(commandID.suffix(6)))")
+        return false
     }
 
     /// Whether the command is in the outbox and a channel to `host` is up: it sends the
