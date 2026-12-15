@@ -556,8 +556,9 @@ extension JSONValue {
 }
 
 extension AlertRecord.Approval {
-    /// Whether Allow for this session adds any rule: without one it allows once, as Allow.
-    public var hasSessionRules: Bool { !SessionRules.lines(sessionRules).isEmpty }
+    /// Whether Allow for this session adds rules, and all of them can be shown exactly:
+    /// only then is it offered on the notification.
+    public var hasSessionRules: Bool { !SessionRules.lines(sessionRules).isEmpty && SessionRules.allKnown(sessionRules) }
 }
 
 /// What Allow for this session grants, for showing: Claude's permission suggestions
@@ -565,42 +566,50 @@ extension AlertRecord.Approval {
 public enum SessionRules {
     public static func lines(_ rules: JSONValue?) -> [String] {
         guard case .array(let list)? = rules else { return [] }
-        return list.flatMap(lines(suggestion:))
+        return list.flatMap { lines(suggestion: $0) ?? [$0.compactJSON] }
     }
 
-    /// Every kind says what it does, and anything not known exactly is shown as it is: a
-    /// rule that isn't shown must not be granted unseen.
-    private static func lines(suggestion: JSONValue) -> [String] {
-        guard case .object(let o) = suggestion else { return [suggestion.compactJSON] }
+    /// Whether every rule is of a kind and shape read exactly (none shown as raw JSON): a
+    /// masked or unknown one isn't, and Allow for this session isn't offered next to it.
+    public static func allKnown(_ rules: JSONValue?) -> Bool {
+        guard let rules else { return true }
+        guard case .array(let list) = rules else { return false }
+        return list.allSatisfy { lines(suggestion: $0) != nil }
+    }
+
+    /// What one suggestion does; nil if it isn't known exactly (then it is shown as it is:
+    /// a rule that isn't shown must not be granted unseen).
+    private static func lines(suggestion: JSONValue) -> [String]? {
+        guard case .object(let o) = suggestion else { return nil }
         // Only values known exactly (one masked, for example, isn't).
         let behavior = o["behavior"].flatMap(\.text).flatMap { ["allow", "deny", "ask"].contains($0) ? $0 : nil }
         switch o["type"].flatMap(\.text) {
         case "addRules" where behavior == "allow":
-            guard let rules = rules(o) else { return [suggestion.compactJSON] }
+            guard let rules = rules(o) else { return nil }
             return rules
         case "addRules":
-            guard let rules = rules(o), let behavior else { return [suggestion.compactJSON] }
+            guard let rules = rules(o), let behavior else { return nil }
             return rules.map { "\(behavior.capitalized): \($0)" }
         case "replaceRules":
-            guard let rules = rules(o), let behavior else { return [suggestion.compactJSON] }
+            guard let rules = rules(o), let behavior else { return nil }
             return rules.isEmpty
                 ? ["Removes every \(behavior) rule"]
                 : ["Replaces every \(behavior) rule with: \(rules.joined(separator: ", "))"]
         case "removeRules":
-            guard let rules = rules(o), let behavior else { return [suggestion.compactJSON] }
+            guard let rules = rules(o), let behavior else { return nil }
             return rules.map { "Removes the \(behavior) rule \($0)" }
         case "addDirectories":
-            guard let dirs = directories(o) else { return [suggestion.compactJSON] }
+            guard let dirs = directories(o) else { return nil }
             return dirs.map { "Access to \($0)" }
         case "removeDirectories":
-            guard let dirs = directories(o) else { return [suggestion.compactJSON] }
+            guard let dirs = directories(o) else { return nil }
             return dirs.map { "Removes the added directory \($0)" }
         case "setMode":
             let modes = ["default", "acceptEdits", "plan", "bypassPermissions", "dontAsk"]
-            guard let mode = o["mode"].flatMap(\.text), modes.contains(mode) else { return [suggestion.compactJSON] }
+            guard let mode = o["mode"].flatMap(\.text), modes.contains(mode) else { return nil }
             return ["Mode: \(mode)"]
         default:
-            return [suggestion.compactJSON]
+            return nil
         }
     }
 

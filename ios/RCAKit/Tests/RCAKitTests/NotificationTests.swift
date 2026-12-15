@@ -154,6 +154,12 @@ import Testing
             #"{"behavior":"[REDACTED]","rules":[],"type":"replaceRules"}"#, "Removes the added directory /work/reports",
         ])
         #expect(SessionRules.lines(nil).isEmpty && SessionRules.lines(.array([])).isEmpty)
+        // Raw JSON next to it: Allow for this session isn't offered on the notification.
+        #expect(!SessionRules.allKnown(rules) && SessionRules.allKnown(nil))
+        #expect(SessionRules.allKnown(.array([.object([
+            "type": .string("addRules"), "behavior": .string("allow"),
+            "rules": .array([.object(["toolName": .string("Bash"), "ruleContent": .string("ls")])]),
+        ])])))
     }
 
     @Test func anApprovalWithoutItsEventOnlyOpens() throws {
@@ -312,7 +318,7 @@ import Testing
             host: hostID.text, session: "claude:1", agent: agent, title: "t", body: "b", created: now,
             approval: .init(
                 n: 4, tool: "Bash", summary: "ls", input: .object([:]),
-                sessionRules: .array([.object(["type": .string("addRules"), "rules": .array([
+                sessionRules: .array([.object(["type": .string("addRules"), "behavior": .string("allow"), "rules": .array([
                     .object(["toolName": .string("Bash"), "ruleContent": .string("ls")]),
                 ])])]),
                 digest: "ZGlnZXN0", diff: nil, diffPartial: nil, command: "ls", cwd: nil,

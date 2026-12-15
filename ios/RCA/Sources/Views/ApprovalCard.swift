@@ -93,6 +93,8 @@ struct ApprovalCard: View {
                         if agent == .claude, approval.options.contains(.allowSession) {
                             Button("Allow for this session") { send(.allowSession, nil) }
                                 .buttonStyle(.bordered)
+                                // Not next to a rule that can't be shown exactly (masked).
+                                .disabled(!SessionRules.allKnown(approval.sessionRules))
                         }
                         if approval.options.contains(.allow) {
                             Button("Allow") { send(.allow, nil) }
@@ -146,6 +148,8 @@ struct SessionRulesText: View {
         Group {
             if lines.isEmpty {
                 Text("Allow for this session adds no rule here: it allows this request only.")
+            } else if !SessionRules.allKnown(rules) {
+                Text("Allow for this session would also change rules that can't be shown in full here: \(lines.joined(separator: "; ")). Answer at the Mac to grant them.")
             } else {
                 Text("Allow for this session also applies, until the session ends: \(lines.joined(separator: "; "))")
             }

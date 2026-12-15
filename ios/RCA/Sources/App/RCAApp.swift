@@ -26,6 +26,10 @@ struct RCAApp: App {
                 }
                 #endif
             }
+            .onChange(of: lock.locked, initial: true) { _, locked in
+                // Behind the lock screen, events aren't seen.
+                delegate.model.setLocked(locked)
+            }
             .onOpenURL { url in
                 if url.scheme == "rca", url.host() == "pair" {
                     delegate.model.pendingLink = url.absoluteString

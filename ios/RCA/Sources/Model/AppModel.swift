@@ -24,8 +24,10 @@ final class AppModel: PushHosts {
 
     private var keys: DeviceKeys?
     private var active = false
-    /// The app's scene is active: events on screen are seen (`app.state`).
+    /// The app's scene is active: events on screen are seen (`app.state`), unless the
+    /// app's lock screen covers them.
     private var shown = false
+    private var locked = false
     private let store: HostStore
     private let identity: @MainActor () throws -> DeviceKeys
     /// Watches the network while the app is active.
@@ -103,6 +105,13 @@ final class AppModel: PushHosts {
     func becameInactive() {
         guard shown else { return }
         shown = false
+        for h in hosts { h.tellForeground() }
+    }
+
+    /// The app's own lock screen went up or down.
+    func setLocked(_ locked: Bool) {
+        guard locked != self.locked else { return }
+        self.locked = locked
         for h in hosts { h.tellForeground() }
     }
 
@@ -215,7 +224,10 @@ final class AppModel: PushHosts {
             guard let self else { return }
             Task { await self.notifier.settled(entry, result) }
         }
-        connection.foreground = { [weak self] in self?.shown == true }
+        connection.foreground = { [weak self] in
+            guard let self else { return false }
+            return shown && !locked
+        }
         let id = connection.id
         connection.preferences = { (Settings.shared.prefsToSend(), Settings.shared.prefsSent(to: id)) }
         connection.preferencesStored = { Settings.shared.setPrefsSent($0, to: id) }
