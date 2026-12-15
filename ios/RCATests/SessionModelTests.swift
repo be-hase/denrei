@@ -61,7 +61,7 @@ struct SessionModelTests {
         let model = SessionModel(summary: try summary(lastSeq: 10))
         try model.apply(event(11, at: 100, request), live: true)
         #expect(model.approval?.n == 3)
-        // Answered at the PC while this device was away.
+        // Answered at the Mac while this device was away.
         model.welcomed(try summary(lastSeq: 30))
         #expect(model.approval == nil)
         // Still open: kept.

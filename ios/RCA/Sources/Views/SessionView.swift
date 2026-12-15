@@ -63,7 +63,7 @@ struct SessionView: View {
             }
             if let hint = session.summary.attachHint {
                 ToolbarItem(placement: .secondaryAction) {
-                    Button("Copy the command to open it on the PC", systemImage: "doc.on.doc") {
+                    Button("Copy the command to open it on the Mac", systemImage: "doc.on.doc") {
                         UIPasteboard.general.string = hint
                     }
                 }
@@ -112,7 +112,7 @@ private struct TimelineRow: View {
                         .textSelection(.enabled)
                         .padding(10)
                         .background(.tint.opacity(0.15), in: RoundedRectangle(cornerRadius: 14))
-                    Text(origin == .device ? "this iPhone" : "PC")
+                    Text(origin == .device ? "this iPhone" : "Mac")
                         .font(.caption2).foregroundStyle(.secondary)
                 }
             }

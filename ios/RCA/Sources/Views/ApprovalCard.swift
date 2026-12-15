@@ -28,7 +28,7 @@ struct ApprovalCard: View {
                     Text(timerInterval: Date.now...until, countsDown: true)
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
-                        .accessibilityLabel("Goes back to the PC in")
+                        .accessibilityLabel("Goes back to the Mac in")
                 }
             }
             if approval.displayable {
@@ -106,7 +106,7 @@ struct ApprovalCard: View {
                 }
             } else {
                 Text(approval.summary).font(.footnote)
-                Text("This request is too large to show here. Answer it at the PC.")
+                Text("This request is too large to show here. Answer it at the Mac.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }

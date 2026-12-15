@@ -35,12 +35,12 @@ The Xcode project is generated from `ios/project.yml` with XcodeGen, so its conf
 
 A chat timeline, newest at the bottom:
 
-- **User messages**, marked "PC" or "this iPhone". Attached images appear as thumbnails.
+- **User messages**, marked "Mac" or "this iPhone". Attached images appear as thumbnails.
 - **Assistant messages**, rendered as Markdown. Code blocks are scrollable, with a copy button. Intermediate text is shown lighter than the final reply.
 - **Tool rows**, compact (`Bash: Run the tests`, `Edit src/foo.ts +12 −3`). Tapping one expands it to the full input, a diff view (unified on iPhone, side by side on a wide iPad) and the output excerpt.
-- **Approval cards**, pinned above the composer while pending: the tool, the full command or diff, and **Allow**, **Allow for this session** (Claude only) and **Deny** (with an optional reason). A countdown shows when the request will go back to the PC. Optionally, approvals require Face ID (Settings).
+- **Approval cards**, pinned above the composer while pending: the tool, the full command or diff, and **Allow**, **Allow for this session** (Claude only) and **Deny** (with an optional reason). A countdown shows when the request will go back to the Mac. Optionally, approvals require Face ID (Settings).
 - **Notices**, small grey lines: connected, disconnected, queued, may not have arrived, and so on.
-- The header shows the turn state and a **Stop** button while running, the directory, and for launched sessions an "Open on PC" sheet with the `claude attach` / `codex resume` command to copy.
+- The header shows the turn state and a **Stop** button while running, the directory, and for launched sessions an "Open on Mac" sheet with the `claude attach` / `codex resume` command to copy.
 
 ### Composer
 

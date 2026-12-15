@@ -131,10 +131,10 @@ final class SessionModel: Identifiable {
             }
         case let .sessionConnected(by, _, _, _):
             let text = by == .device
-                ? String(localized: "Connected from a device") : String(localized: "Connected at the PC")
+                ? String(localized: "Connected from a device") : String(localized: "Connected at the Mac")
             append(TimelineItem(id: id, at: at, kind: .notice(text: text, level: .info)))
         case let .sessionDisconnected(by, reason):
-            let who = by == .device ? String(localized: "from a device") : String(localized: "at the PC")
+            let who = by == .device ? String(localized: "from a device") : String(localized: "at the Mac")
             append(TimelineItem(id: id, at: at,
                                 kind: .notice(text: String(localized: "Disconnected \(who) (\(reason))"), level: .info)))
             approval = nil
@@ -198,8 +198,8 @@ final class SessionModel: Identifiable {
         case .allowSession: String(localized: "Allowed for this session")
         case .deny: String(localized: "Denied")
         case .expired: String(localized: "The approval expired")
-        case .pc: String(localized: "Answered at the PC")
-        case .handedBack: String(localized: "Handed back to the PC")
+        case .pc: String(localized: "Answered at the Mac")
+        case .handedBack: String(localized: "Handed back to the Mac")
         default: decision.rawValue
         }
     }
