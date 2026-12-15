@@ -1094,22 +1094,87 @@ fn a_stop_from_before_a_newer_turn_is_ignored() {
 }
 
 #[test]
-fn a_device_seen_in_the_foreground_since_an_event_saw_it() {
+fn a_stop_from_before_a_newer_turn_leaves_its_stop_after_rc_off() {
+    let mut e = engine();
+    let mut w = on_and_wait(&mut e);
+    deliver(&mut e, &mut w, "go");
+    let arrived = e.sessions[SID].rec.turn_gen;
+    hook(
+        &mut e,
+        "UserPromptSubmit",
+        json!({"prompt": "at the pc", "prompt_id": "p5"}),
+    );
+    let r = e.command(
+        "dev",
+        &cmd(CommandOp::TurnStop {
+            s: SID.into(),
+            generation: None,
+        }),
+    );
+    assert!(r.ok, "{r:?}");
+    assert_eq!(turn(&e), TurnState::Stopping);
+    let r = e.command("dev", &cmd(CommandOp::SessionRcOff { s: SID.into() }));
+    assert!(r.ok, "{r:?}");
+    assert_eq!(turn(&e), TurnState::Stopping, "still to be confirmed");
+    // The earlier turn's Stop doesn't end the newer turn's stop.
+    let reply = e.hook(HookCall {
+        agent: Agent::Claude,
+        event: "Stop".into(),
+        input: input(json!({"last_assistant_message": "old"})),
+        diff: None,
+        diff_token: None,
+        sandbox: None,
+        transcript: None,
+        turn_gen: Some(arrived),
+    });
+    assert!(matches!(reply, HookReply::Done(None)));
+    assert_eq!(turn(&e), TurnState::Stopping);
+}
+
+#[test]
+fn a_stop_bound_to_a_turn_that_ended_leaves_the_queue() {
+    let mut e = engine();
+    let w = on_and_wait(&mut e);
+    let gen_ = e.sessions[SID].rec.turn_gen;
+    assert!(send(&mut e, "next").ok);
+    assert_eq!(e.session(SID).unwrap().queue, 1);
+    let r = e.command(
+        "dev",
+        &cmd(CommandOp::TurnStop {
+            s: SID.into(),
+            generation: Some(gen_),
+        }),
+    );
+    assert!(r.ok, "{r:?}");
+    assert_eq!(r.message.as_deref(), Some("nothing is running"));
+    assert_eq!(e.session(SID).unwrap().queue, 1, "still to be delivered");
+    assert!(matches!(
+        e.stop_poll(&w.sid, w.waiter),
+        StopPoll::Deliver(_)
+    ));
+}
+
+#[test]
+fn a_device_counts_as_shown_an_event_after_3_s_in_the_foreground() {
     let mut e = engine();
     let ch = e.channel_opened(Some("phone"));
-    let before = now_ms() - 1;
-    assert!(e.device_seen_since("phone", before));
+    let opened = now_ms();
+    let at = opened - 10_000;
+    // In the foreground for less than 3 s after it: not known yet.
+    match e.device_saw("phone", at, opened) {
+        Seen::NotYet(when) => assert!(when >= opened + SEEN_AFTER_MS - 1000),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(e.device_saw("phone", at, opened + 5000), Seen::Yes);
+    // Left within the 3 s (the app ignores events while it closes): not shown.
     e.channel_foreground(ch, false);
-    assert!(
-        e.device_seen_since("phone", before),
-        "went to the background after it"
-    );
-    assert!(!e.device_seen_since("phone", now_ms() + 1));
-    assert!(!e.device_seen_since("other", before));
-    e.channel_foreground(ch, true);
+    assert_eq!(e.device_saw("phone", now_ms() - 1, now_ms()), Seen::No);
+    assert_eq!(e.device_saw("other", at, opened), Seen::No);
     e.channel_closed(ch);
-    assert!(!e.device_seen_since("phone", now_ms() + 1));
-    assert!(e.device_seen_since("phone", before));
+    assert_eq!(
+        e.device_saw("phone", now_ms() - 1, now_ms() + 10_000),
+        Seen::No
+    );
 }
 
 #[test]
@@ -1122,8 +1187,21 @@ fn a_decision_bound_to_a_digest_applies_only_to_that_input() {
     let digest = drain(&mut events)
         .into_iter()
         .find_map(|b| match b {
-            EventBody::ApprovalRequested { digest, input, .. } => {
-                assert_eq!(digest.as_deref(), Some(input_digest(&input).as_str()));
+            EventBody::ApprovalRequested {
+                digest,
+                input,
+                session_rules,
+                ..
+            } => {
+                // What Allow for this session grants is shown, and bound by the digest.
+                let rules = session_rules.expect("Claude's suggestion");
+                assert_eq!(rules[0]["destination"], "session");
+                assert_eq!(rules[0]["rules"][0]["ruleContent"], "make");
+                assert_ne!(digest.as_deref(), Some(input_digest(&input).as_str()));
+                assert_eq!(
+                    digest.as_deref(),
+                    Some(approval_digest(&input, Some(&rules)).as_str())
+                );
                 digest
             }
             _ => None,

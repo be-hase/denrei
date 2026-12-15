@@ -14,7 +14,7 @@ use sha2::Digest;
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 
 use super::{AlertShape, PushService, SendFailure, random_id};
-use crate::engine::{AlertSession, Engine, PushPrefs, TurnPref};
+use crate::engine::{AlertSession, Engine, PushPrefs, Seen, TurnPref};
 use crate::store::DeviceRec;
 use crate::util::truncate_chars;
 
@@ -472,7 +472,7 @@ impl Planner {
     }
 }
 
-/// `<s>` of the collapse ids and the thread id: SHA-256 over the host id (base64url text)
+/// `<s>` of the collapse ids and the thread id: SHA-256 over the host id (its text form)
 /// and the session id, first 16 bytes, base32 (lowercase, no padding).
 pub(crate) fn session_tag(host_id: &str, sid: &str) -> String {
     let mut h = sha2::Sha256::new();
@@ -589,12 +589,15 @@ pub(crate) fn content(t: &Trigger, s: &AlertSession, level: &str, step: u8) -> V
         }
     );
     if let Some(o) = event.as_object_mut() {
-        if step >= 1 {
-            o.remove("diff");
+        // Whatever an approval loses, Allow is no longer offered on the notification: what
+        // it would allow isn't all shown.
+        if step >= 1 && o.remove("diff").is_some() {
+            complete = false;
         }
         if step >= 2 && t.kind == AlertKind::Approval {
             o.insert("input".into(), json!({}));
             o.remove("command");
+            o.remove("session_rules");
             complete = false;
         }
         if step >= 3 {
@@ -626,7 +629,7 @@ pub(crate) fn content(t: &Trigger, s: &AlertSession, level: &str, step: u8) -> V
         v["event"] = event;
     }
     if t.kind == AlertKind::Approval {
-        v["complete"] = json!(complete && step < 2);
+        v["complete"] = json!(complete && step < MAX_STEP);
     }
     v
 }
@@ -651,18 +654,34 @@ fn still_true(e: &Engine, t: &Trigger) -> bool {
     }
 }
 
-/// Whether the alert may go to the device now: wanted, not already seen on a channel in
-/// the foreground since it happened, and still true. A withdrawal goes even to a device in
-/// the foreground: it corrects a notification already shown.
-fn may_send(e: &Engine, device: &str, prefs: &PushPrefs, t: &Trigger) -> bool {
-    t.wanted(prefs)
-        && (t.kind == AlertKind::Resolved || !e.device_seen_since(device, t.event.at))
-        && still_true(e, t)
+/// Whether the alert may go to the device now: wanted, still true, and not shown to the
+/// device on a channel in the foreground (`Engine::device_saw`); `Err` with the time (ms)
+/// that is known at. A withdrawal goes even to a device in the foreground: it corrects a
+/// notification already shown.
+fn may_send(e: &Engine, device: &str, prefs: &PushPrefs, t: &Trigger) -> Result<bool, i64> {
+    if !t.wanted(prefs) || !still_true(e, t) {
+        return Ok(false);
+    }
+    if t.kind == AlertKind::Resolved {
+        return Ok(true);
+    }
+    match e.device_saw(device, t.event.at, crate::util::now_ms()) {
+        Seen::Yes => Ok(false),
+        Seen::No => Ok(true),
+        Seen::NotYet(at) => Err(at),
+    }
+}
+
+/// Seconds (as the planner counts) at or after `at_ms`.
+fn secs_after(at_ms: i64) -> u64 {
+    (at_ms.max(0) as u64).div_ceil(1000)
 }
 
 enum Outcome {
     Sent,
     Held(u64),
+    /// Whether the device saw it in the app is known then: it is checked again.
+    Wait(u64),
     /// Not sent: the device has no address for now, or the gateway couldn't be reached.
     Unsent,
     /// The request failed without an answer: the gateway may have sent it.
@@ -683,8 +702,10 @@ impl PushService {
         let (to, session, prefs) = {
             let e = self.engine();
             let prefs = e.push_prefs(&device.id);
-            if !may_send(&e, &device.id, &prefs, t) {
-                return Outcome::Dropped;
+            match may_send(&e, &device.id, &prefs, t) {
+                Ok(true) => {}
+                Ok(false) => return Outcome::Dropped,
+                Err(at) => return Outcome::Wait(secs_after(at)),
             }
             let Some(session) = e.alert_session(t.sid()) else {
                 return Outcome::Dropped;
@@ -736,17 +757,29 @@ impl PushService {
         };
         // Sealed as it was prepared: still wanted, to the same device, and quiet hours
         // neither started nor ended meanwhile.
+        // When the final check couldn't tell yet whether the app showed it (ms), or 0.
+        let wait = std::sync::atomic::AtomicI64::new(0);
         let still = |e: &Engine| {
             let prefs = e.push_prefs(&device.id);
+            let may = match may_send(e, &device.id, &prefs, t) {
+                Ok(may) => may,
+                Err(at) => {
+                    wait.store(at, std::sync::atomic::Ordering::Relaxed);
+                    false
+                }
+            };
             self.same_enrollment(e, device)
-                && may_send(e, &device.id, &prefs, t)
+                && may
                 && (t.kind == AlertKind::Resolved
                     || prefs.quiet.is_some_and(|q| q.contains(self.now())) == quiet)
         };
         match self.post_if(&to, prepared, still).await {
             Ok(()) => Outcome::Sent,
             Err(SendFailure::RateLimited(after)) => Outcome::Held(self.now() + after),
-            Err(SendFailure::NotPaired) => Outcome::Dropped,
+            Err(SendFailure::NotPaired) => match wait.load(std::sync::atomic::Ordering::Relaxed) {
+                0 => Outcome::Dropped,
+                at => Outcome::Wait(secs_after(at)),
+            },
             Err(e) => {
                 tracing::info!(device = device.name, kind = t.kind.as_str(), error = ?e, "an alert wasn't sent");
                 match e {
@@ -820,12 +853,15 @@ pub(crate) async fn run(push: PushService) {
             let Some(device) = push.engine().active_device(&device_id) else {
                 continue;
             };
-            if planner.over_limit(&device_id, now, limit) {
+            // A withdrawal (at most one per approval sent) is owed even past the limit.
+            if t.kind != AlertKind::Resolved && planner.over_limit(&device_id, now, limit) {
                 tracing::warn!(
                     device = device.name,
                     kind = t.kind.as_str(),
                     "dropped an alert: the device had {limit} this hour"
                 );
+                // A withdrawal this approval displaced is sent after all.
+                planner.not_sent(&device_id, &t, now);
                 continue;
             }
             // Kept before the push leaves, so a restart while it is under way still
@@ -843,6 +879,7 @@ pub(crate) async fn run(push: PushService) {
                     continue;
                 }
                 Outcome::Held(until) => planner.hold(&device_id, t.clone(), until),
+                Outcome::Wait(until) => planner.retry(&device_id, t.clone(), until),
                 // A withdrawal is still owed to the device: it is tried again.
                 Outcome::Unsent | Outcome::Unknown if t.kind == AlertKind::Resolved => {
                     planner.retry(&device_id, t.clone(), now + RETRY_AFTER);
@@ -884,23 +921,15 @@ fn withdraw_resolved(push: &PushService, planner: &mut Planner) {
     }
 }
 
-/// Queues the alert an event makes to each device that wants it and isn't in the
-/// foreground then.
+/// Queues the alert an event makes to each device that wants it. Whether the device saw it
+/// in the app is judged as it is sent.
 fn observe(push: &PushService, planner: &mut Planner, ev: &Event) {
     if ev.s.is_empty() {
         return;
     }
     let (session, devices) = {
         let e = push.engine();
-        let devices: Vec<_> = e
-            .alert_devices()
-            .into_iter()
-            .map(|d| {
-                let seen = e.device_seen_since(&d.device.id, ev.at);
-                (d, seen)
-            })
-            .collect();
-        (e.alert_session(&ev.s), devices)
+        (e.alert_session(&ev.s), e.alert_devices())
     };
     let Some(session) = session else {
         planner.retain_sessions(|sid| sid != ev.s);
@@ -909,10 +938,10 @@ fn observe(push: &PushService, planner: &mut Planner, ev: &Event) {
     let Some(t) = planner.observe(ev, session.rc) else {
         return;
     };
-    planner.retain_devices(|d| devices.iter().any(|(a, _)| a.device.id == d));
+    planner.retain_devices(|d| devices.iter().any(|a| a.device.id == d));
     let now = push.now();
-    for (d, seen) in devices {
-        if t.wanted(&d.prefs) && (t.kind == AlertKind::Resolved || !seen) {
+    for d in devices {
+        if t.wanted(&d.prefs) {
             planner.enqueue(&d.device.id, &t, now);
         }
     }

@@ -1618,3 +1618,25 @@ fn the_apns_payload_matches_the_gateways_bytes() {
     assert_eq!(apns_payload_len(FROM, "c2VhbGVk", true), URGENT.len());
     assert_eq!(apns_payload_len(FROM, "c2VhbGVk", false), BACKGROUND.len());
 }
+
+#[tokio::test]
+async fn a_4xx_refuses_a_push_and_a_5xx_may_have_sent_it() {
+    let fx = Fixture::new().await.bound().await;
+    let d = fx.pair("phone");
+    fx.give_address(&d, 1);
+    let msg = json!({"t": "host.address"});
+    fx.gw.answer(|path, _| {
+        (path == "/v1/push").then(|| (400, None, json!({"error": "BadDeviceToken"})))
+    });
+    assert!(matches!(
+        fx.push.send_to_device(&d.rec, &msg).await,
+        Err(SendFailure::Refused(_))
+    ));
+    fx.gw.answer(|path, _| {
+        (path == "/v1/push").then(|| (502, None, json!({"error": "unreachable"})))
+    });
+    assert!(matches!(
+        fx.push.send_to_device(&d.rec, &msg).await,
+        Err(SendFailure::Failed(_))
+    ));
+}

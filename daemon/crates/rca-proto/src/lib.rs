@@ -284,8 +284,12 @@ pub enum EventBody {
         options: Vec<Decision>,
         wait_until: i64,
         displayable: bool,
-        /// SHA-256 of the canonical JSON of the masked `input`, base64url: a decision
-        /// bound to it applies only to this exact input.
+        /// The permission rules an `allow_session` decision adds for the session (Claude's
+        /// suggestions), masked like `input`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_rules: Option<Value>,
+        /// SHA-256 of the canonical JSON of the masked `input` (with `session_rules`, of
+        /// both), base64url: a decision bound to it applies only to what was shown.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         digest: Option<String>,
     },

@@ -26,6 +26,7 @@ fn approval(seq: i64, n: i64) -> Event {
             options: vec![Decision::Allow, Decision::Deny],
             wait_until: 1_765_700_300_000,
             displayable: true,
+            session_rules: None,
             digest: Some("d".into()),
         },
     )
@@ -266,7 +267,10 @@ fn alert_content_is_shortened_in_order() {
     assert_eq!(whole["label"], "Session 1");
     let no_diff = content(&t, &s, "time-sensitive", 1);
     assert!(no_diff["event"].get("diff").is_none());
-    assert_eq!(no_diff["complete"], true);
+    assert_eq!(
+        no_diff["complete"], false,
+        "the diff isn't shown: no inline Allow"
+    );
     let no_input = content(&t, &s, "time-sensitive", 2);
     assert_eq!(no_input["event"]["input"], json!({}));
     assert!(no_input["event"].get("command").is_none());
@@ -465,4 +469,29 @@ fn a_withdrawal_that_failed_is_tried_again_unless_replaced() {
     p.retry("d", t, 160);
     assert_eq!(p.next_due(), Some(160));
     assert_eq!(p.take_due(160)[0].1.n(), Some(1));
+}
+
+#[test]
+fn an_approval_stays_complete_only_while_nothing_it_shows_is_dropped() {
+    let mut p = Planner::default();
+    let mut ev = approval(7, 4);
+    if let EventBody::ApprovalRequested {
+        diff,
+        session_rules,
+        ..
+    } = &mut ev.body
+    {
+        *diff = None;
+        *session_rules = Some(json!([{"type": "addRules", "destination": "session"}]));
+    }
+    let t = p.observe(&ev, true).unwrap();
+    let s = session();
+    let whole = content(&t, &s, "time-sensitive", 0);
+    assert!(whole["event"]["session_rules"].is_array());
+    assert_eq!(whole["complete"], true);
+    // No diff to drop: still all there.
+    assert_eq!(content(&t, &s, "time-sensitive", 1)["complete"], true);
+    let no_input = content(&t, &s, "time-sensitive", 2);
+    assert!(no_input["event"].get("session_rules").is_none());
+    assert_eq!(no_input["complete"], false);
 }

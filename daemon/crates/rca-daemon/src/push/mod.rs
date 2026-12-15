@@ -166,7 +166,7 @@ pub(crate) enum SendFailure {
     /// `410`: the address was dropped.
     Gone,
     RateLimited(u64),
-    /// The gateway answered with another error: the push wasn't sent.
+    /// The gateway answered with another 4xx error: the push wasn't sent.
     Refused(String),
     /// No answer (or no request): the push may or may not have been sent.
     Failed(String),
@@ -937,7 +937,11 @@ impl PushService {
                     self.state().limited.insert(to.id.clone(), until);
                     Err(SendFailure::RateLimited(after))
                 }
-                None if e.status().is_some() => Err(SendFailure::Refused(e.to_string())),
+                // A 4xx refused the push; a 5xx (the gateway's 502 when APNs didn't answer
+                // included) may come after APNs took it.
+                None if e.status().is_some_and(|s| (400..500).contains(&s)) => {
+                    Err(SendFailure::Refused(e.to_string()))
+                }
                 None => Err(SendFailure::Failed(e.to_string())),
             },
         }

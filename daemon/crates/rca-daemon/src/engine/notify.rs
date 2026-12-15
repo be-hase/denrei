@@ -2,7 +2,7 @@
 //! preferences, which channels are open in the foreground, and the session details an alert
 //! is made from.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -154,17 +154,45 @@ pub struct AlertDevice {
     pub prefs: PushPrefs,
 }
 
+/// How long a device must have had a channel in the foreground after an event for it to
+/// count as shown there (docs/spec/08-notifications.md): leaving the foreground reaches the
+/// daemon a moment late, and the app ignores events in between.
+pub const SEEN_AFTER_MS: i64 = 3000;
+
+/// Whether a device was shown an event on a channel in the foreground.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Seen {
+    Yes,
+    No,
+    /// In the foreground, not yet for `SEEN_AFTER_MS`: known at this time (ms).
+    NotYet(i64),
+}
+
+/// A device's times in the foreground, as the daemon learns of them (ms).
+#[derive(Debug, Default)]
+struct Foreground {
+    /// Since when it has had a channel in the foreground, if it does.
+    since: Option<i64>,
+    /// Its latest past times in the foreground: start, end.
+    past: VecDeque<(i64, i64)>,
+}
+
+/// Past times in the foreground kept per device.
+const PAST_KEPT: usize = 8;
+
 #[derive(Default)]
 pub(super) struct Channels {
     next: u64,
     open: HashMap<u64, Channel>,
-    /// Per paired device: when it last stopped having a channel in the foreground (ms).
-    foreground_ended: HashMap<String, i64>,
+    /// Per paired device.
+    foreground: HashMap<String, Foreground>,
 }
 
 impl Engine {
     /// A channel opened, for a paired device or (`None`) a local client. Returns its id.
+    /// It counts as in the foreground until `app.state` says otherwise.
     pub fn channel_opened(&mut self, device: Option<&str>) -> u64 {
+        let was = device.is_some_and(|d| self.device_in_foreground(d));
         self.channels.next += 1;
         let id = self.channels.next;
         self.channels.open.insert(
@@ -174,6 +202,7 @@ impl Engine {
                 foreground: true,
             },
         );
+        self.note_foreground(device.map(str::to_owned), was);
         id
     }
 
@@ -183,7 +212,7 @@ impl Engine {
             .as_deref()
             .is_some_and(|d| self.device_in_foreground(d));
         self.channels.open.remove(&id);
-        self.note_foreground_end(device, was);
+        self.note_foreground(device, was);
     }
 
     /// `app.state`: whether the app shows the channel in the foreground.
@@ -195,35 +224,51 @@ impl Engine {
         if let Some(c) = self.channels.open.get_mut(&id) {
             c.foreground = foreground;
         }
-        self.note_foreground_end(device, was);
+        self.note_foreground(device, was);
     }
 
-    fn note_foreground_end(&mut self, device: Option<String>, was: bool) {
-        if let Some(d) = device
-            && was
-            && !self.device_in_foreground(&d)
-            && !self.revoked_devices.contains(&d)
-        {
-            self.channels
-                .foreground_ended
-                .insert(d, crate::util::now_ms());
+    /// Records when a device came to or left the foreground.
+    fn note_foreground(&mut self, device: Option<String>, was: bool) {
+        let Some(d) = device else {
+            return;
+        };
+        let now_in = self.device_in_foreground(&d);
+        if was == now_in || self.revoked_devices.contains(&d) {
+            return;
+        }
+        let now = crate::util::now_ms();
+        let f = self.channels.foreground.entry(d).or_default();
+        if now_in {
+            f.since = Some(now);
+        } else if let Some(start) = f.since.take() {
+            f.past.push_back((start, now));
+            while f.past.len() > PAST_KEPT {
+                f.past.pop_front();
+            }
         }
     }
 
     /// A revoked device's time in the foreground no longer matters.
     pub(super) fn forget_foreground(&mut self, device: &str) {
-        self.channels.foreground_ended.remove(device);
+        self.channels.foreground.remove(device);
     }
 
-    /// Whether the device has had a channel in the foreground at any time since `at` (ms):
-    /// it was shown what happened then on the channel, so no alert repeats it.
-    pub fn device_seen_since(&self, device: &str, at: i64) -> bool {
-        self.device_in_foreground(device)
-            || self
-                .channels
-                .foreground_ended
-                .get(device)
-                .is_some_and(|end| *end >= at)
+    /// Whether the device was shown an event that happened at `at` (ms) on a channel in the
+    /// foreground: it had one there for `SEEN_AFTER_MS` or more after the event (or after
+    /// it came to the foreground, if later), until `now`.
+    pub fn device_saw(&self, device: &str, at: i64, now: i64) -> Seen {
+        let Some(f) = self.channels.foreground.get(device) else {
+            return Seen::No;
+        };
+        let long_enough = |start: i64, end: i64| end - start.max(at) >= SEEN_AFTER_MS;
+        if f.past.iter().any(|&(start, end)| long_enough(start, end)) {
+            return Seen::Yes;
+        }
+        match f.since {
+            Some(start) if long_enough(start, now) => Seen::Yes,
+            Some(start) => Seen::NotYet(start.max(at) + SEEN_AFTER_MS),
+            None => Seen::No,
+        }
     }
 
     /// Open channels, of devices and local clients.
@@ -334,5 +379,27 @@ impl Engine {
         self.sessions
             .get(sid)
             .is_some_and(|s| s.approvals.iter().any(|a| a.n == Some(n) && a.device_open))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_past_time_in_the_foreground_counts_from_the_event() {
+        let mut e = Engine::new(
+            crate::config::Config::default(),
+            crate::store::Store::open_in_memory().unwrap(),
+        )
+        .unwrap();
+        let f = e.channels.foreground.entry("phone".into()).or_default();
+        f.past.push_back((1_000, 10_000));
+        // Shown: 3 s or more in the foreground after the event.
+        assert_eq!(e.device_saw("phone", 2_000, 20_000), Seen::Yes);
+        assert_eq!(e.device_saw("phone", 0, 20_000), Seen::Yes);
+        // Left less than 3 s after it, or before it.
+        assert_eq!(e.device_saw("phone", 8_000, 20_000), Seen::No);
+        assert_eq!(e.device_saw("phone", 11_000, 20_000), Seen::No);
     }
 }

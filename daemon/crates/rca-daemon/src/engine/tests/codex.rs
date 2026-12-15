@@ -61,6 +61,29 @@ impl Lab {
         })
     }
 
+    /// As `hook_with`, with the turn generation read as the hook came in.
+    fn hook_at_gen(&self, e: &mut Engine, name: &str, extra: Value) -> HookReply {
+        let mut input = self.input(name);
+        for (k, x) in extra.as_object().unwrap() {
+            input[k] = x.clone();
+        }
+        let event = input["hook_event_name"].as_str().unwrap().to_owned();
+        let turn_gen = e.hook_turn_gen(Agent::Codex, &input);
+        let transcript = e
+            .transcript_wanted(Agent::Codex, &event, &input)
+            .map(crate::transcript::Want::read);
+        e.hook(HookCall {
+            agent: Agent::Codex,
+            event,
+            input,
+            diff: None,
+            diff_token: None,
+            sandbox: None,
+            transcript,
+            turn_gen,
+        })
+    }
+
     /// The read the control socket does right before a handover.
     fn recheck(&self, e: &mut Engine) {
         if let Some(p) = e.sandbox_recheck(&self.sid) {
@@ -947,4 +970,113 @@ fn a_hook_of_an_older_codex_turn_is_stale_and_a_newer_ones_starts_a_turn() {
         s.turn_prompt_id.as_deref(),
         Some("01a27877-0000-7000-8000-000000000002")
     );
+}
+
+#[test]
+fn a_stop_of_an_unseen_turn_is_that_turns() {
+    let lab = Lab::new();
+    let mut e = engine();
+    let mut w = lab.on_and_wait(&mut e);
+    lab.deliver(&mut e, &mut w, "go").unwrap();
+    let gen_ = e.sessions[&lab.sid].rec.turn_gen;
+    // The first hook of a newer turn is its Stop, read with the generation it came in at.
+    let reply = lab.hook_at_gen(
+        &mut e,
+        "stop_done",
+        json!({"turn_id": "01a27877-0000-7000-8000-000000000003"}),
+    );
+    assert!(matches!(reply, HookReply::StopWait(_)));
+    assert!(e.sessions[&lab.sid].rec.turn_gen > gen_);
+}
+
+#[test]
+fn a_late_hook_of_an_ended_turn_starts_none() {
+    let lab = Lab::new();
+    let mut e = engine();
+    let _w = lab.on_and_wait(&mut e);
+    let gen_ = e.sessions[&lab.sid].rec.turn_gen;
+    // Of the turn that ended, or of an older one.
+    lab.hook(&mut e, "post_tool_use_bash");
+    lab.hook_with(
+        &mut e,
+        "post_tool_use_bash",
+        json!({"turn_id": "01a27870-0000-7000-8000-000000000009"}),
+    );
+    assert_eq!(e.session(&lab.sid).unwrap().turn, TurnState::Idle);
+    assert_eq!(e.sessions[&lab.sid].rec.turn_gen, gen_);
+}
+
+#[test]
+fn a_hook_of_a_newer_turn_while_rc_is_off_starts_none() {
+    let lab = Lab::new();
+    let mut e = engine();
+    let _w = lab.on_and_wait(&mut e);
+    let r = e.command("dev", &cmd(CommandOp::SessionRcOff { s: lab.sid.clone() }));
+    assert!(r.ok, "{r:?}");
+    let gen_ = e.sessions[&lab.sid].rec.turn_gen;
+    lab.hook_with(
+        &mut e,
+        "pre_tool_use_bash",
+        json!({"turn_id": "01a27877-0000-7000-8000-000000000004"}),
+    );
+    assert_eq!(e.session(&lab.sid).unwrap().turn, TurnState::Idle);
+    assert_eq!(e.sessions[&lab.sid].rec.turn_gen, gen_);
+}
+
+#[test]
+fn after_a_restart_a_tool_hook_of_the_same_turn_keeps_it_and_a_newer_ones_drops_the_stop() {
+    let lab = Lab::new();
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("rca.db");
+    let (gen_, turn_id) = {
+        let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+        let mut w = lab.on_and_wait(&mut e);
+        lab.deliver(&mut e, &mut w, "go").unwrap();
+        let s = &e.sessions[&lab.sid].rec;
+        (s.turn_gen, s.turn_prompt_id.clone().unwrap())
+    };
+    {
+        let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+        lab.hook_with(&mut e, "post_tool_use_bash", json!({"turn_id": turn_id}));
+        let s = &e.sessions[&lab.sid].rec;
+        assert_eq!(s.turn_gen, gen_, "the same turn");
+        assert_eq!(s.turn_origin, Some(Origin::Device));
+        let r = e.command(
+            "dev",
+            &cmd(CommandOp::TurnStop {
+                s: lab.sid.clone(),
+                generation: None,
+            }),
+        );
+        assert!(r.ok, "{r:?}");
+        assert_eq!(e.session(&lab.sid).unwrap().turn, TurnState::Stopping);
+    }
+    let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+    lab.hook_with(
+        &mut e,
+        "post_tool_use_bash",
+        json!({"turn_id": "01a27877-0000-7000-8000-000000000005"}),
+    );
+    let s = &e.sessions[&lab.sid].rec;
+    assert!(s.turn_gen > gen_);
+    assert_eq!(
+        s.turn,
+        TurnState::Running,
+        "the stop was the earlier turn's"
+    );
+    assert!(!s.stop_requested);
+}
+
+#[test]
+fn an_interrupt_first_seen_of_a_newer_turn_ends_it() {
+    let lab = Lab::new();
+    let mut e = engine();
+    let _w = lab.on_and_wait(&mut e);
+    let gen_ = e.sessions[&lab.sid].rec.turn_gen;
+    let turn = "01a27877-0000-7000-8000-000000000006";
+    lab.hook_with(&mut e, "interrupt", json!({"turn_id": turn}));
+    let s = &e.sessions[&lab.sid].rec;
+    assert!(s.turn_gen > gen_, "the turn it interrupted was seen");
+    assert_eq!(s.turn_prompt_id.as_deref(), Some(turn));
+    assert_eq!(s.turn, TurnState::Idle);
 }

@@ -449,6 +449,25 @@ fn session_key(agent: Agent, input: &Value) -> Option<String> {
     Some(format!("{}:{id}", agent.as_str()))
 }
 
+/// What **Allow for this session** grants: Claude's permission suggestions, kept for the
+/// session (`destination: session`). Codex offers none.
+fn session_rules(agent: Agent, suggestions: Option<&Value>) -> Option<Value> {
+    match (agent, suggestions) {
+        (Agent::Claude, Some(Value::Array(list))) if !list.is_empty() => Some(Value::Array(
+            list.iter()
+                .map(|sug| {
+                    let mut sug = sug.clone();
+                    if let Some(o) = sug.as_object_mut() {
+                        o.insert("destination".into(), json!("session"));
+                    }
+                    sug
+                })
+                .collect(),
+        )),
+        _ => None,
+    }
+}
+
 /// Whether Codex turn id `b` is newer than `a`, when both are UUIDv7 (ordered by time).
 fn turn_newer(a: &str, b: &str) -> Option<bool> {
     let v7 = |s: &str| {
@@ -682,8 +701,14 @@ impl Engine {
         });
         match masked {
             Some(mut m) => {
-                if let EventBody::ApprovalRequested { input, digest, .. } = &mut m {
-                    *digest = Some(input_digest(input));
+                if let EventBody::ApprovalRequested {
+                    input,
+                    session_rules,
+                    digest,
+                    ..
+                } = &mut m
+                {
+                    *digest = Some(approval_digest(input, session_rules.as_ref()));
                 }
                 ev.body = m
             }
@@ -1054,6 +1079,7 @@ impl Engine {
             options,
             wait_until: a.wait_until,
             displayable: a.displayable,
+            session_rules: session_rules(s.rec.agent, a.suggestions.as_ref()),
             digest: None,
         };
         let rec = Self::approval_rec(sid, a, "pending");
@@ -1192,11 +1218,7 @@ impl Engine {
             let stale = (!prompt && self.is_stale_hook(&sid, &input))
                 || (event == "Interrupt" && self.is_stale_interrupt(&sid, &input))
                 || (event == "Stop" && self.stop_from_before(&sid));
-            if !stale
-                && !prompt
-                && !matches!(event.as_str(), "Interrupt" | "SessionEnd")
-                && self.is_unseen_turn(&sid, &input)
-            {
+            if !stale && !prompt && event != "SessionEnd" && self.is_unseen_turn(&sid, &input) {
                 self.unseen_turn(&sid, &input);
             }
             if stale {
@@ -1545,6 +1567,10 @@ impl Engine {
 
     /// The first hook after an unsynced period tells the daemon what the agent is doing.
     fn resync_running(&mut self, sid: &str, input: &Value) {
+        // A hook of an earlier turn tells nothing about the current one.
+        if self.is_stale_hook(sid, input) || self.stop_from_before(sid) {
+            return;
+        }
         let Some(s) = self.sessions.get_mut(sid) else {
             return;
         };
@@ -1554,7 +1580,8 @@ impl Engine {
             Agent::Claude => None,
         };
         if s.rec.synced {
-            if s.rec.turn == TurnState::Idle {
+            // A late hook of the Codex turn that already ended starts nothing.
+            if s.rec.turn == TurnState::Idle && (seen.is_none() || seen != s.rec.turn_prompt_id) {
                 // A turn we didn't see start (for example input queued at the PC during a wait).
                 // The wait is over: an instruction offered to it and not yet acknowledged
                 // stays queued, unless it answered an earlier event (`drop_bound_replies`).
@@ -1565,11 +1592,26 @@ impl Engine {
             return;
         }
         s.rec.synced = true;
-        s.rec.turn_prompt_id = seen;
         self.dirty.insert(sid.to_owned());
-        let state = if s.rec.turn == TurnState::Stopping {
+        // Codex naming the turn last seen: the same turn goes on (its generation, state
+        // and start stay); a turn that already ended sends no more hooks.
+        if seen.is_some() && seen == s.rec.turn_prompt_id {
+            if s.rec.turn == TurnState::Idle {
+                return;
+            }
+            let state = s.rec.turn;
+            self.set_turn(sid, state, None);
+            return;
+        }
+        let other_turn = seen.is_some();
+        s.rec.turn_prompt_id = seen;
+        // A stop asked for an earlier turn is not this one's.
+        let state = if s.rec.turn == TurnState::Stopping && !other_turn {
             TurnState::Stopping
         } else {
+            if other_turn {
+                s.rec.stop_requested = false;
+            }
             TurnState::Running
         };
         self.set_turn(sid, state, Some(Origin::Pc));
@@ -1614,6 +1656,7 @@ impl Engine {
         };
         s.rec.agent == Agent::Codex
             && s.rec.synced
+            && self.rc_is_on(sid)
             && matches!(
                 (prompt_id(input), s.rec.turn_prompt_id.as_ref()),
                 (Some(pid), Some(cur)) if pid != *cur
@@ -1635,6 +1678,10 @@ impl Engine {
         s.rec.stop_requested = false;
         s.rec.turn_prompt_id = prompt_id(input);
         self.set_turn(sid, TurnState::Running, Some(Origin::Pc));
+        // The hook being handled belongs to the turn it just started.
+        if let Some(s) = self.sessions.get(sid) {
+            self.hook_turn_gen = Some(s.rec.turn_gen);
+        }
     }
 
     fn on_prompt(&mut self, agent: Agent, sid: &str, event: &str, input: &Value) -> Option<Value> {
@@ -2191,6 +2238,14 @@ impl Engine {
         };
         let was_stopping = s.rec.turn == TurnState::Stopping;
         let resync = !s.rec.synced;
+        // A Stop of an earlier turn ends nothing, whether rc is on or not.
+        if self.is_stale_hook(sid, input) {
+            return HookReply::Done(None);
+        }
+        if self.stop_from_before(sid) {
+            tracing::debug!(sid, "ignored a Stop from before a newer turn");
+            return HookReply::Done(None);
+        }
         if !self.rc_is_on(sid) {
             // The turn ended: a pending or deferred stop is over, and so are its approvals.
             let deferred = s.rec.stop_requested;
@@ -2201,13 +2256,6 @@ impl Engine {
                 }
                 self.set_turn(sid, TurnState::Idle, None);
             }
-            return HookReply::Done(None);
-        }
-        if self.is_stale_hook(sid, input) {
-            return HookReply::Done(None);
-        }
-        if self.stop_from_before(sid) {
-            tracing::debug!(sid, "ignored a Stop from before a newer turn");
             return HookReply::Done(None);
         }
         let s = &self.sessions[sid];
@@ -2534,9 +2582,10 @@ impl Engine {
         let Some(s) = self.sessions.get(sid) else {
             return false;
         };
+        // An interrupt naming a newer turn (Codex turn ids tell) is that turn's.
         let stale = matches!(
             (prompt_id(input), s.rec.turn_prompt_id.as_ref()),
-            (Some(pid), Some(cur)) if pid != *cur
+            (Some(pid), Some(cur)) if pid != *cur && turn_newer(cur, &pid) != Some(true)
         );
         if stale {
             tracing::debug!(sid, "ignored an interrupt of an earlier turn");
@@ -2980,6 +3029,10 @@ impl Engine {
                         "the turn this stop was meant for has ended",
                     );
                 }
+                // A stop for a turn that has since ended leaves the queue to the next one.
+                if generation.is_some() && self.sessions[sid].rec.turn == TurnState::Idle {
+                    return CommandResult::ok(id, Some("nothing is running".to_owned()));
+                }
                 self.stop_turn(device, sid, id)
             }
             CommandOp::SessionRcOff { s: sid } => {
@@ -3136,22 +3189,10 @@ impl Engine {
             Decision::Allow => PermOutcome::Allow {
                 updated_permissions: None,
             },
-            Decision::AllowSession => match (&a.suggestions, agent) {
-                (Some(Value::Array(list)), Agent::Claude) => {
-                    let updated: Vec<Value> = list
-                        .iter()
-                        .map(|sug| {
-                            let mut sug = sug.clone();
-                            if let Some(o) = sug.as_object_mut() {
-                                o.insert("destination".into(), json!("session"));
-                            }
-                            sug
-                        })
-                        .collect();
-                    PermOutcome::Allow {
-                        updated_permissions: Some(Value::Array(updated)),
-                    }
-                }
+            Decision::AllowSession => match session_rules(agent, a.suggestions.as_ref()) {
+                Some(updated) => PermOutcome::Allow {
+                    updated_permissions: Some(updated),
+                },
                 _ => {
                     message = Some(
                         "no session-wide rule is available for this request; allowed once"
@@ -3492,9 +3533,6 @@ impl Engine {
     }
 }
 
-/// Why a command from a sealed push is refused before it runs, if it is: only the commands
-/// docs/spec/05-protocol.md#sealed-one-shot-messages allows, with the fields that bind them
-/// to what the user saw, sent within the last 10 minutes.
 /// The digest of an approval's masked input: SHA-256 of its compact JSON with sorted keys
 /// (`serde_json`'s map is ordered), base64url (docs/spec/05-protocol.md#events-daemon--device).
 pub fn input_digest(input: &Value) -> String {
@@ -3503,6 +3541,18 @@ pub fn input_digest(input: &Value) -> String {
     rca_proto::ids::b64(&sha2::Sha256::digest(&text))
 }
 
+/// The digest of what an approval shows: its masked input, and with the session rules an
+/// allow for the session grants, `{"input": …, "session_rules": …}`.
+pub fn approval_digest(input: &Value, session_rules: Option<&Value>) -> String {
+    match session_rules {
+        None => input_digest(input),
+        Some(rules) => input_digest(&json!({"input": input, "session_rules": rules})),
+    }
+}
+
+/// Why a command from a sealed push is refused before it runs, if it is: only the commands
+/// docs/spec/05-protocol.md#sealed-one-shot-messages allows, with the fields that bind them
+/// to what the user saw, sent within the last 10 minutes.
 fn sealed_refusal(cmd: &Command, now_ms: i64) -> Option<CommandResult> {
     let id = &cmd.command_id;
     let refuse = |code: &str, msg: &str| Some(CommandResult::err(id, code, msg));
@@ -3547,7 +3597,7 @@ fn sealed_refusal(cmd: &Command, now_ms: i64) -> Option<CommandResult> {
 mod devices;
 pub use devices::check_device_name;
 mod notify;
-pub use notify::{AlertDevice, AlertSession, PushPrefs, Quiet, TurnPref};
+pub use notify::{AlertDevice, AlertSession, PushPrefs, Quiet, SEEN_AFTER_MS, Seen, TurnPref};
 mod push;
 pub use push::{
     DEVICE_SLOTS, DiscoveryKey, HOST_ADDRESS_LIFETIME, HOST_SLOT, MAC_APP, MAX_SAFE_INTEGER,
