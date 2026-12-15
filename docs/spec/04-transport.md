@@ -43,14 +43,25 @@ Each frame is `u32 length (big-endian) || payload`, with a payload of at most 51
 ### ICE
 
 - Each attempt is one str0m session on each side, set up through str0m's direct API, with no SDP ([ADR-0012](../adr/0012-webrtc-with-str0m.md)). Both sides run the same code, [`rca-rtc`](#rca-rtc).
-  - The device is the ICE controlling side, and starts DTLS as the client (active) and SCTP as the client. The daemon is the ICE controlled side and the DTLS and SCTP server.
+  - **ICE roles.** The device starts as the ICE controlling agent and the daemon as the controlled one.
+  - **DTLS and SCTP roles.** These are set apart from the ICE roles, by the attempt's direction. The device is the DTLS client (it starts DTLS as the active side) and the SCTP client. The daemon is the DTLS and SCTP server. When ICE resolves a role conflict and switches an agent's ICE role (RFC 8445, 7.3.1.1), the DTLS and SCTP roles stay as they are. Besides the test with complementary roles, a test starts both sides as controlling and checks that the channel still opens, with the device as the DTLS and SCTP client.
   - The session has one data channel, `rca/1`, negotiated out of band with SCTP stream id 0, reliable and ordered. Neither side opens it in band.
-  - The SCTP maximum message size is 65536 bytes, on both sides and in both directions.
+  - **SCTP limits.** Both are 65536 bytes, on both sides. The receive limit is set explicitly (`RtcConfig::set_sctp_max_message_size(65536)`). The send limit is the value the direct API applies when no SDP names the peer's limit, which is 65536 in the pinned str0m. A test asserts it, and SCTP refuses a larger message without sending it.
   - Each attempt generates a fresh, self-signed ECDSA P-256 certificate on each side. The SHA-256 fingerprint of the peer's certificate must equal the one in the peer's signaling message, or the attempt fails. The check is never turned off.
+  - **ICE before DTLS.** ICE checks use the attempt's credentials from the signed, sealed messages (STUN short-term credentials with `MESSAGE-INTEGRITY`). str0m answers only checks that carry them. DTLS is sent only on a nominated pair whose checks succeeded both ways, and str0m does this on its own. Neither side sends DTLS or data to an address that hasn't answered an authenticated check.
 - ICE servers: `stun:stun.cloudflare.com:3478` by default, configurable on both sides (an empty list leaves only host candidates). There is no TURN.
 - Candidates are not trickled: each side gathers for at most 2 s, then sends all of them in one push. This keeps an attempt at two pushes.
 - Both ends are rca, so the signaling messages don't carry SDP. They carry only what differs between attempts: the ICE username fragment and password, the DTLS certificate fingerprint (SHA-256) and the candidates, in a compact form ([05-protocol](05-protocol.md#signaling-messages)). Each side applies the peer's values directly to its session. Candidates carry IP addresses; host candidates are never hidden behind mDNS names. The fingerprints are inside the signed, sealed messages, so the data channel is bound to the identities of both sides. The channel handshake runs on top as usual.
-- **Messages.** The data channel carries frame payloads without the TCP length prefix. A frame is split into messages of `u8 flags || bytes`, where flag bit 0 means more messages of this frame follow; each message, the flags byte included, is at most 65536 bytes, the SCTP maximum message size. A sender sends the messages of one frame before starting the next. The receiver reassembles one frame at a time and rejects frames above 512 KiB; the data channel's send buffer is bounded like the local connection's.
+- **Candidate classes.** These rules keep a signaling message from turning either side into a source of traffic toward addresses on its own network, or toward anyone else.
+  - **Signaled candidates** are server-reflexive candidates, and host candidates whose address is global unicast. A candidate is never signaled with an address that is private (10/8, 172.16/12, 192.168/16) or unique local (fc00::/7), loopback, link-local, shared address space (100.64/10, as carriers use for their NAT), multicast, broadcast, unspecified, or in another special-purpose range. A device and a Mac on the same network use the local path; the internet path never pairs their private addresses.
+  - **Received candidates.** Each side checks the candidates it receives against the same classes and drops the others before passing any to str0m. It takes at most 8, in the order received, and stops adding them once the attempt would have more than 16 candidate pairs.
+  - **Peer-reflexive candidates** are accepted only as str0m learns them, from the source address of an authenticated check. The answer to such a check goes back to the address that sent it.
+  - **Bounds.** str0m's check pacing is set explicitly to its defaults: retransmits after 250 ms, doubling up to 3 s, and at most 9 retransmits. A pair that never answers therefore costs at most 10 Binding requests before it fails. With at most 16 pairs per attempt and at most 8 attempts open per side, one side sends at most 1,280 Binding requests (about 130 KB) per minute toward any one address, however the candidates are chosen.
+- **Messages.** The data channel carries frame payloads without the TCP length prefix. A frame is split into messages of `u8 flags || bytes`, each at most 65536 bytes with the flags byte included.
+  - Flag bit 0 means more messages of this frame follow. Bit 1 marks the first message of a frame. The other bits are zero.
+  - A sender sends the messages of one frame before starting the next.
+  - The receiver reassembles one frame at a time and rejects frames above 512 KiB. Any of the following closes the attempt with `protocol`: a message without bit 1 while no frame is under way, a message with bit 1 while one is (another frame interleaved into it), a set reserved bit, or a frame left unfinished for 10 s.
+  - The data channel's send buffer is bounded like the local connection's ([Sending](#rca-rtc)).
 - Port mapping on the Mac's router (NAT-PMP, PCP, UPnP) is a later improvement ([Q15](../open-questions.md)).
 
 ### Signaling
@@ -66,20 +77,31 @@ device                         gateway               Mac app ─ daemon
 ```
 
 - The offer and the answer are sealed messages ([06-security](06-security.md#sealed-messages)), with the contents described in [05-protocol](05-protocol.md#signaling-messages). Each attempt has a random 16-byte `attempt` id and an expiry 60 s ahead. The daemon ignores offers that are expired, already seen, or from a device that isn't paired.
-- The daemon answers at most 4 offers per device per minute, and keeps at most 8 attempts open at once. An attempt whose data channel hasn't opened within 60 s is closed.
-- **Push delivery is best effort.** APNs may delay or drop a push, so the internet path is best effort too. The timeouts below are starting values, to be tuned from measurements ([Q14](../open-questions.md)).
-- While the device has no answer, it shows "Connecting…". After 15 s without an answer, it reports that the Mac didn't answer (the Mac app isn't running, the Mac is asleep or offline, or a push was delayed) and retries with backoff; a late answer to an earlier attempt that is still open is used. After an answer, if ICE fails within 10 s, it reports that this network can't connect directly, and suggests Personal Hotspot or the same Wi-Fi.
+- The daemon answers at most 4 offers per device per minute, and keeps at most 8 attempts open at once. The device keeps at most 8 attempts open too.
+- **Attempt binding.** Each side keys an attempt by the authenticated peer, the mode and the attempt id. The peer is the device that signed the offer, or for a `pair.offer` the device named by its `sign_key`. The mode is `device` or `pairing`.
+  - The remote `ice` is applied exactly once. A later message for the same attempt (with a new message `id`) that carries the same `ice` gets the cached answer again, with no new sockets, credentials or deadline. One that carries a different `ice` is dropped.
+  - On the data channel, `m1` must match the attempt. In device mode, its `device_id` must be the offer's device. In pairing mode, the pairing handshake must use the `pair.offer`'s keys. Otherwise the attempt closes.
+  - Revoking a device closes its open and pending attempts.
+  - Attempt ids that are done (opened, failed or closed) are kept until their expiry, and messages for them are dropped.
+- **Deadlines.** Each attempt has one deadline on the monotonic clock: `open_by`, by which its data channel must open.
+  - On the device, `open_by` is the attempt's expiry, and when the answer arrives it becomes the earlier of that and 10 s after the answer. An answer that arrives with less than 3 s left before the expiry isn't applied: the device closes that attempt and starts a new one.
+  - On the daemon, `open_by` is the offer's expiry, at most 60 s after the offer arrives.
+  - While the device waits for the answer, `rca-rtc` keeps its NAT mappings alive with a STUN Binding request on each socket every 10 s.
+  - Once one attempt opens, or the local path connects, the device closes its other attempts to that host.
+  - After the channel opens, the daemon gives the handshake the same deadline as on the local path ([Limits](#limits)). It must finish within 5 s of `open`, so a peer that opens the data channel and sends nothing gives up its attempt's slot.
+- **Push delivery is best effort.** APNs may delay or drop a push, so the internet path is best effort too. The timeouts here are starting values, to be tuned from measurements ([Q14](../open-questions.md)).
+- While the device has no answer, it shows "Connecting…". After 15 s without an answer, it reports that the Mac didn't answer (the Mac app isn't running, the Mac is asleep or offline, or a push was delayed) and retries with backoff; a late answer to an earlier attempt that is still open is used, within the deadlines above. After an answer, if the channel doesn't open by `open_by`, it reports that this network can't connect directly, and suggests Personal Hotspot or the same Wi-Fi.
 
 ### rca-rtc
 
-The internet path is implemented once, in the Rust crate `rca-rtc` in the daemon workspace ([ADR-0012](../adr/0012-webrtc-with-str0m.md)). The daemon uses it as a crate. The iOS app links it as a static library behind a C ABI, and RCAKit wraps each open attempt as a `FrameTransport`. `rca-rtc` owns everything below frames: the UDP sockets, candidate gathering, str0m, fragmentation and the attempt timers. The callers own signaling (sealing, pushes, the limits in [Signaling](#signaling)) and the channel on top.
+The internet path is implemented once, in the Rust crate `rca-rtc` in the daemon workspace ([ADR-0012](../adr/0012-webrtc-with-str0m.md)). The daemon uses it as a crate. The iOS app links it as a static library behind a C ABI, and RCAKit wraps each open attempt as a `FrameTransport`. `rca-rtc` owns everything below frames: the UDP sockets, candidate gathering, str0m, fragmentation and the attempt timers. The callers own signaling (sealing, pushes, attempt binding and the limits in [Signaling](#signaling)) and the channel on top.
 
 **API.** Its unit is an attempt, and it carries frames, not datagrams:
 
 | Call | What it does |
 | --- | --- |
-| `begin(role, expires)` | Starts an attempt as `device` or `host`: binds its sockets and starts gathering. The attempt closes at `expires` (the attempt's expiry, 60 s ahead) unless its channel is open by then |
-| `apply_remote(attempt, ice, open_within)` | Sets the peer's credentials, fingerprint and candidates, and starts ICE, DTLS and SCTP. The attempt closes if its channel isn't open within `open_within`. The daemon applies an offer's `ice` as soon as it begins the attempt, before its own gathering ends, with what is left of the 60 s. The device applies the answer's `ice` with 10 s |
+| `begin(role, open_by)` | Starts an attempt as `device` or `host`, and returns its handle at once, before any event for it. It binds the attempt's sockets and starts gathering. The attempt closes with `not_connected` if its channel isn't open by `open_by` |
+| `apply_remote(attempt, ice, open_by)` | Sets the peer's credentials, fingerprint and candidates (filtered as in [ICE](#ice)), and starts ICE, DTLS and SCTP. It can only make `open_by` earlier. A second call for the same attempt is refused. The daemon applies an offer's `ice` as soon as it begins the attempt, before its own gathering ends |
 | `send(attempt, frame)` | Queues one frame payload (at most 512 KiB) on an open attempt. A frame that doesn't fit the send queue closes the attempt, as on the local path |
 | `close(attempt)` | Closes the attempt and its sockets |
 
@@ -88,26 +110,69 @@ The internet path is implemented once, in the Rust crate `rca-rtc` in the daemon
 | `gathered(ice)` | Gathering has ended. `ice` is the compact object for the offer or answer ([05-protocol](05-protocol.md#signaling-messages)), as JSON |
 | `open(path)` | The data channel is open. `path` names the selected candidate pair (types and addresses), for status and diagnostics |
 | `frame(bytes)` | One reassembled frame payload, in order |
-| `written(n)` | The first `n` frames queued on the attempt have been handed to SCTP. The callers' `flush` waits on it |
-| `closed(reason)` | The attempt ended. Nothing follows |
+| `written(n)` | The first `n` frames queued on the attempt have been handed to SCTP whole. The callers' `flush` waits on it |
+| `closed(reason)` | The attempt ended. Nothing follows for it |
 
-Reasons: `not_connected` (the deadline passed before the channel opened; the detail says whether any candidate pair answered, or a pair answered and DTLS or SCTP didn't finish), `fingerprint` (the peer's certificate doesn't match), `disconnected` (ICE lost the path after the channel opened and didn't get it back within 10 s), `peer_closed`, `protocol` (bad message flags, or a frame above 512 KiB), `send_queue_full`, `no_candidates` (no usable local address), `internal` (a socket error or a panic) and `local` (`close`).
+Reasons:
+- `not_connected`: `open_by` passed before the channel opened. The detail says whether any candidate pair answered, whether a pair answered and DTLS or SCTP didn't finish, or whether the two sides had no address family in common.
+- `fingerprint`: the peer's certificate doesn't match.
+- `disconnected`: ICE lost the path after the channel opened and didn't get it back within 10 s.
+- `peer_closed`.
+- `protocol`: a message or frame breaks the rules in [ICE](#ice).
+- `flooding`: the peer sent more than the caller takes, see Sending.
+- `send_queue_full`.
+- `no_candidates`: no usable local socket.
+- `internal`: a panic.
+- `local`: `close`.
 
-**Thread.** One thread per `rca-rtc` instance runs every attempt. It waits on all the attempts' sockets and a wake-up handle (kqueue), and on the earliest timer. Calls are non-blocking and may come from any thread: each posts a command to the thread. Rust callers get events on a channel. C callers get them through a callback on the `rca-rtc` thread, which copies what it needs and returns at once.
+**Thread.** One thread per `rca-rtc` instance runs every attempt. It waits on all the attempts' sockets and a wake-up handle (kqueue), and on the earliest timer. Calls are non-blocking and may come from any thread: each posts a command to the thread. The command queue holds at most 1,024 commands; a call that finds it full fails with `busy` and changes nothing. Rust callers get events on a channel. C callers get them through a callback on the `rca-rtc` thread, which copies what it needs and returns at once.
 
-**Sockets.** Each attempt binds one UDP socket per local address it uses, on a port the system chooses. The socket is bound to that address and to its interface (`IP_BOUND_IF`, `IPV6_BOUND_IF`), so its packets leave through that interface even when another interface has the default route. Its address is a host candidate and the base of the server-reflexive candidate found through it. str0m pairs a received datagram by its destination address and sends from a given source address. With one socket per address, the receiving socket names the destination, and the transmit's source names the socket. One wildcard socket would instead need the destination of every datagram (`IP_RECVDSTADDR`, `IPV6_RECVPKTINFO`) and a source address on every send, and it couldn't pick the interface. A few sockets per attempt are cheap: the daemon keeps at most 8 attempts open. Sockets live as long as their attempt. A network change starts a new attempt rather than rebinding.
+**Sockets.** Each attempt binds one UDP socket per local address it uses, on a port the system chooses. The socket is bound to that address and to its interface (`IP_BOUND_IF`, `IPV6_BOUND_IF`), so its packets leave through that interface even when another interface has the default route.
+- Its address is a local host candidate (signaled only if global, see [ICE](#ice)) and the base of the server-reflexive candidate found through it.
+- str0m pairs a received datagram by its destination address and sends from a given source address. With one socket per address, the receiving socket names the destination, and the transmit's source names the socket. One wildcard socket would instead need the destination of every datagram (`IP_RECVDSTADDR`, `IPV6_RECVPKTINFO`) and a source address on every send, and it couldn't pick the interface.
+- A few sockets per attempt are cheap: each side keeps at most 8 attempts open.
+- Failures stay local to a socket. A socket that can't be bound, or whose sends fail (for example a cellular interface without service), is dropped from the attempt with its candidates, and the others carry on. The attempt closes with `no_candidates` only when none is left.
+- Sockets live as long as their attempt. A network change starts a new attempt rather than rebinding.
 
-**Interfaces.** Used: interfaces that are up, with IPv4 addresses other than loopback and link-local, and IPv6 global unicast and unique local addresses that aren't deprecated. IPv6 link-local addresses are left out, because they need a scope id. Left out by name: tunnels and VPNs (`utun*`, `ipsec*`, `gif*`, `stf*`), peer-to-peer Wi-Fi (`awdl*`, `llw*`), bridges (`bridge*`, for Internet Sharing and virtual machines) and `anpi*`. The configuration can name interfaces to use instead. Order: on iOS, the app passes the interface names in the order `NWPathMonitor` reports them, the one in use first. On the Mac, the interface of the default route comes first. At most 4 addresses are used, at most one per address family per interface, in that order.
+**Interfaces.** Used: interfaces that are up, with IPv4 addresses other than loopback and link-local (a private IPv4 address still yields a server-reflexive candidate), and IPv6 global unicast addresses that aren't deprecated.
+- Left out by name: tunnels and VPNs (`utun*`, `ipsec*`, `gif*`, `stf*`), peer-to-peer Wi-Fi (`awdl*`, `llw*`), bridges (`bridge*`, for Internet Sharing and virtual machines) and `anpi*`. The configuration can name interfaces to use instead.
+- Order: on iOS, the app passes the interface names in the order `NWPathMonitor` reports them, the one in use first. On the Mac, the interface of the default route comes first.
+- At most 4 addresses are used, at most one per address family per interface, in that order.
 
-**Gathering.** Host candidates are ready at once. STUN server names are resolved at the start of the attempt, on a helper thread because resolution blocks. Then every socket sends a Binding request to every configured server of its address family, all at once, and retransmits after 250 ms, 500 ms and 1 s. The first valid answer on a socket gives its server-reflexive candidate. A valid answer matches a transaction id the gatherer sent, comes from that server's address, and carries `XOR-MAPPED-ADDRESS`; a mapped address equal to the host address adds nothing. Gathering ends when every socket has an answer, or 2 s after `begin`, whichever comes first. Answers to the gatherer's transactions are consumed by it; every other datagram goes to str0m. `ice.c` lists the best server-reflexive candidate of each address family first, then the others by priority, highest first. A sender that must shrink the push therefore drops candidates from the end ([05-protocol](05-protocol.md#signaling-messages)).
+**Gathering.** Host candidates are ready at once. STUN server names are resolved per path: for each socket, through its interface (`DNSServiceGetAddrInfo` with the interface index), on a helper thread because resolution blocks. An IPv6-only path gets the addresses its network synthesizes for an IPv4-only server (NAT64). Synthesis for IPv4 literals, in the configuration or in the peer's candidates, is best effort.
+- Every socket sends a Binding request to every server address of its family, all at once, and retransmits after 250 ms, 500 ms and 1 s.
+- The first valid answer on a socket gives its server-reflexive candidate. A valid answer matches a transaction id the gatherer sent, comes from that server's address, carries `XOR-MAPPED-ADDRESS`, and maps to an address of a signaled class. A mapped address equal to the host address adds nothing.
+- Gathering ends when every socket has an answer, or 2 s after `begin`, whichever comes first.
+- Answers to the gatherer's transactions are consumed by it; every other datagram goes to str0m.
+- `ice.c` first lists one candidate per address family the side has, the server-reflexive one if there is one and otherwise the best global host one, then the others by priority, highest first. A sender that must shrink the push therefore drops candidates from the end ([05-protocol](05-protocol.md#signaling-messages)).
 
 **Driving str0m.** Each received datagram is passed to str0m with the receiving socket's address as its destination. Then str0m's output is drained (transmits sent, events handled) until it returns a timeout, before the next datagram or timer is handled. Several inputs without draining in between overflow str0m's DTLS receive queue. A transmit goes out of the socket whose address is its source. Time comes from the monotonic clock.
 
-**Timers.** str0m has no "failed" ICE state, so `rca-rtc` enforces the deadlines itself. They are `open_within` and `expires` above, which implement the 10 s and 60 s rules of [Signaling](#signaling), and the 10 s for a lost path to come back after the channel opened. The channel's keepalive and silence limit run on top, as on the local path ([Limits](#limits)).
+**Timers.** str0m has no "failed" ICE state, so `rca-rtc` enforces the deadlines itself:
+- `open_by` (see [Signaling](#signaling));
+- the STUN keepalive while the device waits for the answer;
+- 10 s for a lost path to come back after the channel opened;
+- 10 s for an unfinished frame.
 
-**Sending.** `rca-rtc` splits each frame into messages and reassembles received ones ([ICE](#ice)). The send queue holds frames that SCTP hasn't taken yet, and is bounded like the local connection's. SCTP's own buffer is capped too, and the queue moves on when SCTP reports room.
+The channel's handshake deadline, keepalive and silence limit run on top, as on the local path ([Limits](#limits)).
 
-**C ABI.** `rca_rtc_new(config, callback, context)`, `rca_rtc_begin`, `rca_rtc_apply_remote`, `rca_rtc_send`, `rca_rtc_close`, `rca_rtc_set_interfaces` and `rca_rtc_free`, with the API above. `config` is JSON: the STUN servers and the interface settings. An event passed to the callback has the attempt, the kind, a reason code, and bytes that are valid only during the call. Every function catches panics, so a panic closes the attempt with `internal` and never unwinds into Swift. `rca_rtc_free` stops the thread and waits for it, so it must not be called from the callback.
+**Sending.** `rca-rtc` splits each frame into messages and reassembles received ones ([ICE](#ice)).
+- The send queue holds frames that SCTP hasn't taken yet, and is bounded like the local connection's. SCTP's own buffered amount is capped too.
+- A frame is handed to SCTP one message at a time. When SCTP refuses a message because its buffer is full, the frame keeps its offset and resumes from that message when SCTP reports room. `written(n)` advances only when a frame's last message is accepted.
+- Received frames that the caller hasn't taken are bounded per attempt: at most 256 frames or 4 MiB. A peer that goes past either closes the attempt with `flooding`. The channel's acknowledgements keep a well-behaved peer far below this.
+
+**Known failures.** These are outcomes the app reports, not errors in `rca-rtc`:
+- Both sides behind NATs with endpoint-dependent mapping ("symmetric"): STUN succeeds, but no pair answers. `not_connected`; the app says this network can't connect directly.
+- An IPv6-only path on one side and an IPv4-only peer: no address family in common, unless NAT64 happens to reach the peer's IPv4 candidates. `not_connected` with that detail, reported the same way.
+- Local Network access denied on the iPhone: checks to addresses on the iPhone's own network fail, and the other pairs carry on. When none opens, the app adds that Local Network access is off, since it knows the permission's state.
+
+**C ABI.** The ABI has `rca_rtc_new(config, callback, context)`, `rca_rtc_begin`, `rca_rtc_apply_remote`, `rca_rtc_send`, `rca_rtc_close`, `rca_rtc_set_interfaces` and `rca_rtc_free`, with the API above. `config` is JSON: the STUN servers and the interface settings.
+- **Handles.** `rca_rtc_begin` returns the attempt's handle synchronously, before any event for it. Handles are never reused within an instance.
+- **Buffers.** Every input buffer (`config`, `ice`, frames, interface names) is copied before the call returns. An event passed to the callback has the attempt, the kind, a reason code, and bytes that are valid only during the call.
+- **Lifetime.** Every call is checked under the instance lock against the state of the attempt and of the instance. A call on a closed attempt, or on an instance whose release was requested, returns an error and does nothing, so a `send` that races `rca_rtc_free` is refused safely.
+- **Freeing.** `rca_rtc_free` requests shutdown and returns at once: the worker closes every attempt (`local`), stops, and then delivers `released`, once. `released` is the last event of the instance, and the callback context is retained until then. `rca_rtc_free` is meant to be called from outside the callback. Called from it, the ABI detects it and defers it rather than deadlocking: it returns at once, and the worker stops after the callback returns.
+- **Swift side.** RCAKit's wrapper owns the instance, serializes teardown on its own queue, and releases its context only on `released`.
+- **Panics.** They are caught at every ABI entry and in the worker loop. A panic in the worker, for example while applying an `ice` after `rca_rtc_apply_remote` returned, closes every attempt with `internal` and poisons the instance: later calls return an error, and only `rca_rtc_free` still acts. Nothing unwinds into Swift. The daemon uses a new instance for later attempts.
 
 ## Choosing a path
 
