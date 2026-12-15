@@ -59,6 +59,8 @@ The Mac app sends `{"type": "app", "cmd": ..., "args": {...}}`, one request per 
 | `push` | `payload` (the push's `userInfo` as JSON) | Handles a received push: a bind challenge, or a sealed message from a device. The answer comes quickly; the work it starts doesn't hold the request |
 | `status` | — | Returns what the menu shows: whether the local path is up, the number of paired devices, whether a pairing is open, and the push state (`none`, `binding`, `bound` with the binding's expiry, or `failed` with a reason) |
 
+`push_token` and `push` answer `{"ok": true}`, or `{"error": "..."}` for arguments they can't use. `status` answers `{"version": "0.1.0", "local": {"port": 51234} | null, "devices": 2, "pairing": false, "push": {"state": "bound", "expires": 1802860000}}`, with `reason` in place of `expires` for `failed`.
+
 Pairing and devices use the same requests as `rca pair` and `rca devices`. The app passes every push as received and never decides what it means.
 
 Because the hook client is a native binary, it starts in a few milliseconds. Hooks in sessions that aren't connected stay effectively free.

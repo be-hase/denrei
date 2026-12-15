@@ -68,7 +68,7 @@ Daemon → device:
 - `host.push` is the Mac app's current push address for this device (absent while the Mac app has no APNs token), renewed well before it expires. `host.discovery_key` is the current discovery key, which changes when a device is revoked ([04-transport](04-transport.md#discovery)). The device keeps the latest of each.
 - After `welcome`, the daemon sends the events after each `resume` cursor, then live events. For a session the device has no cursor for (a new one, or a fresh install), `want.history` asks for up to that many of its latest events (at most 1000; 0, the default, sends none). If a cursor is older than the retained log, `gaps` says so, and the app shows "earlier history is no longer available".
 - Then the daemon sends `{"t": "caught_up"}`. Events before it are history: they fill the timeline but don't change a session's state, which `welcome` already gave. Events after it are live.
-- While the channel is open, `{"t": "host", "discovery_key": "..."}` carries host details that changed (absent fields are unchanged). The daemon sends it when the discovery key is replaced.
+- While the channel is open, `{"t": "host", "discovery_key": "...", "push": {...}}` carries host details that changed (absent fields are unchanged). The daemon sends it when the discovery key is replaced and when it issues a new push address for the device.
 
 ### Pairing messages
 
@@ -139,18 +139,18 @@ Every command has `t: "cmd"`, `id`, `command_id` (UUIDv7, the same on every retr
 | `vocab.get` | `s` or `path` | Words for speech recognition ([07-ios-app](07-ios-app.md#voice-input)) |
 | `push.prefs` | per-kind on/off, quiet hours, Live Activity detail level | Stored per device |
 | `push.addresses` | `addresses` (as in `pair`) | The device's current push addresses, sent after `welcome` when they are newer than the ones this host has acknowledged |
-| `address.ack` | `slot`, `gen` | Acknowledges the host's address from `welcome` ([04-transport](04-transport.md#push-addresses)). The daemon acknowledges `push.addresses` in its result |
+| `address.ack` | `slot`, `gen` | Acknowledges the host's address from `welcome` or `host` ([04-transport](04-transport.md#push-addresses)). The daemon acknowledges `push.addresses` in its result: `data.acks`, a list of `{"slot", "gen"}` |
 | `liveactivity.token` | `activity`, `s`, `address`, `ref?` | The push address for one Live Activity's update token. The daemon accepts it only for a session the device can see, and for a remotely started activity only with the reference the host signed for it |
 
 ### Sealed one-shot messages
 
-Notification actions and Live Activity buttons often can't wait for a channel. They send one **sealed message** to the Mac app as an urgent `sealed` push ([04-transport](04-transport.md#requests), [06-security](06-security.md#sealed-messages)). Its plaintext is `{"t": "cmd", ...}`: one command, as above, with `command_id` and `sent_at`. The daemon handles it like a channel command: the same `command_id` de-duplication (`commands_seen`) covers both, so a command that arrives once as a push and again from the outbox runs once. The result goes into the event log and to the device's next channel, and for approvals the daemon also replaces the notification ([08-notifications](08-notifications.md#actions)). Until the device sees the result, the command stays in its outbox as unconfirmed.
+Notification actions and Live Activity buttons often can't wait for a channel. They send one **sealed message** to the Mac app as an urgent `sealed` push ([04-transport](04-transport.md#requests), [06-security](06-security.md#sealed-messages)). Its plaintext is `{"t": "cmd", ...}`: one command, as above, with `command_id` and `sent_at`. The daemon handles it like a channel command: the same `command_id` de-duplication (`commands_seen`) covers both, so a command that arrives once as a push and again from the outbox runs once. The result goes into the event log and to the device's next channel (a `result` right after `caught_up`, sent once), and for approvals the daemon also replaces the notification ([08-notifications](08-notifications.md#actions)). Until the device sees the result, the command stays in its outbox as unconfirmed.
 
 Allowed commands in sealed messages: `prompt.send` (without attachments, with `epoch` and `after_seq`), `approval.decide` (with `digest`), `turn.stop` (with `gen`) and `liveactivity.token` (with `ref`, the host-signed reference of a remotely started activity; the daemon acknowledges it with a quiet push). A command is bound to what the user saw: a reply to the rc epoch and the event it answers (the daemon refuses it after a new rc on, or once the PC has started a newer turn), a stop to the turn that was running, a decision to the exact input. `sent_at` is the time of the user's action, not of the notification. The result of every command is stored with its `command_id` for 7 days, so a retry returns it. The device checks the size of the final push before sending ([04-transport](04-transport.md#requests)); a reply too long for a push (roughly 1,500 bytes of UTF-8) opens the app instead and is sent over a channel.
 
 ### Signaling messages
 
-Sealed messages that set up the internet path or carry push addresses, sent as `sealed` pushes ([04-transport](04-transport.md#signaling)). Every one has `id` (16 random bytes) and `expires` (Unix time); receivers drop expired messages and ids they have seen in the last 10 minutes.
+Sealed messages that set up the internet path or carry push addresses, sent as `sealed` pushes ([04-transport](04-transport.md#signaling)). Every one has `id` (16 random bytes) and `expires` (Unix time, at most 10 minutes ahead); receivers drop expired messages, messages that expire later than that (with a minute's allowance for clocks), and ids they have seen in the last 10 minutes or before the message expires.
 
 | `t` | Direction | Fields |
 | --- | --- | --- |
@@ -159,14 +159,14 @@ Sealed messages that set up the internet path or carry push addresses, sent as `
 | `rtc.reject` | host → device | `attempt`, `code`: `busy` (too many attempts), `revoked`, `pairing_closed` |
 | `pair.offer` | device → host, during pairing | `attempt`, `ice`, `reply`, `ticket` (`SHA-256(T)`), `sign_key`, `box_key`, `proof`. Sent with the pairing address from the QR code |
 | `push.addresses` | device → host | The device's new push addresses |
-| `host.address` | host → device | The Mac app's new push address for this device, and the current discovery key when it changed (after a revocation) |
-| `address.ack` | both | `slot`, `gen`: acknowledges an address received as a push |
+| `host.address` | host → device | `push`, the Mac app's new push address for this device, and `discovery_key`, the current discovery key |
+| `address.ack` | both | `slot`, `gen`: acknowledges an address received as a push, one message per slot |
 
 `ice` is compact: `{"u": ufrag, "p": pwd, "fp": SHA-256 certificate fingerprint (32 bytes), "c": candidates}`. Each candidate is a string `"<foundation> <component> <priority> <ip> <port> <type> [<related ip> <related port>]"`, with `type` `host` or `srflx`, UDP only, at most 8, preferring the interfaces in use. Each side turns `ice` into an SDP for its WebRTC stack, with one data channel (`m=application`, SCTP port 5000). Binary values are base64url without padding.
 
 - The daemon answers an `rtc.offer` only from a paired, non-revoked device.
 - The daemon answers a `pair.offer` only for the open ticket, and only if `proof = HMAC-SHA-256(T, "rca-pair-offer/1" || attempt || sign_key || box_key || SHA-256(reply.body || "." || reply.sig))` is valid, where `attempt` is the 16 raw bytes, the keys are 65-byte SEC1, and `reply.body` and `reply.sig` are the base64url strings as sent. The first valid offer reserves the ticket for its `attempt`. The device may send the same attempt again (with a new `id`) when no answer came; the daemon then resends its answer for that attempt. If the attempt fails after ICE, a new ticket is needed. The message is sealed to the host by the device named by `sign_key` ([06-security](06-security.md#sealed-messages)), and `reply` must be an address whose owner is `sign_key` and whose sender is the host signing key. The pairing handshake that follows on the data channel must use the `device_id` of `sign_key`, and the `pair` message must carry the same keys; otherwise the pairing fails.
-- Address updates carry addresses with a higher `gen` than the receiver's ([04-transport](04-transport.md#push-addresses)); others are ignored.
+- Address updates carry addresses with a higher `gen` than the receiver's ([04-transport](04-transport.md#push-addresses)); others are ignored. A slot is named by the binding's `app`: `mac` for the Mac app's address, `ios` and `ios-start` for the device's.
 - The sender checks that the final push fits ([04-transport](04-transport.md#requests)). If an offer or answer doesn't, it drops candidates from the lowest priority, but keeps at least one server-reflexive candidate per address family while it has one; if no candidate is left, the attempt fails with an error that names the cause. Address updates that don't fit wait for a channel.
 
 ## Test vectors

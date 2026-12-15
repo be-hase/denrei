@@ -12,6 +12,7 @@ pub mod link;
 pub mod local;
 pub mod pairing;
 pub mod paths;
+pub mod push;
 pub mod redact;
 pub mod store;
 pub mod transcript;
@@ -42,7 +43,22 @@ pub async fn run(
     tracing::info!(socket = %paths.socket.display(), "rca daemon started");
 
     let keys = keys::HostKeys::load(&paths.data)?.map(Arc::new);
+    if let Some(k) = &keys {
+        engine
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_host_keys(k.clone());
+    }
     let pairing = pairing::Pairing::default();
+    // Without pushes the local path still works: a failure here doesn't stop the daemon.
+    let push = match push::PushService::new(engine.clone(), keys.clone(), pairing.clone()) {
+        Ok(p) => Some(p),
+        Err(e) => {
+            tracing::error!(error = %format!("{e:#}"), "the push service failed to start");
+            None
+        }
+    };
+    let push_worker = push.clone().map(|p| tokio::spawn(p.run()));
     let local = match &keys {
         Some(k) if transport.local => {
             let ctx = Arc::new(link::LinkCtx {
@@ -69,6 +85,7 @@ pub async fn run(
         local,
         keys,
         pairing,
+        push,
     };
 
     let maint = engine.clone();
@@ -88,6 +105,9 @@ pub async fn run(
         () = shutdown => Ok(()),
     };
     maintenance.abort();
+    if let Some(w) = &push_worker {
+        w.abort();
+    }
     if let Some(l) = &local_path {
         l.shutdown().await;
     }

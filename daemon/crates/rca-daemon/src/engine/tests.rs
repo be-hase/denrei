@@ -50,6 +50,8 @@ fn send(e: &mut Engine, text: &str) -> CommandResult {
             s: SID.into(),
             text: text.into(),
             attachments: vec![],
+            epoch: None,
+            after_seq: None,
         }),
     )
 }
@@ -272,6 +274,7 @@ fn approval_allow_session() {
             n: 1,
             decision: Decision::AllowSession,
             reason: None,
+            digest: None,
         }),
     );
     assert!(r.ok, "{r:?}");
@@ -290,6 +293,7 @@ fn approval_allow_session() {
             n: 1,
             decision: Decision::Deny,
             reason: None,
+            digest: None,
         }),
     );
     assert!(!r.ok);
@@ -310,6 +314,7 @@ fn parallel_approvals_are_held() {
             n: 1,
             decision: Decision::Deny,
             reason: Some("no".into()),
+            digest: None,
         }),
     );
     assert!(r.ok);
@@ -327,6 +332,7 @@ fn parallel_approvals_are_held() {
             n: 2,
             decision: Decision::Allow,
             reason: None,
+            digest: None,
         }),
     );
     assert!(r.ok);
@@ -354,6 +360,7 @@ fn timeout_hands_back_and_pc_allow_is_observed() {
             n: 1,
             decision: Decision::Allow,
             reason: None,
+            digest: None,
         }),
     );
     assert_eq!(r.code.as_deref(), Some("handed_back"));
@@ -384,7 +391,13 @@ fn stop_denies_tools_until_confirmed() {
     deliver(&mut e, &mut w, "go");
     let mut p = permission(&mut e, "t1", "sleep 100");
     assert!(send(&mut e, "queued one").ok);
-    let r = e.command("dev", &cmd(CommandOp::TurnStop { s: SID.into() }));
+    let r = e.command(
+        "dev",
+        &cmd(CommandOp::TurnStop {
+            s: SID.into(),
+            generation: None,
+        }),
+    );
     assert!(r.ok);
     assert_eq!(turn(&e), TurnState::Stopping);
     assert_eq!(e.session(SID).unwrap().queue, 0);
@@ -428,7 +441,13 @@ fn stop_with_handed_back_approval_waits_for_the_pc() {
     deliver(&mut e, &mut w, "go");
     let p = permission(&mut e, "t1", "make");
     e.approval_wait_ended(SID, p.key, CloseReason::HookLost);
-    let r = e.command("dev", &cmd(CommandOp::TurnStop { s: SID.into() }));
+    let r = e.command(
+        "dev",
+        &cmd(CommandOp::TurnStop {
+            s: SID.into(),
+            generation: None,
+        }),
+    );
     assert!(r.message.unwrap().contains("at the PC"));
     assert!(e.sessions[SID].rec.stop_requested);
     hook(
@@ -493,6 +512,8 @@ fn duplicate_command_has_one_effect() {
         s: SID.into(),
         text: "once".into(),
         attachments: vec![],
+        epoch: None,
+        after_seq: None,
     });
     let a = e.command("dev", &c);
     let b = e.command("dev", &c);
@@ -508,6 +529,8 @@ fn rejects_stale_and_old_epoch_commands() {
         s: SID.into(),
         text: "x".into(),
         attachments: vec![],
+        epoch: None,
+        after_seq: None,
     });
     c.sent_at = now_ms() - 3_600_000;
     assert_eq!(e.command("dev", &c).code.as_deref(), Some("stale"));
@@ -515,6 +538,8 @@ fn rejects_stale_and_old_epoch_commands() {
         s: SID.into(),
         text: "x".into(),
         attachments: vec![],
+        epoch: None,
+        after_seq: None,
     });
     c.sent_at = e.sessions[SID].rec.rc_epoch_at - 1;
     assert_eq!(e.command("dev", &c).code.as_deref(), Some("old_epoch"));
@@ -717,7 +742,13 @@ fn stop_waits_for_an_approval_shown_only_at_the_pc() {
         )),
         None
     );
-    let r = e.command("dev", &cmd(CommandOp::TurnStop { s: SID.into() }));
+    let r = e.command(
+        "dev",
+        &cmd(CommandOp::TurnStop {
+            s: SID.into(),
+            generation: None,
+        }),
+    );
     assert!(r.message.unwrap().contains("waiting at the PC"), "deferred");
     // A parallel request meanwhile is denied, not offered to devices.
     let out = done(hook(
@@ -740,4 +771,56 @@ fn stop_waits_for_an_approval_shown_only_at_the_pc() {
     ))
     .unwrap();
     assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "deny");
+}
+
+#[test]
+fn a_stop_naming_its_turn_stops_only_that_turn() {
+    let mut e = engine();
+    let mut w = on_and_wait(&mut e);
+    deliver(&mut e, &mut w, "go");
+    let current = e.sessions[SID].rec.turn_gen;
+    let stop = |g| {
+        cmd(CommandOp::TurnStop {
+            s: SID.into(),
+            generation: Some(g),
+        })
+    };
+    let r = e.command("dev", &stop(current - 1));
+    assert_eq!(r.code.as_deref(), Some("old_turn"));
+    assert_eq!(turn(&e), TurnState::Running);
+    let r = e.command("dev", &stop(current));
+    assert!(r.ok, "{r:?}");
+    assert_eq!(turn(&e), TurnState::Stopping);
+}
+
+#[test]
+fn binding_fields_that_cannot_be_checked_are_refused() {
+    let mut e = engine();
+    let mut w = on_and_wait(&mut e);
+    deliver(&mut e, &mut w, "go");
+    let r = e.command(
+        "dev",
+        &cmd(CommandOp::PromptSend {
+            s: SID.into(),
+            text: "next".into(),
+            attachments: vec![],
+            epoch: Some(1),
+            after_seq: Some(3),
+        }),
+    );
+    assert_eq!(r.code.as_deref(), Some("unsupported"));
+    assert_eq!(e.session(SID).unwrap().queue, 0);
+    let _p = permission(&mut e, "t1", "make");
+    let r = e.command(
+        "dev",
+        &cmd(CommandOp::ApprovalDecide {
+            s: SID.into(),
+            n: 1,
+            decision: Decision::Allow,
+            reason: None,
+            digest: Some("abc".into()),
+        }),
+    );
+    assert_eq!(r.code.as_deref(), Some("unsupported"));
+    assert_eq!(turn(&e), TurnState::AwaitingApproval);
 }

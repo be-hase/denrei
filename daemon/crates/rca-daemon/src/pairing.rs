@@ -5,10 +5,12 @@
 //! The daemon checks the device's proof of possession and asks the user at the terminal to
 //! compare the fingerprint words. Only a confirmed device is added.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rand_core::{OsRng, RngCore};
+use rca_proto::push::Signed;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot};
 
@@ -133,6 +135,13 @@ impl Pairing {
         Some((s.ticket, left))
     }
 
+    /// Whether a pairing is open: a ticket waiting for a device, or a device pairing with it.
+    pub fn is_open(&self) -> bool {
+        self.lock()
+            .as_ref()
+            .is_some_and(|s| !s.events.is_closed() && (s.claimed || Instant::now() <= s.expires))
+    }
+
     /// Ends the slot if it still belongs to `ticket`. Returns whether it did.
     pub fn close(&self, ticket: &[u8; 32]) -> bool {
         let mut slot = self.lock();
@@ -214,6 +223,9 @@ pub struct PairRequest {
     pub box_key: String,
     /// `Sign(sign_key, "rca-pair/1" || TH3)`, base64url.
     pub proof: String,
+    /// The device's push addresses for this host, by slot; empty without an APNs token.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub push: BTreeMap<String, serde_json::Value>,
 }
 
 /// The daemon's answer to `pair`.
@@ -236,17 +248,32 @@ pub struct PairedHost {
     /// The key behind the local discovery tags, base64url.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discovery_key: Option<String>,
+    /// The Mac app's push address for the device, when the Mac app has a binding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push: Option<Signed>,
 }
 
-/// The pairing link shown as a QR code (docs/spec/06-security.md#pairing).
-pub fn link(host_id: &str, host_key: &[u8], box_key: &[u8], ticket: &[u8; 32]) -> String {
+/// The pairing link shown as a QR code (docs/spec/06-security.md#pairing). `pa`, the
+/// pairing push address, is its `body` and `sig` joined by a `.`.
+pub fn link(
+    host_id: &str,
+    host_key: &[u8],
+    box_key: &[u8],
+    ticket: &[u8; 32],
+    pa: Option<&Signed>,
+) -> String {
     let mut u = url::Url::parse("rca://pair").expect("valid");
-    u.query_pairs_mut()
-        .append_pair("v", "2")
-        .append_pair("host", host_id)
-        .append_pair("hk", &rca_proto::ids::b64(host_key))
-        .append_pair("bk", &rca_proto::ids::b64(box_key))
-        .append_pair("t", &rca_proto::ids::b64(ticket));
+    {
+        let mut q = u.query_pairs_mut();
+        q.append_pair("v", "2")
+            .append_pair("host", host_id)
+            .append_pair("hk", &rca_proto::ids::b64(host_key))
+            .append_pair("bk", &rca_proto::ids::b64(box_key))
+            .append_pair("t", &rca_proto::ids::b64(ticket));
+        if let Some(a) = pa {
+            q.append_pair("pa", &format!("{}.{}", a.body, a.sig));
+        }
+    }
     u.to_string()
 }
 
@@ -256,6 +283,8 @@ pub struct PairLink {
     pub host_key: Vec<u8>,
     pub box_key: Vec<u8>,
     pub ticket: [u8; 32],
+    /// The pairing push address, when the link has one.
+    pub pa: Option<Signed>,
 }
 
 pub fn parse_link(s: &str) -> anyhow::Result<PairLink> {
@@ -286,11 +315,24 @@ pub fn parse_link(s: &str) -> anyhow::Result<PairLink> {
     let ticket: [u8; 32] = rca_proto::ids::unb64(&get("t")?)?
         .try_into()
         .map_err(|_| anyhow::anyhow!("bad ticket"))?;
+    let pa = match q.get("pa") {
+        Some(text) => {
+            let (body, sig) = text
+                .split_once('.')
+                .ok_or_else(|| anyhow::anyhow!("bad pairing push address"))?;
+            Some(Signed {
+                body: body.to_owned(),
+                sig: sig.to_owned(),
+            })
+        }
+        None => None,
+    };
     Ok(PairLink {
         host_id,
         host_key,
         box_key,
         ticket,
+        pa,
     })
 }
 
@@ -306,12 +348,20 @@ mod tests {
         let pk = rca_proto::ids::pub_bytes(k.verifying_key());
         let other = SigningKey::random(&mut OsRng);
         let bk = rca_proto::ids::pub_bytes(other.verifying_key());
-        let l = link(&id, &pk, &bk, &[7; 32]);
+        let l = link(&id, &pk, &bk, &[7; 32], None);
         let p = parse_link(&l).unwrap();
         assert_eq!(p.host_id, id);
         assert_eq!(p.box_key, bk);
         assert_eq!(p.ticket, [7; 32]);
-        let bad = link(&id, &bk, &bk, &[7; 32]);
+        assert!(p.pa.is_none());
+        let pa = Signed {
+            body: "Ym9keQ".into(),
+            sig: "c2ln".into(),
+        };
+        let with = link(&id, &pk, &bk, &[7; 32], Some(&pa));
+        assert!(with.contains("&pa=Ym9keQ.c2ln"), "{with}");
+        assert_eq!(parse_link(&with).unwrap().pa, Some(pa));
+        let bad = link(&id, &bk, &bk, &[7; 32], None);
         assert!(parse_link(&bad).is_err());
         assert!(parse_link("rca://pair?v=1&host=x").is_err());
     }

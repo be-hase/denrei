@@ -1,0 +1,1183 @@
+//! The push side against a fake gateway: a small HTTP server in the test that records each
+//! request and answers as the test says.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use p256::SecretKey;
+use p256::ecdsa::SigningKey;
+use rca_proto::ids::{encode_id, id_of, pub_bytes, sha256, verify};
+use rca_proto::push::{Address, BINDING_LIFETIME, BindingBody, Purpose};
+use rca_proto::{Command, CommandOp};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+
+use super::*;
+use crate::config::Config;
+use crate::engine::HOST_ADDRESS_LIFETIME;
+use crate::store::Store;
+
+const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const TOPIC: &str = "com.example.rca.mac";
+
+/// What the fake gateway answers: status, `Retry-After`, JSON body.
+type Answer = (u16, Option<u64>, Value);
+type Responder = Arc<dyn Fn(&str, &Value) -> Option<Answer> + Send + Sync>;
+
+#[derive(Clone)]
+struct FakeGateway {
+    url: String,
+    requests: Arc<Mutex<Vec<(String, Value)>>>,
+    /// Answers that override the default ones, while set.
+    respond: Arc<Mutex<Option<Responder>>>,
+}
+
+/// A binding as the gateway would sign it (its signature isn't checked by the daemon, but
+/// differs per body).
+fn binding(token: &str, app: &str, owner: &str, issued: u64) -> Signed {
+    let body = BindingBody {
+        v: 1,
+        token: token.into(),
+        app: app.into(),
+        env: "sandbox".into(),
+        topic: TOPIC.into(),
+        owner: owner.into(),
+        issued,
+        expires: issued + BINDING_LIFETIME,
+    };
+    let body = b64(&serde_json::to_vec(&body).unwrap());
+    let digest = sha256(&[body.as_bytes()]);
+    Signed {
+        sig: b64(&[digest, digest].concat()),
+        body,
+    }
+}
+
+fn default_answer(path: &str, req: &Value) -> Answer {
+    match path {
+        "/v1/bind" => (202, None, json!({"ok": true})),
+        "/v1/bind/confirm" => {
+            let b = binding(
+                req["token"].as_str().unwrap_or_default(),
+                req["app"].as_str().unwrap_or_default(),
+                req["owner"].as_str().unwrap_or_default(),
+                req["t"].as_u64().unwrap_or_default(),
+            );
+            (200, None, json!({"binding": b}))
+        }
+        _ => (200, None, json!({"ok": true})),
+    }
+}
+
+impl FakeGateway {
+    async fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gw = Self {
+            url: format!("http://{}", listener.local_addr().unwrap()),
+            requests: Arc::default(),
+            respond: Arc::default(),
+        };
+        let server = gw.clone();
+        tokio::spawn(async move {
+            while let Ok((conn, _)) = listener.accept().await {
+                let server = server.clone();
+                tokio::spawn(async move { server.serve(conn).await });
+            }
+        });
+        gw
+    }
+
+    async fn serve(&self, mut conn: TcpStream) {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        let head_end = loop {
+            if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                break i + 4;
+            }
+            match conn.read(&mut chunk).await {
+                Ok(0) | Err(_) => return,
+                Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            }
+        };
+        let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+        let path = head
+            .split_whitespace()
+            .nth(1)
+            .unwrap_or_default()
+            .to_owned();
+        let len: usize = head
+            .lines()
+            .find_map(|l| {
+                let (k, v) = l.split_once(':')?;
+                k.eq_ignore_ascii_case("content-length")
+                    .then(|| v.trim().parse().ok())?
+            })
+            .unwrap_or(0);
+        while buf.len() < head_end + len {
+            match conn.read(&mut chunk).await {
+                Ok(0) | Err(_) => return,
+                Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            }
+        }
+        let req: Value = serde_json::from_slice(&buf[head_end..head_end + len]).unwrap_or_default();
+        self.requests
+            .lock()
+            .unwrap()
+            .push((path.clone(), req.clone()));
+        let custom = self.respond.lock().unwrap().clone();
+        let (status, retry_after, body) = custom
+            .and_then(|r| r(&path, &req))
+            .unwrap_or_else(|| default_answer(&path, &req));
+        let body = body.to_string();
+        let mut resp = format!(
+            "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",
+            body.len()
+        );
+        if let Some(r) = retry_after {
+            resp.push_str(&format!("Retry-After: {r}\r\n"));
+        }
+        resp.push_str("\r\n");
+        resp.push_str(&body);
+        let _ = conn.write_all(resp.as_bytes()).await;
+        let _ = conn.shutdown().await;
+    }
+
+    /// Requests to `path` received so far, and forgets them.
+    fn take(&self, path: &str) -> Vec<Value> {
+        let mut all = self.requests.lock().unwrap();
+        let (hit, rest): (Vec<_>, Vec<_>) = all.drain(..).partition(|(p, _)| p == path);
+        *all = rest;
+        hit.into_iter().map(|(_, v)| v).collect()
+    }
+
+    fn answer(&self, f: impl Fn(&str, &Value) -> Option<Answer> + Send + Sync + 'static) {
+        *self.respond.lock().unwrap() = Some(Arc::new(f));
+    }
+}
+
+struct Device {
+    rec: DeviceRec,
+    sign: SigningKey,
+    boxk: SecretKey,
+}
+
+impl Device {
+    fn new(name: &str) -> Self {
+        let sign = SigningKey::random(&mut OsRng);
+        let boxk = SecretKey::random(&mut OsRng);
+        let rec = DeviceRec {
+            id: encode_id(&id_of(sign.verifying_key())),
+            name: name.into(),
+            model: "iPhone".into(),
+            sign_key: pub_bytes(sign.verifying_key()).to_vec(),
+            box_key: sealed::box_public(&boxk).to_vec(),
+            added_at: now_ms(),
+            revoked_at: None,
+            last_seen_at: None,
+        };
+        Self { rec, sign, boxk }
+    }
+
+    /// One of the device's addresses for the host.
+    fn address(&self, host: &HostKeys, slot: &str, generation: u64, now: u64) -> Signed {
+        let owner = b64(&pub_bytes(self.sign.verifying_key()));
+        Address::issue(
+            &self.sign,
+            binding(TOKEN, slot, &owner, now),
+            host.sign.verifying_key(),
+            Purpose::Peer,
+            generation,
+            now + BINDING_LIFETIME,
+        )
+        .unwrap()
+    }
+
+    /// A push carrying `msg` sealed to the host, as the Mac app would hand it over.
+    fn push(&self, host: &HostKeys, msg: &Value) -> Value {
+        let sealed = sealed::seal(
+            Kind::Command,
+            &host.id,
+            &id_of(self.sign.verifying_key()),
+            &self.sign,
+            &host.box_public(),
+            msg.to_string().as_bytes(),
+            &mut OsRng,
+        )
+        .unwrap();
+        json!({"aps": {"alert": "x"}, "rca": {"v": 1, "f": self.rec.id, "s": b64(&sealed)}})
+    }
+
+    /// Opens a push request the host sent to this device: the request and the message.
+    fn open(&self, host: &HostKeys, push: &Value) -> (RequestBody, Value) {
+        let body: PushBody = serde_json::from_value(push.clone()).unwrap();
+        let req: RequestBody = body
+            .request
+            .open(host.sign.verifying_key(), rca_proto::push::CTX_REQUEST)
+            .unwrap();
+        assert_eq!(req.address_sig, body.address.sig);
+        let sealed = unb64(req.payload.as_ref().unwrap().as_str().unwrap()).unwrap();
+        let msg = sealed::open(
+            Kind::Push,
+            &host.id,
+            &id_of(self.sign.verifying_key()),
+            host.sign.verifying_key(),
+            &self.boxk.to_bytes(),
+            &sealed,
+        )
+        .unwrap();
+        (req, serde_json::from_slice(&msg).unwrap())
+    }
+}
+
+struct Fixture {
+    push: PushService,
+    engine: SharedEngine,
+    keys: Arc<HostKeys>,
+    clock: Arc<AtomicU64>,
+    gw: FakeGateway,
+    _dir: tempfile::TempDir,
+}
+
+impl Fixture {
+    async fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = Arc::new(HostKeys::create(dir.path()).unwrap());
+        let mut engine = Engine::new(Config::default(), Store::open_in_memory().unwrap()).unwrap();
+        engine.set_host_keys(keys.clone());
+        let engine: SharedEngine = Arc::new(Mutex::new(engine));
+        let clock = Arc::new(AtomicU64::new(now_secs()));
+        let c = clock.clone();
+        let push = PushService::with_clock(
+            engine.clone(),
+            Some(keys.clone()),
+            Pairing::default(),
+            Arc::new(move || c.load(Ordering::SeqCst)),
+        )
+        .unwrap();
+        Self {
+            push,
+            engine,
+            keys,
+            clock,
+            gw: FakeGateway::start().await,
+            _dir: dir,
+        }
+    }
+
+    fn e(&self) -> MutexGuard<'_, Engine> {
+        self.engine.lock().unwrap()
+    }
+
+    fn now(&self) -> u64 {
+        self.clock.load(Ordering::SeqCst)
+    }
+
+    fn advance(&self, secs: u64) {
+        self.clock.fetch_add(secs, Ordering::SeqCst);
+    }
+
+    fn register(&self) {
+        self.push
+            .set_token(
+                &json!({"token": TOKEN, "env": "sandbox", "topic": TOPIC, "gateway": self.gw.url}),
+            )
+            .unwrap();
+    }
+
+    fn challenge(&self) -> [u8; 32] {
+        let mut c = [0u8; 32];
+        OsRng.fill_bytes(&mut c);
+        c
+    }
+
+    async fn send_challenge(&self, c: &[u8; 32]) {
+        self.push
+            .dispatch(json!({"aps": {"content-available": 1}, "rca": {"v": 1, "bind": {"c": b64(c), "t": self.now()}}}))
+            .await;
+    }
+
+    /// Registers and completes a binding.
+    async fn bound(self) -> Self {
+        self.register();
+        self.push.tick().await;
+        assert_eq!(self.gw.take("/v1/bind").len(), 1);
+        self.send_challenge(&self.challenge()).await;
+        self.push.tick().await;
+        assert_eq!(self.gw.take("/v1/bind/confirm").len(), 1);
+        assert!(matches!(self.push.status(), PushStatus::Bound { .. }));
+        self
+    }
+
+    fn pair(&self, name: &str) -> Device {
+        let d = Device::new(name);
+        self.e().add_device(d.rec.clone()).unwrap();
+        d
+    }
+
+    fn give_address(&self, d: &Device, generation: u64) -> Signed {
+        let a = d.address(&self.keys, "ios", generation, self.now());
+        let acks = self.e().accept_device_addresses(
+            &d.rec.id,
+            &BTreeMap::from([("ios".to_owned(), serde_json::to_value(&a).unwrap())]),
+            self.now(),
+            false,
+        );
+        assert_eq!(acks, vec![("ios".to_owned(), generation)]);
+        a
+    }
+
+    fn host_address(&self, d: &Device) -> Address {
+        let now = self.now();
+        let signed = self.e().host_address_for(&d.rec.id, now).unwrap();
+        Address::open(&signed).unwrap()
+    }
+}
+
+fn signal(t: &str, expires: u64, extra: Value) -> Value {
+    let mut id = [0u8; 16];
+    OsRng.fill_bytes(&mut id);
+    let mut m = json!({"t": t, "id": b64(&id), "expires": expires});
+    for (k, v) in extra.as_object().unwrap() {
+        m[k] = v.clone();
+    }
+    m
+}
+
+fn command(op: Value) -> Value {
+    let mut m =
+        json!({"t": "cmd", "command_id": uuid::Uuid::now_v7().to_string(), "sent_at": now_ms()});
+    for (k, v) in op.as_object().unwrap() {
+        m[k] = v.clone();
+    }
+    m
+}
+
+fn stored(fx: &Fixture, msg: &Value) -> Option<CommandResult> {
+    let id = msg["command_id"].as_str().unwrap();
+    fx.e().stored_result(id)
+}
+
+#[tokio::test]
+async fn binds_the_token_and_renews_the_binding() {
+    let fx = Fixture::new().await;
+    assert_eq!(fx.push.status(), PushStatus::None);
+    fx.register();
+    assert_eq!(fx.push.status(), PushStatus::Binding);
+
+    fx.push.tick().await;
+    let bind = fx.gw.take("/v1/bind");
+    assert_eq!(bind.len(), 1);
+    let owner = b64(&fx.keys.public());
+    assert_eq!(
+        bind[0],
+        json!({"token": TOKEN, "app": "mac", "owner": owner})
+    );
+    // Waiting for the challenge: no second request.
+    fx.push.tick().await;
+    assert!(fx.gw.take("/v1/bind").is_empty());
+
+    let c = fx.challenge();
+    fx.send_challenge(&c).await;
+    fx.push.tick().await;
+    let confirm = fx.gw.take("/v1/bind/confirm");
+    assert_eq!(confirm.len(), 1);
+    let req = &confirm[0];
+    assert_eq!(req["token"], TOKEN);
+    assert_eq!(req["owner"], owner);
+    assert_eq!(req["c"], b64(&c));
+    let sig = unb64(req["sig"].as_str().unwrap()).unwrap();
+    verify(fx.keys.sign.verifying_key(), &confirm_message(&c), &sig).unwrap();
+    let PushStatus::Bound { expires } = fx.push.status() else {
+        panic!("{:?}", fx.push.status())
+    };
+    assert_eq!(expires, fx.now() + BINDING_LIFETIME);
+    fx.push.tick().await;
+    assert!(
+        fx.gw.take("/v1/bind").is_empty(),
+        "a fresh binding needs nothing"
+    );
+
+    // Fewer than 30 days left: a renewal, signed with the current binding.
+    fx.advance(BINDING_LIFETIME - 29 * 86_400);
+    let old = fx.e().stored_binding().unwrap().binding;
+    fx.push.tick().await;
+    let renew = fx.gw.take("/v1/bind");
+    assert_eq!(renew.len(), 1);
+    let r = &renew[0]["renew"];
+    assert_eq!(
+        serde_json::from_value::<Signed>(r["binding"].clone()).unwrap(),
+        old
+    );
+    assert_eq!(r["t"], fx.now());
+    let sig = unb64(r["sig"].as_str().unwrap()).unwrap();
+    verify(
+        fx.keys.sign.verifying_key(),
+        &renew_message(&old.sig, fx.now()).unwrap(),
+        &sig,
+    )
+    .unwrap();
+    assert!(
+        matches!(fx.push.status(), PushStatus::Bound { .. }),
+        "still bound while renewing"
+    );
+    fx.send_challenge(&fx.challenge()).await;
+    fx.push.tick().await;
+    let PushStatus::Bound { expires: renewed } = fx.push.status() else {
+        panic!()
+    };
+    assert_eq!(renewed, fx.now() + BINDING_LIFETIME);
+
+    // A new token needs a new binding.
+    fx.push
+        .set_token(&json!({"token": "ab".repeat(32), "env": "sandbox", "topic": TOPIC, "gateway": fx.gw.url}))
+        .unwrap();
+    assert_eq!(fx.push.status(), PushStatus::Binding);
+    fx.push.tick().await;
+    let bind = fx.gw.take("/v1/bind");
+    assert_eq!(bind.len(), 1);
+    assert!(bind[0].get("renew").is_none());
+}
+
+#[tokio::test]
+async fn failed_binds_back_off() {
+    let fx = Fixture::new().await;
+    fx.gw
+        .answer(|path, _| (path == "/v1/bind").then(|| (500, None, json!({"error": "down"}))));
+    fx.register();
+    fx.push.tick().await;
+    assert_eq!(fx.gw.take("/v1/bind").len(), 1);
+    let PushStatus::Failed { reason } = fx.push.status() else {
+        panic!()
+    };
+    assert!(
+        reason.contains("500") && reason.contains("down"),
+        "{reason}"
+    );
+    fx.push.tick().await;
+    assert!(fx.gw.take("/v1/bind").is_empty(), "backing off");
+    fx.advance(bind_backoff(1));
+    fx.push.tick().await;
+    assert_eq!(fx.gw.take("/v1/bind").len(), 1);
+
+    fx.gw
+        .answer(|path, _| (path == "/v1/bind").then(|| (429, Some(2000), json!({}))));
+    fx.advance(bind_backoff(2));
+    fx.push.tick().await;
+    assert_eq!(fx.gw.take("/v1/bind").len(), 1);
+    fx.advance(1999);
+    fx.push.tick().await;
+    assert!(fx.gw.take("/v1/bind").is_empty(), "Retry-After is honored");
+    fx.advance(1);
+    fx.push.tick().await;
+    assert_eq!(fx.gw.take("/v1/bind").len(), 1);
+}
+
+#[tokio::test]
+async fn host_addresses_are_issued_renewed_and_acknowledged() {
+    let fx = Fixture::new().await.bound().await;
+    let d = fx.pair("phone");
+    fx.push.tick().await;
+    let a = fx.host_address(&d);
+    assert_eq!(a.sender_key().unwrap(), *d.sign.verifying_key());
+    assert_eq!(a.body.purpose, Purpose::Peer);
+    assert_eq!(a.binding.owner, b64(&fx.keys.public()));
+    assert_eq!(a.body.expires, fx.now() + HOST_ADDRESS_LIFETIME);
+    let first = a.body.r#gen;
+    assert_eq!(fx.host_address(&d).body.r#gen, first, "kept while current");
+    assert_eq!(fx.e().host_address_state(&d.rec.id), Some((0, first)));
+
+    // No address for the device yet: nothing is pushed.
+    fx.advance(RESEND_FIRST);
+    fx.push.tick().await;
+    assert!(fx.gw.take("/v1/push").is_empty());
+
+    let ios = fx.give_address(&d, 1);
+    fx.push.tick().await;
+    let pushes = fx.gw.take("/v1/push");
+    assert_eq!(pushes.len(), 1);
+    let (req, msg) = d.open(&fx.keys, &pushes[0]);
+    assert_eq!(pushes[0]["address"], serde_json::to_value(&ios).unwrap());
+    assert_eq!(req.kind, "sealed");
+    assert_eq!(req.urgent, Some(false));
+    assert_eq!(req.from.as_deref(), Some(fx.keys.id_text().as_str()));
+    assert!(req.expires > fx.now() && req.expires <= fx.now() + 600);
+    assert_eq!(msg["t"], "host.address");
+    assert_eq!(
+        Address::open(&serde_json::from_value(msg["push"].clone()).unwrap())
+            .unwrap()
+            .body
+            .r#gen,
+        first
+    );
+    assert_eq!(msg["discovery_key"], b64(&fx.e().discovery_key().unwrap()));
+    assert!(msg["id"].is_string() && msg["expires"].as_u64().unwrap() > fx.now());
+
+    // Sent again with backoff, until acknowledged.
+    fx.push.tick().await;
+    assert!(fx.gw.take("/v1/push").is_empty());
+    fx.advance(resend_backoff(1));
+    fx.push.tick().await;
+    assert_eq!(fx.gw.take("/v1/push").len(), 1);
+    let ack = Command {
+        id: None,
+        command_id: "ack-1".into(),
+        sent_at: now_ms(),
+        op: CommandOp::AddressAck {
+            slot: "mac".into(),
+            generation: first + 5,
+        },
+    };
+    let r = fx.e().device_command("phone", &d.rec.id, &ack);
+    assert_eq!(r.code.as_deref(), Some("bad_request"), "never issued");
+    assert_eq!(fx.e().host_address_state(&d.rec.id), Some((0, first)));
+    let ack = Command {
+        command_id: "ack-2".into(),
+        op: CommandOp::AddressAck {
+            slot: "mac".into(),
+            generation: first,
+        },
+        ..ack
+    };
+    let r = fx.e().device_command("phone", &d.rec.id, &ack);
+    assert!(r.ok, "{r:?}");
+    assert_eq!(fx.e().host_address_state(&d.rec.id), Some((first, first)));
+    fx.advance(RESEND_MAX);
+    fx.push.tick().await;
+    assert!(fx.gw.take("/v1/push").is_empty(), "acknowledged");
+
+    // Less than a third of its lifetime left: a new generation, pending again.
+    fx.advance(HOST_ADDRESS_LIFETIME - HOST_ADDRESS_LIFETIME / 3 - RESEND_MAX + 60);
+    fx.push.tick().await;
+    let renewed = fx.host_address(&d);
+    assert!(renewed.body.r#gen > first);
+    assert_eq!(renewed.body.expires, fx.now() + HOST_ADDRESS_LIFETIME);
+    assert_eq!(fx.e().pending_host_addresses(fx.now()).len(), 1);
+
+    // A new binding: a new address.
+    let owner = b64(&fx.keys.public());
+    let now = fx.now();
+    fx.e()
+        .set_binding(&StoredBinding {
+            gateway: fx.gw.url.clone(),
+            binding: binding(TOKEN, "mac", &owner, now),
+        })
+        .unwrap();
+    fx.push.tick().await;
+    assert!(fx.host_address(&d).body.r#gen > renewed.body.r#gen);
+
+    // Revoking another device replaces the discovery key: a new address carries it.
+    let other = fx.pair("pad");
+    fx.push.tick().await;
+    let before = fx.host_address(&d).body.r#gen;
+    fx.e().revoke_device("pad").unwrap();
+    assert_eq!(fx.e().host_address_state(&other.rec.id), None, "dropped");
+    fx.push.tick().await;
+    assert!(fx.host_address(&d).body.r#gen > before);
+}
+
+#[tokio::test]
+async fn device_addresses_keep_the_highest_generation() {
+    let fx = Fixture::new().await;
+    let d = fx.pair("phone");
+    let now = fx.now();
+    let accept = |a: &Signed, slot: &str| {
+        fx.e().accept_device_addresses(
+            &d.rec.id,
+            &BTreeMap::from([(slot.to_owned(), serde_json::to_value(a).unwrap())]),
+            now,
+            false,
+        )
+    };
+    let ios = |g| d.address(&fx.keys, "ios", g, now);
+    assert_eq!(accept(&ios(2), "ios"), vec![("ios".into(), 2)]);
+    assert!(accept(&ios(1), "ios").is_empty(), "an older one is ignored");
+    let held = fx.e().device_address(&d.rec.id, "ios", now).unwrap();
+    assert_eq!(Address::open(&held).unwrap().body.r#gen, 2);
+    assert_eq!(
+        accept(&ios(2), "ios"),
+        vec![("ios".into(), 2)],
+        "the same one is acknowledged again"
+    );
+    assert_eq!(accept(&ios(3), "ios"), vec![("ios".into(), 3)]);
+
+    // Not the device's own for this host: ignored.
+    let other = Device::new("other");
+    assert!(accept(&other.address(&fx.keys, "ios", 9, now), "ios").is_empty());
+    let owner = b64(&pub_bytes(d.sign.verifying_key()));
+    let stranger = SigningKey::random(&mut OsRng);
+    let for_other = Address::issue(
+        &d.sign,
+        binding(TOKEN, "ios", &owner, now),
+        stranger.verifying_key(),
+        Purpose::Peer,
+        9,
+        now + 100,
+    )
+    .unwrap();
+    assert!(accept(&for_other, "ios").is_empty(), "for another sender");
+    let pairing = Address::issue(
+        &d.sign,
+        binding(TOKEN, "ios", &owner, now),
+        fx.keys.sign.verifying_key(),
+        Purpose::Pair,
+        9,
+        now + 100,
+    )
+    .unwrap();
+    assert!(accept(&pairing, "ios").is_empty(), "a pairing address");
+    assert!(
+        accept(&d.address(&fx.keys, "ios-start", 9, now), "ios").is_empty(),
+        "another slot's"
+    );
+    let expired = Address::issue(
+        &d.sign,
+        binding(TOKEN, "ios", &owner, now - 10),
+        fx.keys.sign.verifying_key(),
+        Purpose::Peer,
+        9,
+        now - 1,
+    )
+    .unwrap();
+    assert!(accept(&expired, "ios").is_empty(), "expired");
+    assert!(
+        accept(&ios(9), "ios-liveactivity").is_empty(),
+        "an unknown slot"
+    );
+    let mut forged = ios(9);
+    forged.sig = b64(&[1; 64]);
+    assert!(accept(&forged, "ios").is_empty(), "a bad signature");
+    assert_eq!(
+        Address::open(&fx.e().device_address(&d.rec.id, "ios", now).unwrap())
+            .unwrap()
+            .body
+            .r#gen,
+        3
+    );
+
+    // Over a channel, acknowledged in the result.
+    let start = d.address(&fx.keys, "ios-start", 1, now);
+    let cmd = Command {
+        id: None,
+        command_id: "addr-1".into(),
+        sent_at: now_ms(),
+        op: CommandOp::PushAddresses {
+            addresses: BTreeMap::from([
+                ("ios".into(), serde_json::to_value(ios(4)).unwrap()),
+                ("ios-start".into(), serde_json::to_value(&start).unwrap()),
+            ]),
+        },
+    };
+    let r = fx.e().device_command("phone", &d.rec.id, &cmd);
+    assert!(r.ok, "{r:?}");
+    assert_eq!(
+        r.data.unwrap(),
+        json!({"acks": [{"slot": "ios", "gen": 4}, {"slot": "ios-start", "gen": 1}]})
+    );
+    // Not from a local client.
+    let r = fx.e().command(
+        "dev",
+        &Command {
+            command_id: "addr-2".into(),
+            ..cmd
+        },
+    );
+    assert_eq!(r.code.as_deref(), Some("not_paired"));
+
+    // A pairing brings the device's current addresses, whatever was held before.
+    let acks = fx.e().accept_device_addresses(
+        &d.rec.id,
+        &BTreeMap::from([("ios".to_owned(), serde_json::to_value(ios(1)).unwrap())]),
+        now,
+        true,
+    );
+    assert_eq!(acks, vec![("ios".to_owned(), 1)]);
+    assert_eq!(fx.e().device_address(&d.rec.id, "ios-start", now), None);
+}
+
+#[tokio::test]
+async fn sealed_pushes_are_opened_and_dispatched() {
+    let fx = Fixture::new().await.bound().await;
+    let d = fx.pair("phone");
+    fx.push.tick().await;
+    let now = fx.now();
+
+    // push.addresses: kept, and acknowledged by push to the new address.
+    let ios = d.address(&fx.keys, "ios", 5, now);
+    let msg = signal(
+        "push.addresses",
+        now + 60,
+        json!({"addresses": {"ios": ios}}),
+    );
+    fx.push.dispatch(d.push(&fx.keys, &msg)).await;
+    assert_eq!(
+        fx.e().device_address(&d.rec.id, "ios", now),
+        Some(ios.clone())
+    );
+    let pushes = fx.gw.take("/v1/push");
+    assert_eq!(pushes.len(), 1);
+    assert_eq!(pushes[0]["address"], serde_json::to_value(&ios).unwrap());
+    let (_, ack) = d.open(&fx.keys, &pushes[0]);
+    assert_eq!(
+        (ack["t"].as_str(), ack["slot"].as_str(), ack["gen"].as_u64()),
+        (Some("address.ack"), Some("ios"), Some(5))
+    );
+
+    // address.ack for the host's address.
+    let generation = fx.host_address(&d).body.r#gen;
+    let msg = signal(
+        "address.ack",
+        now + 60,
+        json!({"slot": "mac", "gen": generation}),
+    );
+    fx.push.dispatch(d.push(&fx.keys, &msg)).await;
+    assert_eq!(
+        fx.e().host_address_state(&d.rec.id),
+        Some((generation, generation))
+    );
+
+    // Commands: the same path and de-duplication as channel commands.
+    let stop = command(json!({"op": "turn.stop", "s": "claude:none", "gen": 3}));
+    fx.push.dispatch(d.push(&fx.keys, &stop)).await;
+    assert_eq!(
+        stored(&fx, &stop).unwrap().code.as_deref(),
+        Some("no_session")
+    );
+    let again: Command = match serde_json::from_value(stop.clone()).unwrap() {
+        ClientMessage::Cmd(c) => c,
+        _ => panic!(),
+    };
+    let r = fx.e().device_command("phone", &d.rec.id, &again);
+    assert_eq!(r.code.as_deref(), Some("no_session"), "the stored result");
+    let cases = [
+        (json!({"op": "turn.stop", "s": "claude:x"}), "bad_request"),
+        (
+            json!({"op": "prompt.send", "s": "claude:x", "text": "hi"}),
+            "bad_request",
+        ),
+        (
+            json!({"op": "prompt.send", "s": "claude:x", "text": "hi", "epoch": 1, "after_seq": 2}),
+            "unsupported",
+        ),
+        (
+            json!({"op": "approval.decide", "s": "claude:x", "n": 1, "decision": "allow"}),
+            "bad_request",
+        ),
+        (
+            json!({"op": "approval.decide", "s": "claude:x", "n": 1, "decision": "allow", "digest": "x"}),
+            "unsupported",
+        ),
+        (
+            json!({"op": "liveactivity.token", "activity": "a", "s": "claude:x"}),
+            "unsupported",
+        ),
+        (
+            json!({"op": "session.rc_off", "s": "claude:x"}),
+            "not_allowed",
+        ),
+        (
+            json!({"op": "launch.start", "agent": "claude"}),
+            "not_allowed",
+        ),
+    ];
+    for (op, code) in cases {
+        let m = command(op.clone());
+        fx.push.dispatch(d.push(&fx.keys, &m)).await;
+        assert_eq!(
+            stored(&fx, &m).and_then(|r| r.code).as_deref(),
+            Some(code),
+            "{op}"
+        );
+    }
+    for extreme in [i64::MIN, i64::MAX] {
+        let mut m = command(json!({"op": "turn.stop", "s": "claude:x", "gen": 1}));
+        m["sent_at"] = json!(extreme);
+        fx.push.dispatch(d.push(&fx.keys, &m)).await;
+        assert_eq!(
+            stored(&fx, &m).and_then(|r| r.code).as_deref(),
+            Some("stale")
+        );
+    }
+    let mut old = command(json!({"op": "turn.stop", "s": "claude:x", "gen": 1}));
+    old["sent_at"] = json!(now_ms() - 11 * 60 * 1000);
+    fx.push.dispatch(d.push(&fx.keys, &old)).await;
+    assert_eq!(
+        stored(&fx, &old).and_then(|r| r.code).as_deref(),
+        Some("stale")
+    );
+
+    // M6 offers and unknown types are ignored; so is anything malformed.
+    fx.push
+        .dispatch(d.push(&fx.keys, &signal("rtc.offer", now + 60, json!({}))))
+        .await;
+    fx.push
+        .dispatch(d.push(&fx.keys, &json!({"t": "other"})))
+        .await;
+    fx.push.dispatch(d.push(&fx.keys, &json!([1, 2]))).await;
+    for junk in [
+        json!({}),
+        json!({"rca": "x"}),
+        json!({"rca": {"v": 2, "f": d.rec.id, "s": "AA"}}),
+        json!({"rca": {"v": 1, "f": d.rec.id, "s": "!!"}}),
+        json!({"rca": {"v": 1, "f": d.rec.id, "s": b64(&[0; 200])}}),
+        json!({"rca": {"v": 1, "f": "not an id", "s": "AA"}}),
+        json!({"rca": {"v": 1, "f": 5, "s": []}}),
+        json!({"rca": {"v": 1, "bind": {"c": "short", "t": "x"}}}),
+        json!({"rca": {"v": 1, "f": d.rec.id, "s": "A".repeat(MAX_SEALED_TEXT + 1)}}),
+    ] {
+        fx.push.dispatch(junk).await;
+    }
+    // Sealed by the device, but to another host.
+    let elsewhere = tempfile::tempdir().unwrap();
+    let other_host = HostKeys::create(elsewhere.path()).unwrap();
+    let misdirected = d.push(
+        &other_host,
+        &signal(
+            "push.addresses",
+            now + 60,
+            json!({"addresses": {"ios": d.address(&fx.keys, "ios", 50, now)}}),
+        ),
+    );
+    fx.push.dispatch(misdirected).await;
+    assert_eq!(
+        Address::open(&fx.e().device_address(&d.rec.id, "ios", now).unwrap())
+            .unwrap()
+            .body
+            .r#gen,
+        5
+    );
+    assert!(fx.gw.take("/v1/push").is_empty());
+}
+
+#[tokio::test]
+async fn replayed_and_expired_signals_are_dropped() {
+    let fx = Fixture::new().await.bound().await;
+    let d = fx.pair("phone");
+    let now = fx.now();
+    fx.give_address(&d, 1);
+    let msg = signal(
+        "push.addresses",
+        now + 60,
+        json!({"addresses": {"ios": d.address(&fx.keys, "ios", 2, now)}}),
+    );
+    let push = d.push(&fx.keys, &msg);
+    fx.push.dispatch(push.clone()).await;
+    assert_eq!(fx.gw.take("/v1/push").len(), 1, "acknowledged");
+    fx.push.dispatch(push.clone()).await;
+    assert!(fx.gw.take("/v1/push").is_empty(), "a replay is dropped");
+    // The same message sealed anew is still a replay: the id is inside.
+    fx.push.dispatch(d.push(&fx.keys, &msg)).await;
+    assert!(fx.gw.take("/v1/push").is_empty());
+
+    let late = signal(
+        "push.addresses",
+        now,
+        json!({"addresses": {"ios": d.address(&fx.keys, "ios", 3, now)}}),
+    );
+    fx.push.dispatch(d.push(&fx.keys, &late)).await;
+    let far = signal(
+        "push.addresses",
+        now + 3600,
+        json!({"addresses": {"ios": d.address(&fx.keys, "ios", 3, now)}}),
+    );
+    fx.push.dispatch(d.push(&fx.keys, &far)).await;
+    let bare =
+        json!({"t": "push.addresses", "addresses": {"ios": d.address(&fx.keys, "ios", 3, now)}});
+    fx.push.dispatch(d.push(&fx.keys, &bare)).await;
+    assert!(fx.gw.take("/v1/push").is_empty());
+    assert_eq!(
+        Address::open(&fx.e().device_address(&d.rec.id, "ios", now).unwrap())
+            .unwrap()
+            .body
+            .r#gen,
+        2
+    );
+}
+
+#[tokio::test]
+async fn revoked_devices_are_ignored() {
+    let fx = Fixture::new().await.bound().await;
+    let d = fx.pair("phone");
+    fx.give_address(&d, 1);
+    fx.push.tick().await;
+    assert!(fx.e().host_address_state(&d.rec.id).is_some());
+    fx.e().revoke_device("phone").unwrap();
+    let now = fx.now();
+    assert_eq!(fx.e().host_address_state(&d.rec.id), None);
+    assert_eq!(fx.e().device_address(&d.rec.id, "ios", now), None);
+
+    let addresses = signal(
+        "push.addresses",
+        now + 60,
+        json!({"addresses": {"ios": d.address(&fx.keys, "ios", 2, now)}}),
+    );
+    fx.push.dispatch(d.push(&fx.keys, &addresses)).await;
+    let stop = command(json!({"op": "turn.stop", "s": "claude:x", "gen": 1}));
+    fx.push.dispatch(d.push(&fx.keys, &stop)).await;
+    assert!(stored(&fx, &stop).is_none(), "nothing ran");
+    assert_eq!(fx.e().device_address(&d.rec.id, "ios", now), None);
+    fx.advance(RESEND_MAX);
+    fx.push.tick().await;
+    assert!(fx.gw.take("/v1/push").is_empty());
+
+    // A device that was never paired.
+    let stranger = Device::new("stranger");
+    fx.push.dispatch(stranger.push(&fx.keys, &stop)).await;
+    assert!(stored(&fx, &stop).is_none());
+}
+
+#[tokio::test]
+async fn a_gone_address_is_dropped_and_a_newer_one_used() {
+    let fx = Fixture::new().await.bound().await;
+    let d = fx.pair("phone");
+    fx.push.tick().await;
+    let first = fx.give_address(&d, 1);
+    fx.gw.answer(|path, _| {
+        (path == "/v1/push").then(|| (410, None, json!({"error": "Unregistered"})))
+    });
+    fx.advance(RESEND_FIRST);
+    fx.push.tick().await;
+    assert_eq!(fx.gw.take("/v1/push").len(), 1);
+    let now = fx.now();
+    assert_eq!(
+        fx.e().device_address(&d.rec.id, "ios", now),
+        None,
+        "not used again"
+    );
+    fx.advance(RESEND_MAX);
+    fx.push.tick().await;
+    assert!(fx.gw.take("/v1/push").is_empty());
+    // The same generation again doesn't revive it.
+    let acks = fx.e().accept_device_addresses(
+        &d.rec.id,
+        &BTreeMap::from([("ios".to_owned(), serde_json::to_value(&first).unwrap())]),
+        fx.now(),
+        false,
+    );
+    assert_eq!(acks, vec![("ios".to_owned(), 1)]);
+    assert_eq!(fx.e().device_address(&d.rec.id, "ios", fx.now()), None);
+
+    *fx.gw.respond.lock().unwrap() = None;
+    let second = fx.give_address(&d, 2);
+    fx.push.tick().await;
+    let pushes = fx.gw.take("/v1/push");
+    assert_eq!(pushes.len(), 1);
+    assert_eq!(pushes[0]["address"], serde_json::to_value(&second).unwrap());
+}
+
+#[tokio::test]
+async fn a_rate_limited_push_waits() {
+    let fx = Fixture::new().await.bound().await;
+    let d = fx.pair("phone");
+    fx.push.tick().await;
+    fx.give_address(&d, 1);
+    fx.gw
+        .answer(|path, _| (path == "/v1/push").then(|| (429, Some(900), json!({}))));
+    fx.advance(RESEND_FIRST);
+    fx.push.tick().await;
+    assert_eq!(fx.gw.take("/v1/push").len(), 1);
+    fx.advance(899);
+    fx.push.tick().await;
+    assert!(fx.gw.take("/v1/push").is_empty());
+    fx.advance(1);
+    fx.push.tick().await;
+    assert_eq!(fx.gw.take("/v1/push").len(), 1);
+    assert!(
+        fx.e().device_address(&d.rec.id, "ios", fx.now()).is_some(),
+        "kept"
+    );
+}
+
+#[tokio::test]
+async fn pushes_over_budget_are_not_sent() {
+    let fx = Fixture::new().await.bound().await;
+    let d = fx.pair("phone");
+    fx.give_address(&d, 1);
+    let big = json!({"t": "host.address", "pad": "x".repeat(4000)});
+    assert!(matches!(
+        fx.push.send_to_device(&d.rec, &big).await,
+        Err(SendFailure::TooLarge)
+    ));
+    assert!(fx.gw.take("/v1/push").is_empty());
+    let small = json!({"t": "host.address", "pad": "x"});
+    fx.push.send_to_device(&d.rec, &small).await.unwrap();
+    let pushes = fx.gw.take("/v1/push");
+    assert!(serde_json::to_vec(&pushes[0]).unwrap().len() <= MAX_REQUEST);
+}
+
+#[tokio::test]
+async fn a_pairing_address_needs_a_binding() {
+    let fx = Fixture::new().await;
+    let ticket = [3u8; 32];
+    assert!(
+        fx.push
+            .pairing_address(&ticket, Duration::from_secs(300))
+            .is_none()
+    );
+    let fx = fx.bound().await;
+    let signed = fx
+        .push
+        .pairing_address(&ticket, Duration::from_secs(300))
+        .unwrap();
+    let a = Address::open(&signed).unwrap();
+    assert_eq!(a.body.purpose, Purpose::Pair);
+    assert_eq!(
+        a.sender_key().unwrap(),
+        *pair_push_key(&ticket).verifying_key()
+    );
+    assert_eq!(a.body.expires, fx.now() + 300);
+    let next = Address::open(
+        &fx.push
+            .pairing_address(&ticket, Duration::from_secs(300))
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        next.body.r#gen > a.body.r#gen,
+        "one counter for every address"
+    );
+}
+
+#[test]
+fn token_arguments_are_checked() {
+    let ok = parse_token(&json!({"token": TOKEN, "env": "production", "topic": TOPIC, "gateway": "https://gw.example/"})).unwrap();
+    assert_eq!(ok.gateway.as_deref(), Some("https://gw.example"));
+    let none = parse_token(&json!({"env": "sandbox", "topic": TOPIC})).unwrap();
+    assert!(none.token.is_none() && none.gateway.is_none());
+    for bad in [
+        json!({"token": TOKEN.to_uppercase(), "env": "sandbox", "topic": TOPIC}),
+        json!({"token": "abc", "env": "sandbox", "topic": TOPIC}),
+        json!({"token": 5, "env": "sandbox", "topic": TOPIC}),
+        json!({"token": TOKEN, "env": "staging", "topic": TOPIC}),
+        json!({"token": TOKEN, "env": "sandbox", "topic": "a b"}),
+        json!({"token": TOKEN, "env": "sandbox", "topic": TOPIC, "gateway": "http://gw.example"}),
+    ] {
+        assert!(parse_token(&bad).is_err(), "{bad}");
+    }
+}
+
+/// A channel as the application protocol sees it.
+struct TestIo {
+    rx: tokio::sync::mpsc::Receiver<String>,
+    tx: tokio::sync::mpsc::Sender<rca_proto::ServerMessage>,
+}
+
+impl crate::control::ClientIo for TestIo {
+    async fn recv(&mut self) -> anyhow::Result<Option<String>> {
+        Ok(self.rx.recv().await)
+    }
+
+    async fn send(&mut self, msg: &rca_proto::ServerMessage) -> anyhow::Result<()> {
+        self.tx
+            .send(msg.clone())
+            .await
+            .map_err(|_| anyhow::anyhow!("gone"))
+    }
+}
+
+#[tokio::test]
+async fn a_channel_carries_the_host_address_until_acknowledged() {
+    use rca_proto::ServerMessage;
+    let fx = Fixture::new().await.bound().await;
+    let d = fx.pair("phone");
+    let (in_tx, in_rx) = tokio::sync::mpsc::channel(16);
+    let (out_tx, mut out) = tokio::sync::mpsc::channel(64);
+    let client = crate::control::Client::device("phone".into(), d.rec.id.clone(), d.rec.added_at);
+    tokio::spawn(crate::control::serve_client(
+        fx.engine.clone(),
+        client,
+        TestIo {
+            rx: in_rx,
+            tx: out_tx,
+        },
+    ));
+    in_tx
+        .send(json!({"t": "hello", "app": {"version": "test"}, "clock": now_ms()}).to_string())
+        .await
+        .unwrap();
+    let Some(ServerMessage::Welcome(w)) = out.recv().await else {
+        panic!("expected welcome")
+    };
+    let a = Address::open(&w.host.push.expect("host.push")).unwrap();
+    assert_eq!(a.sender_key().unwrap(), *d.sign.verifying_key());
+    assert!(w.host.discovery_key.is_some());
+    assert!(matches!(out.recv().await, Some(ServerMessage::CaughtUp)));
+
+    let ack = json!({"t": "cmd", "command_id": "a1", "sent_at": now_ms(), "op": "address.ack", "slot": "mac", "gen": a.body.r#gen});
+    in_tx.send(ack.to_string()).await.unwrap();
+    let Some(ServerMessage::Result(r)) = out.recv().await else {
+        panic!()
+    };
+    assert!(r.ok, "{r:?}");
+    assert_eq!(
+        fx.e().host_address_state(&d.rec.id),
+        Some((a.body.r#gen, a.body.r#gen))
+    );
+
+    // A new binding: the open channel gets the new address, and only that.
+    let owner = b64(&fx.keys.public());
+    let now = fx.now();
+    fx.e()
+        .set_binding(&StoredBinding {
+            gateway: fx.gw.url.clone(),
+            binding: binding(TOKEN, "mac", &owner, now + 1),
+        })
+        .unwrap();
+    fx.push.tick().await;
+    let Some(ServerMessage::Host(update)) = out.recv().await else {
+        panic!("expected a host update")
+    };
+    assert!(update.discovery_key.is_none(), "unchanged");
+    let next = Address::open(&update.push.unwrap()).unwrap();
+    assert!(next.body.r#gen > a.body.r#gen);
+}
+
+#[tokio::test]
+async fn outdated_or_odd_challenges_are_not_confirmed() {
+    let fx = Fixture::new().await;
+    fx.register();
+    fx.push.tick().await;
+    fx.gw.take("/v1/bind");
+    let c = b64(&fx.challenge());
+    for t in [u64::MAX, 0, fx.now() - CHALLENGE_MAX_AGE, fx.now() + 3600] {
+        fx.push
+            .dispatch(json!({"rca": {"v": 1, "bind": {"c": c, "t": t}}}))
+            .await;
+        fx.push.tick().await;
+    }
+    assert!(fx.gw.take("/v1/bind/confirm").is_empty());
+    assert_eq!(fx.push.status(), PushStatus::Binding);
+}
+
+#[tokio::test]
+async fn results_of_sealed_commands_reach_the_next_channel() {
+    use rca_proto::ServerMessage;
+    let fx = Fixture::new().await.bound().await;
+    let d = fx.pair("phone");
+    fx.push.tick().await;
+    let stop = command(json!({"op": "turn.stop", "s": "claude:none", "gen": 3}));
+    fx.push.dispatch(d.push(&fx.keys, &stop)).await;
+    let command_id = stop["command_id"].as_str().unwrap().to_owned();
+
+    let (in_tx, in_rx) = tokio::sync::mpsc::channel(16);
+    let (out_tx, mut out) = tokio::sync::mpsc::channel(64);
+    let client = crate::control::Client::device("phone".into(), d.rec.id.clone(), d.rec.added_at);
+    tokio::spawn(crate::control::serve_client(
+        fx.engine.clone(),
+        client,
+        TestIo {
+            rx: in_rx,
+            tx: out_tx,
+        },
+    ));
+    in_tx
+        .send(json!({"t": "hello", "app": {"version": "test"}, "clock": now_ms()}).to_string())
+        .await
+        .unwrap();
+    assert!(matches!(out.recv().await, Some(ServerMessage::Welcome(_))));
+    assert!(matches!(out.recv().await, Some(ServerMessage::CaughtUp)));
+    let Some(ServerMessage::Result(r)) = out.recv().await else {
+        panic!("expected the result")
+    };
+    assert_eq!(r.command_id, command_id);
+    assert_eq!(r.code.as_deref(), Some("no_session"));
+    assert!(fx.e().sealed_results(&d.rec.id).is_empty(), "sent once");
+}

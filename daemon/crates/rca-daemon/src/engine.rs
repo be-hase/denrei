@@ -238,6 +238,10 @@ pub struct Engine {
     store_failed: bool,
     /// Set at shutdown: nothing is written after it.
     stopped: bool,
+    /// Signs the push addresses the host issues; absent before `rca init`.
+    host_keys: Option<std::sync::Arc<crate::keys::HostKeys>>,
+    /// Bumped when the push state changed (see `push.rs`).
+    push_changes: tokio::sync::watch::Sender<u64>,
 }
 
 fn s_str<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
@@ -390,6 +394,8 @@ impl Engine {
             clients: 0,
             store_failed: false,
             stopped: false,
+            host_keys: None,
+            push_changes: tokio::sync::watch::Sender::new(0),
         };
         engine.recover()?;
         engine.recover_enrollment()?;
@@ -1866,7 +1872,98 @@ impl Engine {
 
     // ---------------------------------------------------------------- device commands
 
+    /// A command from a client that isn't a paired device (the local development client).
     pub fn command(&mut self, device: &str, cmd: &Command) -> CommandResult {
+        self.run_command(device, None, cmd, None)
+    }
+
+    /// A command from a paired device's channel. `name` is shown in events.
+    pub fn device_command(&mut self, name: &str, device_id: &str, cmd: &Command) -> CommandResult {
+        self.run_command(name, Some(device_id), cmd, None)
+    }
+
+    /// A command from a sealed push (docs/spec/05-protocol.md#sealed-one-shot-messages):
+    /// the same de-duplication and path as a channel command, for the commands a sealed
+    /// message may carry, bound to what the user saw. `now_ms` is the receive time.
+    pub fn sealed_command(
+        &mut self,
+        device: &crate::store::DeviceRec,
+        cmd: &Command,
+        now_ms: i64,
+    ) -> CommandResult {
+        let refusal = sealed_refusal(cmd, now_ms);
+        let result = self.run_command(&device.name, Some(&device.id), cmd, refusal);
+        self.keep_sealed_result(&device.id, &result);
+        result
+    }
+
+    /// The device's next channel gets the result (see `sealed_results`).
+    fn keep_sealed_result(&mut self, device_id: &str, result: &CommandResult) {
+        if self.stopped || self.store_failed || result.command_id.is_empty() {
+            return;
+        }
+        let json = serde_json::to_string(result).unwrap_or_default();
+        if let Err(e) = self
+            .store
+            .put_sealed_result(device_id, &result.command_id, &json)
+        {
+            tracing::warn!(error = %e, "cannot keep a command result");
+        }
+    }
+
+    /// Results of the device's sealed commands that no channel has carried yet.
+    pub fn sealed_results(&self, device_id: &str) -> Vec<CommandResult> {
+        self.store
+            .sealed_results(device_id)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(_, json)| serde_json::from_str(&json).ok())
+            .collect()
+    }
+
+    /// A channel carried the result.
+    pub fn sealed_result_sent(&mut self, command_id: &str) {
+        if self.stopped {
+            return;
+        }
+        if let Err(e) = self.store.drop_sealed_result(command_id) {
+            tracing::warn!(error = %e, "cannot forget a command result");
+        }
+    }
+
+    /// Stores and returns `result` for a sealed command that couldn't be read as one the
+    /// daemon knows (an op it doesn't implement yet), unless `command_id` already has one.
+    pub fn refuse_command(
+        &mut self,
+        device: &crate::store::DeviceRec,
+        command_id: &str,
+        result: CommandResult,
+    ) -> CommandResult {
+        if self.store_failed || self.stopped {
+            return result;
+        }
+        if let Ok(Some(stored)) = self.store.command_result(command_id)
+            && let Ok(r) = serde_json::from_str::<CommandResult>(&stored)
+        {
+            return r;
+        }
+        self.ops.push(StoreOp::CommandSeen {
+            command_id: command_id.to_owned(),
+            device_id: device.name.clone(),
+            result_json: serde_json::to_string(&result).unwrap_or_default(),
+        });
+        self.commit();
+        self.keep_sealed_result(&device.id, &result);
+        result
+    }
+
+    fn run_command(
+        &mut self,
+        device: &str,
+        device_id: Option<&str>,
+        cmd: &Command,
+        refusal: Option<CommandResult>,
+    ) -> CommandResult {
         let storage_error = |cmd: &Command| {
             let mut r = CommandResult::err(
                 &cmd.command_id,
@@ -1895,7 +1992,10 @@ impl Engine {
         if self.stopped {
             return storage_error(cmd);
         }
-        let mut result = self.command_inner(device, cmd);
+        let mut result = match refusal {
+            Some(r) => r,
+            None => self.command_inner(device, device_id, cmd),
+        };
         result.command_id = cmd.command_id.clone();
         self.ops.push(StoreOp::CommandSeen {
             command_id: cmd.command_id.clone(),
@@ -1910,6 +2010,12 @@ impl Engine {
         }
         result.id = cmd.id.clone();
         result
+    }
+
+    /// The result stored for a command, if it ran.
+    pub fn stored_result(&self, command_id: &str) -> Option<CommandResult> {
+        let text = self.store.command_result(command_id).ok()??;
+        serde_json::from_str(&text).ok()
     }
 
     /// Writes what is pending and stops writing, before the startup lock is released.
@@ -1936,7 +2042,7 @@ impl Engine {
             return err("unsynced", "checking session state, try again in a moment");
         }
         let now = now_ms();
-        if now - sent_at > self.cfg.stale_threshold.as_millis() as i64 {
+        if now.saturating_sub(sent_at) > self.cfg.stale_threshold.as_millis() as i64 {
             return err("stale", "this command was sent too long ago");
         }
         if sent_at < s.rec.rc_epoch_at {
@@ -1948,14 +2054,30 @@ impl Engine {
         Ok(())
     }
 
-    fn command_inner(&mut self, device: &str, cmd: &Command) -> CommandResult {
+    fn command_inner(
+        &mut self,
+        device: &str,
+        device_id: Option<&str>,
+        cmd: &Command,
+    ) -> CommandResult {
         let id = &cmd.command_id;
         match &cmd.op {
             CommandOp::PromptSend {
                 s: sid,
                 text,
                 attachments,
+                epoch,
+                after_seq,
             } => {
+                if epoch.is_some() || after_seq.is_some() {
+                    // Binding a reply to the event it answers isn't implemented yet: refused
+                    // rather than accepted without the check.
+                    return CommandResult::err(
+                        id,
+                        "unsupported",
+                        "replies bound to an rc epoch and event are not supported yet",
+                    );
+                }
                 if let Err(r) = self.check_live(sid, cmd.sent_at) {
                     self.reject_prompt(sid, id, &r);
                     return r;
@@ -2026,15 +2148,34 @@ impl Engine {
                 n,
                 decision,
                 reason,
+                digest,
             } => {
+                if digest.is_some() {
+                    // Approval digests aren't computed yet: a decision bound to one is
+                    // refused rather than accepted unchecked.
+                    return CommandResult::err(
+                        id,
+                        "unsupported",
+                        "decisions bound to an input digest are not supported yet",
+                    );
+                }
                 if let Err(r) = self.check_live(sid, cmd.sent_at) {
                     return r;
                 }
                 self.decide(device, sid, *n, *decision, reason.clone(), id)
             }
-            CommandOp::TurnStop { s: sid } => {
+            CommandOp::TurnStop { s: sid, generation } => {
                 if let Err(r) = self.check_live(sid, cmd.sent_at) {
                     return r;
+                }
+                if let Some(g) = generation
+                    && self.sessions[sid].rec.turn_gen != *g
+                {
+                    return CommandResult::err(
+                        id,
+                        "old_turn",
+                        "the turn this stop was meant for has ended",
+                    );
                 }
                 self.stop_turn(device, sid, id)
             }
@@ -2064,6 +2205,40 @@ impl Engine {
                 s.rec.label = (!label.is_empty()).then(|| truncate_chars(label, 64));
                 self.dirty.insert(sid.clone());
                 CommandResult::ok(id, None)
+            }
+            CommandOp::PushAddresses { addresses } => {
+                let Some(device_id) = device_id else {
+                    return CommandResult::err(
+                        id,
+                        "not_paired",
+                        "only paired devices have push addresses",
+                    );
+                };
+                let acks = self.accept_device_addresses(
+                    device_id,
+                    addresses,
+                    crate::util::now_secs(),
+                    false,
+                );
+                let mut r = CommandResult::ok(id, None);
+                r.data = Some(json!({"acks": acks
+                    .iter()
+                    .map(|(slot, g)| json!({"slot": slot, "gen": g}))
+                    .collect::<Vec<_>>()}));
+                r
+            }
+            CommandOp::AddressAck { slot, generation } => {
+                let Some(device_id) = device_id else {
+                    return CommandResult::err(
+                        id,
+                        "not_paired",
+                        "only paired devices have push addresses",
+                    );
+                };
+                match self.host_address_acked(device_id, slot, *generation) {
+                    Ok(()) => CommandResult::ok(id, None),
+                    Err(e) => CommandResult::err(id, "bad_request", format!("{e:#}")),
+                }
             }
         }
     }
@@ -2337,6 +2512,7 @@ impl Engine {
             host: HostInfo {
                 name: self.cfg.host_name.clone(),
                 version: env!("CARGO_PKG_VERSION").to_owned(),
+                push: None,
                 discovery_key: None,
             },
             clock: now_ms(),
@@ -2454,8 +2630,63 @@ impl Engine {
     }
 }
 
+/// Why a command from a sealed push is refused before it runs, if it is: only the commands
+/// docs/spec/05-protocol.md#sealed-one-shot-messages allows, with the fields that bind them
+/// to what the user saw, sent within the last 10 minutes.
+fn sealed_refusal(cmd: &Command, now_ms: i64) -> Option<CommandResult> {
+    let id = &cmd.command_id;
+    let refuse = |code: &str, msg: &str| Some(CommandResult::err(id, code, msg));
+    const WINDOW_MS: i64 = 10 * 60 * 1000;
+    const SKEW_MS: i64 = 60 * 1000;
+    if now_ms.saturating_sub(cmd.sent_at) > WINDOW_MS
+        || cmd.sent_at.saturating_sub(now_ms) > SKEW_MS
+    {
+        return refuse("stale", "this command was sent too long ago");
+    }
+    match &cmd.op {
+        CommandOp::TurnStop { generation, .. } => {
+            if generation.is_none() {
+                return refuse("bad_request", "a stop sent as a push names its turn (gen)");
+            }
+            None
+        }
+        CommandOp::PromptSend {
+            attachments,
+            epoch,
+            after_seq,
+            ..
+        } => {
+            if !attachments.is_empty() || epoch.is_none() || after_seq.is_none() {
+                return refuse(
+                    "bad_request",
+                    "a reply sent as a push has no attachments and names its epoch and event",
+                );
+            }
+            refuse(
+                "unsupported",
+                "replies sent as a push are not supported yet; send it from the app",
+            )
+        }
+        CommandOp::ApprovalDecide { digest, .. } => {
+            if digest.is_none() {
+                return refuse("bad_request", "a decision sent as a push names its digest");
+            }
+            refuse(
+                "unsupported",
+                "decisions sent as a push are not supported yet; answer in the app",
+            )
+        }
+        _ => refuse("not_allowed", "this command can't be sent as a push"),
+    }
+}
+
 mod devices;
 pub use devices::check_device_name;
+mod push;
+pub use push::{
+    DEVICE_SLOTS, HOST_ADDRESS_LIFETIME, HOST_SLOT, MAC_APP, PendingAddress, PushToken,
+    StoredBinding,
+};
 
 #[cfg(test)]
 mod tests;

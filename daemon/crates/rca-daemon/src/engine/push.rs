@@ -1,0 +1,506 @@
+//! The host's push state: the Mac app's APNs token and binding, the push addresses the host
+//! issues to devices, and the ones devices give it (docs/spec/04-transport.md#push-addresses).
+//!
+//! Times here are Unix seconds, as in bindings and addresses.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+
+use p256::ecdsa::VerifyingKey;
+use rca_proto::ids::{b64, parse_pub};
+use rca_proto::push::{Address, BindingBody, Purpose, Signed};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::Engine;
+use crate::keys::HostKeys;
+use crate::store::{DeviceAddressRec, DeviceRec, HostAddressRec};
+
+const PUSH_TOKEN: &str = "push_token";
+const PUSH_BINDING: &str = "push_binding";
+/// The host-wide counter of issued addresses: the last `gen` used.
+const PUSH_GEN: &str = "push_gen";
+
+/// How long the Mac app's address for a device is valid, at most (its binding may end
+/// sooner).
+pub const HOST_ADDRESS_LIFETIME: u64 = 30 * 86_400;
+/// The slots of device addresses the host keeps: the app, and its Live Activity
+/// push-to-start token.
+pub const DEVICE_SLOTS: &[&str] = &["ios", "ios-start"];
+/// The slot of the Mac app's addresses, as devices name it in `address.ack`.
+pub const HOST_SLOT: &str = "mac";
+/// The binding `app` of the Mac app.
+pub const MAC_APP: &str = "mac";
+/// Most addresses taken from one message.
+const MAX_ADDRESSES: usize = 8;
+/// Longest signed address accepted, in bytes of `body`.
+const MAX_ADDRESS_BODY: usize = 6 * 1024;
+
+/// What the Mac app said about its APNs registration (`push_token`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PushToken {
+    /// Lowercase hex; `None` when registration failed.
+    pub token: Option<String>,
+    /// `sandbox` or `production`.
+    pub env: String,
+    /// The Mac app's bundle ID.
+    pub topic: String,
+    /// The build's gateway URL.
+    pub gateway: Option<String>,
+}
+
+/// The binding as received, and the gateway that issued it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoredBinding {
+    pub gateway: String,
+    pub binding: Signed,
+}
+
+/// A host address its device hasn't acknowledged yet.
+#[derive(Debug, Clone)]
+pub struct PendingAddress {
+    pub device: DeviceRec,
+    pub address: Signed,
+    pub generation: u64,
+    pub issued_at: u64,
+    /// The device's app address, when it has a usable one.
+    pub ios: Option<Signed>,
+}
+
+/// Whether the address in `rec` must be replaced: it was issued with another binding or
+/// discovery key, or less than a third of its lifetime is left and a new one would last
+/// longer (a binding near its end caps both).
+fn needs_reissue(
+    rec: &HostAddressRec,
+    binding_sig: &str,
+    discovery_key: &str,
+    now: u64,
+    binding_expires: u64,
+) -> bool {
+    if rec.binding_sig != binding_sig || rec.discovery_key != discovery_key || now >= rec.expires {
+        return true;
+    }
+    let life = rec.expires.saturating_sub(rec.issued_at);
+    let left = rec.expires - now;
+    left.saturating_mul(3) < life
+        && (now + HOST_ADDRESS_LIFETIME).min(binding_expires) > rec.expires
+}
+
+impl Engine {
+    /// The host's keys, which sign the addresses it issues. Without them there are none.
+    pub fn set_host_keys(&mut self, keys: Arc<HostKeys>) {
+        self.host_keys = Some(keys);
+    }
+
+    /// Changes when the token, the binding or any address changed, or an
+    /// acknowledgement came in.
+    pub fn watch_push(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.push_changes.subscribe()
+    }
+
+    /// Nothing is written after shutdown: another daemon may own the database by then.
+    fn push_writable(&self) -> bool {
+        !self.stopped
+    }
+
+    fn push_changed(&self) {
+        self.push_changes.send_modify(|g| *g += 1);
+    }
+
+    fn meta_json<T: serde::de::DeserializeOwned>(&self, key: &str) -> Option<T> {
+        let text = self.store.meta(key).ok()??;
+        serde_json::from_str(&text).ok()
+    }
+
+    pub fn push_token(&self) -> Option<PushToken> {
+        self.meta_json(PUSH_TOKEN)
+    }
+
+    /// Keeps the Mac app's registration. Returns whether it changed.
+    pub fn set_push_token(&mut self, token: &PushToken) -> anyhow::Result<bool> {
+        if self.push_token().as_ref() == Some(token) {
+            return Ok(false);
+        }
+        anyhow::ensure!(self.push_writable(), "the daemon is stopping");
+        self.store
+            .set_meta(PUSH_TOKEN, &serde_json::to_string(token)?)?;
+        self.push_changed();
+        Ok(true)
+    }
+
+    /// The gateway: `push.gateway` from the config, or the one the Mac app gave.
+    pub fn gateway_url(&self) -> Option<String> {
+        self.cfg
+            .push
+            .gateway
+            .clone()
+            .or_else(|| self.push_token()?.gateway)
+    }
+
+    pub fn stored_binding(&self) -> Option<StoredBinding> {
+        self.meta_json(PUSH_BINDING)
+    }
+
+    pub fn set_binding(&mut self, binding: &StoredBinding) -> anyhow::Result<()> {
+        anyhow::ensure!(self.push_writable(), "the daemon is stopping");
+        self.store
+            .set_meta(PUSH_BINDING, &serde_json::to_string(binding)?)?;
+        self.push_changed();
+        Ok(())
+    }
+
+    fn host_key(&self) -> Option<VerifyingKey> {
+        self.host_keys.as_ref().map(|k| *k.sign.verifying_key())
+    }
+
+    /// The Mac app's owner key in bindings: the host signing key, base64url.
+    pub fn owner_text(&self) -> Option<String> {
+        self.host_keys.as_ref().map(|k| b64(&k.public()))
+    }
+
+    /// Whether `body` binds the Mac app's current token to this host.
+    pub fn binding_fits(&self, body: &BindingBody, token: &PushToken) -> bool {
+        token.token.as_deref() == Some(body.token.as_str())
+            && body.app == MAC_APP
+            && body.env == token.env
+            && body.topic == token.topic
+            && self.owner_text().as_deref() == Some(body.owner.as_str())
+    }
+
+    /// The binding in use: one for the current token, this host and the current gateway,
+    /// not yet expired.
+    pub fn current_binding(&self, now: u64) -> Option<(Signed, BindingBody)> {
+        let token = self.push_token()?;
+        let stored = self.stored_binding()?;
+        if Some(&stored.gateway) != self.gateway_url().as_ref() {
+            return None;
+        }
+        let body: BindingBody = stored.binding.decode().ok()?;
+        (self.binding_fits(&body, &token) && now < body.expires).then_some((stored.binding, body))
+    }
+
+    fn next_gen(&self) -> u64 {
+        self.store
+            .meta(PUSH_GEN)
+            .ok()
+            .flatten()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(0)
+            + 1
+    }
+
+    /// The Mac app's address for a paired device, issued anew when the binding or the
+    /// discovery key changed or it nears its end. `None` without a binding.
+    pub fn host_address_for(&mut self, device_id: &str, now: u64) -> Option<Signed> {
+        self.ensure_host_address(device_id, now).map(|(a, _)| a)
+    }
+
+    /// As [`Self::host_address_for`]; also says whether it was issued now.
+    fn ensure_host_address(&mut self, device_id: &str, now: u64) -> Option<(Signed, bool)> {
+        let (binding, body) = self.current_binding(now)?;
+        let device = self.active_device(device_id)?;
+        let discovery_key = b64(&self.discovery_key().ok()?);
+        let current = match self.store.host_address(device_id) {
+            Ok(c) => c,
+            Err(e) => {
+                tracing::warn!(error = %e, "cannot read push addresses");
+                return None;
+            }
+        };
+        if let Some(rec) = &current
+            && !needs_reissue(rec, &binding.sig, &discovery_key, now, body.expires)
+        {
+            return Some((rec.address.clone(), false));
+        }
+        if !self.push_writable() {
+            return None;
+        }
+        let keys = self.host_keys.clone()?;
+        let sender = parse_pub(&device.sign_key).ok()?;
+        let generation = self.next_gen();
+        let expires = (now + HOST_ADDRESS_LIFETIME).min(body.expires);
+        let address = Address::issue(
+            &keys.sign,
+            binding.clone(),
+            &sender,
+            Purpose::Peer,
+            generation,
+            expires,
+        )
+        .ok()?;
+        let rec = HostAddressRec {
+            device_id: device_id.to_owned(),
+            address: address.clone(),
+            generation,
+            issued_at: now,
+            expires,
+            binding_sig: binding.sig,
+            discovery_key,
+            acked_gen: current.map_or(0, |c| c.acked_gen),
+        };
+        if let Err(e) = self.store.put_host_address(&rec, PUSH_GEN) {
+            tracing::warn!(error = %e, "cannot keep a push address");
+            return None;
+        }
+        tracing::info!(device = device.name, generation, "issued a push address");
+        // Open channels of the device get it at once.
+        self.host_changes.send_modify(|g| *g += 1);
+        self.push_changed();
+        Some((address, true))
+    }
+
+    /// Issues what [`Self::host_address_for`] would, for every paired device. Returns how
+    /// many addresses were issued.
+    pub fn refresh_host_addresses(&mut self, now: u64) -> usize {
+        if self.current_binding(now).is_none() {
+            return 0;
+        }
+        let devices = self.devices().unwrap_or_default();
+        devices
+            .iter()
+            .filter(|d| d.revoked_at.is_none())
+            .filter(|d| matches!(self.ensure_host_address(&d.id, now), Some((_, true))))
+            .count()
+    }
+
+    /// The pairing address for a ticket: its sender is the ticket's pairing push key, and it
+    /// expires with the ticket. `None` without a binding.
+    pub fn pairing_address(
+        &mut self,
+        sender: &VerifyingKey,
+        expires: u64,
+        now: u64,
+    ) -> Option<Signed> {
+        let (binding, _) = self.current_binding(now)?;
+        if !self.push_writable() {
+            return None;
+        }
+        let keys = self.host_keys.clone()?;
+        let generation = self.next_gen();
+        let address = Address::issue(
+            &keys.sign,
+            binding,
+            sender,
+            Purpose::Pair,
+            generation,
+            expires,
+        )
+        .ok()?;
+        if let Err(e) = self.store.set_meta(PUSH_GEN, &generation.to_string()) {
+            tracing::warn!(error = %e, "cannot count a push address");
+            return None;
+        }
+        Some(address)
+    }
+
+    /// A device acknowledged the host's address of `generation`.
+    pub fn host_address_acked(
+        &mut self,
+        device_id: &str,
+        slot: &str,
+        generation: u64,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(slot == HOST_SLOT, "unknown slot");
+        anyhow::ensure!(self.push_writable(), "the daemon is stopping");
+        let Some(rec) = self.store.host_address(device_id)? else {
+            return Ok(());
+        };
+        // A generation that was never issued acknowledges nothing: the current one stays
+        // pending.
+        if generation > rec.generation {
+            anyhow::bail!("no such generation");
+        }
+        if generation > rec.acked_gen {
+            self.store.set_host_acked(device_id, generation)?;
+            self.push_changed();
+        }
+        Ok(())
+    }
+
+    /// The newest generation of the host's address a device has acknowledged, and the one
+    /// it has now.
+    pub fn host_address_state(&self, device_id: &str) -> Option<(u64, u64)> {
+        let rec = self.store.host_address(device_id).ok()??;
+        Some((rec.acked_gen, rec.generation))
+    }
+
+    /// Current host addresses their devices haven't acknowledged.
+    pub fn pending_host_addresses(&self, now: u64) -> Vec<PendingAddress> {
+        let Some((binding, _)) = self.current_binding(now) else {
+            return Vec::new();
+        };
+        let devices: HashMap<String, DeviceRec> = self
+            .devices()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|d| d.revoked_at.is_none() && !self.device_revoked(&d.id))
+            .map(|d| (d.id.clone(), d))
+            .collect();
+        self.store
+            .host_addresses()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|r| {
+                r.acked_gen < r.generation && r.binding_sig == binding.sig && now < r.expires
+            })
+            .filter_map(|r| {
+                let device = devices.get(&r.device_id)?.clone();
+                Some(PendingAddress {
+                    ios: self.device_address(&r.device_id, "ios", now),
+                    device,
+                    address: r.address,
+                    generation: r.generation,
+                    issued_at: r.issued_at,
+                })
+            })
+            .collect()
+    }
+
+    /// Keeps a paired device's push addresses, from `pair` or `push.addresses`. Each must be
+    /// the device's own, for this host, and per slot newer than the one held; others are
+    /// ignored. A pairing (`fresh`) replaces what was held. Returns the slots and
+    /// generations to acknowledge: the new ones and those already held.
+    pub fn accept_device_addresses(
+        &mut self,
+        device_id: &str,
+        addresses: &BTreeMap<String, Value>,
+        now: u64,
+        fresh: bool,
+    ) -> Vec<(String, u64)> {
+        let (Some(device), Some(host)) = (self.active_device(device_id), self.host_key()) else {
+            return Vec::new();
+        };
+        let Ok(owner) = parse_pub(&device.sign_key) else {
+            return Vec::new();
+        };
+        if !self.push_writable() {
+            return Vec::new();
+        }
+        if fresh && let Err(e) = self.store.drop_device_addresses(device_id) {
+            tracing::warn!(error = %e, "cannot replace push addresses");
+            return Vec::new();
+        }
+        let held: HashMap<String, DeviceAddressRec> = self
+            .store
+            .device_addresses(device_id)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|a| (a.slot.clone(), a))
+            .collect();
+        let mut acks = Vec::new();
+        let mut changed = false;
+        for (slot, raw) in addresses.iter().take(MAX_ADDRESSES) {
+            if !DEVICE_SLOTS.contains(&slot.as_str()) {
+                tracing::debug!("ignored a push address for an unknown slot");
+                continue;
+            }
+            let Ok(signed) = serde_json::from_value::<Signed>(raw.clone()) else {
+                tracing::warn!(device = device.name, "ignored a malformed push address");
+                continue;
+            };
+            if signed.body.len() > MAX_ADDRESS_BODY || signed.sig.len() > 128 {
+                tracing::warn!(device = device.name, "ignored an oversized push address");
+                continue;
+            }
+            let fits = Address::open(&signed).ok().filter(|a| {
+                a.binding.owner_key().ok() == Some(owner)
+                    && a.sender_key().ok() == Some(host)
+                    && a.body.purpose == Purpose::Peer
+                    && a.binding.app == *slot
+                    && a.valid_at(now)
+            });
+            let Some(address) = fits else {
+                tracing::warn!(
+                    device = device.name,
+                    slot,
+                    "ignored a push address that isn't the device's own for this host"
+                );
+                continue;
+            };
+            let generation = address.body.r#gen;
+            match held.get(slot) {
+                Some(h) if h.generation > generation => continue,
+                Some(h) if h.generation == generation => {}
+                _ => {
+                    let rec = DeviceAddressRec {
+                        device_id: device_id.to_owned(),
+                        slot: slot.clone(),
+                        generation,
+                        address: signed,
+                        expires: address.body.expires.min(address.binding.expires),
+                        gone: false,
+                    };
+                    if let Err(e) = self.store.put_device_address(&rec) {
+                        tracing::warn!(error = %e, "cannot keep a push address");
+                        continue;
+                    }
+                    changed = true;
+                }
+            }
+            acks.push((slot.clone(), generation));
+        }
+        if changed {
+            self.push_changed();
+        }
+        acks
+    }
+
+    /// A device's address for `slot` that may be used now.
+    pub fn device_address(&self, device_id: &str, slot: &str, now: u64) -> Option<Signed> {
+        self.store
+            .device_addresses(device_id)
+            .ok()?
+            .into_iter()
+            .find(|a| a.slot == slot && !a.gone && now < a.expires)
+            .map(|a| a.address)
+    }
+
+    /// The gateway answered `410` for `address`: it isn't used again, and a newer one from
+    /// the device replaces it.
+    pub fn device_address_gone(&mut self, device_id: &str, slot: &str, address_sig: &str) {
+        if !self.push_writable() {
+            return;
+        }
+        let Ok(list) = self.store.device_addresses(device_id) else {
+            return;
+        };
+        if let Some(mut rec) = list
+            .into_iter()
+            .find(|a| a.slot == slot && a.address.sig == address_sig)
+        {
+            rec.gone = true;
+            if let Err(e) = self.store.put_device_address(&rec) {
+                tracing::warn!(error = %e, "cannot drop a push address");
+            }
+            self.push_changed();
+        }
+    }
+
+    /// Forgets every push address of and for a device (revoked, or its pairing was taken
+    /// back).
+    pub(super) fn drop_push_state(&mut self, device_id: &str) {
+        if !self.push_writable() {
+            return;
+        }
+        if let Err(e) = self.store.drop_addresses(device_id) {
+            tracing::warn!(error = %e, "cannot drop push addresses");
+        }
+        self.push_changed();
+    }
+
+    /// For `status`: how many devices have the host's current address.
+    pub fn push_address_counts(&self, now: u64) -> (usize, usize) {
+        let pending = self.pending_host_addresses(now).len();
+        let issued = match self.current_binding(now) {
+            Some((b, _)) => self
+                .store
+                .host_addresses()
+                .unwrap_or_default()
+                .iter()
+                .filter(|r| r.binding_sig == b.sig && now < r.expires)
+                .count(),
+            None => 0,
+        };
+        (issued, pending)
+    }
+}

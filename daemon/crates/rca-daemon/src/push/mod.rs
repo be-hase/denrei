@@ -1,0 +1,913 @@
+//! The push side of the Mac app (docs/spec/04-transport.md#push-gateway).
+//!
+//! The Mac app hands the daemon its APNs token and every push it receives. From them the
+//! daemon:
+//! - binds the token at the gateway, and renews the binding before it ends;
+//! - issues push addresses to the paired devices, and resends each new one as a quiet
+//!   sealed push until the device acknowledges it;
+//! - opens sealed pushes from devices: commands, and signaling messages that carry push
+//!   addresses and acknowledgements.
+//!
+//! A worker task does the binding and the resending; it wakes when the push state changes,
+//! and at least hourly. Everything in a received push is untrusted until its seal and
+//! signature check out, and is handled without panicking whatever it holds.
+
+pub mod gateway;
+#[cfg(test)]
+mod tests;
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use rand_core::{OsRng, RngCore};
+use rca_proto::ids::{b64, decode_id, parse_pub, sign, unb64};
+use rca_proto::push::{
+    BindingBody, PushBody, RequestBody, Signed, confirm_message, pair_push_key, renew_message,
+};
+use rca_proto::sealed::{self, Kind};
+use rca_proto::{ClientMessage, CommandResult};
+use serde::Serialize;
+use serde_json::{Value, json};
+use tokio::sync::Notify;
+
+use crate::control::SharedEngine;
+use crate::engine::{Engine, MAC_APP, PushToken, StoredBinding};
+use crate::keys::HostKeys;
+use crate::pairing::Pairing;
+use crate::store::DeviceRec;
+use crate::util::{now_ms, now_secs};
+use gateway::{Gateway, GatewayError};
+
+/// Renew a binding once fewer than this many seconds remain.
+const RENEW_BEFORE: u64 = 30 * 86_400;
+/// How long a bind request waits for its challenge push before it is sent again.
+const CHALLENGE_WAIT: u64 = 300;
+/// A challenge older than this is no longer accepted by the gateway.
+const CHALLENGE_MAX_AGE: u64 = 600;
+/// Bind requests whose challenge never came, before the status reports a failure.
+const CHALLENGE_TRIES: u32 = 3;
+const BIND_BACKOFF_MAX: u64 = 3600;
+/// A new address is first pushed this long after it was issued, so a device with an open
+/// channel can acknowledge it there first.
+const RESEND_FIRST: u64 = 60;
+const RESEND_MAX: u64 = 6 * 3600;
+/// Signaling message ids are remembered this long; messages expire at most this far ahead.
+const SIGNAL_WINDOW: u64 = 600;
+/// Allowed difference between the device's clock and the Mac's.
+const CLOCK_SKEW: u64 = 60;
+/// Most signaling ids remembered at once.
+const MAX_SEEN: usize = 4096;
+/// Expiry of the pushes the host sends, from now: below the gateway's 600 s limit, with
+/// room for clock differences.
+const PUSH_EXPIRES_IN: u64 = 480;
+/// Budgets of a push request (docs/spec/04-transport.md#requests).
+const MAX_REQUEST: usize = 8 * 1024;
+const MAX_APNS_PAYLOAD: usize = 4096;
+/// Longest sealed message (`s`) taken from a received push.
+const MAX_SEALED_TEXT: usize = 8 * 1024;
+/// Hourly at least: renewal checks and address lifetimes.
+const IDLE_WAKE: u64 = 3600;
+
+/// What the Mac app's menu shows about pushes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "lowercase")]
+pub enum PushStatus {
+    /// The Mac app has given no APNs token.
+    None,
+    /// A binding is being made.
+    Binding,
+    /// The token is bound until `expires` (Unix seconds).
+    Bound { expires: u64 },
+    /// There is no binding, and the last attempt failed.
+    Failed { reason: String },
+}
+
+impl std::fmt::Display for PushStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::None => f.write_str("none (the Mac app has not registered for pushes)"),
+            Self::Binding => f.write_str("binding"),
+            Self::Bound { expires } => {
+                match std::time::UNIX_EPOCH.checked_add(Duration::from_secs(*expires)) {
+                    Some(at) if *expires < 253_402_300_800 => {
+                        write!(f, "bound until {}", humantime::format_rfc3339_seconds(at))
+                    }
+                    _ => write!(f, "bound"),
+                }
+            }
+            Self::Failed { reason } => write!(f, "failed: {reason}"),
+        }
+    }
+}
+
+/// Seconds since the Unix epoch; replaceable in tests.
+pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
+
+#[derive(Default)]
+struct State {
+    /// Why the last bind attempt failed, while it matters.
+    failure: Option<String>,
+    /// Bind attempts in a row that ended without a binding.
+    attempts: u32,
+    /// No bind request before this time.
+    next_bind_at: u64,
+    /// When the last bind request was accepted, while its challenge hasn't come.
+    awaiting: Option<u64>,
+    /// A challenge from a push, to confirm: `c` and `t`.
+    challenge: Option<([u8; 32], u64)>,
+    /// The registration the attempts are for: a new one starts over.
+    for_token: Option<PushToken>,
+    /// Per device, the resending of its pending address.
+    resends: HashMap<String, Resend>,
+    /// Per device, no push before this time: the gateway answered `429`.
+    limited: HashMap<String, u64>,
+}
+
+struct Resend {
+    generation: u64,
+    attempts: u32,
+    next_at: u64,
+}
+
+/// Why a push to a device wasn't sent.
+#[derive(Debug)]
+enum SendFailure {
+    /// The device has no usable address, or there is no gateway.
+    NoRoute,
+    TooLarge,
+    /// `410`: the address was dropped.
+    Gone,
+    RateLimited(u64),
+    Failed(String),
+}
+
+fn bind_backoff(attempts: u32) -> u64 {
+    (60u64 << attempts.min(10)).min(BIND_BACKOFF_MAX)
+}
+
+fn resend_backoff(attempts: u32) -> u64 {
+    (RESEND_FIRST << attempts.min(12)).min(RESEND_MAX)
+}
+
+fn random_id() -> String {
+    let mut id = [0u8; 16];
+    OsRng.fill_bytes(&mut id);
+    b64(&id)
+}
+
+/// Checks the arguments of `push_token`.
+fn parse_token(args: &Value) -> anyhow::Result<PushToken> {
+    let text = |k: &str| args.get(k).and_then(Value::as_str);
+    let token = match args.get("token") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(t)) => {
+            anyhow::ensure!(
+                (16..=200).contains(&t.len())
+                    && t.len() % 2 == 0
+                    && t.bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+                "token: lowercase hex"
+            );
+            Some(t.clone())
+        }
+        Some(_) => anyhow::bail!("token: lowercase hex"),
+    };
+    let env = text("env").unwrap_or_default();
+    anyhow::ensure!(
+        env == "sandbox" || env == "production",
+        "env: sandbox or production"
+    );
+    let topic = text("topic").unwrap_or_default();
+    anyhow::ensure!(
+        !topic.is_empty()
+            && topic.len() <= 255
+            && topic
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-'),
+        "topic: the app's bundle ID"
+    );
+    let gateway = match text("gateway") {
+        Some(url) => Some(gateway::check_url(url)?),
+        None => None,
+    };
+    Ok(PushToken {
+        token,
+        env: env.to_owned(),
+        topic: topic.to_owned(),
+        gateway,
+    })
+}
+
+/// The APNs payload the gateway builds for a sealed push, as far as its size goes.
+fn apns_payload_len(from: &str, sealed_text: &str) -> usize {
+    json!({"aps": {"content-available": 1}, "rca": {"v": 1, "f": from, "s": sealed_text}})
+        .to_string()
+        .len()
+}
+
+#[derive(Clone)]
+pub struct PushService(Arc<Inner>);
+
+struct Inner {
+    engine: SharedEngine,
+    keys: Option<Arc<HostKeys>>,
+    pairing: Pairing,
+    gateway: Gateway,
+    clock: Clock,
+    state: Mutex<State>,
+    wake: Notify,
+    /// Signaling message ids seen, and until when they are kept.
+    seen: Mutex<HashMap<[u8; 16], u64>>,
+}
+
+impl PushService {
+    pub fn new(
+        engine: SharedEngine,
+        keys: Option<Arc<HostKeys>>,
+        pairing: Pairing,
+    ) -> anyhow::Result<Self> {
+        Self::with_clock(engine, keys, pairing, Arc::new(now_secs))
+    }
+
+    pub fn with_clock(
+        engine: SharedEngine,
+        keys: Option<Arc<HostKeys>>,
+        pairing: Pairing,
+        clock: Clock,
+    ) -> anyhow::Result<Self> {
+        Ok(Self(Arc::new(Inner {
+            engine,
+            keys,
+            pairing,
+            gateway: Gateway::new()?,
+            clock,
+            state: Mutex::new(State::default()),
+            wake: Notify::new(),
+            seen: Mutex::new(HashMap::new()),
+        })))
+    }
+
+    fn now(&self) -> u64 {
+        (self.0.clock)()
+    }
+
+    fn engine(&self) -> MutexGuard<'_, Engine> {
+        self.0.engine.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.0.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    // ------------------------------------------------------------ requests from the Mac app
+
+    /// `push_token`: keeps the Mac app's registration and binds it if needed.
+    pub fn set_token(&self, args: &Value) -> anyhow::Result<()> {
+        let token = parse_token(args)?;
+        let changed = self.engine().set_push_token(&token)?;
+        if changed {
+            tracing::info!(
+                registered = token.token.is_some(),
+                env = token.env,
+                "the Mac app's push registration changed"
+            );
+        }
+        self.0.wake.notify_one();
+        Ok(())
+    }
+
+    /// `push`: handles a received push in a task, so the request is answered at once.
+    pub fn received(&self, payload: Value) {
+        let this = self.clone();
+        tokio::spawn(async move { this.dispatch(payload).await });
+    }
+
+    pub fn status(&self) -> PushStatus {
+        let now = self.now();
+        {
+            let e = self.engine();
+            if e.push_token().and_then(|t| t.token).is_none() {
+                return PushStatus::None;
+            }
+            if let Some((_, b)) = e.current_binding(now) {
+                return PushStatus::Bound { expires: b.expires };
+            }
+        }
+        match &self.state().failure {
+            Some(reason) => PushStatus::Failed {
+                reason: reason.clone(),
+            },
+            None => PushStatus::Binding,
+        }
+    }
+
+    /// The pairing address for a ticket, valid while the ticket is, when the Mac app has a
+    /// binding (docs/spec/06-security.md#pairing).
+    pub fn pairing_address(&self, ticket: &[u8; 32], ttl: Duration) -> Option<Signed> {
+        let now = self.now();
+        let key = pair_push_key(ticket);
+        self.engine()
+            .pairing_address(key.verifying_key(), now + ttl.as_secs(), now)
+    }
+
+    // ------------------------------------------------------------ the worker
+
+    /// Binds, renews and resends until the task is dropped.
+    pub async fn run(self) {
+        let mut changes = self.engine().watch_push();
+        loop {
+            let wait = self.tick().await;
+            tokio::select! {
+                () = tokio::time::sleep(Duration::from_secs(wait)) => {}
+                () = self.0.wake.notified() => {}
+                r = changes.changed() => if r.is_err() { return },
+            }
+        }
+    }
+
+    /// One round of work. Returns the seconds until the next one is due.
+    pub(crate) async fn tick(&self) -> u64 {
+        let next_bind = self.bind_step().await;
+        let now = self.now();
+        self.engine().refresh_host_addresses(now);
+        let next_resend = self.resend_step().await;
+        let now = self.now();
+        [next_bind, next_resend]
+            .into_iter()
+            .flatten()
+            .map(|at| at.saturating_sub(now))
+            .fold(IDLE_WAKE, u64::min)
+            .max(1)
+    }
+
+    /// Confirms a received challenge, or sends a bind request when the token has no
+    /// binding or its binding nears its end. Returns when it wants to run again.
+    async fn bind_step(&self) -> Option<u64> {
+        let now = self.now();
+        let (token, gateway, current, owner) = {
+            let e = self.engine();
+            (
+                e.push_token(),
+                e.gateway_url(),
+                e.current_binding(now),
+                e.owner_text(),
+            )
+        };
+        let Some((token, hex)) = token.and_then(|t| t.token.clone().map(|h| (t, h))) else {
+            let mut st = self.state();
+            st.failure = None;
+            st.awaiting = None;
+            return None;
+        };
+        {
+            let mut st = self.state();
+            if st.for_token.as_ref() != Some(&token) {
+                let resends = std::mem::take(&mut st.resends);
+                let limited = std::mem::take(&mut st.limited);
+                *st = State {
+                    for_token: Some(token.clone()),
+                    challenge: st.challenge.take(),
+                    resends,
+                    limited,
+                    ..State::default()
+                };
+            }
+        }
+        let (Some(keys), Some(owner)) = (self.0.keys.clone(), owner) else {
+            self.state().failure = Some("this Mac has no host keys; run rca init".into());
+            return None;
+        };
+        let Some(gw) = gateway else {
+            self.state().failure = Some("no gateway URL".into());
+            return None;
+        };
+
+        let challenge = self.state().challenge.take();
+        if let Some((c, t)) = challenge {
+            if t.saturating_add(CHALLENGE_MAX_AGE) > now && t <= now + CLOCK_SKEW {
+                let req = json!({
+                    "token": hex, "app": MAC_APP, "owner": owner, "t": t, "c": b64(&c),
+                    "sig": b64(&sign(&keys.sign, &confirm_message(&c))),
+                });
+                let answer = self.0.gateway.confirm(&gw, &req).await;
+                let accepted = match answer {
+                    Ok(binding) => self.accept_binding(&gw, binding, now),
+                    Err(e) => Err(e.to_string()),
+                };
+                let mut st = self.state();
+                match accepted {
+                    Ok(expires) => {
+                        tracing::info!(expires, "bound the Mac app's push token");
+                        st.failure = None;
+                        st.attempts = 0;
+                        st.awaiting = None;
+                        st.next_bind_at = 0;
+                        return None;
+                    }
+                    Err(reason) => {
+                        tracing::warn!(reason, "confirming a bind challenge failed");
+                        // A challenge nobody here asked for (another owner's) fails too.
+                        if st.awaiting.is_some() {
+                            st.failure = Some(reason);
+                        }
+                    }
+                }
+            } else {
+                tracing::debug!("ignored an outdated bind challenge");
+            }
+        }
+
+        let needs = current
+            .as_ref()
+            .is_none_or(|(_, b)| b.expires.saturating_sub(now) < RENEW_BEFORE);
+        if !needs {
+            let mut st = self.state();
+            st.failure = None;
+            st.awaiting = None;
+            st.attempts = 0;
+            return None;
+        }
+        {
+            let st = self.state();
+            if now < st.next_bind_at {
+                return Some(st.next_bind_at);
+            }
+        }
+        let mut req = json!({"token": hex, "app": MAC_APP, "owner": owner});
+        if let Some((binding, _)) = &current {
+            let Ok(msg) = renew_message(&binding.sig, now) else {
+                return None;
+            };
+            req["renew"] = json!({
+                "binding": binding, "t": now, "sig": b64(&sign(&keys.sign, &msg)),
+            });
+        }
+        let renewing = current.is_some();
+        let result = self.0.gateway.bind(&gw, &req).await;
+        let mut st = self.state();
+        st.attempts = st.attempts.saturating_add(1);
+        match result {
+            Ok(()) => {
+                tracing::info!(renewing, "asked the gateway for a bind challenge");
+                st.awaiting = Some(now);
+                st.next_bind_at = now + CHALLENGE_WAIT.max(bind_backoff(st.attempts));
+                if st.attempts > CHALLENGE_TRIES {
+                    st.failure =
+                        Some("no bind challenge arrived; check the Mac app's push setup".into());
+                }
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, renewing, "a bind request failed");
+                st.next_bind_at = now + e.retry_after().unwrap_or(0).max(bind_backoff(st.attempts));
+                st.failure = Some(e.to_string());
+            }
+        }
+        Some(st.next_bind_at)
+    }
+
+    /// Keeps a binding from the gateway if it is one for the current token and this host.
+    fn accept_binding(&self, gw: &str, binding: Signed, now: u64) -> Result<u64, String> {
+        let body: BindingBody = binding
+            .decode()
+            .map_err(|_| "the gateway's binding is malformed".to_owned())?;
+        let mut e = self.engine();
+        let fits = e.push_token().is_some_and(|t| e.binding_fits(&body, &t));
+        // A binding is issued for the challenge just sent and lasts 400 days.
+        let plausible = body.issued <= now + CLOCK_SKEW
+            && body.expires
+                <= body
+                    .issued
+                    .saturating_add(rca_proto::push::BINDING_LIFETIME);
+        if !fits || !plausible || body.expires <= now || e.gateway_url().as_deref() != Some(gw) {
+            return Err("the gateway's binding is for another token or app".into());
+        }
+        e.set_binding(&StoredBinding {
+            gateway: gw.to_owned(),
+            binding,
+        })
+        .map_err(|err| format!("cannot keep the binding: {err:#}"))?;
+        Ok(body.expires)
+    }
+
+    /// Pushes each pending host address to its device, with backoff, until the device
+    /// acknowledges it. Returns when the next one is due.
+    async fn resend_step(&self) -> Option<u64> {
+        let now = self.now();
+        let pending = self.engine().pending_host_addresses(now);
+        let mut next: Option<u64> = None;
+        let mut due = Vec::new();
+        {
+            let mut st = self.state();
+            st.resends
+                .retain(|id, _| pending.iter().any(|p| &p.device.id == id));
+            for p in &pending {
+                let fresh = Resend {
+                    generation: p.generation,
+                    attempts: 0,
+                    next_at: p.issued_at + RESEND_FIRST,
+                };
+                let r = st.resends.entry(p.device.id.clone()).or_insert(fresh);
+                if r.generation != p.generation {
+                    *r = Resend {
+                        generation: p.generation,
+                        attempts: 0,
+                        next_at: p.issued_at + RESEND_FIRST,
+                    };
+                }
+                if p.ios.is_none() {
+                    // No route but a channel: the next welcome carries it.
+                    continue;
+                }
+                if now >= r.next_at {
+                    due.push(p.clone());
+                } else {
+                    next = Some(next.map_or(r.next_at, |n| n.min(r.next_at)));
+                }
+            }
+        }
+        for p in due {
+            let discovery_key = self.engine().discovery_key().ok().map(|k| b64(&k));
+            let msg = json!({
+                "t": "host.address", "id": random_id(), "expires": now + PUSH_EXPIRES_IN,
+                "push": p.address, "discovery_key": discovery_key,
+            });
+            let result = self.send_to_device(&p.device, &msg).await;
+            let now = self.now();
+            let mut st = self.state();
+            let Some(r) = st.resends.get_mut(&p.device.id) else {
+                continue;
+            };
+            match result {
+                Ok(()) => {
+                    tracing::info!(
+                        device = p.device.name,
+                        generation = p.generation,
+                        "pushed a new address to a device"
+                    );
+                    r.attempts = r.attempts.saturating_add(1);
+                    r.next_at = now + resend_backoff(r.attempts);
+                }
+                Err(SendFailure::RateLimited(after)) => r.next_at = now + after.max(RESEND_FIRST),
+                Err(SendFailure::TooLarge) => r.next_at = u64::MAX,
+                Err(SendFailure::Gone | SendFailure::NoRoute) => {
+                    r.next_at = now + RESEND_FIRST;
+                }
+                Err(SendFailure::Failed(reason)) => {
+                    tracing::warn!(device = p.device.name, reason, "pushing an address failed");
+                    r.attempts = r.attempts.saturating_add(1);
+                    r.next_at = now + resend_backoff(r.attempts);
+                }
+            }
+            if r.next_at != u64::MAX {
+                next = Some(next.map_or(r.next_at, |n| n.min(r.next_at)));
+            }
+        }
+        next
+    }
+
+    // ------------------------------------------------------------ sending
+
+    /// Sends `msg` to a device's app as a quiet sealed push (`Kind::Push`).
+    async fn send_to_device(&self, device: &DeviceRec, msg: &Value) -> Result<(), SendFailure> {
+        let keys = self.0.keys.clone().ok_or(SendFailure::NoRoute)?;
+        let now = self.now();
+        {
+            let mut st = self.state();
+            st.limited.retain(|_, until| *until > now);
+            if let Some(until) = st.limited.get(&device.id) {
+                return Err(SendFailure::RateLimited(until - now));
+            }
+        }
+        let (gw, address) = {
+            let e = self.engine();
+            (e.gateway_url(), e.device_address(&device.id, "ios", now))
+        };
+        let (Some(gw), Some(address)) = (gw, address) else {
+            return Err(SendFailure::NoRoute);
+        };
+        let device_id = decode_id(&device.id).map_err(|_| SendFailure::NoRoute)?;
+        let plaintext = serde_json::to_vec(msg).map_err(|_| SendFailure::TooLarge)?;
+        let sealed = sealed::seal(
+            Kind::Push,
+            &keys.id,
+            &device_id,
+            &keys.sign,
+            &device.box_key,
+            &plaintext,
+            &mut OsRng,
+        )
+        .map_err(|e| SendFailure::Failed(e.to_string()))?;
+        let sealed_text = b64(&sealed);
+        let from = keys.id_text();
+        if apns_payload_len(&from, &sealed_text) > MAX_APNS_PAYLOAD {
+            return Err(SendFailure::TooLarge);
+        }
+        let request = RequestBody {
+            address_sig: String::new(),
+            id: random_id(),
+            kind: "sealed".into(),
+            urgent: Some(false),
+            from: Some(from),
+            expires: now + PUSH_EXPIRES_IN,
+            collapse: None,
+            alert: None,
+            payload: Some(Value::String(sealed_text)),
+        };
+        let body = PushBody::new(&keys.sign, &address, request)
+            .map_err(|e| SendFailure::Failed(e.to_string()))?;
+        let bytes = serde_json::to_vec(&body).map_err(|_| SendFailure::TooLarge)?;
+        if bytes.len() > MAX_REQUEST {
+            return Err(SendFailure::TooLarge);
+        }
+        match self.0.gateway.push(&gw, bytes).await {
+            Ok(()) => Ok(()),
+            Err(e) if e.status() == Some(410) => {
+                tracing::info!(
+                    device = device.name,
+                    "the gateway dropped a device's address"
+                );
+                self.engine()
+                    .device_address_gone(&device.id, "ios", &address.sig);
+                Err(SendFailure::Gone)
+            }
+            Err(GatewayError::TooLarge) => Err(SendFailure::TooLarge),
+            Err(e) => match e.retry_after() {
+                Some(after) => {
+                    // The limit is the recipient's: every push to the device waits.
+                    let until = self.now() + after;
+                    self.state().limited.insert(device.id.clone(), until);
+                    Err(SendFailure::RateLimited(after))
+                }
+                None => Err(SendFailure::Failed(e.to_string())),
+            },
+        }
+    }
+
+    // ------------------------------------------------------------ received pushes
+
+    /// Handles one push the Mac app received: a bind challenge, or a sealed message from a
+    /// paired device. Anything else is ignored.
+    pub(crate) async fn dispatch(&self, payload: Value) {
+        let Some(rca) = payload.get("rca") else {
+            tracing::debug!("ignored a push without rca content");
+            return;
+        };
+        if rca.get("v").and_then(Value::as_u64) != Some(1) {
+            tracing::debug!("ignored a push of another version");
+            return;
+        }
+        if let Some(bind) = rca.get("bind") {
+            self.challenge(bind);
+            return;
+        }
+        let (Some(from), Some(text)) = (
+            rca.get("f").and_then(Value::as_str),
+            rca.get("s").and_then(Value::as_str),
+        ) else {
+            tracing::debug!("ignored a push without a sealed message");
+            return;
+        };
+        if from.len() > 64 || text.len() > MAX_SEALED_TEXT {
+            tracing::warn!("ignored an oversized push");
+            return;
+        }
+        let Some((device, msg)) = self.open(from, text) else {
+            return;
+        };
+        let t = msg.get("t").and_then(Value::as_str).unwrap_or_default();
+        match t {
+            "cmd" => self.sealed_command(&device, &msg),
+            "push.addresses" | "address.ack" => {
+                if self.fresh_signal(&device, &msg) {
+                    self.signal(&device, t, &msg).await;
+                }
+            }
+            "rtc.offer" | "pair.offer" => tracing::info!(
+                device = device.name,
+                t,
+                "ignored a connection offer: the internet path is not available yet"
+            ),
+            _ => tracing::debug!(
+                device = device.name,
+                "ignored a sealed message of unknown type"
+            ),
+        }
+    }
+
+    /// Takes a bind challenge for the worker to confirm.
+    fn challenge(&self, bind: &Value) {
+        let c = bind
+            .get("c")
+            .and_then(Value::as_str)
+            .and_then(|c| unb64(c).ok())
+            .and_then(|c| <[u8; 32]>::try_from(c).ok());
+        let t = bind.get("t").and_then(Value::as_u64);
+        let (Some(c), Some(t)) = (c, t) else {
+            tracing::debug!("ignored a malformed bind challenge");
+            return;
+        };
+        tracing::info!("a bind challenge arrived");
+        self.state().challenge = Some((c, t));
+        self.0.wake.notify_one();
+    }
+
+    /// Opens a sealed message from a paired device (`f` names it). `None`, logged, for
+    /// anything else: an unknown, revoked or pairing device, or a seal or signature that
+    /// doesn't check out.
+    fn open(&self, from: &str, text: &str) -> Option<(DeviceRec, Value)> {
+        let keys = self.0.keys.as_ref()?;
+        let Ok(device_id) = decode_id(from) else {
+            tracing::debug!("ignored a sealed push from a malformed sender");
+            return None;
+        };
+        let device = self
+            .engine()
+            .active_device(from)
+            .filter(|_| !self.0.pairing.is_staged(from));
+        let Some(device) = device else {
+            tracing::info!("ignored a sealed push from a device that isn't paired");
+            return None;
+        };
+        let key = parse_pub(&device.sign_key).ok()?;
+        let sealed = unb64(text).ok()?;
+        let plaintext = match sealed::open(
+            Kind::Command,
+            &keys.id,
+            &device_id,
+            &key,
+            &keys.boxk.to_bytes(),
+            &sealed,
+        ) {
+            Ok(p) => p,
+            Err(_) => {
+                tracing::warn!(device = device.name, "a sealed push didn't check out");
+                return None;
+            }
+        };
+        match serde_json::from_slice::<Value>(&plaintext) {
+            Ok(msg) if msg.is_object() => Some((device, msg)),
+            _ => {
+                tracing::warn!(device = device.name, "a sealed push held no message");
+                None
+            }
+        }
+    }
+
+    /// Whether `device` is still the enrollment its push was opened with, and not one being
+    /// paired anew.
+    fn same_enrollment(&self, e: &Engine, device: &DeviceRec) -> bool {
+        e.active_device(&device.id)
+            .is_some_and(|d| d.added_at == device.added_at && d.sign_key == device.sign_key)
+            && !self.0.pairing.is_staged(&device.id)
+    }
+
+    /// Runs a command from a sealed push through the device command path.
+    fn sealed_command(&self, device: &DeviceRec, msg: &Value) {
+        let Some(command_id) = msg
+            .get("command_id")
+            .and_then(Value::as_str)
+            .filter(|c| !c.is_empty() && c.chars().count() <= 64)
+        else {
+            tracing::warn!(
+                device = device.name,
+                "ignored a sealed command without a command id"
+            );
+            return;
+        };
+        let op = msg
+            .get("op")
+            .and_then(Value::as_str)
+            .map(|o| crate::util::truncate_chars(o, 40))
+            .unwrap_or_default();
+        let mut e = self.engine();
+        // Revoked or paired anew meanwhile: nothing runs.
+        if !self.same_enrollment(&e, device) {
+            return;
+        }
+        let result = match serde_json::from_value::<ClientMessage>(msg.clone()) {
+            Ok(ClientMessage::Cmd(mut cmd)) => {
+                cmd.id = None;
+                e.sealed_command(device, &cmd, now_ms())
+            }
+            _ => {
+                let refusal = match op.as_str() {
+                    "liveactivity.token" => CommandResult::err(
+                        command_id,
+                        "unsupported",
+                        "Live Activity tokens are not supported yet",
+                    ),
+                    "prompt.send" | "approval.decide" | "turn.stop" => {
+                        CommandResult::err(command_id, "bad_request", "malformed command")
+                    }
+                    _ => CommandResult::err(
+                        command_id,
+                        "not_allowed",
+                        "this command can't be sent as a push",
+                    ),
+                };
+                e.refuse_command(device, command_id, refusal)
+            }
+        };
+        tracing::info!(
+            device = device.name,
+            op,
+            ok = result.ok,
+            code = result.code.as_deref().unwrap_or(""),
+            "ran a command from a push"
+        );
+    }
+
+    /// Whether a signaling message is new and not expired; remembers its id.
+    fn fresh_signal(&self, device: &DeviceRec, msg: &Value) -> bool {
+        let id = msg
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|s| unb64(s).ok())
+            .and_then(|b| <[u8; 16]>::try_from(b).ok());
+        let expires = msg.get("expires").and_then(Value::as_u64);
+        let (Some(id), Some(expires)) = (id, expires) else {
+            tracing::warn!(
+                device = device.name,
+                "ignored a signaling message without id or expiry"
+            );
+            return false;
+        };
+        let now = self.now();
+        if expires <= now {
+            tracing::info!(device = device.name, "ignored an expired signaling message");
+            return false;
+        }
+        if expires > now + SIGNAL_WINDOW + CLOCK_SKEW {
+            tracing::warn!(
+                device = device.name,
+                "ignored a signaling message that expires too late"
+            );
+            return false;
+        }
+        let mut seen = self.0.seen.lock().unwrap_or_else(|e| e.into_inner());
+        seen.retain(|_, until| *until > now);
+        if seen.contains_key(&id) {
+            tracing::info!(device = device.name, "ignored a replayed signaling message");
+            return false;
+        }
+        if seen.len() >= MAX_SEEN {
+            tracing::warn!("too many signaling messages; ignored one");
+            return false;
+        }
+        seen.insert(id, expires.max(now + SIGNAL_WINDOW));
+        true
+    }
+
+    /// `push.addresses` and `address.ack` from a sealed push.
+    async fn signal(&self, device: &DeviceRec, t: &str, msg: &Value) {
+        let now = self.now();
+        if t == "address.ack" {
+            let slot = msg.get("slot").and_then(Value::as_str).unwrap_or_default();
+            let Some(generation) = msg.get("gen").and_then(Value::as_u64) else {
+                return;
+            };
+            let mut e = self.engine();
+            if !self.same_enrollment(&e, device) {
+                return;
+            }
+            if let Err(err) = e.host_address_acked(&device.id, slot, generation) {
+                tracing::debug!(device = device.name, error = %err, "ignored an acknowledgement");
+            }
+            return;
+        }
+        let Some(addresses) = msg.get("addresses").and_then(Value::as_object) else {
+            return;
+        };
+        let addresses: BTreeMap<String, Value> = addresses
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let acks = {
+            let mut e = self.engine();
+            if !self.same_enrollment(&e, device) {
+                return;
+            }
+            e.accept_device_addresses(&device.id, &addresses, now, false)
+        };
+        for (slot, generation) in acks {
+            let ack = json!({
+                "t": "address.ack", "id": random_id(), "expires": now + PUSH_EXPIRES_IN,
+                "slot": slot, "gen": generation,
+            });
+            match self.send_to_device(device, &ack).await {
+                Ok(()) => {}
+                Err(SendFailure::RateLimited(_)) => {
+                    tracing::info!(
+                        device = device.name,
+                        "acknowledgements wait for the rate limit"
+                    );
+                    break;
+                }
+                Err(e) => {
+                    tracing::info!(device = device.name, error = ?e, "cannot acknowledge an address by push");
+                }
+            }
+        }
+    }
+}

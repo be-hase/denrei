@@ -8,6 +8,14 @@ pub fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
+/// Seconds since the Unix epoch.
+pub fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
 /// Shortens `s` to at most `max` characters, adding an ellipsis when cut.
 /// "3m ago" for a past time in milliseconds.
 pub fn ago(at_ms: i64) -> String {

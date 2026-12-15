@@ -67,6 +67,9 @@ pub enum ServerMessage {
 pub struct HostUpdate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discovery_key: Option<String>,
+    /// The Mac app's new push address for this device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push: Option<push::Signed>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -113,6 +116,10 @@ pub struct Resume {
 pub struct HostInfo {
     pub name: String,
     pub version: String,
+    /// The Mac app's current push address for this device; for paired devices only, and
+    /// absent while the Mac app has no binding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push: Option<push::Signed>,
     /// The current discovery key, base64url; for paired devices only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discovery_key: Option<String>,
@@ -376,6 +383,12 @@ pub enum CommandOp {
         text: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<String>,
+        /// The rc epoch the reply was written in. Required in sealed messages.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        epoch: Option<i64>,
+        /// The event the reply answers. Required in sealed messages.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after_seq: Option<i64>,
     },
     #[serde(rename = "approval.decide")]
     ApprovalDecide {
@@ -384,13 +397,31 @@ pub enum CommandOp {
         decision: Decision,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
+        /// The digest from `approval.requested`. Required in sealed messages.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        digest: Option<String>,
     },
     #[serde(rename = "turn.stop")]
-    TurnStop { s: String },
+    TurnStop {
+        s: String,
+        /// Only if this turn is still the current one. Required in sealed messages.
+        #[serde(rename = "gen", default, skip_serializing_if = "Option::is_none")]
+        generation: Option<i64>,
+    },
     #[serde(rename = "session.rc_off")]
     SessionRcOff { s: String },
     #[serde(rename = "session.rename")]
     SessionRename { s: String, label: String },
+    /// The device's current push addresses, by slot (the binding's `app`).
+    #[serde(rename = "push.addresses")]
+    PushAddresses { addresses: BTreeMap<String, Value> },
+    /// Acknowledges the host's push address of generation `gen`.
+    #[serde(rename = "address.ack")]
+    AddressAck {
+        slot: String,
+        #[serde(rename = "gen")]
+        generation: u64,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

@@ -450,6 +450,7 @@ fn parse_input(st: &mut State, input: &str) -> Option<Op> {
             n,
             decision,
             reason,
+            digest: None,
         }))
     };
     match word {
@@ -473,7 +474,12 @@ fn parse_input(st: &mut State, input: &str) -> Option<Op> {
             Decision::Deny,
             (!rest.is_empty()).then(|| rest.to_owned()),
         ),
-        "/stop" => need_session(st).map(|s| Op::Cmd(CommandOp::TurnStop { s })),
+        "/stop" => need_session(st).map(|s| {
+            Op::Cmd(CommandOp::TurnStop {
+                s,
+                generation: None,
+            })
+        }),
         "/off" => need_session(st).map(|s| Op::Cmd(CommandOp::SessionRcOff { s })),
         "/rename" => need_session(st).map(|s| {
             Op::Cmd(CommandOp::SessionRename {
@@ -496,6 +502,8 @@ fn parse_input(st: &mut State, input: &str) -> Option<Op> {
                     s,
                     text,
                     attachments: Vec::new(),
+                    epoch: None,
+                    after_seq: None,
                 })
             })
         }

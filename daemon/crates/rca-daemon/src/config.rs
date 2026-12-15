@@ -22,6 +22,25 @@ pub struct Config {
     pub retain_per_session: i64,
     pub redact_extra_patterns: Vec<String>,
     pub host_name: String,
+    pub push: Push,
+}
+
+/// `[push]`.
+#[derive(Debug, Clone)]
+pub struct Push {
+    /// Overrides the gateway URL the Mac app gives (for self-built apps).
+    pub gateway: Option<String>,
+    /// Most alert pushes per device and hour (used once alerts are sent).
+    pub alerts_per_hour: u32,
+}
+
+impl Default for Push {
+    fn default() -> Self {
+        Self {
+            gateway: None,
+            alerts_per_hour: 60,
+        }
+    }
 }
 
 impl Default for Config {
@@ -38,6 +57,7 @@ impl Default for Config {
             retain_per_session: 5000,
             redact_extra_patterns: Vec::new(),
             host_name: default_host_name(),
+            push: Push::default(),
         }
     }
 }
@@ -90,7 +110,7 @@ struct RawConfig {
     #[serde(default)]
     host: RawHost,
     #[serde(default)]
-    push: toml::Table,
+    push: RawPush,
     #[serde(default)]
     log: toml::Table,
 }
@@ -133,6 +153,13 @@ struct RawEvents {
 struct RawRedact {
     #[serde(default)]
     extra_patterns: Vec<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawPush {
+    gateway: Option<String>,
+    alerts_per_hour: Option<u32>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -206,12 +233,18 @@ impl Config {
         for p in &raw.redact.extra_patterns {
             regex::Regex::new(p).context("redact.extra_patterns: invalid regular expression")?;
         }
-        let _ = (
-            raw.limits.max_launched,
-            raw.events.retain_days,
-            raw.push,
-            raw.log,
-        );
+        let _ = (raw.limits.max_launched, raw.events.retain_days, raw.log);
+        let gateway = match raw.push.gateway {
+            Some(url) => Some(
+                crate::push::gateway::check_url(&url)
+                    .context("push.gateway: an https URL without credentials")?,
+            ),
+            None => None,
+        };
+        let alerts_per_hour = raw.push.alerts_per_hour.unwrap_or(d.push.alerts_per_hour);
+        if !(1..=3600).contains(&alerts_per_hour) {
+            bail!("push.alerts_per_hour: must be between 1 and 3600");
+        }
         Ok(Self {
             transport: Transport {
                 local: raw.transport.local.unwrap_or(d.transport.local),
@@ -262,6 +295,10 @@ impl Config {
                 .max(100),
             redact_extra_patterns: raw.redact.extra_patterns,
             host_name: raw.host.name.unwrap_or(d.host_name),
+            push: Push {
+                gateway,
+                alerts_per_hour,
+            },
         })
     }
 }
@@ -291,6 +328,21 @@ mod tests {
             .transport;
         assert!(!t.local && t.listen_port == 4567 && t.stun.is_empty());
         assert!(Config::parse("[relay]\nurl = \"https://x\"\n").is_err());
+    }
+
+    #[test]
+    fn push_section() {
+        let p = Config::parse("").unwrap().push;
+        assert!(p.gateway.is_none() && p.alerts_per_hour == 60);
+        let p = Config::parse("[push]\ngateway = \"https://gw.example/\"\nalerts_per_hour = 5\n")
+            .unwrap()
+            .push;
+        assert_eq!(p.gateway.as_deref(), Some("https://gw.example"));
+        assert_eq!(p.alerts_per_hour, 5);
+        assert!(Config::parse("[push]\ngateway = \"http://gw.example\"\n").is_err());
+        assert!(Config::parse("[push]\ngateway = \"https://u:p@gw.example\"\n").is_err());
+        assert!(Config::parse("[push]\nalerts_per_hour = 0\n").is_err());
+        assert!(Config::parse("[push]\nother = 1\n").is_err());
     }
 
     #[test]

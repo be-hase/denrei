@@ -5,6 +5,8 @@
 //! - `{"type":"hook","agent":..,"event":..,"input":{..}}`: one hook call. The daemon answers
 //!   with optional `deliver` messages (each acknowledged by `ack`), then one `result`.
 //! - `{"type":"cli","cmd":..,"args":{..}}`: one CLI request, answered by one `result`.
+//! - `{"type":"app","cmd":..,"args":{..}}`: one request from the Mac app (its APNs token,
+//!   a received push, its menu's status), answered by one `result`.
 //! - `{"type":"client","device":..}`: a development client. After it, the connection carries
 //!   application messages (docs/spec/05-protocol.md) as JSON lines in both directions.
 
@@ -33,6 +35,7 @@ use crate::keys::HostKeys;
 use crate::local::LocalHandle;
 use crate::pairing::{PairEvent, Pairing};
 use crate::paths::Paths;
+use crate::push::PushService;
 
 pub const MAX_REQUEST: u64 = 1024 * 1024;
 const FIRST_LINE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -49,6 +52,12 @@ pub enum LocalRequest {
         input: Value,
     },
     Cli {
+        cmd: String,
+        #[serde(default)]
+        args: Value,
+    },
+    /// From the Mac app (docs/spec/01-architecture.md#requests-from-the-mac-app).
+    App {
         cmd: String,
         #[serde(default)]
         args: Value,
@@ -100,6 +109,8 @@ pub struct Services {
     pub local: Option<LocalHandle>,
     pub keys: Option<Arc<HostKeys>>,
     pub pairing: Pairing,
+    /// The push side of the Mac app.
+    pub push: Option<PushService>,
 }
 
 pub type SharedEngine = Arc<Mutex<Engine>>;
@@ -347,8 +358,13 @@ async fn handle(
                     None => failed("the local path is not running"),
                 }
             } else {
-                cli(&engine, &cmd, &args)
+                cli(&engine, &services, &cmd, &args)
             };
+            write_json(&mut wr, &reply).await?;
+            Ok(())
+        }
+        LocalRequest::App { cmd, args } => {
+            let reply = app(&engine, &services, &cmd, &args);
             write_json(&mut wr, &reply).await?;
             Ok(())
         }
@@ -611,7 +627,18 @@ async fn pair(
         return Ok(());
     };
     let (ticket, mut events) = services.pairing.open();
-    let link = crate::pairing::link(&keys.id_text(), &keys.public(), &keys.box_public(), &ticket);
+    // With a binding, devices can also pair over the internet path.
+    let pa = services
+        .push
+        .as_ref()
+        .and_then(|p| p.pairing_address(&ticket, crate::pairing::TICKET_TTL));
+    let link = crate::pairing::link(
+        &keys.id_text(),
+        &keys.public(),
+        &keys.box_public(),
+        &ticket,
+        pa.as_ref(),
+    );
     let shown = LocalReply::PairTicket {
         link,
         expires_in: crate::pairing::TICKET_TTL.as_secs(),
@@ -703,7 +730,49 @@ async fn pair_wait(
 /// How long the terminal waits for the user's decision.
 const PAIR_DECISION: Duration = Duration::from_secs(300);
 
-fn cli(engine: &SharedEngine, cmd: &str, args: &Value) -> LocalReply {
+/// Requests from the Mac app. Each is answered at once; work they start runs in tasks.
+fn app(engine: &SharedEngine, services: &Services, cmd: &str, args: &Value) -> LocalReply {
+    let ok = || LocalReply::Result {
+        output: Some(json!({"ok": true})),
+        message: None,
+    };
+    match (cmd, &services.push) {
+        ("status", push) => {
+            let devices = lock(engine)
+                .devices()
+                .map(|d| d.iter().filter(|d| d.revoked_at.is_none()).count())
+                .unwrap_or(0);
+            LocalReply::Result {
+                output: Some(json!({
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "local": services.local.as_ref().map(|l| json!({"port": l.port()})),
+                    "devices": devices,
+                    "pairing": services.pairing.is_open(),
+                    "push": push.as_ref().map_or(
+                        json!({"state": "failed", "reason": "the push service is not running"}),
+                        |p| serde_json::to_value(p.status()).unwrap_or_default(),
+                    ),
+                })),
+                message: None,
+            }
+        }
+        ("push_token", Some(push)) => match push.set_token(args) {
+            Ok(()) => ok(),
+            Err(e) => failed(format!("{e:#}")),
+        },
+        ("push", Some(push)) => match args.get("payload") {
+            Some(payload @ Value::Object(_)) => {
+                push.received(payload.clone());
+                ok()
+            }
+            _ => failed("payload: the push's userInfo as a JSON object"),
+        },
+        ("push_token" | "push", None) => failed("the push service is not running"),
+        (other, _) => failed(format!("unknown command: {other}")),
+    }
+}
+
+fn cli(engine: &SharedEngine, services: &Services, cmd: &str, args: &Value) -> LocalReply {
     let mut e = lock(engine);
     match cmd {
         "ping" => LocalReply::Result {
@@ -717,6 +786,12 @@ fn cli(engine: &SharedEngine, cmd: &str, args: &Value) -> LocalReply {
                 env!("CARGO_PKG_VERSION"),
                 e.clients()
             );
+            // The push service reads the engine itself.
+            drop(e);
+            let push = services.push.as_ref().map(PushService::status);
+            if let Some(p) = &push {
+                text.push_str(&format!("push: {p}\n"));
+            }
             if sessions.is_empty() {
                 text.push_str("no sessions\n");
             }
@@ -736,7 +811,7 @@ fn cli(engine: &SharedEngine, cmd: &str, args: &Value) -> LocalReply {
                 ));
             }
             LocalReply::Result {
-                output: Some(json!({"sessions": sessions})),
+                output: Some(json!({"sessions": sessions, "push": push})),
                 message: Some(text),
             }
         }
@@ -856,6 +931,9 @@ pub struct Client {
     checked: Option<u64>,
 }
 
+/// How often an open channel offers an unacknowledged host address again.
+const ADDRESS_OFFER_AGAIN: Duration = Duration::from_secs(300);
+
 /// Longest `command_id` (a UUID) or `id` accepted, in characters.
 const MAX_COMMAND_ID: usize = 64;
 
@@ -923,6 +1001,8 @@ pub async fn serve_client<I: ClientIo>(
     lock(&engine).client_connected(1);
     let _guard = ClientGuard(engine.clone());
     let mut host_rx;
+    // The host details this channel has: only changes are sent.
+    let mut sent_host: (Option<String>, Option<rca_proto::push::Signed>);
     let (mut rx, welcome, bounds, mut cursors) = {
         let mut e = lock(&engine);
         // A device revoked since its handshake gets nothing, the new discovery key least of
@@ -934,12 +1014,15 @@ pub async fn serve_client<I: ClientIo>(
         host_rx = e.watch_host();
         host_rx.mark_unchanged();
         let (mut w, r, c) = e.welcome(&hello);
-        if client.paired_id.is_some() {
+        if let Some(id) = &client.paired_id {
             match e.discovery_key() {
                 Ok(k) => w.host.discovery_key = Some(rca_proto::ids::b64(&k)),
                 Err(err) => tracing::warn!(error = %err, "no discovery key"),
             }
+            // Sent until the device acknowledges it (address.ack).
+            w.host.push = e.host_address_for(id, crate::util::now_secs());
         }
+        sent_host = (w.host.discovery_key.clone(), w.host.push.clone());
         let bounds: Vec<(String, i64)> = r
             .into_iter()
             .map(|(sid, _)| {
@@ -962,19 +1045,63 @@ pub async fn serve_client<I: ClientIo>(
         .await?;
     }
     io.send(&ServerMessage::CaughtUp).await?;
+    if let Some(id) = &client.paired_id {
+        // Results of commands the device sent as sealed pushes.
+        let results = lock(&engine).sealed_results(id);
+        for r in results {
+            let command_id = r.command_id.clone();
+            io.send(&ServerMessage::Result(r)).await?;
+            lock(&engine).sealed_result_sent(&command_id);
+        }
+    }
+    // An address the device hasn't acknowledged is offered again now and then.
+    let mut offer_again = tokio::time::interval_at(
+        tokio::time::Instant::now() + ADDRESS_OFFER_AGAIN,
+        ADDRESS_OFFER_AGAIN,
+    );
     loop {
         tokio::select! {
+            _ = offer_again.tick(), if client.paired_id.is_some() => {
+                let update = {
+                    let mut e = lock(&engine);
+                    if !client.authorized(&e) {
+                        bail!("the device was revoked");
+                    }
+                    let id = client.paired_id.clone().unwrap_or_default();
+                    match e.host_address_state(&id) {
+                        Some((acked, current)) if acked < current => {
+                            e.host_address_for(&id, crate::util::now_secs())
+                        }
+                        _ => None,
+                    }
+                };
+                if let Some(push) = update {
+                    sent_host.1 = Some(push.clone());
+                    let update = HostUpdate { discovery_key: None, push: Some(push) };
+                    io.send(&ServerMessage::Host(update)).await?;
+                }
+            }
             Ok(()) = host_rx.changed(), if client.paired_id.is_some() => {
                 let update = {
                     let mut e = lock(&engine);
                     if !client.authorized(&e) {
                         bail!("the device was revoked");
                     }
-                    HostUpdate {
-                        discovery_key: e.discovery_key().ok().map(|k| rca_proto::ids::b64(&k)),
-                    }
+                    let id = client.paired_id.clone().unwrap_or_default();
+                    let now = (
+                        e.discovery_key().ok().map(|k| rca_proto::ids::b64(&k)),
+                        e.host_address_for(&id, crate::util::now_secs()),
+                    );
+                    let update = HostUpdate {
+                        discovery_key: now.0.clone().filter(|k| Some(k) != sent_host.0.as_ref()),
+                        push: now.1.clone().filter(|a| Some(a) != sent_host.1.as_ref()),
+                    };
+                    sent_host = now;
+                    update
                 };
-                io.send(&ServerMessage::Host(update)).await?;
+                if update.discovery_key.is_some() || update.push.is_some() {
+                    io.send(&ServerMessage::Host(update)).await?;
+                }
             }
             ev = rx.recv() => match ev {
                 Ok(ev) => {
@@ -1017,6 +1144,8 @@ pub async fn serve_client<I: ClientIo>(
                                 id: cmd.id.clone(),
                                 ..CommandResult::err("", "bad_request", "command ids are at most 64 characters")
                             }
+                        } else if let Some(id) = &client.paired_id {
+                            e.device_command(&device, id, &cmd)
                         } else {
                             e.command(&device, &cmd)
                         }

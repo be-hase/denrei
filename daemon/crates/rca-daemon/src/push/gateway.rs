@@ -1,0 +1,211 @@
+//! The HTTPS client of the push gateway (docs/spec/04-transport.md#push-gateway).
+//!
+//! Requests are small and the daemon never waits long for one: short timeouts, no redirects,
+//! and answers read up to a small limit.
+
+use std::time::Duration;
+
+use rca_proto::push::Signed;
+use serde_json::Value;
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+/// Longest answer read from the gateway.
+const MAX_ANSWER: usize = 64 * 1024;
+/// Waited after a `429` without a usable `Retry-After`.
+const DEFAULT_RETRY_AFTER: u64 = 60;
+
+#[derive(Debug, thiserror::Error)]
+pub enum GatewayError {
+    /// The gateway answered with an error status.
+    #[error("the gateway answered {status}{}", message_suffix(.message))]
+    Status {
+        status: u16,
+        message: String,
+        /// From `Retry-After`, for `429`.
+        retry_after: Option<u64>,
+    },
+    #[error("cannot reach the gateway: {0}")]
+    Network(String),
+    #[error("the gateway's answer is malformed")]
+    Malformed,
+    #[error("the request is too large for the gateway")]
+    TooLarge,
+}
+
+fn message_suffix(m: &str) -> String {
+    if m.is_empty() {
+        String::new()
+    } else {
+        format!(" ({m})")
+    }
+}
+
+impl GatewayError {
+    pub fn status(&self) -> Option<u16> {
+        match self {
+            Self::Status { status, .. } => Some(*status),
+            _ => None,
+        }
+    }
+
+    /// Seconds to wait before the next request, when the gateway said so.
+    pub fn retry_after(&self) -> Option<u64> {
+        match self {
+            Self::Status {
+                status: 429,
+                retry_after,
+                ..
+            } => Some(retry_after.unwrap_or(DEFAULT_RETRY_AFTER)),
+            _ => None,
+        }
+    }
+}
+
+/// Checks a gateway URL: `https`, or `http` to this machine only (for tests and local
+/// development). No credentials, query or fragment. Returns it without a trailing slash.
+/// Errors never repeat the URL.
+pub fn check_url(raw: &str) -> anyhow::Result<String> {
+    let url = url::Url::parse(raw.trim()).map_err(|_| anyhow::anyhow!("not a URL"))?;
+    let loopback = matches!(
+        url.host(),
+        Some(url::Host::Ipv4(a)) if a.is_loopback()
+    ) || matches!(url.host(), Some(url::Host::Ipv6(a)) if a.is_loopback())
+        || url.host_str() == Some("localhost");
+    let scheme_ok = url.scheme() == "https" || (url.scheme() == "http" && loopback);
+    anyhow::ensure!(
+        scheme_ok
+            && url.host_str().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none(),
+        "the gateway URL must be https, without credentials, query or fragment"
+    );
+    Ok(url.as_str().trim_end_matches('/').to_owned())
+}
+
+#[derive(Clone)]
+pub struct Gateway {
+    http: reqwest::Client,
+}
+
+impl Gateway {
+    pub fn new() -> anyhow::Result<Self> {
+        let http = reqwest::Client::builder()
+            .connect_timeout(CONNECT_TIMEOUT)
+            .timeout(REQUEST_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::none())
+            .user_agent(concat!("rca/", env!("CARGO_PKG_VERSION")))
+            .build()?;
+        Ok(Self { http })
+    }
+
+    /// POSTs a JSON body. Returns the answer's JSON (`null` when it has none) for a `2xx`.
+    async fn post(&self, base: &str, path: &str, body: Vec<u8>) -> Result<Value, GatewayError> {
+        let base = check_url(base).map_err(|e| GatewayError::Network(e.to_string()))?;
+        let mut resp = self
+            .http
+            .post(format!("{base}{path}"))
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(body)
+            .send()
+            .await
+            .map_err(|e| GatewayError::Network(network_reason(&e)))?;
+        let status = resp.status().as_u16();
+        let retry_after = resp
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map(|s| s.min(24 * 3600));
+        let mut bytes = Vec::new();
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|e| GatewayError::Network(network_reason(&e)))?
+        {
+            if bytes.len() + chunk.len() > MAX_ANSWER {
+                return Err(GatewayError::Malformed);
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        let json: Option<Value> = serde_json::from_slice(&bytes).ok();
+        if (200..300).contains(&status) {
+            return Ok(json.unwrap_or(Value::Null));
+        }
+        if status == 413 {
+            return Err(GatewayError::TooLarge);
+        }
+        let message = json
+            .as_ref()
+            .and_then(|j| j.get("error"))
+            .and_then(Value::as_str)
+            .map(|m| crate::util::printable(&crate::util::truncate_chars(m, 200)))
+            .unwrap_or_default();
+        Err(GatewayError::Status {
+            status,
+            message,
+            retry_after,
+        })
+    }
+
+    /// `POST /v1/bind`: asks for a challenge push.
+    pub async fn bind(&self, base: &str, req: &Value) -> Result<(), GatewayError> {
+        let body = serde_json::to_vec(req).map_err(|_| GatewayError::Malformed)?;
+        self.post(base, "/v1/bind", body).await.map(|_| ())
+    }
+
+    /// `POST /v1/bind/confirm`: returns the binding.
+    pub async fn confirm(&self, base: &str, req: &Value) -> Result<Signed, GatewayError> {
+        let body = serde_json::to_vec(req).map_err(|_| GatewayError::Malformed)?;
+        let answer = self.post(base, "/v1/bind/confirm", body).await?;
+        answer
+            .get("binding")
+            .cloned()
+            .and_then(|b| serde_json::from_value(b).ok())
+            .ok_or(GatewayError::Malformed)
+    }
+
+    /// `POST /v1/push` with a body already checked against the size budget.
+    pub async fn push(&self, base: &str, body: Vec<u8>) -> Result<(), GatewayError> {
+        self.post(base, "/v1/push", body).await.map(|_| ())
+    }
+}
+
+/// Why a request failed, without the URL (reqwest includes it in its messages).
+fn network_reason(e: &reqwest::Error) -> String {
+    if e.is_timeout() {
+        "timed out".into()
+    } else if e.is_connect() {
+        "connection failed".into()
+    } else if e.is_body() || e.is_decode() {
+        "the answer was cut off".into()
+    } else {
+        "request failed".into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gateway_urls() {
+        assert_eq!(
+            check_url("https://gw.example/").unwrap(),
+            "https://gw.example"
+        );
+        assert_eq!(
+            check_url("https://gw.example/base/").unwrap(),
+            "https://gw.example/base"
+        );
+        assert!(check_url("http://127.0.0.1:8787").is_ok());
+        assert!(check_url("http://localhost:8787").is_ok());
+        assert!(check_url("http://gw.example").is_err());
+        assert!(check_url("https://u:p@gw.example").is_err());
+        assert!(check_url("https://gw.example/?x=1").is_err());
+        assert!(check_url("ftp://gw.example").is_err());
+        assert!(check_url("gw.example").is_err());
+    }
+}

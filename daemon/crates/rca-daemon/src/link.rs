@@ -243,11 +243,17 @@ impl PeerTask {
                 {
                     e.discovery_key()
                         .context("cannot read the discovery key")
-                        .map(|k| PairedHost {
-                            id: self.ctx.keys.id_text(),
-                            name: e.host_name().to_owned(),
-                            box_key: b64(&self.ctx.keys.box_public()),
-                            discovery_key: Some(b64(&k)),
+                        .map(|k| {
+                            // The Mac app's address for it, when there is a binding. The
+                            // device's own are kept once the answer is written.
+                            let now = crate::util::now_secs();
+                            PairedHost {
+                                id: self.ctx.keys.id_text(),
+                                name: e.host_name().to_owned(),
+                                box_key: b64(&self.ctx.keys.box_public()),
+                                discovery_key: Some(b64(&k)),
+                                push: e.host_address_for(&en.rec.id, now),
+                            }
                         })
                 } else {
                     Err(anyhow::anyhow!("the device was revoked meanwhile"))
@@ -364,6 +370,7 @@ impl PeerTask {
             engine: self.ctx.engine.clone(),
             rec,
             previous,
+            push: req.push,
             confirmed: false,
             _staged: staged,
             _enrolling: enrolling,
@@ -377,6 +384,8 @@ struct Enrolled {
     engine: SharedEngine,
     rec: DeviceRec,
     previous: Option<DeviceRec>,
+    /// The push addresses from the pair request.
+    push: std::collections::BTreeMap<String, serde_json::Value>,
     confirmed: bool,
     _staged: crate::pairing::Staged,
     _enrolling: tokio::sync::OwnedMutexGuard<()>,
@@ -387,6 +396,8 @@ impl Drop for Enrolled {
         let mut e = lock(&self.engine);
         if self.confirmed {
             e.confirm_enrollment(&self.rec);
+            // The pairing brings the device's current push addresses.
+            e.accept_device_addresses(&self.rec.id, &self.push, crate::util::now_secs(), true);
         } else {
             e.abandon_enrollment(&self.rec, self.previous.take());
         }

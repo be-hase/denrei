@@ -5,6 +5,7 @@
 use std::path::Path;
 
 use anyhow::Context;
+use rca_proto::push::Signed;
 use rca_proto::{Agent, Event, Origin, SessionStatus, Surface, TurnState};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Serialize, de::DeserializeOwned};
@@ -12,6 +13,7 @@ use serde::{Serialize, de::DeserializeOwned};
 const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0001_init.sql"),
     include_str!("../migrations/0002_devices.sql"),
+    include_str!("../migrations/0003_push.sql"),
 ];
 
 /// A paired device.
@@ -25,6 +27,30 @@ pub struct DeviceRec {
     pub added_at: i64,
     pub revoked_at: Option<i64>,
     pub last_seen_at: Option<i64>,
+}
+
+/// The Mac app's push address for one device.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostAddressRec {
+    pub device_id: String,
+    pub address: Signed,
+    pub generation: u64,
+    pub issued_at: u64,
+    pub expires: u64,
+    pub binding_sig: String,
+    pub discovery_key: String,
+    pub acked_gen: u64,
+}
+
+/// One of a device's push addresses for this host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceAddressRec {
+    pub device_id: String,
+    pub slot: String,
+    pub generation: u64,
+    pub address: Signed,
+    pub expires: u64,
+    pub gone: bool,
 }
 
 /// Persisted part of a session.
@@ -420,6 +446,165 @@ impl Store {
         Ok(())
     }
 
+    pub fn host_addresses(&self) -> rusqlite::Result<Vec<HostAddressRec>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT device_id, address, gen, issued_at, expires, binding_sig, discovery_key,
+               acked_gen FROM host_addresses",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(HostAddressRec {
+                device_id: r.get(0)?,
+                address: json_col(r, 1)?,
+                generation: r.get::<_, i64>(2)? as u64,
+                issued_at: r.get::<_, i64>(3)? as u64,
+                expires: r.get::<_, i64>(4)? as u64,
+                binding_sig: r.get(5)?,
+                discovery_key: r.get(6)?,
+                acked_gen: r.get::<_, i64>(7)? as u64,
+            })
+        })?;
+        rows.collect()
+    }
+
+    pub fn host_address(&self, device_id: &str) -> rusqlite::Result<Option<HostAddressRec>> {
+        Ok(self
+            .host_addresses()?
+            .into_iter()
+            .find(|a| a.device_id == device_id))
+    }
+
+    /// Writes a newly issued address together with the host-wide generation counter.
+    pub fn put_host_address(&mut self, a: &HostAddressRec, gen_key: &str) -> rusqlite::Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO host_addresses (device_id, address, gen, issued_at, expires, binding_sig,
+               discovery_key, acked_gen)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(device_id) DO UPDATE SET address = ?2, gen = ?3, issued_at = ?4,
+               expires = ?5, binding_sig = ?6, discovery_key = ?7, acked_gen = ?8",
+            params![
+                a.device_id,
+                to_json(&a.address),
+                a.generation as i64,
+                a.issued_at as i64,
+                a.expires as i64,
+                a.binding_sig,
+                a.discovery_key,
+                a.acked_gen as i64
+            ],
+        )?;
+        tx.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = ?2",
+            params![gen_key, a.generation.to_string()],
+        )?;
+        tx.commit()
+    }
+
+    pub fn set_host_acked(&mut self, device_id: &str, acked: u64) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE host_addresses SET acked_gen = MAX(acked_gen, ?2) WHERE device_id = ?1",
+            params![device_id, acked as i64],
+        )?;
+        Ok(())
+    }
+
+    pub fn device_addresses(&self, device_id: &str) -> rusqlite::Result<Vec<DeviceAddressRec>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT device_id, slot, gen, address, expires, gone FROM device_addresses
+             WHERE device_id = ?1 ORDER BY slot",
+        )?;
+        let rows = stmt.query_map([device_id], |r| {
+            Ok(DeviceAddressRec {
+                device_id: r.get(0)?,
+                slot: r.get(1)?,
+                generation: r.get::<_, i64>(2)? as u64,
+                address: json_col(r, 3)?,
+                expires: r.get::<_, i64>(4)? as u64,
+                gone: r.get(5)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    pub fn put_device_address(&mut self, a: &DeviceAddressRec) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT INTO device_addresses (device_id, slot, gen, address, expires, gone)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(device_id, slot) DO UPDATE SET gen = ?3, address = ?4, expires = ?5,
+               gone = ?6",
+            params![
+                a.device_id,
+                a.slot,
+                a.generation as i64,
+                to_json(&a.address),
+                a.expires as i64,
+                a.gone
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Keeps the result of a command from a sealed push for the device's next channel.
+    pub fn put_sealed_result(
+        &mut self,
+        device_id: &str,
+        command_id: &str,
+        result_json: &str,
+    ) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT INTO sealed_results (command_id, device_id, result_json, at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(command_id) DO UPDATE SET result_json = ?3",
+            params![command_id, device_id, result_json, crate::util::now_ms()],
+        )?;
+        Ok(())
+    }
+
+    /// The results kept for a device: command id and result, oldest first.
+    pub fn sealed_results(&self, device_id: &str) -> rusqlite::Result<Vec<(String, String)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT command_id, result_json FROM sealed_results WHERE device_id = ?1
+             ORDER BY at LIMIT 100",
+        )?;
+        let rows = stmt.query_map([device_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect()
+    }
+
+    pub fn drop_sealed_result(&mut self, command_id: &str) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "DELETE FROM sealed_results WHERE command_id = ?1",
+            [command_id],
+        )?;
+        Ok(())
+    }
+
+    /// Forgets every push address of and for a device.
+    pub fn drop_addresses(&mut self, device_id: &str) -> rusqlite::Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "DELETE FROM host_addresses WHERE device_id = ?1",
+            [device_id],
+        )?;
+        tx.execute(
+            "DELETE FROM device_addresses WHERE device_id = ?1",
+            [device_id],
+        )?;
+        tx.execute(
+            "DELETE FROM sealed_results WHERE device_id = ?1",
+            [device_id],
+        )?;
+        tx.commit()
+    }
+
+    /// Forgets a device's own addresses (a pairing brings its current ones).
+    pub fn drop_device_addresses(&mut self, device_id: &str) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "DELETE FROM device_addresses WHERE device_id = ?1",
+            [device_id],
+        )?;
+        Ok(())
+    }
+
     pub fn purge_session(&mut self, id: &str) -> rusqlite::Result<()> {
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM events WHERE session_id = ?1", [id])?;
@@ -448,12 +633,27 @@ impl Store {
             [now - commands_max_age_ms],
         )?;
         tx.execute(
+            "DELETE FROM sealed_results WHERE at < ?1",
+            [now - commands_max_age_ms],
+        )?;
+        tx.execute(
             "DELETE FROM prompts WHERE state != 'queued' AND received_at < ?1",
             [now - commands_max_age_ms],
         )?;
         tx.commit()?;
         Ok(n)
     }
+}
+
+fn to_json<T: Serialize>(v: &T) -> String {
+    serde_json::to_string(v).unwrap_or_default()
+}
+
+fn json_col<T: DeserializeOwned>(r: &Row<'_>, i: usize) -> rusqlite::Result<T> {
+    let text: String = r.get(i)?;
+    serde_json::from_str(&text).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(i, rusqlite::types::Type::Text, Box::new(e))
+    })
 }
 
 fn upsert_session(tx: &rusqlite::Transaction<'_>, s: &SessionRec) -> rusqlite::Result<()> {

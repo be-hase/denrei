@@ -61,6 +61,7 @@ impl Engine {
 
     /// Adds (or re-adds) a device. Returns the record it replaced, for `undo_add_device`.
     pub fn add_device(&mut self, mut rec: DeviceRec) -> anyhow::Result<Option<DeviceRec>> {
+        anyhow::ensure!(!self.stopped, "the rca daemon is stopping");
         rec.name = check_device_name(&rec.name)?;
         rec.model.retain(|c| !c.is_control());
         if self
@@ -202,6 +203,9 @@ impl Engine {
             }
         }
         self.store.put_device(&current)?;
+        if current.revoked_at.is_some() {
+            self.drop_push_state(&current.id);
+        }
         if current.revoked_at.is_none() {
             // The earlier record is back: a block from a failed attempt is lifted.
             self.revoked_devices.remove(&current.id);
@@ -236,6 +240,8 @@ impl Engine {
 
     /// Revokes a device already looked up.
     pub(crate) fn revoke(&mut self, mut d: DeviceRec) -> anyhow::Result<DeviceRec> {
+        // After shutdown another daemon may own the database.
+        anyhow::ensure!(!self.stopped, "the rca daemon is stopping");
         d.revoked_at = Some(now_ms());
         // The revoked device knows the discovery key: the others get a new one, in the same
         // transaction, so neither change is made without the other.
@@ -246,12 +252,15 @@ impl Engine {
             .context("cannot revoke the device")?;
         self.revoked_devices.insert(d.id.clone());
         self.device_epoch += 1;
+        // Its addresses go. The others get new ones, which carry the new key.
+        self.drop_push_state(&d.id);
         // Connected devices learn the new key at once.
         self.host_changes.send_modify(|g| *g += 1);
         Ok(d)
     }
 
     pub fn rename_device(&mut self, which: &str, name: &str) -> anyhow::Result<()> {
+        anyhow::ensure!(!self.stopped, "the rca daemon is stopping");
         let name = check_device_name(name)?;
         let name = name.as_str();
         let mut d = self.find_device(which)?;
