@@ -21,10 +21,48 @@ struct LaunchRequest: Equatable {
 }
 
 /// A launch sent whose answer didn't come (a timeout, a dropped channel): sent again with
-/// the same command id, it starts nothing twice.
-struct UnansweredLaunch: Equatable {
+/// the same command id, it starts nothing twice. Kept per host across restarts of the app.
+struct UnansweredLaunch: Equatable, Codable {
     var request: LaunchRequest
     var commandID: String
+
+    static func key(host: String) -> String { "unansweredLaunch." + host }
+
+    static func stored(host: String, in defaults: UserDefaults = .standard) -> Self? {
+        defaults.data(forKey: key(host: host)).flatMap { try? JSONDecoder().decode(Self.self, from: $0) }
+    }
+
+    static func store(_ value: Self?, host: String, in defaults: UserDefaults = .standard) {
+        if let data = value.flatMap({ try? JSONEncoder().encode($0) }) {
+            defaults.set(data, forKey: key(host: host))
+        } else {
+            defaults.removeObject(forKey: key(host: host))
+        }
+    }
+}
+
+extension LaunchRequest: Codable {
+    private enum Keys: String, CodingKey { case agent, path, name, git, worktree, prompt }
+
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        let candidate = LaunchCandidate(
+            name: try c.decode(String.self, forKey: .name), path: try c.decode(String.self, forKey: .path),
+            lastUsed: 0, git: try c.decode(Bool.self, forKey: .git))
+        self.init(
+            agent: Agent(rawValue: try c.decode(String.self, forKey: .agent)), candidate: candidate,
+            worktree: try c.decode(Bool.self, forKey: .worktree), prompt: try c.decode(String.self, forKey: .prompt))
+    }
+
+    func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: Keys.self)
+        try c.encode(agent.rawValue, forKey: .agent)
+        try c.encode(candidate.path, forKey: .path)
+        try c.encode(candidate.name, forKey: .name)
+        try c.encode(candidate.git, forKey: .git)
+        try c.encode(worktree, forKey: .worktree)
+        try c.encode(prompt, forKey: .prompt)
+    }
 }
 
 extension HostConnection {
@@ -35,19 +73,34 @@ extension HostConnection {
         return LaunchCandidates(data: result.data)
     }
 
+    static func command(_ request: LaunchRequest) -> Command.Op {
+        .launchStart(agent: request.agent, path: request.candidate.path, worktree: request.worktree,
+                     prompt: request.prompt.isEmpty ? nil : request.prompt)
+    }
+
+    /// Whether `request` fits in one channel message.
+    static func fits(_ request: LaunchRequest) -> Bool {
+        let json = try? JSONEncoder().encode(Command(command(request)))
+        // Room for the result and framing the channel adds.
+        return (json?.count ?? .max) <= Channel.maxPlaintext - 1024
+    }
+
     /// Starts `request`; the launch id. What happens next arrives as `launch.updated`
-    /// events (`launches`). Sent again with the same `commandID` (after a timeout, say), it
-    /// starts nothing more and gets the same id.
-    func launch(_ request: LaunchRequest, commandID: String = UUIDv7.make()) async throws -> String {
-        let result = try await send(
-            .launchStart(agent: request.agent, path: request.candidate.path, worktree: request.worktree,
-                         prompt: request.prompt.isEmpty ? nil : request.prompt),
-            commandID: commandID)
-        guard case .object(let data)? = result.data, case .string(let id)? = data["launch"] else {
+    /// events (`launches`). Sent again with the same `commandID` (`resent`, after a timeout
+    /// say), it starts nothing more and gets the same id.
+    func launch(_ request: LaunchRequest, commandID: String = UUIDv7.make(), resent: Bool = false) async throws -> String {
+        let result = try await send(Self.command(request), commandID: commandID)
+        guard let id = Self.launchID(result) else {
             throw CommandFailed(code: "bad_response", message: String(localized: "The Mac didn't say which launch it started."))
         }
-        acceptedLaunch(Launch(
-            id: id, agent: request.agent, path: request.candidate.path, worktree: request.worktree, state: .starting))
+        acceptedLaunch(
+            Launch(id: id, agent: request.agent, path: request.candidate.path, worktree: request.worktree, state: .starting),
+            resent: resent)
+        return id
+    }
+
+    static func launchID(_ result: CommandResult) -> String? {
+        guard case .object(let data)? = result.data, case .string(let id)? = data["launch"] else { return nil }
         return id
     }
 
@@ -90,6 +143,7 @@ enum LaunchRefusal {
         case "not_launched": String(localized: "Only sessions started from a device can be ended here. End this one at the Mac.")
         case "no_session": String(localized: "The Mac doesn't know that session or launch any more.")
         case "not_allowed": String(localized: "Launches can only be sent while connected to the Mac.")
+        case "too_large": String(localized: "The first prompt is too long to send. Shorten it and launch again.")
         default: nil
         }
         guard let base else { return failed.description }
@@ -102,6 +156,6 @@ enum LaunchRefusal {
     /// directory whose workspace trust wasn't accepted, and the reason says how to accept it.
     static func advice(agent: Agent, reason: String?) -> String? {
         guard agent == .claude, let reason, reason.localizedCaseInsensitiveContains("workspace not trusted") else { return nil }
-        return String(localized: "Once \(agent.displayName) trusts the folder on the Mac, launch again from here.")
+        return String(localized: "On the Mac, open Claude Code in this folder once and accept the trust prompt. Then launch again from here.")
     }
 }

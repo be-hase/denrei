@@ -22,9 +22,10 @@
 //       Connects as the paired device and sends hello. Every message from the daemon is
 //       printed as one JSON line. Each line read from stdin is sent as prompt.send to the
 //       session given with --session, except for these, which launch sessions:
-//         /candidates <agent> [<query>] [--cursor <cursor>]    launch.candidates
-//         /launch <agent> <path> [--worktree] [<prompt>]      launch.start
+//         /candidates [--cursor <cursor>] <agent> [<query>]    launch.candidates
+//         /launch [--worktree] <agent> <path> [<prompt>]      launch.start
 //         /end launch <id>   or   /end session <id>           session.end
+//       (a path or query has no spaces)
 //       "/quit" or the end of stdin exits. Exits non-zero
 //       when the connection ends otherwise (the daemon closes it, the device is revoked).
 //       The Mac app's push address for the device (welcome and host updates) is kept and
@@ -319,9 +320,9 @@ func connect(dir: String, at endpoint: NWEndpoint?, session target: String?) asy
                 let text = line.trimmingCharacters(in: .whitespaces)
                 if text.isEmpty { continue }
                 if text == "/quit" { break }
-                if text.hasPrefix("/") {
+                if let name = text.split(separator: " ").first, launchCommands.contains(String(name)) {
                     guard let op = launchOp(text) else {
-                        warn("unknown command: \(text)")
+                        warn("missing arguments: \(text)")
                         continue
                     }
                     try await session.send(Command(op))
@@ -359,19 +360,23 @@ func connect(dir: String, at endpoint: NWEndpoint?, session target: String?) asy
     exit(0)
 }
 
-/// A launch command typed at `connect` (see the usage), or nil.
+/// The launch commands `connect` reads; any other line is a prompt.
+let launchCommands: Set<String> = ["/candidates", "/launch", "/end"]
+
+/// A launch command typed at `connect` (see the usage), or nil. Options come first, so a
+/// prompt can say anything.
 func launchOp(_ text: String) -> Command.Op? {
     var words = text.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
     let name = words.removeFirst()
     func flag(_ f: String) -> Bool {
-        guard let i = words.firstIndex(of: f) else { return false }
-        words.remove(at: i)
+        guard words.first == f else { return false }
+        words.removeFirst()
         return true
     }
     func value(_ f: String) -> String? {
-        guard let i = words.firstIndex(of: f), i + 1 < words.count else { return nil }
-        let v = words[i + 1]
-        words.removeSubrange(i...i + 1)
+        guard words.first == f, words.count >= 2 else { return nil }
+        let v = words[1]
+        words.removeFirst(2)
         return v
     }
     switch name {

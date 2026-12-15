@@ -22,8 +22,11 @@ struct LaunchTests {
         let welcome = Data(#"""
             {"t":"welcome","clock":1,"host":{"name":"mac","version":"1"},
              "sessions":[{"id":"claude:r","agent":"claude","cwd":"/w/r","surface":"launched","rc":false,"status":"active",
-                          "turn":"idle","launch":{"id":"k9","attach_hint":"claude attach r"}}],
+                          "turn":"idle","launch":{"id":"k9","attach_hint":"claude attach r"}},
+                         {"id":"claude:s","agent":"claude","cwd":"/w/r","surface":"launched","rc":false,"status":"active",
+                          "turn":"idle","launch":{"id":"k5","attach_hint":"claude attach s"}}],
              "launches":[{"launch":"k1","agent":"claude","path":"/w/r","state":"starting","device":"phone"},
+                         {"launch":"k5","agent":"claude","path":"/w/r","state":"starting","device":"phone"},
                          {"launch":"k3","agent":"claude","path":"/w/r","state":"bound","device":"phone","session":"claude:b"}]}
             """#.utf8)
         let daemon = try await LoopbackDaemon(
@@ -52,7 +55,10 @@ struct LaunchTests {
         #expect(host.launch(of: "claude:n")?.id == "k1")
         #expect(host.launches["k2"]?.state == .starting && host.launches["k2"]?.device == "pad")
         #expect(host.launches["k3"]?.state == .bound && host.launches["k3"]?.session == "claude:b")
-        #expect(host.sessions.count == 1, "host-wide events open no session")
+        #expect(host.sessions.count == 2, "host-wide events open no session")
+        // Known as starting, but its open session names it: bound.
+        #expect(host.launches["k5"]?.state == .bound && host.launches["k5"]?.session == "claude:s")
+        #expect(host.launches["k5"]?.attachHint == "claude attach s")
         // Disconnected (rc off), so not in welcome.launches, yet still running: End stays.
         #expect(host.launches["k9"] == nil && host.sessions["claude:r"]?.endable(in: host) == true)
     }
@@ -107,8 +113,8 @@ struct LaunchTests {
         #expect(started["path"] == .string("/w/p") && started["worktree"] == nil && started["prompt"] == .string("go"))
         // Sent again with its command id (its answer was lost): the same command to the Mac.
         let again = LaunchRequest(agent: .claude, candidate: plain, worktree: false, prompt: "")
-        _ = try await host.launch(again, commandID: "retry")
-        _ = try await host.launch(again, commandID: "retry")
+        _ = try await host.launch(again, commandID: "retry", resent: true)
+        _ = try await host.launch(again, commandID: "retry", resent: true)
         let retries = daemon.commands(on: 0, op: "launch.start").filter { $0["command_id"] == .string("retry") }
         #expect(retries.count == 2 && retries.allSatisfy { $0["prompt"] == nil })
         // A stored answer for a launch the welcome didn't list, with no event: no longer active.
@@ -124,8 +130,28 @@ struct LaunchTests {
         #expect(daemon.commands(on: 0, op: "session.end").last?["s"] == .string("claude:n"))
     }
 
+    @Test func anUnansweredLaunchIsKeptPerHost() throws {
+        let defaults = try #require(UserDefaults(suiteName: "rca-test-\(UUID().uuidString)"))
+        let request = LaunchRequest(
+            agent: .codex, candidate: LaunchCandidate(name: "r", path: "/w/r", lastUsed: 5, git: false),
+            worktree: true, prompt: "go")
+        #expect(!request.worktree, "only for a Git candidate")
+        let kept = UnansweredLaunch(request: request, commandID: "c1")
+        UnansweredLaunch.store(kept, host: "h1", in: defaults)
+        let read = try #require(UnansweredLaunch.stored(host: "h1", in: defaults))
+        #expect(read.commandID == "c1" && read.request.agent == .codex && read.request.candidate.path == "/w/r")
+        #expect(read.request.prompt == "go" && read.request.candidate.name == "r")
+        #expect(UnansweredLaunch.stored(host: "h2", in: defaults) == nil)
+        UnansweredLaunch.store(nil, host: "h1", in: defaults)
+        #expect(UnansweredLaunch.stored(host: "h1", in: defaults) == nil)
+        #expect(!HostConnection.fits(LaunchRequest(
+            agent: .claude, candidate: request.candidate, worktree: false,
+            prompt: String(repeating: "a", count: Channel.maxPlaintext))))
+        #expect(HostConnection.fits(request))
+    }
+
     @Test func refusalsReadClearly() {
-        for code in ["not_found", "bad_request", "unsupported", "stale", "limit", "not_launched", "no_session", "not_allowed"] {
+        for code in ["not_found", "bad_request", "unsupported", "stale", "limit", "not_launched", "no_session", "not_allowed", "too_large"] {
             let text = LaunchRefusal.text(HostConnection.CommandFailed(code: code, message: nil))
             #expect(!text.contains(code) && !text.isEmpty, "\(code)")
         }

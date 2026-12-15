@@ -34,7 +34,9 @@ final class HostConnection: Identifiable {
     private var startedSinceWelcome: Set<String> = []
     /// The launch New session sent last, while its answer is unknown: kept here, beyond the
     /// sheet, so a new try reuses its command id.
-    var unansweredLaunch: UnansweredLaunch?
+    var unansweredLaunch: UnansweredLaunch? {
+        didSet { if unansweredLaunch != oldValue { UnansweredLaunch.store(unansweredLaunch, host: id) } }
+    }
     private(set) var hostName: String
     /// Called when `host` changed in a way worth storing (a new discovery key or push
     /// address). False if it couldn't be stored.
@@ -113,6 +115,7 @@ final class HostConnection: Identifiable {
         storedHost = host
         self.keys = keys
         hostName = host.name
+        unansweredLaunch = UnansweredLaunch.stored(host: id)
     }
 
     /// Sessions in display order: most recent first within each section.
@@ -444,6 +447,14 @@ final class HostConnection: Identifiable {
                 .union(w.sessions.filter { $0.status != .closed }.compactMap(\.launchID))
             startedSinceWelcome = []
             for launch in w.launches { launches[launch.id] = launch }
+            // Bound while this device was away, then disconnected (so not listed as a launch):
+            // its open session names it.
+            for s in w.sessions where s.status != .closed {
+                guard let lid = s.launchID, launches[lid]?.state == .starting else { continue }
+                launches[lid]?.state = .bound
+                launches[lid]?.session = s.id
+                launches[lid]?.attachHint = s.attachHint
+            }
         case .event(let e):
             if e.s.isEmpty {
                 hostCursor = max(hostCursor ?? 0, e.seq)
@@ -484,6 +495,8 @@ final class HostConnection: Identifiable {
         case .result(let r):
             if let id = r.id, let waiter = pending.removeValue(forKey: id)?.waiter {
                 waiter.resume(returning: r)
+            } else if !r.commandID.isEmpty, r.commandID == unansweredLaunch?.commandID {
+                lateLaunchResult(r)
             } else if let id = r.id ?? (r.commandID.isEmpty ? nil : r.commandID) {
                 // The result of a command sent from a notification as a sealed push, given
                 // once after `caught_up`: it names the command by `command_id` only.
@@ -718,19 +731,29 @@ final class HostConnection: Identifiable {
         }
     }
 
-    /// A launch the Mac took from this device. Its first `launch.updated` comes before the
-    /// answer; without one, the answer was a stored one (a command sent again) for a launch
-    /// that isn't active now, since the welcome doesn't list it either.
-    func acceptedLaunch(_ launch: Launch) {
+    /// A launch the Mac took from this device, until its first `launch.updated` arrives
+    /// (which may already have). For one `resent`, unknown here and not in the welcome, the
+    /// answer is likely a stored one, for a launch that isn't active now: it shows as ended
+    /// until an event says otherwise.
+    func acceptedLaunch(_ launch: Launch, resent: Bool = false) {
         startedSinceWelcome.insert(launch.id)
         guard launches[launch.id] == nil else { return }
         var launch = launch
-        // During the replay, its first event may still be on its way.
-        if !replaying, !welcomedLaunches.contains(launch.id) {
+        if resent, !replaying, !welcomedLaunches.contains(launch.id) {
             launch.state = .ended
             launch.reason = String(localized: "It isn't running on the Mac any more.")
         }
         launches[launch.id] = launch
+    }
+
+    /// The result of the unanswered launch, come after its wait was given up.
+    private func lateLaunchResult(_ r: CommandResult) {
+        guard let unanswered = unansweredLaunch, r.commandID == unanswered.commandID else { return }
+        unansweredLaunch = nil
+        guard r.ok, let id = Self.launchID(r) else { return }
+        let q = unanswered.request
+        acceptedLaunch(
+            Launch(id: id, agent: q.agent, path: q.candidate.path, worktree: q.worktree, state: .starting), resent: true)
     }
 
     private func applyLaunch(_ launch: Launch) {

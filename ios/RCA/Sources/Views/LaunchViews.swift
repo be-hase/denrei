@@ -186,8 +186,10 @@ struct NewSessionView: View {
         let key = listed
         let from = more ? cursor : nil
         if !more {
+            // Only what is listed can be picked.
             candidates = []
             cursor = nil
+            selected = nil
         }
         guard host.state == .online else {
             loading = false
@@ -213,20 +215,25 @@ struct NewSessionView: View {
     private func launch() async {
         guard !launching else { return }
         let attempt: UnansweredLaunch
+        let resent = host.unansweredLaunch != nil
         if let unanswered = host.unansweredLaunch {
             attempt = unanswered
         } else {
             guard let selected, selectedAgent == agent else { return }
             let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-            attempt = UnansweredLaunch(
-                request: LaunchRequest(agent: agent, candidate: selected, worktree: worktree, prompt: text),
-                commandID: UUIDv7.make())
+            let request = LaunchRequest(agent: agent, candidate: selected, worktree: worktree, prompt: text)
+            guard HostConnection.fits(request) else {
+                error = LaunchRefusal.text(HostConnection.CommandFailed(code: "too_large", message: nil))
+                return
+            }
+            attempt = UnansweredLaunch(request: request, commandID: UUIDv7.make())
         }
+        // Kept until the Mac answers, also if the sheet closes or the app ends meanwhile.
         host.unansweredLaunch = attempt
         launching = true
         defer { launching = false }
         do {
-            let id = try await host.launch(attempt.request, commandID: attempt.commandID)
+            let id = try await host.launch(attempt.request, commandID: attempt.commandID, resent: resent)
             if host.unansweredLaunch == attempt { host.unansweredLaunch = nil }
             dismiss()
             launched(id)
