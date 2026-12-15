@@ -34,6 +34,8 @@ struct NewSessionView: View {
     @State private var prompt = ""
     @State private var launching = false
     @State private var error: String?
+    /// Whether the alert is up: for the transport error or the kept refusal, one at a time.
+    @State private var alerting = false
     /// Changing the unanswered launch in the form. It stays kept on the host until another
     /// request is sent: one sent unchanged keeps its command id, so the Mac doesn't start it
     /// twice.
@@ -45,6 +47,9 @@ struct NewSessionView: View {
         var agent: Agent
         var query: String
     }
+
+    /// What the alert tells: the kept refusal first, then an error.
+    private var alerted: String? { host.settledLaunch?.refusal ?? error }
 
     /// The choices can't change while a launch is under way or unanswered: Launch sends the
     /// unanswered one again.
@@ -161,16 +166,24 @@ struct NewSessionView: View {
             }
             // A refusal is kept on the host until acknowledged here, so a sheet closed by the
             // lock (or the app ended) shows it again when opened.
-            .alert("Couldn't launch", isPresented: Binding(
-                get: { error != nil || host.settledLaunch?.refusal != nil },
-                set: {
-                    guard !$0 else { return }
-                    if error == nil { host.settledLaunch = nil }
-                    error = nil
-                })) {
-                Button("OK") {}
+            .alert("Couldn't launch", isPresented: $alerting) {
+                Button("OK") {
+                    // What it showed is acknowledged; anything else comes next.
+                    if let refusal = host.settledLaunch?.refusal, refusal == alerted {
+                        host.settledLaunch = nil
+                    } else {
+                        error = nil
+                    }
+                }
             } message: {
-                Text(error ?? host.settledLaunch?.refusal ?? "")
+                Text(alerted ?? "")
+            }
+            .onChange(of: alerted, initial: true) { _, text in
+                if text != nil, !alerting { alerting = true }
+            }
+            .onChange(of: alerting) { _, up in
+                // Dismissed with something else still to tell: up again.
+                if !up, alerted != nil { Task { alerting = true } }
             }
         }
     }
@@ -446,6 +459,13 @@ struct LaunchView: View {
                     if let advice = LaunchRefusal.advice(agent: launch.agent, reason: launch.reason) {
                         Text(advice).font(.footnote)
                     }
+                }
+            } actions: {
+                // The Mac said it couldn't stop what a launch started: End tries again (one
+                // that had nothing left to stop just answers ok).
+                if host.hostNotices.contains(where: { $0.level == .warn }) {
+                    Button("End Again") { Task { await end() } }
+                        .disabled(ending || host.state != .online)
                 }
             }
             .navigationTitle(place)

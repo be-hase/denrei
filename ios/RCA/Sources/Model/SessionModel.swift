@@ -34,6 +34,8 @@ final class SessionModel: Identifiable {
     let id: String
     var summary: SessionSummary
     private(set) var items: [TimelineItem] = []
+    /// A launched session whose agent rca couldn't stop (`launch.stop_failed`).
+    private(set) var stopFailed = false
     /// The open approval, if any (only the latest can be answered).
     private(set) var approval: Event.ApprovalRequest?
     /// How recent approvals were resolved, by number (a later `approval.resolved` for the
@@ -179,8 +181,10 @@ final class SessionModel: Identifiable {
             if let text = Self.describe(state, reason: reason, position: position) {
                 append(TimelineItem(id: id, at: at, kind: .notice(text: text, level: state == .rejected ? .warn : .info)))
             }
-        case let .notice(level, _, text):
+        case let .notice(level, code, text):
             append(TimelineItem(id: id, at: at, kind: .notice(text: text, level: level)))
+            // What the launch started couldn't be stopped: End tries again.
+            if code == "launch.stop_failed" { stopFailed = true }
         case .unknown, .launchUpdated:
             // Host-wide: HostConnection keeps launches.
             break

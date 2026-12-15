@@ -45,6 +45,16 @@ struct SessionsView: View {
                 }
             }
             OutboxSection(host: host)
+            if !host.hostNotices.isEmpty {
+                Section("From the Mac") {
+                    ForEach(host.hostNotices) { notice in
+                        Label(notice.text, systemImage: notice.level == .warn ? "exclamationmark.triangle" : "info.circle")
+                            .swipeActions {
+                                Button("Dismiss") { host.hostNotices.removeAll { $0.id == notice.id } }
+                            }
+                    }
+                }
+            }
             StartingSection(host: host, watching: $watching) { endingLaunch = $0 }
             ForEach(SessionSection.allCases) { section in
                 let rows = host.sessions(in: section)
@@ -101,8 +111,9 @@ struct SessionsView: View {
                 if !LaunchedListView.items(host).isEmpty {
                     Button("Launched", systemImage: "square.stack.3d.up") { launchedList = true }
                 }
+                // Offline too when a launch is kept unanswered or its refusal unread.
                 Button("New Session", systemImage: "plus") { newSession = true }
-                    .disabled(host.state != .online)
+                    .disabled(host.state != .online && host.unansweredLaunch == nil && host.settledLaunch == nil)
             }
         }
         .sheet(isPresented: $newSession) {

@@ -193,10 +193,19 @@ extension SessionModel {
     /// A launched session still running, which a device may end.
     func endable(in host: HostConnection) -> Bool {
         guard summary.surface == .launched, summary.status != .closed else { return false }
+        // Its stop failed: End tries again.
+        if stopFailed { return true }
         // Once its launch has ended, it is on its way out.
         if let launch = summary.launchID.flatMap({ host.launches[$0] }) ?? host.launch(of: id) { return launch.active }
         return true
     }
+}
+
+/// A host-wide notice: about a launch with no session.
+struct HostNotice: Identifiable, Equatable {
+    var id: Int64
+    var level: NoticeLevel
+    var text: String
 }
 
 /// What the user is told when the Mac refuses a launch command.

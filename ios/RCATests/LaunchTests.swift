@@ -42,12 +42,16 @@ struct LaunchTests {
             afterCaughtUp: [
                 Self.launchEvent(seq: 4, #""launch":"k1","state":"bound","session":"claude:n","attach_hint":"claude attach n""#),
                 Self.launchEvent(seq: 5, #""launch":"k2","state":"starting""#),
+                // Ended, but what it started couldn't be stopped: End stays, to try again.
+                Self.launchEvent(seq: 6, #""launch":"k5","state":"ended","session":"claude:s""#),
+                Data(#"{"t":"event","s":"claude:s","seq":3,"at":1,"kind":"notice","level":"warn","code":"launch.stop_failed","text":"rca couldn't stop the Claude session this launch started (x). End tries again; it can also be ended at the PC."}"#.utf8),
+                Data(#"{"t":"event","s":"","seq":7,"at":1,"kind":"notice","level":"warn","code":"launch.stop_failed","text":"rca couldn't stop the codex exec this launch started (y)."}"#.utf8),
             ])
         connected(hosts, daemon)
         let host = hosts.connection
         host.start()
         defer { host.stop() }
-        #expect(await eventually { host.launches["k2"] != nil })
+        #expect(await eventually { host.hostNotices.count == 1 })
         #expect(host.launches["old"] == nil)
         #expect(host.launches["gone"]?.state == .failed && host.launches["gone"]?.reason == "not confirmed in time")
         #expect(host.launches["k1"]?.state == .bound && host.launches["k1"]?.session == "claude:n")
@@ -56,9 +60,10 @@ struct LaunchTests {
         #expect(host.launches["k2"]?.state == .starting && host.launches["k2"]?.device == "pad")
         #expect(host.launches["k3"]?.state == .bound && host.launches["k3"]?.session == "claude:b")
         #expect(host.sessions.count == 2, "host-wide events open no session")
-        // Known as starting, but its open session names it: bound.
-        #expect(host.launches["k5"]?.state == .bound && host.launches["k5"]?.session == "claude:s")
-        #expect(host.launches["k5"]?.attachHint == "claude attach s")
+        // Known as starting, but its open session named it: bound, then ended.
+        #expect(host.launches["k5"]?.state == .ended && host.launches["k5"]?.session == "claude:s")
+        #expect(host.sessions["claude:s"]?.stopFailed == true && host.sessions["claude:s"]?.endable(in: host) == true)
+        #expect(host.hostNotices.first?.level == .warn)
         // Disconnected (rc off), so not in welcome.launches, yet still running: End stays.
         #expect(host.launches["k9"] == nil && host.sessions["claude:r"]?.endable(in: host) == true)
     }

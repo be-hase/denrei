@@ -32,6 +32,8 @@ final class HostConnection: Identifiable {
     /// a replayed event can't make another one active again.
     private var welcomedLaunches: Set<String> = []
     private var startedSinceWelcome: Set<String> = []
+    /// Host-wide notices, until dismissed.
+    var hostNotices: [HostNotice] = []
     /// Launches this device started that failed, until their reason was seen (`LaunchView`).
     var unseenFailures: Set<String> { Set(unseenFailureRecords.keys) }
     /// What they showed, kept across restarts of the app (also one offline).
@@ -499,7 +501,15 @@ final class HostConnection: Identifiable {
         case .event(let e):
             if e.s.isEmpty {
                 hostCursor = max(hostCursor ?? 0, e.seq)
-                if case .launchUpdated(let launch) = e.body { applyLaunch(launch) }
+                switch e.body {
+                case .launchUpdated(let launch):
+                    applyLaunch(launch)
+                case let .notice(level, _, text) where !replaying:
+                    // About a launch not bound to a session (one that couldn't be stopped).
+                    hostNotices.append(HostNotice(id: e.seq, level: level, text: text))
+                default:
+                    break
+                }
                 return
             }
             if case .sessionUpdated(let s) = e.body, sessions[e.s] == nil {

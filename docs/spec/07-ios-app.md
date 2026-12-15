@@ -28,7 +28,8 @@ The Xcode project is generated from `ios/project.yml` with XcodeGen, so its conf
 
 - Sections: **Needs you** (awaiting approval, or asking a question), **Running**, **Waiting for you** (idle, rc on), **Disconnected** (rc off), **Closed** (collapsed).
 - Each row: the agent icon, the label (default: the directory's name), where it runs (terminal, desktop app, launched), the state and time, and the last line of the reply.
-- Swipe actions: Stop, Disconnect (rc off), Rename. End, for launched sessions, after a confirmation.
+- Swipe actions: Stop, Disconnect (rc off), Rename. End, for launched sessions, after a confirmation; also after the launch ended, when a `launch.stop_failed` notice says what it started couldn't be stopped (End tries again).
+- Host-wide notices (a launch with no session that couldn't be stopped) are listed above the sections until dismissed.
 - A "+" button opens New session.
 - Launches still starting, from any device, are listed above the sections; each opens its "Starting…" view. A launch from this device that failed stays there until its reason was seen or it was dismissed.
 - A "Launched" button, while any launched session runs, lists them with the launches still starting, to End several at once.
