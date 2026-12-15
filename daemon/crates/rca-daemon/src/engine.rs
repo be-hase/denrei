@@ -1711,14 +1711,14 @@ impl Engine {
             .as_ref()
             .is_some_and(|(p, _)| s.rollout.as_ref() == Some(p));
         let current = self.rc_is_on(sid) && self.sessions[sid].rec.rc_epoch == a.rc_epoch;
-        // A stop is of the current turn: a request of an earlier one goes back to the PC,
-        // and so does one whose wait ended during the last read.
-        let check = if !current || !same_turn || Instant::now() >= deadline {
+        // A stop is of the current turn: a request of an earlier one goes back to the PC.
+        let check = if !current || !same_turn {
             AllowCheck::HandBack
         } else if stopping {
             AllowCheck::Deny(STOP_REASON.into())
-        } else if !fresh {
-            // The session moved on during the read: what was read can't vouch for it.
+        } else if Instant::now() >= deadline || !fresh {
+            // The hook's wait ended during the read (a stop above still denies), or the
+            // session moved on during it: what was read can't vouch for it.
             AllowCheck::HandBack
         } else {
             self.note_sandbox(sid, reading.expect("fresh"));

@@ -388,13 +388,12 @@ impl Store {
     }
 
     /// Whether a device not revoked is still owed the withdrawal of an approval alert of
-    /// the session, sent since `since` (ms).
+    /// the session, or may be owed a correction of one, sent since `since` (ms).
     pub fn owes_withdrawal(&self, session_id: &str, since: i64) -> rusqlite::Result<bool> {
         self.conn
             .query_row(
                 "SELECT 1 FROM alert_shown a JOIN devices d ON d.id = a.device_id
-                 WHERE a.session_id = ?1 AND d.revoked_at IS NULL AND a.at >= ?2
-                   AND a.withdrawn = 0 LIMIT 1",
+                 WHERE a.session_id = ?1 AND d.revoked_at IS NULL AND a.at >= ?2 LIMIT 1",
                 params![session_id, since],
                 |_| Ok(()),
             )
@@ -1119,9 +1118,9 @@ mod tests {
         assert!(!store.owes_withdrawal("claude:1", 0).unwrap());
         d.revoked_at = None;
         store.put_device(&d).unwrap();
-        // Once withdrawn (saying a device decided), it is owed no more, but kept.
+        // Once withdrawn (saying a device decided), a correction may still be owed.
         store.set_alert_withdrawn("d", "claude:1", 5).unwrap();
-        assert!(!store.owes_withdrawal("claude:1", 0).unwrap());
+        assert!(store.owes_withdrawal("claude:1", 0).unwrap());
         assert!(store.alerts_shown().unwrap().is_empty());
         assert_eq!(
             store.alerts_withdrawn().unwrap(),

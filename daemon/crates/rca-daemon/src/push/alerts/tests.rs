@@ -681,3 +681,32 @@ fn a_withdrawal_follows_an_approval_resolved_while_it_was_being_sent() {
     p.not_sent("d", &sending, 102);
     assert!(p.take_due(200).is_empty());
 }
+
+#[test]
+fn an_approval_resolved_while_being_sent_keeps_its_withdrawal_behind_a_newer_one() {
+    let mut p = Planner::default();
+    let a = p.observe(&approval(1, 1), true).unwrap();
+    p.enqueue("d", &a, 100);
+    let sending = p.take_due(100).remove(0).1;
+    let wa = p.observe(&resolved(2, 1), true).unwrap();
+    p.enqueue("d", &wa, 101);
+    let b = p.observe(&approval(3, 2), true).unwrap();
+    p.enqueue("d", &b, 102);
+    p.sent("d", &sending, 103);
+    // B is resolved before it leaves: A's withdrawal goes.
+    let wb = p.observe(&resolved(4, 2), true).unwrap();
+    p.enqueue("d", &wb, 104);
+    let due = p.take_due(200);
+    assert_eq!(
+        (due[0].1.kind, due[0].1.n()),
+        (AlertKind::Resolved, Some(1))
+    );
+
+    // One that didn't reach the gateway, resolved meanwhile: neither goes again.
+    let mut p = Planner::default();
+    p.enqueue("d", &a, 100);
+    let sending = p.take_due(100).remove(0).1;
+    p.enqueue("d", &wa, 101);
+    p.retry("d", sending, 105);
+    assert!(p.take_due(200).is_empty());
+}

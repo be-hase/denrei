@@ -82,7 +82,7 @@ fn read_found(path: &str) -> Found {
             format!(
                 "sha256:{}:{}",
                 hex(&sha2::Sha256::digest(&buf)),
-                at.display()
+                path_text(&at)
             )
         }
         _ => "unresolved".to_owned(),
@@ -119,7 +119,7 @@ fn absent_state(path: &str) -> String {
                 }
                 let mut to = canon;
                 to.extend(rest.iter().rev());
-                return format!("absent:{}:{}:{}", m.dev(), m.ino(), to.display());
+                return format!("absent:{}:{}:{}", m.dev(), m.ino(), path_text(&to));
             }
             // Missing too, unless a dangling link: the one above, then.
             Err(e)
@@ -131,6 +131,12 @@ fn absent_state(path: &str) -> String {
             Err(_) => return unresolved(),
         }
     }
+}
+
+/// A path exactly, its bytes in hex: names that aren't UTF-8 stay apart.
+fn path_text(path: &std::path::Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    hex(path.as_os_str().as_bytes())
 }
 
 fn hex(bytes: &[u8]) -> String {

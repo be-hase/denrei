@@ -397,7 +397,9 @@ impl Planner {
         slot.last_sent = Some(now);
         match t.kind {
             AlertKind::Approval => {
-                slot.displaced = None;
+                // It replaced the earlier notification, whose withdrawal is no longer needed;
+                // its own (it was resolved while being sent) still is.
+                slot.displaced.take_if(|d| d.n() != t.n());
                 slot.shown = t.n();
                 slot.withdrawn = None;
                 Some(slot.shown)
@@ -515,6 +517,9 @@ impl Planner {
             .or_default();
         slot.in_flight = false;
         slot.flying = None;
+        if resolved_unsent(slot, &t) {
+            return;
+        }
         if slot.pending.is_none() {
             slot.pending = Some(t);
         }
@@ -540,6 +545,9 @@ impl Planner {
             .or_default();
         slot.in_flight = false;
         slot.flying = None;
+        if resolved_unsent(slot, &t) {
+            return;
+        }
         if slot.pending.is_none() {
             slot.pending = Some(t);
             slot.due = slot.due.max(at);
@@ -555,11 +563,7 @@ impl Planner {
         if let Some(slot) = slot {
             slot.in_flight = false;
             slot.flying = None;
-            // Its withdrawal, queued while it was being sent, isn't needed.
-            if t.kind == AlertKind::Approval && slot.shown != t.n() {
-                slot.pending
-                    .take_if(|p| p.kind == AlertKind::Resolved && p.n() == t.n());
-            }
+            resolved_unsent(slot, t);
         }
         if t.kind != AlertKind::Approval {
             return;
@@ -1006,6 +1010,10 @@ pub(crate) async fn run(push: PushService) {
         while let Some(r) = next_event {
             match r {
                 Ok(ev) => {
+                    // A session purged and made again starts its log over.
+                    if cursors.behind(&ev) && push.engine().last_seq(&ev.s) < cursors.at(&ev.s) {
+                        cursors.0.remove(&ev.s);
+                    }
                     if cursors.take(&ev) {
                         observe(&push, &mut planner, &ev);
                     }
@@ -1073,6 +1081,24 @@ pub(crate) async fn run(push: PushService) {
             });
         }
     }
+}
+
+/// An approval alert that didn't leave, resolved while it was being sent: neither goes,
+/// and the withdrawal it had displaced, of the one shown before, goes instead.
+fn resolved_unsent(slot: &mut Slot, t: &Trigger) -> bool {
+    if t.kind != AlertKind::Approval || slot.shown == t.n() {
+        return false;
+    }
+    let own = |w: &Trigger| w.kind == AlertKind::Resolved && w.n() == t.n();
+    if slot.pending.as_ref().is_some_and(own) {
+        slot.pending = slot.displaced.take();
+        return true;
+    }
+    if slot.displaced.as_ref().is_some_and(own) {
+        slot.displaced = None;
+        return true;
+    }
+    false
 }
 
 /// An alert's send, finished.
@@ -1149,6 +1175,15 @@ fn settle(push: &PushService, planner: &mut Planner, sent: Sent) {
 struct Cursors(HashMap<String, i64>);
 
 impl Cursors {
+    fn at(&self, sid: &str) -> i64 {
+        self.0.get(sid).copied().unwrap_or(0)
+    }
+
+    /// Whether `ev` is at or before the session's cursor.
+    fn behind(&self, ev: &Event) -> bool {
+        !ev.s.is_empty() && ev.seq <= self.at(&ev.s)
+    }
+
     /// Whether `ev` is new: moves the session's cursor past it.
     fn take(&mut self, ev: &Event) -> bool {
         if ev.s.is_empty() {
