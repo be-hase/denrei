@@ -320,6 +320,11 @@ impl PushService {
             not_after <= now.saturating_add(MAX_TOKEN_WINDOW_MS),
             "not_after: at most 60 seconds from now"
         );
+        // Superseded before expired: a sender retries an expired request with a fresh
+        // window, which must not replace a newer token that was kept meanwhile.
+        if self.0.token_read.load(Ordering::Relaxed) > read.0 {
+            return Ok(TokenApplied::Superseded);
+        }
         if now > not_after {
             return Ok(TokenApplied::Expired);
         }
