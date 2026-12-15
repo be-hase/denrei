@@ -98,11 +98,12 @@ final class VoiceInput {
             guard generation == self.generation else { return }
             // Watched from before the session is taken, so that no change of route goes unseen.
             let engine = AVAudioEngine()
-            let broken = Latch()
+            let broken = Latch(), checked = Latch()
             self.broken = broken
-            watchRoute(generation, headset: watchSilence, engine: engine, broken: broken)
+            watchRoute(generation, headset: watchSilence, engine: engine, broken: broken, checked: checked)
             lease = try AudioRoute.forRecording()
             if watchSilence, !AudioRoute.headset { throw VoiceError.noHeadphones }
+            checked.set()
             let (stream, continuation) = AsyncStream<AnalyzerInput>.makeStream()
             let node = engine.inputNode
             let inputFormat = node.outputFormat(forBus: 0)
@@ -222,7 +223,7 @@ final class VoiceInput {
 
     /// An interruption (a call, Siri) ends listening; so does, hands-free, any change that
     /// leaves no headset, so that the phone's own microphone never takes over.
-    private func watchRoute(_ generation: Int, headset: Bool, engine: AVAudioEngine, broken: Latch) {
+    private func watchRoute(_ generation: Int, headset: Bool, engine: AVAudioEngine, broken: Latch, checked: Latch) {
         let center = NotificationCenter.default
         // Latched where it is posted, so that nothing is sent on this run meanwhile.
         let end: @Sendable () -> Void = { [weak self] in
@@ -234,8 +235,13 @@ final class VoiceInput {
         }
         routeWatch = [
             center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: nil) { _ in end() },
-            center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: nil) { _ in
-                if headset, !AudioRoute.headset { end() }
+            center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: nil) { note in
+                guard headset else { return }
+                // Once the headset was checked, any change of device ends it, even one that
+                // came back by the time this is posted (only taking the session is ours).
+                let reason = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt)
+                    .flatMap(AVAudioSession.RouteChangeReason.init(rawValue:))
+                if !AudioRoute.headset || (checked.isSet && reason != .categoryChange) { end() }
             },
             // The engine stopped for a new route: hands-free would take the gap for a pause.
             center.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { _ in
@@ -302,7 +308,7 @@ final class VoiceActivity: Sendable {
         var last: ContinuousClock.Instant?
         /// When audio last came at all.
         var buffer: ContinuousClock.Instant?
-        /// Audio heard without a voice since the last voice or gap.
+        /// Clearly quiet audio heard since the last voice, gap or sound near a voice.
         var quiet: Duration = .zero
         /// The level of the room, in dBFS: follows quiet at once, noise slowly.
         var floor: Float?
@@ -316,8 +322,13 @@ final class VoiceActivity: Sendable {
     nonisolated init() {}
 
     nonisolated var last: ContinuousClock.Instant? { lock.withLock { $0.last } }
-    /// Contiguous audio without a voice, up to now.
-    nonisolated var quiet: Duration { lock.withLock { $0.quiet } }
+    /// Contiguous clearly quiet audio up to the last buffer, if audio still comes.
+    nonisolated var quiet: Duration {
+        lock.withLock { heard in
+            guard let buffer = heard.buffer, ContinuousClock.now - buffer < .milliseconds(300) else { return .zero }
+            return heard.quiet
+        }
+    }
 
     nonisolated func hear(_ buffer: AVAudioPCMBuffer) {
         let now = ContinuousClock.now
@@ -332,8 +343,11 @@ final class VoiceActivity: Sendable {
                 return
             }
             let voice = $0.last
+            let room = $0.floor ?? level
             Self.hear(level, at: now, in: &$0.floor, last: &$0.last)
-            $0.quiet = $0.last != voice ? .zero : $0.quiet + length
+            // A voice, or a sound near one (soft speech), isn't quiet.
+            let near = level > max(room + Self.margin - 2, Self.least)
+            $0.quiet = $0.last != voice || near ? .zero : $0.quiet + length
         }
     }
 
@@ -365,8 +379,14 @@ private enum AudioFeed {
     ) -> AVAudioNodeTapBlock {
         let converter = Converter(from: input, to: output)
         return { buffer, _ in
-            // Hands-free audio from a route that wasn't the headset is never used.
-            if drop?.isSet == true { return }
+            // Hands-free audio from a route that isn't the headset is never used.
+            if let drop {
+                if drop.isSet { return }
+                if !AudioRoute.headset {
+                    drop.set()
+                    return
+                }
+            }
             heard.hear(buffer)
             guard let converted = converter.convert(buffer) else { return }
             continuation.yield(AnalyzerInput(buffer: converted))
@@ -591,6 +611,11 @@ enum SpokenText {
             while line.hasPrefix(">") {
                 line = String(line.dropFirst()).trimmingCharacters(in: .whitespaces)
                 depth += 1
+            }
+            // A quoted block ends with its quote.
+            if inCode, depth < fenceDepth {
+                out.append(codeBlock(codeLines))
+                inCode = false
             }
             if let marker = line.first, marker == "`" || marker == "~",
                case let run = String(line.prefix { $0 == marker }), run.count >= 3,

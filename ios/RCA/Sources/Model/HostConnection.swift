@@ -89,6 +89,9 @@ final class HostConnection: Identifiable {
     /// Replayed bindings of launches this device knows of: they started, whatever came next.
     /// Kept until a replay is caught up, through one cut short.
     private var replayedBound: [String: Launch] = [:]
+    /// Uploads a launch was refused for (`bad_attachment`), also when the answer came late:
+    /// a form sending them again uploads them anew instead.
+    var refusedAttachments: Set<String> = []
     /// The launch New session sent last, while its answer is unknown: kept here, beyond the
     /// sheet, so a new try reuses its command id.
     var unansweredLaunch: UnansweredLaunch? {
@@ -920,6 +923,7 @@ final class HostConnection: Identifiable {
         guard let unanswered = unansweredLaunch, command == unanswered.commandID else { return }
         unansweredLaunch = nil
         launchAttempts = [:]
+        if r.code == "bad_attachment" { refusedAttachments.formUnion(unanswered.request.attachments) }
         guard r.ok, let id = Self.launchID(r) else {
             settledLaunch = SettledLaunch(
                 commandID: command, refusal: LaunchRefusal.text(CommandFailed(code: r.code, message: r.message), for: .start),

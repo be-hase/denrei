@@ -332,12 +332,12 @@ struct NewSessionView: View {
             Task {
                 do {
                     var withImages = request
+                    // Ids a launch was refused for, also while these upload (a late answer to
+                    // the earlier request), are uploaded anew.
+                    images.forgetUploads(Array(host.refusedAttachments))
                     withImages.attachments = try await images.upload(to: host).ids
-                    // Refused for its images while they uploaded (the answer to the earlier
-                    // request): those are uploaded anew.
-                    if let settled = host.settledLaunch, settled.attachmentsRefused == true,
-                       let refused = settled.request?.attachments, refused.contains(where: withImages.attachments.contains) {
-                        images.forgetUploads(refused)
+                    if !host.refusedAttachments.isDisjoint(with: withImages.attachments) {
+                        images.forgetUploads(Array(host.refusedAttachments))
                         withImages.attachments = try await images.upload(to: host).ids
                     }
                     launching = false
@@ -396,7 +396,10 @@ struct NewSessionView: View {
             host.settledLaunch = SettledLaunch(
                 commandID: attempt.commandID, refusal: LaunchRefusal.text(failed, for: .start), request: attempt.request,
                 attachmentsRefused: failed.code == "bad_attachment" ? true : nil)
-            if failed.code == "bad_attachment" { images.forgetUploads() }
+            if failed.code == "bad_attachment" {
+                host.refusedAttachments.formUnion(attempt.request.attachments)
+                images.forgetUploads()
+            }
             if failed.code == "not_found" {
                 // No longer a candidate: show the list as it is now.
                 selected = nil

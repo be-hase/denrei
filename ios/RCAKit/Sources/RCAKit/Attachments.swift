@@ -95,13 +95,16 @@ public enum AttachmentTransfer {
         // in a row at most (a begin that confirms it starts the count again).
         var claimed: Int?
         var claims = 0
+        /// The most the daemon has confirmed with attach.begin.
+        var confirmed = -1
         upload: while true {
             let begun = try await send(.attachBegin(mime: mime, bytes: data.count, sha256: sha))
             let begin = try answer(begun)
             guard case .string(let id)? = begin["attachment_id"], var received = int(begin["received"]),
                   span.contains(received)
             else { throw Failure.badAnswer("attach.begin") }
-            if let at = claimed, received >= at { claims = 0 }
+            if let at = claimed, received >= at, received > confirmed { claims = 0 }
+            confirmed = max(confirmed, received)
             claimed = nil
             progress(received)
             // Each chunk moves on, or the daemon says it has less (bad_offset, below what was

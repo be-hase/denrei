@@ -42,6 +42,7 @@ struct VoiceTests {
         // Only a like fence closes one.
         #expect(SpokenText.from(markdown: "````\n> ~~~\n```\nsecret\n````\nAfter") == "Code block, 3 lines.\nAfter")
         #expect(SpokenText.from(markdown: "```\n> ```\nsecret\n```") == "Code block, 2 lines.")
+        #expect(SpokenText.from(markdown: "> ~~~\n> code\n\nRestart the server.") == "Code block, 1 line.\nRestart the server.")
     }
 
     @Test func theVoiceFollowsTheText() {
