@@ -49,6 +49,18 @@ The daemon runs as a child of the Mac app; it also runs on its own (`rca daemon`
 - When the daemon isn't running or the socket is missing, the hook client exits 0 and prints nothing, so the agent behaves as if rca weren't installed. The exceptions are rca's own commands (`/rca:on` and friends), which report that the daemon is unreachable without sending anything to the model, and launch confirmations ([02-agent-adapters](02-agent-adapters.md#launching-sessions-from-a-device)).
 - The daemon refuses to start when another daemon owns the socket. On exit it removes only a socket it created.
 
+### Requests from the Mac app
+
+The Mac app sends `{"type": "app", "cmd": ..., "args": {...}}`, one request per connection like the CLI:
+
+| `cmd` | `args` | What the daemon does |
+| --- | --- | --- |
+| `push_token` | `token` (lowercase hex, or absent when registration failed), `env` (`sandbox` or `production`), `topic` (the app's bundle ID), `gateway` (the build's gateway URL) | Keeps the token, and binds it if it has no valid binding for it ([04-transport](04-transport.md#bindings)). Sent at every start and whenever the token changes. `push.gateway` in the configuration overrides `gateway` |
+| `push` | `payload` (the push's `userInfo` as JSON) | Handles a received push: a bind challenge, or a sealed message from a device. The answer comes quickly; the work it starts doesn't hold the request |
+| `status` | — | Returns what the menu shows: whether the local path is up, the number of paired devices, whether a pairing is open, and the push state (`none`, `binding`, `bound` with the binding's expiry, or `failed` with a reason) |
+
+Pairing and devices use the same requests as `rca pair` and `rca devices`. The app passes every push as received and never decides what it means.
+
 Because the hook client is a native binary, it starts in a few milliseconds. Hooks in sessions that aren't connected stay effectively free.
 
 ## Data flows
