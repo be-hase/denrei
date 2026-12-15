@@ -1,0 +1,19 @@
+// Copy to Local.xcconfig (ignored by git) and fill in your own values.
+
+// The Mac app's bundle ID, with Push Notifications enabled for its App ID.
+RCA_MAC_BUNDLE_ID = com.example.rca.mac
+// Your Apple Developer team ID. Debug builds are signed for development.
+DEVELOPMENT_TEAM = ABCDE12345
+CODE_SIGN_IDENTITY = Apple Development
+// Release builds are signed with Developer ID and a Developer ID provisioning profile that
+// includes Push Notifications (its entitlement is the production APNs environment).
+CODE_SIGN_STYLE[config=Release] = Manual
+CODE_SIGN_IDENTITY[config=Release] = Developer ID Application
+PROVISIONING_PROFILE_SPECIFIER[config=Release] = RCA for Mac Developer ID
+// Your gateways ("$()" keeps "//" from starting a comment).
+RCA_GATEWAY_URL_SANDBOX = https:/$()/rca-gateway-sandbox.example.workers.dev
+RCA_GATEWAY_URL_PRODUCTION = https:/$()/rca-gateway.example.workers.dev
+// Receive pushes in Debug builds too (needs the team above).
+RCA_DEBUG_ENTITLEMENTS = RCAMac/RCAMac.entitlements
+// Another rca binary, for example a debug build of the daemon.
+// RCA_DAEMON_BINARY = $(SRCROOT)/../daemon/target/debug/rca

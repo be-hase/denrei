@@ -1,0 +1,159 @@
+import AppKit
+import SwiftUI
+
+/// Pairing: the QR code and its link, then the device and the six words to compare, then
+/// the outcome (docs/spec/06-security.md#pairing).
+struct PairingView: View {
+    @Environment(AppModel.self) private var app
+    @Environment(\.dismiss) private var dismiss
+
+    private var model: PairingModel { app.pairing }
+
+    var body: some View {
+        VStack(spacing: 16) {
+            content
+        }
+        .padding(24)
+        .frame(width: 420)
+        .onAppear {
+            if !model.isRunning { model.start() }
+        }
+        .onDisappear {
+            // Closing the window ends the pairing, as quitting `rca pair` does.
+            model.cancel()
+        }
+    }
+
+    @ViewBuilder private var content: some View {
+        switch model.step {
+        case .idle, .connecting:
+            ProgressView("Opening a pairing…")
+                .frame(height: 200)
+        case .waiting(let link, let expires):
+            waiting(link: link, expires: expires)
+        case .compare(_, let name, let deviceModel, let words):
+            compare(name: name, deviceModel: deviceModel, words: words)
+        case .answered(let confirmed):
+            ProgressView(confirmed ? "Adding the device…" : "Cancelling…")
+                .frame(height: 200)
+        case .done(let ok, let message):
+            outcome(ok: ok, message: message)
+        case .failed(let message):
+            outcome(ok: false, message: message)
+        }
+    }
+
+    private func waiting(link: String, expires: Date) -> some View {
+        VStack(spacing: 14) {
+            Text("Scan this with the rca app")
+                .font(.title2.bold())
+            Text("In the app on your iPhone or iPad, choose Pair a Mac and scan the code.")
+                .multilineTextAlignment(.center)
+                .foregroundStyle(.secondary)
+            QRCodeView(text: link)
+                .frame(width: 260, height: 260)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Or open this link on the device:")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                HStack(alignment: .top) {
+                    Text(link)
+                        .font(.caption.monospaced())
+                        .textSelection(.enabled)
+                        .lineLimit(3)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 8)
+                    Button("Copy") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(link, forType: .string)
+                    }
+                }
+            }
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                if context.date < expires {
+                    Text("Valid for \(Text(timerInterval: context.date...expires, countsDown: true))")
+                        .font(.callout.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("The code expired.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+            }
+        }
+    }
+
+    private func compare(name: String, deviceModel: String, words: [String]) -> some View {
+        VStack(spacing: 16) {
+            Text("Compare the words")
+                .font(.title2.bold())
+            VStack(spacing: 2) {
+                Text(Self.printable(name))
+                    .font(.headline)
+                if !deviceModel.isEmpty {
+                    Text(Self.printable(deviceModel))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Grid(horizontalSpacing: 18, verticalSpacing: 10) {
+                ForEach(Array(stride(from: 0, to: words.count, by: 3)), id: \.self) { row in
+                    GridRow {
+                        ForEach(row..<min(row + 3, words.count), id: \.self) { i in
+                            HStack(spacing: 6) {
+                                Text("\(i + 1)")
+                                    .foregroundStyle(.secondary)
+                                    .monospacedDigit()
+                                Text(Self.printable(words[i]))
+                                    .font(.title3.monospaced().weight(.medium))
+                            }
+                            .gridColumnAlignment(.leading)
+                        }
+                    }
+                }
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity)
+            .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 10))
+            Text("Do the same six words show on the device? Confirm only if they all match.")
+                .multilineTextAlignment(.center)
+                .foregroundStyle(.secondary)
+            HStack {
+                Button("Cancel", role: .cancel) { model.answer(false) }
+                    .keyboardShortcut(.cancelAction)
+                Spacer()
+                Button("Confirm") { model.answer(true) }
+                    .buttonStyle(.borderedProminent)
+            }
+        }
+    }
+
+    private func outcome(ok: Bool, message: String) -> some View {
+        VStack(spacing: 14) {
+            Image(systemName: ok ? "checkmark.circle.fill" : "xmark.circle.fill")
+                .font(.system(size: 44))
+                .foregroundStyle(ok ? .green : .secondary)
+            Text(ok ? "Paired" : "Not paired")
+                .font(.title2.bold())
+            Text(Self.printable(message))
+                .multilineTextAlignment(.center)
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+            HStack {
+                Button(ok ? "Pair Another" : "Try Again") { model.start() }
+                Spacer()
+                Button("Done") { dismiss() }
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+    }
+
+    /// Names and words come from another device: control characters are dropped.
+    static func printable(_ s: String) -> String {
+        String(s.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }.map(Character.init))
+    }
+}

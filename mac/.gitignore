@@ -1,0 +1,7 @@
+/RCAMac.xcodeproj
+/Config/Local.xcconfig
+/build/
+xcuserdata/
+/RCAMac/Info.plist
+/RCAControl/.build/
+/RCAControl/.swiftpm/

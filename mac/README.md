@@ -1,0 +1,91 @@
+# RCA for Mac
+
+The macOS menu bar app of rca ([ADR-0010](../docs/adr/0010-mac-app-runs-the-daemon.md)). It is thin: the Rust daemon does all the work, and the app
+
+- bundles the `rca` binary in `Contents/Helpers/rca` and runs `rca daemon` as its child;
+- opens at login (`SMAppService`);
+- registers for remote notifications, and hands its APNs token and every push it receives to the daemon;
+- shows the daemon's status, pairing (a QR code and six words) and the paired devices;
+- installs the `rca` command-line tool as a link to the bundled binary.
+
+It talks to the daemon over the local control socket, like the CLI ([01-architecture](../docs/spec/01-architecture.md#local-control-socket)), and holds no protocol logic.
+
+## Layout
+
+| Path | Contents |
+| --- | --- |
+| `project.yml` | The XcodeGen spec of `RCAMac.xcodeproj` (generated, not committed) |
+| `Config/` | `Debug.xcconfig`, `Release.xcconfig`, `Base.xcconfig`; your own values go in `Local.xcconfig` |
+| `RCAMac/Sources/` | The app: SwiftUI `MenuBarExtra` and windows, an AppKit delegate for remote notifications |
+| `RCAControl/` | A Swift package with the control socket client, and its tests |
+| `scripts/bundle-daemon.sh` | The build phase that copies `rca` into the app and signs it |
+
+## Building
+
+Xcode 26 and XcodeGen (`mise install` at the repository root provides XcodeGen and Rust).
+
+```sh
+(cd daemon && cargo build --release)       # the binary the app bundles
+cd mac
+xcodegen generate
+xcodebuild -project RCAMac.xcodeproj -scheme RCAMac -derivedDataPath build/dd build   # Debug, signed to run locally
+open "build/dd/Build/Products/Debug/RCA for Mac.app"
+```
+
+The build phase copies `RCA_DAEMON_BINARY` (by default `daemon/target/release/rca`) into the app. To bundle another binary, such as a debug build, set it on the command line or in `Config/Local.xcconfig`:
+
+```sh
+xcodebuild -project RCAMac.xcodeproj -scheme RCAMac -derivedDataPath build/dd build \
+  RCA_DAEMON_BINARY="$PWD/../daemon/target/debug/rca"
+```
+
+Without the binary, a Debug build warns and the app says it has no bundled daemon; a Release build fails. The app bundles a binary of the build machine's architecture only; a universal binary is left to release packaging (M12).
+
+The app targets macOS 26. It has no Dock icon (`LSUIElement`).
+
+### Tests
+
+The control socket client is tested against a fake daemon on a Unix socket:
+
+```sh
+xcodebuild -project RCAMac.xcodeproj -scheme RCAMac -derivedDataPath build/dd -destination 'platform=macOS' test
+(cd RCAControl && swift test)                                       # the same, without Xcode
+(cd RCAControl && RCA_BIN="$PWD/../../daemon/target/debug/rca" swift test)   # also against a real daemon
+```
+
+With `RCA_BIN`, a test starts that daemon in a temporary `RCA_HOME`, pairs `rca dev-client` through the client, and renames and revokes the device.
+
+## Running unsigned, for development
+
+The Debug configuration has no push entitlement, so it runs without an Apple Developer team, signed to run locally (`CODE_SIGN_IDENTITY = -`) or not signed at all (`CODE_SIGNING_ALLOWED=NO`). Everything works but push: registration fails, the app tells the daemon it has no token, and only the local path works.
+
+The app resolves the daemon's paths like the daemon does: `RCA_HOME` moves everything and `RCA_CONTROL_SOCK` moves the socket. Both reach the daemon it starts, so a build can be tried without touching the real setup (a socket path must be shorter than 104 bytes):
+
+```sh
+RCA_HOME="$(mktemp -d)" "build/dd/Build/Products/Debug/RCA for Mac.app/Contents/MacOS/RCA for Mac" \
+  -RCAAskedAboutLoginItem YES
+```
+
+`-RCAAskedAboutLoginItem YES` skips the first start's question about opening at login. The app quits on SIGTERM or Ctrl-C as from its menu, stopping the daemon.
+
+If a daemon already answers on the socket, for example `rca daemon` in a terminal, the app uses it and its menu says "Using a daemon started elsewhere". When that daemon goes away, the app starts its own. A daemon the app left running (the app was killed) is stopped and replaced at the next start.
+
+## Signing for push
+
+APNs delivers only to an app signed with the push entitlement (`com.apple.developer.aps-environment`) and a provisioning profile that grants it.
+
+1. Create an App ID for the Mac app with Push Notifications ([09-setup-and-operations](../docs/spec/09-setup-and-operations.md#apple-developer-setup-once)), and deploy a gateway for each APNs environment.
+2. Copy `Config/Local.xcconfig.example` to `Config/Local.xcconfig`, and set your bundle ID, team, signing identity and gateways. Set `RCA_DEBUG_ENTITLEMENTS = RCAMac/RCAMac.entitlements` to receive pushes in Debug builds too.
+3. Build. Debug builds use the APNs sandbox and `RCA_GATEWAY_URL_SANDBOX`; Release builds use production and `RCA_GATEWAY_URL_PRODUCTION`, and always carry the entitlement. The environment and gateway reach the app as the Info.plist keys `RCAPushEnvironment` and `RCAGatewayURL`, and the daemon in `push_token`.
+
+Release builds always carry the production entitlement, so they are signed with Developer ID and a Developer ID provisioning profile that includes push: create the profile for the Mac app's App ID, and name it in `Local.xcconfig` (the example shows the settings). Without that setup a Release build fails at signing; build it with `CODE_SIGNING_ALLOWED=NO` to check that it compiles. A release for others is then notarized (`xcrun notarytool submit`, then `xcrun stapler staple`). The build phase signs the bundled `rca` with the app's identity and the hardened runtime, before the app is signed.
+
+The app never asks to show notifications: it receives pushes only to hand them to the daemon.
+
+## Files
+
+| Path | What |
+| --- | --- |
+| `~/Library/Application Support/rca/control.sock` | The daemon's control socket |
+| `~/Library/Logs/rca/daemon.stderr.log` | The daemon's standard output and error, kept by the app (start-up failures, crashes). **Open Logs** opens this folder |
+| `~/.local/bin/rca` | The command-line tool, once installed: a link into the app |

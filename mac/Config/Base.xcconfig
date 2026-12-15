@@ -1,0 +1,21 @@
+// Settings shared by both configurations. Your own values go in Local.xcconfig (not
+// committed): copy Local.xcconfig.example and fill it in.
+
+// The Mac app's bundle ID. It is also the APNs topic the daemon binds.
+RCA_MAC_BUNDLE_ID = com.example.rca.mac
+
+// The push gateways, one per APNs environment (docs/spec/09-setup-and-operations.md).
+// ("$()" keeps "//" from starting a comment.)
+RCA_GATEWAY_URL_SANDBOX = https:/$()/gateway-sandbox.example.invalid
+RCA_GATEWAY_URL_PRODUCTION = https:/$()/gateway.example.invalid
+
+// The rca binary bundled into Contents/Helpers. Build it first:
+// (cd daemon && cargo build --release)
+RCA_DAEMON_BINARY = $(SRCROOT)/../daemon/target/release/rca
+
+// Signing. Without a team the app is signed to run locally, which runs everything but push.
+DEVELOPMENT_TEAM =
+CODE_SIGN_STYLE = Automatic
+CODE_SIGN_IDENTITY = -
+
+#include? "Local.xcconfig"

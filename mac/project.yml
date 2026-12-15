@@ -1,0 +1,71 @@
+name: RCAMac
+options:
+  bundleIdPrefix: com.example
+  deploymentTarget:
+    macOS: "26.0"
+  createIntermediateGroups: true
+configFiles:
+  Debug: Config/Debug.xcconfig
+  Release: Config/Release.xcconfig
+packages:
+  RCAControl:
+    path: RCAControl
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    SWIFT_APPROACHABLE_CONCURRENCY: YES
+    SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    LOCALIZATION_PREFERS_STRING_CATALOGS: YES
+    SWIFT_EMIT_LOC_STRINGS: YES
+targets:
+  RCAMac:
+    type: application
+    platform: macOS
+    sources:
+      - RCAMac/Sources
+    dependencies:
+      - package: RCAControl
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(RCA_MAC_BUNDLE_ID)
+        PRODUCT_NAME: RCA for Mac
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: RCA for Mac
+        # A menu bar app: no Dock icon and no main menu.
+        INFOPLIST_KEY_LSUIElement: YES
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.developer-tools
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "rca announces this Mac on the local network and accepts connections from your paired iPhone and iPad."
+        # The daemon runs as a child process and keeps its files in the home directory.
+        ENABLE_APP_SANDBOX: NO
+        ENABLE_HARDENED_RUNTIME: YES
+        # The bundling script reads the daemon from outside the build's declared inputs.
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+    info:
+      path: RCAMac/Info.plist
+      properties:
+        # Read by the app for push_token (see Config/*.xcconfig).
+        RCAPushEnvironment: $(RCA_PUSH_ENVIRONMENT)
+        RCAGatewayURL: $(RCA_GATEWAY_URL)
+        NSBonjourServices: [_rca._tcp]
+    postBuildScripts:
+      - name: Bundle the rca daemon
+        script: exec "${SRCROOT}/scripts/bundle-daemon.sh"
+        basedOnDependencyAnalysis: false
+        showEnvVars: false
+schemes:
+  RCAMac:
+    build:
+      targets:
+        RCAMac: all
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - package: RCAControl/RCAControlTests
+    archive:
+      config: Release

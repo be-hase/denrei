@@ -1,0 +1,121 @@
+import Foundation
+import Testing
+
+@testable import RCAControl
+
+/// Against a real daemon, when `RCA_BIN` names an `rca` binary: status, pairing with
+/// `rca dev-client` as the device, and the device requests.
+///
+///     RCA_BIN=../../daemon/target/debug/rca swift test
+@Suite(
+    .enabled(if: ProcessInfo.processInfo.environment["RCA_BIN"] != nil),
+    .timeLimit(.minutes(1)), .serialized)
+struct DaemonIntegrationTests {
+    let bin = URL(filePath: ProcessInfo.processInfo.environment["RCA_BIN"] ?? "")
+        .standardizedFileURL
+
+    @Test func pairsAndManagesADevice() async throws {
+        let home = URL(filePath: NSTemporaryDirectory() + "rcai-\(UUID().uuidString.prefix(6))")
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        var env = ProcessInfo.processInfo.environment
+        env["RCA_HOME"] = home.path
+        env.removeValue(forKey: "RCA_CONTROL_SOCK")
+        let paths = DaemonPaths.resolve(environment: env)
+        let client = ControlClient(socketPath: paths.socket.path)
+
+        try run(["init"], env: env).waitUntilExit()
+        let daemon = try run(["daemon"], env: env)
+        defer {
+            daemon.terminate()
+            daemon.waitUntilExit()
+        }
+        var answered = false
+        for _ in 0..<100 {
+            try await Task.sleep(for: .milliseconds(100))
+            if (try? await client.ping()) != nil {
+                answered = true
+                break
+            }
+        }
+        try #require(answered)
+
+        let status = try await client.status()
+        #expect(status.localPath != .down && status.localPath != .unknown)
+        #expect(status.devices == 0)
+        let registration = PushRegistration(
+            token: nil, environment: .sandbox, topic: "com.example.rca.mac",
+            gateway: "https://gateway.example.invalid")
+        // The app's requests: taken, or reported as not supported yet.
+        let tokenError = await pushTokenError(client, registration)
+        #expect(tokenError == nil || tokenError == .unsupported("push_token"))
+
+        let session = try await client.pair()
+        var events = session.events.makeAsyncIterator()
+        let first = try await events.next()
+        let link: String
+        if case .ticket(let l, let expiresIn)? = first {
+            link = l
+            #expect(expiresIn > 0)
+        } else {
+            Issue.record("no ticket: \(String(describing: first))")
+            return
+        }
+        #expect(link.hasPrefix("rca://pair?"))
+
+        let out = Pipe()
+        let device = try run(["dev-client", "--pair", link, "--name", "test phone"], env: env, stdout: out)
+        let second = try await events.next()
+        var words: [String] = []
+        if case .candidate(let name, _, let w)? = second {
+            words = w
+            #expect(name == "test phone")
+        } else {
+            Issue.record("no candidate: \(String(describing: second))")
+            return
+        }
+        #expect(words.count == 6)
+        session.confirm(true)
+        let third = try await events.next()
+        if case .done(let ok, _)? = third {
+            #expect(ok)
+        } else {
+            Issue.record("no outcome: \(String(describing: third))")
+        }
+        device.waitUntilExit()
+        let printed = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        #expect(printed.contains(words.joined(separator: " ")))
+
+        let listed = try await client.devices()
+        #expect(listed.map(\.name) == ["test phone"])
+        let id = try #require(listed.first?.id)
+        try await client.renameDevice(id: id, to: "renamed")
+        #expect(try await client.devices().map(\.name) == ["renamed"])
+        try await client.revokeDevice(id: id)
+        #expect(try await client.devices().isEmpty)
+        await #expect(throws: ControlError.self) {
+            try await client.revokeDevice(id: id)
+        }
+    }
+
+    private func pushTokenError(_ client: ControlClient, _ r: PushRegistration) async -> ControlError? {
+        do {
+            try await client.sendPushToken(r)
+            return nil
+        } catch {
+            return error
+        }
+    }
+
+    private func run(_ args: [String], env: [String: String], stdout: Pipe? = nil) throws -> Process {
+        let p = Process()
+        p.executableURL = bin
+        p.arguments = args
+        p.environment = env
+        p.standardInput = FileHandle.nullDevice
+        p.standardOutput = stdout ?? FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        try p.run()
+        return p
+    }
+}

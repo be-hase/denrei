@@ -6,7 +6,7 @@ Related ADRs: [0003](../adr/0003-rust-host.md), [0009](../adr/0009-direct-connec
 
 | Item | Notes |
 | --- | --- |
-| A Mac | macOS 14 or later, with Claude Code and/or Codex installed and signed in |
+| A Mac | macOS 26 or later, with Claude Code and/or Codex installed and signed in |
 | An iPhone or iPad | iOS / iPadOS 26 or later |
 
 > This describes rca as designed. Until the Mac app and the internet path are built (milestones M5 and M6), the daemon runs from the terminal (`rca init`, `rca daemon`) and accepts devices over the local path only; see `scripts/local-e2e.py` for what works today.
@@ -58,7 +58,7 @@ At the PC:
 
 The session appears on the phone. When you are back, type in the terminal as usual. To disconnect, press Esc to leave the wait first, then `/rca:off` or `$rca:off`.
 
-The menu bar shows whether the daemon runs, how many devices are connected and over which path, and the sessions that are rc on.
+The menu bar shows whether the daemon runs, whether the local path is up, the number of paired devices, the push state, and the sessions that are rc on.
 
 CLI:
 
@@ -135,6 +135,7 @@ Checks the following and prints OK, WARN or FAIL with a fix for each. It never c
 | --- | --- |
 | `~/Library/Logs/rca/daemon.jsonl` | Operational log (no content), one JSON object per line |
 | `~/Library/Logs/rca/audit.jsonl` | Audit log ([06-security](06-security.md#audit-log)) |
+| `~/Library/Logs/rca/daemon.stderr.log` | The daemon's standard output and error, kept by the Mac app: start-up failures and crashes. **Open Logs** in its menu opens this folder |
 
 ## Failure behavior
 
@@ -191,10 +192,12 @@ curl https://<your-gateway>/v1/healthz        # ok
 
 ```sh
 cd daemon && cargo build --release && cd ..
-cd mac && xcodegen && xcodebuild -scheme RCA -configuration Release   # bundles daemon/target/release/rca
+cd mac && xcodegen && xcodebuild -scheme RCAMac -configuration Release   # bundles daemon/target/release/rca
 ```
 
-`rca daemon` also runs on its own, without the Mac app, for development. It then offers the local path only.
+[mac/README.md](../../mac/README.md) describes Debug builds, which run without a team or the push entitlement, and signing for push.
+
+`rca daemon` also runs on its own, without the Mac app, for development. It then offers the local path only. When one is already running, the Mac app uses it instead of starting its own, and its menu says so.
 
 ### Build the iOS app
 

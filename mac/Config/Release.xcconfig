@@ -1,0 +1,12 @@
+// Release builds: APNs production, the push entitlement, and the daemon must be bundled.
+// They are signed with Developer ID (see Local.xcconfig.example); without that setup, build
+// them with CODE_SIGNING_ALLOWED=NO.
+
+RCA_PUSH_ENVIRONMENT = production
+RCA_APS_ENVIRONMENT = production
+RCA_DAEMON_REQUIRED = YES
+
+#include "Base.xcconfig"
+
+RCA_GATEWAY_URL = $(RCA_GATEWAY_URL_PRODUCTION)
+CODE_SIGN_ENTITLEMENTS = RCAMac/RCAMac.entitlements
