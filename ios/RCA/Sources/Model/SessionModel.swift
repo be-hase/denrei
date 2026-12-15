@@ -4,7 +4,7 @@ import RCAKit
 /// One row of a session's timeline.
 struct TimelineItem: Identifiable {
     enum Kind {
-        case user(text: String, origin: Origin)
+        case user(text: String, origin: Origin, attachments: [Attachment] = [])
         case assistant(markdown: String, final: Bool)
         case tool(Tool)
         case notice(text: String, level: NoticeLevel)
@@ -19,6 +19,8 @@ struct TimelineItem: Identifiable {
         /// nil while running.
         var ok: Bool?
         var excerpt: String?
+        /// An image the agent read, or the tool returned.
+        var image: Attachment?
     }
 
     /// The event's sequence number, or a local id for rows made on this device.
@@ -34,6 +36,15 @@ final class SessionModel: Identifiable {
     let id: String
     var summary: SessionSummary
     private(set) var items: [TimelineItem] = []
+    /// The latest final reply that came live (not from history): read aloud when that is on.
+    private(set) var latestReply: Reply?
+    /// The images of the instruction being written.
+    let images = ImageDraft()
+
+    struct Reply: Equatable {
+        var id: String
+        var markdown: String
+    }
     /// The open approval, if any (only the latest can be answered).
     private(set) var approval: Event.ApprovalRequest?
     /// How recent approvals were resolved, by number (a later `approval.resolved` for the
@@ -142,10 +153,11 @@ final class SessionModel: Identifiable {
             append(TimelineItem(id: id, at: at,
                                 kind: .notice(text: String(localized: "Disconnected \(who) (\(reason))"), level: .info)))
             approval = nil
-        case let .messageUser(origin, _, text):
-            append(TimelineItem(id: id, at: at, kind: .user(text: text, origin: origin)))
+        case let .messageUser(origin, _, text, attachments):
+            append(TimelineItem(id: id, at: at, kind: .user(text: text, origin: origin, attachments: attachments)))
         case let .messageAssistant(final, markdown):
             append(TimelineItem(id: id, at: at, kind: .assistant(markdown: markdown, final: final)))
+            if live, final { latestReply = Reply(id: id, markdown: markdown) }
             if let line = markdown.split(separator: "\n").last(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) {
                 lastLine = String(line)
             }
@@ -153,7 +165,7 @@ final class SessionModel: Identifiable {
             let tool = TimelineItem.Tool(id: t.toolUseID, name: t.name, summary: t.summary, input: t.input,
                                          diff: t.diff, ok: nil, excerpt: nil)
             append(TimelineItem(id: id, at: at, kind: .tool(tool)))
-        case let .toolFinished(toolUseID, ok, excerpt, _):
+        case let .toolFinished(toolUseID, ok, excerpt, image):
             // The latest running row of that tool use (or the latest running row at all).
             if let index = items.lastIndex(where: {
                 guard case .tool(let t) = $0.kind, t.ok == nil else { return false }
@@ -161,7 +173,13 @@ final class SessionModel: Identifiable {
             }), case .tool(var t) = items[index].kind {
                 t.ok = ok
                 t.excerpt = excerpt
+                t.image = image
                 items[index].kind = .tool(t)
+            } else if let image {
+                // Its start isn't in the timeline: the image still shows.
+                append(TimelineItem(id: id, at: at, kind: .tool(TimelineItem.Tool(
+                    id: toolUseID, name: String(localized: "Image"), summary: "", input: .null, ok: ok, excerpt: excerpt,
+                    image: image))))
             }
         case .approvalRequested(let a):
             // From history, only while the welcome said an approval is open: the latest

@@ -38,12 +38,13 @@ struct SessionView: View {
                     .padding(.horizontal)
                     .padding(.bottom, 8)
                 }
-                Composer(session: session, online: host.state == .online && session.summary.rc) { text in
-                    try await host.send(.promptSend(session: session.id, text: text))
+                Composer(session: session, host: host, online: host.state == .online && session.summary.rc) { text, ids in
+                    try await host.send(.promptSend(session: session.id, text: text, attachments: ids))
                 }
             }
             .background(.bar)
         }
+        .environment(host)
         .navigationTitle(session.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -152,14 +153,19 @@ private struct TimelineRow: View {
 
     var body: some View {
         switch item.kind {
-        case let .user(text, origin):
+        case let .user(text, origin, attachments):
             HStack {
                 Spacer(minLength: 40)
                 VStack(alignment: .trailing, spacing: 2) {
-                    Text(text)
-                        .textSelection(.enabled)
-                        .padding(10)
-                        .background(.tint.opacity(0.15), in: RoundedRectangle(cornerRadius: 14))
+                    if !attachments.isEmpty {
+                        AttachmentThumbnails(attachments: attachments)
+                    }
+                    if !text.isEmpty {
+                        Text(text)
+                            .textSelection(.enabled)
+                            .padding(10)
+                            .background(.tint.opacity(0.15), in: RoundedRectangle(cornerRadius: 14))
+                    }
                     Text(origin == .device ? "this iPhone" : "Mac")
                         .font(.caption2).foregroundStyle(.secondary)
                 }
@@ -203,6 +209,9 @@ private struct ToolRow: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("\(tool.name): \(tool.summary)")
+            if let image = tool.image {
+                AttachmentThumbnails(attachments: [image])
+            }
             if expanded {
                 if let diff = tool.diff {
                     DiffView(diff)

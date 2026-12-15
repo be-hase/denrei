@@ -49,7 +49,7 @@ public enum SealedPush {
             switch self {
             case .noAddress: "the Mac has given this device no usable push address"
             case .tooLarge: "too large for a push"
-            case .channelOnly: "launch commands are sent only over a channel"
+            case .channelOnly: "launches, images and their transfers are sent only over a channel"
             case .crypto(let e): "cannot seal the message: \(e)"
             }
         }
@@ -62,7 +62,7 @@ public enum SealedPush {
         _ message: Data, host: PairedHost, keys: DeviceKeys, urgent: Bool, now: UInt64 = unixNow()
     ) throws(Failure) -> PushBody {
         if let object = try? JSONDecoder().decode([String: JSONValue].self, from: message),
-           object["t"] == .string("cmd"), case .string(let op)? = object["op"], Command.channelOnlyOps.contains(op) {
+           object["t"] == .string("cmd"), Command.channelOnly(object) {
             throw .channelOnly
         }
         guard let address = host.usableHostPush(device: keys.signer.publicKey, now: now) else { throw .noAddress }

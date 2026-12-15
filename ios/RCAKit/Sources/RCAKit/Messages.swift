@@ -446,9 +446,26 @@ public struct Command: Encodable, Sendable {
         /// `data` reads as `LaunchCandidates`.
         case launchCandidates(agent: Agent, query: String? = nil, cursor: String? = nil)
         /// Starts `agent` in `path` (a candidate). The result's `data.launch` names it.
-        case launchStart(agent: Agent, path: String, worktree: Bool = false, prompt: String? = nil)
+        case launchStart(agent: Agent, path: String, worktree: Bool = false, prompt: String? = nil, attachments: [String] = [])
         /// Ends a launched session, or a launch (one still starting is cancelled).
         case sessionEnd(EndTarget)
+        /// Starts or resumes an upload (docs/spec/05-protocol.md#attachments): the result's
+        /// `data` has `attachment_id` and `received`.
+        case attachBegin(mime: String, bytes: Int, sha256: String)
+        /// `data` (1 to `AttachmentTransfer.chunkSize` bytes) of upload `id`, from `offset`.
+        case attachChunk(id: String, offset: Int, data: Data)
+        /// Ends upload `id`: the result's `data.attachment` is its attachment object.
+        case attachEnd(id: String)
+        /// Up to `AttachmentTransfer.chunkSize` bytes of attachment `id` from `offset`.
+        case attachGet(id: String, offset: Int = 0)
+        /// Words for speech recognition, for a session or a launch candidate's path.
+        case vocabGet(VocabSource)
+
+        /// What `vocab.get` is for: exactly one of the two.
+        public enum VocabSource: Sendable, Equatable {
+            case session(String)
+            case path(String)
+        }
 
         /// What `session.end` ends: exactly one of the two.
         public enum EndTarget: Sendable, Equatable {
@@ -456,17 +473,33 @@ public struct Command: Encodable, Sendable {
             case launch(String)
         }
 
-        /// Commands that go only over a channel, never in a sealed push.
+        /// Commands that go only over a channel, never in a sealed push: launches, uploads
+        /// and downloads, and an instruction with images.
         public var channelOnly: Bool {
             switch self {
-            case .launchCandidates, .launchStart, .sessionEnd: true
+            case .launchCandidates, .launchStart, .sessionEnd, .attachBegin, .attachChunk, .attachEnd, .attachGet,
+                 .vocabGet:
+                true
+            case .promptSend(_, _, let attachments, _, _): !attachments.isEmpty
             default: false
             }
         }
     }
 
-    /// The ops of the commands that go only over a channel (`Op.channelOnly`).
-    public static let channelOnlyOps: Set<String> = ["launch.candidates", "launch.start", "session.end"]
+    /// The ops of the commands that go only over a channel (`Op.channelOnly`; a
+    /// `prompt.send` too when it has attachments, `Command.channelOnly(_:)`).
+    public static let channelOnlyOps: Set<String> = [
+        "launch.candidates", "launch.start", "session.end", "attach.begin", "attach.chunk", "attach.end",
+        "attach.get", "vocab.get",
+    ]
+
+    /// Whether a command, as JSON, goes only over a channel.
+    public static func channelOnly(_ object: [String: JSONValue]) -> Bool {
+        guard case .string(let op)? = object["op"] else { return false }
+        if channelOnlyOps.contains(op) { return true }
+        if case .array(let ids)? = object["attachments"], !ids.isEmpty { return true }
+        return false
+    }
 
     public init(_ op: Op, id: String? = UUIDv7.make(), commandID: String = UUIDv7.make(), sentAt: Date = .now) {
         self.op = op
@@ -525,12 +558,36 @@ public struct Command: Encodable, Sendable {
             try c.put(agent, "agent")
             try c.put(query, "query")
             try c.put(cursor, "cursor")
-        case .launchStart(let agent, let path, let worktree, let prompt):
+        case .launchStart(let agent, let path, let worktree, let prompt, let attachments):
             try c.put("launch.start", "op")
             try c.put(agent, "agent")
             try c.put(path, "path")
             if worktree { try c.put(true, "worktree") }
             try c.put(prompt, "prompt")
+            if !attachments.isEmpty { try c.put(attachments, "attachments") }
+        case .attachBegin(let mime, let bytes, let sha256):
+            try c.put("attach.begin", "op")
+            try c.put(mime, "mime")
+            try c.put(bytes, "bytes")
+            try c.put(sha256, "sha256")
+        case .attachChunk(let id, let offset, let data):
+            try c.put("attach.chunk", "op")
+            try c.put(id, "attachment_id")
+            try c.put(offset, "offset")
+            try c.put(data.base64EncodedString(), "data")
+        case .attachEnd(let id):
+            try c.put("attach.end", "op")
+            try c.put(id, "attachment_id")
+        case .attachGet(let id, let offset):
+            try c.put("attach.get", "op")
+            try c.put(id, "attachment_id")
+            if offset > 0 { try c.put(offset, "offset") }
+        case .vocabGet(let source):
+            try c.put("vocab.get", "op")
+            switch source {
+            case .session(let s): try c.put(s, "s")
+            case .path(let path): try c.put(path, "path")
+            }
         case .sessionEnd(let target):
             try c.put("session.end", "op")
             switch target {
@@ -725,10 +782,12 @@ public struct Event: Decodable, Sendable {
         case sessionUpdated(SessionSummary)
         case sessionConnected(by: Origin, reason: String?, lastPrompt: String?, lastReply: String?)
         case sessionDisconnected(by: Origin, reason: String)
-        case messageUser(origin: Origin, device: String?, text: String)
+        /// `attachments`: the images sent with a device's instruction.
+        case messageUser(origin: Origin, device: String?, text: String, attachments: [Attachment] = [])
         case messageAssistant(final: Bool, markdown: String)
         case toolStarted(ToolStarted)
-        case toolFinished(toolUseID: String?, ok: Bool, excerpt: String?, image: String?)
+        /// `image`: one the agent read, or a tool returned.
+        case toolFinished(toolUseID: String?, ok: Bool, excerpt: String?, image: Attachment? = nil)
         case approvalRequested(ApprovalRequest)
         case approvalResolved(n: Int64, decision: Decision, by: String?)
         /// Host-wide (`s` is `""`).
@@ -802,7 +861,10 @@ public struct Event: Decodable, Sendable {
         case "session.disconnected":
             return .sessionDisconnected(by: c.get("by", ""), reason: c.get("reason", ""))
         case "message.user":
-            return .messageUser(origin: c.get("origin", ""), device: c.opt("device"), text: try c.req("text"))
+            let attachments: [Attachment.Lenient] = c.get("attachments", [])
+            return .messageUser(
+                origin: c.get("origin", ""), device: c.opt("device"), text: try c.req("text"),
+                attachments: attachments.compactMap(\.attachment))
         case "message.assistant":
             return .messageAssistant(final: c.get("final", false), markdown: try c.req("markdown"))
         case "tool.started":

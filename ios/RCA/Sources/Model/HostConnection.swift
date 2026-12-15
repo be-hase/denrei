@@ -1023,6 +1023,8 @@ final class HostConnection: Identifiable {
     struct CommandFailed: Error, CustomStringConvertible {
         var code: String?
         var message: String?
+        /// What the refusal says besides (`bad_offset`'s `received`).
+        var data: JSONValue? = nil
         var description: String { message ?? code ?? String(localized: "The Mac refused the command") }
     }
 
@@ -1045,7 +1047,7 @@ final class HostConnection: Identifiable {
             if case .launchStart = op { self.sentLaunch(commandID) }
             return json
         }, id: command.id ?? command.commandID)
-        guard result.ok else { throw CommandFailed(code: result.code, message: result.message) }
+        guard result.ok else { throw CommandFailed(code: result.code, message: result.message, data: result.data) }
         return result
     }
 

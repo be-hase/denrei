@@ -36,6 +36,8 @@ struct NewSessionView: View {
     @State private var prompt = ""
     @State private var launching = false
     @State private var error: String?
+    /// The images of the first prompt.
+    @State private var images = ImageDraft()
     /// What the alert shows: the kept refusal or a send error, one at a time.
     @State private var shownAlert: ShownAlert?
 
@@ -91,6 +93,12 @@ struct NewSessionView: View {
                 Section("First prompt") {
                     TextField("What should it do?", text: $prompt, axis: .vertical)
                         .lineLimit(3...10)
+                    ImageChipsView(draft: images, locked: locked)
+                    HStack(spacing: 20) {
+                        ImageSourceButtons(draft: images)
+                    }
+                    .buttonStyle(.borderless)
+                    .font(.title3)
                 }
                 .disabled(locked)
                 if let unanswered = host.unansweredLaunch {
@@ -139,7 +147,8 @@ struct NewSessionView: View {
                         ProgressView()
                     } else {
                         Button("Launch") { launch() }
-                            .disabled((selected == nil && (host.unansweredLaunch == nil || editing)) || host.state != .online)
+                            .disabled((selected == nil && (host.unansweredLaunch == nil || editing)) || host.state != .online
+                                      || !images.sendable)
                     }
                 }
             }
@@ -288,21 +297,47 @@ struct NewSessionView: View {
             attempt = unanswered
             resent = true
         } else {
-            guard let selected, selectedAgent == agent else { return }
+            guard let selected, selectedAgent == agent, images.sendable else { return }
             let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
             let request = LaunchRequest(agent: agent, candidate: selected, worktree: worktree, prompt: text)
             guard HostConnection.fits(request) else {
                 error = LaunchRefusal.text(HostConnection.CommandFailed(code: "too_large", message: nil), for: .start)
                 return
             }
-            if let unanswered = host.unansweredLaunch, unanswered.request.same(as: request) {
-                attempt = unanswered
-                resent = true
-            } else {
-                // Another request: the unanswered one is given up.
-                attempt = UnansweredLaunch(request: request)
+            guard !images.isEmpty else {
+                launch(request)
+                return
             }
+            // The images first: their ids are part of the request.
+            launching = true
+            Task {
+                do {
+                    var withImages = request
+                    withImages.attachments = try await images.upload(to: host)
+                    launching = false
+                    launch(withImages)
+                } catch {
+                    launching = false
+                    // The chip says why.
+                    if !(error is AttachmentTransfer.Failure) { self.error = String(describing: error) }
+                }
+            }
+            return
         }
+        start(attempt, resent: resent)
+    }
+
+    /// A new request, as the form has it (its images uploaded): the unanswered one sent
+    /// again if it is the same, otherwise given up for this one.
+    private func launch(_ request: LaunchRequest) {
+        if let unanswered = host.unansweredLaunch, unanswered.request.same(as: request) {
+            start(unanswered, resent: true)
+        } else {
+            start(UnansweredLaunch(request: request), resent: false)
+        }
+    }
+
+    private func start(_ attempt: UnansweredLaunch, resent: Bool) {
         editing = false
         // Kept until the Mac answers, also if the sheet closes or the app ends meanwhile.
         let previous = host.unansweredLaunch
@@ -323,6 +358,7 @@ struct NewSessionView: View {
             if host.settledLaunch?.commandID == attempt.commandID { host.settledLaunch = nil }
             if host.unansweredLaunch == attempt { host.unansweredLaunch = nil }
             sent = true
+            images.clear()
             dismiss()
             launched(id)
         } catch let failed as HostConnection.CommandFailed {
@@ -333,6 +369,7 @@ struct NewSessionView: View {
             }
             host.settledLaunch = SettledLaunch(
                 commandID: attempt.commandID, refusal: LaunchRefusal.text(failed, for: .start), request: attempt.request)
+            if failed.code == "bad_attachment" { images.forgetUploads() }
             if failed.code == "not_found" {
                 // No longer a candidate: show the list as it is now.
                 selected = nil

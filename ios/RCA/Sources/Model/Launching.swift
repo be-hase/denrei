@@ -11,12 +11,15 @@ struct LaunchRequest: Equatable {
     /// Only for a Git candidate.
     var worktree: Bool
     var prompt: String
+    /// The images uploaded for the first prompt.
+    var attachments: [String]
 
-    init(agent: Agent, candidate: LaunchCandidate, worktree: Bool, prompt: String) {
+    init(agent: Agent, candidate: LaunchCandidate, worktree: Bool, prompt: String, attachments: [String] = []) {
         self.agent = agent
         self.candidate = candidate
         self.worktree = worktree && candidate.git
         self.prompt = prompt
+        self.attachments = attachments
     }
 }
 
@@ -110,12 +113,12 @@ extension LaunchRequest {
     /// The same launch: what the Mac is sent is equal.
     func same(as other: LaunchRequest) -> Bool {
         agent == other.agent && candidate.path == other.candidate.path && worktree == other.worktree
-            && prompt == other.prompt
+            && prompt == other.prompt && attachments == other.attachments
     }
 }
 
 extension LaunchRequest: Codable {
-    private enum Keys: String, CodingKey { case agent, path, name, git, worktree, prompt }
+    private enum Keys: String, CodingKey { case agent, path, name, git, worktree, prompt, attachments }
 
     init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
@@ -124,7 +127,8 @@ extension LaunchRequest: Codable {
             lastUsed: 0, git: try c.decode(Bool.self, forKey: .git))
         self.init(
             agent: Agent(rawValue: try c.decode(String.self, forKey: .agent)), candidate: candidate,
-            worktree: try c.decode(Bool.self, forKey: .worktree), prompt: try c.decode(String.self, forKey: .prompt))
+            worktree: try c.decode(Bool.self, forKey: .worktree), prompt: try c.decode(String.self, forKey: .prompt),
+            attachments: try c.decodeIfPresent([String].self, forKey: .attachments) ?? [])
     }
 
     func encode(to encoder: any Encoder) throws {
@@ -135,6 +139,7 @@ extension LaunchRequest: Codable {
         try c.encode(candidate.git, forKey: .git)
         try c.encode(worktree, forKey: .worktree)
         try c.encode(prompt, forKey: .prompt)
+        if !attachments.isEmpty { try c.encode(attachments, forKey: .attachments) }
     }
 }
 
@@ -148,7 +153,7 @@ extension HostConnection {
 
     static func command(_ request: LaunchRequest) -> Command.Op {
         .launchStart(agent: request.agent, path: request.candidate.path, worktree: request.worktree,
-                     prompt: request.prompt.isEmpty ? nil : request.prompt)
+                     prompt: request.prompt.isEmpty ? nil : request.prompt, attachments: request.attachments)
     }
 
     /// Whether `request` fits in one channel message.
@@ -265,6 +270,8 @@ enum LaunchRefusal {
         case ("not_launched", _): String(localized: "Only sessions started from a device can be ended here. End this one at the Mac.")
         case ("no_session", _): String(localized: "The Mac doesn't know that session or launch any more.")
         case ("not_allowed", _): String(localized: "Launches can only be sent while connected to the Mac.")
+        case ("bad_attachment", _):
+            String(localized: "The Mac couldn't use the images as uploaded. Try again to upload them anew.")
         case ("too_large", _): String(localized: "The first prompt is too long to send. Shorten it and launch again.")
         default: nil
         }

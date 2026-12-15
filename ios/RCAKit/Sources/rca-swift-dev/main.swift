@@ -23,9 +23,17 @@
 //       printed as one JSON line. Each line read from stdin is sent as prompt.send to the
 //       session given with --session, except for these, which launch sessions:
 //         /candidates [--cursor <cursor>] <agent> [<query>]    launch.candidates
-//         /launch [--worktree] <agent> <path> [<prompt>]      launch.start
+//         /launch [--worktree] [--attach <id,...>] <agent> <path> [<prompt>]
+//                                                              launch.start
 //         /end launch <id>   or   /end session <id>           session.end
-//       (a path or query has no spaces)
+//         /vocab session <id>   or   /vocab path <path>       vocab.get
+//       and these, for images:
+//         /attach <file> <mime>     uploads the file (attach.begin, attach.chunk, attach.end),
+//                                   then prints "attached <id>"
+//         /get <id> <file>          downloads attachment <id> (attach.get), checks its
+//                                   SHA-256, writes it to <file> and prints "got <id> <bytes>"
+//         /send --attach <id,...> [<text>]   prompt.send with attachments to --session
+//       (a path, query, file or id has no spaces)
 //       "/quit" or the end of stdin exits. Exits non-zero
 //       when the connection ends otherwise (the daemon closes it, the device is revoked).
 //       The Mac app's push address for the device (welcome and host updates) is kept and
@@ -314,13 +322,61 @@ func connect(dir: String, at endpoint: NWEndpoint?, session target: String?) asy
     await take(discoveryKey: welcome.host.discoveryKey, push: welcome.host.push, reachedAt: connected.address)
     print(printable(String(decoding: connected.welcome, as: UTF8.self)))
 
+    let waiting = Waiting()
+    /// Sends `op` and waits for its result (the message loop hands it over).
+    let request: AttachmentTransfer.Send = { op in
+        let command = Command(op)
+        let id = command.id ?? command.commandID
+        async let result = waiting.result(for: id)
+        try await session.send(command)
+        return await result
+    }
     Task.detached {
         do {
             for try await line in FileHandle.standardInput.bytes.lines {
                 let text = line.trimmingCharacters(in: .whitespaces)
                 if text.isEmpty { continue }
                 if text == "/quit" { break }
-                if let name = text.split(separator: " ").first, launchCommands.contains(String(name)) {
+                let words = text.split(separator: " ").map(String.init)
+                if words.first == "/attach" {
+                    guard words.count == 3, let data = FileManager.default.contents(atPath: words[1]) else {
+                        warn("usage: /attach <file> <mime>")
+                        continue
+                    }
+                    do {
+                        let attachment = try await AttachmentTransfer.upload(data, mime: words[2], send: request)
+                        print("attached \(attachment.id)")
+                    } catch {
+                        print("attach failed: \(error)")
+                    }
+                    continue
+                }
+                if words.first == "/get" {
+                    guard words.count == 3 else {
+                        warn("usage: /get <id> <file>")
+                        continue
+                    }
+                    do {
+                        let got = try await AttachmentTransfer.download(words[1], send: request)
+                        try got.data.write(to: URL(fileURLWithPath: words[2]))
+                        print("got \(words[1]) \(got.data.count)")
+                    } catch {
+                        print("get failed: \(error)")
+                    }
+                    continue
+                }
+                if words.first == "/send" {
+                    guard words.count >= 3, words[1] == "--attach", let target else {
+                        warn("usage: /send --attach <id,...> [<text>] (with --session)")
+                        continue
+                    }
+                    let ids = words[2].split(separator: ",").map(String.init)
+                    let prefix = "/send --attach \(words[2])"
+                    let rest = text.dropFirst(prefix.count).drop { $0 == " " }
+                    try await session.send(Command(.promptSend(session: target, text: String(rest), attachments: ids)))
+                    continue
+                }
+                if let name = words.first, launchCommands.contains(name) {
                     guard let op = launchOp(text) else {
                         warn("missing arguments: \(text)")
                         continue
@@ -353,6 +409,7 @@ func connect(dir: String, at endpoint: NWEndpoint?, session target: String?) asy
                 await take(discoveryKey: update.discoveryKey, push: update.push)
             }
             print(printable(String(decoding: json, as: UTF8.self)))
+            if case .result(let r) = message, let id = r.id { await waiting.resolve(id, r) }
         }
     } catch {
         fail("connection closed: \(error)")
@@ -360,8 +417,28 @@ func connect(dir: String, at endpoint: NWEndpoint?, session target: String?) asy
     exit(0)
 }
 
+/// Commands whose results someone waits for, by request id.
+actor Waiting {
+    private var waiters: [String: CheckedContinuation<CommandResult, Never>] = [:]
+    private var early: [String: CommandResult] = [:]
+
+    func result(for id: String) async -> CommandResult {
+        if let r = early.removeValue(forKey: id) { return r }
+        return await withCheckedContinuation { waiters[id] = $0 }
+    }
+
+    func resolve(_ id: String, _ result: CommandResult) {
+        if let waiter = waiters.removeValue(forKey: id) {
+            waiter.resume(returning: result)
+        } else {
+            early[id] = result
+            if early.count > 100 { early.removeAll() }
+        }
+    }
+}
+
 /// The launch commands `connect` reads; any other line is a prompt.
-let launchCommands: Set<String> = ["/candidates", "/launch", "/end"]
+let launchCommands: Set<String> = ["/candidates", "/launch", "/end", "/vocab"]
 
 /// A launch command typed at `connect` (see the usage), or nil. Options come first, so a
 /// prompt can say anything.
@@ -395,8 +472,22 @@ func launchOp(_ text: String) -> Command.Op? {
         var first = word()
         let worktree = first == "--worktree"
         if worktree { first = word() }
+        var attachments: [String] = []
+        if first == "--attach" {
+            guard let ids = word() else { return nil }
+            attachments = ids.split(separator: ",").map(String.init)
+            first = word()
+        }
         guard let agent = first, let path = word() else { return nil }
-        return .launchStart(agent: Agent(rawValue: agent), path: path, worktree: worktree, prompt: remainder())
+        return .launchStart(
+            agent: Agent(rawValue: agent), path: path, worktree: worktree, prompt: remainder(), attachments: attachments)
+    case "/vocab":
+        guard let kind = word(), let value = word(), word() == nil else { return nil }
+        switch kind {
+        case "session": return .vocabGet(.session(value))
+        case "path": return .vocabGet(.path(value))
+        default: return nil
+        }
     case "/end":
         guard let kind = word(), let id = word(), word() == nil else { return nil }
         switch kind {

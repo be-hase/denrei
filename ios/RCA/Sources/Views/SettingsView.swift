@@ -9,6 +9,12 @@ struct SettingsView: View {
     @State private var faceIDForApprovals = Settings.shared.faceIDForApprovals
     @State private var needsPasscode = false
     @State private var authenticating = false
+    @State private var imageLongEdge = Settings.shared.imageLongEdge
+    @State private var imageFormat = Settings.shared.imageFormat
+    @State private var voiceLanguage = Settings.shared.voiceLanguage
+    @State private var sendAfterDictation = Settings.shared.sendAfterDictation
+    @State private var readRepliesAloud = Settings.shared.readRepliesAloud
+    @State private var handsFree = Settings.shared.handsFree
 
     var body: some View {
         NavigationStack {
@@ -31,6 +37,36 @@ struct SettingsView: View {
                     NavigationLink("Notifications") { NotificationSettingsView() }
                 }
                 Section {
+                    Picker("Language", selection: $voiceLanguage) {
+                        Text("Automatic").tag(VoiceLanguage.automatic)
+                        Text("Japanese").tag(VoiceLanguage.japanese)
+                        Text("English").tag(VoiceLanguage.english)
+                    }
+                    Picker("After dictation", selection: $sendAfterDictation) {
+                        Text("Review first").tag(false)
+                        Text("Send directly").tag(true)
+                    }
+                    Toggle("Read replies aloud", isOn: $readRepliesAloud)
+                    Toggle("Hands-free with headphones", isOn: $handsFree)
+                        .disabled(!readRepliesAloud)
+                } header: {
+                    Text("Voice")
+                } footer: {
+                    Text("Speech is recognized on this iPhone. Automatic follows the keyboard's language. Hands-free: with headphones, the app listens again after a reply was read, and sends what you said.")
+                }
+                Section("Images") {
+                    Picker("Maximum size", selection: $imageLongEdge) {
+                        Text("1024 px").tag(1024)
+                        Text("2048 px").tag(2048)
+                        Text("4096 px").tag(4096)
+                    }
+                    Picker("Format", selection: $imageFormat) {
+                        Text("Automatic").tag(ImagePreparation.Format.automatic)
+                        Text("JPEG").tag(ImagePreparation.Format.jpeg)
+                        Text("PNG").tag(ImagePreparation.Format.png)
+                    }
+                }
+                Section {
                     LabeledContent("Push", value: model.push.summary)
                 } footer: {
                     Text("Lets your Mac reach this device when it isn't on the same network.")
@@ -45,6 +81,12 @@ struct SettingsView: View {
             }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
+            .onChange(of: imageLongEdge) { _, v in Settings.shared.imageLongEdge = v }
+            .onChange(of: imageFormat) { _, v in Settings.shared.imageFormat = v }
+            .onChange(of: voiceLanguage) { _, v in Settings.shared.voiceLanguage = v }
+            .onChange(of: sendAfterDictation) { _, v in Settings.shared.sendAfterDictation = v }
+            .onChange(of: readRepliesAloud) { _, v in Settings.shared.readRepliesAloud = v }
+            .onChange(of: handsFree) { _, v in Settings.shared.handsFree = v }
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }

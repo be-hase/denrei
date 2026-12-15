@@ -72,9 +72,56 @@ final class Settings {
         set { defaults.set(newValue, forKey: "askedForNotifications") }
     }
 
+    // MARK: Images
+
+    /// The long edge images are downscaled to before they are sent.
+    var imageLongEdge: Int {
+        get { defaults.object(forKey: "imageLongEdge") as? Int ?? ImagePreparation.defaultLongEdge }
+        set { defaults.set(newValue, forKey: "imageLongEdge") }
+    }
+
+    var imageFormat: ImagePreparation.Format {
+        get { defaults.string(forKey: "imageFormat").flatMap(ImagePreparation.Format.init) ?? .automatic }
+        set { defaults.set(newValue.rawValue, forKey: "imageFormat") }
+    }
+
+    // MARK: Voice
+
+    /// The language speech is recognized in.
+    var voiceLanguage: VoiceLanguage {
+        get { defaults.string(forKey: "voiceLanguage").flatMap(VoiceLanguage.init) ?? .automatic }
+        set { defaults.set(newValue.rawValue, forKey: "voiceLanguage") }
+    }
+
+    /// Send what was dictated when recording stops, instead of putting it in the composer.
+    var sendAfterDictation: Bool {
+        get { defaults.bool(forKey: "sendAfterDictation") }
+        set { defaults.set(newValue, forKey: "sendAfterDictation") }
+    }
+
+    /// Read final replies aloud while the session is open.
+    var readRepliesAloud: Bool {
+        get { defaults.bool(forKey: "readRepliesAloud") }
+        set { defaults.set(newValue, forKey: "readRepliesAloud") }
+    }
+
+    /// With headphones, listen again after a reply was read.
+    var handsFree: Bool {
+        get { defaults.bool(forKey: "handsFree") }
+        set { defaults.set(newValue, forKey: "handsFree") }
+    }
+
     /// The device name sent when pairing.
     var deviceName: String {
         get { defaults.string(forKey: "deviceName") ?? "" }
         set { defaults.set(newValue, forKey: "deviceName") }
     }
+}
+
+/// The language voice input recognizes (docs/spec/07-ios-app.md#voice-input).
+enum VoiceLanguage: String, CaseIterable {
+    /// The keyboard's current language decides.
+    case automatic
+    case japanese = "ja-JP"
+    case english = "en-US"
 }

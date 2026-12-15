@@ -246,7 +246,8 @@ struct LaunchTests {
     }
 
     @Test func refusalsReadClearly() {
-        for code in ["not_found", "bad_request", "unsupported", "stale", "limit", "not_launched", "no_session", "not_allowed", "too_large"] {
+        for code in ["not_found", "bad_request", "unsupported", "stale", "limit", "not_launched", "no_session", "not_allowed",
+                     "too_large", "bad_attachment"] {
             for kind in [LaunchRefusal.Kind.candidates, .start, .end] {
                 let text = LaunchRefusal.text(HostConnection.CommandFailed(code: code, message: nil), for: kind)
                 #expect(!text.contains(code) && !text.isEmpty, "\(code)")

@@ -1,0 +1,177 @@
+import CoreGraphics
+import Foundation
+import ImageIO
+import RCAKit
+import Testing
+import UniformTypeIdentifiers
+@testable import RCA
+
+/// Uploads a daemon keeps for `LoopbackDaemon`'s answers.
+nonisolated private final class Uploads: @unchecked Sendable {
+    private let lock = NSLock()
+    private var received: [String: Int] = [:]
+    private var bytes: [String: Int] = [:]
+
+    func answer(_ message: [String: JSONValue]) -> [String: JSONValue]? {
+        lock.withLock {
+            switch message["op"] {
+            case .string("attach.begin"):
+                guard case .integer(let n)? = message["bytes"] else { return ["ok": .bool(false), "code": .string("bad_request")] }
+                let id = String(format: "img%013d", bytes.count)
+                bytes[id] = Int(n)
+                received[id] = 0
+                return ["data": .object(["attachment_id": .string(id), "received": .integer(0)])]
+            case .string("attach.chunk"):
+                guard case .string(let id)? = message["attachment_id"], case .string(let b64)? = message["data"],
+                      let data = Data(base64Encoded: b64)
+                else { return ["ok": .bool(false), "code": .string("bad_request")] }
+                received[id, default: 0] += data.count
+                return ["data": .object(["received": .integer(Int64(received[id] ?? 0))])]
+            case .string("attach.end"):
+                guard case .string(let id)? = message["attachment_id"] else { return nil }
+                return ["data": .object(["attachment": .object([
+                    "id": .string(id), "mime": .string("image/jpeg"), "bytes": .integer(Int64(bytes[id] ?? 0)),
+                    "width": .integer(8), "height": .integer(8),
+                ])])]
+            case .string("prompt.send") where message["text"] == .string("used"):
+                return ["ok": .bool(false), "code": .string("bad_attachment")]
+            default:
+                return nil
+            }
+        }
+    }
+}
+
+@MainActor
+struct ImagesTests {
+    func connected(_ hosts: FakeHosts, _ daemon: LoopbackDaemon) {
+        let endpoint = daemon.endpoint
+        hosts.connection.connect = { host, keys, hello, _ throws(ConnectionError) in
+            try await ChannelSession.connect(to: host, keys: keys, hello: hello, at: endpoint)
+        }
+    }
+
+    /// A small PNG photo-like image.
+    static func png() -> Data {
+        let w = 40, h = 30
+        var pixels = [UInt8](repeating: 0, count: w * h * 4)
+        for i in stride(from: 0, to: pixels.count, by: 4) {
+            pixels[i] = UInt8(truncatingIfNeeded: i * 7)
+            pixels[i + 1] = UInt8(truncatingIfNeeded: i * 13)
+            pixels[i + 2] = UInt8(truncatingIfNeeded: i * 3)
+            pixels[i + 3] = 255
+        }
+        let context = CGContext(
+            data: &pixels, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        let out = NSMutableData()
+        let d = CGImageDestinationCreateWithData(out, UTType.png.identifier as CFString, 1, nil)!
+        CGImageDestinationAddImage(d, context.makeImage()!, nil)
+        CGImageDestinationFinalize(d)
+        return out as Data
+    }
+
+    @Test func imagesAreUploadedThenSentWithTheInstruction() async throws {
+        let hosts = FakeHosts()
+        let welcome = Data(#"{"t":"welcome","clock":1,"sessions":[],"host":{"name":"mac","version":"1"}}"#.utf8)
+        let uploads = Uploads()
+        let daemon = try await LoopbackDaemon(
+            hostKey: hosts.hostKey, device: hosts.device.signing.publicKey, welcome: welcome, answering: true,
+            answer: { uploads.answer($0) })
+        connected(hosts, daemon)
+        let host = hosts.connection
+        host.start()
+        defer { host.stop() }
+        #expect(await eventually { host.state == .online })
+
+        let draft = ImageDraft()
+        draft.add(Self.png())
+        draft.add(Data("not an image".utf8))
+        #expect(await eventually { !draft.busy })
+        #expect(!draft.sendable, "one can't be read")
+        if case .failed? = draft.chips.last?.state {} else { Issue.record("an unreadable image says so") }
+        draft.remove(try #require(draft.chips.last))
+        #expect(draft.sendable && draft.remaining == 5)
+
+        let ids = try await draft.upload(to: host)
+        #expect(ids == ["img0000000000000"])
+        #expect(daemon.commands(on: 0, op: "attach.begin").count == 1)
+        #expect(daemon.commands(on: 0, op: "attach.end").count == 1)
+        // Uploaded already: not again.
+        #expect(try await draft.upload(to: host) == ids)
+        #expect(daemon.commands(on: 0, op: "attach.begin").count == 1)
+        // This device shows its own copy: no attach.get.
+        let copy = try await host.image(ids[0])
+        #expect(copy == draft.chips.first?.prepared?.data)
+        #expect(daemon.commands(on: 0, op: "attach.get").isEmpty)
+
+        // Refused as used elsewhere: uploaded anew next time.
+        await #expect(throws: HostConnection.CommandFailed.self) {
+            try await host.send(.promptSend(session: "claude:s", text: "used", attachments: ids))
+        }
+        draft.forgetUploads()
+        #expect(try await draft.upload(to: host) == ["img0000000000001"])
+        // The instruction with images went only over the channel.
+        let sent = try await host.send(.promptSend(session: "claude:s", text: "", attachments: ["img0000000000001"]))
+        #expect(sent.ok)
+        #expect(daemon.commands(on: 0, op: "prompt.send").last?["attachments"] == .array([.string("img0000000000001")]))
+    }
+
+    @Test func theTimelineShowsImagesAndKeepsTheLatestLiveReply() throws {
+        let model = SessionModel(summary: try SessionModelTests().summary(lastSeq: 0))
+        func event(_ seq: Int64, _ fields: String) throws -> Event {
+            try SessionModelTests().event(seq, at: 1, fields)
+        }
+        model.apply(try event(1, #""kind":"message.user","origin":"device","text":"","attachments":[{"id":"a1","mime":"image/png","bytes":3,"width":2,"height":1}]"#), live: false)
+        guard case let .user(text, _, attachments)? = model.items.last?.kind else {
+            Issue.record("message.user"); return
+        }
+        #expect(text.isEmpty && attachments.map(\.id) == ["a1"])
+        model.apply(try event(2, #""kind":"tool.started","tool_use_id":"t1","name":"Read","summary":"shot.png","input":{}"#), live: true)
+        model.apply(try event(3, #""kind":"tool.finished","tool_use_id":"t1","ok":true,"image":{"id":"a2","mime":"image/jpeg","bytes":9,"width":4,"height":4}"#), live: true)
+        guard case .tool(let tool)? = model.items.last?.kind else { Issue.record("tool"); return }
+        #expect(tool.image?.id == "a2" && tool.ok == true)
+        // Only a live final reply is read aloud.
+        model.apply(try event(4, #""kind":"message.assistant","final":true,"markdown":"old""#), live: false)
+        #expect(model.latestReply == nil)
+        model.apply(try event(5, #""kind":"message.assistant","final":false,"markdown":"thinking""#), live: true)
+        #expect(model.latestReply == nil)
+        model.apply(try event(6, #""kind":"message.assistant","final":true,"markdown":"done""#), live: true)
+        #expect(model.latestReply == SessionModel.Reply(id: "6", markdown: "done"))
+    }
+
+    @Test func aLaunchKeepsItsImages() throws {
+        let request = LaunchRequest(
+            agent: .claude, candidate: LaunchCandidate(name: "r", path: "/w/r", lastUsed: 0, git: true), worktree: false,
+            prompt: "", attachments: ["a1", "a2"])
+        let read = try JSONDecoder().decode(LaunchRequest.self, from: JSONEncoder().encode(request))
+        #expect(read == request && read.same(as: request))
+        var other = request
+        other.attachments = ["a1"]
+        #expect(!request.same(as: other))
+        guard case let .launchStart(_, _, _, prompt, attachments) = HostConnection.command(request) else {
+            Issue.record("launch.start"); return
+        }
+        #expect(prompt == nil && attachments == ["a1", "a2"])
+    }
+
+    @Test func theCacheKeepsTheLatestWithinItsBound() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("rca-cache-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let cache = ImageCache(directory: dir, limit: 25)
+        await cache.store(Data(repeating: 1, count: 10), for: "a")
+        try await Task.sleep(for: .milliseconds(20))
+        await cache.store(Data(repeating: 2, count: 10), for: "b")
+        try await Task.sleep(for: .milliseconds(20))
+        // "a" used: newer than "b".
+        #expect(await cache.data(for: "a") != nil)
+        try await Task.sleep(for: .milliseconds(20))
+        await cache.store(Data(repeating: 3, count: 10), for: "c")
+        #expect(await cache.data(for: "b") == nil)
+        let a = await cache.data(for: "a"), c = await cache.data(for: "c")
+        #expect(a != nil && c != nil)
+        // Only ids name files.
+        await cache.store(Data([1]), for: "../x")
+        #expect(await cache.data(for: "../x") == nil)
+    }
+}
