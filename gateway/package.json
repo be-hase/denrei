@@ -4,9 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "vitest run",
+    "test": "vitest run --mode test",
     "typecheck": "tsc --noEmit",
-    "dev": "cf dev",
+    "dev": "cf dev --mode development",
     "deploy:sandbox": "cf deploy --mode sandbox",
     "deploy:production": "cf deploy --mode production",
     "gen-key": "node scripts/gen-gateway-key.mjs",

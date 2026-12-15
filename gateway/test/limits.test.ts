@@ -12,6 +12,13 @@ const stubFor = (prefix: string) => {
   return ns.get(ns.idFromName(`${prefix}:test-${++n}-${Math.random()}`));
 };
 
+/** Sets the object's clock, which renewals go by, to a fixed time. */
+async function setClock(stub: DurableObjectStub<BindLimiter>, t: number) {
+  await runInDurableObject(stub, (inst: BindLimiter) => {
+    (inst as unknown as { clock: () => number }).clock = () => t;
+  });
+}
+
 async function stored(stub: DurableObjectStub<BindLimiter>) {
   return runInDurableObject(stub, async (_: BindLimiter, state) => ({
     keys: [...state.storage.kv.list()].map(([k]) => k),
@@ -45,14 +52,41 @@ describe("bind counters", () => {
 
   it("refuse a repeated renewal without counting it", async () => {
     const token = stubFor("token");
-    expect(await token.renewal("r1", 1600, 1000)).toEqual({ ok: true, retryAfter: 0, replay: false });
+    await setClock(token, 1100);
+    const counted = { ok: true, retryAfter: 0, replay: false, stale: false };
+    expect(await token.renewal("r1", 1000)).toEqual(counted);
     for (let i = 0; i < 10; i++) {
-      expect(await token.renewal("r1", 1600, 1001 + i)).toEqual({ ok: false, retryAfter: 0, replay: true });
+      expect(await token.renewal("r1", 1000)).toEqual({ ok: false, retryAfter: 0, replay: true, stale: false });
     }
-    for (let i = 2; i <= 6; i++) expect((await token.renewal(`r${i}`, 1600, 1100)).ok).toBe(true);
-    expect(await token.renewal("r7", 1600, 1100)).toMatchObject({ ok: false, replay: false });
-    // Once a renewal is stale, it is forgotten (and refused earlier, as not fresh).
-    expect((await token.renewal("r1", 1600, 1600)).replay).toBe(false);
+    for (let i = 2; i <= 6; i++) expect((await token.renewal(`r${i}`, 1000)).ok).toBe(true);
+    expect(await token.renewal("r7", 1000)).toMatchObject({ ok: false, replay: false, stale: false });
+  });
+
+  it("check a renewal's freshness by their own clock", async () => {
+    const token = stubFor("token");
+    await setClock(token, 2000);
+    const stale = { ok: false, retryAfter: 0, replay: false, stale: true };
+    expect(await token.renewal("old", 2000 - 600)).toEqual(stale);
+    expect(await token.renewal("ahead", 2000 + 61)).toEqual(stale);
+    expect((await token.renewal("edge", 2000 - 599)).ok).toBe(true);
+    expect((await token.renewal("soon", 2000 + 60)).ok).toBe(true);
+    // Refused renewals weren't counted: 4 more fit in the budget of 6.
+    for (let i = 0; i < 4; i++) expect((await token.renewal(`n${i}`, 2000)).ok).toBe(true);
+    expect((await token.renewal("n4", 2000)).ok).toBe(false);
+  });
+
+  it("can't count a renewal twice around its deadline", async () => {
+    const token = stubFor("token");
+    // Counted 1 s before its t goes stale.
+    await setClock(token, 1000 + 599);
+    expect((await token.renewal("r", 1000)).ok).toBe(true);
+    // The cleanup runs after the deadline; the marker outlives it by 2 minutes.
+    await setClock(token, 1000 + 600 + 60);
+    await runInDurableObject(token, (inst: BindLimiter) => inst.alarm());
+    const seen = await runInDurableObject(token, (_: BindLimiter, s) => s.storage.kv.get("s"));
+    expect(seen).toEqual([[expect.any(String), 1000 + 600 + 120]]);
+    // A Worker that still thought t fresh can't get it counted again: it is stale here.
+    expect(await token.renewal("r", 1000)).toMatchObject({ ok: false, stale: true });
   });
 
   it("store only hit times, write nothing when they refuse, and schedule one alarm", async () => {
@@ -72,7 +106,9 @@ describe("bind counters", () => {
   it("delete everything once the hits have passed, or run again for the rest", async () => {
     const old = stubFor("token");
     await old.challenge(1000);
-    await old.renewal("r", 1600, 1000);
+    await setClock(old, 1100);
+    await old.renewal("r", 1000);
+    await setClock(old, 1100 + 3600);
     expect(await runDurableObjectAlarm(old)).toBe(true);
     expect(await stored(old)).toEqual({ keys: [], alarm: null });
 

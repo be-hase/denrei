@@ -173,20 +173,26 @@ function answer(result: ApnsResult, ok: Response, facts: Facts): Response {
   return json(502, { error: "APNs", reason: result.reason });
 }
 
+/** APNs answers that are about the token, which a stranger mustn't learn from a bind. */
+function aboutTheToken(r: { status: number; reason: string }): boolean {
+  if (r.status === 410) return true;
+  if (r.status === 400) return r.reason === "BadDeviceToken" || r.reason === "DeviceTokenNotForTopic";
+  // Too many pushes to this token; TooManyProviderTokenUpdates is about the gateway.
+  if (r.status === 429) return r.reason === "TooManyRequests";
+  return false;
+}
+
 /**
  * The answer to an unauthenticated bind, which mustn't tell a stranger whether a token is
- * valid: `202` whatever APNs says about the token, `502` only when APNs failed on its own
- * (no answer, a `5xx`) or refused the gateway's authentication (`403`, which is never about
- * the token). The APNs reason goes to the logs.
+ * valid: `202` when APNs's answer is about the token, `502` for anything else (no answer,
+ * a `5xx`, or a problem with the gateway's own request or credentials). The APNs reason
+ * goes to the logs.
  */
 function answerChallenge(result: ApnsResult, ok: Response, facts: Facts): Response {
   if (result.ok) return ok;
   facts.apns = result.status;
   facts.apnsReason = result.reason;
-  if (result.status === 0 || result.status === 403 || result.status >= 500) {
-    return json(502, { error: "APNs" });
-  }
-  return ok;
+  return aboutTheToken(result) ? ok : json(502, { error: "APNs" });
 }
 
 function deliver(
@@ -305,7 +311,8 @@ async function bind(text: string, req: Request, cfg: Config, deps: Deps, facts: 
     // The renewal is named by the message its owner signed, not by the signature, which
     // has two valid forms.
     const key = await renewalKey(cfg.gateway.limitKey, renewal.message);
-    const verdict = await deps.bindLimits.renewal(tk, key, renewal.t + CHALLENGE_LIFETIME, now);
+    const verdict = await deps.bindLimits.renewal(tk, key, renewal.t);
+    if (verdict.stale) throw forbidden("renew.t: not fresh");
     if (verdict.replay) throw forbidden("renewal already used");
     if (!verdict.ok) throw new Refusal(429, "rate limited", verdict.retryAfter);
   } else {

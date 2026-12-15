@@ -136,10 +136,13 @@ describe("POST /v1/bind", () => {
   });
 
   it("answers 502 when APNs itself fails or refuses the gateway", async () => {
+    // Only answers about the token are hidden. The rest are the gateway's own problem.
     for (const [status, reason] of [
       [500, "InternalServerError"],
       [503, "ServiceUnavailable"],
       [403, "InvalidProviderToken"],
+      [429, "TooManyProviderTokenUpdates"],
+      [400, "BadTopic"],
     ] as const) {
       const apns = fakeApns(() => apnsError(status, reason));
       const { res } = await bind({ token: randomToken(), app: "mac", owner: host.raw }, { fetch: apns.fetch });
@@ -243,6 +246,10 @@ describe("POST /v1/bind/confirm", () => {
 });
 
 describe("renewals", () => {
+  // The counters check a renewal's freshness by their own clock, so renewals here are signed
+  // for the real time. The bindings come from challenges at T0 and are valid until T0 + 400 days.
+  const R = Math.floor(Date.now() / 1000);
+
   async function renewal(owner: KeyPair, binding: Signed, t: number) {
     return { binding, t, sig: b64url(await p256Sign(owner.priv, renewMessage(binding.sig, t))) };
   }
@@ -258,13 +265,13 @@ describe("renewals", () => {
 
     const body = { token, app: "mac", owner: host.raw };
     for (let i = 0; i < 6; i++) {
-      const { res, challenge } = await bind({ ...body, renew: await renewal(host, binding, T0 + i) }, { now: T0 + i + 1 });
+      const { res, challenge } = await bind({ ...body, renew: await renewal(host, binding, R + i) }, { now: R + i + 1 });
       expect(res.status).toBe(202);
       // The renewal's challenge confirms like any other.
-      const c = await confirm({ ...body, ...challenge, sig: await confirmSig(host, challenge!.c) }, T0 + i + 2);
+      const c = await confirm({ ...body, ...challenge, sig: await confirmSig(host, challenge!.c) }, R + i + 2);
       expect(c.status).toBe(200);
     }
-    const { res } = await bind({ ...body, renew: await renewal(host, binding, T0 + 10) }, { now: T0 + 10 });
+    const { res } = await bind({ ...body, renew: await renewal(host, binding, R + 10) }, { now: R + 10 });
     expect(res.status).toBe(429);
   });
 
@@ -272,19 +279,32 @@ describe("renewals", () => {
     const token = randomToken();
     const binding = await getBinding(host, token);
     const body = { token, app: "mac", owner: host.raw };
-    const r = await renewal(host, binding, T0 + 100);
-    expect((await bind({ ...body, renew: r }, { now: T0 + 100 })).res.status).toBe(202);
+    const r = await renewal(host, binding, R - 100);
+    expect((await bind({ ...body, renew: r }, { now: R - 100 })).res.status).toBe(202);
     for (const again of [r, { ...r, sig: flipS(r.sig) }]) {
-      const { res, apns } = await bind({ ...body, renew: again }, { now: T0 + 101 });
+      const { res, apns } = await bind({ ...body, renew: again }, { now: R - 99 });
       expect(res.status).toBe(403);
       expect(await res.json()).toEqual({ error: "renewal already used" });
       expect(apns.calls).toHaveLength(0);
     }
     // The replays used up nothing: 5 more renewals fit in the hour.
     for (let i = 0; i < 5; i++) {
-      expect((await bind({ ...body, renew: await renewal(host, binding, T0 + 200 + i) }, { now: T0 + 210 })).res.status).toBe(202);
+      expect((await bind({ ...body, renew: await renewal(host, binding, R - 200 + i) }, { now: R - 190 })).res.status).toBe(202);
     }
-    expect((await bind({ ...body, renew: await renewal(host, binding, T0 + 300) }, { now: T0 + 300 })).res.status).toBe(429);
+    expect((await bind({ ...body, renew: await renewal(host, binding, R - 50) }, { now: R - 50 })).res.status).toBe(429);
+  });
+
+  it("are refused when the counter's clock says t is stale, even if the Worker's doesn't", async () => {
+    const token = randomToken();
+    const binding = await getBinding(host, token);
+    // The Worker's clock is at T0 + 100, where t = T0 + 100 is fresh; the counter's isn't.
+    const { res, apns } = await bind(
+      { token, app: "mac", owner: host.raw, renew: await renewal(host, binding, T0 + 100) },
+      { now: T0 + 100 },
+    );
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: "renew.t: not fresh" });
+    expect(apns.calls).toHaveLength(0);
   });
 
   it("get the real answer from APNs", async () => {
@@ -292,8 +312,8 @@ describe("renewals", () => {
     const binding = await getBinding(host, token);
     const apns = fakeApns(() => apnsError(410, "Unregistered"));
     const { res } = await bind(
-      { token, app: "mac", owner: host.raw, renew: await renewal(host, binding, T0 + 100) },
-      { now: T0 + 100, fetch: apns.fetch },
+      { token, app: "mac", owner: host.raw, renew: await renewal(host, binding, R - 100) },
+      { now: R - 100, fetch: apns.fetch },
     );
     expect(res.status).toBe(410);
     expect(await res.json()).toEqual({ error: "Unregistered" });
@@ -303,7 +323,7 @@ describe("renewals", () => {
     const token = randomToken();
     const binding = await getBinding(host, token);
     const body = { token, app: "mac", owner: host.raw };
-    const now = T0 + 100;
+    const now = R - 100;
     const other = await newPair();
 
     const ok = await bind({ ...body, renew: await renewal(host, binding, now) }, { now });

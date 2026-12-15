@@ -180,11 +180,15 @@ npm ci
 npx cf auth login
 # TOPIC_IOS and TOPIC_MAC are in cloudflare.config.ts: put your bundle IDs there.
 # Deploy one gateway per APNs environment: --mode sandbox for development builds, --mode production for release builds.
-npm run secrets -- sandbox --p8 ~/secure/AuthKey_XXXXXXXXXX.p8 --key-id XXXXXXXXXX --team-id XXXXXXXXXX
-#   writes secrets.sandbox.json (ignored by git), with a new GATEWAY_KEY: an Ed25519 private key for bindings
+npm run secrets -- sandbox --p8 ~/secure/AuthKey_XXXXXXXXXX.p8 --key-id XXXXXXXXXX --team-id XXXXXXXXXX --new-gateway-key
+#   writes secrets.sandbox.json (ignored by git, mode 0600), with a new GATEWAY_KEY: an Ed25519 private key for bindings
 npx cf deploy --mode sandbox --secrets-file secrets.sandbox.json
 curl https://<your-gateway>/v1/healthz        # ok
 ```
+
+Always pass `--mode` to `cf build` and `cf deploy`. Without it they use the mode `production`, and the configuration refuses any mode other than `sandbox`, `production`, `test` and `development`.
+
+**The `GATEWAY_KEY` is long-lived.** It signs every binding the gateway issues, so changing it makes all of them invalid, and every app has to bind again. Pass `--new-gateway-key` only for a new gateway. To change the APNs values later, run `npm run secrets` again without it: the script keeps the file's key, and without a file it stops instead of making a new key. Keep `secrets.<mode>.json` and back it up: Cloudflare doesn't show a secret's value again, so the file is the only copy of the key.
 
 [gateway/README.md](../../gateway/README.md) describes the configuration and the rate limits. APNs needs HTTP/2, which `cf dev` can't provide locally: check real delivery against a deployed sandbox gateway.
 

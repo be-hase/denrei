@@ -17,7 +17,7 @@ Child bindings for Live Activity tokens (`ios-liveactivity`, `ios-start`), from 
 
 Responses: `200`/`202` with `{"ok": true}`; `400` malformed; `403` a signature, an expiry or a combination doesn't check out, or a renewal was already used; `410 {"error": "Unregistered"}` when APNs reports the token as gone (a `410`, or a `400` with `BadDeviceToken`); `413` a request body over 8 KiB or an APNs payload over 4096 bytes; `429` with `Retry-After`; `502` when APNs fails otherwise. Error bodies are `{"error": "<reason>"}`.
 
-An unauthenticated `/v1/bind` answers `202` whatever APNs says about the token (`Unregistered`, `BadDeviceToken`, `DeviceTokenNotForTopic`), so it can't be used to learn whether a token is valid; the reason goes to the logs. Only an APNs failure of its own (no answer, a `5xx`, or a `403` refusing the gateway's authentication) gives `502`. A renewal, which only the binding's owner can send, gets APNs's real answer.
+An unauthenticated `/v1/bind` answers `202` whatever APNs says about the token (`Unregistered`, `BadDeviceToken`, `DeviceTokenNotForTopic`), so it can't be used to learn whether a token is valid; the reason goes to the logs. Any other answer is about the gateway, not the token, and gives `502`: no answer, a `5xx`, a `403` refusing the gateway's authentication, or a `429` `TooManyProviderTokenUpdates`. A renewal, which only the binding's owner can send, gets APNs's real answer.
 
 ### Bind challenges
 
@@ -40,7 +40,7 @@ Times that should have just passed (a challenge's `t`, a renewal's `t`) and a re
 
 ### Replays
 
-- **Renewals.** The gateway remembers each renewal it has counted (by the message the owner signed, so either form of the signature is the same renewal) until its `t` is no longer fresh, and refuses it again with `403` without counting it. A captured renewal can't use up the owner's renewals.
+- **Renewals.** The gateway remembers each renewal it has counted (by the message the owner signed, so either form of the signature is the same renewal) until a little after its `t` is no longer fresh, and refuses it again with `403` without counting it. The counter checks the freshness of `t` again by its own clock, so a renewal can't be counted once more after its record is gone. A captured renewal can't use up the owner's renewals.
 - **Pushes.** A captured push request can be sent again until it expires. Capturing one takes access to the TLS connection between the sender and the gateway. The gateway keeps no state per push for this: receivers drop repeats by the id inside the sealed message, and the token's rate limit bounds the rest.
 
 ### APNs requests
@@ -99,9 +99,11 @@ One JSON line per request, with the path, the status, the reason of a refusal, a
 | `BIND_IP_LIMITER` | Binding | Rate limit, 5 per 60 s |
 | `BindLimiter` | Export | Durable Object with SQLite storage (so it works on the free plan), reached through `ctx.exports` |
 
-All of them are declared in [cloudflare.config.ts](cloudflare.config.ts), the configuration of the `cf` CLI. Its bundle IDs (`com.example.rca`, `com.example.rca.mac`) are examples: put in your own. The rate-limit `namespace` IDs are any integers unique among your account's rate limiters. One deployment serves one APNs environment, so the file has two modes, each a Worker of its own: `sandbox` (`rca-gateway-sandbox`), for development builds, and `production` (`rca-gateway-production`), for release builds. Any other mode, such as the tests' `test` or `cf dev`'s `development`, gets a local Worker on the sandbox. Always pass `--mode`: `cf build` and `cf deploy` without it use Vite's default mode, `production`. [src/config.ts](src/config.ts) has the `Env` the Worker reads, and the type check fails if it differs from what the config declares ([test/config-types.ts](test/config-types.ts)).
+All of them are declared in [cloudflare.config.ts](cloudflare.config.ts), the configuration of the `cf` CLI. Its bundle IDs (`com.example.rca`, `com.example.rca.mac`) are examples: put in your own. The rate-limit `namespace` IDs are any integers unique among your account's rate limiters. One deployment serves one APNs environment, so the file has two modes, each a Worker of its own: `sandbox` (`rca-gateway-sandbox`), for development builds, and `production` (`rca-gateway-production`), for release builds. The modes `test` (the tests) and `development` (`cf dev`) get a local Worker on the sandbox. The modes are listed in [modes.ts](modes.ts), and the config refuses any other mode, so a misspelled one fails instead of picking a Worker. Always pass `--mode`: `cf build` and `cf deploy` without it use Vite's default mode, `production`, which the config can't tell from an explicit one. The package scripts always pass it. [src/config.ts](src/config.ts) has the `Env` the Worker reads, and the type check fails if it differs from what the config declares ([test/config-types.ts](test/config-types.ts)).
 
-Each mode needs its own secrets. Keep `GATEWAY_KEY` safe and stable: replacing it makes every binding it signed invalid, and the apps have to bind again.
+Each mode needs its own secrets.
+
+> **`GATEWAY_KEY` is long-lived.** Every binding the gateway has issued is signed with it. Changing it makes all of them invalid, and every app has to bind again. Make it once per deployment, keep its secrets file, and back that file up somewhere safe. Cloudflare doesn't give secrets back, so the file is the only copy.
 
 ## Deploy
 
@@ -113,11 +115,14 @@ npm ci
 npm test
 npx cf auth login
 # Set TOPIC_IOS and TOPIC_MAC in cloudflare.config.ts.
-# The secrets, as a file that git ignores. Run it again with new values whenever they change; it keeps its GATEWAY_KEY.
-npm run secrets -- sandbox --p8 ~/secure/AuthKey_XXXXXXXXXX.p8 --key-id XXXXXXXXXX --team-id XXXXXXXXXX
+# The secrets, as a file that git ignores. --new-gateway-key makes the GATEWAY_KEY, for a new gateway only.
+npm run secrets -- sandbox --p8 ~/secure/AuthKey_XXXXXXXXXX.p8 --key-id XXXXXXXXXX --team-id XXXXXXXXXX --new-gateway-key
+# Back up secrets.sandbox.json now.
 npx cf deploy --mode sandbox --secrets-file secrets.sandbox.json
 curl https://rca-gateway-sandbox.<your-subdomain>.workers.dev/v1/healthz   # ok
 ```
+
+`npm run secrets` writes `secrets.<mode>.json` with mode `0600` (through a temporary file, renamed over the old one). To change the APNs values later, run it again without `--new-gateway-key`: it keeps the file's `GATEWAY_KEY`. It never makes a key on its own. Without a secrets file, or with one that has no `GATEWAY_KEY`, it stops unless you pass `--new-gateway-key`, because a new key would make every app bind again. If you've lost the file of a running gateway, restore it from your backup; there's no way to read the key back from Cloudflare. With `--new-gateway-key` it refuses to replace a key that is already in the file. It never prints the file's contents.
 
 For release builds, repeat with `production` for `sandbox`. Pass `--secrets-file` on the first deploy and whenever the secrets change; later deploys keep them (`npm run deploy:sandbox`, `npm run deploy:production`). Then put the gateway's URL in your builds' `Local.xcconfig` files. `npx cf observability tail --worker rca-gateway-sandbox` follows its logs.
 
@@ -126,10 +131,10 @@ For release builds, repeat with `production` for `sandbox`. Pass `--secrets-file
 ## Develop
 
 ```sh
-npm test                      # vitest, inside the Workers runtime, with a fake APNs
+npm test                      # vitest: test/ inside the Workers runtime with a fake APNs, test-node/ for the scripts
 npm run typecheck             # tsc --noEmit, including cloudflare.config.ts
 npx cf build --mode sandbox   # the build output is in .cloudflare/
-npm run dev                   # cf dev; the secrets go in .env.development (ignored by git)
+npm run dev                   # cf dev --mode development; the secrets go in .env.development (ignored by git)
 ```
 
 APNs accepts only HTTP/2. A deployed Worker's `fetch` reaches it over HTTP/2, but the local runtime behind `cf dev` has no HTTP/2 client, so pushes from `npm run dev` fail at APNs. Check real delivery against a deployed sandbox gateway.

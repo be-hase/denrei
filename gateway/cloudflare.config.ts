@@ -1,43 +1,16 @@
 // rca push gateway. One deployment serves one APNs environment: deploy `--mode sandbox` for
-// development builds and `--mode production` for release builds. Any other mode (the tests'
-// `test`, or none for `cf dev` and `cf build`) gets a local configuration on the sandbox.
+// development builds and `--mode production` for release builds. The modes `test` (the
+// tests) and `development` (`cf dev`) get a local Worker on the sandbox. Any other mode is
+// refused, so a typo can't pick a Worker. Always pass `--mode`: without it, `cf build` and
+// `cf deploy` use Vite's default, `production`.
 // The bundle IDs are examples: replace them with your own (docs/spec/09-setup-and-operations.md).
 
 import { bindings, defineConfig, exports } from "cf/config";
+import { deploymentFor } from "./modes.ts";
 import * as entrypoint from "./src/index.ts" with { type: "cf-worker" };
 
-interface Deployment {
-  name: string;
-  apnsEnvironment: "sandbox" | "production";
-  /** Rate-limit namespace IDs: any integers unique among your account's rate limiters. */
-  pushNamespace: string;
-  bindNamespace: string;
-}
-
-const deployments: Record<string, Deployment> = {
-  sandbox: {
-    name: "rca-gateway-sandbox",
-    apnsEnvironment: "sandbox",
-    pushNamespace: "4701",
-    bindNamespace: "4711",
-  },
-  production: {
-    name: "rca-gateway-production",
-    apnsEnvironment: "production",
-    pushNamespace: "4702",
-    bindNamespace: "4712",
-  },
-};
-
-const local: Deployment = {
-  name: "rca-gateway-dev",
-  apnsEnvironment: "sandbox",
-  pushNamespace: "4700",
-  bindNamespace: "4710",
-};
-
 export default defineConfig(({ mode }) => {
-  const d = (mode !== undefined ? deployments[mode] : undefined) ?? local;
+  const d = deploymentFor(mode);
   return {
     worker: {
       name: d.name,

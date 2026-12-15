@@ -15,7 +15,16 @@ export interface Verdict {
 export interface RenewalVerdict extends Verdict {
   /** The same renewal was already counted: it is refused without counting again. */
   replay: boolean;
+  /** The renewal's `t` isn't fresh by the counter's own clock: refused, not counted. */
+  stale: boolean;
 }
+
+/**
+ * When a renewal's `t` is fresh: less than `lifetime` seconds old, and at most `skew` seconds
+ * ahead. The counter remembers a renewal for `keep` seconds beyond that, so it can't be
+ * counted twice around the deadline.
+ */
+export const RENEWAL_FRESHNESS = { lifetime: 600, skew: 60, keep: 120 };
 
 interface Window {
   limit: number;
@@ -48,10 +57,10 @@ export interface BindLimits {
    */
   challenge(tokenKey: string, ipKey: string, now: number): Promise<Verdict>;
   /**
-   * Counts a renewal against the token's renewal budget. `renewalKey` names the renewal,
-   * which is remembered until `until` (Unix time), when it is no longer fresh.
+   * Counts a renewal with the time `t` it was signed for against the token's renewal budget.
+   * `renewalKey` names the renewal. The counter checks that `t` is fresh by its own clock.
    */
-  renewal(tokenKey: string, renewalKey: string, until: number, now: number): Promise<RenewalVerdict>;
+  renewal(tokenKey: string, renewalKey: string, t: number): Promise<RenewalVerdict>;
 }
 
 /** The rate-limit binding counts per Cloudflare location, so the push limit is approximate. */
@@ -72,8 +81,8 @@ export function bindLimits(ns: DurableObjectNamespace<BindLimiter>, prefilter: R
       if (!success) return { ok: false, retryAfter: BIND_PREFILTER.period };
       return stub(`ip:${ipKey}`).challengeFromIp(tokenKey, now);
     },
-    async renewal(tokenKey, renewalKey, until, now) {
-      return stub(`token:${tokenKey}`).renewal(renewalKey, until, now);
+    async renewal(tokenKey, renewalKey, t) {
+      return stub(`token:${tokenKey}`).renewal(renewalKey, t);
     },
   };
 }
@@ -181,21 +190,35 @@ export class BindLimiter extends DurableObject {
     return v;
   }
 
-  /** On a token's object: counts a renewal, once. */
-  async renewal(key: string, until: number, now: number): Promise<RenewalVerdict> {
+  /** The object's own clock, in Unix seconds. */
+  protected clock(): number {
+    return Math.floor(Date.now() / 1000);
+  }
+
+  /**
+   * On a token's object: counts a renewal signed for `t`, once. Freshness and the markers of
+   * renewals already counted both go by this object's clock, and a marker outlives the
+   * window in which `t` is fresh, so a renewal can't be counted again near its deadline.
+   */
+  async renewal(key: string, t: number): Promise<RenewalVerdict> {
+    const now = this.clock();
+    const f = RENEWAL_FRESHNESS;
+    if (t > now + f.skew || now - t >= f.lifetime) {
+      return { ok: false, retryAfter: 0, replay: false, stale: true };
+    }
     const seen = (this.kv().get<[string, number][]>(SEEN) ?? []).filter(([, u]) => u > now);
-    if (seen.some(([k]) => k === key)) return { ok: false, retryAfter: 0, replay: true };
+    if (seen.some(([k]) => k === key)) return { ok: false, retryAfter: 0, replay: true, stale: false };
     const v = this.take(RENEWALS, RENEWALS_PER_TOKEN, now);
-    if (!v.ok) return { ...v, replay: false };
-    seen.push([key, until]);
+    if (!v.ok) return { ...v, replay: false, stale: false };
+    seen.push([key, t + f.lifetime + f.keep]);
     this.kv().put(SEEN, seen);
     await this.cleanupIn(RENEWALS_PER_TOKEN.window);
-    return { ...v, replay: false };
+    return { ...v, replay: false, stale: false };
   }
 
   /** Drops what has passed; deletes everything, or runs again when the rest passes. */
   async alarm(): Promise<void> {
-    const now = Date.now() / 1000;
+    const now = this.clock();
     let next = Infinity;
     for (const [bucket, w] of Object.entries(WINDOWS)) {
       const hits = (this.kv().get<number[]>(bucket) ?? []).filter((t) => t > now - w.window);

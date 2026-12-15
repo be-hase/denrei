@@ -14,5 +14,5 @@
     "resolveJsonModule": true,
     "skipLibCheck": true
   },
-  "include": ["src", "test", "vitest.config.ts", "vite.config.ts", "cloudflare.config.ts"]
+  "include": ["src", "test", "vitest.config.ts", "vite.config.ts", "cloudflare.config.ts", "modes.ts"]
 }
