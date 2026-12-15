@@ -22,6 +22,12 @@ an activity ended on the device stays ended, and revoking the device ends its ac
 The fake gateway (`FakeGateway`) and the checks of the APNs requests can be used from
 another script that plays the device differently; `main` is run only from the command line.
 
+With `--real-gateway`, the gateway is the Worker itself (gateway/src), run locally in
+workerd by gateway/scripts/local-worker.mjs, and only APNs is played by the script (see
+real_gateway.py). The device's `ios` binding then comes from a real challenge, and its child
+bindings and every push go through the Worker; the same comparisons are made on the APNs
+requests the Worker sends. It needs Node.js and `npm ci` in gateway/.
+
 Everything lives in a temporary directory; nothing touches your own rca setup. It takes
 about a minute, most of it the coalescing wait.
 """
@@ -176,6 +182,10 @@ class FakeGateway:
         binding = self.make(token, app, pb["owner"], t, min(t + BINDING_LIFETIME, pb["expires"]))
         return 200, {"binding": binding}
 
+    def parent_binding(self, token, secret):
+        """The owner's `ios` binding of `token` (a dict), issued without a challenge."""
+        return json.loads(self.issue(token, "ios", p256_public(secret)))
+
     def make(self, token, app, owner, issued, expires):
         body = json.dumps({"v": 1, "token": token, "app": app, "env": ENV, "topic": TOPIC, "owner": owner,
                            "issued": issued, "expires": expires}, separators=(",", ":"))
@@ -292,6 +302,81 @@ class FakeGateway:
         assert got is None, f"an unexpected push ({what}): {got}"
 
 
+class RealGateway:
+    """The gateway Worker itself (real_gateway.LocalWorker), with the same face as
+    FakeGateway: each push the Worker sends to APNs is kept as the APNs request it is
+    (LocalWorker checks it against the push request it came from), and the device's `ios`
+    binding comes from a real challenge."""
+
+    def __init__(self):
+        from real_gateway import LocalWorker, apns_request
+
+        fake = self
+        self.inbox = []
+        self.stamps = {}
+        self.challenges = {}  # token -> the challenge pushed to it
+
+        class Worker(LocalWorker):
+            def apns_answer(self, call):
+                if call.request[0] == "push":
+                    # Not the gateway's check but ActivityKit's, as in FakeGateway.
+                    ts = call.payload["aps"].get("timestamp", -1)
+                    if ts <= fake.stamps.get(call.token, -1):
+                        self.problems.append(f"timestamp not later than the last one to this token: {call}")
+                        return 400, "BadRequest"
+                    fake.stamps[call.token] = ts
+                return 200, None
+
+            def accepted(self, call):
+                if call.request[0] == "bind":
+                    fake.challenges[call.token] = call.payload["rca"]["bind"]
+                else:
+                    fake.inbox.append((call.request[1], call.token, apns_request(call)))
+
+        self.worker = Worker()
+        self.lock = self.worker.lock
+        self.url = self.worker.url
+        self.refused = self.worker.refused
+        # Requests to APNs that don't check out, and failures on the way.
+        self.problems = self.worker.problems
+
+    def close(self):
+        self.worker.close()
+
+    take = FakeGateway.take
+    expect_none = FakeGateway.expect_none
+
+    def expect(self, token, what, seconds=30):
+        # Longer than FakeGateway's: each push goes through the Worker, which can be slow
+        # on a loaded machine.
+        return FakeGateway.expect(self, token, what, seconds)
+
+    def _post(self, path, body):
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        req = urllib.request.Request(self.url + path, data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json"}, method="POST")
+        with opener.open(req, timeout=10) as resp:
+            return resp.status, json.loads(resp.read())
+
+    def parent_binding(self, token, secret):
+        """The owner's `ios` binding of `token` (a dict), through the challenge."""
+        owner = p256_public(secret)
+        status, _ = self._post("/v1/bind", {"token": token, "app": "ios", "owner": owner})
+        assert status == 202, status
+        with self.lock:
+            end = time.time() + 10
+            while token not in self.challenges:
+                left = end - time.time()
+                assert left > 0, "no challenge pushed"
+                self.lock.wait(left)
+            ch = self.challenges.pop(token)
+        sig = p256_sign(secret, b"rca-bind-confirm/1" + unb64(ch["c"]))
+        status, answer = self._post("/v1/bind/confirm", {"token": token, "app": "ios", "owner": owner,
+                                                         "t": ch["t"], "c": ch["c"], "sig": sig})
+        assert status == 200, answer
+        return answer["binding"]
+
+
 class Owner:
     """The device's side of child bindings: its `ios` binding (issued by the fake), and its
     key to sign for Live Activity tokens under it, as the app does."""
@@ -299,7 +384,7 @@ class Owner:
     def __init__(self, gateway, secret):
         self.gateway, self.secret = gateway, secret
         self.key = p256_public(secret)
-        self.parent = json.loads(gateway.issue(secrets.token_hex(32), "ios", self.key))
+        self.parent = gateway.parent_binding(secrets.token_hex(32), secret)
 
     def bind(self, token, app="ios-liveactivity"):
         """The binding of a token, as `/v1/bind/child` gives it: JSON text."""
@@ -361,8 +446,8 @@ def rc_on(daemon, session):
     return stop
 
 
-def main(work):
-    gateway = FakeGateway()
+def main(work, real_gateway=False):
+    gateway = RealGateway() if real_gateway else FakeGateway()
     daemon = None
     client = None
     hooks = []
@@ -545,10 +630,16 @@ def main(work):
         print("ok: revoking the device ends its activities")
 
         assert not gateway.refused, gateway.refused
+        if real_gateway:
+            assert not gateway.problems, gateway.problems
+            print(f"ok: the gateway Worker made {len(gateway.worker.calls)} APNs requests, each as built from its "
+                  "request, with a valid provider token")
         print("liveactivity e2e: all checks passed")
     except BaseException:
         if daemon is not None:
             print("---- daemon log ----\n" + daemon.log_text()[-6000:], file=sys.stderr)
+        if real_gateway:
+            print(f"---- gateway ----\nrefused: {gateway.refused}\nproblems: {gateway.problems}", file=sys.stderr)
         raise
     finally:
         for h in hooks:
@@ -563,6 +654,9 @@ def main(work):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="End-to-end check of Live Activity pushes through the gateway.")
     parser.add_argument("rca", help="the rca binary")
-    RCA = os.path.abspath(parser.parse_args().rca)
+    parser.add_argument("--real-gateway", action="store_true",
+                        help="run the gateway Worker itself locally, with only APNs played by the script")
+    args = parser.parse_args()
+    RCA = os.path.abspath(args.rca)
     with tempfile.TemporaryDirectory(prefix="rca-liveactivity-e2e-") as work:
-        main(work)
+        main(work, args.real_gateway)

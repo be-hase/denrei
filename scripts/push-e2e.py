@@ -22,6 +22,11 @@ comes from the verified record, through the device outbox, as a sealed push), th
 the allow, and the device's notification is replaced by a quiet withdrawal. The fake checks
 every P-256 signature a real gateway checks.
 
+With `--real-gateway`, the gateway is the Worker itself (gateway/src), run locally in
+workerd by gateway/scripts/local-worker.mjs, and only APNs is played by the script: every
+request the Worker makes to APNs is checked (its provider token, push type, priority, topic
+and expiration) before the push is delivered. It needs Node.js and `npm ci` in gateway/.
+
 Everything lives in a temporary directory; nothing touches your own rca setup.
 """
 
@@ -46,6 +51,8 @@ from e2e_support import Daemon, Hook, b64, canonical_b64, deadline, hook, p256_v
 parser = argparse.ArgumentParser(description="End-to-end check of sealed pushes through the gateway.")
 parser.add_argument("rca", help="the rca binary")
 parser.add_argument("swift", help="the rca-swift-dev binary")
+parser.add_argument("--real-gateway", action="store_true",
+                    help="run the gateway Worker itself locally, with only APNs played by the script")
 ARGS = parser.parse_args()
 RCA = os.path.abspath(ARGS.rca)
 SWIFT = os.path.abspath(ARGS.swift)
@@ -219,6 +226,57 @@ class FakeGateway:
             return self.inbox[token].pop(0)
 
 
+class RealGateway:
+    """The gateway Worker itself (real_gateway.LocalWorker), with the same face as
+    FakeGateway. `requests` holds each push request the Worker sent on to APNs, in the
+    order APNs took them, before they are delivered; APNs delivers, in that order, to the
+    Mac app or to the token's inbox. LocalWorker checks each APNs request against the push
+    request it came from."""
+
+    def __init__(self):
+        from real_gateway import LocalWorker
+
+        fake = self
+        self.lock = threading.Condition()
+        self.inbox = {}
+        self.requests = []
+        self.deliver_to_mac = None
+        self.mac_token = None
+
+        class Worker(LocalWorker):
+            def accepted(self, call):
+                if call.request[0] == "push":
+                    _, app, token, r, _, _ = call.request
+                    with fake.lock:
+                        fake.requests.append((app, token, r))
+
+            def delivered(self, call):
+                if call.token == fake.mac_token:
+                    fake.deliver_to_mac(call.payload)
+                else:
+                    with fake.lock:
+                        fake.inbox.setdefault(call.token, []).append(call.payload)
+                        fake.lock.notify_all()
+
+        self.worker = Worker()
+        self.url = self.worker.url
+
+    def close(self):
+        self.worker.close()
+
+    take = FakeGateway.take
+
+    def check_apns(self):
+        """Every request the Worker made to APNs checked out, and none was refused."""
+        w = self.worker
+        w.settle()
+        with w.lock:
+            assert not w.problems, w.problems
+            assert not w.refused, f"the Worker refused requests: {w.refused}"
+            challenges = sum(1 for c in w.calls if c.request[0] == "bind")
+            return len(w.calls), challenges
+
+
 # ---------------------------------------------------------------- the device
 
 
@@ -376,7 +434,7 @@ def post(url, body):
 
 
 def main(work):
-    gateway = FakeGateway()
+    gateway = RealGateway() if ARGS.real_gateway else FakeGateway()
     daemon = None
     try:
         daemon = Daemon(RCA, work, config=f'[push]\ngateway = "{gateway.url}"\n')
@@ -570,6 +628,10 @@ def main(work):
         late = device.notify(alert_payload)
         assert late["body"] == withdrawal["body"] and late["actions"] == ["open"], late
         print("the notification was replaced by a passive withdrawal: " + withdrawal["body"])
+        if ARGS.real_gateway:
+            n, challenges = gateway.check_apns()
+            print(f"the gateway Worker made {n} APNs requests ({challenges} bind challenges), each as built from "
+                  "its request, with a valid provider token")
         print("push e2e: ok")
     finally:
         gateway.close()
