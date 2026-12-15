@@ -297,12 +297,15 @@ enum LocalPath {
         var wakes = shared.wake.makeAsyncIterator()
         while true {
             if Task.isCancelled { throw .closed }
+            let denied = window.current.denied
             let next = shared.queue.withLock { q -> Next in
                 if let f = fallback, q.fallbackDue || !q.browsing {
                     fallback = nil
                     return .fallback(f)
                 }
-                if let f = retry, !q.denied || !q.browsing {
+                // The window says whether access is still denied; `q.denied`, which follows it,
+                // only wakes the search when that changes.
+                if let f = retry, !denied || !q.browsing {
                     retry = nil
                     return .endpoint(f)
                 }

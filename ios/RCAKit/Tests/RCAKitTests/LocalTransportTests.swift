@@ -274,19 +274,23 @@ final class LoopbackListener: @unchecked Sendable {
 
     @Test func theLastAddressIsTriedAgainOnceAccessIsGranted() async throws {
         let (changes, browse) = AsyncThrowingStream.makeStream(of: LocalBrowser.Change.self)
-        let window = BrowseWindow(timeout: .milliseconds(100), permissionWait: .seconds(5))
+        // Limits far beyond what the test takes, so a slow run doesn't reach them.
+        let window = BrowseWindow(timeout: .milliseconds(100), permissionWait: .seconds(60))
         window.access(denied: true)
         let last = Self.endpoint(7400)
         let tried = Tried()
         let search = Task { () async throws(ConnectionError) -> NWEndpoint in
             try await LocalPath.first(
-                changes, window: window, fallback: last, fallbackAfter: .milliseconds(10), allowance: .seconds(1)
+                changes, window: window, fallback: last, fallbackAfter: .milliseconds(10), allowance: .seconds(30)
             ) { endpoint throws(ConnectionError) -> NWEndpoint in
                 tried.add(endpoint)
                 if window.current.denied { throw .network("local network access is off") }
                 return endpoint
             }
         }
+        // Tried once, and not again while the prompt is up, however late the tasks run.
+        let deadline = ContinuousClock.now + .seconds(30)
+        while tried.all.isEmpty, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
         try await Task.sleep(for: .milliseconds(300))
         #expect(tried.all == [last], "tried once while the prompt is up")
         window.access(denied: false)
