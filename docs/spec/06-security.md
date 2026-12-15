@@ -89,9 +89,41 @@ abort  0f | reason (UTF-8), during the handshake only
 - The host sends no application data before `m3` is verified. The first record each side decrypts confirms that the peer derived the same keys.
 - A cleartext `abort` is accepted only while the handshake runs. On an established channel, close reasons travel inside records, so nobody on the path can forge them.
 - Ephemeral keys give forward secrecy. Channel keys are never stored.
-- **Channel resumption** (moving to another transport, or reconnecting within 10 min while the daemon process is still running): the device sends `channel` and the host answers with a fresh challenge. The device returns `HMAC(resume, "rca/1 resume" || challenge)`. The record state continues ([05-protocol](05-protocol.md#records)). Resumption secrets are kept in memory only.
+- A channel made by a device handshake can be resumed on another transport ([below](#channel-resumption)); a pairing channel can't.
 
-The handshake, record layer and sealed messages are specified with test vectors ([05-protocol](05-protocol.md#test-vectors)), and get a review before 1.0 ([Q11](../open-questions.md)).
+### Channel resumption
+
+A device moves an established channel to another transport (from the local path to the internet path or back, or onto a new connection after the old one broke) without a new handshake, while the daemon process that made the channel still runs and keeps it. The record keys and sequence numbers carry on, and each side sends again what the other hasn't acknowledged ([05-protocol](05-protocol.md#records)).
+
+On the new transport the device sends `r1` as its first message, in place of `m1`:
+
+```
+D → H  r1: version, device_id, channel_id, nD (32 bytes, fresh)
+H → D  r2: nH (32 bytes, fresh), next_h, macH
+D → H  r3: next_d, macD
+
+TR2  = SHA-256("rca-resume/1" || device_id || channel_id || nD || nH || u64(next_h))
+macH = HMAC-SHA-256(resume, "rca/1 resume host" || TR2)
+macD = HMAC-SHA-256(resume, "rca/1 resume device" || TR2 || u64(next_d))
+```
+
+```
+r1     05 | version (1) | device_id (16) | channel_id (16) | nD (32)
+r2     06 | nH (32) | next_h (u64) | macH (32)
+r3     07 | next_d (u64) | macD (32)
+```
+
+`next_h` is the next record sequence number the host expects from the device (the `ack` it would send now), and `next_d` the one the device expects from the host. `resume` is the channel's resumption secret from the handshake (above), used only for these MACs: it never encrypts anything.
+
+- **Proof and binding.** `macD` proves that the device holds the channel's secret, which only the two ends of the handshake derived, and `macH` proves the same of the host. Both cover fresh nonces from each side, so an exchange seen on the path can't be replayed. The host accepts `r1` only for a channel it keeps whose `device_id` is the one in `r1`, and only while that device is still paired with the enrollment, signing key included, that made the channel. Over the internet path the attempt's `rtc.offer` must be from the same device, as for `m1` ([04-transport](04-transport.md#signaling)). A resumed channel serves the device exactly as before: revocation ends it like any other channel.
+- **Order.** The host verifies `macD` in constant time and sends no record on the new transport before it has. The device checks `macH` before it sends `r3`, and sends records only after `r3`. The exchange counts as a handshake for the limits ([04-transport](04-transport.md#limits)): it must finish within 5 s, and until `r3` is verified the connection counts as unauthenticated.
+- **Refusal.** The host answers `r1` with a cleartext `abort` when it doesn't keep the channel (unknown, past the window, ended), when `device_id` doesn't match, and when the device's enrollment changed. It answers `r3` with an `abort` when `macD` is wrong, and when `next_d` is outside what it can send again, which also ends the channel. A device that finds `macH` wrong closes the transport; one that finds `next_h` outside what it can send again ends its channel. Whatever the reason, the device then makes a new channel with a full handshake on that transport or another, and fills the gap with `hello`. Someone on the path can force that by forging an `abort`, as they could by breaking the connection.
+- **Switching.** Once `r3` is verified, the channel uses the new transport, and the host closes the transport it used before, if that is still open. A channel has one transport at a time; of two resumptions, the later wins. Records still arriving on the old transport are no longer read.
+- **Nonces.** Records keep their keys and sequence numbers, so each record is sealed once: a side keeps the bytes of each record it sent until the peer acknowledges it, and sends exactly those bytes again, never a new record under a used sequence number. A side that has lost its records (the app was terminated) can't resume, and makes a new channel.
+- **What the daemon keeps** per channel, in memory only: the channel id, the device id and its enrollment, the record keys and sequence state, the resumption secret, the records it sent and hasn't seen acknowledged (about 8 MiB at most, [05-protocol](05-protocol.md#records)), and the channel's application state (its event cursors, what it was sent and is waiting for). The channel goes on while it has no transport: events are sealed and kept until the window is full, and the session catches up from the event log after that.
+- **What ends it.** A channel without a transport is kept for 10 minutes from when the daemon saw its transport end; then it ends. It also ends when the daemon stops, when the device is revoked, paired again or its key changes, when either side sees an invalid record or a sequence gap, when a side can't send again what the other asks for, when the channel reaches its record or byte limit, and when the daemon keeps 4 channels of the device without a transport and a fifth one loses its own (the one that lost it first ends). An ended channel can't be resumed.
+
+The handshake, channel resumption, record layer and sealed messages are specified with test vectors ([05-protocol](05-protocol.md#test-vectors)), and get a review before 1.0 ([Q11](../open-questions.md)).
 
 ## Sealed messages
 

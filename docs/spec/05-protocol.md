@@ -11,7 +11,7 @@ handshake                         see 06-security
 frames                            length-prefixed on a local TCP connection, or WebRTC data channel messages
 ```
 
-The protocol is defined once, in `protocol/`: JSON Schemas for the messages, and test vectors for the handshake, records and sealed messages. The Rust crate `rca-proto` and the Swift package `RCAKit` both test against these vectors.
+The protocol is defined once, in `protocol/`: JSON Schemas for the messages, and test vectors for the handshake, channel resumption, records and sealed messages. The Rust crate `rca-proto` and the Swift package `RCAKit` both test against these vectors.
 
 Protocol version: `rca/1`. The handshake carries the version. A major mismatch fails the handshake with a message that names the newer side, so the user knows what to update.
 
@@ -28,9 +28,10 @@ u64  ack         the next seq expected from the peer: every seq below it was rec
 
 Integers are big-endian. `ack` is exclusive: `ack = 3` acknowledges seq 0, 1 and 2. A record whose `ack` is above the number of records the receiver has sent is invalid. A record with an empty plaintext carries only its `ack`. A side with nothing to send sends one 1 s after receiving records, or at once when 32 records or 1 MiB are unacknowledged. A channel carries at most 2^32 records and 64 GiB of plaintext per direction; after that a new handshake is required.
 
-- Each side keeps sent records until the peer acknowledges them, up to 8 MiB. Above that it stops reading application input from the peer until acknowledgements come back. Like retransmission, this window arrives with channel resumption (M12); until then a record that can't be sent ends the channel.
-- On a transport switch or reconnect with the same channel (channel resumption, see 06), the sender retransmits from the peer's `ack`, reusing the original record bytes. Duplicates (`seq` below the next expected) are dropped; a gap (`seq` above it) is an error that ends the channel. Retransmission arrives with channel resumption (M12); until then a reconnect makes a new channel.
-- If the channel can't be resumed (the daemon restarted, or the device was away longer than the resumption window of 10 min), a new handshake creates a new channel. Application-level resume (`hello`) then fills the gap from the event log.
+- **Window.** Each side keeps every record it sent, ack-only ones included, until the peer's `ack` covers it, up to about 8 MiB of record bytes. While 8 MiB or more are unacknowledged, a side sends no further application message (the daemon also stops taking in commands from that channel) until acknowledgements free room. Acknowledgements keep flowing: a side always reads the peer's records, and an ack-only record is sent whatever the window.
+- **Retransmission.** When a channel is resumed on another transport ([06-security](06-security.md#channel-resumption)), each side sends again, in order and byte for byte, the records it kept from the peer's next expected sequence number (`next_h` or `next_d` of the resumption), then goes on with new ones. A record is never sealed twice: a resent record has its original `seq`, `ack` and ciphertext. A peer's next expected number below the oldest record kept, or above the next to be sent, can't be served: the resumption is refused, and the channel ends.
+- **Duplicates and gaps.** A record whose `seq` is below the next expected is a duplicate (it came on both transports, or again after a resumption): it is dropped unread, also when its ciphertext no longer matches. A `seq` above the next expected is a gap, an error that ends the channel.
+- If the channel can't be resumed (the daemon restarted, the device was away longer than the resumption window of 10 min, or the device's app was terminated), a new handshake creates a new channel. Application-level resume (`hello`) then fills the gap from the event log.
 - Each plaintext is one application message (UTF-8 JSON), at most 256 KiB. Larger content uses chunks. Until chunking covers a message the daemon can't fit, it sends `event.omitted` in place of an event, a failed result with code `too_large` in place of a result, and ends the channel rather than send a partial `welcome`.
 
 ## Application messages

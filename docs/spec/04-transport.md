@@ -34,7 +34,7 @@ Each frame is `u32 length (big-endian) || payload`, with a payload of at most 51
 
 ### Limits
 
-- At most 16 connections that haven't finished the handshake, each with 5 s to do so. Further connections are closed at once.
+- At most 16 connections that haven't finished the handshake, each with 5 s to do so. Further connections are closed at once. A channel resumption counts as a handshake until `r3` is verified.
 - A pairing handshake is accepted only while a ticket is open. The ticket is used up only when a handshake proves knowledge of `T` (a valid `m3`), so a connection that fails before that doesn't block the real device.
 - Keepalive: when a side has sent nothing for 20 s, it sends an empty record (an acknowledgement). A side that hears nothing for 45 s closes the connection.
 
@@ -213,19 +213,21 @@ When the app comes to the foreground or needs to reconnect:
 
 1. It browses for the host's tags. If a candidate is found within 1 s, it connects locally.
 2. Otherwise, or when no local candidate connects, it starts an internet attempt, and keeps browsing. If the host appears locally meanwhile, the device also connects locally. Both paths stay eligible until one finishes its handshake: a local candidate appearing doesn't cancel the internet attempt, and neither does a data channel opening.
-3. The first channel to finish its handshake is used, and the other path's attempts are closed. During pairing, the device waits for the daemon's first authenticated record on that channel before it closes the other path ([Signaling](#signaling)). Once connected, the app doesn't switch paths. A network change or a broken connection starts over at step 1.
+3. The first channel to finish its handshake is used, and the other path's attempts are closed. During pairing, the device waits for the daemon's first authenticated record on that channel before it closes the other path ([Signaling](#signaling)). A network change or a broken connection starts over at step 1, resuming the channel on whichever path connects first (below).
 
 The daemon accepts channels from both paths at any time. A device may have several channels at once (the app and an extension).
 
 ## Connection lifecycle (device)
 
 ```
-app foreground ─▶ choose a path ─▶ handshake ─▶ hello/resume ─▶ live
-                                                                   │
+app foreground ─▶ choose a path ─▶ resume the channel ─────────────────▶ live
+                                  └▶ (or) handshake ─▶ hello/resume ─▶ live
+                                                                         │
 app background ─▶ keep alive while iOS allows (beginBackgroundTask) ─▶ close cleanly
 ```
 
-- **Fast resume.** The app keeps its last sequence numbers per session. After the handshake it sends `hello` with them, and the daemon replies with the missing events, then streams live ([05-protocol](05-protocol.md#hello)).
+- **Channel resumption.** Within 10 minutes of losing its transport, a channel moves to a new one without a handshake: the app sends `r1` in place of `m1` on the new connection or data channel, and both sides send again what the other hasn't acknowledged ([06-security](06-security.md#channel-resumption)). Nothing is lost and no `hello` is needed. The app also moves a channel on purpose: when the host appears on the local network while it uses the internet path, it connects locally and resumes the channel there, then lets the internet attempt close (the daemon closes the old transport once the resumption succeeds), and the reverse when the local network goes away.
+- **Fast resume.** When the channel can't be resumed (the host refused, or the app lost it), the app makes a new one. It keeps its last sequence numbers per session; after the handshake it sends `hello` with them, and the daemon replies with the missing events, then streams live ([05-protocol](05-protocol.md#hello)).
 - **Device outbox.** Commands created while offline (typed instructions, decisions from notifications) are stored in the App Group container and sent in order after reconnecting. Each has a `command_id` and a creation time. A command sent as a push stays in the outbox as "sent, unconfirmed" until a channel shows its result. The app shows commands that are older than `staleThreshold` as "not sent" and lets the user send them again or discard them.
 - **Host unreachable.** The app shows the host as unreachable, with the time it was last connected and the reason of the last attempt. Sending is disabled; queueing locally is allowed.
 - **Backoff.** Retries use exponential backoff with jitter: 0.5 s to 30 s for the local path, 5 s to 60 s for internet attempts, because each costs two pushes. In the foreground, a network change (`NWPathMonitor`) triggers an immediate retry.
