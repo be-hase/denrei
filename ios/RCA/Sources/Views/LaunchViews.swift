@@ -277,6 +277,11 @@ struct NewSessionView: View {
     /// it), then sends it.
     private func launch() {
         guard !launching else { return }
+        // Answered just before the tap: the tap meant sending it again, so it opens instead.
+        if !editing, host.unansweredLaunch == nil, let settled = host.settledLaunch, settled.launch != nil {
+            show(settled)
+            return
+        }
         let attempt: UnansweredLaunch
         var resent = false
         if let unanswered = host.unansweredLaunch, !editing {
@@ -608,11 +613,14 @@ struct LaunchedListView: View {
     let host: HostConnection
     @Environment(\.dismiss) private var dismiss
     @Environment(AppLock.self) private var lock
+    @Environment(\.scenePhase) private var scenePhase
     @State private var selection = Set<String>()
     @State private var confirming = false
     @State private var errors: [String] = []
     /// The Ends confirmed, while they are sent: one at a time, by this view only.
     @State private var batch: Batch?
+    /// Those of `batch` not sent yet.
+    @State private var pendingEnds = Set<String>()
 
     private struct Batch: Equatable {
         let id = UUID()
@@ -721,7 +729,14 @@ struct LaunchedListView: View {
             .task(id: batch?.id) {
                 guard let batch else { return }
                 await end(batch)
-                self.batch = nil
+                if self.batch?.id == batch.id { self.batch = nil }
+            }
+            .onChange(of: scenePhase) { _, phase in
+                // Not on screen (Control Center, the app switcher): the rest aren't sent.
+                if phase != .active, let batch {
+                    self.batch = nil
+                    note(unsent: batch.items.filter { pendingEnds.contains(Self.key($0.target)) })
+                }
             }
         }
     }
@@ -733,16 +748,25 @@ struct LaunchedListView: View {
         }
     }
 
+    private func note(unsent items: [Item]) {
+        errors += items.map {
+            String(localized: "\($0.title): not sent, as the app left the screen. End it again if still needed.")
+        }
+        pendingEnds = []
+    }
+
     private func end(_ batch: Batch) async {
         errors = []
+        pendingEnds = Set(batch.items.map { Self.key($0.target) })
         for (n, item) in batch.items.enumerated() {
             // Only as confirmed: not once the list closed, the app left the screen or locked.
-            guard !Task.isCancelled, !lock.locked, lock.departures == batch.departures else {
-                errors += batch.items[n...].map {
-                    String(localized: "\($0.title): not sent, as the app left the screen. End it again if still needed.")
-                }
+            guard !Task.isCancelled, self.batch?.id == batch.id, scenePhase == .active, !lock.locked,
+                  lock.departures == batch.departures
+            else {
+                if !pendingEnds.isEmpty { note(unsent: Array(batch.items[n...])) }
                 return
             }
+            pendingEnds.remove(Self.key(item.target))
             do {
                 switch item.target {
                 case .launch(let id): try await host.end(launch: id)

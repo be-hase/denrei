@@ -166,7 +166,7 @@ struct SessionsView: View {
             isPresented: Binding(get: { ending != nil }, set: { if !$0 { ending = nil } }),
             titleVisibility: .visible, presenting: ending
         ) { s in
-            Button("End", role: .destructive) { run(.sessionEnd(.session(s.id))) }
+            Button("End", role: .destructive) { run(host.endCommand(session: s.id)) }
         } message: { _ in
             Text("This stops its current turn and its agent on the Mac.")
         }

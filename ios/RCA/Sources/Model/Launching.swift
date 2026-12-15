@@ -78,8 +78,10 @@ nonisolated struct UnseenFailure: Codable, Equatable, Sendable {
     var reason: String?
     /// When it was seen failed here, to keep the latest (`HostConnection.keptUnseen`).
     var at: Date?
+    /// Shown failed only because nothing said otherwise: the Mac's word replaces it.
+    var inferred: Bool?
 
-    init(_ launch: Launch, at: Date = .now) {
+    init(_ launch: Launch, at: Date = .now, inferred: Bool = false) {
         id = launch.id
         agent = launch.agent.rawValue
         path = launch.path
@@ -87,6 +89,7 @@ nonisolated struct UnseenFailure: Codable, Equatable, Sendable {
         device = launch.device
         reason = launch.reason
         self.at = at
+        self.inferred = inferred ? true : nil
     }
 
     var launch: Launch {
@@ -178,7 +181,16 @@ extension HostConnection {
 
     /// Ends a launched session.
     func end(session: String) async throws {
-        try await send(.sessionEnd(.session(session)))
+        try await send(endCommand(session: session))
+    }
+
+    /// End for a launched session: by its launch when what that started couldn't be stopped
+    /// (the session may have left the launch since), otherwise by the session.
+    func endCommand(session: String) -> Command.Op {
+        if let launch = sessions[session]?.summary.launchID ?? launch(of: session)?.id, stopFailures.contains(launch) {
+            return .sessionEnd(.launch(launch))
+        }
+        return .sessionEnd(.session(session))
     }
 
     /// Cancels a launch still starting, or ends the session of one that is bound.

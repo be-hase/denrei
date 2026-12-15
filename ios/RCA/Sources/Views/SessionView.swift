@@ -89,7 +89,7 @@ struct SessionView: View {
             }
         }
         .confirmationDialog("End this session?", isPresented: $confirmingEnd, titleVisibility: .visible) {
-            Button("End", role: .destructive) { run(.sessionEnd(.session(session.id))) }
+            Button("End", role: .destructive) { run(host.endCommand(session: session.id)) }
         } message: {
             Text("This stops its current turn and its agent on the Mac.")
         }

@@ -188,6 +188,7 @@ final class HostConnection: Identifiable {
         for failure in [UnseenFailure].stored(UnseenFailure.key(host: id)) ?? [] {
             unseenFailureRecords[failure.id] = failure
             launches[failure.id] = failure.launch
+            if failure.inferred == true { inferred.insert(failure.id) }
         }
         settledLaunch = SettledLaunch.stored(SettledLaunch.key(host: id))
     }
@@ -587,6 +588,7 @@ final class HostConnection: Identifiable {
                 inferred.insert(id)
                 launches[id] = bound
                 launches[id]?.state = .ended
+                endedSeen(id)
             }
             // Listed through its open session only (rc off): bound, as replayed.
             for (id, bound) in replayedBound where welcomedLaunches.contains(id) && launches[id] == nil {
@@ -597,10 +599,13 @@ final class HostConnection: Identifiable {
             for (id, launch) in launches
             where launch.active && !welcomedLaunches.contains(id) && !startedSinceWelcome.contains(id) {
                 inferred.insert(id)
+                endedSeen(id)
                 launches[id]?.state = launch.state == .starting ? .failed : .ended
                 if launch.state == .starting {
                     launches[id]?.reason = String(localized: "It ended while this device wasn't connected.")
-                    if unseenHere(id), let failed = launches[id] { unseenFailureRecords[id] = UnseenFailure(failed) }
+                    if unseenHere(id), let failed = launches[id] {
+                        unseenFailureRecords[id] = UnseenFailure(failed, inferred: true)
+                    }
                 }
             }
             trimLaunches()
@@ -861,7 +866,9 @@ final class HostConnection: Identifiable {
         if !startedHere.contains(launch.id) { startedHere = Array((startedHere + [launch.id]).suffix(100)) }
         if let known = launches[launch.id] {
             // Its failure came first (a replay before a retry's stored answer).
-            if known.state == .failed, unseenHere(launch.id) { unseenFailureRecords[launch.id] = UnseenFailure(known) }
+            if known.state == .failed, unseenHere(launch.id) {
+                unseenFailureRecords[launch.id] = UnseenFailure(known, inferred: inferred.contains(launch.id))
+            }
             return
         }
         var launch = launch
@@ -896,8 +903,9 @@ final class HostConnection: Identifiable {
     /// The reason of a failed launch was shown, or dismissed.
     func sawFailure(_ id: String) {
         unseenFailureRecords[id] = nil
-        // Seen: a replay of its failure (a cold start) doesn't bring it back.
-        if !seenFailures.contains(id) { seenFailures = Array((seenFailures + [id]).suffix(100)) }
+        // Seen: a replay of its failure (a cold start) doesn't bring it back. One only
+        // inferred isn't the Mac's reason: that may still come, and is shown.
+        if !inferred.contains(id), !seenFailures.contains(id) { seenFailures = Array((seenFailures + [id]).suffix(100)) }
     }
 
     /// The command id of the unanswered launch, if `r` is its result: named by command id,
@@ -933,15 +941,14 @@ final class HostConnection: Identifiable {
 
     /// Keeps the latest `keptEnded` launches that have ended, beside those still in use: an
     /// unseen failure, a late answer to show, an open session's.
+    /// The order launches were seen ended in, as events came: the oldest are let go first.
+    private func endedSeen(_ id: String) {
+        endedCount += 1
+        endedOrder[id] = endedCount
+    }
+
     private func trimLaunches() {
-        var ended: [String] = []
-        for (id, launch) in launches where !launch.active {
-            if endedOrder[id] == nil {
-                endedCount += 1
-                endedOrder[id] = endedCount
-            }
-            ended.append(id)
-        }
+        let ended = launches.values.filter { !$0.active }.map(\.id)
         endedOrder = endedOrder.filter { launches[$0.key].map { !$0.active } ?? false }
         guard ended.count > Self.keptEnded else { return }
         let open = Set(sessions.values.filter { $0.summary.status != .closed }.compactMap(\.summary.launchID))
@@ -951,7 +958,7 @@ final class HostConnection: Identifiable {
                 || self.launches[id]?.session.map { sid in self.sessions[sid].map { $0.summary.status != .closed } ?? false } == true
         }
         let evictable = ended.filter { !inUse($0) }.sorted { endedOrder[$0, default: 0] < endedOrder[$1, default: 0] }
-        for id in evictable.prefix(ended.count - Self.keptEnded) {
+        for id in evictable.prefix(max(0, evictable.count - Self.keptEnded)) {
             launches[id] = nil
             endedOrder[id] = nil
             inferred.remove(id)
@@ -1005,7 +1012,10 @@ final class HostConnection: Identifiable {
             unseenFailureRecords[launch.id] = UnseenFailure(launch)
         }
         launches[launch.id] = launch
-        if !replaying, !launch.active { trimLaunches() }
+        if !launch.active {
+            endedSeen(launch.id)
+            if !replaying { trimLaunches() }
+        }
     }
 
     // MARK: Commands

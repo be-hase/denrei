@@ -96,6 +96,9 @@ struct LaunchTests {
         // The End's stop failed again: still flagged.
         try await host.send(.sessionEnd(.session("claude:s")), commandID: "fails")
         #expect(s.stopFailed(in: host))
+        // Tried again by its launch (the session may have left it).
+        try await host.end(session: "claude:s")
+        #expect(daemon.commands(on: 0, op: "session.end").last?["launch"] == .string("k5"))
         // Until the Mac says a stop worked: then the launch's notice goes too.
         try await host.send(.sessionEnd(.session("claude:s")), commandID: "works")
         #expect(!s.stopFailed(in: host) && !s.endable(in: host) && host.stopFailures.isEmpty)
