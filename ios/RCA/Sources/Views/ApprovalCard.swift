@@ -5,7 +5,8 @@ import SwiftUI
 struct ApprovalCard: View {
     let approval: Event.ApprovalRequest
     let agent: Agent
-    /// False while the app catches up with the Mac: this may no longer be the open one.
+    /// False while not connected, or while the app catches up with the Mac (this may no
+    /// longer be the open one).
     var actionable = true
     let decide: (Decision, String?) async -> Void
 
@@ -84,7 +85,7 @@ struct ApprovalCard: View {
                 }
                 .disabled(busy || !actionable)
                 if !actionable {
-                    Text("Checking with the Mac that this is still open…")
+                    Text("Waiting for the Mac before this can be answered…")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             } else {

@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import Network
+import Synchronization
 
 /// A pairing link, from the QR code `rca pair` shows (docs/spec/06-security.md#pairing):
 ///
@@ -229,32 +230,49 @@ public struct Pairing: Sendable {
     /// Pairs with the daemon announcing the link's pairing tag on the local network. A
     /// candidate that fails (another service under the same name, a stale announcement) is
     /// skipped: only the handshake with the pinned host key counts.
+    /// `progress` tells whether the ticket went out, which makes the link useless after
+    /// whatever happens next.
     public static func start(
-        _ link: PairingLink, keys: DeviceKeys, name: String, model: String, browsing timeout: Duration = browseTimeout
+        _ link: PairingLink, keys: DeviceKeys, name: String, model: String, browsing timeout: Duration = browseTimeout,
+        progress: Progress? = nil
     ) async throws(ConnectionError) -> Pairing {
         try await LocalPath.first(tags: [link.pairingTag], timeout: timeout) { endpoint throws(ConnectionError) in
-            try await start(link, keys: keys, name: name, model: model, at: endpoint)
+            try await start(link, keys: keys, name: name, model: model, at: endpoint, progress: progress)
         }
+    }
+
+    /// How far a pairing attempt got.
+    public final class Progress: Sendable {
+        private let sent = Mutex(false)
+
+        public init() {}
+
+        /// The handshake's M3, which carries the single-use ticket, was handed to the network:
+        /// the link can't pair again, whatever the outcome.
+        public var ticketSent: Bool { sent.withLock { $0 } }
+
+        func markTicketSent() { sent.withLock { $0 = true } }
     }
 
     /// Pairs with the daemon at a known address, such as `127.0.0.1:port` during development.
     public static func start(
-        _ link: PairingLink, keys: DeviceKeys, name: String, model: String, at endpoint: NWEndpoint
+        _ link: PairingLink, keys: DeviceKeys, name: String, model: String, at endpoint: NWEndpoint,
+        progress: Progress? = nil
     ) async throws(ConnectionError) -> Pairing {
         let transport = try await TCPTransport.connect(to: endpoint)
-        return try await start(link, keys: keys, name: name, model: model, over: transport)
+        return try await start(link, keys: keys, name: name, model: model, over: transport, progress: progress)
     }
 
     /// Runs the pairing handshake and sends the pairing request. A cancelled task stops
     /// before M3, which would use up the single-use ticket, and before the request.
     static func start(
         _ link: PairingLink, keys: DeviceKeys, name: String, model: String, over transport: any FrameTransport,
-        timers: ChannelTimers = ChannelTimers()
+        timers: ChannelTimers = ChannelTimers(), progress: Progress? = nil
     ) async throws(ConnectionError) -> Pairing {
         do throws(ConnectionError) {
             let session = try await ChannelSession.open(
                 over: transport, mode: .pairing, hostKey: link.hostKey, deviceID: keys.id, auth: .ticket(link.ticket),
-                timers: timers)
+                timers: timers, sentM3: { progress?.markTicketSent() })
             let proof: Data
             do throws(RCAError) { proof = try PairingProof.make(signer: keys.signer, th3: session.th3) } catch { throw .channel(error) }
             try transport.checkCancellation()

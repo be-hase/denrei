@@ -157,7 +157,8 @@ public actor ChannelSession {
     /// M3, so a pairing given up after M2 doesn't use up the ticket.
     static func open(
         over transport: any FrameTransport, mode: HandshakeMode, hostKey: P256.Signing.PublicKey,
-        deviceID: KeyID, auth: DeviceAuth, ack: AckState = AckState(), timers: ChannelTimers = ChannelTimers()
+        deviceID: KeyID, auth: DeviceAuth, ack: AckState = AckState(), timers: ChannelTimers = ChannelTimers(),
+        sentM3: (@Sendable () -> Void)? = nil
     ) async throws(ConnectionError) -> ChannelSession {
         do throws(ConnectionError) {
             let channel = try await withDeadline(transport, timers.handshake, "the daemon's handshake") {
@@ -178,6 +179,7 @@ public actor ChannelSession {
                 // has already handed M3 to the network.)
                 try transport.checkCancellation()
                 try transport.send(m3)
+                sentM3?()
                 // A connection that failed meanwhile shows here, not after this candidate won.
                 try await transport.flush()
                 return channel

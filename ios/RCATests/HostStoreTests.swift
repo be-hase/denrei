@@ -1,0 +1,103 @@
+import CryptoKit
+import Foundation
+import RCAKit
+import Testing
+@testable import RCA
+
+/// Secrets in memory, whose writes and reads can be made to fail.
+final class MemorySecrets: SecretStore {
+    struct Refused: Error {}
+
+    var items: [String: Data] = [:]
+    var refusingWrites = false
+    var refusingReads = false
+
+    func read(_ account: String) throws -> Data? {
+        if refusingReads { throw Refused() }
+        return items[account]
+    }
+
+    func write(_ account: String, _ data: Data) throws {
+        if refusingWrites { throw Refused() }
+        items[account] = data
+    }
+
+    func delete(_ account: String) { items[account] = nil }
+}
+
+@MainActor
+struct HostStoreTests {
+    let secrets = MemorySecrets()
+    let store: HostStore
+    let url: URL
+
+    init() {
+        url = FileManager.default.temporaryDirectory
+            .appending(path: "rca-tests-\(UUID().uuidString)").appending(path: "hosts.json")
+        store = HostStore(url: url, secrets: secrets)
+    }
+
+    func host(key: UInt8, address: String? = "192.0.2.1:7400") -> PairedHost {
+        PairedHost(
+            key: P256.Signing.PrivateKey().publicKey, name: "mac", boxKey: P256.KeyAgreement.PrivateKey().publicKey,
+            discoveryKey: Data(repeating: key, count: 32), lastAddress: address)
+    }
+
+    var fileHoldsALocator: Bool {
+        get throws {
+            let text = try String(contentsOf: url, encoding: .utf8)
+            return text.contains("discovery_key") || text.contains("last_address")
+        }
+    }
+
+    @Test func theLocatorIsKeptOutOfTheFile() throws {
+        let mac = host(key: 1)
+        store.save([mac])
+        #expect(try !fileHoldsALocator)
+        #expect(secrets.items.count == 1)
+        let loaded = try #require(store.load().first)
+        #expect(loaded.id == mac.id && loaded.discoveryKey == mac.discoveryKey && loaded.lastAddress == mac.lastAddress)
+    }
+
+    @Test func aLocatorTheKeychainRefusedWinsAtTheNextStart() throws {
+        var mac = host(key: 1)
+        store.save([mac])
+        // The Mac's key changes and it moves, but the Keychain refuses the update.
+        mac.discoveryKey = Data(repeating: 2, count: 32)
+        mac.lastAddress = "192.0.2.9:7400"
+        secrets.refusingWrites = true
+        store.save([mac])
+        #expect(try fileHoldsALocator, "kept in the file rather than lost")
+        // Still refused at the next start: the file's copy is used, and stays.
+        var loaded = try #require(store.load().first)
+        #expect(loaded.discoveryKey == mac.discoveryKey && loaded.lastAddress == mac.lastAddress)
+        #expect(try fileHoldsALocator)
+        // Accepted later: moved to the Keychain, then out of the file.
+        secrets.refusingWrites = false
+        loaded = try #require(store.load().first)
+        #expect(loaded.discoveryKey == mac.discoveryKey && loaded.lastAddress == mac.lastAddress)
+        #expect(try !fileHoldsALocator)
+        loaded = try #require(store.load().first)
+        #expect(loaded.discoveryKey == mac.discoveryKey && loaded.lastAddress == mac.lastAddress)
+    }
+
+    @Test func anUnreadableItemIsNotErased() throws {
+        let mac = host(key: 1)
+        store.save([mac])
+        let item = secrets.items
+        secrets.refusingReads = true
+        let loaded = store.load()
+        #expect(loaded.first?.discoveryKey == nil)
+        store.save(loaded)
+        #expect(secrets.items == item)
+    }
+
+    @Test func aForgottenHostsLocatorGoes() throws {
+        let (a, b) = (host(key: 1), host(key: 2))
+        store.save([a, b])
+        #expect(secrets.items.count == 2)
+        store.save([b])
+        #expect(secrets.items.count == 1)
+        #expect(store.load().map(\.id) == [b.id])
+    }
+}

@@ -272,6 +272,29 @@ final class LoopbackListener: @unchecked Sendable {
         browse.finish()
     }
 
+    @Test func theLastAddressIsTriedAgainOnceAccessIsGranted() async throws {
+        let (changes, browse) = AsyncThrowingStream.makeStream(of: LocalBrowser.Change.self)
+        let window = BrowseWindow(timeout: .milliseconds(100), permissionWait: .seconds(5))
+        window.access(denied: true)
+        let last = Self.endpoint(7400)
+        let tried = Tried()
+        let search = Task { () async throws(ConnectionError) -> NWEndpoint in
+            try await LocalPath.first(
+                changes, window: window, fallback: last, fallbackAfter: .milliseconds(10), allowance: .seconds(1)
+            ) { endpoint throws(ConnectionError) -> NWEndpoint in
+                tried.add(endpoint)
+                if window.current.denied { throw .network("local network access is off") }
+                return endpoint
+            }
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(tried.all == [last], "tried once while the prompt is up")
+        window.access(denied: false)
+        #expect(try await search.value == last)
+        #expect(tried.all == [last, last])
+        browse.finish()
+    }
+
     @Test func endpoints() {
         #expect(NWEndpoint(hostPort: "127.0.0.1:7400") == .hostPort(host: "127.0.0.1", port: 7400))
         #expect(NWEndpoint(hostPort: "[::1]:7400") == .hostPort(host: "::1", port: 7400))

@@ -20,7 +20,7 @@ final class AppModel {
     init() {
         loadKeys()
         if let keys {
-            hosts = HostStore.load().map { connection(for: $0, keys: keys) }
+            hosts = HostStore.standard.load().map { connection(for: $0, keys: keys) }
         }
     }
 
@@ -87,7 +87,7 @@ final class AppModel {
     }
 
     private func save() {
-        HostStore.save(hosts.map(\.host))
+        HostStore.standard.save(hosts.map(\.host))
     }
 
     /// The device model identifier, such as `iPhone18,1`.

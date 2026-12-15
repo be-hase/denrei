@@ -27,8 +27,9 @@ struct PairView: View {
     @State private var attempt = 0
     /// Dismissed by this view: no new link starts here.
     @State private var leaving = false
-    /// The link of the latest attempt.
+    /// The link of the latest attempt, and how far that attempt got.
     @State private var current: String?
+    @State private var progress: Pairing.Progress?
 
     var body: some View {
         NavigationStack {
@@ -56,11 +57,12 @@ struct PairView: View {
             case .compare(_, let pairing):
                 Task { await pairing.cancel() }
             case .connecting:
-                // Not closed by the user, and not as far as the words: most likely stopped
-                // before its ticket was sent (cancelling checks before each step). The link
+                // Not closed by the user, and stopped before its ticket went out: the link
                 // goes back, for the list to open the sheet again with it, unless another
-                // has come since.
-                if !leaving, let current, model.pendingLink == nil { model.pendingLink = current }
+                // has come since. A spent ticket couldn't pair again.
+                if !leaving, progress?.ticketSent == false, let current, model.pendingLink == nil {
+                    model.pendingLink = current
+                }
             default:
                 break
             }
@@ -147,6 +149,8 @@ struct PairView: View {
         attempt += 1
         let mine = attempt
         current = text
+        let progress = Pairing.Progress()
+        self.progress = progress
         // Taken now that its attempt starts (or fails at once). The ticket is single-use, so
         // a link isn't retried later.
         if model.pendingLink == text { model.pendingLink = nil }
@@ -163,7 +167,8 @@ struct PairView: View {
         task = Task {
             do {
                 let keys = try model.deviceKeys()
-                let pairing = try await Pairing.start(link, keys: keys, name: name, model: AppModel.model)
+                let pairing = try await Pairing.start(
+                    link, keys: keys, name: name, model: AppModel.model, progress: progress)
                 step = .compare(words: pairing.words, pairing: pairing)
                 let host = try await pairing.outcome()
                 // The sheet closed meanwhile (for example, the app locked): not added.

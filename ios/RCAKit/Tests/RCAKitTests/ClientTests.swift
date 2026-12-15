@@ -540,13 +540,15 @@ final class MemoryTransport: FrameTransport {
         let t = MemoryTransport()
         let link = try pairingLink(Data(repeating: 5, count: 32), boxKey: P256.KeyAgreement.PrivateKey().publicKey)
         let keys = device.deviceKeys
+        let progress = Pairing.Progress()
         let pairing = Task { () async throws(ConnectionError) -> Pairing in
-            try await Pairing.start(link, keys: keys, name: "phone", model: "test", over: t)
+            try await Pairing.start(link, keys: keys, name: "phone", model: "test", over: t, progress: progress)
         }
         _ = try await t.next()  // M1
         pairing.cancel()
         await #expect(throws: ConnectionError.closed) { try await pairing.value }
         await #expect(throws: ConnectionError.closed, "nothing after M1") { try await t.next() }
+        #expect(!progress.ticketSent, "the link can be used again")
     }
 
     @Test func aRejectedWriteEndsTheChannel() async throws {
@@ -709,9 +711,11 @@ final class MemoryTransport: FrameTransport {
         let link = try pairingLink(ticket, boxKey: boxKey)
         let t = MemoryTransport()
         let keys = device.deviceKeys
-        async let started = Pairing.start(link, keys: keys, name: "phone", model: "test", over: t)
+        let progress = Pairing.Progress()
+        async let started = Pairing.start(link, keys: keys, name: "phone", model: "test", over: t, progress: progress)
         let channel = try await answerHandshake(t, check: .ticket(ticket))
         let pairing = try await started
+        #expect(progress.ticketSent)
         #expect(pairing.words == channel.fingerprint)
 
         let request = try #require(try channel.open(try await t.next()))

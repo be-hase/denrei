@@ -26,7 +26,8 @@ struct SessionView: View {
             VStack(spacing: 0) {
                 if let approval = session.approval {
                     ApprovalCard(approval: approval, agent: session.summary.agent,
-                                 actionable: session.approvalActionable) { decision, reason in
+                                 // Connected, and caught up since: a decision can reach the Mac.
+                                 actionable: host.state == .online && session.approvalActionable) { decision, reason in
                         await decide(approval, decision, reason)
                     }
                     .id(approval.n)

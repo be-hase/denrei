@@ -153,7 +153,9 @@ enum LocalPath {
     /// so a failed candidate is skipped, and one whose service has gone away meanwhile isn't
     /// tried. `fallback`, the last address the host was reached at, is tried next once
     /// `fallbackAfter` has passed (after the candidate under way, if any), or when browsing
-    /// ends, whichever comes first. When nothing works, the last failure is thrown, or
+    /// ends, whichever comes first; if that try fails while local network access is denied
+    /// (the user has yet to answer the prompt), once more after access is granted or browsing
+    /// ends. When nothing works, the last failure is thrown, or
     /// `.notFound` if there was no candidate at all. The whole search ends `allowance` after
     /// browsing does, however many candidates there are.
     static func first<T: Sendable>(
@@ -175,7 +177,7 @@ enum LocalPath {
     ) async throws(ConnectionError) -> T {
         let work = Task { () -> Result<T, ConnectionError> in
             do throws(ConnectionError) {
-                return .success(try await search(changes, fallback: fallback, fallbackAfter: fallbackAfter, attempt))
+                return .success(try await search(changes, window: window, fallback: fallback, fallbackAfter: fallbackAfter, attempt))
             } catch {
                 return .failure(error)
             }
@@ -206,6 +208,8 @@ enum LocalPath {
         var fallbackDue = false
         var browsing = true
         var browseFailure: ConnectionError?
+        /// Local network access is denied for now (the permission prompt may be up).
+        var denied = false
     }
 
     /// The queue, and a signal for each change to it.
@@ -226,15 +230,27 @@ enum LocalPath {
 
     private enum Next {
         case endpoint(NWEndpoint)
+        case fallback(NWEndpoint)
         case wait
         case done(ConnectionError?)
     }
 
     private static func search<T>(
-        _ changes: AsyncThrowingStream<LocalBrowser.Change, any Error>, fallback: NWEndpoint?,
-        fallbackAfter: Duration, _ attempt: (NWEndpoint) async throws(ConnectionError) -> T
+        _ changes: AsyncThrowingStream<LocalBrowser.Change, any Error>, window: BrowseWindow,
+        fallback: NWEndpoint?, fallbackAfter: Duration, _ attempt: (NWEndpoint) async throws(ConnectionError) -> T
     ) async throws(ConnectionError) -> T {
         let shared = Shared()
+        let access = Task {
+            var denied = false
+            while true {
+                let now = window.current.denied
+                if now != denied {
+                    denied = now
+                    shared.update { $0.denied = now }
+                }
+                do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+            }
+        }
         let browse = Task {
             do {
                 for try await change in changes {
@@ -262,9 +278,12 @@ enum LocalPath {
         defer {
             browse.cancel()
             timer.cancel()
+            access.cancel()
         }
 
         var fallback = fallback
+        /// The fallback again, once: its first try failed while access was denied.
+        var retry: NWEndpoint?
         var failure: ConnectionError?
         var wakes = shared.wake.makeAsyncIterator()
         while true {
@@ -272,6 +291,10 @@ enum LocalPath {
             let next = shared.queue.withLock { q -> Next in
                 if let f = fallback, q.fallbackDue || !q.browsing {
                     fallback = nil
+                    return .fallback(f)
+                }
+                if let f = retry, !q.denied || !q.browsing {
+                    retry = nil
                     return .endpoint(f)
                 }
                 if !q.pending.isEmpty { return .endpoint(q.pending.removeFirst()) }
@@ -284,6 +307,16 @@ enum LocalPath {
                 } catch {
                     if Task.isCancelled { throw .closed }
                     failure = error
+                }
+            case .fallback(let endpoint):
+                do throws(ConnectionError) {
+                    return try await attempt(endpoint)
+                } catch {
+                    if Task.isCancelled { throw .closed }
+                    failure = error
+                    // Tried while the user had yet to allow local network access: again once
+                    // they have, or when browsing ends.
+                    if window.current.denied { retry = endpoint }
                 }
             case .wait:
                 // Ends early only when the task is cancelled.
