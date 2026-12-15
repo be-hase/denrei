@@ -42,6 +42,20 @@
 //         /get <id> <file>          downloads attachment <id> (attach.get), checks its
 //                                   SHA-256, writes it to <file> and prints "got <id> <bytes>"
 //         /send --attach <id,...> [<text>]   prompt.send with attachments to --session
+//       and these, for Live Activities (a binding is the gateway's JSON, without spaces):
+//         /owner                    prints "owner <key>", the device's signing key as a
+//                                   binding's owner
+//         /prefs <json>             push.prefs (the JSON may have spaces)
+//         /bg   or   /fg            app.state
+//         /address <slot> <gen> <binding>   push.addresses with an address the device
+//                                   issues to the host over <binding>, as the app does
+//         /la <activity> <session> <gen> <binding> [<ref>]   liveactivity.token with such
+//                                   an address, and the reference's id if given
+//         /la-end <activity>        liveactivity.end
+//         /open <ref>               opens a liveactivity.start reference as the app does
+//                                   (from the paired host, at most an hour old) and prints
+//                                   "opened <json>" with its t, id, s and at, or "open
+//                                   failed: <why>"
 //       (a path, query, file or id has no spaces)
 //       "/quit" or the end of stdin exits. Exits non-zero
 //       when the connection ends otherwise (the daemon closes it, the device is revoked).
@@ -332,6 +346,7 @@ func connect(dir: String, at endpoint: NWEndpoint?, session target: String?) asy
     await take(discoveryKey: welcome.host.discoveryKey, push: welcome.host.push, reachedAt: connected.address)
     print(printable(String(decoding: connected.welcome, as: UTF8.self)))
 
+    let (paired, deviceKeys) = (identity.paired, identity.keys)
     let waiting = Waiting()
     /// Sends `op` and waits for its result (the message loop hands it over).
     let request: AttachmentTransfer.Send = { op in
@@ -348,6 +363,12 @@ func connect(dir: String, at endpoint: NWEndpoint?, session target: String?) asy
                 if text.isEmpty { continue }
                 if text == "/quit" { break }
                 let words = text.split(separator: " ").map(String.init)
+                if let name = words.first, liveActivityCommands.contains(name) {
+                    if let op = liveActivityOp(words, host: paired, keys: deviceKeys) {
+                        try await session.send(Command(op))
+                    }
+                    continue
+                }
                 if words.first == "/discard" {
                     guard words.count == 2 else {
                         warn("usage: /discard <id>")
@@ -485,6 +506,67 @@ actor Waiting {
             if early.count > 100 { early.removeAll() }
         }
     }
+}
+
+/// The Live Activity commands `connect` reads.
+let liveActivityCommands: Set<String> = ["/owner", "/prefs", "/bg", "/fg", "/address", "/la", "/la-end", "/open"]
+
+/// A Live Activity command typed at `connect` (see the usage): the command to send, or nil
+/// when there is none (printed instead, or a mistake warned about).
+func liveActivityOp(_ words: [String], host: PairedHost, keys: SoftwareDeviceKeys) -> Command.Op? {
+    /// An address the device issues to the host over `binding`, as the app does.
+    func address(_ gen: String, _ binding: String) -> Signed? {
+        guard let gen = UInt64(gen),
+              let binding = try? JSONDecoder().decode(Signed.self, from: Data(binding.utf8))
+        else {
+            warn("the generation or the binding doesn't read")
+            return nil
+        }
+        do {
+            return try Address.issue(
+                owner: keys.signing, binding: binding, sender: host.key, purpose: .peer, gen: gen,
+                expires: unixNow() + PushLifetime.binding)
+        } catch {
+            warn("cannot issue the address: \(error)")
+            return nil
+        }
+    }
+    switch (words[0], words.count) {
+    case ("/owner", 1):
+        print("owner \(Base64URL.encode(keys.signing.publicKey.sec1))")
+    case ("/prefs", 2...):
+        let json = words.dropFirst().joined(separator: " ")
+        guard let prefs = try? JSONDecoder().decode(NotificationPrefs.self, from: Data(json.utf8)) else {
+            warn("the preferences don't read")
+            return nil
+        }
+        return .pushPrefs(prefs)
+    case ("/bg", 1), ("/fg", 1):
+        return .appState(foreground: words[0] == "/fg")
+    case ("/address", 4):
+        return address(words[2], words[3]).map { .pushAddresses([words[1]: $0]) }
+    case ("/la", 5), ("/la", 6):
+        guard LiveActivityID.valid(words[1]) else {
+            warn("not an activity id: \(words[1])")
+            return nil
+        }
+        return address(words[3], words[4]).map {
+            .liveActivityToken(activity: words[1], session: words[2], address: $0, ref: words.count == 6 ? words[5] : nil)
+        }
+    case ("/la-end", 2):
+        return .liveActivityEnd(activity: words[1])
+    case ("/open", 2):
+        do {
+            let r = try LiveActivityReference.open(
+                words[1], host: host, deviceID: keys.deviceKeys.id, box: keys.box, now: Int64(unixNow()))
+            print("opened " + String(decoding: LiveActivityReference.plaintext(id: r.id, session: r.session, at: r.at), as: UTF8.self))
+        } catch {
+            print("open failed: \(error)")
+        }
+    default:
+        warn("usage: see rca-swift-dev's usage")
+    }
+    return nil
 }
 
 /// The launch commands `connect` reads; any other line is a prompt.

@@ -272,6 +272,8 @@ final class SessionModel: Identifiable {
             } else {
                 idleSince = nil
                 if generation != turnGen {
+                    // A new turn: the last one's tools aren't running (its idle may be missed).
+                    if turnGen != nil { running = [] }
                     turnGen = generation
                     turnStarted = Int(event.at / 1000)
                 }

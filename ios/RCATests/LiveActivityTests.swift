@@ -47,6 +47,14 @@ struct LiveActivityAppTests {
         // A refusal that ends it.
         #expect(live.late(CommandResult(commandID: "cmd-b", ok: false, code: "no_session", message: nil), host: "h"))
         #expect(live.records["B"] == nil)
+        // The result of an earlier sealed end settles it too.
+        var c = LiveActivities.Record(activity: "C", host: "h", session: "u")
+        c.ending = true
+        c.endCommandIDs = ["end-1", "end-2"]
+        try JSONEncoder().encode(["C": c]).write(to: dir.appending(path: "live-activities.json"))
+        let ending = LiveActivities(directory: dir)
+        #expect(ending.late(CommandResult(commandID: "end-1", ok: true, code: nil, message: nil), host: "h"))
+        #expect(ending.records["C"] == nil)
         // Not an activity's: the outbox's.
         #expect(!live.late(CommandResult(commandID: "cmd-x", ok: true, code: nil, message: nil), host: "h"))
     }

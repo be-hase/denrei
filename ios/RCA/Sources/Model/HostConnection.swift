@@ -136,7 +136,7 @@ final class HostConnection: Identifiable {
     /// A session launched from this device is bound (for its Live Activity).
     var sessionLaunchedHere: ((SessionModel) -> Void)?
     /// Sessions launched from here that aren't listed yet.
-    private var launchedSessions: Set<String> = []
+    private var launchedSessions: [String: String] = [:]
     /// The host acknowledged this device's addresses (the result of `push.addresses`).
     var addressesAcked: (([(slot: String, gen: UInt64)]) -> Void)?
     /// The internet path, when the build has a gateway.
@@ -605,9 +605,9 @@ final class HostConnection: Identifiable {
                 if replaying { model.markClosed() }
                 sessions[e.s] = model
             }
-            if !replaying, let model = sessions[e.s], launchedSessions.remove(e.s) != nil {
+            if !replaying, let model = sessions[e.s], let launch = launchedSessions.removeValue(forKey: e.s) {
                 if case .sessionUpdated = e.body { model.apply(e, live: true) }
-                sessionLaunchedHere?(model)
+                tracked(launch, model)
             }
             if case let .notice(_, code, _, launch) = e.body { launchNotice(code, launch) }
             let open = sessions[e.s].map { $0.summary.status != .closed } ?? false
@@ -1089,14 +1089,18 @@ final class HostConnection: Identifiable {
         if !replaying { boundHere(launch) }
     }
 
-    /// Launched from here and bound: its session gets a Live Activity (once it is listed),
-    /// once.
+    /// Launched from here and bound: its session gets a Live Activity once it is listed,
+    /// once (counted then, so one not listed before the app ends is taken up next time).
     private func boundHere(_ launch: Launch) {
         guard launch.state == .bound, startedHere.contains(launch.id), !trackedLaunches.contains(launch.id),
               let s = launch.session
         else { return }
-        trackedLaunches = Array((trackedLaunches + [launch.id]).suffix(100))
-        if let model = sessions[s] { sessionLaunchedHere?(model) } else { launchedSessions.insert(s) }
+        if let model = sessions[s] { tracked(launch.id, model) } else { launchedSessions[s] = launch.id }
+    }
+
+    private func tracked(_ launch: String, _ model: SessionModel) {
+        trackedLaunches = Array((trackedLaunches + [launch]).suffix(100))
+        sessionLaunchedHere?(model)
     }
 
     // MARK: Commands

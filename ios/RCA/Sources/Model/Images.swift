@@ -97,6 +97,9 @@ final class ImageDraft {
 
     /// Every draft there is: an upload another one holds isn't discarded.
     private static var all: [Weak] = []
+    /// Uploads under way in any draft: one may come back with an id given up here (the Mac
+    /// gives the same bytes the same upload), so discards wait for them.
+    private static var uploading = 0
     private struct Weak {
         weak var draft: ImageDraft?
     }
@@ -217,13 +220,14 @@ final class ImageDraft {
         guard let host = uploadedTo else { return }
         // Only this draft's own uploads: a kept id may belong to a request still unanswered,
         // and one that another draft holds (kept from the same request) stays too.
-        let ids = gone.compactMap(\.attachment?.id).filter { id in
-            !keeping.contains(id)
-                && !Self.all.contains { $0.draft?.chips.contains { $0.uploadedID == id } == true }
+        func held(_ id: String) -> Bool {
+            Self.all.contains { $0.draft?.chips.contains { $0.uploadedID == id } == true }
         }
-        guard !ids.isEmpty else { return }
+        let candidates = gone.compactMap(\.attachment?.id).filter { !keeping.contains($0) && !held($0) }
+        guard !candidates.isEmpty else { return }
         Task {
-            for id in ids {
+            while Self.uploading > 0 { try? await Task.sleep(for: .milliseconds(200)) }
+            for id in candidates where !held(id) {
                 // Not reached (offline): the Mac lets it go an hour after its upload.
                 _ = try? await host.send(.attachDiscard(id: id))
                 await ImageCache.shared.evict(id, host: host.host.id)
@@ -270,6 +274,8 @@ final class ImageDraft {
             let total = image.data.count
             chip.set(.uploading(0, of: total))
             chip.interrupted = false
+            Self.uploading += 1
+            defer { Self.uploading -= 1 }
             do {
                 let attachment = try await host.upload(image) { received in
                     Task { @MainActor in

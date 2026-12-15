@@ -283,8 +283,12 @@ final class VoiceInput {
                 let reason = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt)
                     .flatMap(AVAudioSession.RouteChangeReason.init(rawValue:))
                 guard headset else {
-                    // By hand: another microphone may be taking over mid-sentence.
-                    if checked.isSet, reason == .newDeviceAvailable || reason == .oldDeviceUnavailable {
+                    // By hand: another microphone taking over mid-sentence (not a speaker
+                    // that came or went).
+                    let before = (note.userInfo?[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription)?
+                        .inputs.map(\.uid)
+                    let now = AVAudioSession.sharedInstance().currentRoute.inputs.map(\.uid)
+                    if checked.isSet, reason == .newDeviceAvailable || reason == .oldDeviceUnavailable, before != now {
                         end(changed)
                     }
                     return

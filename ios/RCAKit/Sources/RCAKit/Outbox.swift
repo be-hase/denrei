@@ -26,6 +26,8 @@ public struct OutboxEntry: Codable, Sendable, Identifiable, Equatable {
     /// A command that goes only over a channel (a launch) is never kept here.
     public struct ChannelOnly: Error {}
 
+    /// The command is kept with its `command_id` as its `id` too: a channel waits for its
+    /// result by that, and every attempt (sent again, sealed or over a channel) is the same.
     public init(
         command: Command, host: String, session: String, summary: String, approval: Int64? = nil
     ) throws {
@@ -33,7 +35,9 @@ public struct OutboxEntry: Codable, Sendable, Identifiable, Equatable {
         commandID = command.commandID
         self.host = host
         self.session = session
-        json = try JSONEncoder().encode(command)
+        var kept = command
+        kept.id = command.commandID
+        json = try JSONEncoder().encode(kept)
         self.summary = summary
         created = command.sentAt
         first = command.sentAt
@@ -120,6 +124,7 @@ public struct Outbox: Sendable {
                   var object = try? JSONSerialization.jsonObject(with: list[i].json) as? [String: Any]
             else { return (false, nil) }
             object["sent_at"] = nowMS
+            object["id"] = commandID
             list[i].json = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
             list[i].first = list[i].first ?? list[i].created
             list[i].created = nowMS

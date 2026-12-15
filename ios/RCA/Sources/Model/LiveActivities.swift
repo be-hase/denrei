@@ -33,8 +33,8 @@ final class LiveActivities {
         var sentAt: Date?
         /// Ended here: `liveactivity.end` waits to reach the host.
         var ending = false
-        /// The last sealed `liveactivity.end`, whose result may come after `caught_up`.
-        var endCommandID: String?
+        /// The latest sealed `liveactivity.end`s, whose results may come after `caught_up`.
+        var endCommandIDs: [String]?
         /// The next try, after a failure (Unix seconds).
         var retryAt: UInt64?
         var tries = 0
@@ -84,6 +84,8 @@ final class LiveActivities {
         let live = Set(Activity<RCAActivityAttributes>.activities.map(\.id))
         for (id, var r) in records where !live.contains(id) && !r.ending {
             r.ending = true
+            r.retryAt = nil
+            r.tries = 0
             records[id] = r
         }
         save()
@@ -265,10 +267,22 @@ final class LiveActivities {
     /// app's periodic run and when a channel comes up.
     func retry() {
         let now = unixNow()
+        let keys = try? model?.deviceKeys()
         for (id, r) in records where r.retryAt.map({ $0 <= now }) ?? true {
-            if r.ending || r.pending { Task { await send(id) } }
+            if r.ending || r.pending || rebinds(r, keys: keys) { Task { await send(id) } }
         }
     }
+
+    /// Whether the activity's child binding was made under a binding since renewed (or has
+    /// expired): it is asked for again, and the host given a new address.
+    private func rebinds(_ r: Record, keys: DeviceKeys?) -> Bool {
+        guard !r.ending, r.token != nil, let binding = r.binding, let model, let keys else { return false }
+        return !model.push.current(activityBinding: binding, parent: r.parent, keys: keys)
+    }
+
+    /// No child binding is asked for before this (Unix seconds): the gateway's `Retry-After`,
+    /// which counts for every activity under the same binding.
+    private var bindAfter: UInt64 = 0
 
     /// Tried again later: after a backoff, and not before the gateway's `Retry-After`.
     private func failed(_ id: String, retryAfter: UInt64? = nil) {
@@ -310,11 +324,16 @@ final class LiveActivities {
             await sendEnd(r, connection: connection, keys: keys)
             return
         }
-        guard r.pending, let token = r.token else { return }
+        guard r.pending || rebinds(r, keys: keys), let token = r.token else { return }
         /// Still the same activity, token and not ending, after a wait.
         func current() -> Bool { records[id].map { $0.token == token && !$0.ending } ?? false }
         do {
             if r.binding.map({ !model.push.current(activityBinding: $0, parent: r.parent, keys: keys) }) ?? true {
+                guard unixNow() >= bindAfter else {
+                    records[id]?.retryAt = bindAfter
+                    save()
+                    return
+                }
                 let (binding, parent) = try await model.push.activityBinding(token: token, keys: keys)
                 guard current() else { return }
                 r = records[id] ?? r
@@ -334,7 +353,9 @@ final class LiveActivities {
             save()
         } catch {
             Log.shared.add("live activity: cannot bind its token: \(error)")
-            failed(id, retryAfter: (error as? GatewayError)?.retryAfter ?? (error as? ConnectionError)?.retryAfter)
+            let after = (error as? GatewayError)?.retryAfter ?? (error as? ConnectionError)?.retryAfter
+            if let after { bindAfter = max(bindAfter, unixNow() + after) }
+            failed(id, retryAfter: after)
             return
         }
         guard let address = r.address, let commandID = r.commandID, let sentAt = r.sentAt else { return }
@@ -367,7 +388,7 @@ final class LiveActivities {
     }
 
     /// Refusals of a token that end the activity: the host won't show it.
-    static let ends: Set<String> = ["bad_ref", "no_session", "rc_off", "limit", "bad_request"]
+    static let ends: Set<String> = ["bad_ref", "no_session", "rc_off", "ended", "limit", "bad_request"]
 
     /// Tells the host the activity ended. Over a channel its answer settles it; a sealed one
     /// is sent again (it is idempotent) until a channel does.
@@ -386,8 +407,11 @@ final class LiveActivities {
         }
         let command = Command(op)
         guard let model, let json = try? JSONEncoder().encode(command) else { return }
-        records[r.activity]?.endCommandID = command.commandID
-        save()
+        if var kept = records[r.activity] {
+            kept.endCommandIDs = Array(((kept.endCommandIDs ?? []) + [command.commandID]).suffix(8))
+            records[r.activity] = kept
+            save()
+        }
         let sent = await model.push.post(sealed: json, to: connection, keys: keys)
         failed(r.activity, retryAfter: sent.retryAfter)
     }
@@ -396,7 +420,7 @@ final class LiveActivities {
     /// is one.
     func late(_ result: CommandResult, host: String) -> Bool {
         let id = result.id ?? result.commandID
-        if let r = records.values.first(where: { $0.host == host && $0.endCommandID == id }) {
+        if let r = records.values.first(where: { $0.host == host && $0.endCommandIDs?.contains(id) == true }) {
             if result.ok || result.code == "bad_request" { done(r.activity) }
             return true
         }
@@ -479,8 +503,12 @@ final class LiveActivities {
         let commandID = UUIDv7.make()
         if connection.state == .online {
             do {
-                try await connection.send(op, commandID: commandID)
+                let result = try await connection.send(op, commandID: commandID)
                 Log.shared.add("live activity: Stop sent")
+                // Taken, with something to say (nothing was running, say).
+                if let message = result.message {
+                    await model.notifier.tell(String(localized: "Stop: \(message)"), opening: target)
+                }
                 return true
             } catch let failed as HostConnection.CommandFailed {
                 Log.shared.add("live activity: Stop refused (\(failed.code ?? "?"))")

@@ -668,6 +668,15 @@ import Testing
         #expect(try outbox.add(entry(0)))
     }
 
+    @Test func anEntryIsKeptWithItsCommandIDAsItsID() throws {
+        // A shared instruction, a Live Activity's Stop: made with an id of their own.
+        let command = Command(.promptSend(session: "s", text: "hi"))
+        #expect(command.id != command.commandID)
+        let entry = try OutboxEntry(command: command, host: "h", session: "s", summary: OutboxEntry.sharedSummary)
+        let object = try #require(try JSONSerialization.jsonObject(with: entry.json) as? [String: Any])
+        #expect(object["id"] as? String == command.commandID && object["command_id"] as? String == command.commandID)
+    }
+
     @Test func aResolvedRequestOrAnOverlongReplyIsNotKept() async throws {
         let outbox = Outbox(url: dir.appending(path: "outbox.json"))
         let records = AlertRecords(directory: dir.appending(path: "alerts"))
