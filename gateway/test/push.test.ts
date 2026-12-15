@@ -319,7 +319,7 @@ describe("routing", () => {
     const env = await testEnv();
     expect((await handle(new Request("https://gateway.example/v1/nope"), env, testDeps())).status).toBe(404);
     expect((await handle(new Request("https://gateway.example/v1/push"), env, testDeps())).status).toBe(405);
-    expect((await handle(post("/v1/bind/child", {}), env, testDeps())).status).toBe(404);
+    expect((await handle(new Request("https://gateway.example/v1/bind/child"), env, testDeps())).status).toBe(405);
   });
 
   it("answers 500 when misconfigured", async () => {

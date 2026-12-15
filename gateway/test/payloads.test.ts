@@ -109,7 +109,7 @@ describe("APNs payloads", () => {
   it("liveactivity update and end", () => {
     const u = plan("ios-liveactivity", {
       kind: "liveactivity",
-      payload: { event: "update", timestamp: 901, "content-state": { state: "running" }, stale: 3000 },
+      payload: { event: "update", timestamp: 901, "content-state": { state: "running" }, stale: 3000, relevance: 75 },
     });
     expect([u.pushType, u.priority, u.topic]).toEqual([
       "liveactivity",
@@ -117,7 +117,7 @@ describe("APNs payloads", () => {
       "com.example.rca.push-type.liveactivity",
     ]);
     expect(u.json).toBe(
-      '{"aps":{"timestamp":901,"event":"update","content-state":{"state":"running"},"stale-date":3000}}',
+      '{"aps":{"timestamp":901,"event":"update","content-state":{"state":"running"},"stale-date":3000,"relevance-score":75}}',
     );
     const e = plan("ios-liveactivity", {
       kind: "liveactivity",
@@ -166,6 +166,12 @@ describe("live activity payload validation", () => {
     expect(la({ ...base, event: "end", stale: 5 })).toThrow(Refusal);
     expect(la({ ...base, event: "update", dismiss: 5 })).toThrow(Refusal);
     expect(la({ ...base, event: "update", priority: 7 })).toThrow(Refusal);
+  });
+
+  it("takes a relevance score from 0 to 100 before the end", () => {
+    for (const r of [0, 50, 100]) expect(la({ ...base, event: "update", relevance: r })).not.toThrow();
+    for (const r of [-1, 101, 1.5, "5", null]) expect(la({ ...base, event: "update", relevance: r })).toThrow(Refusal);
+    expect(la({ ...base, event: "end", relevance: 5 })).toThrow(Refusal);
   });
 });
 

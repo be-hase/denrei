@@ -18,6 +18,7 @@ pub const CTX_REQUEST: &[u8] = b"rca-push-request/1";
 pub const CTX_BIND: &[u8] = b"rca-bind/1";
 pub const CTX_BIND_CONFIRM: &[u8] = b"rca-bind-confirm/1";
 pub const CTX_BIND_RENEW: &[u8] = b"rca-bind-renew/1";
+pub const CTX_BIND_CHILD: &[u8] = b"rca-bind-child/1";
 pub const CTX_PAIR_PUSH: &[u8] = b"rca-pair-push/1";
 
 /// Longest address lifetime a recipient hands out, and a binding's (400 days).
@@ -262,6 +263,22 @@ pub fn confirm_message(c: &[u8; 32]) -> Vec<u8> {
 pub fn renew_message(binding_sig: &str, t: u64) -> Result<Vec<u8>, ProtoError> {
     let mut m = CTX_BIND_RENEW.to_vec();
     lp(&mut m, binding_sig)?;
+    m.extend_from_slice(&t.to_be_bytes());
+    Ok(m)
+}
+
+/// What the owner signs to get a child binding for a Live Activity token
+/// (`parent_sig` is the parent binding's `sig` text).
+pub fn child_message(
+    parent_sig: &str,
+    app: &str,
+    token: &str,
+    t: u64,
+) -> Result<Vec<u8>, ProtoError> {
+    let mut m = CTX_BIND_CHILD.to_vec();
+    lp(&mut m, parent_sig)?;
+    lp(&mut m, app)?;
+    lp(&mut m, token)?;
     m.extend_from_slice(&t.to_be_bytes());
     Ok(m)
 }

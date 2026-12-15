@@ -536,6 +536,44 @@ fn push_vectors() -> Value {
     let renew = push::renew_message(&binding.sig, t + 60).unwrap();
     let renew_sig = sign(&host, &renew);
 
+    // A child binding for a Live Activity token, under a device's `ios` binding.
+    let device_pub = b64(&pub_bytes(device.verifying_key()));
+    let gateway_sign = |body: &BindingBody| {
+        let body = b64(&serde_json::to_vec(body).unwrap());
+        Signed {
+            sig: b64(&gateway
+                .sign(&[CTX_BINDING, body.as_bytes()].concat())
+                .to_bytes()),
+            body,
+        }
+    };
+    let parent = gateway_sign(&BindingBody {
+        v: 1,
+        token: hex(&bytes32("apns-token-ios")),
+        app: "ios".into(),
+        env: "sandbox".into(),
+        topic: "example.rca".into(),
+        owner: device_pub.clone(),
+        issued: t,
+        expires: t + push::BINDING_LIFETIME,
+    });
+    let la_token = hex(&bytes32("apns-token-liveactivity"));
+    let child_t = t + 120;
+    let child_message =
+        push::child_message(&parent.sig, "ios-liveactivity", &la_token, child_t).unwrap();
+    let child_sig = sign(&device, &child_message);
+    let child = gateway_sign(&BindingBody {
+        v: 1,
+        token: la_token.clone(),
+        app: "ios-liveactivity".into(),
+        env: "sandbox".into(),
+        topic: "example.rca".into(),
+        owner: device_pub,
+        issued: child_t,
+        // The parent's expiry, which comes first.
+        expires: t + push::BINDING_LIFETIME,
+    });
+
     let address = Address::issue(
         &host,
         binding.clone(),
@@ -592,6 +630,13 @@ fn push_vectors() -> Value {
         "binding": serde_json::to_value(&binding).unwrap(),
         "binding_json": String::from_utf8(unb64(&binding.body).unwrap()).unwrap(),
         "renew": {"t": t + 60, "message": hex(&renew), "sig": b64(&renew_sig)},
+        "child": {
+            "parent": serde_json::to_value(&parent).unwrap(),
+            "app": "ios-liveactivity", "token": la_token, "t": child_t,
+            "message": hex(&child_message), "sig": b64(&child_sig),
+            "binding": serde_json::to_value(&child).unwrap(),
+            "binding_json": String::from_utf8(unb64(&child.body).unwrap()).unwrap(),
+        },
         "address": serde_json::to_value(&address).unwrap(),
         "address_json": String::from_utf8(unb64(&address.body).unwrap()).unwrap(),
         "pair_push": {

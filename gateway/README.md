@@ -10,10 +10,9 @@ The official builds use the project's gateway. A self-built app has its own bund
 | --- | --- |
 | `POST /v1/bind` | `{"token", "app", "owner"}`, optionally with `renew`. Pushes a challenge to the token as a quiet background push with `apns-expiration: 0` and answers `202 {"ok": true}`. Only `ios` and `mac` tokens can receive a challenge |
 | `POST /v1/bind/confirm` | `{"token", "app", "owner", "t", "c", "sig"}`. Checks the challenge and the owner's signature and answers `200 {"binding": {...}}`, signed with `GATEWAY_KEY` |
+| `POST /v1/bind/child` | `{"token", "app", "parent", "t", "sig"}`. A binding for a Live Activity token (`ios-liveactivity`, `ios-start`), which can't receive a challenge: `parent` is the app's own `ios` binding, and `sig` its owner's signature. Answers `200 {"binding": {...}}` for the same owner, expiring no later than the parent. Nothing is sent to the token |
 | `POST /v1/push` | `{"address", "request"}`. Checks the binding, the address and the request, builds the APNs request for the kind and sends it |
 | `GET /v1/healthz` | Answers `ok` |
-
-Child bindings for Live Activity tokens (`ios-liveactivity`, `ios-start`), from `POST /v1/bind/child`, come with M11. `/v1/push` already accepts such bindings.
 
 Responses: `200`/`202` with `{"ok": true}`; `400` malformed; `403` a signature, an expiry or a combination doesn't check out, or a renewal was already used; `410 {"error": "Unregistered"}` when APNs reports the token as gone (a `410`, or a `400` with `BadDeviceToken`); `413` a request body over 8 KiB or an APNs payload over 4096 bytes; `429` with `Retry-After`; `502` when APNs fails otherwise. Error bodies are `{"error": "<reason>"}`.
 
@@ -36,11 +35,12 @@ A challenge goes out with `apns-expiration: 0`: APNs delivers it now or never, a
 
 A pairing address (`purpose: "pair"`) allows only `sealed`. Then the payload's size is checked, and the push counts against the token's rate limit.
 
-Times that should have just passed (a challenge's `t`, a renewal's `t`) and a request's `expires` tolerate 60 s of clock difference between the gateway and the apps. The APNs expiration is the request's `expires`, but at most 600 s ahead and no later than the address's or the binding's expiry.
+Times that should have just passed (a challenge's `t`, a renewal's or a child binding request's `t`) and a request's `expires` tolerate 60 s of clock difference between the gateway and the apps. The APNs expiration is the request's `expires`, but at most 600 s ahead and no later than the address's or the binding's expiry.
 
 ### Replays
 
 - **Renewals.** The gateway remembers each renewal it has counted (by the message the owner signed, so either form of the signature is the same renewal) until a little after its `t` is no longer fresh, and refuses it again with `403` without counting it. The counter checks the freshness of `t` again by its own clock, so a renewal can't be counted once more after its record is gone. A captured renewal can't use up the owner's renewals.
+- **Child bindings.** The same request gives the same binding, so sending it again gains nothing; it counts against the parent token's budget.
 - **Pushes.** A captured push request can be sent again until it expires. Capturing one takes access to the TLS connection between the sender and the gateway. The gateway keeps no state per push for this: receivers drop repeats by the id inside the sealed message, and the token's rate limit bounds the rest.
 
 ### APNs requests
@@ -57,6 +57,7 @@ For `liveactivity`, the request's `payload` is an object whose fields the gatewa
 | `attributes-type`, `attributes` | the same | Required for `start`, refused otherwise |
 | `alert` | `alert` | `{"title", "body"}`. Required for `start`, optional for `update` |
 | `stale` | `stale-date` | Optional, not for `end` |
+| `relevance` | `relevance-score` | Optional integer from 0 to 100, not for `end` |
 | `dismiss` | `dismissal-date` | Optional, `end` only |
 | `input-push-token` | `input-push-token: 1` | Optional `true`, `start` only |
 | `priority` | `apns-priority` | 5 (default) or 10 |
@@ -75,6 +76,7 @@ The gateway signs a provider token (an ES256 JWT with the Key ID and the Team ID
 | Unauthenticated binds, first | 5 per minute per client IP (`CF-Connecting-IP`; for IPv6, its /64) | The rate-limit binding `BIND_IP_LIMITER`, before any Durable Object is reached |
 | Unauthenticated challenges | 20 per client IP and 3 per token per hour | The Durable Object `BindLimiter`, in one call from the Worker: the IP's object counts its budget and, if it has some left, asks the token's |
 | Renewals signed by the binding's owner | 6 per token per hour, separate from the above | The Durable Object `BindLimiter` |
+| Child bindings | 60 per parent token per hour | The Durable Object `BindLimiter`, on the parent token's object |
 
 The counters are named by an HMAC of the environment, topic and token, or of the client address, under a key derived from `GATEWAY_KEY`, so they hold no tokens or addresses. An object stores only the times of its recent hits (and, for renewals, a short hash of each one), writes nothing for a refused request, schedules a cleanup alarm only when none is pending, and deletes everything once its window has passed. A request counts only after its checks pass.
 

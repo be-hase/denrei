@@ -45,6 +45,8 @@ export const CHALLENGES_PER_TOKEN: Window = { limit: 3, window: 3600 };
 export const CHALLENGES_PER_IP: Window = { limit: 20, window: 3600 };
 /** Renewals signed by the binding's owner, per token, per hour: a budget of their own. */
 export const RENEWALS_PER_TOKEN: Window = { limit: 6, window: 3600 };
+/** Child bindings for Live Activity tokens, per parent token, per hour. */
+export const CHILDREN_PER_TOKEN: Window = { limit: 60, window: 3600 };
 
 export interface PushLimits {
   take(tokenKey: string): Promise<Verdict>;
@@ -61,6 +63,8 @@ export interface BindLimits {
    * `renewalKey` names the renewal. The counter checks that `t` is fresh by its own clock.
    */
   renewal(tokenKey: string, renewalKey: string, t: number): Promise<RenewalVerdict>;
+  /** Counts a child binding against its parent token's budget. */
+  child(parentKey: string): Promise<Verdict>;
 }
 
 /** The rate-limit binding counts per Cloudflare location, so the push limit is approximate. */
@@ -83,6 +87,9 @@ export function bindLimits(ns: DurableObjectNamespace<BindLimiter>, prefilter: R
     },
     async renewal(tokenKey, renewalKey, t) {
       return stub(`token:${tokenKey}`).renewal(renewalKey, t);
+    },
+    async child(parentKey) {
+      return stub(`token:${parentKey}`).child();
     },
   };
 }
@@ -135,12 +142,14 @@ export function ipPrefix(ip: string): string {
 /** Stored keys: hit times per bucket, and the renewals seen with the time they go stale. */
 const CHALLENGES = "c";
 const RENEWALS = "r";
+const CHILDREN = "k";
 const SEEN = "s";
 const WINDOWS: Record<string, Window> = {
   // An object is either an IP's or a token's, so one window per key is enough: both
   // challenge windows are an hour.
   [CHALLENGES]: CHALLENGES_PER_TOKEN,
   [RENEWALS]: RENEWALS_PER_TOKEN,
+  [CHILDREN]: CHILDREN_PER_TOKEN,
 };
 
 /**
@@ -214,6 +223,13 @@ export class BindLimiter extends DurableObject {
     this.kv().put(SEEN, seen);
     await this.cleanupIn(RENEWALS_PER_TOKEN.window);
     return { ...v, replay: false, stale: false };
+  }
+
+  /** On a parent token's object: counts a child binding, by this object's clock. */
+  async child(): Promise<Verdict> {
+    const v = this.take(CHILDREN, CHILDREN_PER_TOKEN, this.clock());
+    if (v.ok) await this.cleanupIn(CHILDREN_PER_TOKEN.window);
+    return v;
   }
 
   /** Drops what has passed; deletes everything, or runs again when the rest passes. */

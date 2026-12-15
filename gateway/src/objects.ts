@@ -8,6 +8,8 @@ export type App = "ios" | "ios-liveactivity" | "ios-start" | "mac";
 export const APPS: readonly App[] = ["ios", "ios-liveactivity", "ios-start", "mac"];
 /** Apps that can receive a challenge, and so get a binding from `/v1/bind`. */
 export const CHALLENGE_APPS: readonly App[] = ["ios", "mac"];
+/** Live Activity tokens, which get a child binding of an `ios` binding from `/v1/bind/child`. */
+export const CHILD_APPS: readonly App[] = ["ios-liveactivity", "ios-start"];
 
 export type Environment = "sandbox" | "production";
 export type Purpose = "peer" | "pair";
@@ -58,6 +60,8 @@ export interface LiveActivityPayload {
   stale?: number;
   /** Unix time when iOS removes an ended activity (`end`). */
   dismiss?: number;
+  /** 0 to 100: how iOS orders several activities (`start`, `update`). */
+  relevance?: number;
   /** `start` only. */
   attributesType?: string;
   attributes?: Record<string, unknown>;
@@ -259,6 +263,13 @@ function readLiveActivity(v: unknown): LiveActivityPayload {
   };
   const stale = optional(o, "stale", (o, k) => time(o, k, w));
   const dismiss = optional(o, "dismiss", (o, k) => time(o, k, w));
+  const relevance = optional(o, "relevance", (o, k) => {
+    const r = o[k];
+    if (typeof r !== "number" || !Number.isInteger(r) || r < 0 || r > 100) {
+      throw malformed(`${w}.${k}: not an integer from 0 to 100`);
+    }
+    return r;
+  });
   const alert =
     o.alert === undefined
       ? undefined
@@ -272,12 +283,14 @@ function readLiveActivity(v: unknown): LiveActivityPayload {
   };
   onlyFor("stale", event !== "end");
   onlyFor("dismiss", event === "end");
+  onlyFor("relevance", event !== "end");
   onlyFor("alert", event !== "end");
   onlyFor("attributes-type", isStart);
   onlyFor("attributes", isStart);
   onlyFor("input-push-token", isStart);
   if (stale !== undefined) out.stale = stale;
   if (dismiss !== undefined) out.dismiss = dismiss;
+  if (relevance !== undefined) out.relevance = relevance;
   if (alert !== undefined) out.alert = alert;
   if (isStart) {
     const type = str(o, "attributes-type", w);

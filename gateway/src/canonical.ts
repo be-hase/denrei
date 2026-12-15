@@ -8,6 +8,7 @@ export const CTX_REQUEST = "rca-push-request/1";
 export const CTX_BIND = "rca-bind/1";
 export const CTX_BIND_CONFIRM = "rca-bind-confirm/1";
 export const CTX_BIND_RENEW = "rca-bind-renew/1";
+export const CTX_BIND_CHILD = "rca-bind-child/1";
 export const BIND_KEY_SALT = "rca-bind-key/1";
 
 /** A binding is valid for 400 days. */
@@ -48,6 +49,14 @@ export function challengeInput(
 /** What the owner signs to confirm a challenge: the context, then the 32 raw bytes of `c`. */
 export function confirmMessage(c: Uint8Array): Uint8Array {
   return concat(utf8(CTX_BIND_CONFIRM), c);
+}
+
+/**
+ * What the owner signs to get a child binding for a Live Activity token; `parentSig` is the
+ * parent binding's `sig` text.
+ */
+export function childMessage(parentSig: string, app: string, token: string, t: number): Uint8Array {
+  return concat(utf8(CTX_BIND_CHILD), lp(parentSig), lp(app), lp(token), u64(t));
 }
 
 /** What the owner signs to renew a binding; `bindingSig` is the binding's `sig` text. */

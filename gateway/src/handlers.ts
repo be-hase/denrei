@@ -8,6 +8,7 @@ import {
   CTX_BINDING,
   CTX_REQUEST,
   challengeInput,
+  childMessage,
   confirmMessage,
   renewMessage,
   signedBytes,
@@ -29,6 +30,7 @@ import {
   type App,
   type BindingBody,
   CHALLENGE_APPS,
+  CHILD_APPS,
   type Signed,
   bindingJson,
   decodeBody,
@@ -122,12 +124,8 @@ export async function handle(req: Request, env: Env, deps: Deps): Promise<Respon
   const routes: Record<string, (cfg: Config) => Promise<Response>> = {
     "/v1/bind": async (cfg) => bind(await readBody(req), req, cfg, deps, facts),
     "/v1/bind/confirm": async (cfg) => confirm(await readBody(req), cfg, deps),
+    "/v1/bind/child": async (cfg) => child(await readBody(req), cfg, deps),
     "/v1/push": async (cfg) => push(await readBody(req), cfg, deps, facts),
-    // TODO(M11): `POST /v1/bind/child` issues child bindings for Live Activity tokens
-    // (`ios-liveactivity`, `ios-start`), which can't receive a challenge: the app names its
-    // own `ios` binding in a request signed by the same owner, and the child binding (with the
-    // topic TOPIC_IOS) expires no later than the parent. `/v1/push` already accepts such
-    // bindings, for `liveactivity` pushes of the matching events only.
   };
 
   if (path === "/v1/healthz") {
@@ -366,6 +364,59 @@ async function confirm(text: string, cfg: Config, deps: Deps): Promise<Response>
   );
   const bsig = b64url(await cfg.gateway.sign(signedBytes(CTX_BINDING, body)));
   return json(200, { binding: { body, sig: bsig } });
+}
+
+/** Signs a binding body with the gateway's key. */
+async function signBinding(cfg: Config, b: BindingBody): Promise<Signed> {
+  const body = b64url(utf8(bindingJson(b)));
+  return { body, sig: b64url(await cfg.gateway.sign(signedBytes(CTX_BINDING, body))) };
+}
+
+/**
+ * `POST /v1/bind/child`: a binding for a Live Activity token, which can't receive a
+ * challenge, under the app's own `ios` binding and signed for by its owner. Nothing is sent
+ * to the token, and the same request gives the same binding.
+ */
+async function child(text: string, cfg: Config, deps: Deps): Promise<Response> {
+  const w = "child";
+  const o = parseJson(text, w);
+  const token = readToken(o, w);
+  const app = readApp(o, w);
+  if (!CHILD_APPS.includes(app)) throw malformed(`${w}.app: not a Live Activity token`);
+  const signed = readSigned(o.parent, `${w}.parent`);
+  const t = o.t;
+  if (typeof t !== "number" || !Number.isSafeInteger(t) || t < 0) throw malformed(`${w}.t: not a Unix time`);
+  if (typeof o.sig !== "string") throw malformed(`${w}.sig: not a string`);
+  const sig = sigBytes(o.sig, `${w}.sig`);
+
+  const now = deps.now();
+  const parent = await openBinding(cfg, signed);
+  if (parent.app !== "ios") throw forbidden("child.parent: not an ios binding");
+  if (parent.env !== cfg.environment || parent.topic !== bindingTopic("ios", cfg.topics)) {
+    throw forbidden("child.parent: for another deployment");
+  }
+  if (now >= parent.expires) throw forbidden("child.parent: expired");
+  if (!fresh(t, now)) throw forbidden("child.t: not fresh");
+  const owner = await ownerKey(parent.owner, "child.parent.owner");
+  if (!(await p256Verify(owner, childMessage(signed.sig, app, token, t), sig))) {
+    throw forbidden("child signature");
+  }
+
+  const tk = await tokenKey(cfg.gateway.limitKey, parent.env, parent.topic, parent.token);
+  const verdict = await deps.bindLimits.child(tk);
+  if (!verdict.ok) throw new Refusal(429, "rate limited", verdict.retryAfter);
+
+  const binding = await signBinding(cfg, {
+    v: 1,
+    token,
+    app,
+    env: parent.env,
+    topic: parent.topic,
+    owner: parent.owner,
+    issued: t,
+    expires: Math.min(t + BINDING_LIFETIME, parent.expires),
+  });
+  return json(200, { binding });
 }
 
 /** `POST /v1/push`: checks the binding, the address and the request, then sends to APNs. */

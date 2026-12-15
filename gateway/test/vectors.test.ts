@@ -8,6 +8,7 @@ import {
   CTX_REQUEST,
   challengeInput,
   confirmMessage,
+  childMessage,
   renewMessage,
   signedBytes,
 } from "../src/canonical";
@@ -104,6 +105,14 @@ describe("push vectors", () => {
     const msg = renewMessage(V.binding.sig, V.renew.t);
     expect(hex(msg)).toBe(V.renew.message);
     expect(await verifyP256(ch.owner, msg, V.renew.sig)).toBe(true);
+  });
+
+  it("verify the child binding request", async () => {
+    const c = V.child;
+    const msg = childMessage(c.parent.sig, c.app, c.token, c.t);
+    expect(hex(msg)).toBe(c.message);
+    const parent = JSON.parse(fromUtf8(unb64url(c.parent.body)!)) as { owner: string };
+    expect(await verifyP256(parent.owner, msg, c.sig)).toBe(true);
   });
 
   it("verify the addresses", async () => {

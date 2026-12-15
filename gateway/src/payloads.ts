@@ -126,6 +126,7 @@ export function planPush(app: App, req: PushRequest, topics: Topics): ApnsPlan {
         "content-state": p.contentState,
       };
       if (p.stale !== undefined) aps["stale-date"] = p.stale;
+      if (p.relevance !== undefined) aps["relevance-score"] = p.relevance;
       if (p.dismiss !== undefined) aps["dismissal-date"] = p.dismiss;
       if (p.attributesType !== undefined) aps["attributes-type"] = p.attributesType;
       if (p.attributes !== undefined) aps.attributes = p.attributes;
