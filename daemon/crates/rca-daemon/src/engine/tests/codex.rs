@@ -668,6 +668,7 @@ fn an_allow_checked_while_the_session_moved_on_doesnt_go_through() {
         "the turn is stopped",
         "another rollout",
         "a new turn",
+        "a new turn, then stopped",
         "an interrupt",
     ] {
         let lab = Lab::new();
@@ -702,12 +703,20 @@ fn an_allow_checked_while_the_session_moved_on_doesnt_go_through() {
                 );
                 AllowCheck::HandBack
             }
-            "a new turn" => {
+            "a new turn" | "a new turn, then stopped" => {
                 lab.hook_with(
                     &mut e,
                     "user_prompt_submit_on",
                     json!({"prompt": "something else", "turn_id": "01a27880-0000-7000-8000-000000000003"}),
                 );
+                if meanwhile != "a new turn" {
+                    // That turn's stop isn't this request's answer.
+                    let stop = CommandOp::TurnStop {
+                        s: lab.sid.clone(),
+                        generation: None,
+                    };
+                    assert!(e.command("dev", &cmd(stop)).ok);
+                }
                 AllowCheck::HandBack
             }
             _ => {
@@ -1241,4 +1250,62 @@ fn after_a_restart_more_input_for_the_running_codex_turn_keeps_it() {
     let s = &e.sessions[&lab.sid].rec;
     assert_eq!(s.turn_gen, gen_);
     assert_eq!(s.turn_origin, Some(Origin::Device));
+    assert!(s.synced, "known again");
+}
+
+#[test]
+fn a_hook_of_the_current_turn_read_from_an_earlier_generation_still_meets_its_stop() {
+    let lab = Lab::new();
+    let mut e = engine();
+    let _w = lab.on_and_wait(&mut e);
+    let arrived = e.sessions[&lab.sid].rec.turn_gen;
+    let turn = json!({"turn_id": "01a27877-0000-7000-8000-00000000000b"});
+    // The newer turn's first hook makes it current; its second came in before that.
+    done(lab.hook_with(&mut e, "pre_tool_use_bash", turn.clone()));
+    let r = e.command(
+        "dev",
+        &cmd(CommandOp::TurnStop {
+            s: lab.sid.clone(),
+            generation: None,
+        }),
+    );
+    assert!(r.ok, "{r:?}");
+    let mut input = lab.input("pre_tool_use_bash");
+    input["turn_id"] = turn["turn_id"].clone();
+    let out = done(e.hook(HookCall {
+        agent: Agent::Codex,
+        event: "PreToolUse".into(),
+        input,
+        diff: None,
+        diff_token: None,
+        sandbox: None,
+        transcript: None,
+        turn_gen: Some(arrived),
+    }))
+    .expect("denied");
+    assert_eq!(
+        out["hookSpecificOutput"]["permissionDecision"], "deny",
+        "{out}"
+    );
+}
+
+#[test]
+fn a_stop_of_a_turn_an_interrupt_ended_ends_nothing() {
+    let lab = Lab::new();
+    let mut e = engine();
+    let mut events = e.subscribe();
+    let mut w = lab.on_and_wait(&mut e);
+    lab.deliver(&mut e, &mut w, "go").unwrap();
+    lab.hook(&mut e, "pre_tool_use_bash");
+    lab.hook(&mut e, "interrupt");
+    assert_eq!(e.session(&lab.sid).unwrap().turn, TurnState::Idle);
+    drain(&mut events);
+    let reply = lab.hook(&mut e, "stop_done");
+    assert!(matches!(reply, HookReply::Done(None)));
+    assert!(e.sessions[&lab.sid].waiter.is_none());
+    assert!(
+        !drain(&mut events)
+            .iter()
+            .any(|b| matches!(b, EventBody::MessageAssistant { .. }))
+    );
 }

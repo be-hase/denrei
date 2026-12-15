@@ -1174,7 +1174,10 @@ fn a_permission_request_read_while_a_newer_turn_began_is_left_to_the_pc() {
         }),
     );
     assert!(r.ok, "{r:?}");
-    let mut old = input(json!({"tool_name": "Bash", "tool_input": {"command": "ls"}}));
+    // Read in its own turn, in a mode that turns rc off: not current, so rc stays on.
+    let mut old = input(
+        json!({"tool_name": "Bash", "tool_input": {"command": "ls"}, "permission_mode": "bypassPermissions"}),
+    );
     old.as_object_mut().unwrap().remove("prompt_id");
     let reply = e.hook(HookCall {
         agent: Agent::Claude,
@@ -1188,6 +1191,26 @@ fn a_permission_request_read_while_a_newer_turn_began_is_left_to_the_pc() {
     });
     assert!(matches!(reply, HookReply::Done(None)));
     assert!(e.sessions[SID].approvals.is_empty());
+    assert!(e.session(SID).unwrap().rc);
+}
+
+#[test]
+fn a_write_without_its_diff_is_shown_as_not_available() {
+    let mut e = engine();
+    let mut w = on_and_wait(&mut e);
+    deliver(&mut e, &mut w, "go");
+    let mut events = e.subscribe();
+    let reply = hook(
+        &mut e,
+        "PermissionRequest",
+        json!({"tool_name": "Write", "tool_input": {"file_path": "/w/a.txt", "content": "x"}}),
+    );
+    assert!(matches!(reply, HookReply::PermWait(_)));
+    let diff = drain(&mut events).into_iter().find_map(|b| match b {
+        EventBody::ApprovalRequested { diff, .. } => diff,
+        _ => None,
+    });
+    assert!(crate::diff::is_summary(&diff.unwrap()));
 }
 
 #[test]

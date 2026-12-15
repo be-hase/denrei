@@ -820,6 +820,11 @@ pub(crate) async fn run(push: PushService) {
     };
     // Approvals resolved while the daemon was down, or before following started.
     withdraw_resolved(&push, &mut planner);
+    // Approvals opened before following started.
+    let open = push.engine().open_approval_events();
+    for ev in &open {
+        observe(&push, &mut planner, ev);
+    }
     // Instructions found at a restart whose delivery is unknown.
     for ev in recovered.iter().filter(|ev| {
         matches!(

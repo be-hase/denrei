@@ -100,10 +100,18 @@ pub fn unified(path: &str, old: &str, new: &str) -> String {
 }
 
 const TOO_LARGE: &str = "(diff too large to show)";
+const UNAVAILABLE: &str = "(diff not available)";
 
-/// Whether a diff is only the size summary [`unified`] gives for one too large to show.
+/// What stands for the diff of an edit to `path` that couldn't be computed.
+pub fn unavailable(path: &str) -> String {
+    format!("{path}: {UNAVAILABLE}")
+}
+
+/// Whether a diff only stands for one not shown (too large, or not available). Ends with
+/// the marker; a diff that merely ends so is counted too, which only withholds Allow.
 pub fn is_summary(diff: &str) -> bool {
-    !diff.contains('\n') && diff.ends_with(TOO_LARGE)
+    let d = diff.trim_end();
+    d.ends_with(TOO_LARGE) || d.ends_with(UNAVAILABLE)
 }
 
 struct Edit {
@@ -224,6 +232,9 @@ mod tests {
             json!({"file_path": dir.path().join("new.txt").to_str().unwrap(), "content": "short"});
         let d = tool_diff("Write", &input, &|s: &str| s.to_owned()).unwrap();
         assert!(!is_summary(&d) && d.contains("+short"), "{d}");
+        // Whatever the path holds.
+        assert!(is_summary(&format!("/w/a\nb: x {TOO_LARGE}")));
+        assert!(is_summary(&unavailable("/w/a\nb")));
     }
 
     #[test]

@@ -218,6 +218,8 @@ pub struct Session {
     bound: HashSet<String>,
     /// The seq of the latest `session.connected` or `session.disconnected` (in memory).
     conn_seq: i64,
+    /// Codex: the turn an `Interrupt` ended (in memory), whose late `Stop` ends nothing.
+    interrupted: Option<String>,
 }
 
 impl Session {
@@ -240,6 +242,7 @@ impl Session {
             pc_turn_seq,
             bound: HashSet::new(),
             conn_seq: 0,
+            interrupted: None,
         }
     }
 
@@ -1223,7 +1226,8 @@ impl Engine {
             let stale = (!prompt && self.is_stale_hook(&sid, &input))
                 || (prompt && self.is_older_codex_turn(&sid, &input))
                 || (event == "Interrupt" && self.is_stale_interrupt(&sid, &input))
-                || (event == "Stop" && self.stop_from_before(&sid));
+                || (event == "Stop" && self.stop_from_before(&sid))
+                || (!prompt && event != "SessionEnd" && self.stale_gen(&sid, &input));
             if !stale && !prompt && event != "SessionEnd" {
                 if self.is_unseen_turn(&sid, &input) {
                     self.unseen_turn(&sid, &input);
@@ -1499,11 +1503,12 @@ impl Engine {
             .as_ref()
             .is_some_and(|(p, _)| s.rollout.as_ref() == Some(p));
         let current = self.rc_is_on(sid) && self.sessions[sid].rec.rc_epoch == a.rc_epoch;
-        let check = if !current {
+        // A stop is of the current turn: a request of an earlier one goes back to the PC.
+        let check = if !current || !same_turn {
             AllowCheck::HandBack
         } else if stopping {
             AllowCheck::Deny(STOP_REASON.into())
-        } else if !same_turn || !fresh {
+        } else if !fresh {
             // The session moved on during the read: what was read can't vouch for it.
             AllowCheck::HandBack
         } else {
@@ -1581,7 +1586,7 @@ impl Engine {
     /// The first hook after an unsynced period tells the daemon what the agent is doing.
     fn resync_running(&mut self, sid: &str, input: &Value) {
         // A hook of an earlier turn tells nothing about the current one.
-        if self.is_stale_hook(sid, input) || self.stop_from_before(sid) {
+        if self.is_stale_hook(sid, input) || self.stale_gen(sid, input) {
             return;
         }
         let Some(s) = self.sessions.get_mut(sid) else {
@@ -1652,6 +1657,17 @@ impl Engine {
             tracing::debug!(sid, "ignored a hook from an earlier turn");
         }
         stale
+    }
+
+    /// A hook that arrived in an earlier turn generation than the current one: of an
+    /// earlier turn, unless it names the current Codex turn (which a device continued).
+    fn stale_gen(&self, sid: &str, input: &Value) -> bool {
+        self.stop_from_before(sid)
+            && !self.sessions.get(sid).is_some_and(|s| {
+                s.rec.agent == Agent::Codex
+                    && prompt_id(input).is_some()
+                    && prompt_id(input) == s.rec.turn_prompt_id
+            })
     }
 
     /// Codex input of a turn older than the current one (its hook was handled late): it
@@ -1804,6 +1820,11 @@ impl Engine {
             && s.turn_active()
             && pid.is_some()
             && pid == s.rec.turn_prompt_id;
+        if same_turn && !self.sessions[sid].rec.synced {
+            let s = self.sessions.get_mut(sid).expect("checked");
+            s.rec.synced = true;
+            self.dirty.insert(sid.to_owned());
+        }
         if !same_turn && self.drop_unsafe_codex(sid) {
             return None;
         }
@@ -2005,7 +2026,7 @@ impl Engine {
     }
 
     fn on_pre_tool(&mut self, sid: &str, input: &Value, diff: Option<String>) -> Option<Value> {
-        if self.is_stale_hook(sid, input) || self.stop_from_before(sid) {
+        if self.is_stale_hook(sid, input) || self.stale_gen(sid, input) {
             // A late hook of an earlier turn must not change the current one.
             return None;
         }
@@ -2120,7 +2141,7 @@ impl Engine {
     ) -> HookReply {
         // Of an earlier turn (or read while a newer one began): left to the PC, and no
         // stop of the newer turn answers it.
-        if self.is_stale_hook(sid, input) || self.stop_from_before(sid) {
+        if self.is_stale_hook(sid, input) || self.stale_gen(sid, input) {
             return HookReply::Done(None);
         }
         let Some(s) = self.sessions.get(sid) else {
@@ -2151,6 +2172,13 @@ impl Engine {
         let diff = diff.or_else(|| {
             (tool == "apply_patch")
                 .then(|| s_str(&tool_input, "command").map(str::to_owned))
+                .flatten()
+        });
+        // A Write whose diff couldn't be read in time (or was dropped) can't show what it
+        // replaces.
+        let diff = diff.or_else(|| {
+            (tool == "Write")
+                .then(|| s_str(&tool_input, "file_path").map(crate::diff::unavailable))
                 .flatten()
         });
         let suggestions = input
@@ -2300,8 +2328,11 @@ impl Engine {
         };
         let was_stopping = s.rec.turn == TurnState::Stopping;
         let resync = !s.rec.synced;
-        // A Stop of an earlier turn ends nothing, whether rc is on or not.
-        if self.is_stale_hook(sid, input) {
+        // A Stop of an earlier turn ends nothing, whether rc is on or not; nor does one of a
+        // turn an interrupt already ended.
+        if self.is_stale_hook(sid, input)
+            || (prompt_id(input).is_some() && prompt_id(input) == s.interrupted)
+        {
             return HookReply::Done(None);
         }
         if self.stop_from_before(sid) {
@@ -2663,6 +2694,10 @@ impl Engine {
             return;
         }
         let was_stopping = s.rec.turn == TurnState::Stopping;
+        let ended = prompt_id(input).or_else(|| s.rec.turn_prompt_id.clone());
+        if let Some(s) = self.sessions.get_mut(sid) {
+            s.interrupted = ended;
+        }
         if !self.rc_is_on(sid) {
             if was_stopping {
                 self.set_turn(sid, TurnState::Idle, None);
