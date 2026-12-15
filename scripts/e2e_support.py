@@ -217,6 +217,27 @@ def p256_verify(public_b64, message, sig_b64):
     return point is not None and point[0] % N == r
 
 
+def p256_public(secret_b64):
+    """The base64url SEC1 uncompressed public key of a base64url P-256 secret scalar."""
+    x, y = _mul(int.from_bytes(unb64(secret_b64), "big"), G)
+    return b64(b"\x04" + x.to_bytes(32, "big") + y.to_bytes(32, "big"))
+
+
+def p256_sign(secret_b64, message):
+    """ECDSA P-256 with SHA-256 by the base64url secret scalar `secret_b64`: 64 bytes r || s,
+    base64url."""
+    d = int.from_bytes(unb64(secret_b64), "big")
+    e = int.from_bytes(hashlib.sha256(message).digest(), "big")
+    while True:
+        k = int.from_bytes(os.urandom(32), "big") % N
+        if k == 0:
+            continue
+        r = _mul(k, G)[0] % N
+        s = pow(k, -1, N) * (e + r * d) % N
+        if r and s:
+            return b64(r.to_bytes(32, "big") + s.to_bytes(32, "big"))
+
+
 # ---------------------------------------------------------------- hooks
 
 

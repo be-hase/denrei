@@ -4,8 +4,9 @@
 Runs a daemon whose gateway is a fake on this machine, which plays the push gateway and
 APNs: it checks every request as the gateway does and turns it into the APNs request the
 gateway would make, which the script compares in full. The device is `rca dev-client
---device`, which signs the addresses of made-up Live Activity tokens (over bindings the fake
-issues to its key), as the app does for the tokens iOS gives it. Sessions are driven through
+--device`, which signs the addresses of made-up Live Activity tokens, as the app does for the
+tokens iOS gives it; their bindings come from the fake's `/v1/bind/child`, signed for with
+the device's key under an `ios` binding the fake issued it. Sessions are driven through
 their hooks, as Claude Code would.
 
     cargo build --manifest-path daemon/Cargo.toml
@@ -37,8 +38,10 @@ import threading
 import time
 
 sys.dont_write_bytecode = True  # no __pycache__ next to the scripts
-from e2e_support import (Daemon, Hook, b64, canonical_b64, hook, p256_verify, pair_dev_client,
-                         read_until, spawn, unb64)
+import urllib.request
+
+from e2e_support import (Daemon, Hook, b64, canonical_b64, hook, p256_public, p256_sign, p256_verify,
+                         pair_dev_client, read_until, spawn, unb64)
 
 RCA = None  # the rca binary, set by the command line
 
@@ -49,6 +52,30 @@ BINDING_LIFETIME = 400 * 86_400
 QUIET = 3
 # How long after its timestamp each push expires.
 EXPIRES_IN = 480
+# How far ahead of the clock the daemon lets an activity's push timestamps run.
+MAX_AHEAD = 10
+# The gateway's limits: the longest an APNs push is kept, and the clock difference allowed.
+MAX_EXPIRY = 600
+CLOCK_SKEW = 60
+CHALLENGE_LIFETIME = 600
+CHILD_APPS = ("ios-liveactivity", "ios-start")
+
+
+def lp(text):
+    data = text.encode()
+    return len(data).to_bytes(2, "big") + data
+
+
+def child_message(parent_sig, app, token, t):
+    """What the owner signs for a child binding (gateway/src/canonical.ts)."""
+    return b"rca-bind-child/1" + lp(parent_sig) + lp(app) + lp(token) + t.to_bytes(8, "big")
+
+
+def unix_time(o, key, where):
+    v = o.get(key)
+    if not isinstance(v, int) or isinstance(v, bool) or not 0 <= v <= 2**53 - 1:
+        raise Refused(400, f"{where}.{key}: not a Unix time")
+    return v
 
 
 class Refused(Exception):
@@ -64,8 +91,9 @@ def only_for(p, key, allowed, event):
 
 class FakeGateway:
     """The gateway and APNs in one, for Live Activity tokens: it issues the bindings itself
-    (with a made-up signature) and takes `liveactivity` push requests, checking what a real
-    gateway checks. Each accepted push is kept as the APNs request it would make."""
+    (with a made-up signature), takes child binding requests (`/v1/bind/child`) under them,
+    and takes `liveactivity` push requests, checking what a real gateway checks. Each
+    accepted push is kept as the APNs request it would make."""
 
     def __init__(self):
         self.lock = threading.Condition()
@@ -81,9 +109,12 @@ class FakeGateway:
                     if length > 8 * 1024:
                         raise Refused(413, "too large")
                     body = json.loads(self.rfile.read(length))
-                    if self.path != "/v1/push":
+                    if self.path == "/v1/push":
+                        status, answer = fake.push(body)
+                    elif self.path == "/v1/bind/child":
+                        status, answer = fake.child(body)
+                    else:
                         raise Refused(404, "not found")
-                    status, answer = fake.push(body)
                 except Refused as e:
                     status, answer = e.status, {"error": str(e)}
                 except (ValueError, KeyError, TypeError) as e:
@@ -112,20 +143,48 @@ class FakeGateway:
     def issue(self, token, app, owner):
         """A binding of `token` for `app` to `owner`, as the gateway issues a child binding."""
         t = int(time.time())
+        binding = self.make(token, app, owner, t, t + BINDING_LIFETIME)
+        return json.dumps(binding, separators=(",", ":"))
+
+    def known(self, binding):
+        with self.lock:
+            return self.bindings.get(binding["sig"]) == binding["body"]
+
+    def child(self, req):
+        """`/v1/bind/child`: a binding for a Live Activity token under the owner's `ios`
+        binding, signed for by the owner."""
+        token, app, parent, sig = req["token"], req["app"], req["parent"], req["sig"]
+        t = unix_time(req, "t", "child")
+        if app not in CHILD_APPS:
+            raise Refused(400, "child.app: not a Live Activity token")
+        if not self.known(parent):
+            raise Refused(403, "unknown binding")
+        pb = json.loads(unb64(parent["body"]))
+        now = int(time.time())
+        if pb["app"] != "ios":
+            raise Refused(403, "child.parent: not an ios binding")
+        if now >= pb["expires"]:
+            raise Refused(403, "child.parent: expired")
+        if not (t <= now + CLOCK_SKEW and now - t < CHALLENGE_LIFETIME):
+            raise Refused(403, "child.t: not fresh")
+        if not p256_verify(pb["owner"], child_message(parent["sig"], app, token, t), sig):
+            raise Refused(403, "child signature")
+        binding = self.make(token, app, pb["owner"], t, min(t + BINDING_LIFETIME, pb["expires"]))
+        return 200, {"binding": binding}
+
+    def make(self, token, app, owner, issued, expires):
         body = json.dumps({"v": 1, "token": token, "app": app, "env": ENV, "topic": TOPIC, "owner": owner,
-                           "issued": t, "expires": t + BINDING_LIFETIME}, separators=(",", ":"))
+                           "issued": issued, "expires": expires}, separators=(",", ":"))
         binding = {"body": b64(body.encode()), "sig": b64(hashlib.sha512(body.encode()).digest())}
         with self.lock:
             self.bindings[binding["sig"]] = binding["body"]
-        return json.dumps(binding, separators=(",", ":"))
+        return binding
 
     def push(self, req):
         address, request = req["address"], req["request"]
         a = json.loads(unb64(address["body"]))
         binding = a["binding"]
-        with self.lock:
-            known = self.bindings.get(binding["sig"]) == binding["body"]
-        if not known:
+        if not self.known(binding):
             raise Refused(403, "unknown binding")
         bind = json.loads(unb64(binding["body"]))
         if not p256_verify(bind["owner"], b"rca-push-address/1" + address["body"].encode(), address["sig"]):
@@ -137,9 +196,14 @@ class FakeGateway:
             raise Refused(403, "the request names another address")
         if not p256_verify(a["sender"], b"rca-push-request/1" + request["body"].encode(), request["sig"]):
             raise Refused(403, "the request's signature does not check out")
-        now = time.time()
-        if not (now < r["expires"] <= now + 600 + 60) or now >= min(a["expires"], bind["expires"]):
+        now = int(time.time())
+        unix_time(r, "expires", "request")
+        if not (now < r["expires"] <= now + MAX_EXPIRY + CLOCK_SKEW) or now >= min(a["expires"], bind["expires"]):
             raise Refused(403, "expired")
+        # Live Activity pushes go only to addresses for peers (a pairing address takes only
+        # sealed pushes).
+        if a.get("purpose") != "peer":
+            raise Refused(403, "a pairing address allows only sealed pushes")
         if r["kind"] != "liveactivity":
             raise Refused(403, f"a binding for {bind['app']} doesn't take {r['kind']} pushes")
         for key in ("from", "urgent", "alert"):
@@ -149,6 +213,10 @@ class FakeGateway:
         event = p["event"]
         if event not in ("start", "update", "end"):
             raise Refused(400, "request.payload.event: unknown")
+        unix_time(p, "timestamp", "request.payload")
+        for key in ("stale", "dismiss"):
+            if key in p:
+                unix_time(p, key, "request.payload")
         app = bind["app"]
         if app == "ios-start" and event != "start" or app == "ios-liveactivity" and event == "start" \
                 or app not in ("ios-start", "ios-liveactivity"):
@@ -181,8 +249,9 @@ class FakeGateway:
         payload = {"aps": aps}
         if len(json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode()) > 4096:
             raise Refused(413, "the APNs payload is larger than 4 KB")
-        # The gateway's expiration: the earliest of the request's, the address's and the binding's.
-        expires = min(r["expires"], a["expires"], bind["expires"])
+        # The gateway's expiration: the earliest of the request's, 600 s on, the address's and
+        # the binding's.
+        expires = min(r["expires"], now + MAX_EXPIRY, a["expires"], bind["expires"])
         apns = {"push-type": "liveactivity", "priority": priority, "topic": f"{TOPIC}.push-type.liveactivity",
                 "expires": expires, "payload": payload}
         with self.lock:
@@ -212,11 +281,33 @@ class FakeGateway:
         assert got is None, f"an unexpected push ({what}): {got}"
 
 
+class Owner:
+    """The device's side of child bindings: its `ios` binding (issued by the fake), and its
+    key to sign for Live Activity tokens under it, as the app does."""
+
+    def __init__(self, gateway, secret):
+        self.gateway, self.secret = gateway, secret
+        self.key = p256_public(secret)
+        self.parent = json.loads(gateway.issue(secrets.token_hex(32), "ios", self.key))
+
+    def bind(self, token, app="ios-liveactivity"):
+        """The binding of a token, as `/v1/bind/child` gives it: JSON text."""
+        t = int(time.time())
+        req = {"token": token, "app": app, "parent": self.parent, "t": t,
+               "sig": p256_sign(self.secret, child_message(self.parent["sig"], app, token, t))}
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        http_req = urllib.request.Request(f"{self.gateway.url}/v1/bind/child", data=json.dumps(req).encode(),
+                                          headers={"Content-Type": "application/json"}, method="POST")
+        with opener.open(http_req, timeout=10) as resp:
+            binding = json.loads(resp.read())["binding"]
+        return json.dumps(binding, separators=(",", ":"))
+
+
 def check_times(apns, before, after):
-    """The push's times: its timestamp is now, it expires 8 minutes on, and goes stale an
-    hour on."""
+    """The push's times: its timestamp is now (or a little later: each activity's pushes get
+    increasing timestamps), it expires 8 minutes on, and goes stale an hour on."""
     aps = apns["payload"]["aps"]
-    assert before <= aps["timestamp"] <= after, (aps, before, after)
+    assert before <= aps["timestamp"] <= after + MAX_AHEAD, (aps, before, after)
     assert apns["expires"] == aps["timestamp"] + EXPIRES_IN, apns
     if "stale-date" in aps:
         assert aps["stale-date"] == aps["timestamp"] + 3600, aps
@@ -269,10 +360,13 @@ def main(work):
         print(f"daemon listening on {daemon.addr}, gateway at {gateway.url}")
         env = pair_dev_client(RCA, daemon, work, "e2e-phone")
         with open(os.path.join(env["RCA_HOME"], "dev-device.json")) as f:
-            host_id = json.load(f)["host_id"]
+            identity = json.load(f)
+        host_id = identity["host_id"]
         client = Client(daemon, env)
         client.say("/owner")
         owner = client.expect(lambda l: l.startswith("owner "), "the device's key").split()[1].strip()
+        device = Owner(gateway, identity["sign_secret"])
+        assert device.key == owner, (device.key, owner)
         client.say('/prefs {"live_activity": "standard"}')
         sid = "claude:e2e-one"
         stop = rc_on(daemon, "e2e-one")
@@ -282,7 +376,7 @@ def main(work):
         # The token of an activity the device started: the state at once.
         token_a = secrets.token_hex(32)
         before = int(time.time())
-        client.say(f"/la A 1 {gateway.issue(token_a, 'ios-liveactivity', owner)}")
+        client.say(f"/la A 1 {device.bind(token_a)}")
         client.expect(lambda l: "live activity A at generation 1" in l, "the token's result")
         apns = gateway.expect(token_a, "the new token")
         t = check_times(apns, before, int(time.time()))
@@ -371,7 +465,7 @@ def main(work):
         t = check_times(apns, before, int(time.time()))
         assert apns["priority"] == 5 and aps == {
             "timestamp": t, "event": "end",
-            "content-state": content(state="ended", since=t, dir="project"),
+            "content-state": content(state="ended", since=t),
             "dismissal-date": t,
         }, apns
         gateway.expect_none("an ended activity")
@@ -380,7 +474,7 @@ def main(work):
         # A remote start: wanted, a push-to-start token, and the app in the background.
         token_start = secrets.token_hex(32)
         client.say('/prefs {"live_activity": "minimal", "live_activity_start": true}')
-        client.say(f"/address ios-start 1 {gateway.issue(token_start, 'ios-start', owner)}")
+        client.say(f"/address ios-start 1 {device.bind(token_start, 'ios-start')}")
         client.say("/bg")
         time.sleep(1)
         stop2 = rc_on(daemon, "e2e-two")
@@ -409,7 +503,7 @@ def main(work):
 
         # The started activity's token comes with the reference; the content follows.
         token_b = secrets.token_hex(32)
-        client.say(f"/la B 1 {gateway.issue(token_b, 'ios-liveactivity', owner)} {opened['id']}")
+        client.say(f"/la B 1 {device.bind(token_b)} {opened['id']}")
         client.expect(lambda l: "live activity B at generation 1" in l, "the started token's result")
         apns = gateway.expect(token_b, "the started activity's token")
         cs = apns["payload"]["aps"]["content-state"]
@@ -419,14 +513,14 @@ def main(work):
 
         # Ended on the device: no token brings it back, a newer one included.
         client.say("/la-end B")
-        client.say(f"/la B 2 {gateway.issue(secrets.token_hex(32), 'ios-liveactivity', owner)}")
+        client.say(f"/la B 2 {device.bind(secrets.token_hex(32))}")
         client.expect(lambda l: "error (ended)" in l, "the refusal of an ended activity's token")
         gateway.expect_none("an activity ended on the device")
         print("ok: an activity ended on the device stays ended")
 
         # Revoking the device ends its activities.
         token_c = secrets.token_hex(32)
-        client.say(f"/la C 1 {gateway.issue(token_c, 'ios-liveactivity', owner)}")
+        client.say(f"/la C 1 {device.bind(token_c)}")
         client.expect(lambda l: "live activity C at generation 1" in l, "another activity's token")
         assert gateway.expect(token_c, "another activity")["payload"]["aps"]["event"] == "update"
         r = daemon.run(["devices", "revoke", "e2e-phone"])
