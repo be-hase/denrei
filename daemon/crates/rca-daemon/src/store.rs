@@ -25,6 +25,24 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0012_attachments_shown.sql"),
 ];
 
+/// The index of migration 0012, which adds `attachments.shown`.
+const SHOWN_MIGRATION: usize = 11;
+const SHOWN_BACKFILL: &str = "UPDATE attachments SET shown = 1 WHERE kind = 'agent'
+   OR EXISTS (SELECT 1 FROM events e WHERE e.session_id = attachments.session_id
+              AND e.kind IN ('message.user', 'tool.finished')
+              AND e.body_json LIKE '%\"' || attachments.id || '\"%')";
+
+fn has_column(conn: &rusqlite::Connection, table: &str, column: &str) -> rusqlite::Result<bool> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let names = stmt.query_map([], |r| r.get::<_, String>(1))?;
+    for name in names {
+        if name? == column {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// `meta` key of [`Store::session_floor`].
 const SESSION_FLOOR: &str = "session_floor";
 
@@ -270,7 +288,15 @@ impl Store {
         }
         for (i, sql) in MIGRATIONS.iter().enumerate().skip(version) {
             let tx = conn.unchecked_transaction()?;
-            tx.execute_batch(sql)?;
+            if i == SHOWN_MIGRATION {
+                if !has_column(&tx, "attachments", "shown")? {
+                    tx.execute_batch(sql)?;
+                }
+                // Attachments that events already name.
+                tx.execute_batch(SHOWN_BACKFILL)?;
+            } else {
+                tx.execute_batch(sql)?;
+            }
             tx.pragma_update(None, "user_version", (i + 1) as i64)?;
             tx.commit()?;
         }
@@ -1394,5 +1420,68 @@ mod tests {
         store.purge_session("claude:1").unwrap();
         assert!(store.alerts_shown().unwrap().is_empty());
         assert_eq!(store.session_floor().unwrap(), 3);
+    }
+}
+
+#[cfg(test)]
+mod shown_tests {
+    use super::*;
+
+    /// A database at schema 11, with `shown` already there or not.
+    fn at_schema_11(path: &Path, with_shown: bool) {
+        let conn = Connection::open(path).unwrap();
+        for sql in &MIGRATIONS[..11] {
+            conn.execute_batch(sql).unwrap();
+        }
+        if with_shown {
+            conn.execute_batch(MIGRATIONS[11]).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 11).unwrap();
+        for (id, kind, session) in [
+            ("named", "upload", Some("claude:s")),
+            ("queued", "upload", Some("claude:s")),
+            ("unused", "upload", None),
+            ("agent", "agent", Some("claude:s")),
+        ] {
+            conn.execute(
+                "INSERT INTO attachments (id, kind, session_id, file, mime, bytes, sha256, received,
+                   state, created_at, touched_at)
+                 VALUES (?1, ?2, ?3, ?1, 'image/png', 1, '', 1, 'ready', 0, 0)",
+                params![id, kind, session],
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO events (session_id, seq, kind, body_json, created_at)
+             VALUES ('claude:s', 1, 'message.user', '{\"attachments\":[{\"id\":\"named\"}]}', 0)",
+            [],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn attachments_named_by_events_are_shown_after_the_upgrade() {
+        for with_shown in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("rca.db");
+            at_schema_11(&path, with_shown);
+            let store = Store::open(&path).unwrap();
+            let shown: Vec<(String, bool)> = store
+                .load_attachments()
+                .unwrap()
+                .into_iter()
+                .map(|a| (a.id, a.shown))
+                .collect();
+            assert_eq!(
+                shown,
+                [
+                    ("named".to_owned(), true),
+                    ("queued".to_owned(), false),
+                    ("unused".to_owned(), false),
+                    ("agent".to_owned(), true)
+                ],
+                "{with_shown}"
+            );
+        }
     }
 }

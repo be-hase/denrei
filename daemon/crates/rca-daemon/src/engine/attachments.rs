@@ -184,8 +184,8 @@ impl Engine {
         if !attach::is_sha256(sha256) {
             return CommandResult::err(id, "bad_request", "sha256 is 64 lowercase hex digits");
         }
-        if self.attachments_dir.is_none() {
-            return CommandResult::err(id, "storage", "the rca daemon can't store attachments");
+        if self.attachments_dir.is_none() || !self.storing() {
+            return storage(id);
         }
         let now = now_ms();
         // The same upload again (after a reconnect): resumed.
@@ -278,6 +278,9 @@ impl Engine {
                 "a chunk holds 1 to 131072 bytes",
             ));
         }
+        if !self.storing() {
+            return Err(storage(id));
+        }
         let a = self.own_upload(owner, id, attachment_id)?;
         let (bytes, received) = (a.rec.bytes, a.rec.received);
         let busy = a.busy;
@@ -341,7 +344,7 @@ impl Engine {
         let received = a.rec.received;
         self.put_attachment(&plan.id);
         self.commit();
-        if self.store_failed {
+        if !self.storing() {
             return storage(id);
         }
         ok_data(id, json!({"received": received}))
@@ -358,6 +361,9 @@ impl Engine {
         let CommandOp::AttachEnd { attachment_id } = &cmd.op else {
             return Err(CommandResult::err(id, "bad_request", "not attach.end"));
         };
+        if !self.storing() {
+            return Err(storage(id));
+        }
         let a = self.own_upload(owner, id, attachment_id)?;
         if a.rec.state == "ready" {
             let r = ok_data(id, json!({"attachment": Self::attachment_ref(&a.rec)}));
@@ -444,7 +450,7 @@ impl Engine {
             }
         };
         self.commit();
-        if self.store_failed {
+        if !self.storing() {
             return storage(id);
         }
         r
@@ -462,6 +468,9 @@ impl Engine {
         else {
             return Err(CommandResult::err(id, "bad_request", "not attach.get"));
         };
+        if !self.storing() {
+            return Err(storage(id));
+        }
         let not_found = || CommandResult::err(id, "not_found", "unknown attachment");
         let a = self.attachments.get(attachment_id).ok_or_else(not_found)?;
         // A session's events name it, or it is the device's own.
@@ -590,7 +599,14 @@ impl Engine {
         if let Some(a) = self.attachments.get_mut(aid) {
             a.rec.touched_at = now_ms();
             self.put_attachment(aid);
+            self.commit();
         }
+    }
+
+    /// Whether what changes is still written (not shutting down, the database working):
+    /// attachment commands are refused otherwise, and no file is removed for them.
+    fn storing(&self) -> bool {
+        !self.stopped && !self.store_failed
     }
 
     /// The block that lists an instruction's images for the agent (empty without any).

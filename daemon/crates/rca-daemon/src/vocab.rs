@@ -25,40 +25,43 @@ const GIT_OUTPUT: usize = 8 * 1024 * 1024;
 pub async fn terms(dir: Option<&Path>, diffs: &[String], diffs_cut: bool) -> (Vec<String>, bool) {
     let mut out = Terms::default();
     let mut partial = diffs_cut;
-    let mut timed_out = |r: &Result<(String, bool), Failed>| {
-        partial |= matches!(r, Err(Failed::Time)) || matches!(r, Ok((_, true)));
+    // A Git command that ran out of time or output.
+    let cut = |r: &Result<(String, bool), Failed>| {
+        matches!(r, Err(Failed::Time)) || matches!(r, Ok((_, true)))
     };
     let tracked = match dir {
         Some(dir) => {
             let inside = git(dir, &["rev-parse", "--is-inside-work-tree"]).await;
-            timed_out(&inside);
-            let inside = matches!(&inside, Ok((text, _)) if text.trim() == "true");
-            // The branch, also before the first commit; none when detached.
-            let current = git(dir, &["symbolic-ref", "--short", "-q", "HEAD"]).await;
-            timed_out(&current);
-            if let Ok((text, _)) = &current {
-                out.push(text.trim());
-            }
-            let branches = git(
-                dir,
-                &[
-                    "for-each-ref",
-                    "--sort=-committerdate",
-                    "--count=50",
-                    "--format=%(refname:short)",
-                    "refs/heads/",
-                ],
-            )
-            .await;
-            timed_out(&branches);
-            if let Ok((text, _)) = &branches {
-                for b in text.lines().take(MAX_BRANCHES) {
-                    out.push(b);
+            partial |= cut(&inside);
+            if matches!(&inside, Ok((text, _)) if text.trim() == "true") {
+                // The branch, also before the first commit; none when detached.
+                let current = git(dir, &["symbolic-ref", "--short", "-q", "HEAD"]).await;
+                partial |= cut(&current);
+                if let Ok((text, _)) = &current {
+                    out.push(text.trim());
                 }
-            }
-            if inside {
+                // One more than is taken, to tell whether there were more.
+                let count = format!("--count={}", MAX_BRANCHES + 1);
+                let branches = git(
+                    dir,
+                    &[
+                        "for-each-ref",
+                        "--sort=-committerdate",
+                        &count,
+                        "--format=%(refname:short)",
+                        "refs/heads/",
+                    ],
+                )
+                .await;
+                partial |= cut(&branches);
+                if let Ok((text, _)) = &branches {
+                    partial |= text.lines().count() > MAX_BRANCHES;
+                    for b in text.lines().take(MAX_BRANCHES) {
+                        out.push(b);
+                    }
+                }
                 let files = git(dir, &["ls-files", "-z"]).await;
-                timed_out(&files);
+                partial |= cut(&files);
                 files.ok().map(|(text, _)| text)
             } else {
                 None
@@ -66,12 +69,14 @@ pub async fn terms(dir: Option<&Path>, diffs: &[String], diffs_cut: bool) -> (Ve
         }
         None => None,
     };
-    for id in identifiers(diffs) {
+    let (ids, more) = identifiers(diffs);
+    partial |= more;
+    for id in ids {
         out.push(&id);
     }
     if let Some(text) = tracked {
         for name in file_names(&text) {
-            if out.full() {
+            if out.full() && !out.seen.contains(&name) {
                 partial = true;
                 break;
             }
@@ -159,8 +164,8 @@ async fn git(dir: &Path, args: &[&str]) -> Result<(String, bool), Failed> {
 }
 
 /// Identifier-like words of the changed lines of `diffs` (with an underscore, or both cases),
-/// most frequent first.
-pub fn identifiers(diffs: &[String]) -> Vec<String> {
+/// most frequent first, and whether there were more than are taken.
+pub fn identifiers(diffs: &[String]) -> (Vec<String>, bool) {
     let mut count: HashMap<&str, (usize, usize)> = HashMap::new();
     let mut order = 0;
     for diff in diffs {
@@ -181,10 +186,13 @@ pub fn identifiers(diffs: &[String]) -> Vec<String> {
     }
     let mut list: Vec<(&str, (usize, usize))> = count.into_iter().collect();
     list.sort_by(|a, b| b.1.0.cmp(&a.1.0).then(a.1.1.cmp(&b.1.1)));
-    list.into_iter()
+    let more = list.len() > MAX_IDENTIFIERS;
+    let ids = list
+        .into_iter()
         .take(MAX_IDENTIFIERS)
         .map(|(w, _)| w.to_owned())
-        .collect()
+        .collect();
+    (ids, more)
 }
 
 fn words(text: &str) -> impl Iterator<Item = &str> {
@@ -227,7 +235,8 @@ mod tests {
     #[test]
     fn identifiers_from_diffs() {
         let diff = "--- a/x.rs\n+++ b/x.rs\n@@ -1 +1 @@\n-let old_name = HostConnection::new();\n+let new_name = HostConnection::new([REDACTED]);\n context_word stays out\n".to_owned();
-        let ids = identifiers(&[diff]);
+        let (ids, more) = identifiers(&[diff]);
+        assert!(!more);
         assert_eq!(ids[0], "HostConnection");
         assert!(ids.contains(&"old_name".to_owned()) && ids.contains(&"new_name".to_owned()));
         assert!(
