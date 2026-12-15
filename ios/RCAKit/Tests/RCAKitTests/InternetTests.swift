@@ -374,6 +374,35 @@ final class Offers: Sendable {
         #expect(offers.count.withLock { $0 } == 2 && rtc.attempts.withLock { $0.count } == 1)
     }
 
+    @Test func aRetryAfterOnAPostStillOnItsWayWhenTheAnswerCameCounts() async throws {
+        let (rtc, offers) = (FakeRtc(ice: ice), Offers(answers: [nil, .rateLimited(retryAfter: 600)], hang: true))
+        defer { offers.release() }
+        let path = InternetPath(rtc: rtc, timing: timing(noAnswer: .milliseconds(100), resend: .seconds(10)), post: offers.post)
+        let host = try pairedHost()
+        let keys = deviceKeys.deviceKeys
+        let connected = Task { try await path.connect(to: host, keys: keys, hello: Hello(app: .init(version: "t"))) }
+        let attempt = try Base64URL.decode(try open(try await offers.bodies.next())["attempt"] as! String)
+        offers.release(0)
+        _ = try await offers.bodies.next()  // the resend, whose answer is late
+        #expect(path.answers.deliver(.rtcAnswer(attempt: attempt, ice: ice), from: host.id))
+        let fake = try await rtc.begun.next()
+        while fake.applied.withLock({ $0 }) == nil { try await Task.sleep(for: .milliseconds(5)) }
+        fake.open.append("pair")
+        try await serve(fake.wire)
+        try await connected.value.session.close()
+        // The gateway answers the resend with 429 after the channel opened: it still holds
+        // the next offer back.
+        offers.release(1)
+        try await Task.sleep(for: .milliseconds(100))
+        let next = await Task { try await path.connect(to: host, keys: keys, hello: Hello(app: .init(version: "t"))) }.result
+        guard case .failure(let error as ConnectionError) = next else {
+            Issue.record("connected")
+            return
+        }
+        #expect((error.retryAfter ?? 0) > 590)
+        #expect(offers.count.withLock { $0 } == 2)
+    }
+
     @Test func failingPostsBackOff() async throws {
         let failures = [GatewayError?](repeating: .refused(status: 502, message: ""), count: 20)
         let (rtc, offers) = (FakeRtc(ice: ice), Offers(answers: failures))
@@ -584,6 +613,49 @@ final class Offers: Sendable {
         offers.release(0)
         try await Task.sleep(for: .milliseconds(500))
         #expect(offers.count.withLock { $0 } == 2)
+    }
+
+    @Test func aCallThatGaveUpLeavesTheAttemptToTheCallThatResumedIt() async throws {
+        let ticket = Data((0..<32).map { _ in UInt8.random(in: 0...255) })
+        let link = try pairingLink(ticket: ticket)
+        let (rtc, offers) = (FakeRtc(ice: ice), Offers())
+        let path = InternetPath(rtc: rtc, timing: timing(), post: offers.post)
+        let reply = Signed(body: "e30", sig: "AAAA")
+        let keys = deviceKeys.deviceKeys
+        let sender = PushBytes.pairPushKey(ticket: ticket).publicKey
+        let first = Task { try await path.pair(link, keys: keys, name: "phone", model: "t", reply: reply) }
+        let offer = try open(try await offers.bodies.next(), signer: sender)
+        // The first call, given up, has kept its attempt; before it settles, a second call
+        // takes the attempt over and sends it again.
+        let second = Mutex<Task<Pairing, any Error>?>(nil)
+        let resent = Inbox<Void>()
+        path.settlingForTests.withLock {
+            $0 = {
+                second.withLock { $0 = Task { try await path.pair(link, keys: keys, name: "phone", model: "t", reply: reply) } }
+                // The first call is cancelled: the wait for the resend runs apart from it.
+                await Task { _ = try? await offers.bodies.next() }.value
+                resent.append(())
+            }
+        }
+        first.cancel()
+        _ = await first.result
+        try await resent.next()
+        // The first call left the ticket alone: the second, given up in turn, keeps the
+        // attempt, and a third resumes it.
+        let resumed = try #require(second.withLock { $0 })
+        resumed.cancel()
+        _ = await resumed.result
+        let ended = Mutex(false)
+        let third = Task {
+            defer { ended.withLock { $0 = true } }
+            return try await path.pair(link, keys: keys, name: "phone", model: "t", reply: reply)
+        }
+        defer { third.cancel() }
+        while offers.count.withLock({ $0 }) < 3, !ended.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(!ended.withLock { $0 }, "the third call was refused")
+        let again = try open(try await offers.bodies.next(), signer: sender)
+        #expect(again["attempt"] as? String == offer["attempt"] as? String)
+        #expect(rtc.attempts.withLock { $0.count } == 1)
     }
 
     @Test func aTicketTakenWhileThePairingRunsLeavesNothingKept() async throws {

@@ -287,6 +287,10 @@ public final class InternetPath: Sendable {
     /// The pairing tickets' state, changed in one step each, so a ticket taken while an
     /// attempt is being kept can't leave it open.
     private let tickets = Mutex(Tickets())
+    /// Counts the calls of `pair`, which hold a pairing attempt by their number.
+    private let calls = Mutex<UInt64>(0)
+    /// Runs once, in a failed `pair` call before it settles its ticket: for tests.
+    let settlingForTests = Mutex<(@Sendable () async -> Void)?>(nil)
 
     /// Pairs over the internet path: a `pair.offer` with the link's pairing address, then the
     /// pairing handshake and request on the data channel. `reply` is this device's push
@@ -307,6 +311,11 @@ public final class InternetPath: Sendable {
             case none
         }
         let usable = timing.minimumLeft + .seconds(1)
+        // This call's token: only the call that holds an attempt settles its ticket.
+        let me = calls.withLock { c in
+            c += 1
+            return c
+        }
         let found = tickets.withLock { t -> Found in
             if let why = t.spent[ticket] { return .spent(why) }
             guard let kept = t.kept.removeValue(forKey: ticket) else { return .none }
@@ -315,6 +324,7 @@ public final class InternetPath: Sendable {
                 kept.close(.closed)
                 return .spent(.sent)
             }
+            kept.hold(me)
             return .kept(kept)
         }
         let pending: PendingAttempt
@@ -326,6 +336,7 @@ public final class InternetPath: Sendable {
         case .none:
             try checkQuiet(link.hostKey)
             pending = try await start(hostKey: link.hostKey, mode: .pairing)
+            pending.hold(me)
         }
         let outcome: Outcome<Pairing>
         do throws(ConnectionError) {
@@ -352,8 +363,11 @@ public final class InternetPath: Sendable {
         } catch {
             // Given up after the answer was applied: that connection is gone with it.
             let why: Spent = pending.wasAnswered && Task.isCancelled ? .interrupted : .sent
+            if let settling = settlingForTests.withLock({ $0.take() }) { await settling() }
             tickets.withLock { t in
-                if pending.wasOffered, t.kept[ticket] !== pending { t.spend(ticket, why) }
+                // Kept for a later call, or taken over by one meanwhile: that call settles it.
+                guard pending.wasOffered, t.kept[ticket] !== pending, pending.isHeld(by: me) else { return }
+                t.spend(ticket, why)
             }
             throw error
         }
@@ -466,6 +480,8 @@ public final class InternetPath: Sendable {
             var answered = false
             var closed = false
             var token: UInt64 = 0
+            /// The `pair` call that holds the attempt.
+            var holder: UInt64 = 0
         }
         private let state = Mutex(State())
 
@@ -488,6 +504,10 @@ public final class InternetPath: Sendable {
 
         var wasOffered: Bool { state.withLock { $0.offered } }
         var wasAnswered: Bool { state.withLock { $0.answered } }
+
+        /// The `pair` call numbered `call` holds the attempt now.
+        func hold(_ call: UInt64) { state.withLock { $0.holder = call } }
+        func isHeld(by call: UInt64) -> Bool { state.withLock { $0.holder == call } }
 
         /// A token for a POST or a wait, unique over the attempt's life (also across a
         /// resumed pairing), so their events can't be taken for another's.
@@ -579,8 +599,9 @@ public final class InternetPath: Sendable {
             /// After a failed POST that may have gone out: 2 s, doubling, up to the resend
             /// interval.
             var failureDelay: Duration = .seconds(2)
+            // A POST still on its way when the wait ends finishes on its own: its outcome
+            // (a `Retry-After`, a gone address) still counts for the host.
             var posting: (token: UInt64, task: Task<Void, Never>)?
-            defer { posting?.task.cancel() }
             var mayHaveGone = pending.wasOffered
             var lastFailure: ConnectionError?
             var told = false
@@ -604,11 +625,15 @@ public final class InternetPath: Sendable {
                         pending.markOffered()
                         let events = pending.events
                         let token = pending.nextToken()
-                        posting = (token, Task { [post] in
+                        let host = pending.hostKey
+                        posting = (token, Task { [post, weak self] in
                             do throws(GatewayError) {
                                 try await post(body)
                                 events.append(.posted(token, nil))
                             } catch {
+                                // Kept for the host at once, whether or not the attempt still
+                                // waits for this POST.
+                                if case .rateLimited(let after) = error { self?.holdOffers(to: host, for: after) }
                                 events.append(.posted(token, error))
                             }
                         })
@@ -646,7 +671,6 @@ public final class InternetPath: Sendable {
                     case .gone:
                         throw failure
                     case .notSent(let retryAfter):
-                        holdOffers(to: pending.hostKey, for: retryAfter)
                         let at = after + .seconds(Int64(clamping: retryAfter))
                         // Nothing went out, and nothing can before the deadline.
                         if !mayHaveGone, at >= pending.openBy - timing.minimumLeft { throw failure }
