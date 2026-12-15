@@ -22,7 +22,7 @@ daemon PushSender ──(HTTPS, signed request)──▶ push gateway ──(HTT
 | Connected / disconnected | rc on / rc off / closed | `alert`, 5 (off by default) | `conn:<s>` |
 | Problem | Unknown delivery, failed launch, unsafe mode turned rc off | `alert`, 10 | `warn:<s>` |
 | Refresh | Silent nudge to update widgets | `background`, 5 | — |
-| Live Activity | State changes of a tracked session | `liveactivity`, 5 (10 for "needs you") | — |
+| Live Activity | State changes of a tracked session ([below](#live-activities)) | `liveactivity`, 5 (10 for "needs you" and for push-to-start) | — |
 
 `<s>` is the first 16 bytes of SHA-256 over the host id (its lowercase base32 text, [06-security](06-security.md)) followed by the session id (UTF-8), in base32 (RFC 4648 alphabet, lowercase, no padding: 26 characters), so collapse ids stay short and don't reveal the session. It is also the alert's `thread-id`. During quiet hours, alerts use the interruption level `passive`.
 
@@ -96,31 +96,103 @@ Fields an app doesn't know are ignored. An alert that doesn't fit the push ([bel
 
 ## Live Activities
 
-The purpose is a glanceable status of the sessions you care about, on the lock screen and in the Dynamic Island.
+The purpose is a glanceable status of the sessions you care about, on the lock screen and in the Dynamic Island. There is one activity per session and device: a device tracks each session it cares about on its own.
 
-- **Start**: automatically when the user sends an instruction or launches a session from the device, or by hand from a session ("Track on lock screen"). When the app isn't running, the daemon can start one with push-to-start for a session that newly needs attention, if the user enabled it.
-- **Content** (plaintext, because Live Activity updates can't be decrypted by an extension) ([ADR-0008](../adr/0008-minimal-live-activity-content.md)):
+### Lifecycle
 
-  | Detail level | Shown |
-  | --- | --- |
-  | Minimal (default) | The agent icon, the session **label** (user-chosen; default "Session 1", "Session 2" …), the state (running, needs you, idle, stopped), time in state |
-  | Standard | Minimal, plus the directory name and the name of the tool currently running (e.g. "Bash") |
+- **Start by the app**: when the user sends an instruction or launches a session from the device, or by hand from a session ("Track on lock screen"), for a session that is rc on. The app starts the activity itself (with its own first content, from what its channel shows) and asks for an update token. It then sends the token's address to the host (`liveactivity.token`, below). Until the host has it, the activity shows what the app gave it.
+- **Start by the daemon (push-to-start)**: when a session that the device doesn't track becomes **needs you** (below), if the device turned it on (`live_activity_start`), its live activity level isn't `off`, it has an `ios-start` address for this host, no channel of it is in the foreground (an app in the foreground starts its own), and the device's local time isn't in its quiet hours. At most one per session and device an hour, and at most 4 per device an hour. Until its token arrives, the device counts as tracking the session, so it isn't started twice.
+- **States**, from the session as the daemon sees it, while it is rc on:
 
-  Command text, file paths and replies are never put in a Live Activity.
-- **Buttons** (App Intents run by the widget extension): **Stop** while running, and **Open** to go to the session. A button acts on the host, session and turn that the app recorded when it started or last verified the activity, never on what a Live Activity push says.
-- **Tokens.** Each activity has its own update token, and the app has one push-to-start token. The app gets a binding and an address for each and sends them to the host that the activity is about: the push-to-start address at pairing and when it changes, an activity's address when the activity starts and whenever iOS issues a new one.
-- **Remote start.** A push-to-start carries, in its attributes, a reference the host signed (host, session, activity reference, time). When iOS starts the activity and hands the app its update token in the background, the app checks the reference, gets a binding and sends `liveactivity.token` as a sealed one-shot message to the Mac app ([05-protocol](05-protocol.md#sealed-one-shot-messages)), retrying until the daemon acknowledges the activity and token generation. Until then the daemon can't update the activity, which ends on its own after its stale date.
-- **Updates** come from the daemon through the gateway as `liveactivity` pushes with the event `start`, `update` or `end`. Updates are coalesced: at most one per 15 s while running, and state changes right away. "Needs you" uses priority 10, and everything else priority 5, to stay within iOS's update budget.
-- **End**: when the session goes idle with nothing pending for 30 minutes, closes, or goes rc off, or by hand. iOS ends activities after 8 hours anyway.
+  | State | When | Since |
+  | --- | --- | --- |
+  | `running` | A turn is running (or stopping) and no approval waits on devices | The turn started, or the last approval was resolved |
+  | `needs_you` | An approval request waits on devices (`approval.requested`, until `approval.resolved`) | The request |
+  | `idle` | No turn is running | The turn ended (or rc on, for a session that hadn't run one) |
+  | `ended` | Only in the `end` event (below) | When it ended |
+
+- **End**: the daemon sends `end` when the session goes rc off or closes, when it has been `idle` for 30 minutes with no approval waiting and nothing queued for it, when the device's `live_activity` preference becomes `off`, and when the device is revoked (below). The user can end an activity by hand in the app or on the lock screen; the app then sends `liveactivity.end` and the daemon forgets it. iOS ends every activity after 8 hours: the daemon forgets one 8 hours after it learned of it, without a push.
+- An activity's session never changes. A second activity of a device for a session replaces the first: the daemon ends the first. A device has at most 16 activities on a host.
+
+### Content
+
+Plaintext, because Live Activity updates can't be decrypted by an extension ([ADR-0008](../adr/0008-minimal-live-activity-content.md)), and set per device by its `live_activity` preference:
+
+| Detail level | Shown |
+| --- | --- |
+| `minimal` (default) | The agent, the session's **label** (user-chosen; without one, the app shows its own neutral name, such as "Session 1"), the state and the time in it, and while a turn runs, how long it has run |
+| `standard` | Minimal, plus the directory name and the name of the tool currently running (e.g. "Bash") |
+| `off` | No Live Activities: the app starts none, and the daemon sends none (and ends the device's activities) |
+
+Command text, file paths, prompts and replies are never put in a Live Activity. The content state (`ContentState` of the activity type `RCAActivityAttributes`) is a JSON object with plain integers for times (Unix seconds, so that ActivityKit's default decoding reads them; not `Date`):
+
+```json
+{"v": 1, "agent": "claude", "label": "Session 1", "state": "running", "since": 1765700040,
+ "started": 1765700000, "gen": 12, "dir": "my-repo", "tool": "Bash"}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `v` | 1 |
+| `agent` | `claude` or `codex` |
+| `label` | The session's label, masked, at most 40 characters; absent when the session has none |
+| `state` | `running`, `needs_you`, `idle` or `ended` |
+| `since` | When the session entered `state` (for `ended`, when it ended) |
+| `started`, `gen` | While a turn runs (`running`, `needs_you`): when it started, and its generation (`turn.updated`'s `gen`). **Stop** sends `gen` |
+| `dir` | `standard` only: the last component of the session's directory, masked, at most 40 characters |
+| `tool` | `standard` only, while `running`: the name of the tool running (the last one started), masked, at most 40 characters |
+
+Labels, directory names and tool names are masked like everything else that leaves the daemon ([06-security](06-security.md#masking)). An app that doesn't know a field ignores it.
+
+### Attributes
+
+The attributes (`RCAActivityAttributes`, fixed for the activity's life) are `{"host": "<host_id>", "ref": "<base64url>"}`. An activity the app starts has its own record of host and session, and an empty `ref`. One the daemon starts has the host's id and a sealed **reference** in `ref`: a sealed message from the host to the device ([06-security](06-security.md#sealed-messages)) whose plaintext is `{"t": "liveactivity.start", "id": "<16 bytes, base64url>", "s": "<session>", "at": <Unix seconds>}`. The app opens it when iOS hands it the activity's update token, takes host and session from it, and accepts it only within an hour of `at`; otherwise (or if it doesn't open) it ends the activity. The daemon keeps the reference for an hour too, and accepts the activity's `liveactivity.token` only with its `id` as `ref`, from that device and for that session.
+
+### Buttons
+
+App Intents run by the widget extension: **Stop** while `running` or `needs_you`, and **Open** to go to the session. A button acts on the host and session that the app recorded when it started or verified the activity (from its own record, or the opened reference), never on what a Live Activity push says. Stop sends `turn.stop` with the content state's `gen` as a sealed one-shot message ([05-protocol](05-protocol.md#sealed-one-shot-messages)): the `gen` comes from a push the app can't verify, but a wrong one only makes the daemon refuse the stop (it stops only the turn it names, and only in that session). Open opens the app at the session. There is no approve or deny on a Live Activity.
+
+### Tokens
+
+Each activity has its own update token, and the app has one push-to-start token. The app binds each at the gateway as a child of its `ios` binding ([04-transport](04-transport.md#bindings)) and gives the host a push address for it:
+
+- the push-to-start address (slot `ios-start`) at pairing and in `push.addresses` when it changes, as the app's own;
+- an activity's address with `liveactivity.token` ([05-protocol](05-protocol.md#commands-device--daemon)) when the activity starts and whenever iOS issues it a new token. Its slot is `liveactivity:<activity id>`, with its own `gen`: the daemon keeps the highest and ignores older ones. The app sends it over a channel when it has one, and otherwise as a sealed one-shot message; the daemon acknowledges a sealed one with `address.ack` for that slot as a quiet push. The app retries until it has the acknowledgement of the activity and generation. For an activity the daemon started, the message carries `ref` (the reference's `id`).
+
+When the daemon accepts a new token, it sends the activity's current content right away.
+
+### Pushes
+
+The daemon sends `liveactivity` pushes through the gateway ([04-transport](04-transport.md#requests)):
+
+| | `start` | `update` | `end` |
+| --- | --- | --- | --- |
+| To | The device's `ios-start` address | The activity's address | The activity's address |
+| `content-state` | As above | As above | As above, `state` `ended` |
+| Priority | 10 | 10 for a change into `needs_you` (at most 6 an hour per activity; then 5); otherwise 5 | 5 |
+| `stale-date` | 1 hour after the push | 1 hour after the push | — |
+| `relevance-score` | 100 | `needs_you` 100, `running` 75, `idle` 25 | — |
+| `dismissal-date` | — | — | The push's own time: the activity leaves the lock screen at once |
+| Also | `attributes-type` `RCAActivityAttributes`, `attributes`, `input-push-token`, and an `alert`: title the agent ("Claude", "Codex"), body "<label> needs you" (or "A session needs you" without a label) | | |
+
+- `timestamp` is the time the content was made (Unix seconds); ActivityKit ignores an update older than the one it shows, so pushes that arrive out of order can't roll it back.
+- **Coalescing.** A change of `state` is sent right away. Other changes (the tool, the label, the directory) are sent at most once per 15 s per activity, the latest content then. While nothing changes, a `running` or `needs_you` activity gets the same content again 40 minutes after its last push, so it doesn't go stale while the turn is still going. The time in a state is drawn by the widget from `since`; it never needs a push.
+- An `update` the gateway couldn't be reached for is tried again after 5, 10, 20, 40 and 60 s while it is still the activity's latest content. A `429` holds pushes to that address (or the `ios-start` address) until `Retry-After`, keeping the activity's latest content. A `410` for an activity's address forgets the activity, and one for the `ios-start` address stops remote starts until the device sends a newer one. Each push expires after 10 minutes. After a restart, the daemon compares each activity's content with the last it pushed and sends what changed.
+- Priority 10 is used only to make "needs you" show at once; everything else uses 5, which iOS delivers within its budget ([Q12](../open-questions.md)).
+
+### Withdrawal
+
+When the device is revoked, the daemon sends `end` to each of its activities once, with the addresses it held, and forgets them; nothing is retried. An `end` that can't be sent otherwise leaves the activity to go stale after its `stale-date` and end after 8 hours.
 
 ## Quiet hours and preferences
 
-- Per device and per kind: on or off. Quiet hours turn alerts into passive notifications (no sound) instead of dropping them.
+- Per device and per kind: on or off. Quiet hours turn alerts into passive notifications (no sound) instead of dropping them. They don't change Live Activity updates, which make no sound, but the daemon starts no Live Activity (push-to-start) during them.
 - Preferences are stored on the daemon (`push.prefs`, [05-protocol](05-protocol.md#commands-device--daemon)), so they apply even when the app hasn't run for a while. The app sends them over a channel when the user changes them, and when its UTC offset has changed since it last sent them. The daemon answers with the preferences it stored.
 
 ```json
 {"approval": true, "question": true, "turn": "device", "connection": false, "problem": true,
- "quiet": {"start": 1320, "end": 420, "utc_offset": 32400}, "live_activity": "minimal"}
+ "quiet": {"start": 1320, "end": 420, "utc_offset": 32400}, "live_activity": "minimal",
+ "live_activity_start": false}
 ```
 
 | Field | Values (default) |
@@ -128,7 +200,8 @@ The purpose is a glanceable status of the sessions you care about, on the lock s
 | `approval`, `question`, `connection`, `problem` | Booleans (`true`, `true`, `false`, `true`) |
 | `turn` | `off`, `device` (turns started from a device) or `all` (`device`) |
 | `quiet` | Absent or `null` for none. `start` and `end` are minutes after local midnight (0 to 1439); the window runs from `start` up to `end` and wraps past midnight when `start > end`; equal values mean none. `utc_offset` is the device's offset from UTC in seconds (−50400 to 50400), which the daemon uses to find the device's local time |
-| `live_activity` | `minimal` or `standard` (`minimal`); used from M11 |
+| `live_activity` | `off`, `minimal` or `standard` (`minimal`): the detail of the device's Live Activities ([Live Activities](#live-activities)) |
+| `live_activity_start` | Boolean (`false`): whether the daemon may start a Live Activity for a session that needs you (push-to-start) |
 
 A field that is missing takes its default, and a field with a value outside these is refused (`bad_request`) without storing anything. A device that never sent preferences gets the defaults.
 

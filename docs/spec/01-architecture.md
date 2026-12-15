@@ -240,6 +240,27 @@ CREATE TABLE commands_seen (
   seen_at       INTEGER NOT NULL
 );
 
+-- Live Activities the daemon updates, at most one per device and session (08-notifications)
+CREATE TABLE live_activities (
+  device_id     TEXT NOT NULL,
+  activity      TEXT NOT NULL,           -- the ActivityKit activity id
+  session_id    TEXT NOT NULL,
+  address       TEXT,                    -- push address of its update token; NULL once ended or after a 410
+  gen           INTEGER NOT NULL,        -- the highest address generation seen (slot liveactivity:<activity>)
+  sent_json     TEXT,                    -- the last content pushed, and when
+  created_at    INTEGER NOT NULL,        -- when the daemon learned of it; forgotten 8 hours later
+  PRIMARY KEY (device_id, activity)
+);
+
+-- Live Activities the daemon started by push-to-start, until their token arrives (an hour at most)
+CREATE TABLE live_activity_starts (
+  device_id     TEXT NOT NULL,
+  ref_id        TEXT NOT NULL,           -- the id in the sealed reference
+  session_id    TEXT NOT NULL,
+  created_at    INTEGER NOT NULL,
+  PRIMARY KEY (device_id, ref_id)
+);
+
 CREATE TABLE push_outbox (
   id            INTEGER PRIMARY KEY,
   device_id     TEXT NOT NULL,

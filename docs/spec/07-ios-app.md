@@ -65,7 +65,7 @@ A chat timeline, newest at the bottom:
 ### Settings
 
 - Hosts: rename, unpair, see paired devices (read-only), notification preferences per host.
-- Notifications: per kind (approvals, turn finished, questions, connected/disconnected), quiet hours, and Live Activity detail level ([08-notifications](08-notifications.md)).
+- Notifications: per kind (approvals, turn finished, questions, connected/disconnected), quiet hours, the Live Activity detail level (off, minimal, standard), and whether the Mac may start a Live Activity for a session that needs you ([08-notifications](08-notifications.md#live-activities)).
 - Security: app lock (Face ID on open and after N minutes in the background); Face ID for approvals.
 - Voice: recognition language (automatic, Japanese, English), send right after dictation or review first, read replies aloud.
 - Images: maximum size (default long edge 2048 px), format (automatic, JPEG, or PNG).
