@@ -221,7 +221,9 @@ func pair(link text: String, dir: String, at endpoint: NWEndpoint?, name: String
         }
         print("Words: \(printable(pairing.words.joined(separator: " ")))")
         print("Waiting for confirmation at the Mac…")
-        let host = try await pairing.outcome()
+        var host = try await pairing.outcome()
+        // Paired again with the same Mac: what the stored copy knows that is newer stays.
+        if let stored = identity.host, stored.id == host.id { host = stored.pairedAgain(as: host) }
         identity.host = host
         try identity.save(dir: dir)
         print(printable("Paired with \(host.name) as \(name)."))
@@ -265,7 +267,8 @@ func connect(dir: String, at endpoint: NWEndpoint?, session target: String?) asy
         }
     }
     guard case .welcome(let welcome) = try? ServerMessage(json: connected.welcome) else { fail("expected welcome first") }
-    let newKey = identity.host!.update(discoveryKey: welcome.host.discoveryKey)
+    // The welcome states the host's current key: taken whatever its epoch.
+    let newKey = identity.host!.adopt(discoveryKey: welcome.host.discoveryKey)
     let newAddress = identity.host!.update(reachedAt: connected.address)
     let newPush = await keepPush(welcome.host.push)
     keep(newKey || newAddress || newPush)

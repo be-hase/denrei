@@ -512,12 +512,12 @@ def main(work):
         print("a revoked device's sealed push is ignored")
 
         # The revocation replaced the discovery key: the device still paired gets it by push,
-        # with the next epoch, in a new address (sent once a channel had a minute to take it).
-        assert host["discovery_epoch"] == 1, host
+        # with a higher epoch, in a new address (sent once a channel had a minute to take it).
         msg = device.expect_host_address(90)
-        assert msg["discovery_epoch"] == 2 and msg["discovery_key"] != host["discovery_key"], msg
+        assert msg["discovery_epoch"] > host["discovery_epoch"] >= 1, (msg, host)
+        assert msg["discovery_key"] != host["discovery_key"], msg
         now = device.identity()["host"]
-        assert now["discovery_epoch"] == 2 and now["discovery_key"] == msg["discovery_key"], now
+        assert now["discovery_epoch"] == msg["discovery_epoch"] and now["discovery_key"] == msg["discovery_key"], now
         print("the device still paired got the new discovery key and its epoch by push")
         print("push e2e: ok")
     finally:

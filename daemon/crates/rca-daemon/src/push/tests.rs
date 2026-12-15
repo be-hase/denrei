@@ -519,7 +519,7 @@ async fn host_addresses_are_issued_renewed_and_acknowledged() {
         first
     );
     assert_eq!(msg["discovery_key"], b64(&fx.e().discovery_key().unwrap()));
-    assert_eq!(msg["discovery_epoch"], 1);
+    assert_eq!(msg["discovery_epoch"], fx.e().discovery().unwrap().1);
     assert!(msg["id"].is_string() && msg["expires"].as_u64().unwrap() > fx.now());
 
     // Sent again with backoff, until acknowledged.
@@ -1062,7 +1062,8 @@ async fn a_resend_carries_the_key_its_address_was_issued_with() {
     let (_, m) = d.open(&fx.keys, &pushes[0]);
     assert_eq!(m["t"], "host.address");
     assert_eq!(m["discovery_key"], json!(after));
-    assert_eq!(m["discovery_epoch"], 2, "the new key's epoch");
+    let epoch = fx.e().discovery().unwrap().1;
+    assert_eq!(m["discovery_epoch"], epoch, "the new key's epoch");
     let a = Address::open(&serde_json::from_value(m["push"].clone()).unwrap()).unwrap();
     assert_eq!(
         fx.e().host_address_state(&d.rec.id),
@@ -1368,7 +1369,7 @@ async fn a_channel_carries_the_host_address_until_acknowledged() {
     let a = Address::open(&w.host.push.expect("host.push")).unwrap();
     assert_eq!(a.sender_key().unwrap(), *d.sign.verifying_key());
     assert!(w.host.discovery_key.is_some());
-    assert_eq!(w.host.discovery_epoch, Some(1));
+    assert_eq!(w.host.discovery_epoch, Some(fx.e().discovery().unwrap().1));
     assert!(matches!(out.recv().await, Some(ServerMessage::CaughtUp)));
 
     let ack = json!({"t": "cmd", "command_id": "a1", "sent_at": now_ms(), "op": "address.ack", "slot": "mac", "gen": a.body.r#gen});
@@ -1401,7 +1402,7 @@ async fn a_channel_carries_the_host_address_until_acknowledged() {
         Some(key.as_str()),
         "the same key"
     );
-    assert_eq!(update.discovery_epoch, Some(1));
+    assert_eq!(update.discovery_epoch, Some(fx.e().discovery().unwrap().1));
     let next = Address::open(&update.push.unwrap()).unwrap();
     assert!(next.body.r#gen > a.body.r#gen);
 }
@@ -1459,7 +1460,7 @@ async fn an_unacknowledged_address_is_offered_again_with_its_key() {
     };
     assert_eq!(update.push.as_ref(), Some(&first));
     assert_eq!(update.discovery_key.as_deref(), Some(key.as_str()));
-    assert_eq!(update.discovery_epoch, Some(1));
+    assert_eq!(update.discovery_epoch, Some(fx.e().discovery().unwrap().1));
 
     // Acknowledged: no more offers.
     let generation = Address::open(&first).unwrap().body.r#gen;

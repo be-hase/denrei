@@ -154,6 +154,7 @@ Checks the following and prints OK, WARN or FAIL with a fix for each. It never c
 
 - The Mac app contains the daemon and the CLI, so they always match. Updating the app restarts the daemon. Update the plugins together with it; running sessions keep the old hooks until they are restarted.
 - The protocol is versioned ([05-protocol](05-protocol.md)). The app works with daemons of the same major version. Devices paired before the direct paths (M4 to M6) lack the discovery key and push addresses, and pair again.
+- Until the first release, the protocol may change without a version change or negotiation: update the Mac app and the iOS app together.
 - Event log schema migrations run on daemon start.
 
 ## Building it yourself
@@ -240,4 +241,4 @@ rca dev-client --local                      # the session list and commands, ove
 python3 scripts/push-e2e.py daemon/target/debug/rca ios/RCAKit/.build/debug/rca-swift-dev
 ```
 
-It runs the daemon with `[push] gateway` set to a fake on this machine, which plays the gateway and APNs and checks the signatures a real gateway checks. The script plays the Mac app (it hands the daemon an APNs token and delivers its pushes over the control socket), and `rca-swift-dev` plays the device with a token of its own. Both tokens are bound through challenge pushes; the device pairs, then, with no channel open, sends `push.addresses` as a sealed push, which the daemon opens and acknowledges with a sealed push back. It also checks that a tampered push, a replayed one and one from a revoked device are ignored, and that the device still paired gets the discovery key that replaced the revoked device's, with the next epoch, as a `host.address` push (about a minute after the revocation).
+It runs the daemon with `[push] gateway` set to a fake on this machine, which plays the gateway and APNs and checks the signatures a real gateway checks. The script plays the Mac app (it hands the daemon an APNs token and delivers its pushes over the control socket), and `rca-swift-dev` plays the device with a token of its own. Both tokens are bound through challenge pushes; the device pairs, then, with no channel open, sends `push.addresses` as a sealed push, which the daemon opens and acknowledges with a sealed push back. It also checks that a tampered push, a replayed one and one from a revoked device are ignored, and that the device still paired gets the discovery key that replaced the revoked device's, with a higher epoch, as a `host.address` push (about a minute after the revocation).

@@ -10,8 +10,15 @@ use crate::store::DeviceRec;
 use crate::util::now_ms;
 
 const DISCOVERY_KEY: &str = "discovery_key";
-/// Counts the discovery keys: 1 for the first, one more for each that replaces it.
+/// The epoch of the discovery key: each key that replaces one has a higher epoch.
 const DISCOVERY_EPOCH: &str = "discovery_epoch";
+
+/// The epoch of a key that replaces one of epoch `prev`: from the clock (ms since the Unix
+/// epoch), so a key minted after the database was restored from a backup still lands above
+/// any epoch a device has seen.
+fn next_discovery_epoch(prev: u64) -> u64 {
+    prev.saturating_add(1).max(now_ms().max(0) as u64)
+}
 const LOCAL_PORT: &str = "local_port";
 /// A pairing whose answer isn't written yet: the device record and the one it replaced.
 pub(super) const PENDING_ENROLLMENT: &str = "pending_enrollment";
@@ -260,7 +267,7 @@ impl Engine {
         // key. The others get new addresses, which carry it.
         let mut key = [0u8; 32];
         OsRng.fill_bytes(&mut key);
-        let epoch = (self.stored_discovery_epoch()? + 1).to_string();
+        let epoch = next_discovery_epoch(self.stored_discovery_epoch()?).to_string();
         self.store
             .revoke_device(
                 &d,
@@ -341,7 +348,7 @@ impl Engine {
     pub fn rotate_discovery_key(&mut self) -> anyhow::Result<([u8; 32], u64)> {
         let mut key = [0u8; 32];
         OsRng.fill_bytes(&mut key);
-        let epoch = self.stored_discovery_epoch()? + 1;
+        let epoch = next_discovery_epoch(self.stored_discovery_epoch()?);
         self.store.set_metas(&[
             (DISCOVERY_KEY, &b64(&key)),
             (DISCOVERY_EPOCH, &epoch.to_string()),
@@ -378,8 +385,9 @@ mod tests {
         let a = rec("phone");
         e.add_device(a.clone()).unwrap();
         assert!(e.add_device(rec("phone")).is_err(), "names are unique");
+        let before = now_ms() as u64;
         let key = e.discovery().unwrap();
-        assert_eq!(key.1, 1, "the first key has epoch 1");
+        assert!(key.1 >= before, "an epoch from the clock");
         assert_eq!(e.discovery().unwrap(), key, "kept");
 
         e.rename_device("phone", "pad").unwrap();
@@ -390,7 +398,17 @@ mod tests {
         assert!(e.device_revoked(&a.id));
         let new = e.discovery().unwrap();
         assert_ne!(new.0, key.0, "replaced on revocation");
-        assert_eq!(new.1, 2, "with the next epoch");
+        assert!(new.1 > key.1, "with a higher epoch");
+    }
+
+    #[test]
+    fn a_new_discovery_epoch_is_above_the_last_and_the_clock() {
+        let now = now_ms() as u64;
+        // After a restore from an older backup: the clock lifts it above what devices hold.
+        assert!(next_discovery_epoch(5) >= now);
+        // An epoch ahead of the clock (it was set back): still one more.
+        assert_eq!(next_discovery_epoch(now + 1_000_000), now + 1_000_001);
+        assert_eq!(next_discovery_epoch(u64::MAX), u64::MAX);
     }
 
     #[test]

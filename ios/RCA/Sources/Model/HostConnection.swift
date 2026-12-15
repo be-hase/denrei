@@ -20,8 +20,8 @@ final class HostConnection: Identifiable {
     private(set) var sessions: [String: SessionModel] = [:]
     private(set) var hostName: String
     /// Called when `host` changed in a way worth storing (a new discovery key or push
-    /// address).
-    var hostChanged: (() -> Void)?
+    /// address). False if it couldn't be stored.
+    var hostChanged: (() -> Bool)?
     /// This device's push address for the host, while the host hasn't acknowledged it.
     var pendingAddress: (() -> Signed?)?
     /// The host acknowledged this device's addresses (the result of `push.addresses`).
@@ -155,7 +155,7 @@ final class HostConnection: Identifiable {
         self.session = session
         Log.shared.add("host \(id.prefix(6)): connected")
         // Found here: the next search tries this address if no tag answers.
-        if host.update(reachedAt: connected.address) { hostChanged?() }
+        if host.update(reachedAt: connected.address) { _ = store() }
         handle(connected.welcome)
         if state == .online { online = true }
         let reoffer = Task { [weak self] in
@@ -186,14 +186,12 @@ final class HostConnection: Identifiable {
             state = .online
             replaying = true
             hostName = w.host.name
-            let (push, keyChanged) = applyHostDetails(discoveryKey: w.host.discoveryKey, push: w.host.push)
-            var changed = keyChanged
+            var (push, changed) = applyHostDetails(discoveryKey: w.host.discoveryKey, push: w.host.push, welcome: true)
             if host.name != w.host.name {
                 host.name = w.host.name
                 changed = true
             }
-            if changed { hostChanged?() }
-            acknowledge(push)
+            acknowledge(stored(push, changed: changed))
             let listed = Set(w.sessions.map(\.id))
             for s in w.sessions {
                 let model = sessions[s.id] ?? SessionModel(summary: s)
@@ -227,8 +225,7 @@ final class HostConnection: Identifiable {
             // A device was revoked at the Mac (its tags change), or the Mac app has a new
             // address for this device.
             let (push, changed) = applyHostDetails(discoveryKey: update.discoveryKey, push: update.push)
-            if changed { hostChanged?() }
-            acknowledge(push)
+            acknowledge(stored(push, changed: changed))
         case .result(let r):
             if let id = r.id, let waiter = pending.removeValue(forKey: id) {
                 waiter.resume(returning: r)
@@ -241,16 +238,36 @@ final class HostConnection: Identifiable {
     // MARK: Push addresses
 
     /// Applies a discovery key and push address from the channel, each by its own rule: the
-    /// address by its generation, the key by its epoch. A message written before a newer key
-    /// or address arrived another way can't roll either back. True in `changed` if the host
-    /// changed.
-    func applyHostDetails(discoveryKey: DiscoveryKey?, push: Signed?) -> (AddressUpdate, changed: Bool) {
-        host.update(hostAddress: push, discoveryKey: discoveryKey, device: keys.signer.publicKey)
+    /// address by its generation; the key by its epoch, except that `welcome`'s is taken
+    /// whatever its epoch (it states the host's key as the channel opens). A `host` message
+    /// written before a newer key or address arrived another way can't roll either back. True
+    /// in `changed` if the host changed.
+    func applyHostDetails(discoveryKey: DiscoveryKey?, push: Signed?, welcome: Bool = false) -> (AddressUpdate, changed: Bool) {
+        guard welcome else { return host.update(hostAddress: push, discoveryKey: discoveryKey, device: keys.signer.publicKey) }
+        let keyChanged = host.adopt(discoveryKey: discoveryKey)
+        let (update, changed) = host.update(hostAddress: push, discoveryKey: nil, device: keys.signer.publicKey)
+        return (update, changed || keyChanged)
+    }
+
+    /// The address update to acknowledge once the host is stored (if it `changed`): none if
+    /// it couldn't be, so the Mac offers the address again rather than take it as kept.
+    func stored(_ update: AddressUpdate, changed: Bool) -> AddressUpdate {
+        if changed, !store() { return .ignored }
+        return update
+    }
+
+    /// Stores the host. False if it couldn't be.
+    private func store() -> Bool {
+        guard let hostChanged else { return true }
+        if hostChanged() { return true }
+        Log.shared.add("host \(id.prefix(6)): cannot store its new details")
+        return false
     }
 
     /// Changes the stored host (from a push), and stores it if `change` says it changed.
-    func updateHost(_ change: (inout PairedHost) -> Bool) {
-        if change(&host) { hostChanged?() }
+    /// False if it changed but couldn't be stored.
+    func updateHost(_ change: (inout PairedHost) -> Bool) -> Bool {
+        change(&host) ? store() : true
     }
 
     /// Acknowledges the Mac app's address over the channel: a new one, and again one already

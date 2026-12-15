@@ -532,13 +532,13 @@ final class PushService {
             return .sent
         } catch .unregistered {
             Log.shared.add("push: the Mac's push address is no longer registered")
-            connection.updateHost { $0.hostPushGone(sig: body.address.sig) }
+            _ = connection.updateHost { $0.hostPushGone(sig: body.address.sig) }
             return .gone
         } catch .refused(403, let reason) where reason.hasPrefix("binding") {
             // The Mac app's binding can't be used at this gateway (it moved, or the binding
             // ended): wait for a new address.
             Log.shared.add("push: the gateway refused the Mac's address (\(reason))")
-            connection.updateHost { $0.hostPushGone(sig: body.address.sig) }
+            _ = connection.updateHost { $0.hostPushGone(sig: body.address.sig) }
             return .gone
         } catch {
             Log.shared.add("push: cannot push to the Mac: \(error)")
@@ -598,11 +598,13 @@ final class PushService {
         case .hostAddress(let push, let discoveryKey)?:
             var update = AddressUpdate.ignored
             var changed = false
-            connection.updateHost { host in
+            let stored = connection.updateHost { host in
                 // The address by its generation, the key by its epoch.
                 (update, changed) = host.update(hostAddress: push, discoveryKey: discoveryKey, device: keys.signer.publicKey)
                 return changed
             }
+            // Not kept: not acknowledged, so the host sends it again.
+            guard stored else { return .failed }
             let gen: UInt64
             switch update {
             case .new(let g), .same(let g): gen = g

@@ -71,10 +71,13 @@ final class AppModel: PushHosts {
 
     // MARK: Pairing
 
-    /// Adds (or replaces) a host after pairing, and connects to it.
+    /// Adds (or replaces) a host after pairing, and connects to it. A host paired again
+    /// keeps what its stored copy knows that is newer than the (possibly delayed) answer.
     func add(_ paired: PairedHost) {
         guard let keys else { return }
+        var paired = paired
         if let old = host(paired.id.text) {
+            paired = old.host.pairedAgain(as: paired)
             old.stop()
             hosts.removeAll { $0 === old }
         }
@@ -99,7 +102,7 @@ final class AppModel: PushHosts {
     private func connection(for host: PairedHost, keys: DeviceKeys) -> HostConnection {
         let connection = HostConnection(host: host, keys: keys)
         // The discovery key changes when the Mac revokes another device: keep the latest.
-        connection.hostChanged = { [weak self] in self?.save() }
+        connection.hostChanged = { [weak self] in self?.save() ?? false }
         connection.pendingAddress = { [weak self, weak connection] in
             guard let self, let connection else { return nil }
             return push.pendingAddress(for: connection.host)
@@ -111,7 +114,8 @@ final class AppModel: PushHosts {
         return connection
     }
 
-    private func save() {
+    @discardableResult
+    private func save() -> Bool {
         HostStore.standard.save(hosts.map(\.host))
     }
 

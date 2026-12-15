@@ -193,15 +193,39 @@ public struct PairedHost: Codable, Sendable {
         discoveryEpoch = key == nil ? 0 : epoch
     }
 
-    /// Keeps a discovery key from `welcome`, `host` or a `host.address` push, if its epoch is
-    /// higher than the one held: an equal epoch is the same key, and a lower one a key the
-    /// host has replaced. Never decided by the address that came with it. True if it changed,
-    /// so the caller knows to store the host again.
+    /// Keeps a discovery key from `host`, a `host.address` push or a pairing answer, if its
+    /// epoch is higher than the one held: an equal epoch is the same key, and a lower one a
+    /// key the host has replaced. Never decided by the address that came with it. True if it
+    /// changed, so the caller knows to store the host again.
     public mutating func update(discoveryKey new: DiscoveryKey?) -> Bool {
         guard let new, new.key.count == 32, new.epoch > discoveryEpoch else { return false }
         discoveryKey = new.key
         discoveryEpoch = new.epoch
         return true
+    }
+
+    /// Keeps the discovery key from `welcome`, which states the host's key as a freshly
+    /// authenticated channel opens: taken whenever it differs from the one held, also at a
+    /// lower epoch (the host's database was restored from a backup, say). True if it changed.
+    public mutating func adopt(discoveryKey new: DiscoveryKey?) -> Bool {
+        guard let new, new.key.count == 32, new.key != discoveryKey || new.epoch != discoveryEpoch else { return false }
+        discoveryKey = new.key
+        discoveryEpoch = new.epoch
+        return true
+    }
+
+    /// This host paired again as `new`, keeping what the stored copy knows that is newer,
+    /// since the answer may have been delayed: the discovery key if its epoch is higher, and
+    /// the Mac app's address if its `gen` is (or the answer has none).
+    public func pairedAgain(as new: PairedHost) -> PairedHost {
+        var merged = new
+        if discoveryKey != nil, discoveryEpoch > new.discoveryEpoch {
+            merged.restore(discoveryKey: discoveryKey, epoch: discoveryEpoch)
+        }
+        if let held = hostPushGen, held > new.hostPushGen ?? 0 {
+            merged.restore(hostPush: hostPush, gone: hostPushGone)
+        }
+        return merged
     }
 
     /// Keeps the address the host was just reached at. True if it changed.
