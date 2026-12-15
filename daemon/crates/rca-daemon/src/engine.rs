@@ -1219,11 +1219,17 @@ impl Engine {
             // interrupt of an earlier turn is ignored before it changes anything.
             // Input (a new turn's included) is always current.
             let prompt = matches!(event.as_str(), "UserPromptSubmit" | "UserPromptExpansion");
+            // Codex input of an older turn, handled late, reports an old mode too.
             let stale = (!prompt && self.is_stale_hook(&sid, &input))
+                || (prompt && self.is_older_codex_turn(&sid, &input))
                 || (event == "Interrupt" && self.is_stale_interrupt(&sid, &input))
                 || (event == "Stop" && self.stop_from_before(&sid));
-            if !stale && !prompt && event != "SessionEnd" && self.is_unseen_turn(&sid, &input) {
-                self.unseen_turn(&sid, &input);
+            if !stale && !prompt && event != "SessionEnd" {
+                if self.is_unseen_turn(&sid, &input) {
+                    self.unseen_turn(&sid, &input);
+                } else {
+                    self.unseen_turn_rc_off(&sid, &input);
+                }
             }
             if stale {
                 if event == "Interrupt" {
@@ -1705,6 +1711,32 @@ impl Engine {
         }
     }
 
+    /// As `unseen_turn`, for a session with rc off: only what the earlier turn left, a
+    /// stop asked for it above all, is over. Its turns aren't followed otherwise.
+    fn unseen_turn_rc_off(&mut self, sid: &str, input: &Value) {
+        let Some(s) = self.sessions.get(sid) else {
+            return;
+        };
+        let pid = prompt_id(input);
+        if s.rec.agent != Agent::Codex
+            || self.rc_is_on(sid)
+            || pid.is_none()
+            || pid == s.rec.turn_prompt_id
+        {
+            return;
+        }
+        let leftover = s.rec.stop_requested || s.rec.turn == TurnState::Stopping;
+        let s = self.sessions.get_mut(sid).expect("checked");
+        s.rec.turn_prompt_id = pid;
+        s.rec.stop_requested = false;
+        self.dirty.insert(sid.to_owned());
+        if leftover {
+            tracing::debug!(sid, "a turn started at the PC unseen ended a stop");
+            self.close_approvals(sid, ApprovalResolution::Pc);
+            self.set_turn(sid, TurnState::Idle, None);
+        }
+    }
+
     fn on_prompt(&mut self, agent: Agent, sid: &str, event: &str, input: &Value) -> Option<Value> {
         let pid = prompt_id(input);
         // Claude sends a command twice (`UserPromptExpansion`, then `UserPromptSubmit`) with
@@ -1767,8 +1799,11 @@ impl Engine {
             return None;
         }
         let s = &self.sessions[sid];
-        let same_turn =
-            s.rec.synced && s.turn_active() && pid.is_some() && pid == s.rec.turn_prompt_id;
+        // Codex names the turn, so more input for it is known after a restart too.
+        let same_turn = (s.rec.synced || s.rec.agent == Agent::Codex)
+            && s.turn_active()
+            && pid.is_some()
+            && pid == s.rec.turn_prompt_id;
         if !same_turn && self.drop_unsafe_codex(sid) {
             return None;
         }
@@ -2083,6 +2118,11 @@ impl Engine {
         input: &Value,
         diff: Option<String>,
     ) -> HookReply {
+        // Of an earlier turn (or read while a newer one began): left to the PC, and no
+        // stop of the newer turn answers it.
+        if self.is_stale_hook(sid, input) || self.stop_from_before(sid) {
+            return HookReply::Done(None);
+        }
         let Some(s) = self.sessions.get(sid) else {
             return HookReply::Done(None);
         };
@@ -2094,10 +2134,6 @@ impl Engine {
             })));
         }
         if !self.rc_is_on(sid) {
-            return HookReply::Done(None);
-        }
-        // Of an earlier turn (or read while a newer one began): left to the PC.
-        if self.is_stale_hook(sid, input) || self.stop_from_before(sid) {
             return HookReply::Done(None);
         }
         if self.drop_unsafe_codex(sid) {

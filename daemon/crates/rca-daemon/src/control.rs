@@ -365,13 +365,14 @@ async fn handle(
             event,
             input,
         } => {
+            // The turn the hook arrived in, before anything is read for it.
+            let turn_gen = lock(&engine).hook_turn_gen(agent, &input);
             let (diff, diff_token) = edit_diff(&engine, agent, &event, &input).await;
-            let (wanted, want_transcript, turn_gen) = {
+            let (wanted, want_transcript) = {
                 let e = lock(&engine);
                 (
                     e.sandbox_wanted(agent, &event, &input),
                     e.transcript_wanted(agent, &event, &input),
-                    e.hook_turn_gen(agent, &input),
                 )
             };
             let (sandbox, transcript) =

@@ -852,6 +852,11 @@ pub(crate) async fn run(push: PushService) {
                     tracing::warn!(missed = n, "alerts missed events");
                     planner.lost_track();
                     withdraw_resolved(&push, &mut planner);
+                    // Approvals still open may be among those missed.
+                    let open = push.engine().open_approval_events();
+                    for ev in &open {
+                        observe(&push, &mut planner, ev);
+                    }
                 }
                 Err(RecvError::Closed) => return,
             }

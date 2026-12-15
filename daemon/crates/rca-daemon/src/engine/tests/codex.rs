@@ -1156,7 +1156,12 @@ fn input_of_an_older_turn_handled_late_starts_and_settles_nothing() {
     lab.hook_with(
         &mut e,
         "user_prompt_submit_on",
-        json!({"prompt": "older", "turn_id": "01a27870-0000-7000-8000-000000000009"}),
+        json!({"prompt": "older", "turn_id": "01a27870-0000-7000-8000-000000000009",
+               "permission_mode": "bypassPermissions"}),
+    );
+    assert!(
+        e.session(&lab.sid).unwrap().rc,
+        "its old mode is not current"
     );
     assert_eq!(prompt_states(&drain(&mut events)), vec![]);
     assert_eq!(e.sessions[&lab.sid].rec.turn_gen, gen_);
@@ -1183,4 +1188,57 @@ fn a_delivery_left_unknown_at_a_restart_is_kept_for_alerts() {
         }
     )));
     assert!(e.take_recovered_events().is_empty(), "once");
+}
+
+#[test]
+fn with_rc_off_a_newer_turns_first_tool_ends_the_earlier_turns_stop() {
+    let lab = Lab::new();
+    let mut e = engine();
+    let mut w = lab.on_and_wait(&mut e);
+    lab.deliver(&mut e, &mut w, "go").unwrap();
+    lab.hook(&mut e, "pre_tool_use_bash");
+    let r = e.command(
+        "dev",
+        &cmd(CommandOp::TurnStop {
+            s: lab.sid.clone(),
+            generation: None,
+        }),
+    );
+    assert!(r.ok, "{r:?}");
+    let r = e.command("dev", &cmd(CommandOp::SessionRcOff { s: lab.sid.clone() }));
+    assert!(r.ok, "{r:?}");
+    assert_eq!(e.session(&lab.sid).unwrap().turn, TurnState::Stopping);
+    let out = done(lab.hook_with(
+        &mut e,
+        "pre_tool_use_bash",
+        json!({"turn_id": "01a27877-0000-7000-8000-00000000000a"}),
+    ));
+    assert!(out.is_none(), "not denied: {out:?}");
+    let s = &e.sessions[&lab.sid].rec;
+    assert_eq!(s.turn, TurnState::Idle);
+    assert!(!s.stop_requested);
+}
+
+#[test]
+fn after_a_restart_more_input_for_the_running_codex_turn_keeps_it() {
+    let lab = Lab::new();
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("rca.db");
+    let (gen_, turn_id) = {
+        let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+        let mut w = lab.on_and_wait(&mut e);
+        lab.deliver(&mut e, &mut w, "go").unwrap();
+        lab.hook(&mut e, "pre_tool_use_bash");
+        let s = &e.sessions[&lab.sid].rec;
+        (s.turn_gen, s.turn_prompt_id.clone().unwrap())
+    };
+    let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+    lab.hook_with(
+        &mut e,
+        "user_prompt_submit_on",
+        json!({"prompt": "also this", "turn_id": turn_id}),
+    );
+    let s = &e.sessions[&lab.sid].rec;
+    assert_eq!(s.turn_gen, gen_);
+    assert_eq!(s.turn_origin, Some(Origin::Device));
 }

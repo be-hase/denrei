@@ -366,6 +366,17 @@ impl Engine {
         }
     }
 
+    /// The `approval.requested` event of each approval open on devices, from the log.
+    pub fn open_approval_events(&self) -> Vec<rca_proto::Event> {
+        self.sessions
+            .iter()
+            .filter_map(|(sid, s)| {
+                let n = s.open_approval()?.n?;
+                self.store.approval_request(sid, n).ok().flatten()
+            })
+            .collect()
+    }
+
     /// The events made while recovering from a restart, once.
     pub fn take_recovered_events(&mut self) -> Vec<rca_proto::Event> {
         std::mem::take(&mut self.recovered)

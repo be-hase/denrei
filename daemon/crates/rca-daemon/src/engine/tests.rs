@@ -1165,6 +1165,15 @@ fn a_permission_request_read_while_a_newer_turn_began_is_left_to_the_pc() {
         "UserPromptSubmit",
         json!({"prompt": "at the pc", "prompt_id": "p5"}),
     );
+    // A stop of the newer turn doesn't answer it either.
+    let r = e.command(
+        "dev",
+        &cmd(CommandOp::TurnStop {
+            s: SID.into(),
+            generation: None,
+        }),
+    );
+    assert!(r.ok, "{r:?}");
     let mut old = input(json!({"tool_name": "Bash", "tool_input": {"command": "ls"}}));
     old.as_object_mut().unwrap().remove("prompt_id");
     let reply = e.hook(HookCall {
@@ -1179,6 +1188,20 @@ fn a_permission_request_read_while_a_newer_turn_began_is_left_to_the_pc() {
     });
     assert!(matches!(reply, HookReply::Done(None)));
     assert!(e.sessions[SID].approvals.is_empty());
+}
+
+#[test]
+fn open_approvals_are_read_back_from_the_log() {
+    let mut e = engine();
+    let mut w = on_and_wait(&mut e);
+    deliver(&mut e, &mut w, "go");
+    let _p = permission(&mut e, "t1", "ls");
+    let open = e.open_approval_events();
+    assert_eq!(open.len(), 1);
+    let EventBody::ApprovalRequested { n, .. } = open[0].body else {
+        panic!("{:?}", open[0].body)
+    };
+    assert_eq!(Some(n), e.sessions[SID].open_approval().and_then(|a| a.n));
 }
 
 #[test]

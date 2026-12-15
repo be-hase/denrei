@@ -166,7 +166,8 @@ pub(crate) enum SendFailure {
     /// `410`: the address was dropped.
     Gone,
     RateLimited(u64),
-    /// The gateway answered with another 4xx error: the push wasn't sent.
+    /// The gateway answered with another 4xx error, or couldn't be reached: the push
+    /// wasn't sent.
     Refused(String),
     /// No answer (or no request): the push may or may not have been sent.
     Failed(String),
@@ -930,6 +931,8 @@ impl PushService {
                 Err(SendFailure::Gone)
             }
             Err(GatewayError::TooLarge) => Err(SendFailure::TooLarge),
+            // No connection was made: the push didn't leave.
+            Err(GatewayError::Unreachable(reason)) => Err(SendFailure::Refused(reason)),
             Err(e) => match e.retry_after() {
                 Some(after) => {
                     // The limit is the recipient's: every push to the device waits.

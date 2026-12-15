@@ -37,7 +37,7 @@ A session is **unsynced** after a daemon restart, and after rc on from off. In b
 | AwaitingApproval | `AwaitingApproval` | The latest approval is pending |
 | Stopping | `Stopping` | A stop was requested but not yet confirmed. All tool calls are denied |
 
-Every new turn and every re-sync increments `turn_gen`, except a re-sync that Codex's `turn_id` shows is the same turn as before. Events from an older generation, such as a late approval from a stopped turn, are ignored.
+Every new turn and every re-sync increments `turn_gen`, except a re-sync that Codex's `turn_id` shows is the same turn as before. A Codex hook naming a turn newer than the current one (after a restart too) ends the current turn first, and a stop asked for it, whether rc is on or off. Events from an older generation, such as a late approval from a stopped turn, are ignored.
 
 ### Instruction (device → agent)
 

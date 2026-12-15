@@ -44,6 +44,11 @@ pub fn tool_diff(tool: &str, input: &Value, mask: &dyn Fn(&str) -> String) -> Op
     let (old, new) = match tool {
         "Write" => {
             let content = input.get("content").and_then(Value::as_str)?;
+            // A file there that wasn't read (too large, not text): what the write replaces
+            // can't be shown.
+            if current.is_none() && std::fs::symlink_metadata(path).is_ok() {
+                return Some(format!("{path}: replaces a file {TOO_LARGE}"));
+            }
             (current.clone().unwrap_or_default(), content.to_owned())
         }
         "Edit" => {
@@ -205,6 +210,21 @@ pub fn tool_ok(tool: &str, response: &Value) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_write_over_a_file_too_large_to_read_shows_only_that() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("big.txt");
+        std::fs::write(&path, "x".repeat(MAX_FILE_BYTES as usize + 1)).unwrap();
+        let input = json!({"file_path": path.to_str().unwrap(), "content": "short"});
+        let d = tool_diff("Write", &input, &|s: &str| s.to_owned()).unwrap();
+        assert!(is_summary(&d), "{d}");
+        // A new file is shown whole.
+        let input =
+            json!({"file_path": dir.path().join("new.txt").to_str().unwrap(), "content": "short"});
+        let d = tool_diff("Write", &input, &|s: &str| s.to_owned()).unwrap();
+        assert!(!is_summary(&d) && d.contains("+short"), "{d}");
+    }
 
     #[test]
     fn codex_text_results() {

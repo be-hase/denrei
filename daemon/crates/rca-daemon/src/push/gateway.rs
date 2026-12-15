@@ -27,6 +27,9 @@ pub enum GatewayError {
     },
     #[error("cannot reach the gateway: {0}")]
     Network(String),
+    /// The request never left (no connection was made).
+    #[error("cannot reach the gateway: {0}")]
+    Unreachable(String),
     #[error("the gateway's answer is malformed")]
     Malformed,
     #[error("the request is too large for the gateway")]
@@ -129,7 +132,7 @@ impl Gateway {
 
     /// POSTs a JSON body. Returns the answer's JSON (`null` when it has none) for a `2xx`.
     async fn post(&self, base: &str, path: &str, body: Vec<u8>) -> Result<Value, GatewayError> {
-        let base = check_url(base).map_err(|e| GatewayError::Network(e.to_string()))?;
+        let base = check_url(base).map_err(|e| GatewayError::Unreachable(e.to_string()))?;
         let mut resp = self
             .http
             .post(format!("{base}{path}"))
@@ -137,7 +140,13 @@ impl Gateway {
             .body(body)
             .send()
             .await
-            .map_err(|e| GatewayError::Network(network_reason(&e)))?;
+            .map_err(|e| {
+                if e.is_connect() {
+                    GatewayError::Unreachable(network_reason(&e))
+                } else {
+                    GatewayError::Network(network_reason(&e))
+                }
+            })?;
         let status = resp.status().as_u16();
         let retry_after = resp
             .headers()

@@ -617,13 +617,27 @@ impl Store {
 
     /// The `approval.resolved` event of approval `n`, if the log still has it.
     pub fn approval_resolution(&self, session_id: &str, n: i64) -> rusqlite::Result<Option<Event>> {
+        self.approval_event(session_id, "approval.resolved", n)
+    }
+
+    /// The `approval.requested` event of approval `n`, if the log still has it.
+    pub fn approval_request(&self, session_id: &str, n: i64) -> rusqlite::Result<Option<Event>> {
+        self.approval_event(session_id, "approval.requested", n)
+    }
+
+    fn approval_event(
+        &self,
+        session_id: &str,
+        kind: &str,
+        n: i64,
+    ) -> rusqlite::Result<Option<Event>> {
         let body: Option<String> = self
             .conn
             .query_row(
-                "SELECT body_json FROM events WHERE session_id = ?1 AND kind = 'approval.resolved'
-                   AND json_extract(body_json, '$.n') = ?2
+                "SELECT body_json FROM events WHERE session_id = ?1 AND kind = ?2
+                   AND json_extract(body_json, '$.n') = ?3
                  ORDER BY seq DESC LIMIT 1",
-                params![session_id, n],
+                params![session_id, kind, n],
                 |r| r.get(0),
             )
             .optional()?;
