@@ -146,6 +146,21 @@ final class Notifier {
         return true
     }
 
+    /// A local notification about something done away from the app (a Live Activity's Stop
+    /// that couldn't go), opening `target`'s session when tapped.
+    func tell(_ text: String, opening target: OpenTarget?) async {
+        guard let center else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "rca"
+        content.body = text
+        if let target { content.userInfo = target.userInfo }
+        do {
+            try await center.add(UNNotificationRequest(identifier: "rca.live.\(UUIDv7.make())", content: content, trigger: nil))
+        } catch {
+            Log.shared.add("notifications: cannot tell the user: \(error)")
+        }
+    }
+
     /// A local notification about an action; a tap on it opens `opening`'s session.
     private func tell(_ text: String, id: String, opening: AlertRecord? = nil) async {
         guard let center else { return }

@@ -65,6 +65,10 @@ final class HostConnection: Identifiable {
     private var startedHere: [String] = [] {
         didSet { UserDefaults.standard.set(startedHere, forKey: "launchesStartedHere." + id) }
     }
+    /// Those of them whose session was given a Live Activity (the latest 100): once each.
+    private var trackedLaunches: [String] = [] {
+        didSet { UserDefaults.standard.set(trackedLaunches, forKey: "launchesTracked." + id) }
+    }
     /// Failures of those whose reason was seen or dismissed (the latest 100).
     private var seenFailures: [String] = [] {
         didSet { UserDefaults.standard.set(seenFailures, forKey: "launchFailuresSeen." + id) }
@@ -116,9 +120,17 @@ final class HostConnection: Identifiable {
     var pendingAddress: (() -> Signed?)?
     /// This device's push-to-start address while the host hasn't acknowledged it.
     var pendingStartAddress: (() -> Signed?)?
-    /// Sending what the share extension left (`sendShared`), and when each was first sent.
+    /// Sending what the share extension left (`sendShared`).
     var sharing = false
-    var sharedSentAt: [String: Date] = [:]
+    /// One that won't go: the user is told (host session, text).
+    var sharedNotSent: ((String, String) -> Void)?
+    /// An instruction from this device was taken (for its Live Activity).
+    var promptSentHere: ((SessionModel) -> Void)?
+    /// A result no command here waits for (a sealed command's, after `caught_up`): true if
+    /// it was taken.
+    var lateResult: ((CommandResult) -> Bool)?
+    /// A session's "needs you" changed (for the widget).
+    var needsYouChanged: (() -> Void)?
     /// The channel caught up: what waits for a channel can go.
     var caughtUpHook: (() -> Void)?
     /// A session launched from this device is bound (for its Live Activity).
@@ -201,6 +213,7 @@ final class HostConnection: Identifiable {
         startedHere = UserDefaults.standard.stringArray(forKey: "launchesStartedHere." + id) ?? []
         sentLaunches = UserDefaults.standard.stringArray(forKey: "launchCommandsSent." + id) ?? []
         seenFailures = UserDefaults.standard.stringArray(forKey: "launchFailuresSeen." + id) ?? []
+        trackedLaunches = UserDefaults.standard.stringArray(forKey: "launchesTracked." + id) ?? []
         dismissedNotices = (UserDefaults.standard.array(forKey: "hostNoticesDismissed." + id) as? [Int64]) ?? []
         for failure in [UnseenFailure].stored(UnseenFailure.key(host: id)) ?? [] {
             unseenFailureRecords[failure.id] = failure
@@ -478,7 +491,7 @@ final class HostConnection: Identifiable {
                     if let command = lateLaunchCommand(r) {
                         lateLaunchResult(r, command: command)
                     } else if let id = r.id ?? (r.commandID.isEmpty ? nil : r.commandID) {
-                        settled(id, r)
+                        if lateResult?(r) != true { settled(id, r) }
                     }
                 case .event(let e)?:
                     if case .approvalResolved(let n, _, _) = e.body { approvalResolved?(e.s, n) }
@@ -584,6 +597,8 @@ final class HostConnection: Identifiable {
                 }
                 return
             }
+            // Before: a session new here that needs you changes the widget too.
+            let needed = sessions[e.s].map { $0.summary.section == .needsYou }
             if case .sessionUpdated(let s) = e.body, sessions[e.s] == nil {
                 let model = SessionModel(summary: s)
                 // Replayed, so not in the welcome's list: it has closed.
@@ -597,6 +612,9 @@ final class HostConnection: Identifiable {
             if case let .notice(_, code, _, launch) = e.body { launchNotice(code, launch) }
             let open = sessions[e.s].map { $0.summary.status != .closed } ?? false
             sessions[e.s]?.apply(e, live: !replaying)
+            if !replaying, let model = sessions[e.s], (model.summary.section == .needsYou) != needed {
+                needsYouChanged?()
+            }
             if open, let model = sessions[e.s], model.summary.status == .closed { closed(model) }
             if case .approvalResolved(let n, _, _) = e.body { approvalResolved?(e.s, n) }
         case .caughtUp:
@@ -638,6 +656,8 @@ final class HostConnection: Identifiable {
                 }
             }
             trimLaunches()
+            // Bound while this device was away: their sessions get a Live Activity too.
+            for launch in launches.values { boundHere(launch) }
             offerAddress()
             flushOutbox()
             // Every channel: one the host took earlier may have been overtaken by another.
@@ -654,8 +674,9 @@ final class HostConnection: Identifiable {
                 lateLaunchResult(r, command: command)
             } else if let id = r.id ?? (r.commandID.isEmpty ? nil : r.commandID) {
                 // The result of a command sent from a notification as a sealed push, given
-                // once after `caught_up`: it names the command by `command_id` only.
-                settled(id, r)
+                // once after `caught_up`: it names the command by `command_id` only. One of
+                // a Live Activity's goes to it.
+                if lateResult?(r) != true { settled(id, r) }
             }
         case .unknown:
             break
@@ -827,6 +848,8 @@ final class HostConnection: Identifiable {
         }
         if result.ok {
             Log.shared.add("host \(id.prefix(6)): \(entry.summary) done")
+            // Shared from another app: the session shows on the Lock Screen.
+            if entry.summary == OutboxEntry.sharedSummary, let model = sessions[entry.session] { promptSentHere?(model) }
             if result.message != nil { outboxSettled?(entry, result) }
         } else {
             Log.shared.add("host \(id.prefix(6)): \(entry.summary) refused (\(result.code ?? "error"))")
@@ -940,6 +963,7 @@ final class HostConnection: Identifiable {
     func forgetLaunches() {
         dismissedNotices = []
         startedHere = []
+        trackedLaunches = []
         sentLaunches = []
         seenFailures = []
         unseenFailureRecords = [:]
@@ -1062,10 +1086,17 @@ final class HostConnection: Identifiable {
             endedSeen(launch.id)
             if !replaying { trimLaunches() }
         }
-        // Launched from here: its session gets a Live Activity, once it is listed.
-        if !replaying, launch.state == .bound, startedHere.contains(launch.id), let s = launch.session {
-            if let model = sessions[s] { sessionLaunchedHere?(model) } else { launchedSessions.insert(s) }
-        }
+        if !replaying { boundHere(launch) }
+    }
+
+    /// Launched from here and bound: its session gets a Live Activity (once it is listed),
+    /// once.
+    private func boundHere(_ launch: Launch) {
+        guard launch.state == .bound, startedHere.contains(launch.id), !trackedLaunches.contains(launch.id),
+              let s = launch.session
+        else { return }
+        trackedLaunches = Array((trackedLaunches + [launch.id]).suffix(100))
+        if let model = sessions[s] { sessionLaunchedHere?(model) } else { launchedSessions.insert(s) }
     }
 
     // MARK: Commands

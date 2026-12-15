@@ -330,7 +330,7 @@ private struct OutboxSection: View {
         TimelineView(.periodic(from: .now, by: 5)) { context in
             let entries = model.notifier.waiting(host: host.id)
             if !entries.isEmpty {
-                Section("From notifications") {
+                Section("From notifications and shares") {
                     ForEach(entries) { entry in
                         let stale = entry.stale(nowMS: context.date.unixMilliseconds)
                         VStack(alignment: .leading, spacing: 2) {

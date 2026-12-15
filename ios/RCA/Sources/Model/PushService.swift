@@ -342,21 +342,24 @@ final class PushService {
         }
     }
 
-    /// A child binding for one Live Activity's update token (hex), under the current binding.
-    func activityBinding(token: String, keys: DeviceKeys) async throws -> Signed {
+    /// A child binding for one Live Activity's update token (hex), under the current binding,
+    /// and that binding's signature.
+    func activityBinding(token: String, keys: DeviceKeys) async throws -> (binding: Signed, parent: String) {
         guard let gateway else { throw GatewayError.malformed }
         let now = unixNow()
         guard let (parent, _) = registration.currentBinding(owner: keys.signer.publicKey, now: now) else {
             throw ConnectionError.unexpected("not bound at the gateway yet")
         }
-        return try await gateway.bindChild(token: token, app: ChildBinding.activity, parent: parent, owner: keys.signer, t: now)
+        let binding = try await gateway.bindChild(
+            token: token, app: ChildBinding.activity, parent: parent, owner: keys.signer, t: now)
+        return (binding, parent.sig)
     }
 
-    /// Whether `binding` (an activity's) is still under the current binding: one issued
-    /// under a binding since renewed is asked for again.
-    func current(activityBinding binding: Signed, keys: DeviceKeys) -> Bool {
+    /// Whether `binding` (an activity's, made under the binding signed `parent`) is still
+    /// under the current binding: one made under a binding since renewed is asked for again.
+    func current(activityBinding binding: Signed, parent recorded: String?, keys: DeviceKeys) -> Bool {
         guard let (parent, _) = registration.currentBinding(owner: keys.signer.publicKey, now: unixNow()),
-              let body = try? binding.decode(BindingBody.self)
+              parent.sig == recorded, let body = try? binding.decode(BindingBody.self)
         else { return false }
         return ChildBinding.fits(binding, app: ChildBinding.activity, token: body.token, parent: parent)
             && unixNow() < body.expires
@@ -699,6 +702,10 @@ final class PushService {
         case gone
         /// Try again later, not before `retryAfter` if given.
         case later(UInt64?)
+
+        var retryAfter: UInt64? {
+            if case .later(let after) = self { after } else { nil }
+        }
     }
 
     /// Seals a signaling message to a host and pushes it through the gateway.

@@ -80,8 +80,8 @@ struct ShareView: View {
                     }
                 } footer: {
                     Text(images.isEmpty
-                         ? "Sent when rca next connects to the Mac."
-                         : "Sent with its images when rca next connects to the Mac over its own connection.")
+                         ? "Sent when rca next connects to the Mac. If that is more than 10 minutes away, it waits in rca's list as not sent, to send again or discard."
+                         : "Sent with its images when rca next connects to the Mac over its own connection, within 10 minutes. Later than that, it isn't sent, and rca says so.")
                 }
                 if let problem {
                     Section { Text(problem).foregroundStyle(.red) }
@@ -158,7 +158,7 @@ struct ShareView: View {
         do {
             if images.isEmpty {
                 let command = Command(.promptSend(session: session, text: text))
-                let entry = try OutboxEntry(command: command, host: host, session: session, summary: "Shared")
+                let entry = try OutboxEntry(command: command, host: host, session: session, summary: OutboxEntry.sharedSummary)
                 guard entry.json.count <= Channel.maxPlaintext else {
                     problem = String(localized: "Too long to send.")
                     saving = false

@@ -32,14 +32,8 @@ struct ImageSourceButtons: View {
             for item in items {
                 // Counted at once, so that nothing is sent without it while it loads.
                 guard let chip = draft.reserve() else { break }
-                Task {
-                    // The original file: its orientation and type are read when it is prepared.
-                    if let data = try? await item.loadTransferable(type: Data.self) {
-                        draft.prepare(data, into: chip)
-                    } else {
-                        draft.unreadable(chip)
-                    }
-                }
+                // The original file: its orientation and type are read when it is prepared.
+                draft.prepare(into: chip) { try? await item.loadTransferable(type: Data.self) }
             }
         }
         if UIImagePickerController.isSourceTypeAvailable(.camera) {
@@ -49,14 +43,9 @@ struct ImageSourceButtons: View {
                 .fullScreenCover(isPresented: $camera) {
                     CameraPicker { photo in
                         guard let chip = draft.reserve() else { return }
-                        Task {
-                            // Written with its orientation, which preparing applies; off the
-                            // main thread, as a full-size encode takes a while.
-                            let data = await Task.detached(priority: .userInitiated) {
-                                photo.jpegData(compressionQuality: 0.95)
-                            }.value
-                            if let data { draft.prepare(data, into: chip) } else { draft.unreadable(chip) }
-                        }
+                        // Written with its orientation, which preparing applies; off the main
+                        // thread, as a full-size encode takes a while.
+                        draft.prepare(into: chip) { photo.jpegData(compressionQuality: 0.95) }
                     }
                     .ignoresSafeArea()
                 }

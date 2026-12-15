@@ -43,6 +43,15 @@ final class SessionModel: Identifiable {
     /// The running turn's generation, and when it started (Unix seconds).
     private(set) var turnGen: Int64?
     private(set) var turnStarted: Int?
+    /// When the open approval was asked, the last one was resolved, and the turn went idle
+    /// (Unix seconds): when the session entered the state a Live Activity shows.
+    private(set) var approvalAt: Int?
+    private(set) var resolvedAt: Int?
+    private(set) var idleSince: Int?
+    /// The tools running (tool use id, name), the latest last.
+    private var running: [(id: String?, name: String)] = []
+    /// The tool running that started last.
+    var currentTool: String? { running.last?.name }
     /// The instruction sent last, while its answer is unknown: sent again unchanged, it keeps
     /// its command id (and time), so the Mac runs it once.
     private(set) var unansweredPrompt: UnansweredPrompt?
@@ -217,7 +226,12 @@ final class SessionModel: Identifiable {
             let tool = TimelineItem.Tool(id: t.toolUseID, name: t.name, summary: t.summary, input: t.input,
                                          diff: t.diff, ok: nil, excerpt: nil)
             append(TimelineItem(id: id, at: at, kind: .tool(tool)))
+            if t.toolUseID != nil { running.removeAll { $0.id == t.toolUseID } }
+            running.append((t.toolUseID, t.name))
+            if running.count > 16 { running.removeFirst() }
         case let .toolFinished(toolUseID, ok, excerpt, image):
+            // That tool use, or without an id the latest one.
+            if let i = running.lastIndex(where: { toolUseID == nil || $0.id == toolUseID }) { running.remove(at: i) }
             // The latest running row of that tool use (or the latest running row at all).
             if let index = items.lastIndex(where: {
                 guard case .tool(let t) = $0.kind, t.ok == nil else { return false }
@@ -236,9 +250,13 @@ final class SessionModel: Identifiable {
         case .approvalRequested(let a):
             // From history, only while the welcome said an approval is open: the latest
             // request not resolved later in the replay is that one.
-            if live || summary.turn == .awaitingApproval { approval = a }
+            if live || summary.turn == .awaitingApproval {
+                approval = a
+                approvalAt = Int(event.at / 1000)
+            }
         case let .approvalResolved(n, decision, _):
             if approval?.n == n { approval = nil }
+            resolvedAt = Int(event.at / 1000)
             resolutions[n] = decision
             if resolutions.count > 64, let oldest = resolutions.keys.min() { resolutions[oldest] = nil }
             append(TimelineItem(id: id, at: at,
@@ -249,9 +267,14 @@ final class SessionModel: Identifiable {
             if state == .idle {
                 turnGen = nil
                 turnStarted = nil
-            } else if generation != turnGen {
-                turnGen = generation
-                turnStarted = Int(event.at / 1000)
+                if idleSince == nil { idleSince = Int(event.at / 1000) }
+                running = []
+            } else {
+                idleSince = nil
+                if generation != turnGen {
+                    turnGen = generation
+                    turnStarted = Int(event.at / 1000)
+                }
             }
         case let .promptState(commandID, state, reason, position):
             if state == .rejected, reason == "attachment_gone",

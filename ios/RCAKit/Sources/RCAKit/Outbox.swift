@@ -43,6 +43,8 @@ public struct OutboxEntry: Codable, Sendable, Identifiable, Equatable {
     /// Older than this (ms), the daemon refuses it: the app shows it as not sent, to send
     /// again or discard.
     public static let staleAfter: Int64 = 10 * 60 * 1000
+    /// The summary of an instruction shared from another app.
+    public static let sharedSummary = "Shared"
 
     public func stale(nowMS: Int64) -> Bool { nowMS - created > Self.staleAfter }
 

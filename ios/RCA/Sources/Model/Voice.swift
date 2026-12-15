@@ -257,7 +257,8 @@ final class VoiceInput {
     }
 
     /// An interruption (a call, Siri) ends listening; so does, hands-free, any change that
-    /// leaves no headset, so that the phone's own microphone never takes over.
+    /// leaves no headset, so that the phone's own microphone never takes over, and, by hand,
+    /// a device that came or went (what was heard stays, for review).
     private func watchRoute(_ generation: Int, headset: Bool, engine: AVAudioEngine, broken: Latch, checked: Latch) {
         let center = NotificationCenter.default
         // Latched where it is posted, so that nothing is sent on this run meanwhile; what was
@@ -279,11 +280,17 @@ final class VoiceInput {
                 if type != .ended { end(interrupted) }
             },
             center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: nil) { note in
-                guard headset else { return }
-                // Once the headset was checked, any change of device ends it, even one that
-                // came back by the time this is posted (only taking the session is ours).
                 let reason = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt)
                     .flatMap(AVAudioSession.RouteChangeReason.init(rawValue:))
+                guard headset else {
+                    // By hand: another microphone may be taking over mid-sentence.
+                    if checked.isSet, reason == .newDeviceAvailable || reason == .oldDeviceUnavailable {
+                        end(changed)
+                    }
+                    return
+                }
+                // Once the headset was checked, any change of device ends it, even one that
+                // came back by the time this is posted (only taking the session is ours).
                 if !AudioRoute.headset || (checked.isSet && reason != .categoryChange) { end(moved) }
             },
             // The engine stopped for a new route: no more audio comes in this run.

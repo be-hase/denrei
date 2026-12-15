@@ -95,6 +95,17 @@ final class ImageDraft {
     /// At most two images are prepared at a time: each takes a lot of memory.
     nonisolated private static let preparing = Slots(2)
 
+    /// Every draft there is: an upload another one holds isn't discarded.
+    private static var all: [Weak] = []
+    private struct Weak {
+        weak var draft: ImageDraft?
+    }
+
+    init() {
+        Self.all.removeAll { $0.draft == nil }
+        Self.all.append(Weak(draft: self))
+    }
+
     var remaining: Int { max(0, AttachmentTransfer.maxPerMessage - chips.count) }
     var isEmpty: Bool { chips.isEmpty }
     /// Preparing or uploading.
@@ -130,11 +141,6 @@ final class ImageDraft {
         return chip
     }
 
-    /// A reserved chip's image couldn't be read.
-    func unreadable(_ chip: ImageChip) {
-        chip.set(.failed(Self.describe(ImagePreparation.Failure.unreadable)))
-    }
-
     /// The uploads of an unanswered request, back in an empty draft: sent as they are, by id
     /// (so that the request stays the same), and uploaded again from the cached copy if the
     /// Mac no longer takes one.
@@ -159,12 +165,21 @@ final class ImageDraft {
     }
 
     func prepare(_ data: Data, into chip: ImageChip) {
+        prepare(into: chip) { data }
+    }
+
+    /// Reads an image (from Photos, or the camera's encoded) with `load` and prepares it into
+    /// a reserved chip, holding one of the slots throughout: the original and its pixels
+    /// both take memory.
+    func prepare(into chip: ImageChip, load: @escaping @Sendable () async -> Data?) {
         let longEdge = Settings.shared.imageLongEdge
         let format = Settings.shared.imageFormat
         Task {
             let result = await Task.detached(priority: .userInitiated) {
                 await Self.preparing.take()
+                let data = await load()
                 let result = Result { () throws(ImagePreparation.Failure) in
+                    guard let data else { throw .unreadable }
                     let image = try ImagePreparation.prepare(data, longEdge: longEdge, format: format)
                     return (image, ImageChip.preview(image.data))
                 }
@@ -200,9 +215,11 @@ final class ImageDraft {
 
     private func letGo(_ gone: [ImageChip], keeping: Set<String> = []) {
         guard let host = uploadedTo else { return }
-        // Only this draft's own uploads: a kept id may belong to a request still unanswered.
+        // Only this draft's own uploads: a kept id may belong to a request still unanswered,
+        // and one that another draft holds (kept from the same request) stays too.
         let ids = gone.compactMap(\.attachment?.id).filter { id in
-            !keeping.contains(id) && !chips.contains { $0.uploadedID == id }
+            !keeping.contains(id)
+                && !Self.all.contains { $0.draft?.chips.contains { $0.uploadedID == id } == true }
         }
         guard !ids.isEmpty else { return }
         Task {

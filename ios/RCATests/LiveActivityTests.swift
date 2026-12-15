@@ -10,14 +10,45 @@ struct LiveActivityAppTests {
         let model = SessionModel(summary: try t.summary(turn: "running", lastSeq: 0))
         try model.apply(t.event(1, at: 1_765_700_000_000, #""kind":"turn.updated","state":"running","gen":7,"origin":"device""#), live: true)
         let now = Date(timeIntervalSince1970: 1_765_700_100)
+        try model.apply(t.event(2, at: 1_765_700_010_000, #""kind":"tool.started","tool_use_id":"t1","name":"Bash","summary":"ls","input":{}"#), live: true)
+        try model.apply(t.event(3, at: 1_765_700_020_000, #""kind":"tool.started","tool_use_id":"t2","name":"Read","summary":"x","input":{}"#), live: true)
+        try model.apply(t.event(4, at: 1_765_700_030_000, #""kind":"tool.finished","tool_use_id":"t2","ok":true"#), live: true)
         let minimal = LiveActivities.content(of: model, standard: false, now: now)
         #expect(minimal.state == .running && minimal.gen == 7 && minimal.started == 1_765_700_000)
-        #expect(minimal.since == 1_765_700_100 && minimal.dir == nil && minimal.agent == "claude")
-        #expect(LiveActivities.content(of: model, standard: true, now: now).dir == "w")
-        // The turn ended: nothing to stop.
-        try model.apply(t.event(2, at: 1_765_700_050_000, #""kind":"turn.updated","state":"idle","gen":7,"origin":"device""#), live: true)
-        let idle = LiveActivities.content(of: model, standard: false, now: now)
-        #expect(idle.state == .idle && idle.gen == nil && !idle.stoppable)
+        // Since the turn started, as the Mac counts it; the tool only at `standard`.
+        #expect(minimal.since == 1_765_700_000 && minimal.dir == nil && minimal.tool == nil && minimal.agent == "claude")
+        let standard = LiveActivities.content(of: model, standard: true, now: now)
+        #expect(standard.dir == "w" && standard.tool == "Bash")
+        // The turn ended: nothing to stop, and idle since then.
+        try model.apply(t.event(5, at: 1_765_700_050_000, #""kind":"turn.updated","state":"idle","gen":7,"origin":"device""#), live: true)
+        let idle = LiveActivities.content(of: model, standard: true, now: now)
+        #expect(idle.state == .idle && idle.gen == nil && !idle.stoppable && idle.since == 1_765_700_050 && idle.tool == nil)
+        #expect(model.currentTool == nil)
+    }
+
+    @Test func aSealedResultAfterCatchingUpGoesToItsActivity() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "rca-live-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var a = LiveActivities.Record(activity: "A", host: "h", session: "s")
+        a.gen = 4
+        a.commandID = "cmd-a"
+        var b = LiveActivities.Record(activity: "B", host: "h", session: "t")
+        b.gen = 5
+        b.commandID = "cmd-b"
+        try JSONEncoder().encode(["A": a, "B": b]).write(to: dir.appending(path: "live-activities.json"))
+        let live = LiveActivities(directory: dir)
+
+        var ok = CommandResult(commandID: "cmd-a", ok: true, code: nil, message: nil)
+        ok.data = .object(["gen": .integer(4)])
+        #expect(!live.late(ok, host: "other"), "another host's")
+        #expect(live.late(ok, host: "h"))
+        #expect(live.records["A"]?.acked == 4 && live.records["A"]?.pending == false)
+        // A refusal that ends it.
+        #expect(live.late(CommandResult(commandID: "cmd-b", ok: false, code: "no_session", message: nil), host: "h"))
+        #expect(live.records["B"] == nil)
+        // Not an activity's: the outbox's.
+        #expect(!live.late(CommandResult(commandID: "cmd-x", ok: true, code: nil, message: nil), host: "h"))
     }
 
     @Test func linksOpenWhatTheyName() throws {

@@ -138,8 +138,10 @@ struct ImagesTests {
         let later = try #require(draft.reserve())
         draft.clear(twice)
         #expect(draft.chips.map(\.id) == [later.id] && !draft.sendable)
-        draft.unreadable(later)
-        #expect(!draft.busy && !draft.sendable)
+        // One that can't be loaded (from Photos, the camera) can't be sent.
+        draft.prepare(into: later) { nil }
+        #expect(await eventually { !draft.busy })
+        #expect(!draft.sendable)
         draft.remove(later)
 
         // An unanswered request's uploads come back by id, and go as they are.
@@ -314,6 +316,17 @@ struct ImagesTests {
             if cached { try await Task.sleep(for: .milliseconds(20)) }
         }
         #expect(!cached)
+        // An upload another draft holds (kept from the same request) isn't discarded.
+        let third = ImageDraft()
+        third.add(Self.png())
+        #expect(await eventually { !third.busy })
+        let shared = try #require(try await third.upload(to: host).ids.first)
+        let holder = ImageDraft()
+        holder.keep([shared], from: host.host.id)
+        third.remove(try #require(third.chips.first))
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(daemon.commands(on: 0, op: "attach.discard").count == 1)
+        #expect(holder.chips.first?.uploadedID == shared)
     }
 }
 

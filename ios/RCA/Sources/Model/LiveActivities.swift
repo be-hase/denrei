@@ -20,6 +20,9 @@ final class LiveActivities {
         /// The update token, hex, and its child binding.
         var token: String?
         var binding: Signed?
+        /// The signature of the binding `binding` was made under: one renewed since asks
+        /// for a new child binding.
+        var parent: String?
         /// The address given to the host for `token`, and its generation.
         var address: Signed?
         var gen: UInt64?
@@ -30,6 +33,8 @@ final class LiveActivities {
         var sentAt: Date?
         /// Ended here: `liveactivity.end` waits to reach the host.
         var ending = false
+        /// The last sealed `liveactivity.end`, whose result may come after `caught_up`.
+        var endCommandID: String?
         /// The next try, after a failure (Unix seconds).
         var retryAt: UInt64?
         var tries = 0
@@ -82,6 +87,15 @@ final class LiveActivities {
             records[id] = r
         }
         save()
+        // What changed while the app wasn't running: a new token, an activity ended.
+        for activity in Activity<RCAActivityAttributes>.activities where records[activity.id] != nil {
+            if activity.activityState == .ended || activity.activityState == .dismissed {
+                endedHere(activity.id)
+            } else if let token = activity.pushToken {
+                tokenChanged(activity.id, token)
+            }
+        }
+        retry()
         Task { [weak self] in
             for await activity in Activity<RCAActivityAttributes>.activityUpdates {
                 self?.watch(activity)
@@ -216,9 +230,17 @@ final class LiveActivities {
         let state: LiveActivityContent.State =
             session.approval != nil ? .needsYou : s.turn == .idle ? .idle : .running
         let dir = s.cwd.split(separator: "/").last.map(String.init)
+        // When it entered the state, as the Mac counts it; now if the channel didn't say.
+        let since: Int? = switch state {
+        case .needsYou: session.approvalAt
+        case .running: session.turnStarted.map { max($0, session.resolvedAt ?? 0) }
+        default: session.idleSince
+        }
+        let nowS = Int(now.timeIntervalSince1970)
         return LiveActivityContent(
-            agent: s.agent.rawValue, label: s.label, state: state, since: Int(now.timeIntervalSince1970),
-            started: session.turnStarted, gen: session.turnGen.map(Int.init), dir: standard ? dir : nil)
+            agent: s.agent.rawValue, label: s.label, state: state, since: min(since ?? nowS, nowS),
+            started: session.turnStarted, gen: session.turnGen.map(Int.init), dir: standard ? dir : nil,
+            tool: standard ? session.currentTool : nil)
     }
 
     // MARK: Tokens
@@ -248,10 +270,11 @@ final class LiveActivities {
         }
     }
 
-    private func failed(_ id: String) {
+    /// Tried again later: after a backoff, and not before the gateway's `Retry-After`.
+    private func failed(_ id: String, retryAfter: UInt64? = nil) {
         guard var r = records[id] else { return }
         r.tries += 1
-        r.retryAt = unixNow() + min(UInt64(30) << UInt64(min(r.tries, 6)), 1800)
+        r.retryAt = unixNow() + max(min(UInt64(30) << UInt64(min(r.tries, 6)), 1800), retryAfter ?? 0)
         records[id] = r
         save()
     }
@@ -291,11 +314,12 @@ final class LiveActivities {
         /// Still the same activity, token and not ending, after a wait.
         func current() -> Bool { records[id].map { $0.token == token && !$0.ending } ?? false }
         do {
-            if r.binding.map({ !model.push.current(activityBinding: $0, keys: keys) }) ?? true {
-                let binding = try await model.push.activityBinding(token: token, keys: keys)
+            if r.binding.map({ !model.push.current(activityBinding: $0, parent: r.parent, keys: keys) }) ?? true {
+                let (binding, parent) = try await model.push.activityBinding(token: token, keys: keys)
                 guard current() else { return }
                 r = records[id] ?? r
                 r.binding = binding
+                r.parent = parent
                 r.address = nil
             }
             guard let binding = r.binding else { return }
@@ -310,7 +334,7 @@ final class LiveActivities {
             save()
         } catch {
             Log.shared.add("live activity: cannot bind its token: \(error)")
-            failed(id)
+            failed(id, retryAfter: (error as? GatewayError)?.retryAfter ?? (error as? ConnectionError)?.retryAfter)
             return
         }
         guard let address = r.address, let commandID = r.commandID, let sentAt = r.sentAt else { return }
@@ -337,8 +361,8 @@ final class LiveActivities {
         } else {
             let json = (try? JSONEncoder().encode(Command(op, commandID: commandID, sentAt: sentAt))) ?? Data()
             // Sent or not, tried again until the host acknowledges it (a quiet push).
-            _ = await model.push.post(sealed: json, to: connection, keys: keys)
-            failed(id)
+            let sent = await model.push.post(sealed: json, to: connection, keys: keys)
+            failed(id, retryAfter: sent.retryAfter)
         }
     }
 
@@ -360,9 +384,34 @@ final class LiveActivities {
             }
             return
         }
-        guard let model, let json = try? JSONEncoder().encode(Command(op)) else { return }
-        _ = await model.push.post(sealed: json, to: connection, keys: keys)
-        failed(r.activity)
+        let command = Command(op)
+        guard let model, let json = try? JSONEncoder().encode(command) else { return }
+        records[r.activity]?.endCommandID = command.commandID
+        save()
+        let sent = await model.push.post(sealed: json, to: connection, keys: keys)
+        failed(r.activity, retryAfter: sent.retryAfter)
+    }
+
+    /// The result of a sealed command of an activity's, given after `caught_up`: true if it
+    /// is one.
+    func late(_ result: CommandResult, host: String) -> Bool {
+        let id = result.id ?? result.commandID
+        if let r = records.values.first(where: { $0.host == host && $0.endCommandID == id }) {
+            if result.ok || result.code == "bad_request" { done(r.activity) }
+            return true
+        }
+        guard let r = records.values.first(where: { $0.host == host && $0.commandID == id }) else { return false }
+        if r.ending { return true }
+        if result.ok {
+            if case .object(let data)? = result.data, case .integer(let gen)? = data["gen"], gen >= 0 {
+                acked(host: host, activity: r.activity, gen: UInt64(gen))
+            }
+        } else if Self.ends.contains(result.code ?? "") {
+            refused(r.activity, code: result.code)
+        } else {
+            Log.shared.add("live activity: token not taken (\(result.code ?? "?")); tried again")
+        }
+        return true
     }
 
     /// The host knows the activity ended: its record goes (unless it changed meanwhile).
@@ -374,7 +423,11 @@ final class LiveActivities {
 
     /// The host acknowledged generation `gen` of the activity's address.
     func acked(host: KeyID, activity: String, gen: UInt64) {
-        guard var r = records[activity], r.host == host.text, gen > r.acked, gen <= (r.gen ?? 0) else { return }
+        acked(host: host.text, activity: activity, gen: gen)
+    }
+
+    private func acked(host: String, activity: String, gen: UInt64) {
+        guard var r = records[activity], r.host == host, gen > r.acked, gen <= (r.gen ?? 0) else { return }
         r.acked = gen
         r.retryAt = nil
         r.tries = 0
@@ -410,22 +463,63 @@ final class LiveActivities {
         records[activity].map { ($0.host, $0.session) }
     }
 
-    /// Stop: a sealed `turn.stop` for turn `gen`, to the recorded host and session. It goes
-    /// through the outbox like a notification's Stop, so a channel confirms it.
+    /// Stop: `turn.stop` for turn `gen`, to the recorded host and session. Over the channel
+    /// when one is up; otherwise sealed, through the outbox like a notification's Stop, so a
+    /// channel confirms it. What couldn't be sent, or was refused, is told in a notification.
     func stop(activity: String, gen: Int) async -> Bool {
-        guard let model, let r = records[activity], !r.ending, let connection = model.host(r.host),
-              let keys = try? model.deviceKeys(), let post = model.push.actionPost
-        else {
+        guard let model, let r = records[activity], !r.ending, let connection = model.host(r.host) else {
             Log.shared.add("live activity: Stop with nothing recorded to act on")
+            await self.model?.notifier.tell(
+                String(localized: "Not stopped: rca no longer tracks this session. Open rca to stop it."), opening: nil)
             return false
         }
-        let command = Command(.turnStop(session: r.session, gen: Int64(gen)))
+        let target = OpenTarget(host: r.host, session: r.session)
+        let op = Command.Op.turnStop(session: r.session, gen: Int64(gen))
+        // One command id for both ways: the host runs it once.
+        let commandID = UUIDv7.make()
+        if connection.state == .online {
+            do {
+                try await connection.send(op, commandID: commandID)
+                Log.shared.add("live activity: Stop sent")
+                return true
+            } catch let failed as HostConnection.CommandFailed {
+                Log.shared.add("live activity: Stop refused (\(failed.code ?? "?"))")
+                await model.notifier.tell(String(localized: "Not stopped: \(failed.description)"), opening: target)
+                return false
+            } catch {
+                // The channel ended on the way: sealed instead.
+            }
+        }
+        guard let keys = try? model.deviceKeys(), let post = model.push.actionPost else {
+            Log.shared.add("live activity: Stop with no device keys or gateway")
+            await model.notifier.tell(
+                String(localized: "Not stopped: the Mac can't be reached from here. Open rca to stop the turn."),
+                opening: target)
+            return false
+        }
         let sender = ActionSender(outbox: model.notifier.outbox, post: post)
-        let outcome = await sender.send(command, host: connection.host, session: r.session, summary: "Stop", keys: keys)
+        let outcome = await sender.send(Command(op, commandID: commandID), host: connection.host, session: r.session, summary: "Stop", keys: keys)
         Log.shared.add("live activity: Stop \(outcome)")
-        if case .sent = outcome { connection.flushOutbox() }
-        if case .notSent = outcome { connection.flushOutbox() }
-        return true
+        switch outcome {
+        case .sent:
+            connection.flushOutbox()
+            return true
+        case .notSent, .tooLarge:
+            // In the outbox: a channel up now sends it; otherwise the next one does, if soon.
+            if connection.state == .online {
+                connection.flushOutbox()
+                return true
+            }
+            await model.notifier.tell(String(localized: "Not sent — open rca to retry"), opening: target)
+            return false
+        case .notKept:
+            await model.notifier.tell(
+                String(localized: "Not stopped: the outbox can't take it. Open rca to stop the turn."), opening: target)
+            return false
+        case .refused:
+            // The same Stop is already in the outbox.
+            return true
+        }
     }
 
     /// Live Activities turned off: they end here too, at once.

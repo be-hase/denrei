@@ -256,6 +256,19 @@ final class AppModel: PushHosts {
             self?.liveActivities.retry()
             self?.shareSessions()
         }
+        connection.lateResult = { [weak self, weak connection] result in
+            guard let self, let connection else { return false }
+            return liveActivities.late(result, host: connection.id)
+        }
+        connection.needsYouChanged = { [weak self] in self?.shareSessions() }
+        connection.promptSentHere = { [weak self, weak connection] session in
+            guard let self, let connection else { return }
+            liveActivities.start(session, on: connection)
+        }
+        connection.sharedNotSent = { [weak self, id = connection.id] session, text in
+            guard let self else { return }
+            Task { await self.notifier.tell(text, opening: OpenTarget(host: id, session: session)) }
+        }
         connection.addressesAcked = { [weak self, weak connection] acks in
             guard let self, let connection else { return }
             push.acknowledged(host: connection.host.id, acks)
