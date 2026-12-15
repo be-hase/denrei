@@ -17,8 +17,7 @@ CREATE TABLE attachments (
   thumb         TEXT,                    -- base64 JPEG preview
   source_sha256 TEXT,                    -- agent images: the content they were made from
   created_at    INTEGER NOT NULL,
-  touched_at    INTEGER NOT NULL,        -- last upload step or use
-  shown         INTEGER NOT NULL DEFAULT 0 -- a session's events name it
+  touched_at    INTEGER NOT NULL         -- last upload step or use
 );
 CREATE INDEX attachments_session ON attachments (session_id);
 ALTER TABLE launches ADD COLUMN attachments TEXT NOT NULL DEFAULT '[]';
