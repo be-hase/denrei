@@ -63,6 +63,7 @@ impl GatewayError {
                     | "TooManyRequests"
                     | "ExpiredProviderToken"
                     | "InvalidProviderToken"
+                    | "TooManyProviderTokenUpdates"
             )),
             _ => None,
         }

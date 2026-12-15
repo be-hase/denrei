@@ -855,3 +855,61 @@ async fn a_sealed_token_is_acknowledged_by_push() {
     );
     assert_eq!(fx.e().live_activities().len(), 1);
 }
+
+#[tokio::test]
+async fn an_end_that_didnt_go_keeps_the_activity_for_its_next_address() {
+    let fx = Fixture::new().await;
+    let d = fx.pair("phone");
+    let _stop = rc_on(&fx);
+    tokio::spawn(run(fx.push.clone()));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let give = |token: &str, generation: u64| {
+        let address = la_address(&fx, &d, "ios-liveactivity", token, generation);
+        fx.e().device_command(
+            "phone",
+            &d.rec.id,
+            &cmd(CommandOp::LiveActivityToken {
+                activity: "A".into(),
+                s: S.into(),
+                address: serde_json::to_value(&address).unwrap(),
+                reference: None,
+            }),
+        )
+    };
+    assert!(give(LA_TOKEN, 1).ok);
+    next_push(&fx).await;
+    // APNs refuses the end: the activity stays, and the end isn't sent again.
+    fx.gw.answer(|path, _| {
+        (path == "/v1/push").then(|| (502, None, json!({"error": "APNs", "reason": "BadTopic"})))
+    });
+    let prefs = fx.e().device_command(
+        "phone",
+        &d.rec.id,
+        &cmd(CommandOp::PushPrefs {
+            prefs: json!({"live_activity": "off"}),
+        }),
+    );
+    assert!(prefs.ok);
+    let (_, req) = next_push(&fx).await;
+    assert_eq!(req.payload.unwrap()["event"], "end");
+    quiet(&fx).await;
+    let kept = fx.e().live_activities();
+    assert!(kept.len() == 1 && !kept[0].ended && kept[0].address.is_some());
+    // A newer address gets the end, which goes: then it is ended for good.
+    fx.gw.answer_normally();
+    assert!(give(START_TOKEN, 2).ok);
+    let (token, req) = next_push(&fx).await;
+    assert_eq!(
+        (token.as_str(), req.payload.unwrap()["event"].as_str()),
+        (START_TOKEN, Some("end"))
+    );
+    for _ in 0..100 {
+        if fx.e().live_activities().iter().all(|a| a.ended) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(fx.e().live_activities()[0].ended);
+    assert_eq!(give(START_TOKEN, 3).code.as_deref(), Some("ended"));
+    quiet(&fx).await;
+}

@@ -917,6 +917,13 @@ impl Live {
     fn pushed(&mut self, push: &PushService, d: Done) {
         self.dirty = true;
         let now = push.now();
+        // An end that went ends the activity, whichever address it has now.
+        if matches!(d.push, Push::End { .. })
+            && matches!(d.result, Ok(()) | Err(SendFailure::Failed(_)))
+        {
+            self.forget(push, &d.key);
+            return;
+        }
         let Some(rt) = self.runtime.get_mut(&d.key) else {
             return;
         };
@@ -947,14 +954,9 @@ impl Live {
             // A 5xx may have come after APNs took it.
             Ok(()) | Err(SendFailure::Failed(_)) => {
                 sent(rt);
-                match &d.push {
-                    Push::End { .. } => self.forget(push, &d.key, &d.sig),
-                    Push::Update { .. } => {
-                        let text = serde_json::to_string(&rt.last).unwrap_or_default();
-                        push.engine()
-                            .set_live_sent(&d.key.0, &d.key.1, &d.sig, &text);
-                    }
-                }
+                let text = serde_json::to_string(&rt.last).unwrap_or_default();
+                push.engine()
+                    .set_live_sent(&d.key.0, &d.key.1, &d.sig, &text);
             }
             Err(SendFailure::Gone) => {
                 tracing::info!("the gateway dropped a Live Activity's address");
@@ -977,14 +979,11 @@ impl Live {
                     Some((r, n, _)) if r.same(&d.push) => n + 1,
                     _ => 1,
                 };
+                // An end that didn't go keeps the activity: a newer address gets it.
                 if tries > UNREACHABLE_TRIES {
                     tracing::info!("gave up a Live Activity push: the gateway can't be reached");
                     rt.retry = None;
-                    if matches!(d.push, Push::End { .. }) {
-                        self.forget(push, &d.key, &d.sig);
-                    } else {
-                        rt.given_up = Some(d.push);
-                    }
+                    rt.given_up = Some(d.push);
                 } else {
                     let at = now + (5u64 << (tries - 1)).min(60);
                     rt.retry = Some((d.push, tries, at));
@@ -993,27 +992,17 @@ impl Live {
             Err(e @ (SendFailure::Refused(_) | SendFailure::TooLarge)) => {
                 tracing::warn!(error = ?e, "a Live Activity push was refused");
                 rt.retry = None;
-                if matches!(d.push, Push::End { .. }) {
-                    self.forget(push, &d.key, &d.sig);
-                } else {
-                    rt.given_up = Some(d.push);
-                }
+                rt.given_up = Some(d.push);
             }
         }
     }
 
-    /// Forgets an activity whose `end` went through its address `sig`, unless a newer one
-    /// came meanwhile.
-    fn forget(&mut self, push: &PushService, k: &Key, sig: &str) {
-        push.engine().forget_live_activity(&k.0, &k.1, sig);
-        if self.runtime.get(k).is_some_and(|r| r.sig == sig) {
-            self.runtime.remove(k);
-        }
-        self.rows.retain(|r| {
-            !(r.device_id == k.0
-                && r.activity == k.1
-                && r.address.as_ref().is_some_and(|a| a.sig == sig))
-        });
+    /// An activity whose `end` went: kept only as ended.
+    fn forget(&mut self, push: &PushService, k: &Key) {
+        push.engine().forget_live_activity(&k.0, &k.1);
+        self.runtime.remove(k);
+        self.rows
+            .retain(|r| !(r.device_id == k.0 && r.activity == k.1));
     }
 
     /// A push-to-start for each device that wants one (or for `only`), when approval `n`
@@ -1131,6 +1120,7 @@ impl Live {
                                 && a.session_id == sid
                                 && !a.ended
                                 && !a.replaced
+                                && a.created_at + LIVE_LIFETIME > now
                         })
                 };
                 let result = match push.prepare_liveactivity(&to, &payload, now + PUSH_EXPIRES_IN) {

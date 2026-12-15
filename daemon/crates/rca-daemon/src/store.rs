@@ -1233,24 +1233,23 @@ impl Store {
         Ok(())
     }
 
-    /// An activity whose `end` went through its address `sig` (unless a newer address came
-    /// meanwhile) becomes an end marker, like one the device ended.
+    /// An activity whose `end` went (through whichever of its addresses) becomes an end
+    /// marker, like one the device ended.
     pub fn ended_live_activity(
         &mut self,
         device_id: &str,
         activity: &str,
-        sig: &str,
         now: u64,
         keep: usize,
     ) -> rusqlite::Result<()> {
         let tx = self.conn.transaction()?;
         tx.execute(
             "UPDATE live_activities SET address = NULL, ended = 1, sent_json = NULL,
-               ended_at = COALESCE(ended_at, ?4)
-             WHERE device_id = ?1 AND activity = ?2 AND json_extract(address, '$.sig') = ?3",
-            params![device_id, activity, sig, now as i64],
+               ended_at = COALESCE(ended_at, ?3)
+             WHERE device_id = ?1 AND activity = ?2",
+            params![device_id, activity, now as i64],
         )?;
-        keep_ended(&tx, device_id, keep)?;
+        keep_ended(&tx, device_id, activity, keep)?;
         tx.commit()
     }
 
@@ -1273,7 +1272,7 @@ impl Store {
                sent_json = NULL, ended_at = COALESCE(ended_at, ?3)",
             params![device_id, activity, now as i64],
         )?;
-        keep_ended(&tx, device_id, keep)?;
+        keep_ended(&tx, device_id, activity, keep)?;
         tx.commit()
     }
 
@@ -1459,17 +1458,21 @@ fn put_metas(tx: &rusqlite::Transaction<'_>, meta: &[(&str, &str)]) -> rusqlite:
     Ok(())
 }
 
-/// Keeps the latest `keep` end markers of a device's Live Activities.
+/// Keeps the latest `keep` end markers of a device's Live Activities, `latest` (the one
+/// just ended) always among them.
 fn keep_ended(
     tx: &rusqlite::Transaction<'_>,
     device_id: &str,
+    latest: &str,
     keep: usize,
 ) -> rusqlite::Result<()> {
     tx.execute(
-        "DELETE FROM live_activities WHERE device_id = ?1 AND ended = 1 AND activity NOT IN
-           (SELECT activity FROM live_activities WHERE device_id = ?1 AND ended = 1
+        "DELETE FROM live_activities WHERE device_id = ?1 AND ended = 1 AND activity != ?3
+           AND activity NOT IN
+           (SELECT activity FROM live_activities
+            WHERE device_id = ?1 AND ended = 1 AND activity != ?3
             ORDER BY COALESCE(ended_at, created_at) DESC, rowid DESC LIMIT ?2)",
-        params![device_id, keep as i64],
+        params![device_id, keep.saturating_sub(1) as i64, latest],
     )?;
     Ok(())
 }

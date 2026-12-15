@@ -145,16 +145,16 @@ impl Engine {
         }
     }
 
-    /// An activity whose `end` went through its address `sig` (unless a newer address came
-    /// meanwhile) is kept as ended, so that a late token doesn't bring it back.
-    pub fn forget_live_activity(&mut self, device_id: &str, activity: &str, sig: &str) {
+    /// An activity whose `end` went is kept as ended, so that no token (a newer one
+    /// included: it is still the activity iOS ended) brings it back.
+    pub fn forget_live_activity(&mut self, device_id: &str, activity: &str) {
         if !self.push_writable() {
             return;
         }
         let now = crate::util::now_secs();
         if let Err(e) = self
             .store
-            .ended_live_activity(device_id, activity, sig, now, ENDED_KEPT)
+            .ended_live_activity(device_id, activity, now, ENDED_KEPT)
         {
             tracing::warn!(error = %e, "cannot forget a Live Activity");
         }
@@ -231,10 +231,16 @@ impl Engine {
             );
         }
         // Ended: no token brings it back, whatever its generation or the session's state.
+        // A reference it brings is taken all the same, so it holds no room.
         if self
             .live_activity(device_id, activity)
             .is_some_and(|a| a.ended)
         {
+            if let Some(r) = reference
+                && let Err(e) = self.store.claim_live_start(device_id, r, activity)
+            {
+                tracing::warn!(error = %e, "cannot keep a Live Activity start");
+            }
             return err("ended", "this Live Activity has ended");
         }
         let Some(s) = self.sessions.get(sid) else {
