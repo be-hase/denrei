@@ -132,10 +132,14 @@ impl ReadCheck {
             return check;
         };
         check.target = stat(&path);
+        // Where the path is, and where it leads once links are followed.
+        let in_dir = |p: &Path| {
+            p.ancestors()
+                .any(|a| stat(a).is_some_and(|s| s.id == dir_id))
+        };
         check.under_dir = check.under_dir
-            || path
-                .ancestors()
-                .any(|a| stat(a).is_some_and(|s| s.id == dir_id));
+            || in_dir(&path)
+            || std::fs::canonicalize(&path).is_ok_and(|real| in_dir(&real));
         check
     }
 
@@ -157,7 +161,7 @@ impl ReadCheck {
             }
         };
         let dir_text = text(dir);
-        let named = text(&path);
+        let named = text(&lexical(&path));
         check.under_dir =
             named == dir_text || named.starts_with(&format!("{}/", dir_text.trim_end_matches('/')));
         check.by_id = path
@@ -167,6 +171,21 @@ impl ReadCheck {
             .is_some_and(|c| c.eq_ignore_ascii_case(".vol"));
         check
     }
+}
+
+/// `path` with `.` and `..` taken away by their names alone.
+fn lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        match c {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// A new attachment id: 16 random characters of lowercase base32 (80 bits).
@@ -243,19 +262,28 @@ fn create_own(path: &Path) -> std::io::Result<std::fs::File> {
         .open(path)
 }
 
-/// Writes `data` at `offset` of an upload's partial file; the first chunk (`fresh`) starts it
-/// anew.
-pub fn write_chunk(path: &Path, offset: u64, data: &[u8], fresh: bool) -> std::io::Result<()> {
+/// Writes `data` at `offset` of an upload's partial file (made by the first chunk, `fresh`):
+/// which file it is. Nothing is ever truncated or removed here, so a write that reports too
+/// late only writes again the bytes it was given, where they go.
+pub fn write_chunk(
+    path: &Path,
+    offset: u64,
+    data: &[u8],
+    fresh: bool,
+) -> std::io::Result<FileStat> {
     let mut f = if fresh {
-        match std::fs::remove_file(path) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        match create_own(path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => open_own(path, true)?,
             Err(e) => return Err(e),
         }
-        create_own(path)?
     } else {
         open_own(path, true)?
     };
+    let stat = FileStat::of(&f.metadata()?);
+    if stat.nlink != 1 {
+        return Err(std::io::Error::other("the partial file has another name"));
+    }
     f.seek(SeekFrom::Start(offset))?;
     f.write_all(data)?;
     // On disk before `received` says so.
@@ -263,7 +291,7 @@ pub fn write_chunk(path: &Path, offset: u64, data: &[u8], fresh: bool) -> std::i
     if fresh {
         sync_dir(path)?;
     }
-    Ok(())
+    Ok(stat)
 }
 
 /// Makes a new or renamed entry of `path`'s directory durable.
@@ -320,7 +348,9 @@ pub enum EndError {
 }
 
 /// Checks an upload whose bytes are all in `part`: its size, SHA-256 and image type. If it is
-/// good, it moves to `done` and its size and preview are returned; if not, it is removed.
+/// good, and `current` says this end is still the upload's, it moves to `done` and its size
+/// and preview are returned (`NotRun` if it isn't current any more). A failed check leaves
+/// the partial file: the caller removes it once the upload is dropped.
 ///
 /// `tmp` is a name of this end alone for the link made on the way, so an end that runs late
 /// never meets another's.
@@ -331,6 +361,7 @@ pub fn finish_upload(
     bytes: u64,
     sha256: &str,
     mime: &str,
+    current: &dyn Fn() -> bool,
 ) -> Result<Checked, EndError> {
     let checked = (|| {
         let mut f = open_own(part, false).map_err(EndError::Io)?;
@@ -356,6 +387,7 @@ pub fn finish_upload(
         })
     })();
     match checked {
+        Ok(_) if !current() => Err(EndError::NotRun),
         Ok(c) => {
             // A link, never a copy: the partial file is removed only once the upload is
             // recorded as ended, so a crash before that leaves it to end again. A link left
@@ -374,11 +406,7 @@ pub fn finish_upload(
             let file = lstat(done);
             Ok(Checked { file, ..c })
         }
-        Err(e @ (EndError::Io(_) | EndError::NotRun)) => Err(e),
-        Err(e) => {
-            let _ = std::fs::remove_file(part);
-            Err(e)
-        }
+        Err(e) => Err(e),
     }
 }
 
@@ -650,12 +678,12 @@ pub(crate) mod tests {
                 &dir.join("a.1.link"),
                 data.len() as u64,
                 &sha,
-                "image/jpeg"
+                "image/jpeg",
+                &|| true
             ),
             Err(EndError::BadImage)
         ));
-        assert!(!part.exists());
-        write_chunk(&part, 0, &data, true).unwrap();
+        assert!(part.exists());
         assert!(matches!(
             finish_upload(
                 &part,
@@ -663,11 +691,28 @@ pub(crate) mod tests {
                 &dir.join("a.1.link"),
                 data.len() as u64,
                 &sha256_hex(b"no"),
-                "image/png"
+                "image/png",
+                &|| true
             ),
             Err(EndError::Checksum)
         ));
-        write_chunk(&part, 0, &data, true).unwrap();
+        // An end no longer current moves nothing.
+        assert!(matches!(
+            finish_upload(
+                &part,
+                &dir.join("a.png"),
+                &dir.join("a.1.link"),
+                data.len() as u64,
+                &sha,
+                "image/png",
+                &|| false
+            ),
+            Err(EndError::NotRun)
+        ));
+        assert!(!dir.join("a.png").exists());
+        // Written again from the start: nothing is lost, nothing truncated.
+        write_chunk(&part, 0, &data[..10], true).unwrap();
+        assert_eq!(read_chunk(&part, 0, 1 << 20).unwrap(), data);
         let c = finish_upload(
             &part,
             &dir.join("a.png"),
@@ -675,6 +720,7 @@ pub(crate) mod tests {
             data.len() as u64,
             &sha,
             "image/png",
+            &|| true,
         )
         .unwrap();
         assert_eq!((c.width, c.height), (300, 200));
@@ -694,6 +740,7 @@ pub(crate) mod tests {
             data.len() as u64,
             &sha,
             "image/png",
+            &|| true,
         )
         .unwrap();
         assert_eq!(read_chunk(&dir.join("a.png"), 0, 1 << 20).unwrap(), data);

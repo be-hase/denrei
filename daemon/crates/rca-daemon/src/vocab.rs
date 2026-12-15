@@ -182,8 +182,9 @@ pub fn identifiers(diffs: &[String]) -> Vec<String> {
     let mut order = 0;
     for diff in diffs {
         for line in diff.lines() {
-            let changed = (line.starts_with('+') && !line.starts_with("+++"))
-                || (line.starts_with('-') && !line.starts_with("---"));
+            // Changed lines, not the file headers (`+++ b/x`, `--- a/x`).
+            let changed = (line.starts_with('+') && !line.starts_with("+++ "))
+                || (line.starts_with('-') && !line.starts_with("--- "));
             if !changed {
                 continue;
             }

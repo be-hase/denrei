@@ -65,6 +65,7 @@ commands:
   /end [launch id]    end the selected launched session, or a launch
   /attach <file>      upload a JPEG or PNG; it goes with the next instruction or launch
   /send               send the uploaded images without text
+  /discard <id>       discard an uploaded image not sent yet
   /image <id> <file>  save an image (an attachment or one the agent read) to a file
   /vocab              words of the selected session's project, for speech recognition
   /help, /quit";
@@ -834,6 +835,12 @@ fn parse_input(st: &mut State, input: &str) -> Option<Op> {
                 None
             }
         },
+        "/discard" if !rest.is_empty() => {
+            st.staged.retain(|a| a != rest);
+            Some(Op::Cmd(CommandOp::AttachDiscard {
+                attachment_id: rest.to_owned(),
+            }))
+        }
         "/send" if !st.staged.is_empty() => need_session(st).map(|s| {
             Op::Cmd(CommandOp::PromptSend {
                 s,

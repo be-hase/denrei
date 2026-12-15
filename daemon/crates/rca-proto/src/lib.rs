@@ -581,6 +581,9 @@ pub enum CommandOp {
     },
     #[serde(rename = "attach.end")]
     AttachEnd { attachment_id: String },
+    /// Drops an upload of the device's own that isn't used yet.
+    #[serde(rename = "attach.discard")]
+    AttachDiscard { attachment_id: String },
     /// Part of an attachment, from `offset`.
     #[serde(rename = "attach.get")]
     AttachGet {

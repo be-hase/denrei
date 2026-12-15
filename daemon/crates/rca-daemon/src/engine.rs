@@ -3588,8 +3588,10 @@ impl Engine {
             return result;
         }
         match self.store.command_result(command_id) {
-            Ok(Some((_, Some(owner)))) if owner != device.id => {
-                return in_use(command_id);
+            Ok(Some((_, owner))) if owner.as_deref() != Some(device.id.as_str()) => {
+                let r = in_use(command_id);
+                self.keep_sealed_result(&device.id, &r);
+                return r;
             }
             Ok(Some((stored, _))) => {
                 if let Ok(r) = serde_json::from_str::<CommandResult>(&stored) {
@@ -3678,7 +3680,7 @@ impl Engine {
         let owner = Self::owner_of(device, device_id);
         match self.store.command_result(&cmd.command_id) {
             // Another sender's: neither its result nor run again.
-            Ok(Some((_, Some(seen_by)))) if seen_by != owner => {
+            Ok(Some((_, seen_by))) if seen_by.as_deref() != Some(owner.as_str()) => {
                 let mut r = in_use(&cmd.command_id);
                 r.id = cmd.id.clone();
                 return r;
@@ -3802,6 +3804,7 @@ impl Engine {
             // Run with work off the lock (`control.rs`).
             CommandOp::AttachChunk { .. }
             | CommandOp::AttachEnd { .. }
+            | CommandOp::AttachDiscard { .. }
             | CommandOp::AttachGet { .. }
             | CommandOp::VocabGet { .. } => {
                 CommandResult::err(id, "not_allowed", "this command is for channels only")

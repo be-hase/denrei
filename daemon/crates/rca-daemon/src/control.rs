@@ -1542,6 +1542,7 @@ fn is_offlock_command(op: &rca_proto::CommandOp) -> bool {
         op,
         rca_proto::CommandOp::AttachChunk { .. }
             | rca_proto::CommandOp::AttachEnd { .. }
+            | rca_proto::CommandOp::AttachDiscard { .. }
             | rca_proto::CommandOp::AttachGet { .. }
             | rca_proto::CommandOp::VocabGet { .. }
     )
@@ -1568,7 +1569,11 @@ async fn offlock_command(
                 plan.data.clone(),
                 plan.fresh,
             );
+            let (shared, aid, token) = (engine.clone(), plan.id.clone(), plan.token);
             let written = tokio::task::spawn_blocking(move || {
+                if !lock(&shared).attach_op_current(&aid, token) {
+                    return Err(std::io::Error::other("given up"));
+                }
                 crate::attach::write_chunk(&path, offset, &data, fresh)
             })
             .await
@@ -1590,17 +1595,29 @@ async fn offlock_command(
             );
             // Bounded: one that takes longer is given up (its late result changes nothing),
             // and the upload can be ended again.
+            let (shared, aid, token) = (engine.clone(), plan.id.clone(), plan.token);
             let checked = image_work(crate::attach::UPLOAD_TIME, true, move || {
-                crate::attach::finish_upload(&part, &done, &tmp, bytes, &sha256, &mime)
+                // Moved into place only while this end is still the upload's.
+                let current = || lock(&shared).attach_op_current(&aid, token);
+                crate::attach::finish_upload(&part, &done, &tmp, bytes, &sha256, &mime, &current)
             })
             .await
             .unwrap_or(Err(crate::attach::EndError::NotRun));
             let r = lock(engine).attach_end_done(id, &plan, checked);
-            // Recorded as ended: the partial file isn't needed any more.
-            if r.ok {
+            // Recorded as ended, or dropped: the partial file isn't needed any more.
+            if r.ok || matches!(r.code.as_deref(), Some("checksum" | "bad_image")) {
                 let part = plan.part.clone();
                 let _ = tokio::task::spawn_blocking(move || std::fs::remove_file(part)).await;
             }
+            r
+        }
+        CommandOp::AttachDiscard { .. } => {
+            let (r, files, dir) = match lock(engine).attach_discard_plan(owner, cmd) {
+                Ok(p) => p,
+                Err(r) => return r,
+            };
+            let _ = tokio::task::spawn_blocking(move || crate::attach::remove_files(&dir, &files))
+                .await;
             r
         }
         CommandOp::AttachGet { .. } => {

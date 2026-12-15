@@ -1063,7 +1063,7 @@ impl Store {
         self.conn.execute(
             "INSERT INTO sealed_results (command_id, device_id, result_json, at)
              VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(command_id) DO UPDATE SET result_json = ?3 WHERE device_id = ?2",
+             ON CONFLICT(device_id, command_id) DO UPDATE SET result_json = ?3",
             params![command_id, device_id, result_json, crate::util::now_ms()],
         )?;
         Ok(())
@@ -1469,6 +1469,44 @@ mod shown_tests {
             .map(Result::unwrap)
             .collect();
         assert!(plan.iter().any(|p| p.contains("events_diffs")), "{plan:?}");
+    }
+
+    #[test]
+    fn earlier_commands_get_their_sender() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("rca.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            for sql in &MIGRATIONS[..12] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.pragma_update(None, "user_version", 12).unwrap();
+            conn.execute_batch(
+                "INSERT INTO devices (id, name, model, sign_key, box_key, added_at)
+                   VALUES ('d1', 'phone', 'm', x'00', x'00', 0),
+                          ('d2', 'pad', 'm', x'00', x'00', 0),
+                          ('d3', 'pad', 'm', x'00', x'00', 0);
+                 INSERT INTO commands_seen (command_id, device_id, result_json, seen_at)
+                   VALUES ('c1', 'phone', '{}', 0), ('c2', 'dev', '{}', 0), ('c3', 'pad', '{}', 0);
+                 INSERT INTO sealed_results (command_id, device_id, result_json, at)
+                   VALUES ('c1', 'd1', '{}', 0);",
+            )
+            .unwrap();
+        }
+        let mut store = Store::open(&path).unwrap();
+        let owner = |s: &Store, id: &str| s.command_result(id).unwrap().unwrap().1;
+        assert_eq!(owner(&store, "c1").as_deref(), Some("d1"));
+        assert_eq!(owner(&store, "c2").as_deref(), Some("local:dev"));
+        // Two devices of that name: no one's.
+        assert_eq!(owner(&store, "c3"), None);
+        // Results kept per device.
+        store.put_sealed_result("d2", "c1", "{\"x\":1}").unwrap();
+        assert_eq!(
+            store.sealed_results("d1").unwrap(),
+            [("c1".into(), "{}".into())]
+        );
+        store.drop_sealed_result("d2", "c1").unwrap();
+        assert_eq!(store.sealed_results("d1").unwrap().len(), 1);
     }
 
     /// A database at schema 11, with `shown` already there or not.

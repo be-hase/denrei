@@ -6,8 +6,8 @@ device client (`rca dev-client`) uploads a PNG and sends it with an instruction;
 session's Stop hook gets the instruction with the image's path, the session's Read of that
 path is allowed while another session's is refused, an image the session reads from its
 project reaches the device as a smaller JPEG, and the device fetches it and checks it; an
-image in a tool's result reaches it too. Last, the device asks for the project's words for
-speech recognition.
+image in a tool's result reaches it too. An upload not sent is discarded. Last, the device
+asks for the project's words for speech recognition.
 
     cargo build --manifest-path daemon/Cargo.toml
     python3 scripts/attach-e2e.py daemon/target/debug/rca
@@ -202,6 +202,25 @@ def main(work):
         print("an image in a tool's result reached the device")
         send(f"/image zzzzzzzzzzzzzzzz {saved}")
         until(lambda l: "fetching zzzzzzzzzzzzzzzz failed" in l and "not_found" in l, "an unknown image refused")
+
+        # An upload not sent is discarded: its file goes; one already sent stays.
+        again = os.path.join(work, "again.png")
+        png(again, 32, 32)
+        send(f"/attach {again}")
+        line = until(lambda l: l.startswith("  attached image ") or "failed" in l, "the second upload")
+        m = re.match(r"  attached image ([a-z2-7]{16}) ", line)
+        assert m, line
+        dropped = m.group(1)
+        assert os.path.exists(os.path.join(attachments, f"{dropped}.png"))
+        send(f"/discard {dropped}")
+        until(lambda l: l.rstrip() == "  ok: discarded", "the discard")
+        assert not os.path.exists(os.path.join(attachments, f"{dropped}.png"))
+        send(f"/discard {dropped}")
+        until(lambda l: l.rstrip() == "  ok: discarded", "the discard again")
+        send(f"/discard {upload_id}")
+        until(lambda l: l.startswith("  error (bad_attachment)"), "a sent image kept")
+        assert os.path.exists(path)
+        print("an upload not sent was discarded")
 
         # Words of the project.
         send("/vocab")

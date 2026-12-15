@@ -75,9 +75,10 @@ fn end(e: &mut Engine, owner: &str, aid: &str) -> Result<rca_proto::AttachmentRe
                 plan.bytes,
                 &plan.sha256,
                 &plan.mime,
+                &|| true,
             );
             let r = e.attach_end_done(&c.command_id, &plan, checked);
-            if r.ok {
+            if r.ok || matches!(r.code.as_deref(), Some("checksum" | "bad_image")) {
                 std::fs::remove_file(&plan.part).unwrap();
             }
             r
@@ -501,6 +502,32 @@ fn reads_are_told_apart_by_file_not_by_path() {
         allowed(&mut e, dir_link.join("x.png").to_str().unwrap()),
         Some("deny")
     );
+    // A link elsewhere to a file there that is no attachment, or to an upload under way;
+    // and a path that names the directory through `..` but leads nowhere.
+    std::fs::write(dir.join("stray.png"), b"x").unwrap();
+    let to_stray = tmp.path().join("to-stray.png");
+    std::os::unix::fs::symlink(dir.join("stray.png"), &to_stray).unwrap();
+    assert_eq!(allowed(&mut e, to_stray.to_str().unwrap()), Some("deny"));
+    let data = png(8, 9, false);
+    let begin = cmd(CommandOp::AttachBegin {
+        mime: "image/png".into(),
+        bytes: data.len() as u64,
+        sha256: attach::sha256_hex(&data),
+    });
+    let partial = e.device_command("phone", "dev1", &begin).data.unwrap()["attachment_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    chunk(&mut e, "dev1", &partial, 0, &data[..10]).unwrap();
+    let part_link = tmp.path().join("part-link.png");
+    std::fs::hard_link(dir.join(format!("{partial}.part")), &part_link).unwrap();
+    assert_eq!(allowed(&mut e, part_link.to_str().unwrap()), Some("deny"));
+    let around = format!(
+        "{}/nowhere/../{}/x.png",
+        dir.parent().unwrap().display(),
+        dir.file_name().unwrap().to_str().unwrap()
+    );
+    assert_eq!(allowed(&mut e, &around), Some("deny"));
     // A second name for the file: not as stored any more, so denied.
     let hard = tmp.path().join("hard.png");
     std::fs::hard_link(&file, &hard).unwrap();
@@ -608,6 +635,7 @@ fn a_check_that_never_reports_is_given_up() {
     e.purge_attachments(now_ms() + attach::STUCK_MS + 1000);
     let second = e.attach_end_plan("dev1", &end_cmd()).unwrap();
     assert_ne!(first.tmp, second.tmp);
+    assert!(!e.attach_op_current(&aid, first.token) && e.attach_op_current(&aid, second.token));
     let r = e.attach_end_done("late", &first, Err(attach::EndError::Checksum));
     assert_eq!(r.code.as_deref(), Some("busy"));
     assert!(e.attachments.contains_key(&aid));
@@ -618,9 +646,67 @@ fn a_check_that_never_reports_is_given_up() {
         second.bytes,
         &second.sha256,
         &second.mime,
+        &|| true,
     );
     assert!(e.attach_end_done("ok", &second, checked).ok);
     assert!(dir.join(format!("{aid}.png")).exists());
+}
+
+#[test]
+fn an_unused_upload_can_be_discarded() {
+    let (mut e, _tmp, dir) = with_dir();
+    on_and_wait(&mut e);
+    let discard = |e: &mut Engine, owner: &str, aid: &str| {
+        let c = cmd(CommandOp::AttachDiscard {
+            attachment_id: aid.into(),
+        });
+        match e.attach_discard_plan(owner, &c) {
+            Ok((r, files, dir)) => {
+                attach::remove_files(&dir, &files);
+                r
+            }
+            Err(r) => r,
+        }
+    };
+    let a = upload(&mut e, "dev1", &png(8, 8, false)).unwrap();
+    let file = dir.join(format!("{a}.png"));
+    assert!(file.exists());
+    // Another device's: as if unknown, and kept.
+    assert!(discard(&mut e, "dev2", &a).ok);
+    assert!(file.exists());
+    assert!(discard(&mut e, "dev1", &a).ok);
+    assert!(!file.exists() && !e.attachments.contains_key(&a));
+    // Again, or unknown: done already.
+    assert!(discard(&mut e, "dev1", &a).ok);
+    // Used: kept.
+    let used = upload(&mut e, "dev1", &png(9, 9, false)).unwrap();
+    assert!(send_with(&mut e, "dev1", "x", std::slice::from_ref(&used)).ok);
+    assert_eq!(
+        discard(&mut e, "dev1", &used).code.as_deref(),
+        Some("bad_attachment")
+    );
+    // An upload under way: its partial file goes too.
+    let data = png(10, 10, false);
+    let begin = cmd(CommandOp::AttachBegin {
+        mime: "image/png".into(),
+        bytes: data.len() as u64,
+        sha256: attach::sha256_hex(&data),
+    });
+    let partial = e.device_command("phone", "dev1", &begin).data.unwrap()["attachment_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    chunk(&mut e, "dev1", &partial, 0, &data[..10]).unwrap();
+    assert!(discard(&mut e, "dev1", &partial).ok);
+    assert!(!dir.join(format!("{partial}.part")).exists());
+    // As a command anywhere but a channel: refused.
+    let c = cmd(CommandOp::AttachDiscard {
+        attachment_id: used,
+    });
+    assert_eq!(
+        e.device_command("phone", "dev1", &c).code.as_deref(),
+        Some("not_allowed")
+    );
 }
 
 #[test]

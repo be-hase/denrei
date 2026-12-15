@@ -274,7 +274,7 @@ impl Engine {
             };
             let regular = |p: PathBuf| attach::lstat(&p).filter(|s| s.regular);
             if a.rec.state == "ready" {
-                match regular(dir.join(&a.rec.file)) {
+                match regular(dir.join(&a.rec.file)).filter(|f| f.size == a.rec.bytes) {
                     Some(f) => {
                         self.attachments.update(&aid, |a| a.file_id = Some(f.id));
                     }
@@ -291,11 +291,16 @@ impl Engine {
                     self.attachments.remove(&aid);
                     self.ops.push(StoreOp::DeleteAttachment(aid));
                 }
-                Some(f) if f.size < received => {
-                    self.attachments.update(&aid, |a| a.rec.received = f.size);
-                    self.put_attachment(&aid);
+                Some(f) => {
+                    self.attachments.update(&aid, |a| {
+                        a.rec.received = received.min(f.size);
+                        a.file_id = Some(f.id);
+                    });
+                    if f.size < received {
+                        self.put_attachment(&aid);
+                    }
                 }
-                _ => {}
+                None => {}
             }
         }
         self.commit();
@@ -495,7 +500,7 @@ impl Engine {
         }
         let a = self.own_upload(owner, id, attachment_id)?;
         let (bytes, received) = (a.rec.bytes, a.rec.received);
-        let busy = a.busy.is_some();
+        let busy = Self::is_busy(a);
         let end = offset.saturating_add(data.len() as u64);
         if *offset > received {
             let mut r = CommandResult::err(id, "bad_offset", "send the upload from `received`");
@@ -544,19 +549,28 @@ impl Engine {
         &mut self,
         id: &str,
         plan: &ChunkPlan,
-        written: std::io::Result<()>,
+        written: std::io::Result<attach::FileStat>,
     ) -> CommandResult {
         if !self.end_busy(&plan.id, plan.token) {
             return late(id);
         }
-        if let Err(e) = written {
-            tracing::warn!(error = %e, "writing an upload failed");
-            return CommandResult::err(id, "storage", "the rca daemon couldn't write the upload");
-        }
+        let part = match written {
+            Ok(part) => part,
+            Err(e) => {
+                tracing::warn!(error = %e, "writing an upload failed");
+                return CommandResult::err(
+                    id,
+                    "storage",
+                    "the rca daemon couldn't write the upload",
+                );
+            }
+        };
         let received = plan.offset + plan.data.len() as u64;
         self.attachments.update(&plan.id, |a| {
             a.rec.received = received;
             a.rec.touched_at = now_ms();
+            // The partial file is the attachment's too: a read of it is denied.
+            a.file_id = Some(part.id);
         });
         self.put_attachment(&plan.id);
         self.commit();
@@ -590,7 +604,7 @@ impl Engine {
             return Err(r);
         }
         // Kept for the device to go on with: not unused yet.
-        let kept = if a.busy.is_some() {
+        let kept = if Self::is_busy(a) {
             Some(CommandResult::err(
                 id,
                 "busy",
@@ -693,6 +707,47 @@ impl Engine {
             return storage(id);
         }
         r
+    }
+
+    /// Runs an `attach.discard`: an upload of `owner` that isn't used yet is forgotten, and
+    /// its files are to be removed off the lock (with the result, and where they are). An
+    /// unknown upload (or another device's) is discarded already. `Err` is the result.
+    #[allow(clippy::result_large_err)]
+    pub fn attach_discard_plan(
+        &mut self,
+        owner: &str,
+        cmd: &Command,
+    ) -> Result<(CommandResult, Vec<String>, PathBuf), CommandResult> {
+        let id = cmd.command_id.as_str();
+        let CommandOp::AttachDiscard { attachment_id: aid } = &cmd.op else {
+            return Err(CommandResult::err(id, "bad_request", "not attach.discard"));
+        };
+        if !self.storing() {
+            return Err(storage(id));
+        }
+        let discarded = || CommandResult::ok(id, Some("discarded".to_owned()));
+        let Ok(a) = self.own_upload(owner, id, aid) else {
+            return Err(discarded());
+        };
+        if a.rec.session_id.is_some() || a.rec.launch_id.is_some() {
+            return Err(CommandResult::err(
+                id,
+                "bad_attachment",
+                "the image was sent already",
+            ));
+        }
+        let Some(dir) = self.attachments_dir.clone() else {
+            return Err(storage(id));
+        };
+        let Some(a) = self.attachments.remove(aid) else {
+            return Err(discarded());
+        };
+        self.ops.push(StoreOp::DeleteAttachment(aid.clone()));
+        self.commit();
+        if !self.storing() {
+            return Err(storage(id));
+        }
+        Ok((discarded(), vec![a.rec.file, part_name(aid)], dir))
     }
 
     /// Checks an `attach.get`: the file to read and the result to fill in; `Err` is the
@@ -858,6 +913,23 @@ impl Engine {
             self.put_attachment(aid);
             self.commit();
         }
+    }
+
+    /// Whether work on an attachment off the lock is under way: work that hasn't reported
+    /// for `STUCK_MS` is given up (its late report changes nothing).
+    fn is_busy(a: &Attachment) -> bool {
+        a.busy
+            .is_some_and(|b| now_ms() - b.since <= attach::STUCK_MS)
+    }
+
+    /// Whether the operation with `token` is still the attachment's.
+    pub fn attach_op_current(&self, aid: &str, token: u64) -> bool {
+        self.storing()
+            && self
+                .attachments
+                .get(aid)
+                .and_then(|a| a.busy)
+                .is_some_and(|b| b.token == token)
     }
 
     /// Marks an attachment as worked on off the lock: the operation's token.

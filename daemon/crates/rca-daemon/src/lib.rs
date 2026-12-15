@@ -59,8 +59,8 @@ pub async fn run(
     // (an upload a crash cut short, one the purge missed) go now.
     match attach::ensure_dir(&paths.attachments()) {
         Ok(dir) => {
+            engine.set_attachments_dir(dir.clone());
             attach::sweep(&dir, &engine.attachment_files());
-            engine.set_attachments_dir(dir);
         }
         Err(e) => {
             tracing::error!(error = %e, "the attachments directory can't be used; attachments are off");
