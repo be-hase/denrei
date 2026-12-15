@@ -29,14 +29,14 @@ daemon PushSender ──(HTTPS, signed request)──▶ push gateway ──(HTT
 What produces each kind, from the session's events (only while the session is rc on, except for rc off itself):
 
 - **Approval**: each `approval.requested`.
-- **Question**: a final `message.assistant` whose text, trimmed, ends with `?` or `？`; or a `notice` `agent.idle_prompt` (Claude Code waits for input).
+- **Question**: a final `message.assistant` whose text, trimmed, ends with `?` or `？`; or a `notice` `agent.idle_prompt` (Claude Code waits for input), unless the turn already made a question or turn-finished alert.
 - **Turn finished**: `turn.updated` to `idle` ending a turn that had a final reply that wasn't a question, if the turn was started from a device (`origin: device`), or any such turn when the preference is `all`. The one-line turn that answers `on` has no mirrored reply, so it never alerts.
 - **Connected / disconnected**: `session.connected`, `session.disconnected`.
 - **Problem**: `prompt.state` `unknown`, and the `notice` `session.unsafe_mode`.
 
 Alerts go to every paired device that has an `ios` push address, that the kind is on for ([preferences](#quiet-hours-and-preferences)), and that has no channel open in the foreground: the app shows the event itself. A channel counts as in the foreground from its `hello` until the app sends `app.state` with `foreground: false` (when it moves to the background and keeps the channel only to finish its work) or the channel closes ([05-protocol](05-protocol.md#commands-device--daemon)). This is checked again right before each alert leaves.
 
-**Withdrawal.** When an approval that was alerted is resolved (decided on a device, answered at the PC, expired or handed back), the daemon replaces that notification with an `approval.resolved` alert to the same collapse id: priority 5, `passive`, so it makes no sound. Its text says what happened, for example "Allowed from iPhone", "Answered at the Mac" or "No longer waiting". This also confirms a decision sent from a notification. An approval resolved before its alert left is not alerted at all.
+**Withdrawal.** When an approval that was alerted is resolved (decided on a device, answered at the PC, expired or handed back), the daemon replaces that notification with an `approval.resolved` alert to the same collapse id: priority 5, `passive`, so it makes no sound. It goes to each device that was sent the approval's alert, whatever its preferences, and also while the device has a channel in the foreground, since it corrects a notification already shown. Its text says what happened, for example "Allowed from iPhone", "Answered at the Mac" or "No longer waiting". This also confirms a decision sent from a notification. An approval resolved before its alert left is not alerted at all.
 
 ## Alert content
 
