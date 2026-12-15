@@ -217,10 +217,11 @@ impl Engine {
             .into_iter()
             .filter(|d| d.revoked_at.is_none())
             .collect();
-        let found: Vec<&DeviceRec> = all
-            .iter()
-            .filter(|d| d.name == which || d.id == which)
-            .collect();
+        // An id is exact: it wins over a name that happens to equal it.
+        if let Some(d) = all.iter().find(|d| d.id == which) {
+            return Ok(d.clone());
+        }
+        let found: Vec<&DeviceRec> = all.iter().filter(|d| d.name == which).collect();
         match found.as_slice() {
             [d] => Ok((*d).clone()),
             [] => bail!("no paired device {which:?}"),

@@ -234,21 +234,24 @@ impl PeerTask {
         // Without the discovery key the device couldn't find the host: no `ok` without it.
         let mut host = None;
         if let Ok(en) = &result {
-            let mut e = lock(&self.ctx.engine);
-            let made = if e
-                .active_device(&en.rec.id)
-                .is_some_and(|d| d.sign_key == en.rec.sign_key && d.added_at == en.rec.added_at)
-            {
-                e.discovery_key()
-                    .context("cannot read the discovery key")
-                    .map(|k| PairedHost {
-                        id: self.ctx.keys.id_text(),
-                        name: e.host_name().to_owned(),
-                        box_key: b64(&self.ctx.keys.box_public()),
-                        discovery_key: Some(b64(&k)),
-                    })
-            } else {
-                Err(anyhow::anyhow!("the device was revoked meanwhile"))
+            // Made with the engine locked, and released before a failure replaces `result`:
+            // dropping the enrollment takes the engine lock to undo it.
+            let made = {
+                let mut e = lock(&self.ctx.engine);
+                if e.active_device(&en.rec.id)
+                    .is_some_and(|d| d.sign_key == en.rec.sign_key && d.added_at == en.rec.added_at)
+                {
+                    e.discovery_key()
+                        .context("cannot read the discovery key")
+                        .map(|k| PairedHost {
+                            id: self.ctx.keys.id_text(),
+                            name: e.host_name().to_owned(),
+                            box_key: b64(&self.ctx.keys.box_public()),
+                            discovery_key: Some(b64(&k)),
+                        })
+                } else {
+                    Err(anyhow::anyhow!("the device was revoked meanwhile"))
+                }
             };
             match made {
                 Ok(h) => host = Some(h),
