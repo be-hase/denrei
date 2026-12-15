@@ -111,6 +111,44 @@ struct RtcVectors {
 
 /// The wrapper over the C ABI, against the real library. A test build of `rca-rtc` (with the
 /// `e2e-unsignaled-classes` switch) also lets two instances connect over loopback.
+/// The accounting of written frames, without `rca-rtc`.
+@Suite(.timeLimit(.minutes(1))) struct RtcWriteTests {
+    @Test func aWriteReportedBeforeTheSendReturnsIsCounted() async throws {
+        let core = AttemptCore(instance: 0, attempt: 1)
+        let (fits, code) = core.send(bytes: 10) {
+            // rca-rtc's thread reports the frame written while the send call is still on its
+            // way back: it waits for the outbox, which the send holds.
+            let started = DispatchSemaphore(value: 0)
+            Thread.detachNewThread {
+                started.signal()
+                core.written(upTo: 1)
+            }
+            started.wait()
+            Thread.sleep(forTimeInterval: 0.1)
+            return 0
+        }
+        #expect(fits && code == 0)
+        let flushed = Task { try await core.outbox.flush() }
+        let timer = Task {
+            try? await Task.sleep(for: .seconds(5))
+            flushed.cancel()
+        }
+        defer { timer.cancel() }
+        try await flushed.value
+        #expect(core.pendingSizes.isEmpty)
+    }
+
+    @Test func aRefusedFrameIsTakenBackOut() {
+        let core = AttemptCore(instance: 0, attempt: 1)
+        #expect(core.send(bytes: 10) { 0 } == (true, 0))
+        #expect(core.send(bytes: 20) { -2 } == (true, -2))
+        #expect(core.pendingSizes == [10])
+        #expect(core.send(bytes: 30) { 0 } == (true, 0))
+        core.written(upTo: 2)
+        #expect(core.pendingSizes.isEmpty)
+    }
+}
+
 @Suite(.serialized, .timeLimit(.minutes(1))) struct RtcWrapperTests {
     /// Loopback only, which a release build of `rca-rtc` never uses: attempts end without
     /// candidates.

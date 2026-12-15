@@ -10,6 +10,7 @@ enum PathChoice {
     /// What the local search reports, which decides when the internet path starts.
     final class LocalSearch: Sendable {
         fileprivate let events: Inbox<Event>
+        fileprivate let internet = Mutex(false)
 
         fileprivate init(_ events: Inbox<Event>) {
             self.events = events
@@ -19,6 +20,9 @@ enum PathChoice {
         func found() { events.append(.found) }
         /// A local candidate failed.
         func failed() { events.append(.failed) }
+        /// Whether the internet path is trying: browsing goes on meanwhile, so that both
+        /// paths stay eligible until one has finished.
+        var internetTrying: Bool { internet.withLock { $0 } }
     }
 
     fileprivate enum Event: Sendable {
@@ -89,6 +93,7 @@ enum PathChoice {
         var internetError: ConnectionError?
         func startInternet() {
             guard internetTask == nil, let internet else { return }
+            search.internet.withLock { $0 = true }
             internetTask = run(isLocal: false, internet)
         }
         let result: (T, Bool)? = await withTaskCancellationHandler {
@@ -107,6 +112,7 @@ enum PathChoice {
                         startInternet()
                     } else {
                         internetError = error
+                        search.internet.withLock { $0 = false }
                     }
                     if localError != nil, internetTask == nil || internetError != nil { return nil }
                 }
@@ -135,12 +141,14 @@ extension ChannelSession {
     /// candidate has shown up.
     public static let internetAfter: Duration = .seconds(1)
 
-    /// Connects to a paired host on whichever path finishes first
+    /// Connects to a paired host on whichever path finishes its handshake first
     /// (docs/spec/04-transport.md#choosing-a-path): the local network as in
     /// `connect(to:keys:hello:browsing:)`, and, through `internet` when the host has given
     /// this device a push address, the internet path once no local candidate has shown up
-    /// within `internetAfter` or one has failed. `reply` is this device's push address for
-    /// the host while the host hasn't acknowledged it.
+    /// within `internetAfter` or one has failed. Browsing goes on while the internet path
+    /// tries. The other path closes before it sends `hello`; the winner then sends `hello`
+    /// and waits for `welcome`. `reply` is this device's push address for the host while the
+    /// host hasn't acknowledged it.
     public static func connect(
         to host: PairedHost, keys: DeviceKeys, hello: Hello, internet: InternetPath?, reply: Signed? = nil,
         browsing timeout: Duration = browseTimeout, internetAfter: Duration = internetAfter,
@@ -149,9 +157,9 @@ extension ChannelSession {
         let fallback = host.lastAddress.flatMap { NWEndpoint(hostPort: $0) }
         let reachable = internet != nil && host.usableHostPush(device: keys.signer.publicKey) != nil
         let canBrowse = host.discoveryKey != nil || fallback != nil
-        let internetPath: (@Sendable () async throws(ConnectionError) -> Connected)? = if let internet, reachable {
-            { () throws(ConnectionError) -> Connected in
-                try await internet.connect(to: host, keys: keys, hello: hello, reply: reply, progress: progress)
+        let internetPath: (@Sendable () async throws(ConnectionError) -> Opened)? = if let internet, reachable {
+            { () throws(ConnectionError) -> Opened in
+                try await internet.handshake(to: host, keys: keys, reply: reply, progress: progress)
             }
         } else {
             nil
@@ -159,15 +167,18 @@ extension ChannelSession {
         guard canBrowse || internetPath != nil else {
             throw .unexpected("this Mac can't be found on the local network until it is paired again")
         }
-        let (connected, _) = try await PathChoice.first(
+        let (opened, _) = try await PathChoice.first(
             internetAfter: internetAfter,
-            local: { search throws(ConnectionError) -> Connected in
+            local: { search throws(ConnectionError) -> Opened in
                 guard canBrowse else { throw .notFound }
-                return try await LocalPath.first(tags: Set(host.discoveryTags), timeout: timeout, fallback: fallback) {
-                    endpoint throws(ConnectionError) in
+                return try await LocalPath.first(
+                    tags: Set(host.discoveryTags), timeout: timeout, fallback: fallback,
+                    held: { search.internetTrying }
+                ) { endpoint throws(ConnectionError) in
                     if case .service = endpoint { search.found() }
                     do throws(ConnectionError) {
-                        return try await connect(to: host, keys: keys, hello: hello, at: endpoint)
+                        let transport = try await TCPTransport.connect(to: endpoint)
+                        return try await handshake(to: host, keys: keys, over: transport, path: .local)
                     } catch {
                         search.failed()
                         throw error
@@ -176,6 +187,6 @@ extension ChannelSession {
             },
             internet: internetPath,
             discard: { await $0.session.close() })
-        return connected
+        return try await welcome(opened, hello: hello)
     }
 }

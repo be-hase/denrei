@@ -519,6 +519,8 @@ func binding(owner: P256.Signing.PublicKey, token: String = String(repeating: "a
         // The budget is the APNs payload's, as the gateway builds it.
         let payload = PushBudget.sealedPayload(app: "mac", urgent: true, from: "f", sealed: "s").serialized
         #expect(payload == #"{"aps":{"alert":{"title":"rca","body":"A device is connecting"},"content-available":1},"rca":{"v":1,"f":"f","s":"s"}}"#)
+        let ios = PushBudget.sealedPayload(app: "ios", urgent: true, from: "f", sealed: "s").serialized
+        #expect(ios == #"{"aps":{"alert":{"title":"rca","body":"Your Mac answered"},"content-available":1,"mutable-content":1},"rca":{"v":1,"f":"f","s":"s"}}"#)
     }
 
     @Test func signalsFromTheHostAreReadOnce() throws {

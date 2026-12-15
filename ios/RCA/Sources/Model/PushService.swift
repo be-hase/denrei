@@ -508,10 +508,28 @@ final class PushService {
     // MARK: Sealed pushes
 
     /// Posts the internet path's offers (sealed and urgent), in the foreground: `nil` when
-    /// the build names no gateway.
+    /// the build names no gateway. A Mac address the gateway refuses for good (`410`, or
+    /// `403` for its binding) is marked gone, so no further offers go to it.
     var offers: InternetPath.Post? {
         guard let gateway else { return nil }
-        return { body throws(GatewayError) in try await gateway.push(body) }
+        return { [weak self] body throws(GatewayError) in
+            do throws(GatewayError) {
+                try await gateway.push(body)
+            } catch .unregistered {
+                await self?.addressGone(body)
+                throw .unregistered
+            } catch .refused(403, let reason) where reason.hasPrefix("binding") {
+                await self?.addressGone(body)
+                throw .refused(status: 403, message: reason)
+            }
+        }
+    }
+
+    /// The gateway refused a host's address for good, for an offer pushed with it.
+    private func addressGone(_ body: PushBody) {
+        guard let connection = model?.hosts.first(where: { $0.host.hostPush?.sig == body.address.sig }) else { return }
+        Log.shared.add("push: the Mac's push address is no longer usable")
+        _ = connection.updateHost { $0.hostPushGone(sig: body.address.sig) }
     }
 
     enum Sent: Equatable {

@@ -265,10 +265,23 @@ final class AttemptCore: Sendable {
         frames.append(frame)
     }
 
-    /// Notes a frame handed to `rca-rtc`, in its order.
-    func handed(bytes: Int) {
-        sent.withLock { $0.sizes.append(bytes) }
+    /// Hands a frame of `bytes` to `rca-rtc` with `call`, counted in the outbox. Its size is
+    /// noted before `call`, under the lock `written` takes: `rca-rtc` may report the frame
+    /// written before `call` returns, from its own thread. A frame `rca-rtc` refused is taken
+    /// back out; it is the last noted, and `written` never counts it. Returns whether the
+    /// frame fit the outbox, and `call`'s code.
+    func send(bytes: Int, _ call: () -> Int32) -> (fits: Bool, code: Int32) {
+        var code: Int32 = RCA_RTC_OK
+        let fits = outbox.enqueue(bytes: bytes) {
+            sent.withLock { $0.sizes.append(bytes) }
+            code = call()
+            if code != RCA_RTC_OK { sent.withLock { _ = $0.sizes.popLast() } }
+        }
+        return (fits, code)
     }
+
+    /// The sizes noted and not yet reported written, for tests.
+    var pendingSizes: [Int] { sent.withLock { $0.sizes } }
 
     /// The first `n` frames have been handed to SCTP whole.
     func written(upTo n: UInt64) {
@@ -371,11 +384,9 @@ public final class RtcAttempt: FrameTransport {
             close(.channel(.tooLarge))
             throw .channel(.tooLarge)
         }
-        var code: Int32 = RCA_RTC_OK
         let bytes = [UInt8](payload)
-        let fits = core.outbox.enqueue(bytes: payload.count) {
-            code = bytes.withUnsafeBufferPointer { rca_rtc_send(instance.id, core.attempt, $0.baseAddress, $0.count) }
-            if code == RCA_RTC_OK { core.handed(bytes: payload.count) }
+        let (fits, code) = core.send(bytes: payload.count) {
+            bytes.withUnsafeBufferPointer { rca_rtc_send(instance.id, core.attempt, $0.baseAddress, $0.count) }
         }
         guard fits else {
             let reason = ConnectionError.network("the internet path does not take frames fast enough")

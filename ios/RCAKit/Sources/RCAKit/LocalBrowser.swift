@@ -115,17 +115,26 @@ final class BrowseWindow: Sendable {
     private let timeout: Duration
     private let giveUp: ContinuousClock.Instant
     private let state: Mutex<State>
+    private let held: (@Sendable () -> Bool)?
 
-    init(timeout: Duration, permissionWait: Duration = LocalBrowser.permissionWait) {
+    /// `held` keeps browsing going past the end while it says so, such as while the internet
+    /// path is still trying (docs/spec/04-transport.md#choosing-a-path).
+    init(
+        timeout: Duration, permissionWait: Duration = LocalBrowser.permissionWait, held: (@Sendable () -> Bool)? = nil
+    ) {
         let start = ContinuousClock.now
         self.timeout = timeout
+        self.held = held
         giveUp = start + timeout + permissionWait
         state = Mutex(State(ends: start + timeout))
     }
 
-    /// When browsing ends as things stand, and whether access is denied for now.
+    /// When browsing ends as things stand, and whether access is denied for now. While held,
+    /// a moment from now at the earliest: looked at again then.
     var current: (ends: ContinuousClock.Instant, denied: Bool) {
-        state.withLock { ($0.ends, $0.denied) }
+        let (ends, denied) = state.withLock { ($0.ends, $0.denied) }
+        guard held?() == true else { return (ends, denied) }
+        return (max(ends, .now + .seconds(1)), denied)
     }
 
     /// What the browser says about local network access.
@@ -160,10 +169,10 @@ enum LocalPath {
     /// browsing does, however many candidates there are.
     static func first<T: Sendable>(
         tags: Set<String>, timeout: Duration, fallback: NWEndpoint? = nil, fallbackAfter: Duration = .seconds(2),
-        allowance: Duration = attemptAllowance,
+        allowance: Duration = attemptAllowance, held: (@Sendable () -> Bool)? = nil,
         _ attempt: @escaping @Sendable (NWEndpoint) async throws(ConnectionError) -> T
     ) async throws(ConnectionError) -> T {
-        let window = BrowseWindow(timeout: timeout)
+        let window = BrowseWindow(timeout: timeout, held: held)
         return try await first(
             LocalBrowser.changes(tags: tags, window: window), window: window, fallback: fallback,
             fallbackAfter: fallbackAfter, allowance: allowance, attempt)

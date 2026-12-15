@@ -166,6 +166,7 @@ final class HostConnection: Identifiable {
             return
         }
         var backoff = Backoff()
+        var retryAfter: UInt64?
         while wanted, current(generation) {
             state = .connecting
             note = nil
@@ -175,6 +176,7 @@ final class HostConnection: Identifiable {
                 try await connectOnce(generation, online: &wasOnline, offered: offered)
             } catch let error as ConnectionError {
                 guard current(generation), error != .closed else { break }
+                retryAfter = error.retryAfter
                 failPending(error)
                 session = nil
                 path = nil
@@ -191,7 +193,11 @@ final class HostConnection: Identifiable {
             guard wanted, current(generation) else { break }
             // A connection that worked starts the backoff over.
             if wasOnline { backoff.reset() }
-            try? await Task.sleep(for: backoff.next(offered: offered.value))
+            var delay = backoff.next(offered: offered.value)
+            // The gateway asked to wait before the next offer.
+            if let after = retryAfter { delay = max(delay, .seconds(Int64(clamping: after))) }
+            retryAfter = nil
+            try? await Task.sleep(for: delay)
         }
         guard generation == self.generation else { return }
         if state == .connecting || state == .online { state = .offline }
@@ -230,6 +236,10 @@ final class HostConnection: Identifiable {
             String(localized: "The Mac didn't answer. Its app may not be running, the Mac may be asleep or offline, or the push was delayed.")
         case .noDirectPath:
             String(localized: "This network can't connect directly to the Mac. Try the iPhone's Personal Hotspot, or the same Wi-Fi as the Mac.")
+        case .gateway(.rateLimited):
+            String(localized: "Too many requests to the Mac over the internet for now. Trying again later.")
+        case .gateway(.unregistered):
+            String(localized: "The Mac can't be reached over the internet until its app gives this device a new address. Connect on the same Wi-Fi once.")
         case _ where error.refusal != nil:
             String(localized: "The Mac refused this device (\(error.refusal ?? "")). If it was removed there, pair again.")
         default:

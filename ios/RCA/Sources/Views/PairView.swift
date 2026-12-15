@@ -60,7 +60,10 @@ struct PairView: View {
                 // Not closed by the user, and stopped before its ticket went out: the link
                 // goes back, for the list to open the sheet again with it, unless another
                 // has come since. A spent ticket couldn't pair again. (Read after cancelling,
-                // so false means M3 never left: see `Pairing.Progress`.)
+                // so false means M3 never left: see `Pairing.Progress`.) A `pair.offer` that
+                // went out may hold the ticket at the Mac: the internet path keeps that
+                // attempt until its deadline, and the next try with the link sends the same
+                // attempt again, or asks for a new code once the deadline has passed.
                 if !leaving, progress?.ticketMayBeUsed == false, let current, model.pendingLink == nil {
                     model.pendingLink = current
                 }

@@ -244,20 +244,43 @@ public actor ChannelSession {
         to host: PairedHost, keys: DeviceKeys, hello: Hello, over transport: any FrameTransport,
         path: ChannelPath = .local, timers: ChannelTimers = ChannelTimers()
     ) async throws(ConnectionError) -> Connected {
+        let opened = try await handshake(to: host, keys: keys, over: transport, path: path, timers: timers)
+        return try await welcome(opened, hello: hello)
+    }
+
+    /// A channel whose device handshake has finished, before `hello`.
+    struct Opened: Sendable {
+        let session: ChannelSession
+        let address: String?
+        let path: ChannelPath
+    }
+
+    /// Runs the device handshake over `transport`. In device mode its end decides which path
+    /// wins (docs/spec/04-transport.md#signaling, "The winner").
+    static func handshake(
+        to host: PairedHost, keys: DeviceKeys, over transport: any FrameTransport, path: ChannelPath,
+        timers: ChannelTimers = ChannelTimers()
+    ) async throws(ConnectionError) -> Opened {
         let session = try await open(
             over: transport, mode: .device, hostKey: host.key, deviceID: keys.id, auth: .key(keys.signer),
             timers: timers)
+        return Opened(session: session, address: path == .local ? transport.remoteAddress : nil, path: path)
+    }
+
+    /// Sends `hello` on a channel that won, and waits for `welcome`.
+    static func welcome(_ opened: Opened, hello: Hello) async throws(ConnectionError) -> Connected {
+        let session = opened.session
+        let transport = session.transport
         do throws(ConnectionError) {
             try await session.send(hello)
-            let welcome = try await withDeadline(transport, timers.welcome, "the daemon's welcome") {
+            let welcome = try await withDeadline(transport, session.timers.welcome, "the daemon's welcome") {
                 () async throws(ConnectionError) -> Data in try await session.inbox.next()
             }
             guard case .welcome? = try? ServerMessage(json: welcome) else {
                 throw .unexpected("expected welcome from the daemon")
             }
             try transport.checkCancellation()
-            return Connected(
-                session: session, welcome: welcome, address: path == .local ? transport.remoteAddress : nil, path: path)
+            return Connected(session: session, welcome: welcome, address: opened.address, path: opened.path)
         } catch {
             await session.end(error)
             throw error

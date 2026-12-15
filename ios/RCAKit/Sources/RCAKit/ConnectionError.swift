@@ -26,12 +26,19 @@ public enum ConnectionError: Error, Equatable, Sendable, CustomStringConvertible
     /// The Mac answered, but the two networks couldn't connect directly; says what
     /// `rca-rtc` saw.
     case noDirectPath(String)
+    /// The push gateway refused the internet path's offer.
+    case gateway(GatewayError)
 
     /// The reason the peer gave for aborting the handshake, such as "this device is not
     /// paired". Cleartext and unauthenticated: anyone on the network could have sent it, so
     /// it is something to show, not proof that the host refused.
     public var refusal: String? {
         if case .channel(.aborted(let why)) = self { why } else { nil }
+    }
+
+    /// Seconds to wait before trying again, when the push gateway said so.
+    public var retryAfter: UInt64? {
+        if case .gateway(let error) = self { error.retryAfter } else { nil }
     }
 
     public var description: String {
@@ -48,6 +55,9 @@ public enum ConnectionError: Error, Equatable, Sendable, CustomStringConvertible
         case .closed: "closed"
         case .noAnswer: "the Mac didn't answer over the internet"
         case .noDirectPath(let detail): "this network can't connect directly to the Mac (\(detail))"
+        case .gateway(.rateLimited(let after)): "the push gateway asks to wait \(after) s before reaching the Mac again"
+        case .gateway(.unregistered): "the Mac's push address is no longer valid; it gives a new one when it is reached on the local network"
+        case .gateway(let error): "the push to the Mac didn't go out: \(error)"
         }
     }
 }

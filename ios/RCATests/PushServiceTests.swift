@@ -113,7 +113,7 @@ final class FakeHosts: PushHosts {
         let id = KeyID(publicKey: signer.publicKey)
         let sealed = try Sealed.seal(.push, hostID: id, deviceID: device.deviceKeys.id, signer: signer,
                                      recipient: device.box.publicKey, payload: JSONEncoder().encode(message))
-        return ["aps": ["alert": ["title": "rca", "body": "Your Mac answered"], "mutable-content": 1],
+        return ["aps": ["alert": ["title": "rca", "body": "Your Mac answered"], "content-available": 1, "mutable-content": 1],
                 "rca": ["v": 1, "f": id.text, "s": Base64URL.encode(sealed)]]
     }
 
@@ -583,9 +583,14 @@ struct PushServiceTests {
         let attempt = Data(repeating: 9, count: 16)
         let events = try answers.open(host: hosts.hostKey.publicKey, mode: .device, attempt: attempt)
         let push = try hosts.sealedPush(FakeHosts.rtcReply(attempt: attempt))
-        #expect(await service.received(push) == .newData)
+        // In the foreground, both the remote notification and `willPresent` hand it on: it is
+        // acted on once.
+        let first = Task { await service.received(push) }
+        let second = Task { await service.received(push) }
+        let results = [await first.value, await second.value]
+        #expect(results.filter { $0 == .newData }.count == 1 && results.contains(.noData))
         #expect(try await events.next() == .reply(.answer(FakeHosts.answerIce)))
-        // The same push again is a replay.
+        // The same push again later is a replay too.
         #expect(await service.received(push) == .noData)
         // One for an attempt that isn't pending is dropped.
         let other = try hosts.sealedPush(FakeHosts.rtcReply(attempt: Data(repeating: 8, count: 16)))

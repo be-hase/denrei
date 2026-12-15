@@ -138,9 +138,11 @@ class FakeGateway:
         binding = json.loads(unb64(address["binding"]["body"]))
         r = json.loads(unb64(req["request"]["body"]))
         aps = {"content-available": 1}
-        if r.get("urgent"):
-            text = "A device is connecting" if binding["app"] == "mac" else "Your Mac answered"
-            aps = {"alert": {"title": "rca", "body": text}, "content-available": 1}
+        if r.get("urgent") and binding["app"] == "mac":
+            aps = {"alert": {"title": "rca", "body": "A device is connecting"}, "content-available": 1}
+        elif r.get("urgent"):
+            aps = {"alert": {"title": "rca", "body": "Your Mac answered"}, "content-available": 1,
+                   "mutable-content": 1}
         payload = {"aps": aps, "rca": {"v": 1, "f": r["from"], "s": r["payload"]}}
         return 200, {"ok": True}, lambda: self.apns(binding["token"], payload)
 

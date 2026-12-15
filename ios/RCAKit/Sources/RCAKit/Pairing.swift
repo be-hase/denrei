@@ -327,10 +327,11 @@ public struct Pairing: Sendable {
             } else {
                 nil
             }
-        let (pairing, _) = try await PathChoice.first(
+        let (pairing, isLocal) = try await PathChoice.first(
             internetAfter: internetAfter,
             local: { search throws(ConnectionError) -> Pairing in
-                try await LocalPath.first(tags: [link.pairingTag], timeout: timeout) { endpoint throws(ConnectionError) in
+                try await LocalPath.first(tags: [link.pairingTag], timeout: timeout, held: { search.internetTrying }) {
+                    endpoint throws(ConnectionError) in
                     if case .service = endpoint { search.found() }
                     do throws(ConnectionError) {
                         let pairing = try await start(
@@ -346,6 +347,8 @@ public struct Pairing: Sendable {
             },
             internet: internetPath,
             discard: { await $0.cancel() })
+        // The local path took the ticket: an internet attempt kept for it is of no use.
+        if isLocal { internet?.ticketTaken(link) }
         return pairing
     }
 

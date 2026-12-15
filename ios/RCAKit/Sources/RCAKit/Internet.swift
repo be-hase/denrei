@@ -125,8 +125,10 @@ public final class InternetAnswers: Sendable {
     }
 
     /// Hands an `rtc.answer` or `rtc.reject` to its attempt. `host` is the host whose pinned
-    /// key opened the push. Anything else, or a message for an attempt this device doesn't
-    /// have pending with that host, is dropped: false then.
+    /// key opened the push. Anything else, a message for an attempt this device doesn't have
+    /// pending with that host, or a rejection that doesn't fit the attempt's mode
+    /// (docs/spec/05-protocol.md#signaling-messages: `revoked` for a device, `pairing_closed`
+    /// for a pairing, `busy` for either) is dropped: false then.
     @discardableResult
     public func deliver(_ signal: Signal, from host: KeyID) -> Bool {
         let (attempt, reply): (Data, AttemptReply)
@@ -136,6 +138,12 @@ public final class InternetAnswers: Sendable {
         default: return false
         }
         guard let entry = entries.withLock({ $0[Key(host: host, attempt: attempt)] }) else { return false }
+        if case .reject(let code) = reply {
+            switch (code, entry.mode) {
+            case ("busy", _), ("revoked", .device), ("pairing_closed", .pairing): break
+            default: return false
+            }
+        }
         entry.events.append(.reply(reply))
         return true
     }
@@ -143,9 +151,11 @@ public final class InternetAnswers: Sendable {
     var count: Int { entries.withLock { $0.count } }
 }
 
-/// What an attempt waits for: a reply, or the time to look at its timers.
+/// What an attempt waits for: a reply, the end of a POST of its offer (with the
+/// gateway's error, if any), or the time to look at its timers.
 enum AttemptEvent: Sendable, Equatable {
     case reply(AttemptReply)
+    case posted(GatewayError?)
     case tick
 }
 
@@ -213,11 +223,21 @@ public final class InternetPath: Sendable {
         to host: PairedHost, keys: DeviceKeys, hello: Hello, reply: Signed? = nil,
         progress: @escaping @Sendable (InternetProgress) -> Void = { _ in }
     ) async throws(ConnectionError) -> ChannelSession.Connected {
+        let opened = try await handshake(to: host, keys: keys, reply: reply, progress: progress)
+        return try await ChannelSession.welcome(opened, hello: hello)
+    }
+
+    /// The internet path up to the end of the channel handshake, which decides the winner
+    /// in device mode (docs/spec/04-transport.md#signaling).
+    func handshake(
+        to host: PairedHost, keys: DeviceKeys, reply: Signed?, progress: @escaping @Sendable (InternetProgress) -> Void
+    ) async throws(ConnectionError) -> ChannelSession.Opened {
         guard host.usableHostPush(device: keys.signer.publicKey) != nil else {
             throw .unexpected("the Mac hasn't given this device a push address yet")
         }
         while true {
-            let outcome = try await attempt(hostKey: host.key, mode: .device, progress: progress) {
+            let pending = try await start(hostKey: host.key, mode: .device)
+            let outcome = try await drive(pending, progress: progress) {
                 attempt, ice, expires throws(ConnectionError) -> PushBody in
                 let message = SignalMessage.rtcOffer(attempt: attempt, ice: ice, expires: expires, reply: reply)
                 do throws(SealedPush.Failure) {
@@ -228,48 +248,130 @@ public final class InternetPath: Sendable {
                     throw .unexpected(error.description)
                 }
             } then: { transport, path throws(ConnectionError) in
-                try await ChannelSession.connect(to: host, keys: keys, hello: hello, over: transport, path: .internet(path))
+                try await ChannelSession.handshake(to: host, keys: keys, over: transport, path: .internet(path))
             }
-            if case .done(let connected) = outcome { return connected }
+            if case .done(let opened) = outcome { return opened }
         }
     }
 
     // MARK: Pairing
 
+    /// Pairing attempts whose offer went out and whose pairing was given up before the
+    /// answer was applied (the sheet closed, the app locked), by ticket: the daemon may hold
+    /// the ticket for them, so a retry with the same link sends the same attempt again while
+    /// its deadline holds.
+    private let kept = Mutex<[Data: PendingAttempt]>([:])
+    /// Tickets that an attempt went out with and that can't take a new one: the attempt
+    /// failed, or its deadline passed (docs/spec/04-transport.md#signaling, "Retries").
+    private let spent = Mutex<Set<Data>>([])
+
     /// Pairs over the internet path: a `pair.offer` with the link's pairing address, then the
     /// pairing handshake and request on the data channel. `reply` is this device's push
-    /// address for the host (`ios`), where the answer goes. The ticket allows one attempt: if
-    /// it fails, pairing needs a new link.
+    /// address for the host (`ios`), where the answer goes. The ticket allows one attempt: a
+    /// pairing given up after its offer went out is resumed by the next call with the same
+    /// link while that attempt's deadline holds; after that, or once an attempt failed, the
+    /// link is refused, and pairing needs a new one.
     public func pair(
         _ link: PairingLink, keys: DeviceKeys, name: String, model: String, reply: Signed,
         push: [String: Signed] = [:], progress: Pairing.Progress? = nil,
         attempts: @escaping @Sendable (InternetProgress) -> Void = { _ in }
     ) async throws(ConnectionError) -> Pairing {
         guard link.pairingAddress != nil else { throw .unexpected("this pairing link has no pairing address") }
-        let outcome = try await attempt(hostKey: link.hostKey, mode: .pairing, progress: attempts) {
-            attempt, ice, expires throws(ConnectionError) -> PushBody in
-            let message: Data
-            do throws(RCAError) {
-                message = try SignalMessage.pairOffer(
-                    attempt: attempt, ice: ice, expires: expires, reply: reply, link: link, keys: keys)
-            } catch {
-                throw .channel(error)
+        let ticket = Self.ticketKey(link)
+        let pending: PendingAttempt
+        if let resumed = kept.withLock({ $0.removeValue(forKey: ticket) }) {
+            guard resumed.openBy - ContinuousClock.now > timing.minimumLeft + .seconds(1), !resumed.isClosed else {
+                resumed.close(.closed)
+                spend(ticket)
+                throw Self.newLinkNeeded
             }
-            do throws(SealedPush.Failure) {
-                return try SealedPush.toPairing(message, link: link, keys: keys)
-            } catch .tooLarge {
-                throw .channel(.tooLarge)
-            } catch {
-                throw .unexpected(error.description)
+            pending = resumed
+        } else {
+            guard !spent.withLock({ $0.contains(ticket) }) else { throw Self.newLinkNeeded }
+            pending = try await start(hostKey: link.hostKey, mode: .pairing)
+        }
+        let outcome: Outcome<Pairing>
+        do throws(ConnectionError) {
+            outcome = try await drive(pending, progress: attempts, keepIfGivenUp: { [weak self] in
+                self?.keep(pending, ticket: ticket) ?? false
+            }) { attempt, ice, expires throws(ConnectionError) -> PushBody in
+                let message: Data
+                do throws(RCAError) {
+                    message = try SignalMessage.pairOffer(
+                        attempt: attempt, ice: ice, expires: expires, reply: reply, link: link, keys: keys)
+                } catch {
+                    throw .channel(error)
+                }
+                do throws(SealedPush.Failure) {
+                    return try SealedPush.toPairing(message, link: link, keys: keys)
+                } catch .tooLarge {
+                    throw .channel(.tooLarge)
+                } catch {
+                    throw .unexpected(error.description)
+                }
+            } then: { transport, _ throws(ConnectionError) in
+                try await Pairing.start(link, keys: keys, name: name, model: model, over: transport, push: push, progress: progress)
             }
-        } then: { transport, _ throws(ConnectionError) in
-            try await Pairing.start(link, keys: keys, name: name, model: model, over: transport, push: push, progress: progress)
+        } catch {
+            if pending.wasOffered, !kept.withLock({ $0[ticket] === pending }) { spend(ticket) }
+            throw error
         }
         guard case .done(let pairing) = outcome else {
             // A new attempt would need a new ticket.
+            spend(ticket)
             throw .noAnswer
         }
+        spend(ticket)
         return pairing
+    }
+
+    /// The local path won the link's ticket: an attempt kept for it closes, and the ticket
+    /// takes no new one.
+    func ticketTaken(_ link: PairingLink) {
+        let ticket = Self.ticketKey(link)
+        spend(ticket)
+        kept.withLock { $0.removeValue(forKey: ticket) }?.close(.closed)
+    }
+
+    static let newLinkNeeded = ConnectionError.pairingRefused(
+        "this pairing code was already sent to the Mac; run rca pair again and scan the new code")
+
+    private static func ticketKey(_ link: PairingLink) -> Data { Data(SHA256.hash(data: link.ticket)) }
+
+    private func spend(_ ticket: Data) {
+        spent.withLock { s in
+            // A bounded memory of links: they expire within minutes anyway.
+            if s.count >= 64 { s.removeAll() }
+            s.insert(ticket)
+        }
+    }
+
+    /// Keeps a pairing attempt given up after its offer went out, until its deadline. False
+    /// if the ticket was spent meanwhile (the local path took it): then it closes.
+    private func keep(_ pending: PendingAttempt, ticket: Data) -> Bool {
+        guard !spent.withLock({ $0.contains(ticket) }) else { return false }
+        kept.withLock { k in
+            k[ticket]?.close(.closed)
+            k[ticket] = pending
+        }
+        let openBy = pending.openBy
+        Task { [weak self] in
+            try? await Task.sleep(until: openBy)
+            guard let self else {
+                pending.close(.closed)
+                return
+            }
+            let expired = kept.withLock { k -> Bool in
+                guard k[ticket] === pending else { return false }
+                k[ticket] = nil
+                return true
+            }
+            if expired {
+                pending.close(.closed)
+                spend(ticket)
+            }
+        }
+        return true
     }
 
     // MARK: One attempt
@@ -280,85 +382,227 @@ public final class InternetPath: Sendable {
         case again
     }
 
-    /// Runs one attempt: gathers, sends the offer (`offer` builds its push from the attempt
-    /// id, the `ice` and the expiry; it throws `.channel(.tooLarge)` for one that doesn't
-    /// fit, which then loses candidates from the end), repeats it while no answer comes,
-    /// applies the answer and waits for the data channel, then runs `then` over it.
-    func attempt<T: Sendable>(
-        hostKey: P256.Signing.PublicKey, mode: InternetAnswers.Mode, progress: @escaping @Sendable (InternetProgress) -> Void,
-        offer: (Data, Ice, UInt64) throws(ConnectionError) -> PushBody,
-        then: (any InternetAttempt, String) async throws(ConnectionError) -> T
-    ) async throws(ConnectionError) -> Outcome<T> {
+    /// An attempt from its start to its end: the `rca-rtc` attempt, its registration for
+    /// answers, its `ice` and deadline.
+    final class PendingAttempt: Sendable {
         let id = Data((0..<16).map { _ in UInt8.random(in: .min ... .max) })
-        let start = ContinuousClock.now
-        let openBy = start + timing.expiry
-        // The same instant on the wall clock, for the message.
-        let expires = unixNow() + UInt64(timing.expiry.components.seconds)
-        let transport = try begin()
-        do throws(ConnectionError) {
-            let events = try answers.open(host: hostKey, mode: mode, attempt: id)
-            defer { answers.close(host: KeyID(publicKey: hostKey), attempt: id) }
-            var ice = try await transport.gathered()
-            func build() throws(ConnectionError) -> PushBody {
-                while true {
-                    do throws(ConnectionError) {
-                        return try offer(id, ice, expires)
-                    } catch .channel(.tooLarge) {
-                        guard ice.dropOne() else { throw .unexpected("push_too_large: the offer doesn't fit a push") }
-                    }
-                }
-            }
-            try await send(try build())
-            progress(.offered)
+        let hostKey: P256.Signing.PublicKey
+        let openBy: ContinuousClock.Instant
+        /// `openBy` on the wall clock, for the messages.
+        let expires: UInt64
+        let transport: any InternetAttempt
+        let events: Inbox<AttemptEvent>
+        private let answers: InternetAnswers
+        private struct State {
+            var ice: Ice?
+            /// A POST of its offer has been made (it may have reached the Mac).
+            var offered = false
+            var closed = false
+        }
+        private let state = Mutex(State())
 
-            var resendAt = start + timing.noAnswer
-            var backoff = timing.resend
-            var told = false
-            var answer: Ice?
-            while answer == nil {
-                let now = ContinuousClock.now
-                if now >= openBy { throw ConnectionError.noAnswer }
-                switch try await next(events, until: min(resendAt, openBy)) {
-                case .reply(.answer(let theirs))?:
-                    answer = theirs
-                case .reply(.reject(let code))?:
-                    throw Self.rejected(code)
-                case .tick?, nil:
-                    let now = ContinuousClock.now
-                    guard now >= resendAt else { continue }
-                    if !told {
-                        told = true
-                        progress(.noAnswerYet)
-                    }
-                    // Repeated while an answer could still be applied: the same attempt and
-                    // ice, with a new message id.
-                    if openBy - now > timing.minimumLeft + .seconds(1) {
-                        do throws(ConnectionError) { try await send(try build()) } catch {
-                            // Lost this time; the attempt goes on.
-                        }
-                    }
-                    resendAt = now + backoff
-                    backoff *= 2
-                }
+        init(
+            hostKey: P256.Signing.PublicKey, mode: InternetAnswers.Mode, timing: InternetTiming,
+            transport: any InternetAttempt, answers: InternetAnswers
+        ) throws(ConnectionError) {
+            self.hostKey = hostKey
+            openBy = ContinuousClock.now + timing.expiry
+            expires = unixNow() + UInt64(timing.expiry.components.seconds)
+            self.transport = transport
+            self.answers = answers
+            events = try answers.open(host: hostKey, mode: mode, attempt: id)
+        }
+
+        var ice: Ice? {
+            get { state.withLock { $0.ice } }
+            set { state.withLock { $0.ice = newValue } }
+        }
+
+        var wasOffered: Bool { state.withLock { $0.offered } }
+        func markOffered() { state.withLock { $0.offered = true } }
+        var isClosed: Bool { state.withLock { $0.closed } }
+
+        /// The answer came: no other is taken for the attempt.
+        func answered() { answers.close(host: KeyID(publicKey: hostKey), attempt: id) }
+
+        /// Ends the attempt: its `rca-rtc` attempt, and its place among the pending ones.
+        func close(_ reason: ConnectionError) {
+            let first = state.withLock { s in
+                defer { s.closed = true }
+                return !s.closed
             }
-            let left = openBy - ContinuousClock.now
-            guard left >= timing.minimumLeft else {
-                transport.close(.closed)
-                return .again
-            }
-            try transport.apply(remote: answer!, openWithin: min(left, timing.afterAnswer))
-            progress(.answered)
-            let path = try await transport.opened()
-            return .done(try await then(transport, path))
+            guard first else { return }
+            answers.close(host: KeyID(publicKey: hostKey), attempt: id)
+            events.finish(reason)
+            transport.close(reason)
+        }
+    }
+
+    /// Begins an attempt, registers it for answers, and gathers its candidates.
+    private func start(hostKey: P256.Signing.PublicKey, mode: InternetAnswers.Mode) async throws(ConnectionError)
+        -> PendingAttempt
+    {
+        let transport = try begin()
+        let pending: PendingAttempt
+        do throws(ConnectionError) {
+            pending = try PendingAttempt(hostKey: hostKey, mode: mode, timing: timing, transport: transport, answers: answers)
         } catch {
             transport.close(error)
             throw error
         }
+        do throws(ConnectionError) {
+            pending.ice = try await transport.gathered()
+        } catch {
+            pending.close(error)
+            throw error
+        }
+        return pending
     }
 
-    private func send(_ body: PushBody) async throws(ConnectionError) {
-        do throws(GatewayError) { try await post(body) } catch {
-            throw .network("the push to the Mac didn't go out: \(error)")
+    /// Runs an attempt to its end: sends its offer (`offer` builds the push from the attempt
+    /// id, the `ice` and the expiry; it throws `.channel(.tooLarge)` for one that doesn't fit,
+    /// which then loses candidates from the end), sends it again while no answer comes,
+    /// applies the answer and waits for the data channel, then runs `then` over it.
+    ///
+    /// The POSTs run beside the wait for the answer, which may come before the gateway's
+    /// response does. A POST the gateway refused didn't go out: a `429` waits its
+    /// `Retry-After`, and the push address being gone (`410`, or `403` for its binding) ends
+    /// the attempt. One that failed otherwise may have gone out, so the attempt waits on
+    /// until its deadline. An attempt given up before its answer was applied, after an offer
+    /// went out, is left open if `keepIfGivenUp` says so; otherwise it closes.
+    func drive<T: Sendable>(
+        _ pending: PendingAttempt, progress: @escaping @Sendable (InternetProgress) -> Void,
+        keepIfGivenUp: (() -> Bool)? = nil,
+        offer: (Data, Ice, UInt64) throws(ConnectionError) -> PushBody,
+        then: (any InternetAttempt, String) async throws(ConnectionError) -> T
+    ) async throws(ConnectionError) -> Outcome<T> {
+        var applied = false
+        do throws(ConnectionError) {
+            func build() throws(ConnectionError) -> PushBody {
+                guard var ice = pending.ice else { throw .unexpected("the attempt has no ice") }
+                while true {
+                    do throws(ConnectionError) {
+                        return try offer(pending.id, ice, pending.expires)
+                    } catch .channel(.tooLarge) {
+                        guard ice.dropOne() else { throw .unexpected("push_too_large: the offer doesn't fit a push") }
+                        pending.ice = ice
+                    }
+                }
+            }
+            let start = ContinuousClock.now
+            let noAnswerAt = start + timing.noAnswer
+            // A resumed attempt (pairing) goes out again at once.
+            var postAt: ContinuousClock.Instant? = start
+            var resendAt = start + timing.noAnswer
+            var backoff = timing.resend
+            var posting: Task<Void, Never>?
+            defer { posting?.cancel() }
+            var mayHaveGone = pending.wasOffered
+            var lastFailure: ConnectionError?
+            var told = false
+            var answer: Ice?
+            while answer == nil {
+                let now = ContinuousClock.now
+                if now >= pending.openBy { throw mayHaveGone ? ConnectionError.noAnswer : lastFailure ?? .noAnswer }
+                if posting == nil, let at = postAt, now >= at {
+                    postAt = nil
+                    // Sent again only while an answer could still be applied.
+                    if !pending.wasOffered || pending.openBy - now > timing.minimumLeft + .seconds(1) {
+                        let body = try build()
+                        if !pending.wasOffered { progress(.offered) }
+                        pending.markOffered()
+                        let events = pending.events
+                        posting = Task { [post] in
+                            do throws(GatewayError) {
+                                try await post(body)
+                                events.append(.posted(nil))
+                            } catch {
+                                events.append(.posted(error))
+                            }
+                        }
+                    }
+                }
+                var wake = pending.openBy
+                if let postAt { wake = min(wake, postAt) }
+                if !told { wake = min(wake, noAnswerAt) }
+                let event = try await next(pending.events, until: wake)
+                let after = ContinuousClock.now
+                if !told, after >= noAnswerAt {
+                    told = true
+                    progress(.noAnswerYet)
+                }
+                switch event {
+                case .reply(.answer(let theirs))?:
+                    answer = theirs
+                case .reply(.reject(let code))?:
+                    throw Self.rejected(code)
+                case .posted(nil)?:
+                    posting = nil
+                    mayHaveGone = true
+                    postAt = max(resendAt, after)
+                    resendAt = max(resendAt, after) + backoff
+                    backoff *= 2
+                case .posted(let error?)?:
+                    posting = nil
+                    let failure = ConnectionError.gateway(error)
+                    lastFailure = failure
+                    switch Self.postFailure(error) {
+                    case .gone:
+                        throw failure
+                    case .notSent(let retryAfter):
+                        let at = after + .seconds(Int64(clamping: retryAfter))
+                        // Nothing went out, and nothing can before the deadline.
+                        if !mayHaveGone, at >= pending.openBy - timing.minimumLeft { throw failure }
+                        postAt = max(resendAt, at)
+                    case .refused:
+                        if !mayHaveGone { throw failure }
+                    case .maybeSent:
+                        mayHaveGone = true
+                        postAt = max(resendAt, after)
+                    }
+                case .tick?, nil:
+                    break
+                }
+            }
+            pending.answered()
+            let left = pending.openBy - ContinuousClock.now
+            guard left >= timing.minimumLeft else {
+                pending.close(.closed)
+                return .again
+            }
+            applied = true
+            try pending.transport.apply(remote: answer!, openWithin: min(left, timing.afterAnswer))
+            progress(.answered)
+            let path = try await pending.transport.opened()
+            return .done(try await then(pending.transport, path))
+        } catch {
+            if !applied, Task.isCancelled, pending.wasOffered, !pending.isClosed, keepIfGivenUp?() == true {
+                throw error
+            }
+            pending.close(error)
+            throw error
+        }
+    }
+
+    private enum PostFailure {
+        /// The address can't be used again.
+        case gone
+        /// The gateway didn't send it; try again after this many seconds.
+        case notSent(retryAfter: UInt64)
+        /// The gateway refused it for good.
+        case refused
+        /// The request may have reached the Mac.
+        case maybeSent
+    }
+
+    private static func postFailure(_ error: GatewayError) -> PostFailure {
+        switch error {
+        case .unregistered: .gone
+        case .refused(403, let reason) where reason.hasPrefix("binding"): .gone
+        case .rateLimited(let after): .notSent(retryAfter: after)
+        case .refused(let status, _) where status >= 500: .maybeSent
+        case .badURL, .tooLarge, .refused: .refused
+        case .network, .malformed: .maybeSent
         }
     }
 

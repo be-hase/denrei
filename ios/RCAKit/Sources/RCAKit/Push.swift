@@ -331,6 +331,7 @@ public enum PushBudget {
         } else {
             aps = .object([
                 ("alert", .object([("title", .string("rca")), ("body", .string("Your Mac answered"))])),
+                ("content-available", .int(1)),
                 ("mutable-content", .int(1)),
             ])
         }

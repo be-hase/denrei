@@ -52,11 +52,28 @@ final class FakeRtc: InternetRtc {
 final class Offers: Sendable {
     let bodies = Inbox<PushBody>()
     let count = Mutex(0)
+    /// What the gateway answers each POST with, in turn (then success); `hang` holds the
+    /// answer until `release`.
+    let answers = Mutex<[GatewayError?]>([])
+    let times = Mutex<[ContinuousClock.Instant]>([])
+    let hang = Mutex(false)
+    let held = Inbox<Void>()
+
+    init(answers: [GatewayError?] = [], hang: Bool = false) {
+        self.answers.withLock { $0 = answers }
+        self.hang.withLock { $0 = hang }
+    }
+
+    func release() { held.finish(.closed) }
 
     var post: InternetPath.Post {
         { [self] body throws(GatewayError) in
             count.withLock { $0 += 1 }
+            times.withLock { $0.append(.now) }
             bodies.append(body)
+            if hang.withLock({ $0 }) { _ = try? await held.next() }
+            let answer = answers.withLock { $0.isEmpty ? nil : $0.removeFirst() }
+            if let answer { throw answer }
         }
     }
 }
@@ -265,6 +282,136 @@ final class Offers: Sendable {
         }
     }
 
+    /// Answers the attempt of the next offer and serves the channel: the test's daemon.
+    func answer(_ offers: Offers, _ rtc: FakeRtc, _ path: InternetPath, host: PairedHost) async throws -> Data {
+        let attempt = try Base64URL.decode(try open(try await offers.bodies.next())["attempt"] as! String)
+        #expect(path.answers.deliver(.rtcAnswer(attempt: attempt, ice: ice), from: host.id))
+        let fake = try await rtc.begun.next()
+        while fake.applied.withLock({ $0 }) == nil { try await Task.sleep(for: .milliseconds(5)) }
+        fake.open.append("pair")
+        try await serve(fake.wire)
+        return attempt
+    }
+
+    @Test func aStalledPostDoesntHoldBackTheAnswer() async throws {
+        let (rtc, offers) = (FakeRtc(ice: ice), Offers(hang: true))
+        defer { offers.release() }
+        let path = InternetPath(rtc: rtc, timing: timing(), post: offers.post)
+        let host = try pairedHost()
+        let keys = deviceKeys.deviceKeys
+        let connected = Task { try await path.connect(to: host, keys: keys, hello: Hello(app: .init(version: "t"))) }
+        // The gateway passed the offer on, and its response is late: the answer is used.
+        _ = try await answer(offers, rtc, path, host: host)
+        #expect(try await connected.value.path == .internet("pair"))
+    }
+
+    @Test func aPostThatFailedMayHaveGoneOutSoTheAttemptWaits() async throws {
+        let (rtc, offers) = (FakeRtc(ice: ice), Offers(answers: [.network("timed out")]))
+        let path = InternetPath(rtc: rtc, timing: timing(), post: offers.post)
+        let host = try pairedHost()
+        let keys = deviceKeys.deviceKeys
+        let connected = Task { try await path.connect(to: host, keys: keys, hello: Hello(app: .init(version: "t"))) }
+        try await Task.sleep(for: .milliseconds(200))
+        _ = try await answer(offers, rtc, path, host: host)
+        #expect(try await connected.value.path == .internet("pair"))
+        #expect(rtc.attempts.withLock { $0.count } == 1)
+    }
+
+    @Test func aRateLimitedOfferWaitsForRetryAfter() async throws {
+        let (rtc, offers) = (FakeRtc(ice: ice), Offers(answers: [.rateLimited(retryAfter: 1)]))
+        let path = InternetPath(rtc: rtc, timing: timing(noAnswer: .milliseconds(100)), post: offers.post)
+        let host = try pairedHost()
+        let keys = deviceKeys.deviceKeys
+        let connected = Task { try await path.connect(to: host, keys: keys, hello: Hello(app: .init(version: "t"))) }
+        _ = try await offers.bodies.next()
+        // Refused, so not sent: the same attempt goes again, after the second asked for.
+        _ = try await answer(offers, rtc, path, host: host)
+        #expect(try await connected.value.path == .internet("pair"))
+        let times = offers.times.withLock { $0 }
+        #expect(times.count >= 2 && times[1] - times[0] >= .seconds(1))
+    }
+
+    @Test func aRateLimitPastTheDeadlineEndsTheAttempt() async throws {
+        let (rtc, offers) = (FakeRtc(ice: ice), Offers(answers: [.rateLimited(retryAfter: 600)]))
+        let path = InternetPath(rtc: rtc, timing: timing(), post: offers.post)
+        let host = try pairedHost()
+        await #expect(throws: ConnectionError.gateway(.rateLimited(retryAfter: 600))) {
+            try await path.connect(to: host, keys: deviceKeys.deviceKeys, hello: Hello(app: .init(version: "t")))
+        }
+        #expect(ConnectionError.gateway(.rateLimited(retryAfter: 600)).retryAfter == 600)
+    }
+
+    @Test(arguments: [GatewayError.unregistered, .refused(status: 403, message: "binding expired")])
+    func aGoneAddressEndsTheAttempt(error: GatewayError) async throws {
+        let (rtc, offers) = (FakeRtc(ice: ice), Offers(answers: [error]))
+        let path = InternetPath(rtc: rtc, timing: timing(noAnswer: .milliseconds(100), resend: .milliseconds(100)), post: offers.post)
+        let host = try pairedHost()
+        await #expect(throws: ConnectionError.gateway(error)) {
+            try await path.connect(to: host, keys: deviceKeys.deviceKeys, hello: Hello(app: .init(version: "t")))
+        }
+        #expect(offers.count.withLock { $0 } == 1)
+        #expect(path.answers.count == 0)
+    }
+
+    @Test func theHandshakeEndsBeforeHello() async throws {
+        let (rtc, offers) = (FakeRtc(ice: ice), Offers())
+        let path = InternetPath(rtc: rtc, timing: timing(), post: offers.post)
+        let host = try pairedHost()
+        let keys = deviceKeys.deviceKeys
+        let opened = Task { try await path.handshake(to: host, keys: keys, reply: nil) { _ in } }
+        let attempt = try Base64URL.decode(try open(try await offers.bodies.next())["attempt"] as! String)
+        #expect(path.answers.deliver(.rtcAnswer(attempt: attempt, ice: ice), from: host.id))
+        let fake = try await rtc.begun.next()
+        while fake.applied.withLock({ $0 }) == nil { try await Task.sleep(for: .milliseconds(5)) }
+        fake.open.append("pair")
+        let h = try HostHandshake.respond(hostKey: hostSign, m1: try await fake.wire.next())
+        fake.wire.push(h.m2)
+        let channel = try h.finish(m3: try await fake.wire.next(), check: .key(deviceKeys.signing.publicKey))
+        // The winner is decided here: nothing more has been sent.
+        let session = try await opened.value
+        #expect(session.path == .internet("pair"))
+        let read = Mutex(false)
+        let wire = fake.wire
+        let next = Task {
+            let frame = try await wire.next()
+            read.withLock { $0 = true }
+            return frame
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(!read.withLock { $0 }, "nothing is sent before the winner is chosen")
+        // The winner then sends hello, and takes the welcome.
+        let connected = Task { try await ChannelSession.welcome(session, hello: Hello(app: .init(version: "t"))) }
+        let hello = try #require(try channel.open(try await next.value))
+        #expect(String(decoding: hello, as: UTF8.self).contains(#""t":"hello""#))
+        let welcome = #"{"t":"welcome","host":{"name":"mac","version":"1"},"clock":1,"sessions":[]}"#
+        fake.wire.push(try channel.seal(Data(welcome.utf8)))
+        try await connected.value.session.close()
+    }
+
+    @Test func rejectionsMustFitTheAttemptsMode() throws {
+        let answers = InternetAnswers()
+        let host = KeyID(publicKey: hostSign.publicKey)
+        let device = Data(repeating: 1, count: 16)
+        let pairing = Data(repeating: 2, count: 16)
+        _ = try answers.open(host: hostSign.publicKey, mode: .device, attempt: device)
+        _ = try answers.open(host: hostSign.publicKey, mode: .pairing, attempt: pairing)
+        #expect(!answers.deliver(.rtcReject(attempt: device, code: "pairing_closed"), from: host))
+        #expect(!answers.deliver(.rtcReject(attempt: pairing, code: "revoked"), from: host))
+        #expect(!answers.deliver(.rtcReject(attempt: device, code: "later"), from: host))
+        #expect(answers.deliver(.rtcReject(attempt: device, code: "revoked"), from: host))
+        #expect(answers.deliver(.rtcReject(attempt: pairing, code: "pairing_closed"), from: host))
+        #expect(answers.deliver(.rtcReject(attempt: pairing, code: "busy"), from: host))
+        #expect(answers.deliver(.rtcReject(attempt: device, code: "busy"), from: host))
+        // An unknown code drops the message as it is read.
+        var replay = ReplayGuard()
+        let now = unixNow()
+        let json = Data(JSONText.object([
+            ("t", .string("rtc.reject")), ("id", .string(Base64URL.encode(Data(repeating: 7, count: 16)))),
+            ("expires", .uint(now + 60)), ("attempt", .string(Base64URL.encode(device))), ("code", .string("later")),
+        ]).serialized.utf8)
+        #expect(Signal.parse(json, now: now, replay: &replay) == nil)
+    }
+
     @Test func atMostEightAttemptsArePending() throws {
         let answers = InternetAnswers()
         for i in 0..<8 { _ = try answers.open(host: hostSign.publicKey, mode: .device, attempt: Data(repeating: UInt8(i), count: 16)) }
@@ -330,6 +477,81 @@ final class Offers: Sendable {
         fake.wire.push(try channel.seal(Data()))
         try await p.confirmed()
         await p.cancel()
+    }
+
+    @Test func aPairingGivenUpAfterItsOfferIsResumedWithTheSameAttempt() async throws {
+        let ticket = Data((0..<32).map { _ in UInt8.random(in: 0...255) })
+        let link = try pairingLink(ticket: ticket)
+        let (rtc, offers) = (FakeRtc(ice: ice), Offers())
+        let path = InternetPath(rtc: rtc, timing: timing(), post: offers.post)
+        let reply = Signed(body: "e30", sig: "AAAA")
+        let keys = deviceKeys.deviceKeys
+        let first = Task { try await path.pair(link, keys: keys, name: "phone", model: "t", reply: reply, push: ["ios": reply]) }
+        let sender = PushBytes.pairPushKey(ticket: ticket).publicKey
+        let offer = try open(try await offers.bodies.next(), signer: sender)
+        // The sheet closed: the Mac may hold the ticket for this attempt, so it stays open.
+        first.cancel()
+        _ = await first.result
+        let fake = try await rtc.begun.next()
+        #expect(fake.closedWith.withLock { $0 } == nil)
+        // The same link again: the same attempt and ice, with a new message id.
+        let second = Task { try await path.pair(link, keys: keys, name: "phone", model: "t", reply: reply, push: ["ios": reply]) }
+        let again = try open(try await offers.bodies.next(), signer: sender)
+        #expect(again["attempt"] as? String == offer["attempt"] as? String)
+        #expect(again["id"] as? String != offer["id"] as? String)
+        #expect(try Ice(object: again["ice"]!) == ice)
+        #expect(rtc.attempts.withLock { $0.count } == 1)
+        let attempt = try Base64URL.decode(offer["attempt"] as! String)
+        #expect(path.answers.deliver(.rtcAnswer(attempt: attempt, ice: ice), from: link.hostID))
+        while fake.applied.withLock({ $0 }) == nil { try await Task.sleep(for: .milliseconds(5)) }
+        fake.open.append("pair")
+        let h = try HostHandshake.respond(hostKey: hostSign, m1: try await fake.wire.next())
+        fake.wire.push(h.m2)
+        _ = try h.finish(m3: try await fake.wire.next(), check: .ticket(ticket))
+        _ = try await fake.wire.next()  // pair
+        let p = try await second.value
+        await p.cancel()
+        // Used: the link takes no new attempt.
+        await #expect(throws: InternetPath.newLinkNeeded) {
+            try await path.pair(link, keys: keys, name: "phone", model: "t", reply: reply)
+        }
+    }
+
+    @Test func aPairingKeptPastItsDeadlineNeedsANewLink() async throws {
+        let ticket = Data((0..<32).map { _ in UInt8.random(in: 0...255) })
+        let link = try pairingLink(ticket: ticket)
+        let (rtc, offers) = (FakeRtc(ice: ice), Offers())
+        var t = timing(expiry: .seconds(2))
+        t.minimumLeft = .milliseconds(500)
+        let path = InternetPath(rtc: rtc, timing: t, post: offers.post)
+        let reply = Signed(body: "e30", sig: "AAAA")
+        let keys = deviceKeys.deviceKeys
+        let first = Task { try await path.pair(link, keys: keys, name: "phone", model: "t", reply: reply) }
+        _ = try await offers.bodies.next()
+        first.cancel()
+        _ = await first.result
+        try await Task.sleep(for: .seconds(2.2))
+        await #expect(throws: InternetPath.newLinkNeeded) {
+            try await path.pair(link, keys: keys, name: "phone", model: "t", reply: reply)
+        }
+        #expect(try await rtc.begun.next().closedWith.withLock { $0 } != nil)
+        #expect(offers.count.withLock { $0 } == 1 && path.answers.count == 0)
+    }
+
+    @Test func aTicketTheLocalPathTookClosesAKeptAttempt() async throws {
+        let ticket = Data((0..<32).map { _ in UInt8.random(in: 0...255) })
+        let link = try pairingLink(ticket: ticket)
+        let (rtc, offers) = (FakeRtc(ice: ice), Offers())
+        let path = InternetPath(rtc: rtc, timing: timing(), post: offers.post)
+        let reply = Signed(body: "e30", sig: "AAAA")
+        let keys = deviceKeys.deviceKeys
+        let first = Task { try await path.pair(link, keys: keys, name: "phone", model: "t", reply: reply) }
+        _ = try await offers.bodies.next()
+        first.cancel()
+        _ = await first.result
+        path.ticketTaken(link)
+        #expect(try await rtc.begun.next().closedWith.withLock { $0 } != nil)
+        #expect(path.answers.count == 0)
     }
 
     @Test func aPairingAddressThatDoesntFitIsntUsed() throws {

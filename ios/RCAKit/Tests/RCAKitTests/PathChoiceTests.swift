@@ -47,6 +47,27 @@ import Testing
         }
     }
 
+    @Test func browsingGoesOnWhileTheInternetPathTries() async throws {
+        let (local, internet) = (Path(), Path())
+        let searching = Box<PathChoice.LocalSearch>()
+        let task = race(internet: internet) { search throws(ConnectionError) in
+            searching.value.withLock { $0 = search }
+            return try await local.run()
+        }
+        try await internet.started.next()
+        let search = try #require(searching.value.withLock { $0 })
+        #expect(search.internetTrying)
+        // A window that has run out stays open while it is held.
+        let window = BrowseWindow(timeout: .milliseconds(1), held: { search.internetTrying })
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(window.current.ends > .now)
+        internet.result.append(.failure(.noAnswer))
+        while search.internetTrying { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(window.current.ends < .now)
+        local.result.append(.success("local"))
+        #expect(try await task.value.0 == "local")
+    }
+
     @Test func aLocalCandidateFoundInTimeKeepsTheInternetPathOff() async throws {
         let (local, internet) = (Path(), Path())
         let task = race(internet: internet) { search throws(ConnectionError) in

@@ -105,6 +105,9 @@ public enum Signal: Sendable, Equatable {
     /// A message this version doesn't act on.
     case other(String)
 
+    /// The codes of `rtc.reject` (docs/spec/05-protocol.md#signaling-messages).
+    static let rejectCodes: Set<String> = ["busy", "revoked", "pairing_closed"]
+
     /// Reads a signaling message from the host, if it is fresh: not expired, not expiring too
     /// late, and with an id `guard` hasn't seen.
     public static func parse(_ json: Data, now: UInt64, replay guard_: inout ReplayGuard) -> Signal? {
@@ -128,7 +131,9 @@ public enum Signal: Sendable, Equatable {
             else { return nil }
             return .rtcAnswer(attempt: attempt, ice: ice)
         case "rtc.reject":
-            guard let attempt = message.attempt, let code = message.code else { return nil }
+            // A code this version doesn't know drops the message.
+            guard let attempt = message.attempt, let code = message.code, Signal.rejectCodes.contains(code)
+            else { return nil }
             return .rtcReject(attempt: attempt, code: code)
         default:
             return .other(message.t)
