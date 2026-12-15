@@ -99,6 +99,10 @@ struct SessionView: View {
             if phase == .background { quiet() }
         }
         .onDisappear { quiet() }
+        .onChange(of: voice.active) { _, listening in
+            // Listening takes the audio: reading stops.
+            if listening { reader.stop() }
+        }
         .task(id: host.state == .online) {
             // Words of the session's project, for dictation (once per opening).
             guard host.state == .online, voice.vocabulary.isEmpty else { return }

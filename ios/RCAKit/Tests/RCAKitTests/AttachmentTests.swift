@@ -231,6 +231,48 @@ struct AttachmentTests {
         }
     }
 
+    @Test func aMacThatSaysTooMuchIsNotBelieved() async throws {
+        let data = Self.bytes(AttachmentTransfer.chunkSize * 2)
+        func upload(_ chunk: @escaping @Sendable (Int) -> CommandResult) async throws {
+            _ = try await AttachmentTransfer.upload(data, mime: "image/png", send: { op in
+                switch op {
+                case .attachBegin: Self.result(["attachment_id": .string("a1"), "received": .integer(0)])
+                case let .attachChunk(_, offset, _): chunk(offset)
+                default: Self.result(nil, code: "bad_request")
+                }
+            })
+        }
+        // bad_offset must say less than the offset sent.
+        await #expect(throws: AttachmentTransfer.Failure.badAnswer("attach.chunk")) {
+            try await upload { offset in Self.result(["received": .integer(Int64(offset + 1))], code: "bad_offset") }
+        }
+        // An ok chunk that doesn't move on, or goes past the file.
+        await #expect(throws: AttachmentTransfer.Failure.badAnswer("attach.chunk")) {
+            try await upload { offset in Self.result(["received": .integer(Int64(offset))]) }
+        }
+        await #expect(throws: AttachmentTransfer.Failure.badAnswer("attach.chunk")) {
+            try await upload { _ in Self.result(["received": .integer(Int64(data.count + 1))]) }
+        }
+        // Sent back again and again: a few times at most.
+        let calls = Counter()
+        await #expect(throws: AttachmentTransfer.Failure.badAnswer("attach.chunk")) {
+            try await upload { offset in
+                _ = calls.next()
+                return offset == 0
+                    ? Self.result(["received": .integer(Int64(AttachmentTransfer.chunkSize))])
+                    : Self.result(["received": .integer(0)], code: "bad_offset")
+            }
+        }
+        #expect(calls.next() == 11)
+    }
+
+    private static func result(_ data: [String: JSONValue]?, code: String? = nil) -> CommandResult {
+        var r: [String: JSONValue] = ["t": .string("result"), "command_id": .string("c"), "ok": .bool(code == nil)]
+        if let code { r["code"] = .string(code) }
+        if let data { r["data"] = .object(data) }
+        return try! JSONDecoder().decode(CommandResult.self, from: JSONEncoder().encode(JSONValue.object(r)))
+    }
+
     @Test func refusalsStopTheUpload() async throws {
         let store = FakeStore()
         await store.set(refuseBegin: "limit")

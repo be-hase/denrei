@@ -72,16 +72,24 @@ struct Composer: View {
         if now { submit() }
     }
 
-    /// After a reply was read: listen, and send what is said once the speaker pauses.
+    /// After a reply was read: listen, and send what is said once the speaker pauses. Only
+    /// with nothing else in the composer, so that only what was said is sent.
     private func listenHandsFree() {
-        guard online, !sending, !voice.active else { return }
+        guard online, !sending, !voice.active, pristine else { return }
         voice.onSilence = { [voice] in
             Task {
                 let text = await voice.stop()
-                if !text.isEmpty { take(text, send: true) }
+                guard !text.isEmpty else { return }
+                // Typed or added meanwhile, or the headphones gone: to review instead.
+                take(text, send: pristine && AudioRoute.headphones)
             }
         }
         Task { await voice.start(language: Settings.shared.voiceLanguage, watchSilence: true) }
+    }
+
+    /// Nothing written or added.
+    private var pristine: Bool {
+        session.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && images.isEmpty
     }
 
     private var queues: Bool {

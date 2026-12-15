@@ -149,7 +149,18 @@ struct ImagesTests {
         #expect(try await draft.upload(to: host).ids == ["img0000000000002"])
         #expect(daemon.commands(on: 0, op: "attach.begin").count == begun)
         #expect(await eventually { draft.chips.first?.preview != nil }, "the cached copy shows")
-        // No longer on the Mac: it can't be uploaded again from here.
+        // No longer taken by the Mac: uploaded again from the cached copy.
+        await #expect(throws: HostConnection.CommandFailed.self) {
+            try await host.send(.promptSend(session: "claude:s", text: "used", attachments: ["img0000000000002"]))
+        }
+        draft.forgetUploads()
+        #expect(draft.sendable)
+        let anew = try await draft.upload(to: host).ids
+        #expect(anew == ["img0000000000003"])
+        #expect(daemon.commands(on: 0, op: "attach.begin").count == begun + 1)
+        // Not in the cache either: it has to be added again.
+        draft.clear()
+        draft.keep(["img9999999999999"], from: host.host.id)
         draft.forgetUploads()
         #expect(!draft.sendable)
     }

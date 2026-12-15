@@ -37,6 +37,7 @@ struct VoiceTests {
             """)
         #expect(SpokenText.from(markdown: "```\nx\n```") == "Code block, 1 line.")
         #expect(SpokenText.from(markdown: "snake_case_name stays") == "snake_case_name stays")
+        #expect(SpokenText.from(markdown: "> Quoted:\n> ```\n> a\n> b\n> ```") == "Quoted:\nCode block, 2 lines.")
     }
 
     @Test func theVoiceFollowsTheText() {

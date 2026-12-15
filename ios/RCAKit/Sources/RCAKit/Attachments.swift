@@ -98,23 +98,29 @@ public enum AttachmentTransfer {
                   span.contains(received)
             else { throw Failure.badAnswer("attach.begin") }
             progress(received)
-            // Each chunk moves on, or the daemon says where it is: one that doesn't move twice
-            // in a row stops.
-            var stalled = 0
+            // Each chunk moves on, or the daemon says it has less (bad_offset, below what was
+            // sent): from there, a few times at most.
+            var resyncs = 0
             while received < data.count {
                 let end = min(received + chunkSize, data.count)
                 let r = try await send(.attachChunk(id: id, offset: received, data: data.subdata(in: received..<end)))
                 let next: Int
-                if !r.ok, r.code == "bad_offset", case .object(let d)? = r.data, let at = int(d["received"]) {
+                if !r.ok, r.code == "bad_offset" {
+                    guard case .object(let d)? = r.data, let at = int(d["received"]), (0..<received).contains(at),
+                          resyncs < 4
+                    else { throw Failure.badAnswer("attach.chunk") }
+                    resyncs += 1
                     next = at
                 } else if !r.ok, r.code == "storage", restarts < 2 {
                     restarts += 1
                     continue upload
                 } else {
-                    next = int(try answer(r)["received"]) ?? end
+                    // What it has now: more than before.
+                    guard let at = int(try answer(r)["received"]), at > received, span.contains(at) else {
+                        throw Failure.badAnswer("attach.chunk")
+                    }
+                    next = at
                 }
-                stalled = next > received ? 0 : stalled + 1
-                guard stalled < 2, span.contains(next) else { throw Failure.badAnswer("attach.chunk") }
                 received = next
                 progress(received)
             }

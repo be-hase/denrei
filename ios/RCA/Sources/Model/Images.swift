@@ -54,7 +54,12 @@ final class ImageChip: Identifiable {
         state = .uploaded
     }
 
-    fileprivate func show(_ preview: UIImage?) { self.preview = preview }
+    /// A kept upload's bytes, from this device's cache: uploaded again from them if the Mac
+    /// no longer takes the id.
+    fileprivate func restore(_ image: PreparedImage) {
+        prepared = image
+        preview = UIImage(data: image.data)?.preparingThumbnail(of: CGSize(width: 160, height: 160))
+    }
 
     /// The Mac no longer takes the upload (used elsewhere, or expired): uploaded again next.
     fileprivate func forgetUpload() {
@@ -115,7 +120,9 @@ final class ImageDraft {
         chip.set(.failed(Self.describe(ImagePreparation.Failure.unreadable)))
     }
 
-    /// The uploads of an unanswered request, back in an empty draft: sent as they are, by id.
+    /// The uploads of an unanswered request, back in an empty draft: sent as they are, by id
+    /// (so that the request stays the same), and uploaded again from the cached copy if the
+    /// Mac no longer takes one.
     func keep(_ ids: [String], from host: KeyID) {
         guard chips.isEmpty else { return }
         for id in ids.prefix(AttachmentTransfer.maxPerMessage) {
@@ -123,8 +130,12 @@ final class ImageDraft {
             chip.kept(id)
             chips.append(chip)
             Task {
-                guard let data = await ImageCache.shared.data(for: id, host: host) else { return }
-                chip.show(UIImage(data: data)?.preparingThumbnail(of: CGSize(width: 160, height: 160)))
+                guard let data = await ImageCache.shared.data(for: id, host: host),
+                      let image = UIImage(data: data), let cg = image.cgImage
+                else { return }
+                // The cache holds what was uploaded: a PNG or a JPEG.
+                let mime = data.starts(with: [0x89, 0x50, 0x4E, 0x47]) ? "image/png" : "image/jpeg"
+                chip.restore(PreparedImage(data: data, mime: mime, width: cg.width, height: cg.height))
             }
         }
     }
@@ -278,12 +289,21 @@ actor ImageCache {
 
     private let directory: URL
     private let limit: Int
+    /// Hosts forgotten on this device: a transfer that was under way stores nothing for them.
+    private var forgotten: Set<KeyID> = []
 
     init(directory: URL? = nil, limit: Int = 200 * 1024 * 1024) {
-        self.directory = directory
+        let directory = directory
             ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("attachments")
+        self.directory = directory
         self.limit = limit
-        try? FileManager.default.createDirectory(at: self.directory, withIntermediateDirectories: true)
+        let files = FileManager.default
+        try? files.createDirectory(at: directory, withIntermediateDirectories: true)
+        // Only hosts' folders belong here.
+        for url in (try? files.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isDirectoryKey])) ?? []
+        where (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) != true {
+            try? files.removeItem(at: url)
+        }
     }
 
     private func folder(_ host: KeyID) -> URL {
@@ -304,7 +324,7 @@ actor ImageCache {
     }
 
     func store(_ data: Data, for id: String, host: KeyID) {
-        guard let url = url(id, host: host) else { return }
+        guard !forgotten.contains(host), let url = url(id, host: host) else { return }
         try? FileManager.default.createDirectory(at: folder(host), withIntermediateDirectories: true)
         try? data.write(to: url, options: [.atomic, .completeFileProtection])
         trim()
@@ -312,7 +332,13 @@ actor ImageCache {
 
     /// A host forgotten on this device: its images go.
     func forget(host: KeyID) {
+        forgotten.insert(host)
         try? FileManager.default.removeItem(at: folder(host))
+    }
+
+    /// A host paired (again): its images are kept.
+    func remember(host: KeyID) {
+        forgotten.remove(host)
     }
 
     private func trim() {

@@ -84,13 +84,13 @@ On-device speech recognition with `SpeechAnalyzer` and `SpeechTranscriber` (iOS 
 
 - The mic button starts recording. Text streams into a draft area above the composer. The user stops by tapping again, or by holding the button and releasing it.
 - **Review first** (default): the draft goes into the composer for editing. **Send directly**: the draft is sent when recording stops.
-- Vocabulary: when a session is opened, the app asks the daemon for `vocab.get` ([05-protocol](05-protocol.md#vocabulary)). The daemon returns up to 500 terms: file and directory names from `git ls-files`, identifiers from recently mirrored diffs, and branch names. The app passes them to the analyzer as contextual strings (`AnalysisContext`), which helps with mixed Japanese and code terms.
+- Vocabulary: when a session is opened, the app asks the daemon for `vocab.get` ([05-protocol](05-protocol.md#vocabulary)); in the launch sheet, for the chosen directory (`path`), and dictation goes into the first prompt. The daemon returns up to 500 terms: file and directory names from `git ls-files`, identifiers from recently mirrored diffs, and branch names. The app passes them to the analyzer as contextual strings (`AnalysisContext`), which helps with mixed Japanese and code terms.
 - The recognition language follows the setting. When it is automatic, the keyboard's current language decides.
 - Audio never leaves the device.
 
 ## Reading replies aloud
 
-When it is on, final replies are read with `AVSpeechSynthesizer` while the session is open. Code blocks are summarized ("code block, 12 lines") and Markdown symbols are removed. With **hands-free mode** (headphones connected and the setting on), the app starts listening after the reply has been read, so a whole exchange works without touching the phone.
+When it is on, final replies are read with `AVSpeechSynthesizer` while the session is open. Code blocks are summarized ("code block, 12 lines") and Markdown symbols are removed. With **hands-free mode** (headphones connected and the setting on), the app starts listening after the reply has been read, and sends what was said once the speaker pauses for two seconds, so a whole exchange works without touching the phone. Reading and listening stop when the screen locks, the app goes to the background or the session closes.
 
 ## Rendering
 

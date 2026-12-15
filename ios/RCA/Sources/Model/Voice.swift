@@ -1,5 +1,6 @@
 @preconcurrency import AVFoundation
 import Foundation
+import os
 import Speech
 import UIKit
 
@@ -36,7 +37,10 @@ final class VoiceInput {
     private var results: Task<Void, Never>?
     private var engine: AVAudioEngine?
     private var silenceWatch: Task<Void, Never>?
-    private var lastHeard = ContinuousClock.now
+    /// When the microphone last picked up a voice (set from the audio thread).
+    private var voiceHeard = VoiceActivity()
+    /// Ends listening when the audio is interrupted, or (hands-free) the headphones go.
+    private var routeWatch: [any NSObjectProtocol] = []
     /// Moves on with every start, so a stale start or stop can't touch a newer one.
     private var generation = 0
 
@@ -45,7 +49,8 @@ final class VoiceInput {
 
     var active: Bool { state != .idle }
 
-    /// Starts listening in `language`, unless already.
+    /// Starts listening in `language`, unless already. Hands-free (`watchSilence`), it calls
+    /// `onSilence` after a pause, and listens only through headphones.
     func start(language: VoiceLanguage, watchSilence: Bool = false) async {
         guard state == .idle else { return }
         generation += 1
@@ -78,25 +83,31 @@ final class VoiceInput {
             guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]) else {
                 throw VoiceError.unavailable
             }
+            // Stopped or cancelled meanwhile: the microphone stays off.
+            guard generation == self.generation else { return }
             try AudioRoute.forRecording()
+            if watchSilence, !AudioRoute.headphones { throw VoiceError.noHeadphones }
             let (stream, continuation) = AsyncStream<AnalyzerInput>.makeStream()
             let engine = AVAudioEngine()
             let node = engine.inputNode
             let inputFormat = node.outputFormat(forBus: 0)
+            let heard = VoiceActivity()
             node.installTap(onBus: 0, bufferSize: 4096, format: inputFormat,
-                            block: AudioFeed.tap(from: inputFormat, to: format, into: continuation))
+                            block: AudioFeed.tap(from: inputFormat, to: format, into: continuation, heard: heard))
             engine.prepare()
             try engine.start()
             guard generation == self.generation else {
                 engine.stop()
                 node.removeTap(onBus: 0)
                 continuation.finish()
+                AudioRoute.release(.recording)
                 return
             }
             self.analyzer = analyzer
             self.engine = engine
             input = continuation
-            lastHeard = .now
+            voiceHeard = heard
+            watchRoute(generation, headphones: watchSilence)
             results = Task { [weak self] in
                 do {
                     for try await result in transcriber.results {
@@ -108,7 +119,6 @@ final class VoiceInput {
                         } else {
                             self.volatile = text
                         }
-                        self.lastHeard = .now
                     }
                 } catch {
                     guard let self, self.generation == generation else { return }
@@ -116,6 +126,8 @@ final class VoiceInput {
                 }
             }
             try await analyzer.start(inputSequence: stream)
+            // Cancelled meanwhile (which let all this go).
+            guard generation == self.generation else { return }
             state = .listening
             if watchSilence { watchForSilence(generation) }
         } catch {
@@ -126,10 +138,12 @@ final class VoiceInput {
         }
     }
 
-    /// Stops listening: what was said, once the last words are recognized.
+    /// Stops listening: what was said, once the last words are recognized. Only the stop
+    /// that ends listening gets it; stopped before the microphone was on, nothing was said.
     @discardableResult
     func stop() async -> String {
-        guard state == .listening || state == .preparing else { return draft }
+        if state == .preparing { cancel() }
+        guard state == .listening else { return "" }
         state = .finishing
         let generation = generation
         engine?.stop()
@@ -137,7 +151,7 @@ final class VoiceInput {
         input?.finish()
         try? await analyzer?.finalizeAndFinishThroughEndOfInput()
         await results?.value
-        guard generation == self.generation else { return draft }
+        guard generation == self.generation else { return "" }
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         await teardown()
         state = .idle
@@ -174,16 +188,41 @@ final class VoiceInput {
         input = nil
         results = nil
         silenceWatch = nil
-        AudioRoute.release()
+        for observer in routeWatch { NotificationCenter.default.removeObserver(observer) }
+        routeWatch = []
+        AudioRoute.release(.recording)
+    }
+
+    /// An interruption (a call, Siri) ends listening; so does losing the headphones in
+    /// hands-free mode, so that the phone's own microphone never takes over.
+    private func watchRoute(_ generation: Int, headphones: Bool) {
+        let center = NotificationCenter.default
+        let end: @Sendable () -> Void = { [weak self] in
+            Task { @MainActor in
+                guard let self, self.generation == generation else { return }
+                self.cancel()
+            }
+        }
+        routeWatch = [
+            center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: nil) { _ in end() },
+            center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: nil) { note in
+                let reason = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt)
+                    .flatMap(AVAudioSession.RouteChangeReason.init(rawValue:))
+                if headphones, reason == .oldDeviceUnavailable { end() }
+            },
+        ]
     }
 
     private func watchForSilence(_ generation: Int) {
+        let started = ContinuousClock.now
         silenceWatch = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(250))
                 guard let self, self.generation == generation, self.state == .listening else { return }
                 let said = !self.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                if said, ContinuousClock.now - self.lastHeard >= Self.silence {
+                // The pause is in the audio: recognition may lag behind the voice.
+                let last = self.voiceHeard.last ?? started
+                if said, ContinuousClock.now - last >= Self.silence {
                     self.onSilence?()
                     return
                 }
@@ -204,23 +243,52 @@ enum VoiceError: Error, CustomStringConvertible {
     case noMicrophone
     case unavailable
     case language(String)
+    case noHeadphones
 
     var description: String {
         switch self {
         case .noMicrophone: String(localized: "rca may not use the microphone. Allow it in Settings.")
         case .unavailable: String(localized: "Speech recognition isn't available on this device.")
         case .language(let id): String(localized: "Speech recognition doesn't support \(id) on this device.")
+        case .noHeadphones: String(localized: "Hands-free listening needs headphones.")
         }
+    }
+}
+
+/// When the microphone last picked up something as loud as a voice.
+final class VoiceActivity: Sendable {
+    private let lock = OSAllocatedUnfairLock<ContinuousClock.Instant?>(initialState: nil)
+    /// Louder than this (dBFS, RMS of a buffer) counts as a voice.
+    nonisolated static let threshold: Float = -45
+
+    nonisolated init() {}
+
+    nonisolated var last: ContinuousClock.Instant? { lock.withLock { $0 } }
+
+    nonisolated func hear(_ buffer: AVAudioPCMBuffer) {
+        guard let level = Self.level(buffer), level > Self.threshold else { return }
+        lock.withLock { $0 = .now }
+    }
+
+    /// The buffer's RMS level in dBFS (its first channel), when it is float audio.
+    nonisolated static func level(_ buffer: AVAudioPCMBuffer) -> Float? {
+        guard let samples = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return nil }
+        var sum: Float = 0
+        for i in 0..<Int(buffer.frameLength) { sum += samples[i] * samples[i] }
+        let rms = (sum / Float(buffer.frameLength)).squareRoot()
+        return 20 * log10(max(rms, 1e-9))
     }
 }
 
 /// Converts the microphone's audio to the analyzer's format, on the audio thread.
 private enum AudioFeed {
     nonisolated static func tap(
-        from input: AVAudioFormat, to output: AVAudioFormat, into continuation: AsyncStream<AnalyzerInput>.Continuation
+        from input: AVAudioFormat, to output: AVAudioFormat, into continuation: AsyncStream<AnalyzerInput>.Continuation,
+        heard: VoiceActivity
     ) -> AVAudioNodeTapBlock {
         let converter = Converter(from: input, to: output)
         return { buffer, _ in
+            heard.hear(buffer)
             guard let converted = converter.convert(buffer) else { return }
             continuation.yield(AnalyzerInput(buffer: converted))
         }
@@ -292,10 +360,15 @@ final class KeyboardLanguage {
     }
 }
 
-/// The audio session, shared by listening and reading aloud.
+/// The audio session, shared by listening and reading aloud: the latest to take it owns
+/// it, and only its owner lets it go.
 @MainActor
 enum AudioRoute {
+    enum Owner { case recording, speaking }
+    private static var owner: Owner?
+
     static func forRecording() throws {
+        owner = .recording
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.playAndRecord, mode: .default,
                                 options: [.duckOthers, .defaultToSpeaker, .allowBluetoothHFP, .allowBluetoothA2DP])
@@ -303,12 +376,15 @@ enum AudioRoute {
     }
 
     static func forSpeaking() throws {
+        owner = .speaking
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
         try session.setActive(true)
     }
 
-    static func release() {
+    static func release(_ owner: Owner) {
+        guard self.owner == owner else { return }
+        self.owner = nil
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
@@ -327,6 +403,8 @@ final class ReplyReader: NSObject, AVSpeechSynthesizerDelegate {
     /// Called when a reply has been read to the end (not when it was stopped).
     var finished: (() -> Void)?
     private(set) var speaking = false
+    /// The utterance being read: callbacks about any other are late.
+    private var current: AVSpeechUtterance?
 
     override init() {
         super.init()
@@ -344,25 +422,36 @@ final class ReplyReader: NSObject, AVSpeechSynthesizerDelegate {
             utterance.voice = AVSpeechSynthesisVoice(language: language)
         }
         speaking = true
+        current = utterance
         synthesizer.speak(utterance)
     }
 
     func stop() {
+        guard speaking else { return }
         speaking = false
+        current = nil
         synthesizer.stopSpeaking(at: .immediate)
+        AudioRoute.release(.speaking)
     }
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        let id = ObjectIdentifier(utterance)
         Task { @MainActor in
+            guard let current = self.current, ObjectIdentifier(current) == id else { return }
+            self.current = nil
             self.speaking = false
-            AudioRoute.release()
+            AudioRoute.release(.speaking)
             self.finished?()
         }
     }
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        let id = ObjectIdentifier(utterance)
         Task { @MainActor in
+            guard let current = self.current, ObjectIdentifier(current) == id else { return }
+            self.current = nil
             self.speaking = false
+            AudioRoute.release(.speaking)
         }
     }
 }
@@ -383,7 +472,9 @@ enum SpokenText {
         var inCode = false
         var codeLines = 0
         for raw in markdown.components(separatedBy: "\n") {
-            let line = raw.trimmingCharacters(in: .whitespaces)
+            var line = raw.trimmingCharacters(in: .whitespaces)
+            // A quote's own lines, code fences included, are read like any others.
+            while line.hasPrefix(">") { line = String(line.dropFirst()).trimmingCharacters(in: .whitespaces) }
             if line.hasPrefix("```") || line.hasPrefix("~~~") {
                 if inCode {
                     out.append(codeBlock(codeLines))

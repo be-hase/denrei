@@ -39,6 +39,8 @@ struct NewSessionView: View {
     /// The images of the first prompt.
     @State private var images = ImageDraft()
     @State private var voice = VoiceInput()
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(AppLock.self) private var lock
     /// What the alert shows: the kept refusal or a send error, one at a time.
     @State private var shownAlert: ShownAlert?
 
@@ -191,6 +193,13 @@ struct NewSessionView: View {
                 if let vocabulary = try? await host.vocabulary(.path(path)) { voice.vocabulary = vocabulary.terms }
             }
             .onDisappear { voice.cancel() }
+            .onChange(of: scenePhase) { _, phase in
+                // Nothing is heard once the app isn't in front.
+                if phase == .background { voice.cancel() }
+            }
+            .onChange(of: lock.locked) { _, locked in
+                if locked { voice.cancel() }
+            }
             .onChange(of: selected) { _, c in
                 if let c, let restored, c.path == restored.candidate.path {
                     worktree = restored.worktree && c.git
