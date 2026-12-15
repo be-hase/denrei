@@ -134,10 +134,11 @@ pub fn of_turn_context(tc: &Value) -> Sandbox {
         tc.pointer("/permission_profile/file_system"),
         tc.get("file_system_sandbox_policy"),
     ];
+    let cwd = tc.get("cwd").and_then(Value::as_str);
     for policy in restricted.into_iter().flatten() {
-        match writes_root(policy) {
-            Ok(false) => {}
-            Ok(true) => return Sandbox::Unsafe("can write anywhere on the disk".into()),
+        match writes_root(policy, cwd) {
+            Ok(None) => {}
+            Ok(Some(why)) => return Sandbox::Unsafe(why.into()),
             Err(()) => {
                 return Sandbox::Unknown(
                     "the latest turn's file-system rules aren't in a known shape".into(),
@@ -170,23 +171,63 @@ pub fn of_turn_context(tc: &Value) -> Sandbox {
     Sandbox::Safe
 }
 
-/// Whether a file-system policy's `entries` (if any) give write access to the root.
-fn writes_root(policy: &Value) -> Result<bool, ()> {
+/// Why a file-system policy's `entries` (if any) let Codex write anywhere: a writable
+/// entry for `/` (the special `root`, or a path that is `/` once normalized, or the
+/// working directory when that is `/`), or a writable entry rca can't classify. `Err` for
+/// entries not in a known shape.
+fn writes_root(policy: &Value, cwd: Option<&str>) -> Result<Option<&'static str>, ()> {
     let Some(entries) = policy.get("entries") else {
-        return Ok(false);
+        return Ok(None);
     };
     let entries = entries.as_array().ok_or(())?;
     for e in entries {
         let path = e.get("path").ok_or(())?;
         let access = e.get("access").and_then(Value::as_str).ok_or(())?;
-        let root = path.get("type").and_then(Value::as_str) == Some("special")
-            && path.pointer("/value/kind").and_then(Value::as_str) == Some("root");
         // Any access but reading (or none) counts as writing.
-        if root && !matches!(access, "read" | "none" | "deny") {
-            return Ok(true);
+        if matches!(access, "read" | "none" | "deny") {
+            continue;
+        }
+        let kind = path.get("type").and_then(Value::as_str);
+        let is_root = |p: Option<&str>| p.and_then(normalized).is_some_and(|p| p == "/");
+        let why = match (kind, path.pointer("/value/kind").and_then(Value::as_str)) {
+            (Some("special"), Some("root")) => Some("can write anywhere on the disk"),
+            (Some("special"), Some("current_working_directory")) if is_root(cwd) => {
+                Some("can write anywhere on the disk")
+            }
+            (Some("special"), Some("current_working_directory" | "project_roots"))
+            | (Some("special"), Some("tmpdir" | "slash_tmp")) => None,
+            (Some("path"), _) => match path.get("path").and_then(Value::as_str).map(normalized) {
+                Some(Some(p)) if p == "/" => Some("can write anywhere on the disk"),
+                Some(Some(_)) => None,
+                // Not an absolute path.
+                _ => Some("has a writable file-system rule rca can't classify"),
+            },
+            _ => Some("has a writable file-system rule rca can't classify"),
+        };
+        if why.is_some() {
+            return Ok(why);
         }
     }
-    Ok(false)
+    Ok(None)
+}
+
+/// An absolute path with `//`, `.` and `..` resolved by its text alone (the file system is
+/// not consulted); `None` for a relative path.
+fn normalized(path: &str) -> Option<String> {
+    if !path.starts_with('/') {
+        return None;
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            p => parts.push(p),
+        }
+    }
+    Some(format!("/{}", parts.join("/")))
 }
 
 /// The sandbox settings of a `turn_context`: each may be missing, but one that is there
@@ -327,6 +368,51 @@ mod tests {
             {"path": {"type": "special", "value": {"kind": "root"}}, "access": "write"}
         ]);
         assert!(matches!(of_turn_context(&tc), Sandbox::Unsafe(_)));
+        // So do writable paths that are `/` by their text, and writable rules of a kind
+        // rca doesn't know.
+        for (path, cwd) in [
+            (json!({"type": "path", "path": "/"}), "/w"),
+            (json!({"type": "path", "path": "//"}), "/w"),
+            (json!({"type": "path", "path": "/."}), "/w"),
+            (json!({"type": "path", "path": "/tmp/.."}), "/w"),
+            (json!({"type": "path", "path": "/a/./b/../../.."}), "/w"),
+            (json!({"type": "path", "path": "relative"}), "/w"),
+            (
+                json!({"type": "special", "value": {"kind": "current_working_directory"}}),
+                "/",
+            ),
+            (
+                json!({"type": "special", "value": {"kind": "minimal"}}),
+                "/w",
+            ),
+            (
+                json!({"type": "special", "value": {"kind": "something_new"}}),
+                "/w",
+            ),
+            (json!({"type": "glob_pattern", "pattern": "/**"}), "/w"),
+        ] {
+            let mut tc = workspace_write();
+            tc["cwd"] = json!(cwd);
+            tc["file_system_sandbox_policy"]["entries"] =
+                json!([{"path": path, "access": "write"}]);
+            assert!(
+                matches!(of_turn_context(&tc), Sandbox::Unsafe(_)),
+                "{path} in {cwd}"
+            );
+            // Read access to it is fine.
+            tc["file_system_sandbox_policy"]["entries"][0]["access"] = json!("read");
+            assert_eq!(of_turn_context(&tc), Sandbox::Safe, "{path} read");
+        }
+        for path in [
+            json!({"type": "path", "path": "/tmp/../w"}),
+            json!({"type": "special", "value": {"kind": "current_working_directory"}}),
+            json!({"type": "special", "value": {"kind": "slash_tmp"}}),
+        ] {
+            let mut tc = workspace_write();
+            tc["file_system_sandbox_policy"]["entries"] =
+                json!([{"path": path, "access": "write"}]);
+            assert_eq!(of_turn_context(&tc), Sandbox::Safe, "{path}");
+        }
         // A managed profile says how the file system is restricted.
         let mut tc = workspace_write();
         tc["permission_profile"]

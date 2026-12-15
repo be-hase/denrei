@@ -1390,6 +1390,9 @@ impl Engine {
             }
             AllowCheck::HandBack => self.hand_back_allow(sid, a),
         }
+        // Written to SQLite under the engine lock, by design: the daemon is the database's
+        // only writer (WAL), so CLI reads don't block it, and the allow must be on disk
+        // before it reaches the agent.
         self.commit();
         if self.store_failed || self.stopped {
             // Not recorded: it must not reach the agent.
