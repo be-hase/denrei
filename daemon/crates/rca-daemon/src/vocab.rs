@@ -55,14 +55,20 @@ pub async fn terms(dir: Option<&Path>, diffs: &[String], diffs_cut: bool) -> (Ve
                 .await;
                 partial |= cut(&branches);
                 if let Ok((text, _)) = &branches {
-                    partial |= text.lines().count() > MAX_BRANCHES;
                     for b in text.lines().take(MAX_BRANCHES) {
                         out.push(b);
                     }
+                    partial |= text.lines().skip(MAX_BRANCHES).any(|b| out.eligible(b));
                 }
                 let files = git(dir, &["ls-files", "-z"]).await;
                 partial |= cut(&files);
-                files.ok().map(|(text, _)| text)
+                files.ok().map(|(mut text, cut)| {
+                    // Cut short: the last path may be only part of one.
+                    if cut {
+                        text.truncate(text.rfind('\0').map_or(0, |i| i + 1));
+                    }
+                    text
+                })
             } else {
                 None
             }
@@ -76,7 +82,7 @@ pub async fn terms(dir: Option<&Path>, diffs: &[String], diffs_cut: bool) -> (Ve
     }
     if let Some(text) = tracked {
         for name in file_names(&text) {
-            if out.full() && !out.seen.contains(&name) {
+            if out.full() && out.eligible(&name) {
                 partial = true;
                 break;
             }
@@ -97,16 +103,20 @@ impl Terms {
         self.list.len() >= MAX_TERMS
     }
 
-    fn push(&mut self, term: &str) {
+    /// Whether `term` would be a new term.
+    fn eligible(&self, term: &str) -> bool {
         let n = term.chars().count();
-        if self.full()
-            || !(2..=64).contains(&n)
-            || term.chars().any(char::is_control)
-            || term == "HEAD"
-            || !self.seen.insert(term.to_owned())
-        {
+        (2..=64).contains(&n)
+            && !term.chars().any(char::is_control)
+            && term != "HEAD"
+            && !self.seen.contains(term)
+    }
+
+    fn push(&mut self, term: &str) {
+        if self.full() || !self.eligible(term) {
             return;
         }
+        self.seen.insert(term.to_owned());
         self.list.push(term.to_owned());
     }
 }

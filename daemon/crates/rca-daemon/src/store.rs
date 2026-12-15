@@ -28,9 +28,12 @@ const MIGRATIONS: &[&str] = &[
 /// The index of migration 0012, which adds `attachments.shown`.
 const SHOWN_MIGRATION: usize = 11;
 const SHOWN_BACKFILL: &str = "UPDATE attachments SET shown = 1 WHERE kind = 'agent'
-   OR EXISTS (SELECT 1 FROM events e WHERE e.session_id = attachments.session_id
-              AND e.kind IN ('message.user', 'tool.finished')
-              AND e.body_json LIKE '%\"' || attachments.id || '\"%')";
+   OR EXISTS (SELECT 1 FROM events e, json_each(e.body_json, '$.attachments') j
+              WHERE e.session_id = attachments.session_id AND e.kind = 'message.user'
+                AND json_extract(j.value, '$.id') = attachments.id)
+   OR EXISTS (SELECT 1 FROM events e
+              WHERE e.session_id = attachments.session_id AND e.kind = 'tool.finished'
+                AND json_extract(e.body_json, '$.image.id') = attachments.id)";
 
 fn has_column(conn: &rusqlite::Connection, table: &str, column: &str) -> rusqlite::Result<bool> {
     let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
@@ -1442,6 +1445,7 @@ mod shown_tests {
             ("queued", "upload", Some("claude:s")),
             ("unused", "upload", None),
             ("agent", "agent", Some("claude:s")),
+            ("read_back", "upload", Some("claude:s")),
         ] {
             conn.execute(
                 "INSERT INTO attachments (id, kind, session_id, file, mime, bytes, sha256, received,
@@ -1453,7 +1457,9 @@ mod shown_tests {
         }
         conn.execute(
             "INSERT INTO events (session_id, seq, kind, body_json, created_at)
-             VALUES ('claude:s', 1, 'message.user', '{\"attachments\":[{\"id\":\"named\"}]}', 0)",
+             VALUES ('claude:s', 1, 'message.user',
+                     '{\"text\":\"queued\",\"attachments\":[{\"id\":\"named\"}]}', 0),
+                    ('claude:s', 2, 'tool.finished', '{\"image\":{\"id\":\"read_back\"}}', 0)",
             [],
         )
         .unwrap();
@@ -1478,7 +1484,8 @@ mod shown_tests {
                     ("named".to_owned(), true),
                     ("queued".to_owned(), false),
                     ("unused".to_owned(), false),
-                    ("agent".to_owned(), true)
+                    ("agent".to_owned(), true),
+                    ("read_back".to_owned(), true)
                 ],
                 "{with_shown}"
             );

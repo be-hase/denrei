@@ -300,6 +300,9 @@ impl Engine {
         if end <= received {
             // All of it is there already (also once the upload has ended).
             self.touch_upload(attachment_id);
+            if !self.storing() {
+                return Err(storage(id));
+            }
             return Err(ok_data(id, json!({"received": received})));
         }
         if busy {
@@ -368,6 +371,9 @@ impl Engine {
         if a.rec.state == "ready" {
             let r = ok_data(id, json!({"attachment": Self::attachment_ref(&a.rec)}));
             self.touch_upload(attachment_id);
+            if !self.storing() {
+                return Err(storage(id));
+            }
             return Err(r);
         }
         if a.busy {

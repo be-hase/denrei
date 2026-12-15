@@ -3185,7 +3185,8 @@ impl Engine {
             .iter()
             .filter_map(|a| a.thumb.as_ref().map(String::len))
             .sum();
-        let text_size = serde_json::to_string(&p.text).map_or(usize::MAX, |t| t.len());
+        let text_size =
+            serde_json::to_string(&self.redactor.text(&p.text)).map_or(usize::MAX, |t| t.len());
         if text_size.saturating_add(previews) > MESSAGE_WITH_PREVIEWS {
             for a in &mut attachments {
                 a.thumb = None;

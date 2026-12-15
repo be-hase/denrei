@@ -209,12 +209,18 @@ pub fn finish_upload(
         Ok(c) => {
             // A link, never a copy: the partial file is removed only once the upload is
             // recorded as ended, so a crash before that leaves it to end again. A link left
-            // by such an earlier end is replaced.
-            match std::fs::remove_file(done) {
+            // by such an earlier end is replaced in one step, and only once the new one is
+            // made (never removed with nothing to take its place).
+            let tmp = done.with_extension("link");
+            match std::fs::remove_file(&tmp) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(EndError::Io(e)),
                 _ => {}
             }
-            std::fs::hard_link(part, done).map_err(EndError::Io)?;
+            std::fs::hard_link(part, &tmp).map_err(EndError::Io)?;
+            if let Err(e) = std::fs::rename(&tmp, done) {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(EndError::Io(e));
+            }
             Ok(c)
         }
         Err(e @ (EndError::Io(_) | EndError::NotRun)) => Err(e),
