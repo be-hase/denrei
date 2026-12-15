@@ -1317,3 +1317,78 @@ fn an_explicit_close_wins_over_a_deadline() {
     );
     assert_eq!(dev.closed(b), (Reason::Local, "the instance closed".into()));
 }
+
+#[test]
+fn a_handoff_that_panics_abandons_the_attempt() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let (tx, rx) = std::sync::mpsc::channel();
+    let rtc = Rtc::with_sink(test_config(), move |e: Event| {
+        let _ = tx.send(e);
+    })
+    .unwrap();
+    let lost = std::sync::Arc::new(AtomicU64::new(0));
+    let l = lost.clone();
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        rtc.begin_with(Role::Device, WAIT, move |id| {
+            l.store(id, Ordering::SeqCst);
+            panic!("the caller's handoff fails");
+        })
+    }));
+    assert!(r.is_err());
+    let lost = lost.load(Ordering::SeqCst);
+    assert_ne!(lost, 0);
+    // The instance carries on, and stops without waiting for the abandoned attempt.
+    let a = rtc.begin(Role::Device, WAIT).unwrap();
+    drop(rtc);
+    let mut seen = Vec::new();
+    loop {
+        let e = rx.recv_timeout(WAIT).expect("released");
+        if e.kind == EventKind::Released {
+            break;
+        }
+        seen.push(e.attempt);
+    }
+    assert!(!seen.contains(&lost), "an event for an id nobody got");
+    assert!(seen.contains(&a));
+}
+
+#[test]
+fn a_frame_finished_after_its_10_s_is_refused() {
+    let (mut dev, mut host) = pair(test_config(), test_config());
+    let (_d, h) = connect(&mut dev, &mut host);
+    // The step starts before the frame's deadline; its last message is handled after it.
+    host.rtc
+        .shared()
+        .probe(move |w| {
+            w.with_attempt(h, |att, ctx| {
+                let id = att.test_rtc().1.unwrap();
+                let msg = |data: Vec<u8>| {
+                    str0m::Event::ChannelData(str0m::channel::ChannelData {
+                        id,
+                        binary: true,
+                        data,
+                    })
+                };
+                // The first message came 9.8 s ago.
+                let start = ctx.now;
+                ctx.now = start.checked_sub(Duration::from_millis(9800)).unwrap();
+                let first = rca_proto::rtc::FLAG_FIRST | rca_proto::rtc::FLAG_MORE;
+                att.test_message(ctx, &[first, 1, 2]);
+                ctx.now = start;
+                std::thread::sleep(Duration::from_millis(400));
+                att.test_event(ctx, msg(vec![0, 3]));
+            })
+        })
+        .unwrap();
+    let seen = events_until_closed(&mut host, h);
+    assert!(
+        matches!(
+            seen.as_slice(),
+            [EventKind::Closed {
+                reason: Reason::Protocol,
+                ..
+            }]
+        ),
+        "{seen:?}"
+    );
+}

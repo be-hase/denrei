@@ -769,13 +769,15 @@ impl Attempt {
     fn on_event(&mut self, ctx: &mut Ctx, e: str0m::Event) {
         use str0m::Event as E;
         // Deadlines hold at the time of processing: a channel that opens after `open_by`, or a
-        // path back after the reconnect limit, comes too late. For the events that would open
-        // the channel or clear the limit, the clock is read again here rather than taken from
-        // the start of the step. (Between this check and the end of the step, a few
+        // path back after the reconnect limit, comes too late, and so does the message that
+        // would finish a frame after its 10 s. For the events that would open the channel,
+        // clear the limit or finish a frame, the clock is read again here rather than taken
+        // from the start of the step. (Between this check and the end of the step, a few
         // microseconds can still pass; that is the residual window.)
         if matches!(
             e,
             E::ChannelOpen(..)
+                | E::ChannelData(..)
                 | E::IceConnectionStateChange(
                     IceConnectionState::Connected | IceConnectionState::Completed
                 )
@@ -1055,6 +1057,12 @@ impl Attempt {
     #[cfg(test)]
     pub fn test_validated(&self, sock: usize, from: SocketAddr) -> bool {
         self.guard.test_validated(self.socks[sock].local, from)
+    }
+
+    /// One data channel message, as received at `ctx.now`.
+    #[cfg(test)]
+    pub fn test_message(&mut self, ctx: &mut Ctx, data: &[u8]) {
+        self.on_message(ctx, data);
     }
 
     #[cfg(test)]

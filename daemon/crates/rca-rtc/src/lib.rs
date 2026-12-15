@@ -158,7 +158,9 @@ impl Rtc {
 
     /// [`Rtc::begin`], handing the id to `publish` first: no event for the attempt reaches the
     /// sink until `publish` has returned, as the C ABI's `out_attempt` is written first.
-    /// `publish` runs on the calling thread, under no lock of the instance.
+    /// `publish` runs on the calling thread, under no lock of the instance. If it panics, the
+    /// attempt is abandoned: it closes (`local`), no event for it is delivered, and the panic
+    /// goes on to the caller.
     pub fn begin_with(
         &self,
         role: Role,

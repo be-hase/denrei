@@ -13,7 +13,7 @@
 //! attempt's `published` flag after that and wakes the thread, and the thread holds the
 //! attempt's events until it sees the flag. An id `begin` never returned gets no event.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::net::SocketAddr;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -80,6 +80,28 @@ pub(crate) struct AttemptFlags {
     pub consumed: AtomicU64,
     /// `begin` has handed the id to its caller: the attempt's events may go out.
     pub published: AtomicBool,
+    /// `begin`'s handoff unwound: the caller may not have the id. The attempt closes, and
+    /// none of its events is delivered. Set before `published`.
+    pub abandoned: AtomicBool,
+}
+
+/// Publishes an attempt when `begin`'s handoff returns, and abandons it when the handoff
+/// unwinds, so the thread never waits on an attempt nobody will publish.
+struct Publication<'a> {
+    waker: &'a Waker,
+    flags: Arc<AttemptFlags>,
+    handed_over: bool,
+}
+
+impl Drop for Publication<'_> {
+    fn drop(&mut self) {
+        if !self.handed_over {
+            self.flags.abandoned.store(true, Ordering::Release);
+            self.flags.close.store(true, Ordering::Release);
+        }
+        self.flags.published.store(true, Ordering::Release);
+        let _ = self.waker.wake();
+    }
 }
 
 struct Queue {
@@ -167,9 +189,14 @@ impl Shared {
         self.admit_with(Cmd::Begin { id, role, open_by }, || {
             lock(&self.attempts).insert(id, flags.clone());
         })?;
+        let mut p = Publication {
+            waker: &self.waker,
+            flags,
+            handed_over: false,
+        };
         publish(id);
-        flags.published.store(true, Ordering::Release);
-        let _ = self.waker.wake();
+        p.handed_over = true;
+        drop(p);
         Ok(id)
     }
 
@@ -279,6 +306,8 @@ pub(crate) struct Worker {
     out: Vec<Event>,
     /// Attempts whose `begin` hasn't returned yet, with the events held for them.
     unpublished: HashMap<AttemptId, (Arc<AttemptFlags>, Vec<Event>)>,
+    /// Abandoned attempts whose `closed` hasn't been dropped yet.
+    abandoned: HashSet<AttemptId>,
     internal_tx: mpsc::Sender<Internal>,
     internal_rx: mpsc::Receiver<Internal>,
     readable: Vec<Token>,
@@ -312,6 +341,7 @@ pub(crate) fn spawn(config: Config, sink: Sink) -> io::Result<Arc<Shared>> {
         last_prune: now,
         out: Vec::new(),
         unpublished: HashMap::new(),
+        abandoned: HashSet::new(),
         internal_tx,
         internal_rx,
         readable: Vec::new(),
@@ -382,23 +412,47 @@ impl Worker {
         }
     }
 
-    /// Delivers an event now, or holds it while its attempt is unpublished.
+    /// Delivers an event now, holds it while its attempt is unpublished, or drops it for an
+    /// abandoned attempt.
     fn dispatch(&mut self, e: Event) {
+        if self.abandoned.contains(&e.attempt) {
+            if matches!(e.kind, EventKind::Closed { .. }) {
+                self.abandoned.remove(&e.attempt);
+            }
+            return;
+        }
         if let Some((flags, held)) = self.unpublished.get_mut(&e.attempt) {
             if !flags.published.load(Ordering::Acquire) {
                 held.push(e);
                 return;
             }
-            if let Some((_, held)) = self.unpublished.remove(&e.attempt) {
-                for h in held {
-                    self.deliver(h);
-                }
-            }
+            self.settle(e.attempt);
+            return self.dispatch(e);
         }
         self.deliver(e);
     }
 
-    /// Delivers what was held for attempts that are published now, in order.
+    /// An unpublished attempt is published or abandoned now: its held events go out in order,
+    /// or are dropped with every later one up to its `closed`.
+    fn settle(&mut self, id: AttemptId) {
+        let Some((flags, held)) = self.unpublished.remove(&id) else {
+            return;
+        };
+        if flags.abandoned.load(Ordering::Acquire) {
+            if !held
+                .iter()
+                .any(|e| matches!(e.kind, EventKind::Closed { .. }))
+            {
+                self.abandoned.insert(id);
+            }
+            return;
+        }
+        for e in held {
+            self.deliver(e);
+        }
+    }
+
+    /// Settles every attempt that is published or abandoned now.
     fn release_published(&mut self) {
         let ready: Vec<AttemptId> = self
             .unpublished
@@ -407,11 +461,7 @@ impl Worker {
             .map(|(id, _)| *id)
             .collect();
         for id in ready {
-            if let Some((_, held)) = self.unpublished.remove(&id) {
-                for e in held {
-                    self.deliver(e);
-                }
-            }
+            self.settle(id);
         }
     }
 
