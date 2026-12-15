@@ -271,6 +271,10 @@ public actor ChannelSession {
     static func welcome(_ opened: Opened, hello: Hello) async throws(ConnectionError) -> Connected {
         let session = opened.session
         let transport = session.transport
+        // The clock as it is sent, not when connecting began (a search, a handshake and an
+        // internet attempt come before): the daemon reads the device's offset from it.
+        var hello = hello
+        hello.clock = Date.now.unixMilliseconds
         do throws(ConnectionError) {
             try await session.send(hello)
             let welcome = try await withDeadline(transport, session.timers.welcome, "the daemon's welcome") {

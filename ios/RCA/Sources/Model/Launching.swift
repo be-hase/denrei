@@ -197,10 +197,16 @@ extension SessionModel {
     func endable(in host: HostConnection) -> Bool {
         guard summary.surface == .launched, summary.status != .closed else { return false }
         // Its stop failed: End tries again.
-        if stopFailed { return true }
+        if stopFailed(in: host) { return true }
         // Once its launch has ended, it is on its way out.
         if let launch = summary.launchID.flatMap({ host.launches[$0] }) ?? host.launch(of: id) { return launch.active }
         return true
+    }
+
+    /// What its launch started couldn't be stopped, and no stop since was told.
+    func stopFailed(in host: HostConnection) -> Bool {
+        guard let launch = summary.launchID ?? host.launch(of: id)?.id else { return false }
+        return host.stopFailures.contains(launch)
     }
 }
 
@@ -209,6 +215,8 @@ struct HostNotice: Identifiable, Equatable {
     var id: Int64
     var level: NoticeLevel
     var text: String
+    /// The launch it is about.
+    var launch: String?
 }
 
 /// What the user is told when the Mac refuses a launch command.

@@ -508,10 +508,11 @@ struct LaunchView: View {
                     }
                 }
             } actions: {
-                // The Mac said it couldn't stop what a launch started: End tries again (one
-                // that had nothing left to stop just answers ok).
-                if host.hostNotices.contains(where: { $0.level == .warn }) {
-                    Button("End Again") { Task { await end() } }
+                // The Mac said it couldn't stop what this launch started: End tries again,
+                // until the Mac says a stop worked.
+                if host.stopFailures.contains(launch.id) {
+                    Text("rca couldn't stop what this launch started on the Mac.").font(.footnote)
+                    Button("End Again", role: .destructive) { confirming = true }
                         .disabled(ending || host.state != .online)
                 }
             }
@@ -654,7 +655,7 @@ struct LaunchedListView: View {
         // Sessions End is still offered for (a launch this device doesn't know, or one whose
         // stop failed).
         for s in host.sessions.values where !covered.contains(s.id) && s.endable(in: host) {
-            let detail = s.stopFailed
+            let detail = s.stopFailed(in: host)
                 ? String(localized: "\(s.summary.agent.displayName) · couldn't be stopped")
                 : s.summary.agent.displayName
             items.append(Item(target: .session(s.id), title: s.title, detail: detail))

@@ -34,32 +34,6 @@ final class SessionModel: Identifiable {
     let id: String
     var summary: SessionSummary
     private(set) var items: [TimelineItem] = []
-    /// A launched session whose agent rca couldn't stop (`launch.stop_failed`).
-    private(set) var stopFailed = false
-
-    /// Counts the Ends sent: only the latest decides what a failed stop reads.
-    private var endsSent = 0
-    /// A failed stop no End sent since has been taken for.
-    private var stopFailureHeld = false
-
-    /// An End was sent: a new `launch.stop_failed` says if it failed again. Returns which.
-    @discardableResult
-    func endTaken() -> Int {
-        if stopFailed { stopFailureHeld = true }
-        stopFailed = false
-        endsSent += 1
-        return endsSent
-    }
-    /// End `attempt` was taken: the Mac tried the stop again. One overtaken by a later End
-    /// leaves the failure to that End (it may have been told meanwhile).
-    func endAnswered(_ attempt: Int) {
-        if attempt == endsSent { stopFailureHeld = false }
-    }
-    /// End `attempt` was refused, or its answer was lost: unless a later End was sent, a
-    /// failed stop is as it was.
-    func endNotTaken(_ attempt: Int) {
-        if stopFailureHeld, attempt == endsSent { stopFailed = true }
-    }
     /// The open approval, if any (only the latest can be answered).
     private(set) var approval: Event.ApprovalRequest?
     /// How recent approvals were resolved, by number (a later `approval.resolved` for the
@@ -205,10 +179,9 @@ final class SessionModel: Identifiable {
             if let text = Self.describe(state, reason: reason, position: position) {
                 append(TimelineItem(id: id, at: at, kind: .notice(text: text, level: state == .rejected ? .warn : .info)))
             }
-        case let .notice(level, code, text):
+        case let .notice(level, _, text, _):
+            // A failed stop of its launch is kept by HostConnection (`stopFailures`).
             append(TimelineItem(id: id, at: at, kind: .notice(text: text, level: level)))
-            // What the launch started couldn't be stopped: End tries again.
-            if code == "launch.stop_failed" { stopFailed = true }
         case .unknown, .launchUpdated:
             // Host-wide: HostConnection keeps launches.
             break

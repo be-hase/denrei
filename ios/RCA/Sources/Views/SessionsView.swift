@@ -48,10 +48,20 @@ struct SessionsView: View {
             if !host.hostNotices.isEmpty {
                 Section("From the Mac") {
                     ForEach(host.hostNotices) { notice in
-                        Label(notice.text, systemImage: notice.level == .warn ? "exclamationmark.triangle" : "info.circle")
-                            .swipeActions {
-                                Button("Dismiss") { host.dismissNotice(notice.id) }
+                        let label = Label(
+                            notice.text, systemImage: notice.level == .warn ? "exclamationmark.triangle" : "info.circle")
+                        Group {
+                            // About a launch: its page, to End it again.
+                            if let launch = notice.launch, host.launches[launch] != nil {
+                                Button { watching = launch } label: { label }
+                                    .buttonStyle(.plain)
+                            } else {
+                                label
                             }
+                        }
+                        .swipeActions {
+                            Button("Dismiss") { host.dismissNotice(notice.id) }
+                        }
                     }
                 }
             }

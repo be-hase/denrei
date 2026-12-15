@@ -263,10 +263,16 @@ import Testing
 
         guard case .event(let e) = try decode(#"""
             {"t":"event","s":"","seq":5,"at":10,"kind":"launch.updated","launch":"k4","agent":"codex","path":"/w/s",
-             "state":"failed","device":"pad","reason":"not confirmed in time"}
+             "state":"failed","device":"pad","reason":"not confirmed in time","command_id":"c4"}
             """#), case .launchUpdated(let l) = e.body
         else { Issue.record("launch.updated"); return }
         #expect(e.s.isEmpty && l.id == "k4" && l.state == .failed && l.reason == "not confirmed in time" && !l.active)
+        #expect(l.commandID == "c4")
+        guard case .event(let n) = try decode(#"""
+            {"t":"event","s":"","seq":7,"at":10,"kind":"notice","level":"info","code":"launch.stopped","text":"stopped","launch":"k4"}
+            """#), case .notice(let level, let code, _, let launch) = n.body
+        else { Issue.record("notice"); return }
+        #expect(level == .info && code == "launch.stopped" && launch == "k4")
         guard case .event(let odd) = try decode(#"{"t":"event","s":"","seq":6,"at":10,"kind":"launch.updated","state":"x"}"#),
               case .unknown = odd.body
         else { Issue.record("a launch.updated without an id is unknown"); return }

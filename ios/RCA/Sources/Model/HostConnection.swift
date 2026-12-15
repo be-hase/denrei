@@ -78,6 +78,14 @@ final class HostConnection: Identifiable {
     private static let keptEnded = 50
     /// Request ids of launch attempts, by their command id: a late result may name either.
     private var launchAttempts: [String: String] = [:]
+    /// Launches whose stop failed (`launch.stop_failed`), until one is told to have worked
+    /// (`launch.stopped`): End tries again.
+    private(set) var stopFailures: Set<String> = []
+    /// The command ids of the launches this device sent (the latest 20), across restarts of
+    /// the app: a launch naming one is this device's, even if its answer never came.
+    private var sentLaunches: [String] = [] {
+        didSet { UserDefaults.standard.set(sentLaunches, forKey: "launchCommandsSent." + id) }
+    }
     /// Replayed bindings of launches this device knows of: they started, whatever came next.
     /// Kept until a replay is caught up, through one cut short.
     private var replayedBound: [String: Launch] = [:]
@@ -174,6 +182,7 @@ final class HostConnection: Identifiable {
         hostName = host.name
         unansweredLaunch = UnansweredLaunch.stored(UnansweredLaunch.key(host: id))
         startedHere = UserDefaults.standard.stringArray(forKey: "launchesStartedHere." + id) ?? []
+        sentLaunches = UserDefaults.standard.stringArray(forKey: "launchCommandsSent." + id) ?? []
         seenFailures = UserDefaults.standard.stringArray(forKey: "launchFailuresSeen." + id) ?? []
         dismissedNotices = (UserDefaults.standard.array(forKey: "hostNoticesDismissed." + id) as? [Int64]) ?? []
         for failure in [UnseenFailure].stored(UnseenFailure.key(host: id)) ?? [] {
@@ -518,6 +527,7 @@ final class HostConnection: Identifiable {
                 .union(w.sessions.filter { $0.status != .closed }.compactMap(\.launchID))
             startedSinceWelcome = []
             for launch in w.launches {
+                claim(launch)
                 overrule(launch.id)
                 launches[launch.id] = launch
             }
@@ -539,12 +549,15 @@ final class HostConnection: Identifiable {
                 switch e.body {
                 case .launchUpdated(let launch):
                     applyLaunch(launch)
-                case let .notice(level, _, text):
+                case let .notice(level, code, text, launch):
+                    launchNotice(code, launch)
                     // About a launch not bound to a session (one that couldn't be stopped);
-                    // replayed too, when recent.
+                    // replayed too, when recent. One that says a stop succeeded only takes
+                    // the failure's notice away.
                     let recent = Date.now.unixMilliseconds - e.at < 24 * 3600 * 1000
-                    if recent, !dismissedNotices.contains(e.seq), !hostNotices.contains(where: { $0.id == e.seq }) {
-                        hostNotices.append(HostNotice(id: e.seq, level: level, text: text))
+                    if code != "launch.stopped", recent, !dismissedNotices.contains(e.seq),
+                       !hostNotices.contains(where: { $0.id == e.seq }) {
+                        hostNotices.append(HostNotice(id: e.seq, level: level, text: text, launch: launch))
                     }
                 default:
                     break
@@ -557,6 +570,7 @@ final class HostConnection: Identifiable {
                 if replaying { model.markClosed() }
                 sessions[e.s] = model
             }
+            if case let .notice(_, code, _, launch) = e.body { launchNotice(code, launch) }
             sessions[e.s]?.apply(e, live: !replaying)
             if case .approvalResolved(let n, _, _) = e.body { approvalResolved?(e.s, n) }
         case .caughtUp:
@@ -874,6 +888,7 @@ final class HostConnection: Identifiable {
     func forgetLaunches() {
         dismissedNotices = []
         startedHere = []
+        sentLaunches = []
         seenFailures = []
         unseenFailureRecords = [:]
     }
@@ -932,6 +947,7 @@ final class HostConnection: Identifiable {
         let open = Set(sessions.values.filter { $0.summary.status != .closed }.compactMap(\.summary.launchID))
         let inUse = { (id: String) in
             self.unseenFailureRecords[id] != nil || self.settledLaunch?.launch == id || open.contains(id)
+                || self.stopFailures.contains(id)
                 || self.launches[id]?.session.map { sid in self.sessions[sid].map { $0.summary.status != .closed } ?? false } == true
         }
         let evictable = ended.filter { !inUse($0) }.sorted { endedOrder[$0, default: 0] < endedOrder[$1, default: 0] }
@@ -942,7 +958,38 @@ final class HostConnection: Identifiable {
         }
     }
 
+    private func sentLaunch(_ commandID: String) {
+        if !sentLaunches.contains(commandID) { sentLaunches = Array((sentLaunches + [commandID]).suffix(20)) }
+    }
+
+    /// A launch.* notice: a failed stop, or one that has since worked.
+    private func launchNotice(_ code: String, _ launch: String?) {
+        guard let launch else { return }
+        switch code {
+        case "launch.stop_failed":
+            stopFailures.insert(launch)
+        case "launch.stopped":
+            stopFailures.remove(launch)
+            for notice in hostNotices where notice.launch == launch { dismissNotice(notice.id) }
+        default:
+            break
+        }
+    }
+
+    /// A launch a `launch.updated` names: one this device sent is its own, also when the
+    /// answer never came; for the unanswered one, the update is the Mac's answer.
+    private func claim(_ launch: Launch) {
+        guard let command = launch.commandID, sentLaunches.contains(command) || command == unansweredLaunch?.commandID
+        else { return }
+        if !startedHere.contains(launch.id) { startedHere = Array((startedHere + [launch.id]).suffix(100)) }
+        if command == unansweredLaunch?.commandID {
+            unansweredLaunch = nil
+            settledLaunch = SettledLaunch(commandID: command, launch: launch.id)
+        }
+    }
+
     private func applyLaunch(_ launch: Launch) {
+        claim(launch)
         // Replayed history can't make a launch active: the welcome's snapshot is newer for
         // one it lists, and one it doesn't list has ended since.
         if replaying, launch.active, !startedSinceWelcome.contains(launch.id) {
@@ -983,35 +1030,12 @@ final class HostConnection: Identifiable {
         if case .launchStart = op, let rid = command.id, commandID == unansweredLaunch?.commandID {
             launchAttempts[rid] = commandID
         }
-        // An End clears a failed stop as it's sent: a failure of this attempt is told after.
-        var ending: SessionModel? {
-            guard case .sessionEnd(let target) = op else { return nil }
-            switch target {
-            case .session(let sid): return sessions[sid]
-            case .launch(let lid): return launches[lid]?.session.flatMap { sessions[$0] }
-            }
-        }
-        var model: SessionModel?
-        var attempt = 0
-        let result: CommandResult
-        do {
-            result = try await send(json: {
-                handedOff()
-                // As it is when sent: a launch may have bound while the End waited its turn.
-                model = ending
-                attempt = model?.endTaken() ?? 0
-                return json
-            }, id: command.id ?? command.commandID)
-        } catch {
-            // Not taken, as far as this device knows: the stop is still failed.
-            model?.endNotTaken(attempt)
-            throw error
-        }
-        guard result.ok else {
-            model?.endNotTaken(attempt)
-            throw CommandFailed(code: result.code, message: result.message)
-        }
-        model?.endAnswered(attempt)
+        let result = try await send(json: {
+            handedOff()
+            if case .launchStart = op { self.sentLaunch(commandID) }
+            return json
+        }, id: command.id ?? command.commandID)
+        guard result.ok else { throw CommandFailed(code: result.code, message: result.message) }
         return result
     }
 

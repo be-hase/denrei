@@ -28,8 +28,8 @@ The Xcode project is generated from `ios/project.yml` with XcodeGen, so its conf
 
 - Sections: **Needs you** (awaiting approval, or asking a question), **Running**, **Waiting for you** (idle, rc on), **Disconnected** (rc off), **Closed** (collapsed).
 - Each row: the agent icon, the label (default: the directory's name), where it runs (terminal, desktop app, launched), the state and time, and the last line of the reply.
-- Swipe actions: Stop, Disconnect (rc off), Rename. End, for launched sessions, after a confirmation; also after the launch ended, when a `launch.stop_failed` notice says what it started couldn't be stopped (End tries again).
-- Host-wide notices (a launch with no session that couldn't be stopped) are listed above the sections until dismissed.
+- Swipe actions: Stop, Disconnect (rc off), Rename. End, for launched sessions, after a confirmation; also after the launch ended, when a `launch.stop_failed` notice says what it started couldn't be stopped (End tries again), until a `launch.stopped` notice of that launch says a stop worked.
+- Host-wide notices (a launch with no session that couldn't be stopped) are listed above the sections until dismissed, or until the Mac says the stop worked. One about a launch opens its page, which offers End again (after a confirmation).
 - A "+" button opens New session.
 - Launches still starting, from any device, are listed above the sections; each opens its "Starting…" view. A launch from this device that failed stays there until its reason was seen or it was dismissed.
 - A "Launched" button, while any launched session runs, lists them with the launches still starting, to End several at once. The Ends go one at a time while the list is shown; if it closes, or the app leaves the screen, the rest aren't sent and are listed as not sent.
@@ -59,7 +59,7 @@ A chat timeline, newest at the bottom:
 - When it launches, the app opens the new session. It shows "Starting…" until `launch.updated` says the launch is bound, then the session it names. A failed launch shows its reason, and End cancels one that is still starting. Launches are sent only over a channel.
 - Candidates without a Git badge offer no Worktree.
 - A refused launch or End says why in plain words (`not_found`: pick another directory, `limit`: end a launched session first, `stale`: try again). A launch that failed because Claude Code doesn't trust the directory yet says to accept the trust prompt on the Mac and launch again.
-- A launch whose answer didn't come (a timeout, a dropped channel) is kept until answered, also across restarts of the app: Launch sends it again with the same `command_id`, so it starts once, unless the user changes the request.
+- A launch whose answer didn't come (a timeout, a dropped channel) is kept until answered, also across restarts of the app: Launch sends it again with the same `command_id`, so it starts once, unless the user changes the request. A `launch.updated` naming its `command_id` answers it too, and any launch naming one this device sent is this device's (its failure is shown until seen).
 - A launch this device last saw active, which the next `welcome` no longer lists (as a launch, or as the launch of an open session) and whose end the replay doesn't show, is shown as ended (or failed, if it was still starting), until a later `welcome` or event says otherwise. Without a host cursor (a cold start), `hello` resumes host-wide events from 0, so launches that ended meanwhile show as ended even while their sessions are still listed. Of launches that have ended, the app keeps the latest 50 besides those still shown, and up to 20 unseen failures.
 
 ### Settings

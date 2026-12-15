@@ -37,6 +37,8 @@ struct LaunchTests {
                 // This device's, not in memory: it started, then ended unseen.
                 Self.launchEvent(seq: 1, #""launch":"k6","state":"bound","session":"claude:x""#),
                 Self.launchEvent(seq: 2, #""launch":"gone","state":"failed","reason":"not confirmed in time""#),
+                // The launch this device sent, whose answer didn't come: its own, and answered.
+                Self.launchEvent(seq: 2, #""launch":"ku","state":"failed","reason":"no","command_id":"cu""#),
                 Self.launchEvent(seq: 3, #""launch":"k1","state":"starting""#),
                 // Older than the welcome's snapshot, which says bound.
                 Self.launchEvent(seq: 4, #""launch":"k3","state":"starting""#),
@@ -46,25 +48,39 @@ struct LaunchTests {
                 Self.launchEvent(seq: 5, #""launch":"k2","state":"starting""#),
                 // Ended, but what it started couldn't be stopped: End stays, to try again.
                 Self.launchEvent(seq: 6, #""launch":"k5","state":"ended","session":"claude:s""#),
-                Data(#"{"t":"event","s":"claude:s","seq":3,"at":1,"kind":"notice","level":"warn","code":"launch.stop_failed","text":"rca couldn't stop the Claude session this launch started (x). End tries again; it can also be ended at the PC."}"#.utf8),
+                Data(#"{"t":"event","s":"claude:s","seq":3,"at":1,"kind":"notice","level":"warn","code":"launch.stop_failed","text":"rca couldn't stop the Claude session this launch started (x). End tries again; it can also be ended at the PC.","launch":"k5"}"#.utf8),
                 // Recent: shown. (One older than a day isn't.)
-                Data(#"{"t":"event","s":"","seq":7,"at":\#(Date.now.unixMilliseconds),"kind":"notice","level":"warn","code":"launch.stop_failed","text":"rca couldn't stop the codex exec this launch started (y)."}"#.utf8),
+                Data(#"{"t":"event","s":"","seq":7,"at":\#(Date.now.unixMilliseconds),"kind":"notice","level":"warn","code":"launch.stop_failed","text":"rca couldn't stop the codex exec this launch started (y).","launch":"k2"}"#.utf8),
                 Data(#"{"t":"event","s":"","seq":8,"at":1,"kind":"notice","level":"warn","code":"launch.stop_failed","text":"old"}"#.utf8),
             ],
             ahead: { message in
-                // This End's stop fails too.
-                guard message["command_id"] == .string("fails") else { return [] }
-                return [Data(#"{"t":"event","s":"claude:s","seq":4,"at":1,"kind":"notice","level":"warn","code":"launch.stop_failed","text":"again"}"#.utf8)]
+                switch message["command_id"] {
+                case .string("fails"):
+                    // This End's stop fails too.
+                    return [Data(#"{"t":"event","s":"claude:s","seq":4,"at":1,"kind":"notice","level":"warn","code":"launch.stop_failed","text":"again","launch":"k5"}"#.utf8)]
+                case .string("works"):
+                    return [
+                        Data(#"{"t":"event","s":"claude:s","seq":5,"at":1,"kind":"notice","level":"info","code":"launch.stopped","text":"stopped","launch":"k5"}"#.utf8),
+                        Data(#"{"t":"event","s":"","seq":9,"at":1,"kind":"notice","level":"info","code":"launch.stopped","text":"stopped","launch":"k2"}"#.utf8),
+                    ]
+                default:
+                    return []
+                }
             })
         connected(hosts, daemon)
         let host = hosts.connection
         host.settledLaunch = SettledLaunch(commandID: "c6", launch: "k6")
+        host.unansweredLaunch = UnansweredLaunch(
+            request: LaunchRequest(agent: .claude, candidate: LaunchCandidate(name: "r", path: "/w/r", lastUsed: 0, git: false),
+                                   worktree: false, prompt: "go"),
+            commandID: "cu")
         host.start()
         defer { host.stop() }
         #expect(await eventually { host.hostNotices.count == 1 })
         #expect(host.launches["old"] == nil)
         #expect(host.launches["k6"]?.state == .ended && host.launches["k6"]?.session == "claude:x")
         #expect(host.launches["gone"]?.state == .failed && host.launches["gone"]?.reason == "not confirmed in time")
+        #expect(host.unansweredLaunch == nil && host.settledLaunch?.launch == "ku" && host.unseenFailures == ["ku"])
         #expect(host.launches["k1"]?.state == .bound && host.launches["k1"]?.session == "claude:n")
         #expect(host.launches["k1"]?.attachHint == "claude attach n")
         #expect(host.launch(of: "claude:n")?.id == "k1")
@@ -73,16 +89,17 @@ struct LaunchTests {
         #expect(host.sessions.count == 2, "host-wide events open no session")
         // Known as starting, but its open session named it: bound, then ended.
         #expect(host.launches["k5"]?.state == .ended && host.launches["k5"]?.session == "claude:s")
-        #expect(host.sessions["claude:s"]?.stopFailed == true && host.sessions["claude:s"]?.endable(in: host) == true)
-        #expect(host.hostNotices.first?.level == .warn)
-        host.dismissNotice(7)
-        #expect(host.hostNotices.isEmpty)
-        // A failure of the End sent is told before its answer: still flagged.
+        let s = try #require(host.sessions["claude:s"])
+        #expect(s.stopFailed(in: host) && s.endable(in: host))
+        #expect(host.hostNotices.first?.level == .warn && host.hostNotices.first?.launch == "k2")
+        #expect(host.stopFailures == ["k5", "k2"])
+        // The End's stop failed again: still flagged.
         try await host.send(.sessionEnd(.session("claude:s")), commandID: "fails")
-        #expect(host.sessions["claude:s"]?.stopFailed == true)
-        // End taken again: until a new notice says it failed again, no longer flagged.
-        try await host.end(session: "claude:s")
-        #expect(host.sessions["claude:s"]?.stopFailed == false)
+        #expect(s.stopFailed(in: host))
+        // Until the Mac says a stop worked: then the launch's notice goes too.
+        try await host.send(.sessionEnd(.session("claude:s")), commandID: "works")
+        #expect(!s.stopFailed(in: host) && !s.endable(in: host) && host.stopFailures.isEmpty)
+        #expect(host.hostNotices.isEmpty)
         // Disconnected (rc off), so not in welcome.launches, yet still running: End stays.
         #expect(host.launches["k9"] == nil && host.sessions["claude:r"]?.endable(in: host) == true)
     }

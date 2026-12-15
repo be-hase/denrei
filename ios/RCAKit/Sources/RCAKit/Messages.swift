@@ -68,10 +68,12 @@ public struct Launch: Decodable, Sendable, Equatable, Identifiable {
     public var reason: String?
     /// The command that continues the session at the PC.
     public var attachHint: String?
+    /// The `command_id` of the `launch.start` that asked for it.
+    public var commandID: String?
 
     public init(
         id: String, agent: Agent, path: String, worktree: Bool = false, state: LaunchState, device: String = "",
-        session: String? = nil, reason: String? = nil, attachHint: String? = nil
+        session: String? = nil, reason: String? = nil, attachHint: String? = nil, commandID: String? = nil
     ) {
         self.id = id
         self.agent = agent
@@ -82,6 +84,7 @@ public struct Launch: Decodable, Sendable, Equatable, Identifiable {
         self.session = session
         self.reason = reason
         self.attachHint = attachHint
+        self.commandID = commandID
     }
 
     public init(from decoder: any Decoder) throws {
@@ -95,6 +98,7 @@ public struct Launch: Decodable, Sendable, Equatable, Identifiable {
         session = c.opt("session")
         reason = c.opt("reason")
         attachHint = c.opt("attach_hint")
+        commandID = c.opt("command_id")
     }
 
     /// Starting, or bound: it can still be ended.
@@ -731,7 +735,8 @@ public struct Event: Decodable, Sendable {
         case launchUpdated(Launch)
         case turnUpdated(state: TurnState, generation: Int64, origin: Origin)
         case promptState(commandID: String, state: PromptState, reason: String?, position: Int?)
-        case notice(level: NoticeLevel, code: String, text: String)
+        /// `launch`: the launch a `launch.*` notice is about.
+        case notice(level: NoticeLevel, code: String, text: String, launch: String? = nil)
         /// A kind this version doesn't know, or one whose required fields are missing.
         case unknown
     }
@@ -827,7 +832,8 @@ public struct Event: Decodable, Sendable {
                 commandID: try c.req("command_id"), state: c.get("state", ""), reason: c.opt("reason"),
                 position: c.opt("position"))
         case "notice":
-            return .notice(level: c.get("level", ""), code: c.get("code", ""), text: c.get("text", ""))
+            return .notice(
+                level: c.get("level", ""), code: c.get("code", ""), text: c.get("text", ""), launch: c.opt("launch"))
         default:
             return .unknown
         }
