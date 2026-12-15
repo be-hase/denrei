@@ -84,6 +84,11 @@ impl Lab {
     }
 }
 
+/// The answer that lets a marked prompt run.
+fn confirmed() -> Option<Value> {
+    Some(json!({ crate::engine::LAUNCH_CONFIRMED: true }))
+}
+
 fn launch_id(r: &CommandResult) -> String {
     assert!(r.ok, "{r:?}");
     r.data.as_ref().unwrap()["launch"]
@@ -136,7 +141,7 @@ fn bound_claude(lab: &Lab, e: &mut Engine, prompt: &str) -> String {
             "UserPromptSubmit",
             json!({"prompt": launch_prompt(&id)})
         )),
-        None
+        confirmed()
     );
     id
 }
@@ -212,7 +217,7 @@ fn a_claude_launch_binds_and_gets_its_prompt() {
             "UserPromptSubmit",
             json!({"prompt": launch_prompt(&id)})
         )),
-        None
+        confirmed()
     );
     let s = e.session(LSID).unwrap();
     assert!(s.rc && s.synced);
@@ -588,7 +593,7 @@ fn a_codex_launch_is_woken_for_its_prompt() {
             "UserPromptSubmit",
             json!({"prompt": launch_prompt(&id)})
         )),
-        None
+        confirmed()
     );
     assert!(e.session(CSID).unwrap().rc);
     // The bind turn's Stop returns at once, so that exec exits.
@@ -625,7 +630,7 @@ fn a_codex_launch_is_woken_for_its_prompt() {
         json!({"prompt": wake_prompt(&wake), "turn_id": "01a27877-0000-7000-8000-000000000001"});
     assert_eq!(
         done(codex_hook(&mut e, &rollout, "UserPromptSubmit", turn2)),
-        None
+        confirmed()
     );
     drain(&mut events);
     match codex_hook(
@@ -757,13 +762,14 @@ fn launches_after_a_restart() {
         agent: Agent::Claude,
         short_id: Some("aaaa1111".into())
     }));
-    let Some(Action::KillLeftovers { ids }) = actions
+    let Some(Action::KillLeftovers { launches }) = actions
         .iter()
         .find(|a| matches!(a, Action::KillLeftovers { .. }))
     else {
         panic!("{actions:?}")
     };
-    assert!(ids.contains(&starting_codex) && ids.contains(&bound_codex));
+    let ids: Vec<&String> = launches.iter().map(|l| &l.id).collect();
+    assert!(ids.contains(&&starting_codex) && ids.contains(&&bound_codex));
     assert!(
         actions
             .iter()
@@ -782,4 +788,195 @@ fn launches_after_a_restart() {
         Some(format!("codex resume {THREAD}"))
     );
     assert_eq!(e.welcome_launches().len(), 1);
+}
+
+#[test]
+fn a_claude_launch_binds_only_the_session_it_started() {
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    // The first prompt arrives before `claude --bg` answered: bound, the prompt waits.
+    let id = launch_id(&lab.start(&mut e, Agent::Claude, &lab.repo, "go"));
+    assert_eq!(
+        done(claude_hook(
+            &mut e,
+            UUID,
+            "UserPromptSubmit",
+            json!({"prompt": launch_prompt(&id)})
+        )),
+        confirmed()
+    );
+    assert_eq!(e.session(LSID).unwrap().queue, 0);
+    e.launch_started(&id, Some("b3372839".into()), None);
+    assert_eq!(e.session(LSID).unwrap().queue, 1);
+    assert_eq!(e.launches[&id].rec.state, LaunchState::Bound);
+
+    // Another session bound first: when `--bg` names the one it started, the launch fails,
+    // the wrong session goes rc off and gets nothing, and what was started is stopped.
+    let other = "11111111-2222-4333-8444-555555555555";
+    let id = launch_id(&lab.start(&mut e, Agent::Claude, &lab.plain, "secret"));
+    e.take_launch_actions();
+    assert_eq!(
+        done(claude_hook(
+            &mut e,
+            other,
+            "UserPromptSubmit",
+            json!({"prompt": launch_prompt(&id)})
+        )),
+        confirmed()
+    );
+    e.launch_started(&id, Some("abcd1234".into()), None);
+    let osid = format!("claude:{other}");
+    let s = e.session(&osid).unwrap();
+    assert!(!s.rc);
+    assert_eq!(s.queue, 0);
+    assert!(s.launch.is_none());
+    assert_eq!(e.launches[&id].rec.state, LaunchState::Failed);
+    assert_eq!(
+        e.take_launch_actions(),
+        vec![Action::Stop {
+            id: id.clone(),
+            agent: Agent::Claude,
+            short_id: Some("abcd1234".into())
+        }]
+    );
+    // Its check turn still can't use tools.
+    let out = done(claude_hook(
+        &mut e,
+        other,
+        "PreToolUse",
+        json!({"tool_name": "Bash", "tool_input": {"command": "ls"}, "tool_use_id": "t1"}),
+    ))
+    .unwrap();
+    assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "deny");
+
+    // Once `--bg` named its session, only that session binds.
+    let id = launch_id(&lab.start(&mut e, Agent::Claude, &lab.plain, "x"));
+    e.launch_started(&id, Some("99999999".into()), None);
+    let third = "22222222-2222-4333-8444-555555555555";
+    let out = done(claude_hook(
+        &mut e,
+        third,
+        "UserPromptSubmit",
+        json!({"prompt": launch_prompt(&id)}),
+    ));
+    assert_eq!(out.unwrap()["decision"], "block");
+    assert_eq!(e.launches[&id].rec.state, LaunchState::Starting);
+}
+
+#[test]
+fn the_same_command_starts_one_launch() {
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    let c = cmd(CommandOp::LaunchStart {
+        agent: Agent::Claude,
+        path: lab.repo.clone(),
+        worktree: false,
+        prompt: None,
+        attachments: vec![],
+    });
+    let first = launch_id(&lab.command(&mut e, &c));
+    e.take_launch_actions();
+    // As if its stored result had expired.
+    let reads = crate::launch::read(Agent::Claude, Some(&lab.repo), &lab.locations());
+    e.set_launch_reads(Some(reads));
+    let again = e.launch_command("phone", None, &c);
+    assert_eq!(launch_id(&again), first);
+    assert!(e.take_launch_actions().is_empty());
+    assert_eq!(e.launches.len(), 1);
+}
+
+#[test]
+fn a_path_is_matched_where_it_leads() {
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    let link = lab.root.join("link-to-repo");
+    std::os::unix::fs::symlink(&lab.repo, &link).unwrap();
+    let id = launch_id(&lab.start(&mut e, Agent::Claude, link.to_str().unwrap(), "x"));
+    assert!(matches!(
+        &e.take_launch_actions()[..],
+        [Action::Start { cwd, .. }] if *cwd == lab.repo
+    ));
+    assert_eq!(e.launches[&id].rec.cwd, lab.repo);
+}
+
+#[test]
+fn codex_exec_ending_mid_turn_ends_the_turn_and_wakes() {
+    let lab = Lab::new();
+    let rollout = lab.root.join("rollout.jsonl");
+    std::fs::copy(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/codex/rollout.jsonl"),
+        &rollout,
+    )
+    .unwrap();
+    let rollout = rollout.to_str().unwrap().to_owned();
+    let mut e = lab.engine(Config::default());
+    let id = launch_id(&lab.start(&mut e, Agent::Codex, &lab.repo, "go"));
+    // A Stop before the runner reported the exec still returns at once.
+    assert!(e.launches[&id].exec_running);
+    done(codex_hook(
+        &mut e,
+        &rollout,
+        "UserPromptSubmit",
+        json!({"prompt": launch_prompt(&id)}),
+    ));
+    e.take_launch_actions();
+    // exec ends before its turn's Stop.
+    e.launch_exec_exited(&id, Some("killed".into()));
+    assert_eq!(turn_of(&e, CSID), TurnState::Idle);
+    let Action::Wake { wake, .. } = e.take_launch_actions().remove(0) else {
+        panic!("expected a wake")
+    };
+    // rc off withdraws the wake.
+    let off = cmd(CommandOp::SessionRcOff { s: CSID.into() });
+    assert!(e.command("phone", &off).ok);
+    assert!(!e.launch_wake_wanted(&id, &wake));
+}
+
+fn turn_of(e: &Engine, sid: &str) -> TurnState {
+    e.sessions[sid].rec.turn
+}
+
+#[test]
+fn a_purged_session_ends_its_launch() {
+    let lab = Lab::new();
+    let mut e = lab.engine(Config::default());
+    let id = bound_claude(&lab, &mut e, "x");
+    e.launch_session_purged(LSID);
+    assert_eq!(e.launches[&id].rec.state, LaunchState::Ended);
+}
+
+#[test]
+fn a_stop_not_done_is_done_again_after_a_restart() {
+    let lab = Lab::new();
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("rca.db");
+    let (done_id, pending_id) = {
+        let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+        e.set_launch_locations(lab.locations());
+        let a = bound_claude(&lab, &mut e, "x");
+        let end = |l: &str| {
+            cmd(CommandOp::SessionEnd {
+                s: None,
+                launch: Some(l.to_owned()),
+            })
+        };
+        assert!(e.command("phone", &end(&a)).ok);
+        e.launch_stopped(&a);
+        let b = launch_id(&lab.start(&mut e, Agent::Claude, &lab.plain, "y"));
+        e.launch_started(&b, Some("cccc3333".into()), None);
+        assert!(e.command("phone", &end(&b)).ok);
+        (a, b)
+    };
+    let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+    assert_eq!(
+        e.take_launch_actions(),
+        vec![Action::Stop {
+            id: pending_id.clone(),
+            agent: Agent::Claude,
+            short_id: Some("cccc3333".into())
+        }]
+    );
+    assert!(!e.launches[&done_id].rec.stop_pending);
+    e.launch_stopped(&pending_id);
+    assert!(!e.launches[&pending_id].rec.stop_pending);
 }

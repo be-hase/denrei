@@ -29,6 +29,10 @@ pub const STOP_REASON: &str =
 pub const PREFIX: &str = "[rca] ";
 /// Tool calls in a launch's or a wake's check turn are denied with this.
 pub const CHECK_REASON: &str = "rca launch check: no tools. Reply only 'ready'.";
+/// In the output of a `UserPromptSubmit` with a marked prompt: the daemon bound the launch
+/// or started the wake. The hook client lets a marked prompt run only with it, and takes
+/// it out of what it prints.
+pub const LAUNCH_CONFIRMED: &str = "rca_launch_confirmed";
 const MAX_EVENT_TEXT: usize = 64 * 1024;
 const MAX_CONTEXT_TEXT: usize = 2000;
 const BACKLOG_PAGE: usize = 1000;
@@ -1328,6 +1332,7 @@ impl Engine {
         }
         s.rec.rc = false;
         self.dirty.insert(sid.to_owned());
+        self.launch_rc_off(sid);
         self.discard_queue(sid, &format!("rc was turned off ({reason})"));
         self.release_waiter(sid);
         self.hand_back_approvals(sid);
@@ -1403,6 +1408,15 @@ impl Engine {
         }
         let reply = self.hook_inner(call);
         self.commit();
+        // A launch confirmed but not stored isn't confirmed.
+        if self.store_failed
+            && let HookReply::Done(Some(v)) = &reply
+            && v.get(LAUNCH_CONFIRMED).is_some()
+        {
+            return HookReply::Done(block(
+                "rca: the launch couldn't be recorded, so it was not run.",
+            ));
+        }
         reply
     }
 
@@ -2108,8 +2122,12 @@ impl Engine {
                 self.set_turn(sid, TurnState::Idle, None);
             }
             let s = self.sessions.get_mut(sid)?;
+            let new_turn = pid.is_none() || pid != s.rec.turn_prompt_id;
+            if is_user && new_turn {
+                s.check_turn = false;
+            }
             let leftover = s.rec.stop_requested || !s.approvals.is_empty();
-            if is_user && leftover && (pid.is_none() || pid != s.rec.turn_prompt_id) {
+            if is_user && leftover && new_turn {
                 // A new turn: what the previous one left (a deferred stop, requests answered
                 // at the PC) no longer applies to it.
                 s.rec.stop_requested = false;
@@ -2376,12 +2394,13 @@ impl Engine {
         if stale {
             return None;
         }
-        if !self.rc_is_on(sid) {
-            return None;
-        }
+        // A launch's check turn never uses tools, rc on or not.
         if s.check_turn {
             self.hook_seen(sid);
             return deny_tool(CHECK_REASON);
+        }
+        if !self.rc_is_on(sid) {
+            return None;
         }
         self.hook_seen(sid);
         self.resync_running(sid, input);
@@ -3502,7 +3521,12 @@ impl Engine {
                 epoch,
                 after_seq,
             } => {
-                if let Err(r) = self.check_live(sid, cmd.sent_at) {
+                if let Err(mut r) = self.check_live(sid, cmd.sent_at) {
+                    // A launched Codex session not re-synced (its wake failed): wake it again.
+                    if r.code.as_deref() == Some("unsynced") && self.maybe_wake(sid, true) {
+                        r.message =
+                            Some("resuming the Codex session; try again in a moment".into());
+                    }
                     self.reject_prompt(sid, id, &r);
                     return r;
                 }
@@ -3550,10 +3574,20 @@ impl Engine {
                 }
                 let s = self.sessions.get_mut(sid).expect("checked");
                 if s.queue.len() >= self.cfg.queue_limit {
+                    let waiting = s.queue.len();
+                    // A launched Codex session whose wake failed: try again for what waits.
+                    let woken = self.maybe_wake(sid, false);
                     let r = CommandResult::err(
                         id,
                         "queue_full",
-                        format!("{} instructions are already waiting", s.queue.len()),
+                        if woken {
+                            format!(
+                                "{waiting} instructions are already waiting; resuming the Codex \
+                                 session to deliver them"
+                            )
+                        } else {
+                            format!("{waiting} instructions are already waiting")
+                        },
                     );
                     self.reject_prompt(sid, id, &r);
                     return r;
@@ -4178,9 +4212,12 @@ impl Engine {
                 tracing::warn!(error = %e, "purging a session failed");
                 continue;
             }
+            self.launch_session_purged(&sid);
             self.sessions.remove(&sid);
             self.handled_commands.remove(&sid);
         }
+        // Launches ended with their sessions.
+        self.commit();
         let thirty_days = Duration::from_secs(30 * 24 * 3600).as_millis() as i64;
         let week = Duration::from_secs(7 * 24 * 3600).as_millis() as i64;
         self.prune_launches(now - retention);

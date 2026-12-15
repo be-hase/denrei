@@ -72,6 +72,8 @@ struct State {
     approvals: HashMap<String, i64>,
     /// The last candidates listed, and launches by id.
     candidates: Vec<String>,
+    /// The agent the candidates were asked for.
+    candidates_of: Option<rca_proto::Agent>,
     launches: BTreeMap<String, rca_proto::LaunchInfo>,
     raw: bool,
 }
@@ -400,6 +402,7 @@ pub async fn run(opts: Options) -> anyhow::Result<()> {
         current: None,
         approvals: HashMap::new(),
         candidates: Vec::new(),
+        candidates_of: None,
         launches: welcome
             .launches
             .iter()
@@ -567,6 +570,8 @@ fn parse_input(st: &mut State, input: &str) -> Option<Op> {
         "/candidates" => {
             let (agent, query) = rest.split_once(' ').unwrap_or((rest, ""));
             let agent = agent_arg(agent)?;
+            st.candidates.clear();
+            st.candidates_of = Some(agent);
             Some(Op::Cmd(CommandOp::LaunchCandidates {
                 agent,
                 query: (!query.trim().is_empty()).then(|| query.trim().to_owned()),
@@ -578,6 +583,10 @@ fn parse_input(st: &mut State, input: &str) -> Option<Op> {
             let agent = agent_arg(words.next().unwrap_or(""))?;
             let target = words.next().unwrap_or("");
             let path = match target.parse::<usize>() {
+                Ok(_) if st.candidates_of != Some(agent) => {
+                    println!("/candidates {} first", agent.as_str());
+                    return None;
+                }
                 Ok(n) => match st.candidates.get(n.wrapping_sub(1)) {
                     Some(p) => p.clone(),
                     None => {

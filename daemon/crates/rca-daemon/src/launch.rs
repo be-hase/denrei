@@ -138,15 +138,21 @@ fn mtime_ms(meta: &std::fs::Metadata) -> i64 {
         .unwrap_or(0)
 }
 
-/// The first lines of a file, read without following it if it isn't a regular file.
+/// Opens `path` if it is a regular file (not a link), without blocking on a FIFO or a
+/// device: the check is on the opened file, so it can't be swapped in between.
+fn open_regular(path: &Path) -> Option<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(path)
+        .ok()?;
+    file.metadata().ok()?.is_file().then_some(file)
+}
+
+/// The first lines of a regular file.
 fn head_lines(path: &Path) -> Vec<String> {
-    let Ok(meta) = std::fs::symlink_metadata(path) else {
-        return Vec::new();
-    };
-    if !meta.is_file() {
-        return Vec::new();
-    }
-    let Ok(file) = std::fs::File::open(path) else {
+    let Some(file) = open_regular(path) else {
         return Vec::new();
     };
     BufReader::new(file.take(MAX_HEAD))
@@ -242,28 +248,44 @@ pub fn in_git(dir: &Path) -> bool {
     dir.ancestors().any(|d| d.join(".git").exists())
 }
 
-/// The candidates of `agent`, newest first.
+/// The candidates of `agent`, newest first. Paths are resolved (links followed), and the
+/// checks apply to where they lead.
 pub fn history(agent: Agent, loc: &Locations) -> Vec<Candidate> {
     let raw = match agent {
         Agent::Claude => claude_history(loc),
         Agent::Codex => codex_history(loc),
     };
+    let home = std::fs::canonicalize(&loc.home).unwrap_or_else(|_| loc.home.clone());
+    let codex_worktrees = std::fs::canonicalize(&loc.codex)
+        .unwrap_or_else(|_| loc.codex.clone())
+        .join("worktrees");
+    let mut resolved: HashMap<String, Option<String>> = HashMap::new();
     let mut newest: HashMap<String, i64> = HashMap::new();
     for (path, at) in raw {
-        let e = newest.entry(path).or_insert(at);
+        let real = resolved
+            .entry(path.clone())
+            .or_insert_with(|| {
+                if !Path::new(&path).is_absolute() {
+                    return None;
+                }
+                let r = std::fs::canonicalize(&path).ok()?;
+                r.is_dir().then(|| r.to_str().map(str::to_owned))?
+            })
+            .clone();
+        let Some(real) = real else {
+            continue;
+        };
+        let e = newest.entry(real).or_insert(at);
         *e = (*e).max(at);
     }
-    let codex_worktrees = loc.codex.join("worktrees");
     let mut out: Vec<Candidate> = newest
         .into_iter()
         .filter(|(path, _)| {
             let p = Path::new(path);
-            p.is_absolute()
-                && p != Path::new("/")
-                && p != loc.home
+            p != Path::new("/")
+                && p != home
                 && !path.contains("/.claude/worktrees/")
                 && !p.starts_with(&codex_worktrees)
-                && std::fs::metadata(p).is_ok_and(|m| m.is_dir())
         })
         .map(|(path, last_used)| {
             let p = Path::new(&path);
@@ -290,7 +312,7 @@ pub fn page(
     cursor: Option<&str>,
 ) -> Option<(Vec<Candidate>, Option<String>)> {
     let start = match cursor {
-        Some(c) => c.parse::<usize>().ok()?,
+        Some(c) => c.parse::<usize>().ok().filter(|&n| n <= all.len())?,
         None => 0,
     };
     let q = query.map(str::to_lowercase).filter(|q| !q.is_empty());
@@ -320,21 +342,31 @@ pub struct Reads {
     pub sandbox_set: bool,
 }
 
-/// Reads what `launch.candidates` or `launch.start` (for `path`) needs. Blocking.
-pub fn read(agent: Agent, path: Option<&str>, loc: &Locations) -> Reads {
-    let candidates = Some(history(agent, loc));
-    let resolved = path.map(|p| match std::fs::canonicalize(p) {
+/// The real path of directory `p`.
+pub fn resolve_dir(p: &str) -> Result<String, String> {
+    match std::fs::canonicalize(p) {
         Ok(r) if r.is_dir() => r
             .to_str()
             .map(str::to_owned)
             .ok_or_else(|| "the directory's path isn't UTF-8".to_owned()),
         Ok(_) => Err("not a directory".to_owned()),
         Err(_) => Err("the directory no longer exists".to_owned()),
-    });
+    }
+}
+
+/// Reads what `launch.candidates` or `launch.start` (for `path`) needs. Blocking.
+pub fn read(agent: Agent, path: Option<&str>, loc: &Locations) -> Reads {
+    let candidates = Some(history(agent, loc));
+    let resolved = path.map(resolve_dir);
+    // Only a start needs Codex's config.
     let sandbox_set = agent == Agent::Codex
-        && std::fs::read_to_string(loc.codex.join("config.toml"))
-            .ok()
-            .and_then(|t| t.parse::<toml::Table>().ok())
+        && path.is_some()
+        && open_regular(&loc.codex.join("config.toml"))
+            .and_then(|f| {
+                let mut text = String::new();
+                f.take(1 << 20).read_to_string(&mut text).ok()?;
+                text.parse::<toml::Table>().ok()
+            })
             .is_some_and(|t| t.contains_key("sandbox_mode"));
     Reads {
         agent,
@@ -419,24 +451,38 @@ pub enum Action {
         thread: String,
         cwd: String,
     },
-    /// After a restart: terminates `exec` processes left with these launch ids' markers.
-    KillLeftovers { ids: Vec<String> },
+    /// After a restart: terminates `exec` processes these launches left.
+    KillLeftovers { launches: Vec<Leftover> },
+}
+
+/// A Codex launch whose `exec` may have outlived the daemon.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Leftover {
+    pub id: String,
+    /// When the launch was made (ms since the Unix epoch): its `exec` started after it.
+    pub created_at: i64,
 }
 
 /// What the runner reports back.
 pub trait Report: Send + Sync + 'static {
+    /// Whether launch `id` is still to be started (it may have been ended meanwhile).
+    fn wanted(&self, id: &str) -> bool;
+    /// Whether wake `wake` of launch `id` is still the one in flight.
+    fn wake_wanted(&self, id: &str, wake: &str) -> bool;
     /// `claude --bg` succeeded (with its short id), or `exec` started (with its pid).
     fn started(&self, id: &str, short_id: Option<String>, pid: Option<i64>);
     /// The agent's command failed before the launch was bound, or couldn't be started.
     fn start_failed(&self, id: &str, reason: String);
     /// Codex: `exec` exited.
     fn exec_exited(&self, id: &str, reason: Option<String>);
+    /// What launch `id` started was stopped (or is gone).
+    fn stopped(&self, id: &str);
     fn bind_timeout(&self, id: &str);
     fn wake_failed(&self, id: &str, wake: &str, reason: String);
     fn wake_timeout(&self, id: &str, wake: &str);
 }
 
-/// The agents' commands, from the config.
+/// The agents' commands, from the config or found where they are usually installed.
 #[derive(Debug, Clone)]
 pub struct Bins {
     pub claude: Option<PathBuf>,
@@ -474,18 +520,24 @@ async fn run_command(mut cmd: tokio::process::Command) -> std::io::Result<(bool,
     }
 }
 
-/// The runner: carries out actions one after another, off the engine lock.
+/// How long an `exec` asked to stop has before it is killed.
+const STOP_GRACE: Duration = Duration::from_secs(10);
+
+/// The runner: carries out actions off the engine lock, each in its own task, so a slow
+/// command doesn't hold up the others.
+#[derive(Clone)]
 pub struct Runner {
-    bins: Bins,
+    bins: Arc<Bins>,
     report: Arc<dyn Report>,
-    /// Running `exec` processes, by launch id.
-    execs: Arc<Mutex<HashMap<String, u32>>>,
+    /// Running `exec` processes by launch id: asking one to stop goes through the task that
+    /// owns the child, so a pid is never signalled after it was reaped.
+    execs: Arc<Mutex<HashMap<String, Arc<tokio::sync::Notify>>>>,
 }
 
 impl Runner {
     pub fn new(bins: Bins, report: Arc<dyn Report>) -> Self {
         Self {
-            bins,
+            bins: Arc::new(bins),
             report,
             execs: Arc::default(),
         }
@@ -493,7 +545,8 @@ impl Runner {
 
     pub async fn run(self, mut rx: mpsc::UnboundedReceiver<Action>) {
         while let Some(a) = rx.recv().await {
-            self.act(a).await;
+            let me = self.clone();
+            tokio::spawn(async move { me.act(a).await });
         }
     }
 
@@ -512,6 +565,15 @@ impl Runner {
                     tokio::time::sleep(BIND_TIMEOUT).await;
                     report.bind_timeout(&timer);
                 });
+                if !self.report.wanted(&id) {
+                    return;
+                }
+                // The directory checked is the one started in.
+                if resolve_dir(&cwd).as_deref() != Ok(cwd.as_str()) {
+                    self.report
+                        .start_failed(&id, "the directory changed before the agent started".into());
+                    return;
+                }
                 let Some(bin) = self.bins.get(agent) else {
                     self.report
                         .start_failed(&id, format!("the {} command wasn't found", agent.as_str()));
@@ -519,7 +581,10 @@ impl Runner {
                 };
                 match agent {
                     Agent::Claude => self.start_claude(&id, &bin, &cwd, worktree).await,
-                    Agent::Codex => self.start_codex(&id, &bin, &cwd, worktree, sandbox_flag),
+                    Agent::Codex => {
+                        self.start_codex(&id, &bin, &cwd, worktree, sandbox_flag)
+                            .await
+                    }
                 }
             }
             Action::Stop {
@@ -528,29 +593,40 @@ impl Runner {
                 short_id,
             } => match agent {
                 Agent::Claude => {
-                    let (Some(short), Some(bin)) = (short_id, self.bins.get(agent)) else {
+                    let Some(short) = short_id else {
+                        // Nothing known to stop yet: `started` sends it again with the id.
+                        return;
+                    };
+                    let Some(bin) = self.bins.get(agent) else {
+                        tracing::warn!(launch = %id, "claude stop: the claude command wasn't found");
                         return;
                     };
                     let mut cmd = tokio::process::Command::new(bin);
                     cmd.args(["stop", &short]);
                     match run_command(cmd).await {
-                        Ok((true, _, _)) => tracing::info!(launch = %id, "claude stop ran"),
+                        Ok((true, _, _)) => {
+                            tracing::info!(launch = %id, "claude stop ran");
+                            self.report.stopped(&id);
+                        }
+                        // It knows no such session: nothing is left to stop.
                         Ok((false, _, err)) => {
-                            tracing::warn!(launch = %id, error = %err.trim(), "claude stop failed")
+                            tracing::info!(launch = %id, error = %err.trim(), "claude stop found nothing to stop");
+                            self.report.stopped(&id);
                         }
                         Err(e) => tracing::warn!(launch = %id, error = %e, "claude stop failed"),
                     }
                 }
                 Agent::Codex => {
-                    let pid = self
+                    let stop = self
                         .execs
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .get(&id)
-                        .copied();
-                    if let Some(pid) = pid {
-                        // Ours and still running: the waiting task removes it at its exit.
-                        unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
+                        .cloned();
+                    match stop {
+                        Some(stop) => stop.notify_one(),
+                        // Not running (any more): its task reported or will report the exit.
+                        None => self.report.stopped(&id),
                     }
                 }
             },
@@ -566,6 +642,9 @@ impl Runner {
                     tokio::time::sleep(WAKE_TIMEOUT).await;
                     report.wake_timeout(&timer, &timer_wake);
                 });
+                if !self.report.wake_wanted(&id, &wake) {
+                    return;
+                }
                 let Some(bin) = self.bins.get(Agent::Codex) else {
                     self.report
                         .wake_failed(&id, &wake, "the codex command wasn't found".into());
@@ -595,6 +674,9 @@ impl Runner {
                         return;
                     }
                 }
+                if !self.report.wake_wanted(&id, &wake) {
+                    return;
+                }
                 let mut queue = tokio::process::Command::new(&bin);
                 queue
                     .args([
@@ -620,7 +702,13 @@ impl Runner {
                         .wake_failed(&id, &wake, format!("codex queue: {e}")),
                 }
             }
-            Action::KillLeftovers { ids } => kill_leftovers(&ids).await,
+            Action::KillLeftovers { launches } => {
+                if kill_leftovers(&launches).await {
+                    for l in &launches {
+                        self.report.stopped(&l.id);
+                    }
+                }
+            }
         }
     }
 
@@ -643,7 +731,14 @@ impl Runner {
         }
     }
 
-    fn start_codex(&self, id: &str, bin: &Path, cwd: &str, worktree: bool, sandbox_flag: bool) {
+    async fn start_codex(
+        &self,
+        id: &str,
+        bin: &Path,
+        cwd: &str,
+        worktree: bool,
+        sandbox_flag: bool,
+    ) {
         let mut cmd = tokio::process::Command::new(bin);
         cmd.args(["exec", "--skip-git-repo-check"]);
         if worktree {
@@ -666,19 +761,16 @@ impl Runner {
                 return;
             }
         };
-        let pid = child.id();
-        if let Some(pid) = pid {
-            self.execs
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(id.to_owned(), pid);
-        }
-        self.report.started(id, None, pid.map(i64::from));
-        let (report, execs, id) = (self.report.clone(), self.execs.clone(), id.to_owned());
-        tokio::spawn(async move {
-            // Keep only the end of the error output, for the reason.
-            let mut tail = Vec::new();
-            if let Some(mut err) = child.stderr.take() {
+        let stop = Arc::new(tokio::sync::Notify::new());
+        self.execs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id.to_owned(), stop.clone());
+        self.report.started(id, None, child.id().map(i64::from));
+        // Keep only the end of the error output, for the reason.
+        let stderr = child.stderr.take().map(|mut err| {
+            tokio::spawn(async move {
+                let mut tail = Vec::new();
                 let mut buf = [0u8; 8192];
                 while let Ok(n) = err.read(&mut buf).await {
                     if n == 0 {
@@ -689,50 +781,107 @@ impl Runner {
                         tail.drain(..tail.len() - 16 * 1024);
                     }
                 }
-            }
-            let status = child.wait().await;
-            execs.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
-            let ok = status.as_ref().is_ok_and(|s| s.success());
-            let reason = (!ok).then(|| {
-                last_line(&String::from_utf8_lossy(&tail))
-                    .unwrap_or_else(|| "codex exec ended".into())
-            });
-            report.exec_exited(&id, reason);
+                tail
+            })
         });
+        let mut stopped = false;
+        let status = tokio::select! {
+            st = child.wait() => st,
+            () = stop.notified() => {
+                stopped = true;
+                // Not reaped yet (only this task waits for it), so the pid is still its own.
+                if let Some(pid) = child.id() {
+                    unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
+                }
+                match tokio::time::timeout(STOP_GRACE, child.wait()).await {
+                    Ok(st) => st,
+                    Err(_) => {
+                        tracing::warn!(launch = %id, "codex exec didn't stop; killing it");
+                        let _ = child.start_kill();
+                        child.wait().await
+                    }
+                }
+            }
+        };
+        self.execs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id);
+        let tail = match stderr {
+            Some(h) => h.await.unwrap_or_default(),
+            None => Vec::new(),
+        };
+        let ok = status.as_ref().is_ok_and(|s| s.success());
+        let reason = (!ok).then(|| {
+            last_line(&String::from_utf8_lossy(&tail)).unwrap_or_else(|| "codex exec ended".into())
+        });
+        self.report.exec_exited(id, reason);
+        if stopped {
+            self.report.stopped(id);
+        }
     }
 }
 
-/// Terminates processes whose command line runs `exec` with the marker of one of `ids`.
-async fn kill_leftovers(ids: &[String]) {
-    if ids.is_empty() {
-        return;
+/// `ps` elapsed time (`[[dd-]hh:]mm:ss`) in seconds.
+fn etime_secs(s: &str) -> Option<i64> {
+    let (days, rest) = match s.split_once('-') {
+        Some((d, r)) => (d.parse::<i64>().ok()?, r),
+        None => (0, s),
+    };
+    let mut secs = 0i64;
+    for part in rest.split(':') {
+        secs = secs * 60 + part.parse::<i64>().ok()?;
+    }
+    Some(days * 86_400 + secs)
+}
+
+/// Whether `command` (a `ps` command line) is the `exec` of launch `id`: it runs `exec` and
+/// its last argument is exactly the launch's first prompt.
+fn is_leftover_exec(command: &str, id: &str) -> bool {
+    command.contains(" exec ") && command.ends_with(&format!(" {}", launch_prompt(id)))
+}
+
+/// Terminates the `exec` processes `launches` left: processes whose command line is such an
+/// `exec` and that started after their launch was made. Returns whether the processes could
+/// be listed.
+async fn kill_leftovers(launches: &[Leftover]) -> bool {
+    if launches.is_empty() {
+        return true;
     }
     let mut ps = tokio::process::Command::new("/bin/ps");
-    ps.args(["-axww", "-o", "pid=,command="]);
+    ps.args(["-axww", "-o", "pid=,etime=,command="]);
     let Ok((true, out, _)) = run_command(ps).await else {
         tracing::warn!("cannot list processes to end leftover launches");
-        return;
+        return false;
     };
     let me = std::process::id();
+    let now = now_ms() / 1000;
     for line in out.lines() {
-        let line = line.trim_start();
-        let Some((pid, command)) = line.split_once(' ') else {
+        let mut parts = line.trim_start().splitn(2, ' ');
+        let (Some(pid), Some(rest)) = (parts.next(), parts.next()) else {
             continue;
         };
-        let Ok(pid) = pid.parse::<u32>() else {
+        let mut parts = rest.trim_start().splitn(2, ' ');
+        let (Some(etime), Some(command)) = (parts.next(), parts.next()) else {
             continue;
         };
-        if pid == me || !command.contains(" exec ") {
+        let (Ok(pid), Some(age)) = (pid.parse::<u32>(), etime_secs(etime)) else {
+            continue;
+        };
+        if pid == me {
             continue;
         }
-        if ids
+        let started = now - age;
+        // A second's leeway for the rounding of both times.
+        if launches
             .iter()
-            .any(|id| command.contains(&format!("[rca {id}]")))
+            .any(|l| started + 1 >= l.created_at / 1000 && is_leftover_exec(command, &l.id))
         {
             tracing::info!(pid, "ending an exec left from before the restart");
             unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
         }
     }
+    true
 }
 
 /// Milliseconds since the Unix epoch.
@@ -807,6 +956,16 @@ mod tests {
             &line(&root.join("gone")),
         );
         write(&loc.claude.join("projects/e/5.jsonl"), &line(&loc.home));
+        // A path that leads to the home directory is the home directory; a FIFO is skipped.
+        std::os::unix::fs::symlink(&loc.home, root.join("to-home")).unwrap();
+        write(
+            &loc.claude.join("projects/f/6.jsonl"),
+            &line(&root.join("to-home")),
+        );
+        std::fs::create_dir_all(loc.claude.join("projects/g")).unwrap();
+        let fifo = std::ffi::CString::new(loc.claude.join("projects/g/7.jsonl").to_str().unwrap())
+            .unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
         let c = history(Agent::Claude, &loc);
         let paths: Vec<&str> = c.iter().map(|c| c.path.as_str()).collect();
         assert_eq!(paths.len(), 2, "{paths:?}");
@@ -851,7 +1010,9 @@ mod tests {
             &loc.codex.join("config.toml"),
             "sandbox_mode = \"read-only\"\n",
         );
-        assert!(read(Agent::Codex, None, &loc).sandbox_set);
+        assert!(read(Agent::Codex, Some(plain.to_str().unwrap()), &loc).sandbox_set);
+        // Listing candidates doesn't read the config.
+        assert!(!read(Agent::Codex, None, &loc).sandbox_set);
         assert!(
             read(Agent::Codex, Some("/no/such/dir"), &loc)
                 .resolved
@@ -874,5 +1035,27 @@ mod tests {
         assert_eq!((p.len(), next.as_deref()), (50, Some("50")));
         let (p, next) = page(&all, None, Some("100")).unwrap();
         assert_eq!((p.len(), next), (20, None));
+        assert!(page(&all, None, Some(&usize::MAX.to_string())).is_none());
+        assert!(page(&all, None, Some("x")).is_none());
+    }
+
+    #[test]
+    fn leftover_execs_are_recognized_exactly() {
+        let prompt = launch_prompt("abcdefgh");
+        assert!(is_leftover_exec(
+            &format!("/opt/codex exec --skip-git-repo-check -C /w {prompt}"),
+            "abcdefgh"
+        ));
+        assert!(!is_leftover_exec(
+            &format!("vim exec-notes {prompt} x"),
+            "abcdefgh"
+        ));
+        assert!(!is_leftover_exec(
+            "/bin/sh -c exec [rca abcdefgh]",
+            "abcdefgh"
+        ));
+        assert_eq!(etime_secs("01:02"), Some(62));
+        assert_eq!(etime_secs("1-02:03:04"), Some(93_784));
+        assert_eq!(etime_secs("x"), None);
     }
 }

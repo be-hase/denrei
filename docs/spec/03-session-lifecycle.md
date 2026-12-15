@@ -63,7 +63,7 @@ Every new turn and every re-sync increments `turn_gen`, except a re-sync that Co
 | starting | Asked for by a paired device and started; not bound yet. Counts toward `maxLaunched` |
 | bound | Its marked first prompt arrived: the session exists, rc on. Counts toward `maxLaunched` while the session is active with rc on |
 | failed | Not started, not bound within 2 minutes, refused at binding (unsafe mode), or `starting` across a daemon restart |
-| cancelled / ended | Ended from a device before / after binding |
+| cancelled / ended | Ended from a device before / after binding. A bound launch also ends when its session is purged |
 
 `device_open` says whether devices can still answer. It becomes 0 on timeout, rc off, a lost hook connection or a restart, and never becomes 1 again. From then on, only the PC can answer.
 
@@ -117,7 +117,7 @@ Before accepting connections:
 1. Mark all sessions unsynced. Expire pending approvals: their hook connections are gone and the decision has moved to the PC.
 2. Keep sessions that were stopping or had `stop_requested` in that state. Deny their tools until a stop is confirmed (`Stop`, `Interrupt`, the next PC input, or for Codex a different `turn_id`).
 3. Discard queued instructions and tell devices why.
-4. Launches: mark `starting` launches as failed ("the rca daemon restarted", no automatic retry), and run `claude stop` for the Claude ones that have a short id. Terminate leftover Codex `exec` processes: those whose command line carries the marker of a launch the daemon has. Send a wake to each bound Codex launch whose session is active with rc on: its `Stop` hook stopped waiting when the daemon went away, and the wake's turn re-syncs the session. A bound Claude launch has no such path: until its session's next hook, instructions for it are refused as for any unsynced session, and it can be continued at the PC (`claude attach`) or ended.
+4. Launches: mark `starting` launches as failed ("the rca daemon restarted", no automatic retry), and run `claude stop` for the Claude ones that have a short id. Run again the `claude stop` of any launch whose stop hadn't run. Terminate leftover Codex `exec` processes: those whose command line is an `exec` ending with the first prompt of a launch that was starting, had an `exec` running or was being stopped, and that started after that launch was made. A bound Claude launch whose short id never arrived fails, and its session is set rc off. Send a wake to each bound Codex launch whose session is active with rc on: its `Stop` hook stopped waiting when the daemon went away, and the wake's turn re-syncs the session. A bound Claude launch has no such path: until its session's next hook, instructions for it are refused as for any unsynced session, and it can be continued at the PC (`claude attach`) or ended.
 
 The agents keep running during a daemon restart. Hooks that run while the daemon is down return immediately.
 
@@ -136,6 +136,6 @@ The agents keep running during a daemon restart. Hooks that run while the daemon
 | `unsyncedInert` | An unsynced session has no queued instructions, no approvals open on devices and no pending stop request |
 | `closedSessionsInert` | A closed session runs nothing (a stopping session only waits to stop) |
 | `deviceOpenOnlyWhileOn` | Approvals are open on devices only while pending and rc on |
-| `launchLimit` | Launched sessions never exceed `maxLaunched` |
+| `launchLimit` | A launch never starts while `maxLaunched` launches count |
 | `launchedPromptOnlyWhenBound` | The real prompt of a launch is delivered only after the launch is bound |
 | `attachedNotFromDevice` | A session becomes connected only by rc on at the PC or by a launch requested by a paired device |

@@ -80,12 +80,34 @@ pub fn run(agent: Agent, event: &str) -> i32 {
         slim(event, input, &|s| s.to_owned())
     };
     match exchange(stream, agent, event, input) {
-        Ok(true) => {}
-        Ok(false) | Err(_) => {
+        Ok(Some(output)) if marked => match confirmed(output) {
+            Ok(Some(rest)) => print_output(&rest),
+            Ok(None) => {}
+            Err(Some(refusal)) => print_output(&refusal),
+            Err(None) => block("the rca daemon didn't confirm it."),
+        },
+        Ok(Some(Some(output))) => print_output(&output),
+        Ok(Some(None)) => {}
+        Ok(None) | Err(_) => {
             block("no answer from the rca daemon. Check `rca doctor`, then try again.")
         }
     }
     0
+}
+
+/// The daemon's output for a marked prompt: `Ok` with what is left to print when it
+/// confirmed the launch or wake; otherwise `Err` with its refusal, if it gave one.
+fn confirmed(output: Option<Value>) -> Result<Option<Value>, Option<Value>> {
+    let Some(Value::Object(mut obj)) = output else {
+        return Err(None);
+    };
+    if obj.remove(rca_daemon::engine::LAUNCH_CONFIRMED) == Some(Value::Bool(true)) {
+        return Ok((!obj.is_empty()).then_some(Value::Object(obj)));
+    }
+    if obj.get("decision").and_then(Value::as_str) == Some("block") {
+        return Err(Some(Value::Object(obj)));
+    }
+    Err(None)
 }
 
 /// Drops the tool output when it can't be masked, keeping the outcome flags.
@@ -126,8 +148,13 @@ fn without_response(mut input: Value) -> Value {
     input
 }
 
-/// Runs the exchange; `Ok(true)` once the daemon gave a result.
-fn exchange(stream: UnixStream, agent: Agent, event: &str, input: Value) -> std::io::Result<bool> {
+/// Runs the exchange; `Ok(Some(output))` once the daemon gave a result.
+fn exchange(
+    stream: UnixStream,
+    agent: Agent,
+    event: &str,
+    input: Value,
+) -> std::io::Result<Option<Option<Value>>> {
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;
     if !matches!(event, "Stop" | "PermissionRequest") {
         stream.set_read_timeout(Some(QUICK_READ_TIMEOUT))?;
@@ -144,19 +171,14 @@ fn exchange(stream: UnixStream, agent: Agent, event: &str, input: Value) -> std:
     loop {
         line.clear();
         if reader.read_line(&mut line)? == 0 {
-            return Ok(false);
+            return Ok(None);
         }
         match serde_json::from_str::<LocalReply>(line.trim_end()) {
             Ok(LocalReply::Deliver { prompt_id, .. }) => {
                 send(&mut writer, &LocalRequest::Ack { prompt_id })?;
             }
-            Ok(LocalReply::Result { output, .. }) => {
-                if let Some(output) = output {
-                    print_output(&output);
-                }
-                return Ok(true);
-            }
-            Ok(_) | Err(_) => return Ok(false),
+            Ok(LocalReply::Result { output, .. }) => return Ok(Some(output)),
+            Ok(_) | Err(_) => return Ok(None),
         }
     }
 }
@@ -283,6 +305,21 @@ fn omit_large(v: &mut Value, path: String, omitted: &mut Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_marked_prompt_runs_only_when_confirmed() {
+        let key = rca_daemon::engine::LAUNCH_CONFIRMED;
+        assert_eq!(confirmed(Some(json!({ key: true }))), Ok(None));
+        assert_eq!(
+            confirmed(Some(json!({ key: true, "x": 1 }))),
+            Ok(Some(json!({"x": 1})))
+        );
+        let refusal = json!({"decision": "block", "reason": "no"});
+        assert_eq!(confirmed(Some(refusal.clone())), Err(Some(refusal)));
+        assert_eq!(confirmed(None), Err(None));
+        assert_eq!(confirmed(Some(json!({}))), Err(None));
+        assert_eq!(confirmed(Some(json!({ key: "yes" }))), Err(None));
+    }
 
     #[test]
     fn slims_bash_output_and_large_fields() {

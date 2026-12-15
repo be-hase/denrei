@@ -160,6 +160,8 @@ pub struct LaunchRec {
     pub short_id: Option<String>,
     pub session_id: Option<String>,
     pub exec_pid: Option<i64>,
+    /// What was started is to be stopped; cleared once the runner has done it.
+    pub stop_pending: bool,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -244,11 +246,13 @@ impl Store {
                 StoreOp::Launch(l) => {
                     tx.execute(
                         "INSERT INTO launches (id, device_id, device_name, command_id, agent, path, cwd, worktree,
-                           prompt, sent_at, state, reason, short_id, session_id, exec_pid, created_at, updated_at)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+                           prompt, sent_at, state, reason, short_id, session_id, exec_pid, created_at, updated_at,
+                           stop_pending)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
                          ON CONFLICT (id) DO UPDATE SET state = excluded.state, reason = excluded.reason,
                            short_id = excluded.short_id, session_id = excluded.session_id,
-                           exec_pid = excluded.exec_pid, updated_at = excluded.updated_at",
+                           exec_pid = excluded.exec_pid, updated_at = excluded.updated_at,
+                           stop_pending = excluded.stop_pending",
                         params![
                             l.id,
                             l.device_id,
@@ -266,7 +270,8 @@ impl Store {
                             l.session_id,
                             l.exec_pid,
                             l.created_at,
-                            l.updated_at
+                            l.updated_at,
+                            l.stop_pending
                         ],
                     )?;
                 }
@@ -370,7 +375,7 @@ impl Store {
     pub fn load_launches(&self) -> rusqlite::Result<Vec<LaunchRec>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, device_id, device_name, command_id, agent, path, cwd, worktree, prompt, sent_at,
-                    state, reason, short_id, session_id, exec_pid, created_at, updated_at
+                    state, reason, short_id, session_id, exec_pid, created_at, updated_at, stop_pending
              FROM launches ORDER BY created_at",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -395,6 +400,7 @@ impl Store {
                 exec_pid: r.get(14)?,
                 created_at: r.get(15)?,
                 updated_at: r.get(16)?,
+                stop_pending: r.get(17)?,
             })
         })?;
         rows.collect()

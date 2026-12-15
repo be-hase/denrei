@@ -60,10 +60,12 @@ def blocked(out):
     return bool(out) and out.get("decision") == "block"
 
 def claude_session(sid, prompt, cwd):
-    with open(os.path.join(STATE, sid[:8]), "w") as f:
+    pid_file = os.path.join(STATE, sid[:8])
+    with open(pid_file, "w") as f:
         f.write(str(os.getpid()))
     def ended(*_):
         hook("SessionEnd", {"session_id": sid, "cwd": cwd, "reason": "other"})
+        os.remove(pid_file)
         sys.exit(0)
     signal.signal(signal.SIGTERM, ended)
     base = {"session_id": sid, "cwd": cwd, "permission_mode": "default",
@@ -255,6 +257,8 @@ def main(work):
         stop = wait_for(log, lambda r: r.get("argv", [None])[0] == "stop", "claude stop")
         short = line.rsplit("claude attach ", 1)[1].strip()
         assert stop["argv"] == ["stop", short], (stop, short)
+        wait_for(log, lambda r: r.get("hook") == "SessionEnd", "the session's end")
+        assert not os.path.exists(os.path.join(work, "fake-state", short))
         print("End stopped it with claude stop")
 
         # Codex: exec binds and exits, a wake delivers the instruction, End.
@@ -295,7 +299,7 @@ def main(work):
         if client is not None:
             client.kill()
         daemon.stop()
-        # Fake sessions left idle end with their parent directory.
+        # Fake sessions still running (each removes its file when it ends).
         for name in os.listdir(os.path.join(work, "fake-state")):
             p = os.path.join(work, "fake-state", name)
             if len(name) == 8:
