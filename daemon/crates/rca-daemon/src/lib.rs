@@ -66,6 +66,7 @@ pub async fn run(
         }
     };
     let push_worker = push.clone().map(|p| tokio::spawn(p.run()));
+    let alerts = push.clone().map(|p| tokio::spawn(push::alerts::run(p)));
     let ctx = keys.as_ref().map(|k| {
         Arc::new(link::LinkCtx {
             engine: engine.clone(),
@@ -126,6 +127,9 @@ pub async fn run(
     maintenance.abort();
     if let Some(w) = &push_worker {
         w.abort();
+    }
+    if let Some(a) = &alerts {
+        a.abort();
     }
     if let Some(l) = &local_path {
         l.shutdown().await;

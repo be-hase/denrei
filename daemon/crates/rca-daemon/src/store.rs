@@ -15,6 +15,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0002_devices.sql"),
     include_str!("../migrations/0003_push.sql"),
     include_str!("../migrations/0004_discovery_epoch.sql"),
+    include_str!("../migrations/0005_push_prefs.sql"),
 ];
 
 /// A paired device.
@@ -552,6 +553,26 @@ impl Store {
             )?;
         }
         tx.commit()
+    }
+
+    /// A device's notification preferences, as stored.
+    pub fn push_prefs(&self, device_id: &str) -> rusqlite::Result<Option<String>> {
+        self.conn
+            .query_row(
+                "SELECT prefs FROM push_prefs WHERE device_id = ?1",
+                params![device_id],
+                |r| r.get(0),
+            )
+            .optional()
+    }
+
+    pub fn put_push_prefs(&mut self, device_id: &str, prefs: &str) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT INTO push_prefs (device_id, prefs, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(device_id) DO UPDATE SET prefs = ?2, updated_at = ?3",
+            params![device_id, prefs, crate::util::now_ms()],
+        )?;
+        Ok(())
     }
 
     /// Keeps the result of a command from a sealed push for the device's next channel.

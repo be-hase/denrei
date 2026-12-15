@@ -284,6 +284,10 @@ pub enum EventBody {
         options: Vec<Decision>,
         wait_until: i64,
         displayable: bool,
+        /// SHA-256 of the canonical JSON of the masked `input`, base64url: a decision
+        /// bound to it applies only to this exact input.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        digest: Option<String>,
     },
     #[serde(rename = "approval.resolved")]
     ApprovalResolved {
@@ -435,6 +439,12 @@ pub enum CommandOp {
         #[serde(rename = "gen")]
         generation: u64,
     },
+    /// The device's notification preferences (docs/spec/08-notifications.md).
+    #[serde(rename = "push.prefs")]
+    PushPrefs { prefs: Value },
+    /// Whether the app showing this channel is in the foreground.
+    #[serde(rename = "app.state")]
+    AppState { foreground: bool },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

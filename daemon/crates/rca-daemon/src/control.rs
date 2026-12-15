@@ -1066,11 +1066,12 @@ async fn replay<I: ClientIo>(
     }
 }
 
-struct ClientGuard(SharedEngine);
+/// An open channel, counted in the engine while it lasts.
+struct ClientGuard(SharedEngine, u64);
 
 impl Drop for ClientGuard {
     fn drop(&mut self) {
-        lock(&self.0).client_connected(-1);
+        lock(&self.0).channel_closed(self.1);
     }
 }
 
@@ -1198,8 +1199,8 @@ pub async fn serve_client<I: ClientIo>(
         Ok(ClientMessage::Hello(h)) => h,
         _ => bail!("expected hello"),
     };
-    lock(&engine).client_connected(1);
-    let _guard = ClientGuard(engine.clone());
+    let channel = lock(&engine).channel_opened(client.paired_id.as_deref());
+    let _guard = ClientGuard(engine.clone(), channel);
     let mut host_rx;
     // The host details this channel has: only changes are sent.
     let mut sent_host: (Option<DiscoveryKey>, Option<rca_proto::push::Signed>);
@@ -1348,6 +1349,13 @@ pub async fn serve_client<I: ClientIo>(
                             CommandResult {
                                 id: cmd.id.clone(),
                                 ..CommandResult::err("", "bad_request", "command ids are at most 64 characters")
+                            }
+                        } else if let rca_proto::CommandOp::AppState { foreground } = cmd.op {
+                            // About this channel only: nothing to store or run again.
+                            e.channel_foreground(channel, foreground);
+                            CommandResult {
+                                id: cmd.id.clone(),
+                                ..CommandResult::ok(&cmd.command_id, None)
                             }
                         } else if let Some(id) = &client.paired_id {
                             e.device_command(&device, id, &cmd)

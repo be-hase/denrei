@@ -835,7 +835,7 @@ async fn sealed_pushes_are_opened_and_dispatched() {
         ),
         (
             json!({"op": "prompt.send", "s": "claude:x", "text": "hi", "epoch": 1, "after_seq": 2}),
-            "unsupported",
+            "no_session",
         ),
         (
             json!({"op": "approval.decide", "s": "claude:x", "n": 1, "decision": "allow"}),
@@ -843,7 +843,7 @@ async fn sealed_pushes_are_opened_and_dispatched() {
         ),
         (
             json!({"op": "approval.decide", "s": "claude:x", "n": 1, "decision": "allow", "digest": "x"}),
-            "unsupported",
+            "no_session",
         ),
         (
             json!({"op": "liveactivity.token", "activity": "a", "s": "claude:x"}),

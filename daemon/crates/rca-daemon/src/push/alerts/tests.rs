@@ -1,0 +1,312 @@
+use super::*;
+use rca_proto::Decision;
+
+const S: &str = "claude:s1";
+
+fn ev(seq: i64, body: EventBody) -> Event {
+    Event {
+        s: S.into(),
+        seq,
+        at: 1_765_700_000_000,
+        body,
+    }
+}
+
+fn approval(seq: i64, n: i64) -> Event {
+    ev(
+        seq,
+        EventBody::ApprovalRequested {
+            n,
+            tool: "Bash".into(),
+            summary: "rm -rf dist".into(),
+            input: json!({"command": "rm -rf dist"}),
+            diff: Some("x".repeat(100)),
+            command: Some("rm -rf dist".into()),
+            cwd: None,
+            options: vec![Decision::Allow, Decision::Deny],
+            wait_until: 1_765_700_300_000,
+            displayable: true,
+            digest: Some("d".into()),
+        },
+    )
+}
+
+fn resolved(seq: i64, n: i64) -> Event {
+    ev(
+        seq,
+        EventBody::ApprovalResolved {
+            n,
+            decision: ApprovalResolution::Allow,
+            by: Some("iPhone".into()),
+        },
+    )
+}
+
+fn turn(seq: i64, state: TurnState, origin: Origin) -> Event {
+    ev(
+        seq,
+        EventBody::TurnUpdated {
+            state,
+            generation: 1,
+            origin,
+        },
+    )
+}
+
+fn reply(seq: i64, text: &str) -> Event {
+    ev(
+        seq,
+        EventBody::MessageAssistant {
+            is_final: true,
+            markdown: text.into(),
+        },
+    )
+}
+
+fn session() -> AlertSession {
+    AlertSession {
+        agent: Agent::Claude,
+        label: Some("Session 1".into()),
+        dir: "my-repo".into(),
+        rc: true,
+        rc_epoch: 3,
+        turn_gen: 1,
+        running: true,
+    }
+}
+
+fn kinds(p: &mut Planner, events: &[Event]) -> Vec<AlertKind> {
+    events
+        .iter()
+        .filter_map(|e| p.observe(e, true, 1))
+        .map(|t| t.kind)
+        .collect()
+}
+
+#[test]
+fn a_finished_turn_alerts_once_and_a_question_instead_of_it() {
+    let mut p = Planner::default();
+    let done = [
+        turn(1, TurnState::Running, Origin::Device),
+        reply(2, "Done. All tests pass."),
+        turn(3, TurnState::Idle, Origin::Device),
+        ev(
+            4,
+            EventBody::Notice {
+                level: rca_proto::NoticeLevel::Info,
+                code: "agent.idle_prompt".into(),
+                text: "Claude is waiting for your input".into(),
+            },
+        ),
+    ];
+    assert_eq!(kinds(&mut p, &done), vec![AlertKind::Turn]);
+    let asked = [
+        turn(5, TurnState::Running, Origin::Pc),
+        reply(6, "Shall I also update the docs？ "),
+        turn(7, TurnState::Idle, Origin::Pc),
+    ];
+    assert_eq!(kinds(&mut p, &asked), vec![AlertKind::Question]);
+    // A turn without a reply (the one answering `on`) doesn't alert.
+    let silent = [
+        turn(8, TurnState::Running, Origin::Pc),
+        turn(9, TurnState::Idle, Origin::Pc),
+    ];
+    assert!(kinds(&mut p, &silent).is_empty());
+}
+
+#[test]
+fn the_turn_alert_carries_the_reply_and_who_started_the_turn() {
+    let mut p = Planner::default();
+    p.observe(&turn(1, TurnState::Running, Origin::Pc), true, 4);
+    p.observe(&reply(2, "Done."), true, 4);
+    let t = p
+        .observe(&turn(3, TurnState::Idle, Origin::Pc), true, 4)
+        .unwrap();
+    assert_eq!(t.event.seq, 2);
+    assert_eq!(t.turn_gen, 4);
+    assert!(!t.device_turn);
+    let prefs = PushPrefs::default();
+    assert!(!t.wanted(&prefs), "turn: device by default");
+    assert!(t.wanted(&PushPrefs {
+        turn: TurnPref::All,
+        ..prefs
+    }));
+}
+
+#[test]
+fn only_rc_on_sessions_alert_except_for_endings() {
+    let mut p = Planner::default();
+    assert!(p.observe(&approval(1, 1), false, 1).is_none());
+    assert_eq!(
+        p.observe(&resolved(2, 1), false, 1).map(|t| t.kind),
+        Some(AlertKind::Resolved)
+    );
+    let off = ev(
+        3,
+        EventBody::SessionDisconnected {
+            by: Origin::Pc,
+            reason: "unsafe permission mode".into(),
+        },
+    );
+    assert_eq!(
+        p.observe(&off, false, 1).map(|t| t.kind),
+        Some(AlertKind::Connection)
+    );
+}
+
+#[test]
+fn alerts_to_a_collapse_id_are_coalesced_to_the_latest() {
+    let mut p = Planner::default();
+    let mut t = p.observe(&approval(1, 1), true, 1).unwrap();
+    p.enqueue("d", &t, 100);
+    let due = p.take_due(100);
+    assert_eq!(due.len(), 1);
+    p.sent("d", &due[0].1, 100);
+    // Within 10 s: waits, and only the latest goes.
+    t = p.observe(&approval(2, 2), true, 1).unwrap();
+    p.enqueue("d", &t, 103);
+    t = p.observe(&approval(3, 3), true, 1).unwrap();
+    p.enqueue("d", &t, 104);
+    assert_eq!(p.next_due(), Some(110));
+    assert!(p.take_due(109).is_empty());
+    let due = p.take_due(110);
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].1.n(), Some(3));
+}
+
+#[test]
+fn a_withdrawal_replaces_a_waiting_approval_and_follows_a_sent_one() {
+    let mut p = Planner::default();
+    // Resolved before its alert left: nothing is sent.
+    let a = p.observe(&approval(1, 1), true, 1).unwrap();
+    p.enqueue("d", &a, 100);
+    let first = p.take_due(100).remove(0).1;
+    p.sent("d", &first, 100);
+    let b = p.observe(&approval(2, 2), true, 1).unwrap();
+    p.enqueue("d", &b, 102);
+    let w = p.observe(&resolved(3, 2), true, 1).unwrap();
+    p.enqueue("d", &w, 103);
+    assert_eq!(p.next_due(), None);
+    // The withdrawal of the one shown is sent, after the 10 s.
+    let w1 = p.observe(&resolved(4, 1), true, 1).unwrap();
+    p.enqueue("d", &w1, 104);
+    let due = p.take_due(110);
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].1.kind, AlertKind::Resolved);
+    p.sent("d", &due[0].1, 110);
+    // A device that wasn't shown the approval gets no withdrawal.
+    p.enqueue("other", &w1, 111);
+    assert_eq!(p.next_due(), None);
+}
+
+#[test]
+fn a_held_alert_waits_unless_a_newer_one_came() {
+    let mut p = Planner::default();
+    let a = p.observe(&approval(1, 1), true, 1).unwrap();
+    p.enqueue("d", &a, 100);
+    let t = p.take_due(100).remove(0).1;
+    p.hold("d", t, 130);
+    assert_eq!(p.next_due(), Some(130));
+    let due = p.take_due(130);
+    assert_eq!(due[0].1.n(), Some(1));
+    // A newer alert meanwhile is the one kept.
+    let b = p.observe(&approval(2, 2), true, 1).unwrap();
+    p.enqueue("d", &b, 131);
+    p.hold("d", due[0].1.clone(), 160);
+    let due = p.take_due(160);
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].1.n(), Some(2));
+}
+
+#[test]
+fn sixty_alerts_an_hour_per_device() {
+    let mut p = Planner::default();
+    let t = p.observe(&approval(1, 1), true, 1).unwrap();
+    for i in 0..60 {
+        assert!(!p.over_limit("d", 1000 + i));
+        p.sent("d", &t, 1000 + i);
+    }
+    assert!(p.over_limit("d", 1100));
+    assert!(!p.over_limit("other", 1100));
+    assert!(!p.over_limit("d", 1000 + HOUR));
+}
+
+#[test]
+fn session_tags_are_26_lowercase_base32_characters() {
+    assert_eq!(base32(b"foobar"), "mzxw6ytboi");
+    assert_eq!(base32(b"f"), "my");
+    let tag = session_tag("aG9zdA", S);
+    assert_eq!(tag.len(), 26);
+    assert!(
+        tag.bytes()
+            .all(|b| b.is_ascii_lowercase() || (b'2'..=b'7').contains(&b))
+    );
+    assert_ne!(tag, session_tag("aG9zdA", "claude:s2"));
+}
+
+#[test]
+fn alert_content_is_shortened_in_order() {
+    let mut p = Planner::default();
+    let t = p.observe(&approval(7, 4), true, 1).unwrap();
+    let s = session();
+    let whole = content(&t, &s, "time-sensitive", 0);
+    assert_eq!(whole["t"], "alert");
+    assert_eq!(whole["kind"], "approval");
+    assert_eq!(whole["title"], "Claude · my-repo needs approval");
+    assert_eq!(whole["body"], "Bash: rm -rf dist");
+    assert_eq!(whole["event"]["seq"], 7);
+    assert_eq!(whole["event"]["digest"], "d");
+    assert_eq!(whole["complete"], true);
+    assert_eq!(whole["epoch"], 3);
+    assert_eq!(whole["label"], "Session 1");
+    let no_diff = content(&t, &s, "time-sensitive", 1);
+    assert!(no_diff["event"].get("diff").is_none());
+    assert_eq!(no_diff["complete"], true);
+    let no_input = content(&t, &s, "time-sensitive", 2);
+    assert_eq!(no_input["event"]["input"], json!({}));
+    assert!(no_input["event"].get("command").is_none());
+    assert_eq!(no_input["complete"], false);
+    let bare = content(&t, &s, "time-sensitive", MAX_STEP);
+    assert!(bare.get("event").is_none());
+    assert_eq!(bare["complete"], false);
+}
+
+#[test]
+fn bodies_are_one_line_and_at_most_200_characters() {
+    let mut p = Planner::default();
+    p.observe(&turn(1, TurnState::Running, Origin::Device), true, 1);
+    let long = format!("Line one\n\n{}", "word ".repeat(100));
+    p.observe(&reply(2, &long), true, 1);
+    let t = p
+        .observe(&turn(3, TurnState::Idle, Origin::Device), true, 1)
+        .unwrap();
+    let c = content(&t, &session(), "active", 0);
+    let body = c["body"].as_str().unwrap();
+    assert!(body.starts_with("Line one word"));
+    assert!(body.chars().count() <= MAX_BODY);
+    assert_eq!(c["title"], "Claude · my-repo finished");
+    assert!(c.get("complete").is_none());
+    let cut = content(&t, &session(), "active", 3);
+    assert!(cut["event"]["markdown"].as_str().unwrap().chars().count() <= SHORT_TEXT);
+}
+
+#[test]
+fn withdrawal_text_says_what_happened() {
+    let mut p = Planner::default();
+    let t = p.observe(&resolved(2, 1), true, 1).unwrap();
+    let c = content(&t, &session(), "passive", 0);
+    assert_eq!(c["body"], "Allowed from iPhone");
+    assert_eq!(c["kind"], "approval.resolved");
+    assert_eq!(AlertKind::Resolved.shape(), ("passive", 5));
+    assert_eq!(
+        AlertKind::Resolved.collapse(),
+        AlertKind::Approval.collapse()
+    );
+}
+
+#[test]
+fn questions_end_with_a_question_mark() {
+    assert!(asks("Proceed?"));
+    assert!(asks("続けますか？\n"));
+    assert!(!asks("Done. (Really?) Yes."));
+}

@@ -801,36 +801,192 @@ fn a_stop_naming_its_turn_stops_only_that_turn() {
     assert_eq!(turn(&e), TurnState::Stopping);
 }
 
-#[test]
-fn binding_fields_that_cannot_be_checked_are_refused() {
-    let mut e = engine();
-    let mut w = on_and_wait(&mut e);
-    deliver(&mut e, &mut w, "go");
-    let r = e.command(
+fn bound_reply(e: &mut Engine, epoch: i64, after_seq: i64) -> CommandResult {
+    e.command(
         "dev",
         &cmd(CommandOp::PromptSend {
             s: SID.into(),
             text: "next".into(),
             attachments: vec![],
-            epoch: Some(1),
-            after_seq: Some(3),
+            epoch: Some(epoch),
+            after_seq: Some(after_seq),
         }),
-    );
-    assert_eq!(r.code.as_deref(), Some("unsupported"));
+    )
+}
+
+#[test]
+fn a_reply_is_bound_to_the_epoch_and_the_turns_it_saw() {
+    let mut e = engine();
+    let mut w = on_and_wait(&mut e);
+    deliver(&mut e, &mut w, "go");
+    let epoch = e.sessions[SID].rec.rc_epoch;
+    let seen = e.sessions[SID].rec.last_seq;
+    let r = bound_reply(&mut e, epoch + 1, seen);
+    assert_eq!(r.code.as_deref(), Some("old_epoch"));
     assert_eq!(e.session(SID).unwrap().queue, 0);
-    let _p = permission(&mut e, "t1", "make");
+    // A turn started from a device doesn't make a reply late.
+    let r = bound_reply(&mut e, epoch, seen);
+    assert!(r.ok, "{r:?}");
+    assert_eq!(e.session(SID).unwrap().queue, 1);
+    // A turn started at the PC after the event the reply answers does.
+    hook(&mut e, "Stop", json!({"last_assistant_message": "ok"}));
+    let before = e.sessions[SID].rec.last_seq;
+    hook(
+        &mut e,
+        "UserPromptSubmit",
+        json!({"prompt": "at the pc", "prompt_id": "p9"}),
+    );
+    assert_eq!(turn(&e), TurnState::Running);
+    let r = bound_reply(&mut e, epoch, before);
+    assert_eq!(r.code.as_deref(), Some("newer_turn"));
+    let after = e.sessions[SID].rec.last_seq;
+    assert!(bound_reply(&mut e, epoch, after).ok);
     let r = e.command(
         "dev",
-        &cmd(CommandOp::ApprovalDecide {
+        &cmd(CommandOp::PromptSend {
             s: SID.into(),
-            n: 1,
-            decision: Decision::Allow,
-            reason: None,
-            digest: Some("abc".into()),
+            text: "x".into(),
+            attachments: vec![],
+            epoch: Some(epoch),
+            after_seq: None,
         }),
     );
-    assert_eq!(r.code.as_deref(), Some("unsupported"));
+    assert_eq!(r.code.as_deref(), Some("bad_request"));
+}
+
+#[test]
+fn a_decision_bound_to_a_digest_applies_only_to_that_input() {
+    let mut e = engine();
+    let mut events = e.subscribe();
+    let mut w = on_and_wait(&mut e);
+    deliver(&mut e, &mut w, "go");
+    let _p = permission(&mut e, "t1", "make");
+    let digest = drain(&mut events)
+        .into_iter()
+        .find_map(|b| match b {
+            EventBody::ApprovalRequested { digest, input, .. } => {
+                assert_eq!(digest.as_deref(), Some(input_digest(&input).as_str()));
+                digest
+            }
+            _ => None,
+        })
+        .expect("a digest");
+    let decide = |e: &mut Engine, digest: &str| {
+        e.command(
+            "dev",
+            &cmd(CommandOp::ApprovalDecide {
+                s: SID.into(),
+                n: 1,
+                decision: Decision::Allow,
+                reason: None,
+                digest: Some(digest.into()),
+            }),
+        )
+    };
+    assert_eq!(decide(&mut e, "abc").code.as_deref(), Some("changed"));
     assert_eq!(turn(&e), TurnState::AwaitingApproval);
+    assert!(decide(&mut e, &digest).ok);
+    assert_eq!(turn(&e), TurnState::Running);
+}
+
+#[test]
+fn the_digest_is_of_the_sorted_compact_masked_input() {
+    let a = input_digest(&json!({"b": 1, "a": {"y": [1, 2], "x": "z"}}));
+    let b = input_digest(
+        &serde_json::from_str("{ \"a\": {\"x\": \"z\", \"y\": [1,2]}, \"b\": 1 }").unwrap(),
+    );
+    assert_eq!(a, b);
+    // SHA-256 of `{"a":1}`.
+    assert_eq!(
+        input_digest(&json!({"a": 1})),
+        "AVq9f1zFei3ZS3WQ8ErYCEJzkF7jPsXOvq5iJ2qX-GI"
+    );
+}
+
+#[test]
+fn push_prefs_are_stored_per_paired_device_and_app_state_needs_a_channel() {
+    let mut e = engine();
+    let prefs = |e: &mut Engine, who: Option<&str>, v: Value| {
+        e.run_command("phone", who, &cmd(CommandOp::PushPrefs { prefs: v }), None)
+    };
+    let r = prefs(&mut e, None, json!({}));
+    assert_eq!(r.code.as_deref(), Some("not_paired"));
+    let r = prefs(
+        &mut e,
+        Some("dev1"),
+        json!({"turn": "all", "quiet": {"start": 1320, "end": 420, "utc_offset": 32400}}),
+    );
+    assert!(r.ok, "{r:?}");
+    let stored = &r.data.as_ref().unwrap()["prefs"];
+    assert_eq!(stored["turn"], "all");
+    assert_eq!(stored["approval"], true);
+    assert_eq!(e.push_prefs("dev1").turn, TurnPref::All);
+    assert_eq!(e.push_prefs("dev2"), PushPrefs::default());
+    for bad in [
+        json!({"turn": "some"}),
+        json!({"approval": 1}),
+        json!({"quiet": {"start": 1440, "end": 0, "utc_offset": 0}}),
+        json!({"quiet": {"start": 0, "end": 1, "utc_offset": 50401}}),
+        json!({"live_activity": "full"}),
+        json!([]),
+    ] {
+        let r = prefs(&mut e, Some("dev1"), bad.clone());
+        assert_eq!(r.code.as_deref(), Some("bad_request"), "{bad}");
+    }
+    assert_eq!(e.push_prefs("dev1").turn, TurnPref::All, "unchanged");
+    let r = e.run_command(
+        "phone",
+        Some("dev1"),
+        &cmd(CommandOp::AppState { foreground: false }),
+        None,
+    );
+    assert_eq!(r.code.as_deref(), Some("not_allowed"));
+}
+
+#[test]
+fn quiet_hours_wrap_past_midnight_in_local_time() {
+    let q = Quiet {
+        start: 22 * 60,
+        end: 7 * 60,
+        utc_offset: 9 * 3600,
+    };
+    let at = |h: u64, m: u64| (h * 3600 + m * 60 + 86_400 * 20_000 - 9 * 3600) % (86_400 * 20_000);
+    assert!(q.contains(at(23, 0)));
+    assert!(q.contains(at(6, 59)));
+    assert!(!q.contains(at(7, 0)));
+    assert!(!q.contains(at(12, 0)));
+    assert!(q.contains(at(22, 0)));
+    let day = Quiet {
+        start: 9 * 60,
+        end: 17 * 60,
+        utc_offset: 0,
+    };
+    assert!(day.contains(10 * 3600));
+    assert!(!day.contains(18 * 3600));
+    assert!(
+        !Quiet {
+            start: 5,
+            end: 5,
+            utc_offset: 0
+        }
+        .contains(5 * 60)
+    );
+}
+
+#[test]
+fn foreground_follows_app_state_and_closing() {
+    let mut e = engine();
+    let a = e.channel_opened(Some("dev1"));
+    let local = e.channel_opened(None);
+    assert!(e.device_in_foreground("dev1"));
+    e.channel_foreground(a, false);
+    assert!(!e.device_in_foreground("dev1"));
+    e.channel_foreground(a, true);
+    e.channel_closed(a);
+    assert!(!e.device_in_foreground("dev1"));
+    assert_eq!(e.clients(), 1);
+    e.channel_closed(local);
+    assert_eq!(e.clients(), 0);
 }
 
 #[test]

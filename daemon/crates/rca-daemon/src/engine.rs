@@ -154,6 +154,8 @@ struct Approval {
     wait_until: i64,
     device_open: bool,
     tx: Option<oneshot::Sender<PermOutcome>>,
+    /// The digest of the masked input devices were shown (`approval.requested`).
+    digest: Option<String>,
 }
 
 /// Codex: what becomes of a device's allow after its final check (`finish_allow`).
@@ -205,11 +207,15 @@ pub struct Session {
     sandbox: Option<SandboxReading>,
     /// Codex: allows from devices awaiting the final sandbox check (`finish_allow`).
     allowing: Vec<Allowing>,
+    /// The seq of the event that started the latest turn at the PC: a reply to an earlier
+    /// event is refused. From before a restart, the last seq then.
+    pc_turn_seq: i64,
 }
 
 impl Session {
     fn new(rec: SessionRec) -> Self {
         let rollout = rec.transcript_path.clone();
+        let pc_turn_seq = rec.last_seq;
         Self {
             rec,
             queue: VecDeque::new(),
@@ -223,6 +229,7 @@ impl Session {
             rollout,
             sandbox: None,
             allowing: Vec::new(),
+            pc_turn_seq,
         }
     }
 
@@ -293,7 +300,7 @@ pub struct Engine {
     hook_sandbox: Option<SandboxReading>,
     /// The transcript read for the current hook (`HookCall::transcript`).
     hook_transcript: Option<transcript::Reading>,
-    clients: usize,
+    channels: notify::Channels,
     /// The last write to the database failed. Device commands are refused until a write
     /// succeeds again, so nothing is acknowledged that a restart would forget.
     store_failed: bool,
@@ -422,6 +429,7 @@ const ROUTING_KEYS: &[&str] = &[
     "surface",
     "status",
     "turn",
+    "digest",
 ];
 
 fn session_key(agent: Agent, input: &Value) -> Option<String> {
@@ -489,7 +497,7 @@ impl Engine {
             handled_commands: HashMap::new(),
             hook_sandbox: None,
             hook_transcript: None,
-            clients: 0,
+            channels: notify::Channels::default(),
             store_failed: false,
             stopped: false,
             host_keys: None,
@@ -515,10 +523,6 @@ impl Engine {
 
     pub fn host_name(&self) -> &str {
         &self.cfg.host_name
-    }
-
-    pub fn client_connected(&mut self, delta: isize) {
-        self.clients = self.clients.saturating_add_signed(delta);
     }
 
     pub fn session(&self, sid: &str) -> Option<SessionSummary> {
@@ -642,7 +646,12 @@ impl Engine {
             serde_json::from_value::<EventBody>(v).ok()
         });
         match masked {
-            Some(m) => ev.body = m,
+            Some(mut m) => {
+                if let EventBody::ApprovalRequested { input, digest, .. } = &mut m {
+                    *digest = Some(input_digest(input));
+                }
+                ev.body = m
+            }
             None => {
                 // A custom pattern changed the event's structure: withhold it.
                 ev.body = EventBody::Notice {
@@ -755,6 +764,11 @@ impl Engine {
                     origin,
                 },
             );
+            if new_turn == Some(Origin::Pc)
+                && let Some(s) = self.sessions.get_mut(sid)
+            {
+                s.pc_turn_seq = s.rec.last_seq;
+            }
         }
     }
 
@@ -961,11 +975,24 @@ impl Engine {
             options,
             wait_until: a.wait_until,
             displayable: a.displayable,
+            digest: None,
         };
         let rec = Self::approval_rec(sid, a, "pending");
         self.dirty.insert(sid.to_owned());
         self.ops.push(StoreOp::Approval(rec));
         self.emit(sid, body);
+        // The digest of the input as devices see it, masked (computed in `emit`).
+        let digest = match self.pending_events.last().map(|e| &e.body) {
+            Some(EventBody::ApprovalRequested { digest, .. }) => digest.clone(),
+            _ => None,
+        };
+        if let Some(a) = self
+            .sessions
+            .get_mut(sid)
+            .and_then(|s| s.approvals.iter_mut().find(|a| a.n == Some(n)))
+        {
+            a.digest = digest;
+        }
         self.refresh_turn(sid);
     }
 
@@ -1674,7 +1701,7 @@ impl Engine {
             },
         );
         self.set_turn(sid, TurnState::Running, Some(Origin::Pc));
-        let devices = match self.clients {
+        let devices = match self.channel_count() {
             0 => "No device is connected right now; instructions sent later will still reach this session.".to_owned(),
             1 => "1 device is connected.".to_owned(),
             n => format!("{n} devices are connected."),
@@ -1706,7 +1733,7 @@ impl Engine {
         match self.sessions.get(sid) {
             Some(s) if s.rec.rc && s.rec.status == SessionStatus::Active => format!(
                 "rca: on. Devices connected: {}. Queued instructions: {}.",
-                self.clients,
+                self.channel_count(),
                 s.queue.len()
             ),
             Some(s) => format!(
@@ -1922,6 +1949,7 @@ impl Engine {
                 wait_until: 0,
                 device_open: false,
                 tx: None,
+                digest: None,
             });
             let text = self.clip(
                 &format!("Approval needed at the PC (too large to show on a device): {summary}"),
@@ -1964,6 +1992,7 @@ impl Engine {
             wait_until,
             device_open: true,
             tx: Some(tx),
+            digest: None,
         });
         self.show_next_approval(sid);
         HookReply::PermWait(PermWait {
@@ -2640,16 +2669,32 @@ impl Engine {
                 epoch,
                 after_seq,
             } => {
-                if epoch.is_some() || after_seq.is_some() {
-                    // Binding a reply to the event it answers isn't implemented yet: refused
-                    // rather than accepted without the check.
-                    return CommandResult::err(
-                        id,
-                        "unsupported",
-                        "replies bound to an rc epoch and event are not supported yet",
-                    );
-                }
                 if let Err(r) = self.check_live(sid, cmd.sent_at) {
+                    self.reject_prompt(sid, id, &r);
+                    return r;
+                }
+                // A reply is bound to the rc epoch and the event it answers.
+                let s = &self.sessions[sid];
+                let bound = match (epoch, after_seq) {
+                    (None, None) => Ok(()),
+                    (Some(e), Some(_)) if *e != s.rec.rc_epoch => Err(CommandResult::err(
+                        id,
+                        "old_epoch",
+                        "the session was reconnected after the message you answered",
+                    )),
+                    (Some(_), Some(seq)) if s.pc_turn_seq > *seq => Err(CommandResult::err(
+                        id,
+                        "newer_turn",
+                        "a newer turn started at the PC after the message you answered",
+                    )),
+                    (Some(_), Some(_)) => Ok(()),
+                    _ => Err(CommandResult::err(
+                        id,
+                        "bad_request",
+                        "epoch and after_seq go together",
+                    )),
+                };
+                if let Err(r) = bound {
                     self.reject_prompt(sid, id, &r);
                     return r;
                 }
@@ -2721,19 +2766,18 @@ impl Engine {
                 reason,
                 digest,
             } => {
-                if digest.is_some() {
-                    // Approval digests aren't computed yet: a decision bound to one is
-                    // refused rather than accepted unchecked.
-                    return CommandResult::err(
-                        id,
-                        "unsupported",
-                        "decisions bound to an input digest are not supported yet",
-                    );
-                }
                 if let Err(r) = self.check_live(sid, cmd.sent_at) {
                     return r;
                 }
-                self.decide(device, sid, *n, *decision, reason.clone(), id)
+                self.decide(
+                    device,
+                    sid,
+                    *n,
+                    *decision,
+                    reason.clone(),
+                    digest.as_deref(),
+                    id,
+                )
             }
             CommandOp::TurnStop { s: sid, generation } => {
                 if let Err(r) = self.check_live(sid, cmd.sent_at) {
@@ -2807,6 +2851,27 @@ impl Engine {
                     Err(e) => CommandResult::err(id, "bad_request", format!("{e:#}")),
                 }
             }
+            CommandOp::PushPrefs { prefs } => {
+                let Some(device_id) = device_id else {
+                    return CommandResult::err(
+                        id,
+                        "not_paired",
+                        "only paired devices have notification preferences",
+                    );
+                };
+                match self.set_push_prefs(device_id, prefs) {
+                    Ok(p) => {
+                        let mut r = CommandResult::ok(id, None);
+                        r.data = Some(json!({"prefs": p}));
+                        r
+                    }
+                    Err(e) => CommandResult::err(id, "bad_request", e),
+                }
+            }
+            // Handled by the channel it is about (control.rs).
+            CommandOp::AppState { .. } => {
+                CommandResult::err(id, "not_allowed", "app.state is sent on a channel")
+            }
         }
     }
 
@@ -2824,6 +2889,7 @@ impl Engine {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn decide(
         &mut self,
         device: &str,
@@ -2831,6 +2897,7 @@ impl Engine {
         n: i64,
         decision: Decision,
         reason: Option<String>,
+        digest: Option<&str>,
         id: &str,
     ) -> CommandResult {
         let s = self.sessions.get_mut(sid).expect("checked");
@@ -2846,6 +2913,16 @@ impl Engine {
                 id,
                 "handed_back",
                 "this request can now only be answered at the PC",
+            );
+        }
+        // Bound to the exact input the device showed.
+        if let Some(d) = digest
+            && s.approvals[pos].digest.as_deref() != Some(d)
+        {
+            return CommandResult::err(
+                id,
+                "changed",
+                "this request isn't the one you answered; look at it again",
             );
         }
         if now_ms() >= s.approvals[pos].wait_until {
@@ -3165,7 +3242,7 @@ impl Engine {
     }
 
     pub fn clients(&self) -> usize {
-        self.clients
+        self.channel_count()
     }
 
     // ---------------------------------------------------------------- maintenance
@@ -3230,6 +3307,14 @@ impl Engine {
 /// Why a command from a sealed push is refused before it runs, if it is: only the commands
 /// docs/spec/05-protocol.md#sealed-one-shot-messages allows, with the fields that bind them
 /// to what the user saw, sent within the last 10 minutes.
+/// The digest of an approval's masked input: SHA-256 of its compact JSON with sorted keys
+/// (`serde_json`'s map is ordered), base64url (docs/spec/05-protocol.md#events-daemon--device).
+pub fn input_digest(input: &Value) -> String {
+    use sha2::Digest;
+    let text = serde_json::to_vec(input).unwrap_or_default();
+    rca_proto::ids::b64(&sha2::Sha256::digest(&text))
+}
+
 fn sealed_refusal(cmd: &Command, now_ms: i64) -> Option<CommandResult> {
     let id = &cmd.command_id;
     let refuse = |code: &str, msg: &str| Some(CommandResult::err(id, code, msg));
@@ -3259,19 +3344,13 @@ fn sealed_refusal(cmd: &Command, now_ms: i64) -> Option<CommandResult> {
                     "a reply sent as a push has no attachments and names its epoch and event",
                 );
             }
-            refuse(
-                "unsupported",
-                "replies sent as a push are not supported yet; send it from the app",
-            )
+            None
         }
         CommandOp::ApprovalDecide { digest, .. } => {
             if digest.is_none() {
                 return refuse("bad_request", "a decision sent as a push names its digest");
             }
-            refuse(
-                "unsupported",
-                "decisions sent as a push are not supported yet; answer in the app",
-            )
+            None
         }
         _ => refuse("not_allowed", "this command can't be sent as a push"),
     }
@@ -3279,6 +3358,8 @@ fn sealed_refusal(cmd: &Command, now_ms: i64) -> Option<CommandResult> {
 
 mod devices;
 pub use devices::check_device_name;
+mod notify;
+pub use notify::{AlertDevice, AlertSession, PushPrefs, Quiet, TurnPref};
 mod push;
 pub use push::{
     DEVICE_SLOTS, DiscoveryKey, HOST_ADDRESS_LIFETIME, HOST_SLOT, MAC_APP, MAX_SAFE_INTEGER,

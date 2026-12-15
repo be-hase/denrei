@@ -14,7 +14,10 @@ own token from the fake.
 It checks that both tokens get bound through challenge pushes, that pairing exchanges the
 push addresses, that the daemon opens a sealed push from the device and answers it with a
 sealed push to the device, and that it ignores a tampered push, a replayed one and one from
-a revoked device. The fake checks every P-256 signature a real gateway checks.
+a revoked device. Then a session (driven through its hooks, as Claude Code would) asks for
+an approval: the device gets a sealed alert, answers Allow with a sealed push, the hook gets
+the allow, and the device's notification is replaced by a quiet withdrawal. The fake checks
+every P-256 signature a real gateway checks.
 
 Everything lives in a temporary directory; nothing touches your own rca setup.
 """
@@ -27,6 +30,7 @@ import json
 import os
 import re
 import secrets
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -254,12 +258,27 @@ class FakeGateway:
         now = time.time()
         if not (now < r["expires"] <= now + 600 + 60) or now >= min(a["expires"], bind["expires"]):
             raise Refused(403, "expired")
-        if r["kind"] != "sealed" or not isinstance(r["urgent"], bool):
-            raise Refused(400, "not a sealed push")
-        aps = {"content-available": 1}
-        if r["urgent"] and bind["app"] == "mac":
-            aps = {"alert": {"title": "rca", "body": "A device is connecting"}, "content-available": 1}
-        payload = {"aps": aps, "rca": {"v": 1, "f": r["from"], "s": r["payload"]}}
+        if "collapse" in r and not re.fullmatch(r"[\x20-\x7e]{1,64}", r["collapse"]):
+            raise Refused(400, "request.collapse: 1 to 64 printable ASCII bytes")
+        rca = {"v": 1, "f": r["from"], "s": r["payload"]}
+        if r["kind"] == "alert":
+            alert = r["alert"]
+            if bind["app"] != "ios":
+                raise Refused(403, "only the iOS app takes alert pushes")
+            if not 1 <= len(alert["thread"].encode()) <= 64 or alert["level"] not in ("passive", "active", "time-sensitive") \
+                    or alert["priority"] not in (5, 10):
+                raise Refused(400, "request.alert: malformed")
+            payload = {"aps": {"alert": {"title": "rca", "body": "New activity"}, "mutable-content": 1,
+                               "thread-id": alert["thread"], "interruption-level": alert["level"]}, "rca": rca}
+        elif r["kind"] == "sealed" and isinstance(r["urgent"], bool):
+            aps = {"content-available": 1}
+            if r["urgent"] and bind["app"] == "mac":
+                aps = {"alert": {"title": "rca", "body": "A device is connecting"}, "content-available": 1}
+            payload = {"aps": aps, "rca": rca}
+        else:
+            raise Refused(400, "not a sealed or alert push")
+        if len(json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode()) > 4096:
+            raise Refused(413, "the APNs payload is larger than 4 KB")
         with self.lock:
             self.requests.append((bind["app"], bind["token"], r))
         return 200, {"ok": True}, lambda: self.apns(bind["token"], payload)
@@ -405,6 +424,54 @@ def acked_generation(work, address_sig):
         db.close()
 
 
+def command_result(work, command_id):
+    """The result the daemon stored for a command, from its database (read-only)."""
+    db = sqlite3.connect(f"file:{os.path.join(work, 'host', 'rca.db')}?mode=ro", uri=True)
+    try:
+        row = db.execute("SELECT result_json FROM commands_seen WHERE command_id = ?", (command_id,)).fetchone()
+        return json.loads(row[0]) if row else None
+    finally:
+        db.close()
+
+
+class Hook:
+    """One hook call on the control socket, as the hook client makes it for Claude Code."""
+
+    def __init__(self, daemon, event, fields):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.connect(daemon.socket)
+        hook_input = {"session_id": "e2e-session", "cwd": "/Users/u/project", "prompt_id": "p1",
+                      "permission_mode": "default", **fields}
+        line = {"type": "hook", "agent": "claude", "event": event, "input": hook_input}
+        self.sock.sendall((json.dumps(line) + "\n").encode())
+        self.data = b""
+
+    def reply(self, seconds=10):
+        """The next line from the daemon."""
+        self.sock.settimeout(seconds)
+        while b"\n" not in self.data:
+            chunk = self.sock.recv(65536)
+            if not chunk:
+                raise SystemExit("the daemon closed a hook connection without an answer")
+            self.data += chunk
+        line, self.data = self.data.split(b"\n", 1)
+        return json.loads(line)
+
+    def close(self):
+        self.sock.close()
+
+
+def hook(daemon, event, fields):
+    """A hook that is answered at once: its output."""
+    h = Hook(daemon, event, fields)
+    try:
+        r = h.reply()
+        assert r["type"] == "result", r
+        return r.get("output")
+    finally:
+        h.close()
+
+
 def post(url, body):
     req = urllib.request.Request(url + "/v1/push", data=body.encode(), headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=10) as r:
@@ -519,6 +586,67 @@ def main(work):
         now = device.identity()["host"]
         assert now["discovery_epoch"] == msg["discovery_epoch"] and now["discovery_key"] == msg["discovery_key"], now
         print("the device still paired got the new discovery key and its epoch by push")
+
+        # A session turns rc on; its turn at the PC asks for an approval.
+        out = hook(daemon, "UserPromptExpansion", {"command_name": "rca:on", "prompt": "/rca:on", "prompt_id": "p0"})
+        assert "remote control is now ON" in json.dumps(out), out
+        hook(daemon, "UserPromptSubmit", {"prompt": "/rca:on", "prompt_id": "p0"})
+        stop = Hook(daemon, "Stop", {"last_assistant_message": "Remote control is on.", "prompt_id": "p0"})
+        time.sleep(0.5)
+        stop.close()  # Esc at the PC: the Stop hook doesn't wait for a device
+        hook(daemon, "UserPromptSubmit", {"prompt": "build it"})
+        tool = {"tool_name": "Bash", "tool_input": {"command": "make dist"}}
+        hook(daemon, "PreToolUse", {**tool, "tool_use_id": "t1"})
+        asked = len(gateway.requests)
+        approval = Hook(daemon, "PermissionRequest", {**tool, "permission_suggestions": []})
+
+        alert_payload = gateway.take(device.token, 10)
+        assert alert_payload is not None, "no alert pushed to the device"
+        app, _, request = gateway.requests[asked]
+        assert app == "ios" and request["kind"] == "alert", request
+        thread = request["alert"]["thread"]
+        assert re.fullmatch(r"[a-z2-7]{26}", thread), thread
+        assert request["collapse"] == f"appr:{thread}", request
+        assert request["alert"]["level"] == "time-sensitive" and request["alert"]["priority"] == 10, request
+        assert request["expires"] <= time.time() + 480 + 5, request
+        aps = alert_payload["aps"]
+        assert aps["alert"] == {"title": "rca", "body": "New activity"} and "category" not in aps, aps
+        alert = device.receive(alert_payload)
+        assert alert is not None, "the alert doesn't open on the device"
+        event = alert["event"]
+        assert alert["t"] == "alert" and alert["kind"] == "approval" and alert["complete"] is True, alert
+        assert alert["title"] == "Claude · project needs approval", alert
+        assert event["kind"] == "approval.requested" and event["input"] == {"command": "make dist"}, event
+        assert device.receive(alert_payload) is None, "a replayed alert opened again"
+        print("the approval reached the device as a sealed time-sensitive alert, without actions until it is opened")
+
+        # A decision for another input than the one shown is refused; the one shown is taken.
+        decide = {"t": "cmd", "op": "approval.decide", "s": event["s"], "n": event["n"], "decision": "allow"}
+        wrong = {**decide, "command_id": "e2e-wrong-digest", "digest": b64(bytes(32))}
+        device.send(wrong)
+        with deadline(10, "the refusal of a decision for another input"):
+            while command_result(work, "e2e-wrong-digest") is None:
+                time.sleep(0.1)
+        assert command_result(work, "e2e-wrong-digest")["code"] == "changed"
+        device.send({**decide, "command_id": "e2e-allow", "digest": event["digest"]})
+        with deadline(10, "the hook to get the allow"):
+            answer = approval.reply(10)
+        approval.close()
+        assert answer["type"] == "result", answer
+        assert answer["output"]["hookSpecificOutput"]["decision"]["behavior"] == "allow", answer
+        assert command_result(work, "e2e-allow")["ok"] is True
+        print("the device's Allow, sent as a sealed push bound to the input's digest, answered the hook")
+
+        # The approval's notification is replaced by a quiet one saying what happened.
+        withdrawal_payload = gateway.take(device.token, 20)
+        assert withdrawal_payload is not None, "no withdrawal pushed to the device"
+        request = gateway.requests[-1][2]
+        assert request["collapse"] == f"appr:{thread}", request
+        assert request["alert"] == {"thread": thread, "level": "passive", "priority": 5}, request
+        withdrawal = device.receive(withdrawal_payload)
+        assert withdrawal["kind"] == "approval.resolved" and withdrawal["body"] == "Allowed from e2e-device", withdrawal
+        assert withdrawal["event"]["decision"] == "allow", withdrawal
+        print("the notification was replaced by a passive withdrawal: " + withdrawal["body"])
         print("push e2e: ok")
     finally:
         gateway.close()

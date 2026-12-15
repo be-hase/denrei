@@ -13,6 +13,7 @@
 //! and at least hourly. Everything in a received push is untrusted until its seal and
 //! signature check out, and is handled without panicking whatever it holds.
 
+pub(crate) mod alerts;
 pub mod gateway;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -274,6 +275,32 @@ fn apns_payload(from: &str, sealed_text: &str, urgent: bool) -> String {
 
 fn apns_payload_len(from: &str, sealed_text: &str, urgent: bool) -> usize {
     apns_payload(from, sealed_text, urgent).len()
+}
+
+/// The APNs payload the gateway builds for an `alert` push, byte for byte
+/// (gateway/src/payloads.ts).
+fn alert_apns_payload(from: &str, sealed_text: &str, alert: &AlertShape) -> String {
+    let text = |s: &str| Value::String(s.to_owned()).to_string();
+    format!(
+        r#"{{"aps":{{"alert":{{"title":"rca","body":"New activity"}},"mutable-content":1,"thread-id":{},"interruption-level":{}}},"rca":{{"v":1,"f":{},"s":{}}}}}"#,
+        text(&alert.thread),
+        text(alert.level),
+        text(from),
+        text(sealed_text)
+    )
+}
+
+/// How an `alert` push is shown (docs/spec/04-transport.md#requests).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AlertShape {
+    /// The notification's `thread-id`.
+    pub thread: String,
+    /// `passive`, `active` or `time-sensitive`.
+    pub level: &'static str,
+    /// 5 or 10.
+    pub priority: u8,
+    /// The collapse id: a newer alert with the same one replaces the notification.
+    pub collapse: String,
 }
 
 #[derive(Clone)]
@@ -785,6 +812,28 @@ impl PushService {
         urgent: bool,
         expires: u64,
     ) -> Result<Prepared, SendFailure> {
+        self.prepare_as(to, msg, expires, Err(urgent))
+    }
+
+    /// As [`Self::prepare`], for an `alert` push shown as `alert` says.
+    pub(crate) fn prepare_alert(
+        &self,
+        to: &Recipient,
+        msg: &Value,
+        alert: &AlertShape,
+        expires: u64,
+    ) -> Result<Prepared, SendFailure> {
+        self.prepare_as(to, msg, expires, Ok(alert))
+    }
+
+    /// A `sealed` push (`Err(urgent)`) or an `alert` push.
+    fn prepare_as(
+        &self,
+        to: &Recipient,
+        msg: &Value,
+        expires: u64,
+        shape: Result<&AlertShape, bool>,
+    ) -> Result<Prepared, SendFailure> {
         let keys = self.0.keys.clone().ok_or(SendFailure::NoRoute)?;
         let now = self.now();
         let device_id = decode_id(&to.id).map_err(|_| SendFailure::NoRoute)?;
@@ -801,18 +850,31 @@ impl PushService {
         .map_err(|e| SendFailure::Failed(e.to_string()))?;
         let sealed_text = b64(&sealed);
         let from = keys.id_text();
-        if apns_payload_len(&from, &sealed_text, urgent) > MAX_APNS_PAYLOAD {
+        let apns_len = match shape {
+            Ok(alert) => alert_apns_payload(&from, &sealed_text, alert).len(),
+            Err(urgent) => apns_payload_len(&from, &sealed_text, urgent),
+        };
+        if apns_len > MAX_APNS_PAYLOAD {
             return Err(SendFailure::TooLarge);
         }
+        let (kind, urgent, collapse, alert) = match shape {
+            Ok(a) => (
+                "alert",
+                None,
+                Some(a.collapse.clone()),
+                Some(json!({"thread": a.thread, "level": a.level, "priority": a.priority})),
+            ),
+            Err(urgent) => ("sealed", Some(urgent), None, None),
+        };
         let request = RequestBody {
             address_sig: String::new(),
             id: random_id(),
-            kind: "sealed".into(),
-            urgent: Some(urgent),
+            kind: kind.into(),
+            urgent,
             from: Some(from),
             expires: expires.clamp(now + 1, now + PUSH_EXPIRES_IN),
-            collapse: None,
-            alert: None,
+            collapse,
+            alert,
             payload: Some(Value::String(sealed_text)),
         };
         let body = PushBody::new(&keys.sign, &to.address, request)

@@ -422,6 +422,17 @@ func receive(_ text: String, dir: String) {
     var replay = identity.seen ?? ReplayGuard()
     let now = unixNow()
     replay.prune(now: now)
+    // An alert (docs/spec/08-notifications.md#alert-content) has no expiry: its id is kept
+    // for the replay window, and one seen before is refused.
+    if let alert = try? JSONSerialization.jsonObject(with: json) as? [String: Any], alert["t"] as? String == "alert" {
+        guard let id = (alert["id"] as? String).flatMap({ try? Base64URL.decode($0) }), id.count == 16,
+              replay.accept(id: id, expires: now + 1, now: now)
+        else { fail("an alert that is malformed or replayed") }
+        identity.seen = replay
+        do { try identity.save(dir: dir) } catch { fail("cannot save \(dir): \(error)") }
+        print(printable(String(decoding: json, as: UTF8.self)))
+        return
+    }
     let signal = Signal.parse(json, now: now, replay: &replay)
     identity.seen = replay
     // Kept before acting on the message, so a replay is refused whatever happens next.
