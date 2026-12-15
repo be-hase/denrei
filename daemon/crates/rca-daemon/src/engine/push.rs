@@ -81,6 +81,13 @@ pub struct StoredBinding {
     pub binding: Signed,
 }
 
+/// A discovery key, base64url, with its epoch: messages carry the two together.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscoveryKey {
+    pub key: String,
+    pub epoch: u64,
+}
+
 /// A host address its device hasn't acknowledged yet.
 #[derive(Debug, Clone)]
 pub struct PendingAddress {
@@ -89,7 +96,7 @@ pub struct PendingAddress {
     pub generation: u64,
     pub issued_at: u64,
     /// The discovery key the address was issued with, which `host.address` carries.
-    pub discovery_key: String,
+    pub discovery_key: DiscoveryKey,
     /// The device's app address, when it has a usable one.
     pub ios: Option<Signed>,
 }
@@ -100,11 +107,15 @@ pub struct PendingAddress {
 fn needs_reissue(
     rec: &HostAddressRec,
     binding_sig: &str,
-    discovery_key: &str,
+    discovery_key: &DiscoveryKey,
     now: u64,
     binding_expires: u64,
 ) -> bool {
-    if rec.binding_sig != binding_sig || rec.discovery_key != discovery_key || now >= rec.expires {
+    if rec.binding_sig != binding_sig
+        || rec.discovery_key != discovery_key.key
+        || rec.discovery_epoch != discovery_key.epoch
+        || now >= rec.expires
+    {
         return true;
     }
     let life = rec.expires.saturating_sub(rec.issued_at);
@@ -234,19 +245,30 @@ impl Engine {
         self.ensure_host_address(device_id, now).map(|(a, _, _)| a)
     }
 
-    /// As [`Self::host_address_for`], with the discovery key the address goes with
-    /// (base64url). A message that carries the address carries this key too, so an
-    /// acknowledgement of the address also covers the key.
-    pub fn host_address_with_key(&mut self, device_id: &str, now: u64) -> Option<(Signed, String)> {
+    /// As [`Self::host_address_for`], with the discovery key the address goes with. A
+    /// message that carries the address carries this key too.
+    pub fn host_address_with_key(
+        &mut self,
+        device_id: &str,
+        now: u64,
+    ) -> Option<(Signed, DiscoveryKey)> {
         self.ensure_host_address(device_id, now)
             .map(|(a, k, _)| (a, k))
     }
 
     /// As [`Self::host_address_with_key`]; also says whether it was issued now.
-    fn ensure_host_address(&mut self, device_id: &str, now: u64) -> Option<(Signed, String, bool)> {
+    fn ensure_host_address(
+        &mut self,
+        device_id: &str,
+        now: u64,
+    ) -> Option<(Signed, DiscoveryKey, bool)> {
         let (binding, body) = self.current_binding(now)?;
         let device = self.active_device(device_id)?;
-        let discovery_key = b64(&self.discovery_key().ok()?);
+        let (key, epoch) = self.discovery().ok()?;
+        let discovery_key = DiscoveryKey {
+            key: b64(&key),
+            epoch,
+        };
         let current = match self.store.host_address(device_id) {
             Ok(c) => c,
             Err(e) => {
@@ -257,7 +279,7 @@ impl Engine {
         if let Some(rec) = &current
             && !needs_reissue(rec, &binding.sig, &discovery_key, now, body.expires)
         {
-            return Some((rec.address.clone(), rec.discovery_key.clone(), false));
+            return Some((rec.address.clone(), discovery_key, false));
         }
         if !self.push_writable() {
             return None;
@@ -282,8 +304,9 @@ impl Engine {
             issued_at: now,
             expires,
             binding_sig: binding.sig,
-            discovery_key: discovery_key.clone(),
+            discovery_key: discovery_key.key.clone(),
             acked_gen: current.map_or(0, |c| c.acked_gen),
+            discovery_epoch: discovery_key.epoch,
         };
         if let Err(e) = self.store.put_host_address(&rec, PUSH_GEN) {
             tracing::warn!(error = %e, "cannot keep a push address");
@@ -387,8 +410,12 @@ impl Engine {
             .host_addresses()
             .unwrap_or_default()
             .into_iter()
+            // One issued before discovery epochs were kept waits to be issued anew.
             .filter(|r| {
-                r.acked_gen < r.generation && r.binding_sig == binding.sig && now < r.expires
+                r.acked_gen < r.generation
+                    && r.binding_sig == binding.sig
+                    && now < r.expires
+                    && r.discovery_epoch > 0
             })
             .filter_map(|r| {
                 let device = devices.get(&r.device_id)?.clone();
@@ -398,7 +425,10 @@ impl Engine {
                     address: r.address,
                     generation: r.generation,
                     issued_at: r.issued_at,
-                    discovery_key: r.discovery_key,
+                    discovery_key: DiscoveryKey {
+                        key: r.discovery_key,
+                        epoch: r.discovery_epoch,
+                    },
                 })
             })
             .collect()
@@ -597,5 +627,47 @@ impl Engine {
             None => 0,
         };
         (issued, pending)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_address_from_another_discovery_epoch_is_issued_anew() {
+        let rec = HostAddressRec {
+            device_id: "d".into(),
+            address: Signed {
+                body: String::new(),
+                sig: String::new(),
+            },
+            generation: 1,
+            issued_at: 0,
+            expires: HOST_ADDRESS_LIFETIME,
+            binding_sig: "b".into(),
+            discovery_key: "k".into(),
+            acked_gen: 0,
+            discovery_epoch: 1,
+        };
+        let key = |key: &str, epoch| DiscoveryKey {
+            key: key.into(),
+            epoch,
+        };
+        let end = HOST_ADDRESS_LIFETIME;
+        assert!(!needs_reissue(&rec, "b", &key("k", 1), 1, end));
+        assert!(needs_reissue(&rec, "b", &key("k2", 2), 1, end));
+        assert!(
+            needs_reissue(&rec, "b", &key("k", 2), 1, end),
+            "the epoch alone"
+        );
+        let before = HostAddressRec {
+            discovery_epoch: 0,
+            ..rec
+        };
+        assert!(
+            needs_reissue(&before, "b", &key("k", 1), 1, end),
+            "issued before epochs were kept"
+        );
     }
 }

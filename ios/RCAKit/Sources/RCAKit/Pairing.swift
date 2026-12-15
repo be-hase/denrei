@@ -147,7 +147,10 @@ public struct PairedHost: Codable, Sendable {
     /// The 32-byte secret behind the host's Bonjour tags. The host replaces it when another
     /// device is revoked; `welcome` and `host` carry the current one. `nil` for a host stored
     /// without one, which can then be reached only at its last address.
-    public var discoveryKey: Data?
+    public internal(set) var discoveryKey: Data?
+    /// The epoch of `discoveryKey`: only a key of a higher epoch replaces it. 0 for a key
+    /// stored without one.
+    public internal(set) var discoveryEpoch: UInt64
     /// Where the host was last reached (`ip:port`), tried when no tag answers.
     public var lastAddress: String?
     /// The Mac app's push address for this device (sender: the device key), the one with the
@@ -158,14 +161,15 @@ public struct PairedHost: Codable, Sendable {
     public internal(set) var hostPushGone = false
 
     public init(
-        key: P256.Signing.PublicKey, name: String, boxKey: P256.KeyAgreement.PublicKey, discoveryKey: Data?,
+        key: P256.Signing.PublicKey, name: String, boxKey: P256.KeyAgreement.PublicKey, discoveryKey: DiscoveryKey?,
         lastAddress: String? = nil, hostPush: Signed? = nil
     ) {
         id = KeyID(publicKey: key)
         self.key = key
         self.name = name
         self.boxKey = boxKey
-        self.discoveryKey = discoveryKey
+        self.discoveryKey = discoveryKey?.key
+        discoveryEpoch = discoveryKey?.epoch ?? 0
         self.lastAddress = lastAddress
         self.hostPush = hostPush
     }
@@ -182,11 +186,21 @@ public struct PairedHost: Codable, Sendable {
         discoveryKey.map { LocalTags.discovery(key: $0) } ?? []
     }
 
-    /// Keeps a new discovery key, from `welcome` or `host`. True if it changed, so the
-    /// caller knows to store the host again.
-    public mutating func update(discoveryKey key: Data?) -> Bool {
-        guard let key, key != discoveryKey else { return false }
+    /// Sets the discovery key as stored, without the epoch check of
+    /// `update(discoveryKey:)`: for restoring a stored host.
+    public mutating func restore(discoveryKey key: Data?, epoch: UInt64) {
         discoveryKey = key
+        discoveryEpoch = key == nil ? 0 : epoch
+    }
+
+    /// Keeps a discovery key from `welcome`, `host` or a `host.address` push, if its epoch is
+    /// higher than the one held: an equal epoch is the same key, and a lower one a key the
+    /// host has replaced. Never decided by the address that came with it. True if it changed,
+    /// so the caller knows to store the host again.
+    public mutating func update(discoveryKey new: DiscoveryKey?) -> Bool {
+        guard let new, new.key.count == 32, new.epoch > discoveryEpoch else { return false }
+        discoveryKey = new.key
+        discoveryEpoch = new.epoch
         return true
     }
 
@@ -201,6 +215,7 @@ public struct PairedHost: Codable, Sendable {
         case id, key, name
         case boxKey = "box_key"
         case discoveryKey = "discovery_key"
+        case discoveryEpoch = "discovery_epoch"
         case lastAddress = "last_address"
         case hostPush = "host_push"
         case hostPushGone = "host_push_gone"
@@ -213,6 +228,8 @@ public struct PairedHost: Codable, Sendable {
         name = try c.decode(String.self, forKey: .name)
         boxKey = try .init(x963Representation: Base64URL.decode(c.decode(String.self, forKey: .boxKey)))
         discoveryKey = try c.decodeIfPresent(String.self, forKey: .discoveryKey).map { try Base64URL.decode($0) }
+        // A key stored before epochs were kept reads as epoch 0: any key from the host wins.
+        discoveryEpoch = discoveryKey == nil ? 0 : try c.decodeIfPresent(UInt64.self, forKey: .discoveryEpoch) ?? 0
         lastAddress = try c.decodeIfPresent(String.self, forKey: .lastAddress)
         hostPush = try c.decodeIfPresent(Signed.self, forKey: .hostPush)
         let gone = try c.decodeIfPresent(Bool.self, forKey: .hostPushGone) ?? false
@@ -233,6 +250,7 @@ public struct PairedHost: Codable, Sendable {
         try c.encode(name, forKey: .name)
         try c.encode(Base64URL.encode(boxKey.x963Representation), forKey: .boxKey)
         try c.encodeIfPresent(discoveryKey.map { Base64URL.encode($0) }, forKey: .discoveryKey)
+        if discoveryKey != nil { try c.encode(discoveryEpoch, forKey: .discoveryEpoch) }
         try c.encodeIfPresent(lastAddress, forKey: .lastAddress)
         try c.encodeIfPresent(hostPush, forKey: .hostPush)
         if hostPush != nil, hostPushGone { try c.encode(true, forKey: .hostPushGone) }
@@ -344,8 +362,9 @@ public struct Pairing: Sendable {
         guard let boxKey = try? P256.KeyAgreement.PublicKey(sec1: Base64URL.decode(host.boxKey)),
               boxKey.x963Representation == link.boxKey.x963Representation
         else { throw .unexpected("the daemon answered with another box key") }
-        // Without it the Mac could be found only at this one address.
-        guard let text = host.discoveryKey, let discoveryKey = try? Base64URL.decode(text), discoveryKey.count == 32
+        // Without it the Mac could be found only at this one address; without its epoch a
+        // later key couldn't be told from an older one.
+        guard let discoveryKey = DiscoveryKey(key: host.discoveryKey, epoch: host.discoveryEpoch)
         else { throw .unexpected("the daemon's discovery key is missing or invalid") }
         var paired = PairedHost(
             key: link.hostKey, name: host.name, boxKey: link.boxKey, discoveryKey: discoveryKey,

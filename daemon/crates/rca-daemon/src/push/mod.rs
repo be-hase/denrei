@@ -563,7 +563,8 @@ impl PushService {
             // the device was revoked or paired anew, or the address replaced, meanwhile.
             let msg = json!({
                 "t": "host.address", "id": random_id(), "expires": now + PUSH_EXPIRES_IN,
-                "push": p.address, "discovery_key": p.discovery_key,
+                "push": p.address, "discovery_key": p.discovery_key.key,
+                "discovery_epoch": p.discovery_key.epoch,
             });
             let generation = Some(p.generation);
             let result = self

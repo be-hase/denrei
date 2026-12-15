@@ -312,24 +312,45 @@ public enum ServerMessage: Decodable, Sendable {
 
 /// Host details that changed; absent fields are unchanged.
 public struct HostUpdate: Decodable, Sendable {
-    /// The new discovery key (32 bytes). `nil` when absent or invalid.
-    public var discoveryKey: Data?
+    /// The host's current discovery key with its epoch. `nil` when either is absent or
+    /// invalid.
+    public var discoveryKey: DiscoveryKey?
     /// The Mac app's new push address for this device (`PairedHost.update(hostPush:)`
     /// checks it). `nil` when absent or malformed.
     public var push: Signed?
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: JSONKey.self)
-        discoveryKey = DiscoveryKey.lenient(c.opt("discovery_key"))
+        discoveryKey = DiscoveryKey(c)
         push = c.opt("push")
     }
 }
 
-/// Reading a discovery key from a message.
-enum DiscoveryKey {
-    /// For updates: one that can't be read is ignored, the device keeps the one it has.
-    static func lenient(_ text: String?) -> Data? {
-        text.flatMap { try? Base64URL.decode($0) }.flatMap { $0.count == 32 ? $0 : nil }
+/// A discovery key with its epoch, as messages carry them. The host counts its keys from 1,
+/// one more each time it replaces the key; a device keeps the key of the highest epoch it
+/// has seen (`PairedHost.update(discoveryKey:)`), so no message can bring an older key back.
+public struct DiscoveryKey: Sendable, Equatable {
+    /// 32 bytes.
+    public var key: Data
+    /// 1 or more.
+    public var epoch: UInt64
+
+    public init(key: Data, epoch: UInt64) {
+        self.key = key
+        self.epoch = epoch
+    }
+
+    /// From a message's `discovery_key` (base64url) and `discovery_epoch`: `nil` unless the
+    /// key is 32 bytes and the epoch a positive integer.
+    public init?(key text: String?, epoch: UInt64?) {
+        guard let text, let key = try? Base64URL.decode(text), key.count == 32, let epoch, epoch > 0 else { return nil }
+        self.init(key: key, epoch: epoch)
+    }
+
+    /// From the `discovery_key` and `discovery_epoch` fields of a message. One that can't be
+    /// read is ignored: the device keeps the key it has.
+    init?(_ c: KeyedDecodingContainer<JSONKey>) {
+        self.init(key: c.opt("discovery_key"), epoch: c.opt("discovery_epoch"))
     }
 }
 
@@ -339,9 +360,9 @@ public struct Welcome: Decodable, Sendable {
         public var version: String
         /// Agent versions, by agent.
         public var agents: [String: String]
-        /// The host's current discovery key (32 bytes), which the device keeps
-        /// (`PairedHost.update(from:)`). `nil` when absent or invalid.
-        public var discoveryKey: Data?
+        /// The host's current discovery key with its epoch, which the device keeps
+        /// (`PairedHost.update(discoveryKey:)`). `nil` when either is absent or invalid.
+        public var discoveryKey: DiscoveryKey?
         /// The Mac app's current push address for this device, sent until the device
         /// acknowledges it. `nil` when absent or malformed.
         public var push: Signed?
@@ -351,7 +372,7 @@ public struct Welcome: Decodable, Sendable {
             name = c.get("name", "")
             version = c.get("version", "")
             agents = c.get("agents", [:])
-            discoveryKey = DiscoveryKey.lenient(c.opt("discovery_key"))
+            discoveryKey = DiscoveryKey(c)
             push = c.opt("push")
         }
     }
@@ -578,6 +599,7 @@ struct PairResponse: Decodable, Sendable {
         var name: String
         var boxKey: String
         var discoveryKey: String?
+        var discoveryEpoch: UInt64?
         /// The Mac app's push address for the device; one that can't be read is left out.
         var push: Signed?
 
@@ -588,6 +610,7 @@ struct PairResponse: Decodable, Sendable {
             boxKey = try c.req("box_key")
             // A value of the wrong type fails the answer rather than reading as absent.
             discoveryKey = try c.decodeIfPresent(String.self, forKey: JSONKey("discovery_key"))
+            discoveryEpoch = try c.decodeIfPresent(UInt64.self, forKey: JSONKey("discovery_epoch"))
             push = c.opt("push")
         }
     }

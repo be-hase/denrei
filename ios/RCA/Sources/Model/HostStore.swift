@@ -35,10 +35,12 @@ struct HostStore {
 
     private static func account(_ id: KeyID) -> String { "host.\(id.text).locator" }
 
-    /// What finds and reaches a host: its discovery key and last address, and the Mac app's
-    /// push address for this device. With its revision.
+    /// What finds and reaches a host: its discovery key (with its epoch) and last address,
+    /// and the Mac app's push address for this device. With its revision.
     private struct Locator: Codable {
         var discoveryKey: Data?
+        /// 0 for a copy from before epochs were kept.
+        var discoveryEpoch: UInt64
         var lastAddress: String?
         var hostPush: Signed?
         var hostPushGone: Bool
@@ -47,6 +49,7 @@ struct HostStore {
 
         enum CodingKeys: String, CodingKey {
             case discoveryKey = "discovery_key"
+            case discoveryEpoch = "discovery_epoch"
             case lastAddress = "last_address"
             case hostPush = "host_push"
             case hostPushGone = "host_push_gone"
@@ -55,6 +58,7 @@ struct HostStore {
 
         init(_ host: PairedHost, revision: UInt64 = 0) {
             discoveryKey = host.discoveryKey
+            discoveryEpoch = host.discoveryEpoch
             lastAddress = host.lastAddress
             hostPush = host.hostPush
             hostPushGone = host.hostPushGone
@@ -64,6 +68,7 @@ struct HostStore {
         init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             discoveryKey = try c.decodeIfPresent(Data.self, forKey: .discoveryKey)
+            discoveryEpoch = try c.decodeIfPresent(UInt64.self, forKey: .discoveryEpoch) ?? 0
             lastAddress = try c.decodeIfPresent(String.self, forKey: .lastAddress)
             hostPush = try c.decodeIfPresent(Signed.self, forKey: .hostPush)
             hostPushGone = try c.decodeIfPresent(Bool.self, forKey: .hostPushGone) ?? false
@@ -73,6 +78,7 @@ struct HostStore {
         func encode(to encoder: any Encoder) throws {
             var c = encoder.container(keyedBy: CodingKeys.self)
             try c.encodeIfPresent(discoveryKey, forKey: .discoveryKey)
+            if discoveryKey != nil { try c.encode(discoveryEpoch, forKey: .discoveryEpoch) }
             try c.encodeIfPresent(lastAddress, forKey: .lastAddress)
             try c.encodeIfPresent(hostPush, forKey: .hostPush)
             if hostPushGone { try c.encode(true, forKey: .hostPushGone) }
@@ -82,22 +88,28 @@ struct HostStore {
         var isEmpty: Bool { discoveryKey == nil && lastAddress == nil && hostPush == nil }
 
         func sameAs(_ other: Locator) -> Bool {
-            discoveryKey == other.discoveryKey && lastAddress == other.lastAddress && hostPush == other.hostPush
+            discoveryKey == other.discoveryKey && discoveryEpoch == other.discoveryEpoch
+                && lastAddress == other.lastAddress && hostPush == other.hostPush
                 && hostPushGone == other.hostPushGone
         }
 
         func apply(to host: inout PairedHost) {
-            host.discoveryKey = discoveryKey
+            host.restore(discoveryKey: discoveryKey, epoch: discoveryEpoch)
             host.lastAddress = lastAddress
             host.restore(hostPush: hostPush, gone: hostPushGone)
         }
 
         static func strip(_ host: inout PairedHost) {
-            Locator(discoveryKey: nil, lastAddress: nil, hostPush: nil, hostPushGone: false, revision: 0).apply(to: &host)
+            Locator(discoveryKey: nil, discoveryEpoch: 0, lastAddress: nil, hostPush: nil, hostPushGone: false, revision: 0)
+                .apply(to: &host)
         }
 
-        init(discoveryKey: Data?, lastAddress: String?, hostPush: Signed?, hostPushGone: Bool, revision: UInt64) {
+        init(
+            discoveryKey: Data?, discoveryEpoch: UInt64, lastAddress: String?, hostPush: Signed?, hostPushGone: Bool,
+            revision: UInt64
+        ) {
             self.discoveryKey = discoveryKey
+            self.discoveryEpoch = discoveryEpoch
             self.lastAddress = lastAddress
             self.hostPush = hostPush
             self.hostPushGone = hostPushGone

@@ -52,7 +52,7 @@ The channel never passes through a server. Notifications and the actions taken o
 2. The app scans the QR code and checks that `host` matches `hk`. It looks for the pairing tag on the local network for 2 s, and connects there if it finds it. Otherwise, with `pa`, it sends a `pair.offer` through the gateway, signed with the pairing push key, and connects over the internet path. The offer carries the device's keys and an HMAC with `T`, which the daemon checks before it starts ICE ([05-protocol](05-protocol.md#signaling-messages)). On the new connection it runs the pairing handshake (below). The host key from the QR code is pinned, so nobody on the path can intercept.
 3. Inside the new channel, the device sends its name, model, signing and box public keys, its push addresses, and a proof of possession: `Sign(device_sign, "rca-pair/1" || TH3)`. The host checks that the signing key's id is the `device_id` the handshake used.
 4. The Mac shows the device name and a 6-word fingerprint of the handshake transcript, in the Mac app (or in the terminal for `rca pair`). The app shows the same words. The user compares them and confirms. Only then is the device added. The ticket is consumed either way. A newer ticket replaces the open one, and a pairing still running on the replaced one can't add its device.
-5. The app stores the host: id, pinned signing key, box key, name, discovery key and the Mac app's push address.
+5. The app stores the host: id, pinned signing key, box key, name, discovery key (with its epoch) and the Mac app's push address.
 
 Someone who sees the QR code and pairs first doesn't succeed without the confirmation, because the Mac shows *their* device name and fingerprint.
 

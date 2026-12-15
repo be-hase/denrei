@@ -54,7 +54,7 @@ final class FakeHosts: PushHosts {
 
     init() {
         let host = PairedHost(key: hostKey.publicKey, name: "mac", boxKey: hostBox.publicKey,
-                              discoveryKey: Data(repeating: 1, count: 32))
+                              discoveryKey: DiscoveryKey(key: Data(repeating: 1, count: 32), epoch: 1))
         let connection = HostConnection(host: host, keys: device.deviceKeys)
         connection.hostChanged = { [weak self] in self?.saved += 1 }
         hosts = [connection]
@@ -84,13 +84,15 @@ final class FakeHosts: PushHosts {
                                  gen: gen, expires: unixNow() + 86_400)
     }
 
-    /// A sealed `host.address` push from the host, as APNs delivers it.
-    func hostAddressPush(gen: UInt64, discoveryKey: Data) throws -> [AnyHashable: Any] {
-        let address = try macAddress(gen: gen)
+    /// A sealed `host.address` push from the host, as APNs delivers it: a new address of
+    /// generation `gen`, or `address`.
+    func hostAddressPush(gen: UInt64 = 0, address: Signed? = nil, discoveryKey: DiscoveryKey) throws -> [AnyHashable: Any] {
+        let address = try address ?? macAddress(gen: gen)
         let message: [String: JSONValue] = [
             "t": .string("host.address"), "id": .string(PushBody.randomID()), "expires": .integer(Int64(unixNow() + 300)),
             "push": .object(["body": .string(address.body), "sig": .string(address.sig)]),
-            "discovery_key": .string(Base64URL.encode(discoveryKey)),
+            "discovery_key": .string(Base64URL.encode(discoveryKey.key)),
+            "discovery_epoch": .integer(Int64(discoveryKey.epoch)),
         ]
         let sealed = try Sealed.seal(.push, hostID: connection.host.id, deviceID: device.deviceKeys.id, signer: hostKey,
                                      recipient: device.box.publicKey, payload: JSONEncoder().encode(message))
@@ -244,11 +246,12 @@ struct PushServiceTests {
         #expect(service.registration.issued[hosts.connection.id]?.pending == true)
         #expect(!fake.paths.contains("/v1/push"))
 
-        let key2 = Data(repeating: 2, count: 32)
+        let key2 = DiscoveryKey(key: Data(repeating: 2, count: 32), epoch: 2)
         let push = try hosts.hostAddressPush(gen: 1, discoveryKey: key2)
         let before = fake.paths.count
         #expect(await service.received(push) == .newData)
-        #expect(hosts.connection.host.hostPushGen == 1 && hosts.connection.host.discoveryKey == key2)
+        #expect(hosts.connection.host.hostPushGen == 1 && hosts.connection.host.discoveryKey == key2.key)
+        #expect(hosts.connection.host.discoveryEpoch == 2)
         #expect(hosts.saved == 1)
         let sent = fake.sent.withLock { Array($0[before...]) }
         #expect(sent.map(\.path) == ["/v1/push", "/v1/push"])
@@ -270,17 +273,45 @@ struct PushServiceTests {
         #expect(fake.paths.count == count)
     }
 
+    nonisolated static func key(_ byte: UInt8, _ epoch: UInt64) -> DiscoveryKey {
+        DiscoveryKey(key: Data(repeating: byte, count: 32), epoch: epoch)
+    }
+
     @Test func anOlderAddressDoesntRollTheDiscoveryKeyBack() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let hosts = FakeHosts()
         let (service, fake) = await bound(hosts)
-        let key3 = Data(repeating: 3, count: 32), key4 = Data(repeating: 4, count: 32)
-        #expect(await service.received(try hosts.hostAddressPush(gen: 2, discoveryKey: key3)) == .newData)
+        #expect(await service.received(try hosts.hostAddressPush(gen: 2, discoveryKey: Self.key(3, 3))) == .newData)
         let count = fake.paths.count
         // Delayed: an older address, with the key of its time.
-        #expect(await service.received(try hosts.hostAddressPush(gen: 1, discoveryKey: key4)) == .noData)
-        #expect(hosts.connection.host.discoveryKey == key3 && hosts.connection.host.hostPushGen == 2)
+        #expect(await service.received(try hosts.hostAddressPush(gen: 1, discoveryKey: Self.key(2, 2))) == .noData)
+        #expect(hosts.connection.host.discoveryKey == Self.key(3, 3).key && hosts.connection.host.hostPushGen == 2)
         #expect(fake.paths.count == count, "nothing to acknowledge")
+    }
+
+    @Test func aDelayedPushOfTheHeldAddressDoesntRollTheDiscoveryKeyBack() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let hosts = FakeHosts()
+        let (service, _) = await bound(hosts)
+        let address = try hosts.macAddress(gen: 2)
+        // The address came with key 2 over the channel; then the Mac replaced the key
+        // (another device was revoked), and the channel brought key 3 alone.
+        _ = hosts.connection.applyHostDetails(discoveryKey: Self.key(2, 2), push: address)
+        _ = hosts.connection.applyHostDetails(discoveryKey: Self.key(3, 3), push: nil)
+        // A push of that same address, sent before the key was replaced, arrives late.
+        #expect(await service.received(try hosts.hostAddressPush(address: address, discoveryKey: Self.key(2, 2))) == .newData)
+        #expect(hosts.connection.host.discoveryKey == Self.key(3, 3).key && hosts.connection.host.discoveryEpoch == 3)
+        #expect(hosts.connection.host.hostPushGen == 2)
+    }
+
+    @Test func aNewerKeyInAPushIsKeptWhateverItsAddress() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let hosts = FakeHosts()
+        let (service, _) = await bound(hosts)
+        #expect(await service.received(try hosts.hostAddressPush(gen: 3, discoveryKey: Self.key(2, 2))) == .newData)
+        // An older address with a newer key: the key is the host's, the address isn't kept.
+        #expect(await service.received(try hosts.hostAddressPush(gen: 1, discoveryKey: Self.key(4, 4))) == .newData)
+        #expect(hosts.connection.host.discoveryKey == Self.key(4, 4).key && hosts.connection.host.hostPushGen == 3)
     }
 
     @Test func anAnswerForAReplacedTokenIsIgnored() async throws {
@@ -338,8 +369,7 @@ struct PushServiceTests {
         let (service, fake) = await bound(hosts)
         try blockWrites("push.json")
         let before = fake.paths.count
-        #expect(await service.received(try hosts.hostAddressPush(gen: 1, discoveryKey: Data(repeating: 2, count: 32)))
-            == .newData)
+        #expect(await service.received(try hosts.hostAddressPush(gen: 1, discoveryKey: Self.key(2, 2))) == .newData)
         // The acknowledgement goes; this device's new address doesn't, nor is it kept.
         #expect(fake.paths.count == before + 1)
         #expect(try hosts.opened(fake.sent.withLock { $0.last! })["t"] == .string("address.ack"))
@@ -353,7 +383,7 @@ struct PushServiceTests {
         let hosts = FakeHosts()
         let (service, fake) = await bound(hosts)
         try blockWrites("push-seen.json")
-        let push = try hosts.hostAddressPush(gen: 1, discoveryKey: Data(repeating: 2, count: 32))
+        let push = try hosts.hostAddressPush(gen: 1, discoveryKey: Self.key(2, 2))
         let before = fake.paths.count
         #expect(await service.received(push) == .failed)
         #expect(hosts.connection.host.hostPush == nil && fake.paths.count == before, "not kept, not acknowledged")
@@ -366,41 +396,36 @@ struct PushServiceTests {
     @Test func aChannelMessageCantRollTheDiscoveryKeyBack() async throws {
         let hosts = FakeHosts()
         let connection = hosts.connection
-        let key1 = Data(repeating: 1, count: 32), key2 = Data(repeating: 2, count: 32), key3 = Data(repeating: 3, count: 32)
         // A newer address and its key came by push.
-        connection.updateHost { $0.update(hostAddress: try! hosts.macAddress(gen: 2), discoveryKey: key2,
-                                          device: hosts.device.signing.publicKey) != .ignored }
+        connection.updateHost {
+            $0.update(hostAddress: try! hosts.macAddress(gen: 2), discoveryKey: Self.key(2, 2),
+                      device: hosts.device.signing.publicKey).changed
+        }
         // A welcome written before it, with the older address and key.
-        let older = connection.applyHostDetails(discoveryKey: key1, push: try hosts.macAddress(gen: 1))
+        let older = connection.applyHostDetails(discoveryKey: Self.key(1, 1), push: try hosts.macAddress(gen: 1))
         #expect(older.0 == .ignored && !older.changed)
-        #expect(connection.host.discoveryKey == key2)
-        // Without an address, the key is the host's current one.
-        let current = connection.applyHostDetails(discoveryKey: key3, push: nil)
-        #expect(current.changed && connection.host.discoveryKey == key3)
-        // A newer address brings its key.
-        let newer = connection.applyHostDetails(discoveryKey: key1, push: try hosts.macAddress(gen: 3))
-        #expect(newer.0 == .new(gen: 3) && newer.changed && connection.host.discoveryKey == key1)
+        #expect(connection.host.discoveryKey == Self.key(2, 2).key)
+        // A key-only message from before it, read after (buffered, say): not kept either, and
+        // nothing is left to repair once the channel is lost.
+        let buffered = connection.applyHostDetails(discoveryKey: Self.key(1, 1), push: nil)
+        #expect(!buffered.changed && connection.host.discoveryKey == Self.key(2, 2).key)
+        // A newer key, alone or with an address of any generation, is kept.
+        let current = connection.applyHostDetails(discoveryKey: Self.key(3, 3), push: nil)
+        #expect(current.changed && connection.host.discoveryKey == Self.key(3, 3).key)
+        let newer = connection.applyHostDetails(discoveryKey: Self.key(1, 1), push: try hosts.macAddress(gen: 3))
+        #expect(newer.0 == .new(gen: 3) && newer.changed && connection.host.discoveryKey == Self.key(3, 3).key)
     }
 
-    @Test func theSameAddressOverTheChannelBringsBackItsKey() throws {
+    @Test func theSameAddressOverTheChannelKeepsTheNewestKey() throws {
         let hosts = FakeHosts()
         let connection = hosts.connection
-        let key1 = Data(repeating: 1, count: 32), key2 = Data(repeating: 2, count: 32)
         let address = try hosts.macAddress(gen: 2)
-        // The newer address and its key came by push.
-        connection.updateHost { $0.update(hostAddress: address, discoveryKey: key2,
-                                          device: hosts.device.signing.publicKey) != .ignored }
-        // A key-only host message written before it arrives late.
-        #expect(connection.applyHostDetails(discoveryKey: key1, push: nil).changed)
-        #expect(connection.host.discoveryKey == key1)
-        // Then the channel sends that same address, with its key.
-        let same = connection.applyHostDetails(discoveryKey: key2, push: address)
-        #expect(same.0 == .same(gen: 2) && same.changed)
-        #expect(connection.host.discoveryKey == key2)
-        // Another address of the same generation doesn't bring its key.
-        let other = try hosts.macAddress(gen: 2)
-        let notIt = connection.applyHostDetails(discoveryKey: key1, push: other)
-        #expect(notIt.0 == .same(gen: 2) && !notIt.changed && connection.host.discoveryKey == key2)
+        _ = connection.applyHostDetails(discoveryKey: Self.key(2, 2), push: address)
+        // The same address again, with the key of its issue, after the key was replaced.
+        _ = connection.applyHostDetails(discoveryKey: Self.key(3, 3), push: nil)
+        let same = connection.applyHostDetails(discoveryKey: Self.key(2, 2), push: address)
+        #expect(same.0 == .same(gen: 2) && !same.changed)
+        #expect(connection.host.discoveryKey == Self.key(3, 3).key && connection.host.discoveryEpoch == 3)
     }
 
     @Test func storedFilesLeaveBackupsAtStart() throws {
@@ -415,6 +440,21 @@ struct PushServiceTests {
         #expect(try reread.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
     }
 
+    @Test func ignoresPushesThatArentForIt() async {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var none = config
+        none.gateway = nil
+        let service = PushService(config: none, directory: directory)
+        #expect(await service.received(["aps": ["content-available": 1]]) == .noData)
+        // No gateway in this build: a challenge isn't answered.
+        #expect(await service.received(challenge()) == .noData)
+    }
+}
+
+/// Timing tests of `withDeadline`, one at a time: one holds the main actor, which would make
+/// another's timer late.
+@Suite(.serialized) @MainActor
+struct DeadlineTests {
     @Test func theDeadlineCountsFromTheStart() async {
         let clock = ContinuousClock()
         let start = clock.now
@@ -434,11 +474,22 @@ struct PushServiceTests {
         let start = clock.now
         let result = await withDeadline(.milliseconds(100), fallback: 0) {
             // Blocks a thread off the main actor, and can't be cancelled.
-            await Task.detached { usleep(2_000_000) }.value
+            await Task.detached { _ = usleep(2_000_000) }.value
             return 1
         }
         #expect(result == 0)
         #expect(clock.now - start < .seconds(1))
+    }
+
+    @Test func workThatEndsPastTheDeadlineGetsTheFallback() async {
+        let result = await withDeadline(.milliseconds(100), fallback: 0) {
+            // Holds the main actor past the deadline, and ends before the timer gets it.
+            let clock = ContinuousClock()
+            let end = clock.now + .milliseconds(300)
+            while clock.now < end {}
+            return 1
+        }
+        #expect(result == 0)
     }
 
     @Test func backgroundWorkHasADeadline() async {
@@ -450,15 +501,5 @@ struct PushServiceTests {
         }
         #expect(result == 0)
         #expect(clock.now - start < .seconds(5))
-    }
-
-    @Test func ignoresPushesThatArentForIt() async {
-        defer { try? FileManager.default.removeItem(at: directory) }
-        var none = config
-        none.gateway = nil
-        let service = PushService(config: none, directory: directory)
-        #expect(await service.received(["aps": ["content-available": 1]]) == .noData)
-        // No gateway in this build: a challenge isn't answered.
-        #expect(await service.received(challenge()) == .noData)
     }
 }

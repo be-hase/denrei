@@ -40,13 +40,14 @@ struct HostStoreTests {
     func host(key: UInt8, address: String? = "192.0.2.1:7400") -> PairedHost {
         PairedHost(
             key: P256.Signing.PrivateKey().publicKey, name: "mac", boxKey: P256.KeyAgreement.PrivateKey().publicKey,
-            discoveryKey: Data(repeating: key, count: 32), lastAddress: address)
+            discoveryKey: DiscoveryKey(key: Data(repeating: key, count: 32), epoch: UInt64(key)), lastAddress: address)
     }
 
     var fileHoldsALocator: Bool {
         get throws {
             let text = try String(contentsOf: url, encoding: .utf8)
-            return text.contains("discovery_key") || text.contains("last_address") || text.contains("host_push")
+            return text.contains("discovery_key") || text.contains("discovery_epoch") || text.contains("last_address")
+                || text.contains("host_push")
         }
     }
 
@@ -67,13 +68,32 @@ struct HostStoreTests {
         #expect(secrets.items.count == 1)
         let loaded = try #require(store.load().first)
         #expect(loaded.id == mac.id && loaded.discoveryKey == mac.discoveryKey && loaded.lastAddress == mac.lastAddress)
+        #expect(loaded.discoveryEpoch == 1)
+    }
+
+    @Test func aLocatorWithoutAnEpochReadsAsEpoch0() throws {
+        let mac = host(key: 1)
+        store.save([mac])
+        let account = "host.\(mac.id.text).locator"
+        let item = try #require(secrets.items[account])
+        var locator = try #require(try JSONSerialization.jsonObject(with: item) as? [String: Any])
+        #expect(locator["discovery_epoch"] as? Int == 1)
+        locator["discovery_epoch"] = nil
+        secrets.items[account] = try JSONSerialization.data(withJSONObject: locator)
+        var loaded = try #require(store.load().first)
+        #expect(loaded.discoveryKey == mac.discoveryKey && loaded.discoveryEpoch == 0)
+        // Any key from the host replaces it, and its epoch is stored.
+        let replaced = loaded.update(discoveryKey: DiscoveryKey(key: Data(repeating: 5, count: 32), epoch: 1))
+        #expect(replaced)
+        store.save([loaded])
+        #expect(try #require(store.load().first).discoveryEpoch == 1)
     }
 
     @Test func aLocatorTheKeychainRefusedWinsAtTheNextStart() throws {
         var mac = host(key: 1)
         store.save([mac])
         // The Mac's key changes and it moves, but the Keychain refuses the update.
-        mac.discoveryKey = Data(repeating: 2, count: 32)
+        _ = mac.update(discoveryKey: DiscoveryKey(key: Data(repeating: 2, count: 32), epoch: 2))
         mac.lastAddress = "192.0.2.9:7400"
         secrets.refusingWrites = true
         store.save([mac])
@@ -95,14 +115,14 @@ struct HostStoreTests {
         var mac = host(key: 1)
         store.save([mac])
         // The Keychain refuses a change: the file keeps it.
-        mac.discoveryKey = Data(repeating: 2, count: 32)
+        _ = mac.update(discoveryKey: DiscoveryKey(key: Data(repeating: 2, count: 32), epoch: 2))
         secrets.refusingWrites = true
         store.save([mac])
         // The next change reaches the Keychain, but the file isn't rewritten (the app is
         // killed in between, say): it still holds the older locator.
         secrets.refusingWrites = false
         let older = try Data(contentsOf: url)
-        mac.discoveryKey = Data(repeating: 3, count: 32)
+        _ = mac.update(discoveryKey: DiscoveryKey(key: Data(repeating: 3, count: 32), epoch: 3))
         mac.lastAddress = "192.0.2.9:7400"
         store.save([mac])
         try older.write(to: url)

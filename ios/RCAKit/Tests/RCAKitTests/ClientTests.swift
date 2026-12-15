@@ -310,11 +310,12 @@ import Testing
         let hostKey = P256.Signing.PrivateKey().publicKey
         let host = PairedHost(
             key: hostKey, name: "mac", boxKey: P256.KeyAgreement.PrivateKey().publicKey,
-            discoveryKey: Data(repeating: 9, count: 32), lastAddress: "[fe80::1%en0]:7400")
+            discoveryKey: DiscoveryKey(key: Data(repeating: 9, count: 32), epoch: 4), lastAddress: "[fe80::1%en0]:7400")
         let data = try JSONEncoder().encode(host)
         let h = try JSONDecoder().decode(PairedHost.self, from: data)
         #expect(h.id == host.id && h.id == KeyID(publicKey: hostKey))
         #expect(h.key.sec1 == hostKey.sec1 && h.name == "mac" && h.discoveryKey == host.discoveryKey)
+        #expect(h.discoveryEpoch == 4)
         #expect(h.lastAddress == "[fe80::1%en0]:7400")
         #expect(h.discoveryTags == LocalTags.discovery(key: Data(repeating: 9, count: 32)))
         let object = try JSONSerialization.jsonObject(with: data) as! [String: Any]
@@ -388,7 +389,7 @@ final class MemoryTransport: FrameTransport {
     var host: PairedHost {
         PairedHost(
             key: hostSigner.publicKey, name: "mac", boxKey: P256.KeyAgreement.PrivateKey().publicKey,
-            discoveryKey: Data(repeating: 1, count: 32))
+            discoveryKey: DiscoveryKey(key: Data(repeating: 1, count: 32), epoch: 1))
     }
 
     /// The daemon's side of the handshake, answering the device on `t`.
@@ -681,7 +682,7 @@ final class MemoryTransport: FrameTransport {
 
     @Test func aHostWithNothingToFindItByIsRefused() async throws {
         var host = host
-        host.discoveryKey = nil
+        host.restore(discoveryKey: nil, epoch: 0)
         await #expect(throws: ConnectionError.self) {
             try await ChannelSession.connect(to: host, keys: device.deviceKeys, hello: hello, browsing: .milliseconds(10))
         }
@@ -705,7 +706,8 @@ final class MemoryTransport: FrameTransport {
     }
 
     enum Answer: CaseIterable {
-        case confirmed, refused, otherBoxKey, shortDiscoveryKey, numericDiscoveryKey, noDiscoveryKey
+        case confirmed, refused, otherBoxKey, shortDiscoveryKey, numericDiscoveryKey, noDiscoveryKey, noEpoch, zeroEpoch,
+             textEpoch
     }
 
     @Test(arguments: Answer.allCases) func pairs(answer: Answer) async throws {
@@ -730,11 +732,14 @@ final class MemoryTransport: FrameTransport {
             Base64URL.decode(try #require(fields["proof"])), deviceID: keys.id, deviceKey: signKey, th3: channel.th3)
         #expect(try Base64URL.decode(try #require(fields["box_key"])) == keys.boxKey.x963Representation)
 
-        func paired(box: P256.KeyAgreement.PublicKey = boxKey, discovery: Any? = Base64URL.encode(discoveryKey)) -> [String: Any] {
+        func paired(
+            box: P256.KeyAgreement.PublicKey = boxKey, discovery: Any? = Base64URL.encode(discoveryKey), epoch: Any? = 3
+        ) -> [String: Any] {
             var host: [String: Any] = [
                 "id": link.hostID.text, "name": "mac", "box_key": Base64URL.encode(box.x963Representation),
             ]
             host["discovery_key"] = discovery
+            host["discovery_epoch"] = epoch
             return ["t": "paired", "ok": true, "host": host]
         }
         let response: [String: Any] = switch answer {
@@ -744,12 +749,16 @@ final class MemoryTransport: FrameTransport {
         case .shortDiscoveryKey: paired(discovery: Base64URL.encode(Data(count: 16)))
         case .numericDiscoveryKey: paired(discovery: 5)
         case .noDiscoveryKey: paired(discovery: nil)
+        case .noEpoch: paired(epoch: nil)
+        case .zeroEpoch: paired(epoch: 0)
+        case .textEpoch: paired(epoch: "3")
         }
         t.push(try channel.seal(JSONSerialization.data(withJSONObject: response)))
         switch answer {
         case .confirmed:
             let host = try await pairing.outcome()
             #expect(host.id == link.hostID && host.name == "mac" && host.discoveryKey == discoveryKey)
+            #expect(host.discoveryEpoch == 3)
             #expect(host.boxKey.x963Representation == boxKey.x963Representation)
         case .refused:
             await #expect(throws: ConnectionError.pairingRefused("not confirmed at the Mac")) { try await pairing.outcome() }
@@ -757,11 +766,11 @@ final class MemoryTransport: FrameTransport {
             await #expect(throws: ConnectionError.unexpected("the daemon answered with another box key")) {
                 try await pairing.outcome()
             }
-        case .shortDiscoveryKey, .noDiscoveryKey:
+        case .shortDiscoveryKey, .noDiscoveryKey, .noEpoch, .zeroEpoch:
             await #expect(throws: ConnectionError.unexpected("the daemon's discovery key is missing or invalid")) {
                 try await pairing.outcome()
             }
-        case .numericDiscoveryKey:
+        case .numericDiscoveryKey, .textEpoch:
             await #expect(throws: ConnectionError.unexpected("expected paired from the daemon")) {
                 try await pairing.outcome()
             }
@@ -771,26 +780,32 @@ final class MemoryTransport: FrameTransport {
     @Test func welcomeAndHostUpdateTheDiscoveryKey() throws {
         var host = host
         let key = Data(repeating: 8, count: 32)
-        func welcome(_ fields: String) throws -> Data? {
+        func welcome(_ fields: String) throws -> DiscoveryKey? {
             let json = #"{"t":"welcome","clock":1,"sessions":[],"host":{"name":"mac","version":"1""# + fields + "}}"
             guard case .welcome(let w) = try ServerMessage(json: Data(json.utf8)) else { throw RCAError.malformed("welcome") }
             return w.host.discoveryKey
         }
-        func update(_ fields: String) throws -> Data? {
+        func update(_ fields: String) throws -> DiscoveryKey? {
             guard case .host(let h) = try ServerMessage(json: Data((#"{"t":"host""# + fields + "}").utf8)) else {
                 throw RCAError.malformed("host")
             }
             return h.discoveryKey
         }
+        let text = Base64URL.encode(key)
         #expect(!host.update(discoveryKey: try welcome("")), "absent: kept")
-        #expect(!host.update(discoveryKey: try welcome(#","discovery_key":"AAAA""#)), "invalid: ignored")
-        #expect(host.update(discoveryKey: try welcome(#","discovery_key":"\#(Base64URL.encode(key))""#)))
-        #expect(host.discoveryKey == key)
-        #expect(!host.update(discoveryKey: try update(#","discovery_key":"\#(Base64URL.encode(key))""#)), "unchanged")
+        #expect(!host.update(discoveryKey: try welcome(#","discovery_key":"AAAA","discovery_epoch":2"#)), "invalid: ignored")
+        #expect(try welcome(#","discovery_key":"\#(text)""#) == nil, "without its epoch: ignored")
+        #expect(try welcome(#","discovery_key":"\#(text)","discovery_epoch":0"#) == nil, "epoch 0: ignored")
+        #expect(host.update(discoveryKey: try welcome(#","discovery_key":"\#(text)","discovery_epoch":2"#)))
+        #expect(host.discoveryKey == key && host.discoveryEpoch == 2)
+        #expect(!host.update(discoveryKey: try update(#","discovery_key":"\#(text)","discovery_epoch":2"#)), "unchanged")
         #expect(!host.update(discoveryKey: try update("")), "absent: unchanged")
         let next = Data(repeating: 9, count: 32)
-        #expect(host.update(discoveryKey: try update(#","discovery_key":"\#(Base64URL.encode(next))""#)))
-        #expect(host.discoveryKey == next)
+        let nextText = Base64URL.encode(next)
+        #expect(!host.update(discoveryKey: try update(#","discovery_key":"\#(nextText)","discovery_epoch":1"#)), "older: ignored")
+        #expect(host.discoveryKey == key)
+        #expect(host.update(discoveryKey: try update(#","discovery_key":"\#(nextText)","discovery_epoch":3"#)))
+        #expect(host.discoveryKey == next && host.discoveryEpoch == 3)
         guard case .caughtUp = try ServerMessage(json: Data(#"{"t":"caught_up"}"#.utf8)) else {
             Issue.record("caught_up"); return
         }

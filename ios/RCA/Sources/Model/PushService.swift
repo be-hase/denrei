@@ -79,7 +79,8 @@ protocol PushHosts: AnyObject {
 /// doesn't wait for a cancelled `work` to wind down (a request that ignores cancellation, say).
 /// It can't cut into a stretch of `work` that runs without suspending on the main actor:
 /// nothing else runs there meanwhile, the timer included. Those stretches are short here
-/// (sealing, JSON, small file writes); the waits are on the network, and they suspend.
+/// (sealing, JSON, small file writes); the waits are on the network, and they suspend. A
+/// `work` that ends after the deadline still gets `fallback`: the time is up either way.
 @MainActor
 func withDeadline<T: Sendable>(
     _ limit: Duration, fallback: T, _ work: @escaping @MainActor @Sendable () async -> T
@@ -89,7 +90,12 @@ func withDeadline<T: Sendable>(
     let race = DeadlineRace<T>()
     return await withCheckedContinuation { continuation in
         race.continuation = continuation
-        race.worker = Task { race.finish(await work()) }
+        race.worker = Task {
+            let value = await work()
+            // Read after the work: it may have held the main actor past the deadline, before
+            // the timer could run.
+            race.finish(ContinuousClock.now < deadline ? value : fallback)
+        }
         race.timer = Task {
             try? await Task.sleep(until: deadline, clock: .continuous)
             race.finish(fallback)
@@ -591,17 +597,16 @@ final class PushService {
         switch signal {
         case .hostAddress(let push, let discoveryKey)?:
             var update = AddressUpdate.ignored
+            var changed = false
             connection.updateHost { host in
-                // The key only with an address newer than the one held, or the same one.
-                let key = host.discoveryKey
-                update = host.update(hostAddress: push, discoveryKey: discoveryKey, device: keys.signer.publicKey)
-                if case .new = update { return true }
-                return host.discoveryKey != key
+                // The address by its generation, the key by its epoch.
+                (update, changed) = host.update(hostAddress: push, discoveryKey: discoveryKey, device: keys.signer.publicKey)
+                return changed
             }
             let gen: UInt64
             switch update {
             case .new(let g), .same(let g): gen = g
-            case .ignored: return .noData
+            case .ignored: return changed ? .newData : .noData
             }
             guard let quick else { return .newData }
             // The acknowledgement goes by push at once: a channel may take too long.

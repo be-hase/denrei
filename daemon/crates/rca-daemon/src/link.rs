@@ -248,9 +248,9 @@ impl PeerTask {
                 if e.active_device(&en.rec.id)
                     .is_some_and(|d| d.sign_key == en.rec.sign_key && d.added_at == en.rec.added_at)
                 {
-                    e.discovery_key()
+                    e.discovery()
                         .context("cannot read the discovery key")
-                        .map(|k| {
+                        .map(|(k, epoch)| {
                             // The Mac app's address for it, when there is a binding. The
                             // device's own are kept once the answer is written.
                             let now = crate::util::now_secs();
@@ -259,6 +259,7 @@ impl PeerTask {
                                 name: e.host_name().to_owned(),
                                 box_key: b64(&self.ctx.keys.box_public()),
                                 discovery_key: Some(b64(&k)),
+                                discovery_epoch: Some(epoch),
                                 push: e.host_address_for(&en.rec.id, now),
                             }
                         })

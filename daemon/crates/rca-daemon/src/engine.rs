@@ -2510,6 +2510,7 @@ impl Engine {
                 version: env!("CARGO_PKG_VERSION").to_owned(),
                 push: None,
                 discovery_key: None,
+                discovery_epoch: None,
             },
             clock: now_ms(),
             sessions,
@@ -2680,8 +2681,8 @@ mod devices;
 pub use devices::check_device_name;
 mod push;
 pub use push::{
-    DEVICE_SLOTS, HOST_ADDRESS_LIFETIME, HOST_SLOT, MAC_APP, MAX_SAFE_INTEGER, PendingAddress,
-    PushToken, StoredBinding, TokenApplied,
+    DEVICE_SLOTS, DiscoveryKey, HOST_ADDRESS_LIFETIME, HOST_SLOT, MAC_APP, MAX_SAFE_INTEGER,
+    PendingAddress, PushToken, StoredBinding, TokenApplied,
 };
 
 #[cfg(test)]

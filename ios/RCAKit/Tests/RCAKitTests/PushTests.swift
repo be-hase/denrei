@@ -304,8 +304,10 @@ func binding(owner: P256.Signing.PublicKey, token: String = String(repeating: "a
     let t0: UInt64 = 1_765_700_000
 
     func pairedHost() -> PairedHost {
-        PairedHost(key: hostKey.publicKey, name: "mac", boxKey: P256.KeyAgreement.PrivateKey().publicKey,
-                   discoveryKey: Data(repeating: 1, count: 32))
+        var host = PairedHost(key: hostKey.publicKey, name: "mac", boxKey: P256.KeyAgreement.PrivateKey().publicKey,
+                              discoveryKey: nil)
+        host.restore(discoveryKey: Data(repeating: 1, count: 32), epoch: 0)
+        return host
     }
 
     func hostAddress(gen: UInt64, sender: P256.Signing.PublicKey? = nil, app: String = "mac") throws -> Signed {
@@ -328,31 +330,60 @@ func binding(owner: P256.Signing.PublicKey, token: String = String(repeating: "a
         #expect(host.usableHostPush(device: device.publicKey, now: t0)?.body.gen == 6)
     }
 
-    @Test func aPushChangesTheDiscoveryKeyOnlyWithANewerAddress() throws {
+    @Test func theDiscoveryKeyGoesByItsEpochNotTheAddress() throws {
         var host = pairedHost()
-        let key2 = Data(repeating: 2, count: 32), key3 = Data(repeating: 3, count: 32)
-        let check1 = host.update(hostAddress: try hostAddress(gen: 5), discoveryKey: key2, device: device.publicKey, now: t0)
-        #expect(check1 == .new(gen: 5) && host.discoveryKey == key2)
-        // An older push, with the key of its time: neither rolls back.
-        let check2 = host.update(hostAddress: try hostAddress(gen: 4), discoveryKey: key3, device: device.publicKey, now: t0)
-        #expect(check2 == .ignored && host.discoveryKey == key2)
-        // Another address of the same generation: acknowledged, the key left alone.
-        let check3 = host.update(hostAddress: try hostAddress(gen: 5), discoveryKey: key3, device: device.publicKey, now: t0)
-        #expect(check3 == .same(gen: 5) && host.discoveryKey == key2)
-        // An address that isn't for this device carries no key either.
-        let other = P256.Signing.PrivateKey().publicKey
-        let check4 = host.update(
-            hostAddress: try hostAddress(gen: 9, sender: other), discoveryKey: key3, device: device.publicKey, now: t0)
-        #expect(check4 == .ignored && host.discoveryKey == key2)
-        let check5 = host.update(hostAddress: try hostAddress(gen: 6), discoveryKey: key3, device: device.publicKey, now: t0)
-        #expect(check5 == .new(gen: 6) && host.discoveryKey == key3)
-        // The very address held brings its key back; another one of its generation doesn't.
+        let key = { (byte: UInt8, epoch: UInt64) in DiscoveryKey(key: Data(repeating: byte, count: 32), epoch: epoch) }
+        // A key stored without an epoch reads as epoch 0: any key from the host replaces it.
+        #expect(host.discoveryEpoch == 0)
+        let check1 = host.update(hostAddress: try hostAddress(gen: 5), discoveryKey: key(2, 2), device: device.publicKey, now: t0)
+        #expect(check1 == (.new(gen: 5), true) && host.discoveryKey == key(2, 2).key && host.discoveryEpoch == 2)
+        // A newer address with an older key: the address is kept, the key isn't.
+        let check2 = host.update(hostAddress: try hostAddress(gen: 6), discoveryKey: key(1, 1), device: device.publicKey, now: t0)
+        #expect(check2 == (.new(gen: 6), true) && host.discoveryKey == key(2, 2).key)
+        // The very address held, with an older key: still not.
         let held = try #require(host.hostPush)
-        host.discoveryKey = key2
-        let check6 = host.update(hostAddress: held, discoveryKey: key3, device: device.publicKey, now: t0)
-        #expect(check6 == .same(gen: 6) && host.discoveryKey == key3)
-        let check7 = host.update(hostAddress: try hostAddress(gen: 6), discoveryKey: key2, device: device.publicKey, now: t0)
-        #expect(check7 == .same(gen: 6) && host.discoveryKey == key3)
+        let check3 = host.update(hostAddress: held, discoveryKey: key(1, 1), device: device.publicKey, now: t0)
+        #expect(check3 == (.same(gen: 6), false) && host.discoveryKey == key(2, 2).key)
+        // An older address with a newer key: the key is kept, the address isn't.
+        let check4 = host.update(hostAddress: try hostAddress(gen: 4), discoveryKey: key(3, 3), device: device.publicKey, now: t0)
+        #expect(check4 == (.ignored, true) && host.discoveryKey == key(3, 3).key && host.hostPushGen == 6)
+        // The same epoch is the same key: nothing changes.
+        let check5 = host.update(hostAddress: held, discoveryKey: key(4, 3), device: device.publicKey, now: t0)
+        #expect(check5 == (.same(gen: 6), false) && host.discoveryKey == key(3, 3).key)
+        // Without a key, only the address.
+        let check6 = host.update(hostAddress: try hostAddress(gen: 7), discoveryKey: nil, device: device.publicKey, now: t0)
+        #expect(check6 == (.new(gen: 7), true) && host.discoveryEpoch == 3)
+    }
+
+    @Test func aKeyOnlyMessageDoesntRollTheDiscoveryKeyBack() {
+        var host = pairedHost()
+        let key = { (byte: UInt8, epoch: UInt64) in DiscoveryKey(key: Data(repeating: byte, count: 32), epoch: epoch) }
+        let first = host.update(discoveryKey: key(5, 5))
+        #expect(first)
+        // A key-only message written before the key was replaced, read after.
+        let older = host.update(discoveryKey: key(4, 4))
+        #expect(!older)
+        let same = host.update(discoveryKey: key(5, 5))
+        #expect(!same, "the same one")
+        let none = host.update(discoveryKey: nil)
+        #expect(!none)
+        #expect(host.discoveryKey == key(5, 5).key && host.discoveryEpoch == 5)
+        let newer = host.update(discoveryKey: key(6, 6))
+        #expect(newer)
+        #expect(host.discoveryKey == key(6, 6).key && host.discoveryEpoch == 6)
+    }
+
+    @Test func theEpochIsStoredWithTheKey() throws {
+        var host = pairedHost()
+        _ = host.update(discoveryKey: DiscoveryKey(key: Data(repeating: 7, count: 32), epoch: 9))
+        let json = try JSONEncoder().encode(host)
+        let back = try JSONDecoder().decode(PairedHost.self, from: json)
+        #expect(back.discoveryKey == host.discoveryKey && back.discoveryEpoch == 9)
+        // One stored before epochs were kept: epoch 0.
+        var object = try #require(try JSONSerialization.jsonObject(with: json) as? [String: Any])
+        object["discovery_epoch"] = nil
+        let old = try JSONDecoder().decode(PairedHost.self, from: JSONSerialization.data(withJSONObject: object))
+        #expect(old.discoveryKey == host.discoveryKey && old.discoveryEpoch == 0)
     }
 
     @Test func thePairRequestCarriesTheDevicesAddresses() throws {
@@ -418,7 +449,7 @@ func binding(owner: P256.Signing.PublicKey, token: String = String(repeating: "a
 
     func pairedHost(app: String = "mac") throws -> PairedHost {
         var host = PairedHost(key: hostSign.publicKey, name: "mac", boxKey: hostBox.publicKey,
-                              discoveryKey: Data(repeating: 1, count: 32))
+                              discoveryKey: DiscoveryKey(key: Data(repeating: 1, count: 32), epoch: 1))
         let b = binding(owner: hostSign.publicKey, app: "mac", topic: "com.example.rca.mac", issued: t0)
         let a = try Address.issue(owner: hostSign, binding: b, sender: deviceKeys.signing.publicKey, purpose: .peer,
                                   gen: 2, expires: t0 + 30 * 86_400)
@@ -469,8 +500,10 @@ func binding(owner: P256.Signing.PublicKey, token: String = String(repeating: "a
         let json = Data(JSONText.object([
             ("t", .string("host.address")), ("id", .string(id)), ("expires", .uint(t0 + 480)),
             ("push", push.json), ("discovery_key", .string(Base64URL.encode(Data(repeating: 2, count: 32)))),
+            ("discovery_epoch", .uint(2)),
         ]).serialized.utf8)
-        let check16 = Signal.parse(json, now: t0, replay: &replay) == .hostAddress(push: push, discoveryKey: Data(repeating: 2, count: 32))
+        let check16 = Signal.parse(json, now: t0, replay: &replay)
+            == .hostAddress(push: push, discoveryKey: DiscoveryKey(key: Data(repeating: 2, count: 32), epoch: 2))
         #expect(check16)
         let check17 = Signal.parse(json, now: t0 + 1, replay: &replay) == nil
         #expect(check17, "replayed")
@@ -484,24 +517,30 @@ func binding(owner: P256.Signing.PublicKey, token: String = String(repeating: "a
         #expect(check20)
     }
 
-    @Test func aHostAddressNeedsItsDiscoveryKey() throws {
+    @Test func aHostAddressNeedsItsDiscoveryKeyAndEpoch() throws {
         let push = try #require(try pairedHost().hostPush)
-        for key: JSONText? in [nil, .string("short"), .uint(5)] {
+        let good = JSONText.string(Base64URL.encode(Data(repeating: 2, count: 32)))
+        let cases: [(JSONText?, JSONText?)] = [
+            (nil, .uint(1)), (.string("short"), .uint(1)), (.uint(5), .uint(1)),
+            (good, nil), (good, .uint(0)), (good, .string("1")), (good, .value(.number(1.5))), (good, .int(-1)),
+        ]
+        for (key, epoch) in cases {
             var replay = ReplayGuard()
             var fields: [(String, JSONText)] = [
                 ("t", .string("host.address")), ("id", .string(PushBody.randomID())), ("expires", .uint(t0 + 480)),
                 ("push", push.json),
             ]
             if let key { fields.append(("discovery_key", key)) }
+            if let epoch { fields.append(("discovery_epoch", epoch)) }
             let json = Data(JSONText.object(fields).serialized.utf8)
             let refused = Signal.parse(json, now: t0, replay: &replay) == nil
-            #expect(refused, "\(String(describing: key))")
+            #expect(refused, "\(String(describing: key)) \(String(describing: epoch))")
         }
         // Nor without the address.
         var replay = ReplayGuard()
         let json = Data(JSONText.object([
             ("t", .string("host.address")), ("id", .string(PushBody.randomID())), ("expires", .uint(t0 + 480)),
-            ("discovery_key", .string(Base64URL.encode(Data(repeating: 2, count: 32)))),
+            ("discovery_key", good), ("discovery_epoch", .uint(1)),
         ]).serialized.utf8)
         let refused = Signal.parse(json, now: t0, replay: &replay) == nil
         #expect(refused)

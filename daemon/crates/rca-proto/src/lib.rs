@@ -67,6 +67,9 @@ pub enum ServerMessage {
 pub struct HostUpdate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discovery_key: Option<String>,
+    /// The epoch of `discovery_key`, present with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discovery_epoch: Option<u64>,
     /// The Mac app's new push address for this device.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub push: Option<push::Signed>,
@@ -123,6 +126,10 @@ pub struct HostInfo {
     /// The current discovery key, base64url; for paired devices only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discovery_key: Option<String>,
+    /// The epoch of `discovery_key`, present with it: 1 for the first key, one more for each
+    /// that replaced it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discovery_epoch: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

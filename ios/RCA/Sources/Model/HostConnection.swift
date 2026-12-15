@@ -240,18 +240,12 @@ final class HostConnection: Identifiable {
 
     // MARK: Push addresses
 
-    /// Applies a discovery key and push address from the channel. With an address, the key
-    /// goes only with one that wins the generation check, or is the very address held (whose
-    /// key a delayed key-only message may have replaced): a message written before a newer
-    /// `host.address` push arrived can't roll the key back. Without one (the Mac app has no
-    /// binding, or the device acknowledged the address), the key is the host's current one.
-    /// True in `changed` if the host changed.
-    func applyHostDetails(discoveryKey: Data?, push: Signed?) -> (AddressUpdate, changed: Bool) {
-        guard let push else { return (.ignored, host.update(discoveryKey: discoveryKey)) }
-        let key = host.discoveryKey
-        let update = host.update(hostAddress: push, discoveryKey: discoveryKey, device: keys.signer.publicKey)
-        if case .new = update { return (update, true) }
-        return (update, host.discoveryKey != key)
+    /// Applies a discovery key and push address from the channel, each by its own rule: the
+    /// address by its generation, the key by its epoch. A message written before a newer key
+    /// or address arrived another way can't roll either back. True in `changed` if the host
+    /// changed.
+    func applyHostDetails(discoveryKey: DiscoveryKey?, push: Signed?) -> (AddressUpdate, changed: Bool) {
+        host.update(hostAddress: push, discoveryKey: discoveryKey, device: keys.signer.publicKey)
     }
 
     /// Changes the stored host (from a push), and stores it if `change` says it changed.

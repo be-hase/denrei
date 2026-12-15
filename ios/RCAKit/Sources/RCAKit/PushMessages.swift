@@ -94,8 +94,8 @@ public enum SealedPush {
 /// ahead).
 public enum Signal: Sendable, Equatable {
     /// `host.address`: the Mac app's new address for this device, and the discovery key it
-    /// was issued with.
-    case hostAddress(push: Signed, discoveryKey: Data)
+    /// was issued with, with its epoch.
+    case hostAddress(push: Signed, discoveryKey: DiscoveryKey)
     /// `address.ack`: the host acknowledges this device's address in `slot`.
     case addressAck(slot: String, gen: UInt64)
     /// A message this version doesn't act on.
@@ -110,8 +110,10 @@ public enum Signal: Sendable, Equatable {
         else { return nil }
         switch message.t {
         case "host.address":
-            // Both always come together: the address, and the key it was issued with.
-            guard let push = message.push, let key = DiscoveryKey.lenient(message.discoveryKey) else { return nil }
+            // All always come together: the address, and the key it was issued with and its
+            // epoch.
+            guard let push = message.push, let key = DiscoveryKey(key: message.discoveryKey, epoch: message.discoveryEpoch)
+            else { return nil }
             return .hostAddress(push: push, discoveryKey: key)
         case "address.ack":
             guard let slot = message.slot, let gen = message.gen else { return nil }
@@ -127,12 +129,14 @@ public enum Signal: Sendable, Equatable {
         let expires: UInt64?
         let push: Signed?
         let discoveryKey: String?
+        let discoveryEpoch: UInt64?
         let slot: String?
         let gen: UInt64?
 
         enum CodingKeys: String, CodingKey {
             case t, id, expires, push, slot, gen
             case discoveryKey = "discovery_key"
+            case discoveryEpoch = "discovery_epoch"
         }
 
         init(from decoder: any Decoder) throws {
@@ -142,6 +146,7 @@ public enum Signal: Sendable, Equatable {
             expires = try? c.decodeIfPresent(UInt64.self, forKey: .expires)
             push = try? c.decodeIfPresent(Signed.self, forKey: .push)
             discoveryKey = try? c.decodeIfPresent(String.self, forKey: .discoveryKey)
+            discoveryEpoch = try? c.decodeIfPresent(UInt64.self, forKey: .discoveryEpoch)
             slot = try? c.decodeIfPresent(String.self, forKey: .slot)
             gen = try? c.decodeIfPresent(UInt64.self, forKey: .gen)
         }
@@ -262,25 +267,17 @@ extension PairedHost {
         return address
     }
 
-    /// Keeps the Mac app's address from a `host.address` push, and the discovery key it was
-    /// issued with, together: the key only with an address that wins the generation check
-    /// (or is the very one held), so an older push can't roll the key back. The caller sees
-    /// a key change in `discoveryKey`.
+    /// Keeps the Mac app's address and the discovery key from a message that carries them
+    /// (`welcome`, `host` or a `host.address` push), each by its own rule: the address by its
+    /// `gen`, the key by its epoch. True in `changed` if the host changed.
     public mutating func update(
-        hostAddress signed: Signed?, discoveryKey key: Data?, device: P256.Signing.PublicKey, now: UInt64 = unixNow()
-    ) -> AddressUpdate {
+        hostAddress signed: Signed?, discoveryKey key: DiscoveryKey?, device: P256.Signing.PublicKey,
+        now: UInt64 = unixNow()
+    ) -> (AddressUpdate, changed: Bool) {
+        let keyChanged = update(discoveryKey: key)
         let result = update(hostPush: signed, device: device, now: now)
-        switch result {
-        case .new:
-            if let key { discoveryKey = key }
-        case .same:
-            // The very address held: its key is the right one, also after a key-only message
-            // written before it was issued replaced it.
-            if let key, signed == hostPush { discoveryKey = key }
-        case .ignored:
-            break
-        }
-        return result
+        if case .new = result { return (result, true) }
+        return (result, keyChanged)
     }
 
     /// The gateway answered `410` for the address with this `sig`: it isn't used again, and

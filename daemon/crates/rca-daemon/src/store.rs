@@ -14,6 +14,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0001_init.sql"),
     include_str!("../migrations/0002_devices.sql"),
     include_str!("../migrations/0003_push.sql"),
+    include_str!("../migrations/0004_discovery_epoch.sql"),
 ];
 
 /// A paired device.
@@ -40,6 +41,8 @@ pub struct HostAddressRec {
     pub binding_sig: String,
     pub discovery_key: String,
     pub acked_gen: u64,
+    /// The epoch of `discovery_key`; 0 for an address issued before epochs were kept.
+    pub discovery_epoch: u64,
 }
 
 /// One of a device's push addresses for this host.
@@ -424,10 +427,17 @@ impl Store {
         Ok(())
     }
 
+    /// Writes several `meta` values in one transaction.
+    pub fn set_metas(&mut self, meta: &[(&str, &str)]) -> rusqlite::Result<()> {
+        let tx = self.conn.transaction()?;
+        put_metas(&tx, meta)?;
+        tx.commit()
+    }
+
     pub fn host_addresses(&self) -> rusqlite::Result<Vec<HostAddressRec>> {
         let mut stmt = self.conn.prepare(
             "SELECT device_id, address, gen, issued_at, expires, binding_sig, discovery_key,
-               acked_gen FROM host_addresses",
+               acked_gen, discovery_epoch FROM host_addresses",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok(HostAddressRec {
@@ -439,6 +449,7 @@ impl Store {
                 binding_sig: r.get(5)?,
                 discovery_key: r.get(6)?,
                 acked_gen: r.get::<_, i64>(7)? as u64,
+                discovery_epoch: r.get::<_, i64>(8)? as u64,
             })
         })?;
         rows.collect()
@@ -456,10 +467,11 @@ impl Store {
         let tx = self.conn.transaction()?;
         tx.execute(
             "INSERT INTO host_addresses (device_id, address, gen, issued_at, expires, binding_sig,
-               discovery_key, acked_gen)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+               discovery_key, acked_gen, discovery_epoch)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
              ON CONFLICT(device_id) DO UPDATE SET address = ?2, gen = ?3, issued_at = ?4,
-               expires = ?5, binding_sig = ?6, discovery_key = ?7, acked_gen = ?8",
+               expires = ?5, binding_sig = ?6, discovery_key = ?7, acked_gen = ?8,
+               discovery_epoch = ?9",
             params![
                 a.device_id,
                 to_json(&a.address),
@@ -468,7 +480,8 @@ impl Store {
                 a.expires as i64,
                 a.binding_sig,
                 a.discovery_key,
-                a.acked_gen as i64
+                a.acked_gen as i64,
+                a.discovery_epoch as i64
             ],
         )?;
         tx.execute(
@@ -585,13 +598,12 @@ impl Store {
 
     /// Revokes a device: its record, the meta value replaced with it (the discovery key) and
     /// the end of its push state, in one transaction.
-    pub fn revoke_device(&mut self, d: &DeviceRec, key: &str, value: &str) -> rusqlite::Result<()> {
+    /// Writes a revoked device with the `meta` values that change with it, and forgets its
+    /// push state, in one transaction.
+    pub fn revoke_device(&mut self, d: &DeviceRec, meta: &[(&str, &str)]) -> rusqlite::Result<()> {
         let tx = self.conn.transaction()?;
         upsert_device(&tx, d)?;
-        tx.execute(
-            "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = ?2",
-            params![key, value],
-        )?;
+        put_metas(&tx, meta)?;
         forget_push_state(&tx, &d.id)?;
         tx.commit()
     }
@@ -644,6 +656,16 @@ fn upsert_device(tx: &rusqlite::Transaction<'_>, d: &DeviceRec) -> rusqlite::Res
            added_at = ?6, revoked_at = ?7, last_seen_at = ?8",
         params![d.id, d.name, d.model, d.sign_key, d.box_key, d.added_at, d.revoked_at, d.last_seen_at],
     )?;
+    Ok(())
+}
+
+fn put_metas(tx: &rusqlite::Transaction<'_>, meta: &[(&str, &str)]) -> rusqlite::Result<()> {
+    for (key, value) in meta {
+        tx.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = ?2",
+            params![key, value],
+        )?;
+    }
     Ok(())
 }
 
@@ -783,6 +805,35 @@ mod tests {
             transcript_path: Some("/t".into()),
             transcript_offset: 99,
         }
+    }
+
+    #[test]
+    fn an_address_kept_before_discovery_epochs_reads_as_epoch_0() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rca.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            for sql in &MIGRATIONS[..3] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.pragma_update(None, "user_version", 3).unwrap();
+            conn.execute(
+                "INSERT INTO host_addresses (device_id, address, gen, issued_at, expires,
+                   binding_sig, discovery_key) VALUES ('d', '{\"body\":\"b\",\"sig\":\"s\"}',
+                   4, 1, 2, 'bs', 'k')",
+                [],
+            )
+            .unwrap();
+        }
+        let mut store = Store::open(&path).unwrap();
+        let a = store.host_address("d").unwrap().unwrap();
+        assert_eq!((a.generation, a.discovery_epoch), (4, 0));
+        let a = HostAddressRec {
+            discovery_epoch: 3,
+            ..a
+        };
+        store.put_host_address(&a, "gen").unwrap();
+        assert_eq!(store.host_address("d").unwrap().unwrap().discovery_epoch, 3);
     }
 
     #[test]

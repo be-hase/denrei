@@ -358,6 +358,17 @@ class Device:
                 if seconds > QUIET:
                     return acks
 
+    def expect_host_address(self, seconds):
+        """The next `host.address` pushed to the device within `seconds`, taken in."""
+        end = time.time() + seconds
+        while True:
+            payload = self.gateway.take(self.token, max(0, end - time.time()))
+            assert payload is not None, f"no host.address pushed to {self.name}"
+            msg = self.receive(payload)
+            assert msg is not None, f"a push to {self.name} that doesn't check out"
+            if msg["t"] == "host.address":
+                return msg
+
     def expect_ack(self, what):
         acks = self.acks(20)
         assert acks, f"no acknowledgement by push after {what}"
@@ -499,6 +510,15 @@ def main(work):
         wait_log(mark, "ignored a sealed push from a device that isn't paired", "the revoked device's push")
         other.expect_no_ack("a revoked device's push")
         print("a revoked device's sealed push is ignored")
+
+        # The revocation replaced the discovery key: the device still paired gets it by push,
+        # with the next epoch, in a new address (sent once a channel had a minute to take it).
+        assert host["discovery_epoch"] == 1, host
+        msg = device.expect_host_address(90)
+        assert msg["discovery_epoch"] == 2 and msg["discovery_key"] != host["discovery_key"], msg
+        now = device.identity()["host"]
+        assert now["discovery_epoch"] == 2 and now["discovery_key"] == msg["discovery_key"], now
+        print("the device still paired got the new discovery key and its epoch by push")
         print("push e2e: ok")
     finally:
         gateway.close()

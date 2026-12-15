@@ -57,7 +57,7 @@ Daemon → device:
 {
   "t": "welcome",
   "host": {"name": "my-mac", "version": "0.1.0", "agents": {"claude": "2.1.346", "codex": "0.177.4"},
-           "push": {"body": "...", "sig": "..."}, "discovery_key": "<32 bytes, base64url>"},
+           "push": {"body": "...", "sig": "..."}, "discovery_key": "<32 bytes, base64url>", "discovery_epoch": 2},
   "clock": 1765700000456,
   "sessions": [ { "...": "session summary, see session.updated" } ],
   "gaps": {"claude:6f1e...": "truncated"}
@@ -65,10 +65,11 @@ Daemon → device:
 ```
 
 - The daemon computes the clock offset between the device and itself from `clock`, the receive time and the round trip. It uses the offset to correct `sent_at` of later commands for the staleness check ([03-session-lifecycle](03-session-lifecycle.md)).
-- `host.push` is the Mac app's current push address for this device (absent while the Mac app has no APNs token), renewed well before it expires. `host.discovery_key` is the current discovery key, which changes when a device is revoked ([04-transport](04-transport.md#discovery)). The device keeps the latest of each.
+- `host.push` is the Mac app's current push address for this device (absent while the Mac app has no APNs token), renewed well before it expires. `host.discovery_key` is the current discovery key, which changes when a device is revoked ([04-transport](04-transport.md#discovery)), and `host.discovery_epoch` its epoch. The device keeps the address with the highest `gen` and the key with the highest epoch.
 - After `welcome`, the daemon sends the events after each `resume` cursor, then live events. For a session the device has no cursor for (a new one, or a fresh install), `want.history` asks for up to that many of its latest events (at most 1000; 0, the default, sends none). If a cursor is older than the retained log, `gaps` says so, and the app shows "earlier history is no longer available".
 - Then the daemon sends `{"t": "caught_up"}`. Events before it are history: they fill the timeline but don't change a session's state, which `welcome` already gave. Events after it are live.
-- While the channel is open, `{"t": "host", "discovery_key": "...", "push": {...}}` carries host details that changed (absent fields are unchanged). The daemon sends it when the discovery key is replaced and when it issues a new push address for the device. A message with `push` always carries `discovery_key` too, the key the address was issued with, so acknowledging the address also confirms the key.
+- While the channel is open, `{"t": "host", "discovery_key": "...", "discovery_epoch": 2, "push": {...}}` carries host details that changed (absent fields are unchanged). The daemon sends it when the discovery key is replaced and when it issues a new push address for the device. A message with `push` always carries `discovery_key` too, the key the address was issued with.
+- **Discovery epochs.** The daemon counts its discovery keys: the first has epoch 1, and each key that replaces one (at a revocation) has the next. Every message that carries `discovery_key` (`welcome`, `host`, the `paired` answer, `host.address`) carries its `discovery_epoch` beside it. A device keeps a key only if its epoch is higher than the one it holds: an equal epoch is the same key, a lower one a key the host has since replaced. The key is never decided by the address it came with, so neither a delayed message nor a key-only one read after a newer one can bring an older key back. A key without a valid epoch (a positive integer) is ignored, as an invalid key is; in the `paired` answer, either missing fails the pairing. A key a device stored without an epoch counts as epoch 0.
 
 ### Pairing messages
 
@@ -93,10 +94,10 @@ The daemon checks that the id of `sign_key` is the `device_id` of the handshake 
 ```json
 {"t": "paired", "ok": true,
  "host": {"id": "<host_id>", "name": "my-mac", "box_key": "<base64url>",
-          "discovery_key": "<32 bytes, base64url>", "push": {"body": "...", "sig": "..."}}}
+          "discovery_key": "<32 bytes, base64url>", "discovery_epoch": 2, "push": {"body": "...", "sig": "..."}}}
 ```
 
-or `{"t": "paired", "ok": false, "message": "…"}`. `discovery_key` lets the device recognize the host on the local network ([04-transport](04-transport.md#discovery)). `push` is the Mac app's push address with the device's signing key as `sender`; it is absent when the Mac app isn't running or has no APNs token, and then arrives later over a channel or as a sealed push. The daemon answers `ok` only after the new device is stored, so the device can connect in device mode at once. Either way the daemon then closes the ticket, which ends the pairing connection. If the daemon cannot send the whole `ok` answer in time, it takes the enrollment back (the device's earlier record returns, or the new one is revoked); until the answer is written the new device can't connect and can't be revoked, and an enrollment left unanswered by a crash is taken back when the daemon starts (unless the device has connected since, which shows it got the answer). An enrollment that can't be taken back cuts the device off, and is taken back at the next pairing or start. Each enrollment of a device gets a later `added_at` than the one before, and a channel serves only the enrollment it was opened with. An answer that was sent but never read leaves the device paired at the Mac; pairing it again replaces the record, and `rca devices revoke` removes it. Enrollments run one at a time. Names are 1 to 64 characters without control characters.
+or `{"t": "paired", "ok": false, "message": "…"}`. `discovery_key` lets the device recognize the host on the local network ([04-transport](04-transport.md#discovery)); `discovery_epoch` is its epoch (above). `push` is the Mac app's push address with the device's signing key as `sender`; it is absent when the Mac app isn't running or has no APNs token, and then arrives later over a channel or as a sealed push. The daemon answers `ok` only after the new device is stored, so the device can connect in device mode at once. Either way the daemon then closes the ticket, which ends the pairing connection. If the daemon cannot send the whole `ok` answer in time, it takes the enrollment back (the device's earlier record returns, or the new one is revoked); until the answer is written the new device can't connect and can't be revoked, and an enrollment left unanswered by a crash is taken back when the daemon starts (unless the device has connected since, which shows it got the answer). An enrollment that can't be taken back cuts the device off, and is taken back at the next pairing or start. Each enrollment of a device gets a later `added_at` than the one before, and a channel serves only the enrollment it was opened with. An answer that was sent but never read leaves the device paired at the Mac; pairing it again replaces the record, and `rca devices revoke` removes it. Enrollments run one at a time. Names are 1 to 64 characters without control characters.
 
 ### Events (daemon → device)
 
@@ -159,7 +160,7 @@ Sealed messages that set up the internet path or carry push addresses, sent as `
 | `rtc.reject` | host → device | `attempt`, `code`: `busy` (too many attempts), `revoked`, `pairing_closed` |
 | `pair.offer` | device → host, during pairing | `attempt`, `ice`, `reply`, `ticket` (`SHA-256(T)`), `sign_key`, `box_key`, `proof`. Sent with the pairing address from the QR code |
 | `push.addresses` | device → host | The device's new push addresses |
-| `host.address` | host → device | `push`, the Mac app's new push address for this device, and `discovery_key`, the discovery key the address was issued with (always present) |
+| `host.address` | host → device | `push`, the Mac app's new push address for this device, and `discovery_key` and `discovery_epoch`, the discovery key the address was issued with and its epoch (always present) |
 | `address.ack` | both | `slot`, `gen`: acknowledges an address received as a push, one message per slot |
 
 `ice` is compact: `{"u": ufrag, "p": pwd, "fp": SHA-256 certificate fingerprint (32 bytes), "c": candidates}`. Each candidate is a string `"<foundation> <component> <priority> <ip> <port> <type> [<related ip> <related port>]"`, with `type` `host` or `srflx`, UDP only, at most 8, preferring the interfaces in use. Each side turns `ice` into an SDP for its WebRTC stack, with one data channel (`m=application`, SCTP port 5000). Binary values are base64url without padding.

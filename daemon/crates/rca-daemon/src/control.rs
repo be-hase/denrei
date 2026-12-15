@@ -28,8 +28,8 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::time::{sleep_until, timeout};
 
 use crate::engine::{
-    CloseReason, Delivery, DiffToken, Engine, HookCall, HookReply, PermWait, StopPoll, StopWait,
-    WaitSignal, permission_output,
+    CloseReason, Delivery, DiffToken, DiscoveryKey, Engine, HookCall, HookReply, PermWait,
+    StopPoll, StopWait, WaitSignal, permission_output,
 };
 use crate::keys::HostKeys;
 use crate::local::LocalHandle;
@@ -1020,16 +1020,31 @@ impl Client {
 fn host_details(
     e: &mut Engine,
     device_id: &str,
-) -> (Option<String>, Option<rca_proto::push::Signed>) {
+) -> (Option<DiscoveryKey>, Option<rca_proto::push::Signed>) {
     if let Some((push, key)) = e.host_address_with_key(device_id, crate::util::now_secs()) {
         return (Some(key), Some(push));
     }
-    match e.discovery_key() {
-        Ok(k) => (Some(rca_proto::ids::b64(&k)), None),
+    match e.discovery() {
+        Ok((k, epoch)) => (
+            Some(DiscoveryKey {
+                key: rca_proto::ids::b64(&k),
+                epoch,
+            }),
+            None,
+        ),
         Err(err) => {
             tracing::warn!(error = %err, "no discovery key");
             (None, None)
         }
+    }
+}
+
+/// A `host` update with the discovery key, its epoch beside it.
+fn host_update(key: Option<DiscoveryKey>, push: Option<rca_proto::push::Signed>) -> HostUpdate {
+    HostUpdate {
+        discovery_epoch: key.as_ref().map(|k| k.epoch),
+        discovery_key: key.map(|k| k.key),
+        push,
     }
 }
 
@@ -1059,7 +1074,7 @@ pub async fn serve_client<I: ClientIo>(
     let _guard = ClientGuard(engine.clone());
     let mut host_rx;
     // The host details this channel has: only changes are sent.
-    let mut sent_host: (Option<String>, Option<rca_proto::push::Signed>);
+    let mut sent_host: (Option<DiscoveryKey>, Option<rca_proto::push::Signed>);
     let (mut rx, welcome, bounds, mut cursors) = {
         let mut e = lock(&engine);
         // A device revoked since its handshake gets nothing, the new discovery key least of
@@ -1073,11 +1088,14 @@ pub async fn serve_client<I: ClientIo>(
         let (mut w, r, c) = e.welcome(&hello);
         if let Some(id) = &client.paired_id {
             let (key, push) = host_details(&mut e, id);
-            w.host.discovery_key = key;
+            w.host.discovery_epoch = key.as_ref().map(|k| k.epoch);
+            w.host.discovery_key = key.as_ref().map(|k| k.key.clone());
             // Sent until the device acknowledges it (address.ack).
-            w.host.push = push;
+            w.host.push = push.clone();
+            sent_host = (key, push);
+        } else {
+            sent_host = (None, None);
         }
-        sent_host = (w.host.discovery_key.clone(), w.host.push.clone());
         let bounds: Vec<(String, i64)> = r
             .into_iter()
             .map(|(sid, _)| {
@@ -1135,8 +1153,8 @@ pub async fn serve_client<I: ClientIo>(
                 };
                 if let Some((push, key)) = update {
                     sent_host = (Some(key.clone()), Some(push.clone()));
-                    // With its key: an acknowledgement of the address covers the key.
-                    let update = HostUpdate { discovery_key: Some(key), push: Some(push) };
+                    // With its key, as every message that carries the address.
+                    let update = host_update(Some(key), Some(push));
                     io.send(&ServerMessage::Host(update)).await?;
                 }
             }
@@ -1156,7 +1174,7 @@ pub async fn serve_client<I: ClientIo>(
                         now.0.clone().filter(|k| Some(k) != sent_host.0.as_ref())
                     };
                     sent_host = now;
-                    HostUpdate { discovery_key, push }
+                    host_update(discovery_key, push)
                 };
                 if update.discovery_key.is_some() || update.push.is_some() {
                     io.send(&ServerMessage::Host(update)).await?;

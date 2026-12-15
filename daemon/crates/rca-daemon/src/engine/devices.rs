@@ -10,6 +10,8 @@ use crate::store::DeviceRec;
 use crate::util::now_ms;
 
 const DISCOVERY_KEY: &str = "discovery_key";
+/// Counts the discovery keys: 1 for the first, one more for each that replaces it.
+const DISCOVERY_EPOCH: &str = "discovery_epoch";
 const LOCAL_PORT: &str = "local_port";
 /// A pairing whose answer isn't written yet: the device record and the one it replaced.
 pub(super) const PENDING_ENROLLMENT: &str = "pending_enrollment";
@@ -258,8 +260,12 @@ impl Engine {
         // key. The others get new addresses, which carry it.
         let mut key = [0u8; 32];
         OsRng.fill_bytes(&mut key);
+        let epoch = (self.stored_discovery_epoch()? + 1).to_string();
         self.store
-            .revoke_device(&d, DISCOVERY_KEY, &b64(&key))
+            .revoke_device(
+                &d,
+                &[(DISCOVERY_KEY, &b64(&key)), (DISCOVERY_EPOCH, &epoch)],
+            )
             .context("cannot revoke the device")?;
         self.revoked_devices.insert(d.id.clone());
         self.device_epoch += 1;
@@ -296,16 +302,29 @@ impl Engine {
 
     /// The secret behind the local discovery tags, created on first use.
     pub fn discovery_key(&mut self) -> anyhow::Result<[u8; 32]> {
+        Ok(self.discovery()?.0)
+    }
+
+    /// The discovery key with its epoch, which grows each time the key is replaced.
+    /// Messages carry the two together: a device keeps the key of the highest epoch.
+    pub fn discovery(&mut self) -> anyhow::Result<([u8; 32], u64)> {
         if let Some(v) = self.store.meta(DISCOVERY_KEY)?
             && let Ok(bytes) = unb64(&v)
             && let Ok(key) = <[u8; 32]>::try_from(bytes)
         {
-            return Ok(key);
+            return Ok((key, self.stored_discovery_epoch()?.max(1)));
         }
         self.rotate_discovery_key()
     }
 
-    /// Replaces the discovery key, so devices revoked so far can't recognize the host.
+    /// The stored epoch: 1 for a key kept before epochs were, 0 before any key.
+    fn stored_discovery_epoch(&self) -> anyhow::Result<u64> {
+        match self.store.meta(DISCOVERY_EPOCH)? {
+            Some(v) => v.parse().context("unreadable discovery epoch"),
+            None => Ok(u64::from(self.store.meta(DISCOVERY_KEY)?.is_some())),
+        }
+    }
+
     /// The TCP port the local path last listened on, to listen on it again.
     pub fn last_local_port(&self) -> Option<u16> {
         self.store.meta(LOCAL_PORT).ok().flatten()?.parse().ok()
@@ -317,11 +336,17 @@ impl Engine {
         }
     }
 
-    pub fn rotate_discovery_key(&mut self) -> anyhow::Result<[u8; 32]> {
+    /// Replaces the discovery key, with the next epoch, so devices revoked so far can't
+    /// recognize the host.
+    pub fn rotate_discovery_key(&mut self) -> anyhow::Result<([u8; 32], u64)> {
         let mut key = [0u8; 32];
         OsRng.fill_bytes(&mut key);
-        self.store.set_meta(DISCOVERY_KEY, &b64(&key))?;
-        Ok(key)
+        let epoch = self.stored_discovery_epoch()? + 1;
+        self.store.set_metas(&[
+            (DISCOVERY_KEY, &b64(&key)),
+            (DISCOVERY_EPOCH, &epoch.to_string()),
+        ])?;
+        Ok((key, epoch))
     }
 }
 
@@ -353,8 +378,9 @@ mod tests {
         let a = rec("phone");
         e.add_device(a.clone()).unwrap();
         assert!(e.add_device(rec("phone")).is_err(), "names are unique");
-        let key = e.discovery_key().unwrap();
-        assert_eq!(e.discovery_key().unwrap(), key, "kept");
+        let key = e.discovery().unwrap();
+        assert_eq!(key.1, 1, "the first key has epoch 1");
+        assert_eq!(e.discovery().unwrap(), key, "kept");
 
         e.rename_device("phone", "pad").unwrap();
         assert!(e.active_device(&a.id).is_some());
@@ -362,7 +388,9 @@ mod tests {
         assert!(e.active_device(&a.id).is_none());
         assert!(e.revoke_device("pad").is_err());
         assert!(e.device_revoked(&a.id));
-        assert_ne!(e.discovery_key().unwrap(), key, "replaced on revocation");
+        let new = e.discovery().unwrap();
+        assert_ne!(new.0, key.0, "replaced on revocation");
+        assert_eq!(new.1, 2, "with the next epoch");
     }
 
     #[test]

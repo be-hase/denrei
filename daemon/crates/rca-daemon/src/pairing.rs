@@ -248,6 +248,9 @@ pub struct PairedHost {
     /// The key behind the local discovery tags, base64url.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discovery_key: Option<String>,
+    /// The epoch of `discovery_key`, present with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discovery_epoch: Option<u64>,
     /// The Mac app's push address for the device, when the Mac app has a binding.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub push: Option<Signed>,
