@@ -91,7 +91,14 @@ pub fn unified(path: &str, old: &str, new: &str) -> String {
             similar::ChangeTag::Equal => {}
         }
     }
-    format!("{path}: +{add} -{del} (diff too large to show)")
+    format!("{path}: +{add} -{del} {TOO_LARGE}")
+}
+
+const TOO_LARGE: &str = "(diff too large to show)";
+
+/// Whether a diff is only the size summary [`unified`] gives for one too large to show.
+pub fn is_summary(diff: &str) -> bool {
+    !diff.contains('\n') && diff.ends_with(TOO_LARGE)
 }
 
 struct Edit {

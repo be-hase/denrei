@@ -1155,6 +1155,33 @@ fn a_stop_bound_to_a_turn_that_ended_leaves_the_queue() {
 }
 
 #[test]
+fn a_permission_request_read_while_a_newer_turn_began_is_left_to_the_pc() {
+    let mut e = engine();
+    let mut w = on_and_wait(&mut e);
+    deliver(&mut e, &mut w, "go");
+    let arrived = e.sessions[SID].rec.turn_gen;
+    hook(
+        &mut e,
+        "UserPromptSubmit",
+        json!({"prompt": "at the pc", "prompt_id": "p5"}),
+    );
+    let mut old = input(json!({"tool_name": "Bash", "tool_input": {"command": "ls"}}));
+    old.as_object_mut().unwrap().remove("prompt_id");
+    let reply = e.hook(HookCall {
+        agent: Agent::Claude,
+        event: "PermissionRequest".into(),
+        input: old,
+        diff: None,
+        diff_token: None,
+        sandbox: None,
+        transcript: None,
+        turn_gen: Some(arrived),
+    });
+    assert!(matches!(reply, HookReply::Done(None)));
+    assert!(e.sessions[SID].approvals.is_empty());
+}
+
+#[test]
 fn a_device_counts_as_shown_an_event_after_3_s_in_the_foreground() {
     let mut e = engine();
     let ch = e.channel_opened(Some("phone"));

@@ -581,13 +581,15 @@ fn compose(t: &Trigger, s: &AlertSession) -> (String, String) {
 pub(crate) fn content(t: &Trigger, s: &AlertSession, level: &str, step: u8) -> Value {
     let (title, body) = compose(t, s);
     let mut event = serde_json::to_value(&t.event).unwrap_or(Value::Null);
-    let mut complete = matches!(
-        t.event.body,
+    // A diff cut down to its size doesn't show what Allow would change.
+    let mut complete = match &t.event.body {
         EventBody::ApprovalRequested {
             displayable: true,
+            diff,
             ..
-        }
-    );
+        } => !diff.as_deref().is_some_and(crate::diff::is_summary),
+        _ => false,
+    };
     if let Some(o) = event.as_object_mut() {
         // Whatever an approval loses, Allow is no longer offered on the notification: what
         // it would allow isn't all shown.
@@ -801,18 +803,35 @@ const PRUNE_EVERY: u64 = HOUR;
 /// Follows the engine's events and sends the alerts they make, until the engine stops.
 pub(crate) async fn run(push: PushService) {
     let mut planner = Planner::default();
-    let (mut events, limit) = {
-        let e = push.engine();
+    let (mut events, limit, recovered) = {
+        let mut e = push.engine();
         for (sid, gen_) in e.turn_gens() {
             planner.track(&sid, gen_);
         }
         for (device, sid, n) in e.alerts_shown() {
             planner.shown(&device, &sid, n);
         }
-        (e.subscribe(), e.config().push.alerts_per_hour as usize)
+        let recovered = e.take_recovered_events();
+        (
+            e.subscribe(),
+            e.config().push.alerts_per_hour as usize,
+            recovered,
+        )
     };
     // Approvals resolved while the daemon was down, or before following started.
     withdraw_resolved(&push, &mut planner);
+    // Instructions found at a restart whose delivery is unknown.
+    for ev in recovered.iter().filter(|ev| {
+        matches!(
+            ev.body,
+            EventBody::PromptState {
+                state: PromptState::Unknown,
+                ..
+            }
+        )
+    }) {
+        observe(&push, &mut planner, ev);
+    }
     let mut pruned = push.now();
     loop {
         let next = planner
@@ -866,8 +885,12 @@ pub(crate) async fn run(push: PushService) {
             }
             // Kept before the push leaves, so a restart while it is under way still
             // withdraws it; put back if it doesn't leave.
-            if t.kind == AlertKind::Approval {
-                push.engine().set_alert_shown(&device_id, t.sid(), t.n());
+            // An approval whose withdrawal couldn't be kept isn't sent.
+            if t.kind == AlertKind::Approval
+                && !push.engine().set_alert_shown(&device_id, t.sid(), t.n())
+            {
+                planner.not_sent(&device_id, &t, now);
+                continue;
             }
             let outcome = push.send_alert(&device, &t).await;
             let now = push.now();

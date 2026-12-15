@@ -312,6 +312,8 @@ pub struct Engine {
     hook_transcript: Option<transcript::Reading>,
     /// The turn generation when the current hook arrived (`HookCall::turn_gen`).
     hook_turn_gen: Option<i64>,
+    /// Events made while recovering from a restart, before anything could follow them.
+    recovered: Vec<Event>,
     channels: notify::Channels,
     /// The last write to the database failed. Device commands are refused until a write
     /// succeeds again, so nothing is acknowledged that a restart would forget.
@@ -539,6 +541,7 @@ impl Engine {
             hook_sandbox: None,
             hook_transcript: None,
             hook_turn_gen: None,
+            recovered: Vec::new(),
             channels: notify::Channels::default(),
             store_failed: false,
             stopped: false,
@@ -656,6 +659,7 @@ impl Engine {
                 s.rec.turn = TurnState::Running;
             }
         }
+        self.recovered = self.pending_events.clone();
         self.commit();
         if self.store_failed {
             anyhow::bail!("cannot write the recovered state to the database");
@@ -1243,7 +1247,10 @@ impl Engine {
             }
         }
         self.hook_sandbox = sandbox;
-        if agent == Agent::Codex {
+        if agent == Agent::Codex
+            && !(matches!(event.as_str(), "UserPromptSubmit")
+                && self.is_older_codex_turn(&sid, &input))
+        {
             self.settle_sent(&sid, &event, &input);
         }
         match event.as_str() {
@@ -1623,21 +1630,35 @@ impl Engine {
         let (Some(s), Some(pid)) = (self.sessions.get(sid), prompt_id(input)) else {
             return false;
         };
-        let stale = s.rec.synced
-            && s.rec.turn_prompt_id.as_ref().is_some_and(|cur| {
-                *cur != pid
-                    && match turn_newer(cur, &pid) {
-                        // Codex turn ids tell which turn is older.
-                        Some(newer) => !newer,
-                        None => {
-                            s.rec.turn_origin == Some(Origin::Pc) && s.rec.turn != TurnState::Idle
-                        }
+        let stale = s.rec.turn_prompt_id.as_ref().is_some_and(|cur| {
+            *cur != pid
+                && match turn_newer(cur, &pid) {
+                    // Codex turn ids tell which turn is older, after a restart too.
+                    Some(newer) => !newer,
+                    None => {
+                        s.rec.synced
+                            && s.rec.turn_origin == Some(Origin::Pc)
+                            && s.rec.turn != TurnState::Idle
                     }
-            });
+                }
+        });
         if stale {
             tracing::debug!(sid, "ignored a hook from an earlier turn");
         }
         stale
+    }
+
+    /// Codex input of a turn older than the current one (its hook was handled late): it
+    /// starts nothing and settles nothing.
+    fn is_older_codex_turn(&self, sid: &str, input: &Value) -> bool {
+        let (Some(s), Some(pid)) = (self.sessions.get(sid), prompt_id(input)) else {
+            return false;
+        };
+        s.rec.agent == Agent::Codex
+            && s.rec
+                .turn_prompt_id
+                .as_ref()
+                .is_some_and(|cur| *cur != pid && turn_newer(cur, &pid) == Some(false))
     }
 
     /// A `Stop` handled after a newer turn began (it waited on the transcript read): it ends
@@ -1649,13 +1670,13 @@ impl Engine {
 
     /// Codex names the turn in every hook. A current hook (not stale) naming another turn
     /// than the one last seen belongs to a turn that started at the PC unseen (its input's
-    /// hook was missed).
+    /// hook was missed, or came while the daemon was down): what the earlier turn left,
+    /// a stop asked for it included, is over before the hook is handled.
     fn is_unseen_turn(&self, sid: &str, input: &Value) -> bool {
         let Some(s) = self.sessions.get(sid) else {
             return false;
         };
         s.rec.agent == Agent::Codex
-            && s.rec.synced
             && self.rc_is_on(sid)
             && matches!(
                 (prompt_id(input), s.rec.turn_prompt_id.as_ref()),
@@ -1711,6 +1732,10 @@ impl Engine {
             return None;
         }
         if dedup.is_some() && self.handled_commands.get(sid) == dedup.as_ref() {
+            return None;
+        }
+        if self.is_older_codex_turn(sid, input) {
+            tracing::debug!(sid, "ignored input of an earlier turn");
             return None;
         }
         let turn = self.sessions.get(sid)?.rec.turn;
@@ -1945,7 +1970,7 @@ impl Engine {
     }
 
     fn on_pre_tool(&mut self, sid: &str, input: &Value, diff: Option<String>) -> Option<Value> {
-        if self.is_stale_hook(sid, input) {
+        if self.is_stale_hook(sid, input) || self.stop_from_before(sid) {
             // A late hook of an earlier turn must not change the current one.
             return None;
         }
@@ -2071,7 +2096,8 @@ impl Engine {
         if !self.rc_is_on(sid) {
             return HookReply::Done(None);
         }
-        if self.is_stale_hook(sid, input) {
+        // Of an earlier turn (or read while a newer one began): left to the PC.
+        if self.is_stale_hook(sid, input) || self.stop_from_before(sid) {
             return HookReply::Done(None);
         }
         if self.drop_unsafe_codex(sid) {

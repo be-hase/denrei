@@ -495,3 +495,23 @@ fn an_approval_stays_complete_only_while_nothing_it_shows_is_dropped() {
     assert!(no_input["event"].get("session_rules").is_none());
     assert_eq!(no_input["complete"], false);
 }
+
+#[test]
+fn an_approval_whose_diff_is_only_its_size_is_not_complete() {
+    let mut p = Planner::default();
+    let mut ev = approval(7, 4);
+    if let EventBody::ApprovalRequested { diff, .. } = &mut ev.body {
+        *diff = Some(crate::diff::unified(
+            "/w/big.txt",
+            &"old line\n".repeat(40_000),
+            "new\n",
+        ));
+        assert!(crate::diff::is_summary(diff.as_deref().unwrap()));
+    }
+    let t = p.observe(&ev, true).unwrap();
+    assert_eq!(
+        content(&t, &session(), "time-sensitive", 0)["complete"],
+        false
+    );
+    assert!(!crate::diff::is_summary("--- a/x\n+++ b/x\n"));
+}

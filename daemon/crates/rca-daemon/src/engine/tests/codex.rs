@@ -1080,3 +1080,107 @@ fn an_interrupt_first_seen_of_a_newer_turn_ends_it() {
     assert_eq!(s.turn_prompt_id.as_deref(), Some(turn));
     assert_eq!(s.turn, TurnState::Idle);
 }
+
+/// A daemon whose session ran a device turn (the fixture's) and was stopping when it went
+/// down, back up on the same database.
+fn restarted_while_stopping(lab: &Lab, db: &std::path::Path) -> (Engine, i64) {
+    let gen_ = {
+        let mut e = Engine::new(Config::default(), Store::open(db).unwrap()).unwrap();
+        let mut w = lab.on_and_wait(&mut e);
+        lab.deliver(&mut e, &mut w, "go").unwrap();
+        lab.hook(&mut e, "pre_tool_use_bash");
+        let r = e.command(
+            "dev",
+            &cmd(CommandOp::TurnStop {
+                s: lab.sid.clone(),
+                generation: None,
+            }),
+        );
+        assert!(r.ok, "{r:?}");
+        e.sessions[&lab.sid].rec.turn_gen
+    };
+    let e = Engine::new(Config::default(), Store::open(db).unwrap()).unwrap();
+    assert_eq!(e.session(&lab.sid).unwrap().turn, TurnState::Stopping);
+    (e, gen_)
+}
+
+#[test]
+fn after_a_restart_a_newer_turns_first_tool_isnt_denied_by_the_earlier_stop() {
+    let lab = Lab::new();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut e, gen_) = restarted_while_stopping(&lab, &dir.path().join("rca.db"));
+    let out = done(lab.hook_with(
+        &mut e,
+        "pre_tool_use_bash",
+        json!({"turn_id": "01a27877-0000-7000-8000-000000000007"}),
+    ));
+    assert!(out.is_none(), "not denied: {out:?}");
+    let s = &e.sessions[&lab.sid].rec;
+    assert_eq!(s.turn, TurnState::Running);
+    assert!(s.turn_gen > gen_);
+}
+
+#[test]
+fn after_a_restart_turn_ids_still_tell_older_hooks_and_newer_interrupts() {
+    let lab = Lab::new();
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("rca.db");
+    let (mut e, gen_) = restarted_while_stopping(&lab, &db);
+    let current = e.sessions[&lab.sid].rec.turn_prompt_id.clone();
+    // A late hook of an older turn changes nothing.
+    lab.hook_with(
+        &mut e,
+        "post_tool_use_bash",
+        json!({"turn_id": "01a27870-0000-7000-8000-000000000009"}),
+    );
+    assert_eq!(e.sessions[&lab.sid].rec.turn_prompt_id, current);
+    assert_eq!(e.sessions[&lab.sid].rec.turn_gen, gen_);
+    // An interrupt of a newer turn is that turn's.
+    let turn = "01a27877-0000-7000-8000-000000000008";
+    lab.hook_with(&mut e, "interrupt", json!({"turn_id": turn}));
+    let s = &e.sessions[&lab.sid].rec;
+    assert!(s.turn_gen > gen_);
+    assert_eq!(s.turn_prompt_id.as_deref(), Some(turn));
+    assert_eq!(s.turn, TurnState::Idle);
+}
+
+#[test]
+fn input_of_an_older_turn_handled_late_starts_and_settles_nothing() {
+    let lab = Lab::new();
+    let mut e = engine();
+    let mut events = e.subscribe();
+    let mut w = lab.on_and_wait(&mut e);
+    lab.deliver(&mut e, &mut w, "go on").unwrap();
+    let gen_ = e.sessions[&lab.sid].rec.turn_gen;
+    drain(&mut events);
+    lab.hook_with(
+        &mut e,
+        "user_prompt_submit_on",
+        json!({"prompt": "older", "turn_id": "01a27870-0000-7000-8000-000000000009"}),
+    );
+    assert_eq!(prompt_states(&drain(&mut events)), vec![]);
+    assert_eq!(e.sessions[&lab.sid].rec.turn_gen, gen_);
+    assert!(e.sessions[&lab.sid].sent.is_some(), "still sent");
+}
+
+#[test]
+fn a_delivery_left_unknown_at_a_restart_is_kept_for_alerts() {
+    let lab = Lab::new();
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("rca.db");
+    {
+        let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+        let mut w = lab.on_and_wait(&mut e);
+        lab.deliver(&mut e, &mut w, "go on").unwrap();
+    }
+    let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+    let recovered = e.take_recovered_events();
+    assert!(recovered.iter().any(|ev| matches!(
+        ev.body,
+        EventBody::PromptState {
+            state: PromptState::Unknown,
+            ..
+        }
+    )));
+    assert!(e.take_recovered_events().is_empty(), "once");
+}

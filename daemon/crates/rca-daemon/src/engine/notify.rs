@@ -355,10 +355,20 @@ impl Engine {
     }
 
     /// Keeps (`Some`) or forgets the approval alert shown on a device, for its withdrawal.
-    pub fn set_alert_shown(&mut self, device: &str, sid: &str, n: Option<i64>) {
-        if let Err(e) = self.store.set_alert_shown(device, sid, n) {
-            tracing::warn!(error = %e, "keeping an approval alert shown failed");
+    /// False if that couldn't be stored.
+    pub fn set_alert_shown(&mut self, device: &str, sid: &str, n: Option<i64>) -> bool {
+        match self.store.set_alert_shown(device, sid, n) {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::warn!(error = %e, "keeping an approval alert shown failed");
+                false
+            }
         }
+    }
+
+    /// The events made while recovering from a restart, once.
+    pub fn take_recovered_events(&mut self) -> Vec<rca_proto::Event> {
+        std::mem::take(&mut self.recovered)
     }
 
     /// The `approval.resolved` event of approval `n`, from the event log.
