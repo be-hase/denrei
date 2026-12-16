@@ -1848,6 +1848,12 @@ pub(crate) mod tests {
                 let f = phone.conn.frame().await.expect("a record");
                 assert_eq!(phone.channel.open(&f).unwrap().as_deref(), Some(&b""[..]));
             }
+            // Kept alive.
+            tokio::time::pause();
+            tokio::time::advance(KEEPALIVE).await;
+            let f = phone.conn.frame().await.expect("a keepalive");
+            assert_eq!(phone.channel.open(&f).unwrap().as_deref(), Some(&b""[..]));
+            tokio::time::resume();
             assert!(held.waiting());
             // The channel moves to another connection, and goes on there.
             tool_use(&fx, n as u32 + 1);
