@@ -56,6 +56,35 @@ pub struct Attach {
     pub generation: u64,
 }
 
+/// What a resumption taken up too late leaves: see [`Channels::late`].
+#[derive(Debug, PartialEq, Eq)]
+pub enum Late {
+    Superseded,
+    Waiting(Instant),
+}
+
+/// Channel `id` is without a transport since `since`. When its device now has more than
+/// [`MAX_DETACHED`] channels without one, the one that lost it first ends.
+fn park(r: &mut Registry, id: &[u8; 16], since: Instant) {
+    let Some(e) = r.by_id.get_mut(id) else {
+        return;
+    };
+    e.detached_at = Some(since);
+    let device = e.device.clone();
+    let mut waiting: Vec<([u8; 16], Instant)> = r
+        .by_id
+        .iter()
+        .filter(|(_, e)| e.device == device)
+        .filter_map(|(k, e)| e.detached_at.map(|t| (*k, t)))
+        .collect();
+    if waiting.len() > MAX_DETACHED {
+        waiting.sort_by_key(|(_, t)| *t);
+        for (k, _) in waiting.iter().take(waiting.len() - MAX_DETACHED) {
+            r.by_id.remove(k);
+        }
+    }
+}
+
 /// The kept channels of the daemon.
 #[derive(Clone, Default)]
 pub struct Channels(Arc<Mutex<Registry>>);
@@ -85,6 +114,14 @@ struct Entry {
     committed: u64,
     /// Dropped with the entry: the channel's end.
     _alive: watch::Sender<()>,
+}
+
+impl Entry {
+    /// Since when it has had no transport, counting the time before a resumption that is
+    /// on its way.
+    fn waiting_since(&self) -> Option<Instant> {
+        self.detached_at.or(self.detached_before)
+    }
 }
 
 /// What a channel's task holds to be resumed, and to learn its end.
@@ -169,7 +206,9 @@ impl Channels {
             r.by_id.remove(id);
             return None;
         }
-        if e.detached_at.is_some_and(|t| t.elapsed() > RESUME_WINDOW) {
+        if e.waiting_since()
+            .is_some_and(|t| t.elapsed() > RESUME_WINDOW)
+        {
             return None;
         }
         e.generation += 1;
@@ -198,7 +237,8 @@ impl Channels {
             || e.device != enrollment.device
             || e.sign_key != enrollment.sign_key
             || e.added_at != enrollment.added_at
-            || e.detached_at.is_some_and(|t| t.elapsed() > RESUME_WINDOW)
+            || e.waiting_since()
+                .is_some_and(|t| t.elapsed() > RESUME_WINDOW)
         {
             return Err(attach);
         }
@@ -235,24 +275,23 @@ impl Channels {
     }
 
     /// Channel `id`'s task took up resumption `generation` after its deadline: the device
-    /// gave that transport up, and the channel waits for another resumption, without a
-    /// transport since it lost the one it had (now, if `had_transport`), or since before
-    /// the resumption. Returns that time, or `None` if the channel was ended meanwhile.
-    pub fn late(&self, id: &[u8; 16], generation: u64, had_transport: bool) -> Option<Instant> {
+    /// gave that transport up. Unless a later resumption is on its way (`Late::Superseded`:
+    /// the task keeps its transport and takes that one next), the channel waits for
+    /// another, without a transport since it lost the one it had (now, if `had_transport`)
+    /// or since before the resumption. `None` if the channel was ended meanwhile.
+    pub fn late(&self, id: &[u8; 16], generation: u64, had_transport: bool) -> Option<Late> {
         let mut r = self.lock();
         let e = r.by_id.get_mut(id)?;
         if generation < e.committed {
-            // A later resumption is on its way: the task takes that one next.
-            return Some(Instant::now());
+            return Some(Late::Superseded);
         }
         e.adopting = false;
         let since = match e.detached_before.take() {
             Some(t) if !had_transport => t,
             _ => Instant::now(),
         };
-        drop(r);
-        self.park(id, since);
-        Some(since)
+        park(&mut r, id, since);
+        r.by_id.contains_key(id).then_some(Late::Waiting(since))
     }
 
     /// Channel `id` lost its transport. When the device now has more than
@@ -266,32 +305,8 @@ impl Channels {
         if e.adopting {
             return false;
         }
-        drop(r);
-        self.park(id, Instant::now());
+        park(&mut r, id, Instant::now());
         true
-    }
-
-    /// Channel `id` is without a transport since `since`. When the device now has more than
-    /// [`MAX_DETACHED`] channels without one, the one that lost it first ends.
-    fn park(&self, id: &[u8; 16], since: Instant) {
-        let mut r = self.lock();
-        let Some(e) = r.by_id.get_mut(id) else {
-            return;
-        };
-        e.detached_at = Some(since);
-        let device = e.device.clone();
-        let mut waiting: Vec<([u8; 16], Instant)> = r
-            .by_id
-            .iter()
-            .filter(|(_, e)| e.device == device)
-            .filter_map(|(k, e)| e.detached_at.map(|t| (*k, t)))
-            .collect();
-        if waiting.len() > MAX_DETACHED {
-            waiting.sort_by_key(|(_, t)| *t);
-            for (k, _) in waiting.iter().take(waiting.len() - MAX_DETACHED) {
-                r.by_id.remove(k);
-            }
-        }
     }
 
     /// Channel `id`'s window passed: it ends, unless a resumption moved it meanwhile.
@@ -403,7 +418,9 @@ pub(crate) mod tests {
                 .is_ok()
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
-        let since = channels.late(&[1; 16], g, false).unwrap();
+        let Some(Late::Waiting(since)) = channels.late(&[1; 16], g, false) else {
+            panic!("waiting");
+        };
         assert!(
             before <= since && since <= after,
             "the time it lost its transport"
@@ -417,7 +434,7 @@ pub(crate) mod tests {
                 .is_ok()
         );
         let now = Instant::now();
-        assert!(channels.late(&[1; 16], g, true).unwrap() >= now);
+        assert!(matches!(channels.late(&[1; 16], g, true), Some(Late::Waiting(t)) if t >= now));
     }
 
     #[tokio::test]

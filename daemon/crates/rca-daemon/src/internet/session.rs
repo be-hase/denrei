@@ -128,8 +128,13 @@ async fn queue(
     id: AttemptId,
     frame: Vec<u8>,
     by: Instant,
+    moved: &Moved,
 ) -> anyhow::Result<()> {
     loop {
+        // A frame for a channel that moved away isn't sent any more.
+        if moved.is_set() {
+            return Ok(());
+        }
         match rtc.send(id, frame.clone()) {
             Ok(()) => return Ok(()),
             Err(rca_rtc::Error::Busy) if Instant::now() < by => {
@@ -161,7 +166,7 @@ async fn write_frames(
                 if moved.is_set() {
                     break;
                 }
-                queue(rtc, id, frame, by).await?;
+                queue(rtc, id, frame, by, &moved).await?;
                 queued += 1;
             }
             Out::Commit {
@@ -180,7 +185,7 @@ async fn write_frames(
                 timeout_at(deadline, room)
                     .await
                     .context("a final answer stalled")??;
-                queue(rtc, id, frame, deadline).await?;
+                queue(rtc, id, frame, deadline, &moved).await?;
                 queued += 1;
                 timeout_at(deadline, written_up_to(&mut written, queued))
                     .await

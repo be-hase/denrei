@@ -19,7 +19,7 @@ use rca_proto::{ProtoError, ServerMessage, fingerprint};
 use tokio::sync::{OwnedSemaphorePermit, mpsc, oneshot, watch};
 use tokio::time::{Instant, timeout, timeout_at};
 
-use crate::channels::{Attach, Channels, Enrollment, Membership, Moved, RESUME_WINDOW};
+use crate::channels::{Attach, Channels, Enrollment, Late, Membership, Moved, RESUME_WINDOW};
 use crate::control::{Client, ClientIo, SharedEngine, serve_client};
 use crate::engine::check_device_name;
 use crate::keys::HostKeys;
@@ -986,17 +986,28 @@ impl ChannelIo {
         tracing::debug!("a resumption was taken up too late");
         let generation = a.generation;
         drop(a);
-        let had = self.link.take().inspect(|old| old.moved.set()).is_some();
+        let since = match &self.member {
+            Some(m) => {
+                let had = self.link.is_some();
+                match m
+                    .membership
+                    .channels
+                    .late(&m.membership.id, generation, had)
+                {
+                    None => bail!("the channel was ended"),
+                    // A later resumption is on its way, and is taken next.
+                    Some(Late::Superseded) => return Ok(()),
+                    Some(Late::Waiting(since)) => since,
+                }
+            }
+            None => Instant::now(),
+        };
+        if let Some(old) = self.link.take() {
+            old.moved.set();
+        }
         self.backlog.clear();
         self.ack_due = None;
         if let Some(m) = &mut self.member {
-            let Some(since) = m
-                .membership
-                .channels
-                .late(&m.membership.id, generation, had)
-            else {
-                bail!("the channel was ended");
-            };
             m.detached_at = Some(since);
             if let Some(c) = m.engine_channel {
                 lock(&m.engine).channel_attached(c, false);
