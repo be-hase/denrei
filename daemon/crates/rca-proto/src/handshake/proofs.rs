@@ -21,22 +21,31 @@ fn unused<T>() -> T {
 }
 
 /// What the stubs were asked and answered, for a proof to assert: the checks that said yes
-/// (a bit for each), whether one said no, the id computed, the one record sealed or opened
-/// (its seq, and what came out), and what was released.
+/// (a bit for each), whether one said no, the signature or tag checked last, the id
+/// computed, the one record sealed or opened (its seq, what went in and what came out),
+/// the reason of an abort, and what was released. Slices are told by their place.
 struct Asked {
     yes: u8,
     no: bool,
+    checked: (*const u8, usize),
     id: Option<Id>,
     sealed: Option<(u64, [u8; 18])>,
-    opened: Option<(u64, [u8; 2])>,
+    opened: Option<(u64, (*const u8, usize), [u8; 2])>,
+    reason: Option<(*const u8, usize)>,
     released: Option<u64>,
+}
+
+fn place(b: &[u8]) -> (*const u8, usize) {
+    (b.as_ptr(), b.len())
 }
 static mut ASKED: Asked = Asked {
     yes: 0,
     no: false,
+    checked: (std::ptr::null(), 0),
     id: None,
     sealed: None,
     opened: None,
+    reason: None,
     released: None,
 };
 const SIGNATURE: u8 = 1;
@@ -48,8 +57,9 @@ fn asked() -> &'static mut Asked {
     unsafe { &mut *std::ptr::addr_of_mut!(ASKED) }
 }
 
-/// A check's answer, whatever it is, remembered.
-fn answer(check: u8) -> bool {
+/// The answer of a check of `what`, whatever it is, remembered.
+fn answer(check: u8, what: &[u8]) -> bool {
+    asked().checked = place(what);
     let yes = kani::any();
     if yes {
         asked().yes |= check;
@@ -59,9 +69,9 @@ fn answer(check: u8) -> bool {
     yes
 }
 
-/// Whether `checks`, and only they, were asked, and said yes.
-fn passed(checks: u8) -> bool {
-    asked().yes == checks && !asked().no
+/// Whether `check` was asked about `what`, and said yes, and nothing said no.
+fn passed(check: u8, what: &[u8]) -> bool {
+    asked().yes == check && !asked().no && asked().checked == place(what)
 }
 
 fn stub_sha256(_: &[&[u8]]) -> [u8; 32] {
@@ -71,19 +81,19 @@ fn stub_tag(_: &[u8; 32], _: &[&[u8]]) -> [u8; 32] {
     kani::any()
 }
 fn stub_tag_ok(_: &[u8; 32], _: &[&[u8]], tag: &[u8]) -> bool {
-    tag.len() == 32 && answer(TAG)
+    tag.len() == 32 && answer(TAG, tag)
 }
 fn stub_ticket_mac(_: &[u8; 32], _: &[u8; 32]) -> [u8; 32] {
     kani::any()
 }
 fn stub_ticket_mac_ok(_: &[u8; 32], _: &[u8; 32], proof: &[u8]) -> bool {
-    proof.len() == 32 && answer(TICKET)
+    proof.len() == 32 && answer(TICKET, proof)
 }
 fn stub_sign(_: &SigningKey, _: &[u8]) -> [u8; 64] {
     kani::any()
 }
 fn stub_verify(_: &VerifyingKey, _: &[u8], sig: &[u8]) -> Result<(), ProtoError> {
-    if sig.len() == 64 && answer(SIGNATURE) {
+    if sig.len() == 64 && answer(SIGNATURE, sig) {
         Ok(())
     } else {
         Err(ProtoError::BadSignature)
@@ -115,22 +125,36 @@ fn stub_ecdh(_: &SecretKey, peer: &[u8]) -> Result<[u8; 32], ProtoError> {
 /// otherwise anything.
 fn stub_aead_seal(_: &Aes256Gcm, seq: u64, _: &[u8], msg: &[u8]) -> Result<Vec<u8>, ProtoError> {
     assert!(asked().sealed.is_none(), "one record, sealed once");
-    if kani::any() {
-        return Err(ProtoError::Crypto);
-    }
     let ct: [u8; 18] = kani::any();
     asked().sealed = Some((seq, ct));
-    Ok(ct[..msg.len() + 16].to_vec())
+    if works() {
+        Ok(ct[..msg.len() + 16].to_vec())
+    } else {
+        Err(ProtoError::Crypto)
+    }
 }
 /// The plaintext is 16 bytes shorter than the ciphertext (of 18 bytes at most here), and
 /// otherwise anything.
 fn stub_aead_open(_: &Aes256Gcm, seq: u64, _: &[u8], ct: &[u8]) -> Result<Vec<u8>, ProtoError> {
-    if ct.len() < 16 || kani::any() {
-        return Err(ProtoError::Crypto);
-    }
+    assert!(asked().opened.is_none(), "one record, opened once");
     let pt: [u8; 2] = kani::any();
-    asked().opened = Some((seq, pt));
-    Ok(pt[..ct.len() - 16].to_vec())
+    asked().opened = Some((seq, place(ct), pt));
+    if ct.len() >= 16 && works() {
+        Ok(pt[..ct.len() - 16].to_vec())
+    } else {
+        Err(ProtoError::Crypto)
+    }
+}
+
+/// Whether the cipher takes the record, set by the proof beforehand.
+static mut WORKS: bool = true;
+fn works() -> bool {
+    unsafe { WORKS }
+}
+fn set_works() -> bool {
+    let works = kani::any();
+    unsafe { WORKS = works };
+    works
 }
 
 // ---------------------------------------------------------------- handshake messages
@@ -256,14 +280,13 @@ fn m2_finish() {
     };
     let r = hs.finish(m2, auth);
     if let Ok((m3, _)) = &r {
-        assert!(m2.len() == M2_LEN && m2[0] == 2 && m2[1] == 4 && passed(SIGNATURE));
+        assert!(m2.len() == M2_LEN && m2[0] == 2 && m2[1] == 4 && passed(SIGNATURE, &m2[98..]));
         assert!(by_key == (mode == Mode::Device));
         assert!(m3[0] == 3 && m3.len() == if by_key { 65 } else { 33 });
         kani::cover!(by_key);
         kani::cover!(!by_key);
     }
-    // An abort of any length is told by its first byte alone.
-    assert!(matches!(r, Err(ProtoError::Aborted(_))) == (m2.first() == Some(&15)));
+    assert!(aborts(&r, m2));
     kani::cover!(r.is_err() && m2.first() == Some(&15) && m2.len() == 1);
     std::mem::forget((key, r));
 }
@@ -302,7 +325,7 @@ fn m3_finish() {
         assert!(m3[0] == 3 && by_key == (mode == Mode::Device));
         assert!(!by_key || asked().id == Some(device_id));
         assert!(m3.len() == if by_key { 65 } else { 33 });
-        assert!(passed(if by_key { SIGNATURE } else { TICKET }));
+        assert!(passed(if by_key { SIGNATURE } else { TICKET }, &m3[1..]));
         kani::cover!(by_key);
         kani::cover!(!by_key);
     }
@@ -310,8 +333,17 @@ fn m3_finish() {
 }
 
 /// The decoding of an abort's reason is the standard library's, and stubbed.
-fn stub_lossy(_: &[u8]) -> std::borrow::Cow<'_, str> {
-    std::borrow::Cow::Borrowed("")
+fn stub_lossy(reason: &[u8]) -> std::borrow::Cow<'_, str> {
+    asked().reason = Some(place(reason));
+    std::borrow::Cow::Borrowed(if kani::any() { "x" } else { "" })
+}
+
+/// Whether `r` is an abort exactly when `msg`, of any length, has its first byte, with all
+/// the rest as the reason.
+fn aborts<T>(r: &Result<T, ProtoError>, msg: &[u8]) -> bool {
+    let abort = msg.first() == Some(&15);
+    matches!(r, Err(ProtoError::Aborted(_))) == abort
+        && asked().reason == abort.then(|| place(&msg[1..]))
 }
 
 // ---------------------------------------------------------------- channels
@@ -472,11 +504,12 @@ fn seal_limits() {
     let len: usize = kani::any();
     let r = c.check_seal(len);
     let window = (8 << 20) + if len == 0 { 64 << 10 } else { 0 };
+    assert!(c.fits(len) == (len <= 256 << 10 && c.kept_bytes + len + 33 <= 8 << 20));
     if len > MAX_RECORD_PLAINTEXT {
-        assert!(matches!(r, Err(ProtoError::TooLarge)) && !c.fits(len));
+        assert!(matches!(r, Err(ProtoError::TooLarge)));
         kani::cover!(len == usize::MAX);
     } else if c.kept_bytes + len + 33 > window {
-        assert!(matches!(r, Err(ProtoError::Stalled)) && !c.fits(len));
+        assert!(matches!(r, Err(ProtoError::Stalled)));
         kani::cover!(len == 0);
         kani::cover!(len > 0);
     } else if c.send_seq == MAX_RECORDS || c.sent_bytes + len as u64 > MAX_KEY_BYTES {
@@ -484,7 +517,7 @@ fn seal_limits() {
         kani::cover!(c.send_seq < MAX_RECORDS);
         kani::cover!(c.send_seq == MAX_RECORDS);
     } else {
-        assert!(r.is_ok() && (len == 0 || c.fits(len)));
+        assert!(r.is_ok());
         kani::cover!(len == MAX_RECORD_PLAINTEXT);
         kani::cover!(len == 0 && !c.fits(0));
     }
@@ -502,8 +535,18 @@ fn seal_advances<const N: usize>() {
     kani::assume(holds(&c));
     let before = numbers(&c);
     let pt: [u8; N] = kani::any();
+    let allowed = c.check_seal(N);
+    let works = set_works();
     let r = c.seal(&pt);
-    assert!(holds(&c) && c.kept[0][0] == kept);
+    assert!(holds(&c) && c.kept[0].len() == 1 && c.kept[0][0] == kept);
+    // Encrypted only when the limits allow it, and then failing only if that does.
+    assert!(asked().sealed.is_some() == allowed.is_ok());
+    match &allowed {
+        Ok(()) => assert!(r.is_ok() == works && (works || matches!(r, Err(ProtoError::Crypto)))),
+        Err(e) => {
+            assert!(matches!(&r, Err(f) if std::mem::discriminant(e) == std::mem::discriminant(f)))
+        }
+    }
     match &r {
         Ok(record) => {
             let (seq, ct) = asked().sealed.unwrap();
@@ -522,7 +565,7 @@ fn seal_advances<const N: usize>() {
             kani::cover!();
         }
     }
-    std::mem::forget((c, r));
+    std::mem::forget((c, r, allowed));
 }
 
 #[kani::proof]
@@ -566,8 +609,8 @@ fn open_classifies() {
     let before = numbers(&c);
     let bytes: [u8; 33 + 2] = kani::any();
     let record = any_input(&bytes);
+    let works = set_works();
     let r = c.open(record);
-    let decrypted = asked().opened;
     let seq = u64::from_be_bytes(*bytes[1..].first_chunk().unwrap());
     let ack = u64::from_be_bytes(*bytes[9..].first_chunk().unwrap());
     let expected = if record.len() < 33 || record[0] != 4 {
@@ -576,7 +619,7 @@ fn open_classifies() {
         Opened::Duplicate
     } else if before.2 == MAX_RECORDS {
         Opened::Exhausted
-    } else if decrypted.is_none() {
+    } else if !works {
         Opened::Undecryptable
     } else if seq > before.2 {
         Opened::Gap
@@ -590,8 +633,8 @@ fn open_classifies() {
     let got = match &r {
         Ok(None) => Opened::Duplicate,
         Ok(Some(pt)) => {
-            let (with, made) = decrypted.unwrap();
-            assert!(with == seq && pt.len() == record.len() - 33);
+            let (_, _, made) = asked().opened.unwrap();
+            assert!(pt.len() == record.len() - 33);
             let k: usize = kani::any();
             assert!(k >= pt.len() || pt[k] == made[k]);
             Opened::Next
@@ -604,6 +647,12 @@ fn open_classifies() {
         Err(_) => unreachable!(),
     };
     assert!(got == expected);
+    // Decrypted with its own seq, and only when that decides.
+    let early = matches!(got, Opened::Malformed | Opened::Duplicate) || before.2 == MAX_RECORDS;
+    match asked().opened {
+        Some((with, what, _)) => assert!(!early && with == seq && what == place(&record[17..])),
+        None => assert!(early),
+    }
     let mut gone = 0;
     if got == Opened::Next {
         let from = before.4.max(ack);
@@ -670,11 +719,18 @@ fn release_keeps_the_rest() {
 /// `resend(next)`, for any `next`: refused above what was sent, changing nothing; otherwise
 /// it releases the records below `next`, once, and gives a copy of each that is then kept,
 /// in order. The releasing is stubbed to keep them all: [`release_keeps_the_rest`] shows
-/// what it leaves, and these are the `n` records here.
-fn resend_copies<const N: usize>() {
+/// what it leaves, and these are the `N` records here. `WRAPPED`: they start at the end of
+/// the queue's buffer and go on at its start.
+fn resend_copies<const N: usize, const WRAPPED: bool>() {
     let kept: [[u8; 3]; KEPT] = kani::any();
     let mut c = any_numbers();
     c.kept = VecDeque::with_capacity(KEPT);
+    if WRAPPED {
+        c.kept.push_back(Vec::new());
+        c.kept.push_back(Vec::new());
+        c.kept.pop_front();
+        c.kept.pop_front();
+    }
     for i in 0..N {
         c.kept.push_back(kept[i][..LENS[i]].to_vec());
     }
@@ -684,7 +740,7 @@ fn resend_copies<const N: usize>() {
         Ok(records) => {
             assert!(next <= before.0 && c.peer_ack == before.4.max(next));
             assert!(asked().released == Some(next));
-            assert!(records.len() == N && c.kept.len() == N);
+            assert!(records.len() == N);
             for i in 0..N {
                 same(&records[i], &kept[i], LENS[i]);
             }
@@ -693,9 +749,14 @@ fn resend_copies<const N: usize>() {
         }
         Err(e) => {
             assert!(matches!(e, ProtoError::ResumePoint) && next > before.0);
-            assert!(asked().released.is_none() && numbers(&c) == before);
+            assert!(c.peer_ack == before.4 && asked().released.is_none());
             kani::cover!(next == u64::MAX);
         }
+    }
+    assert!((c.send_seq, c.kept_from, c.kept_bytes) == (before.0, before.5, before.6));
+    assert!(c.kept.len() == N);
+    for i in 0..N {
+        same(&c.kept[i], &kept[i], LENS[i]);
     }
     std::mem::forget(c);
 }
@@ -704,28 +765,42 @@ fn resend_copies<const N: usize>() {
 #[kani::unwind(5)]
 #[kani::stub(Channel::release, stub_release)]
 fn resend_copies_none() {
-    resend_copies::<0>();
+    resend_copies::<0, false>();
 }
 
 #[kani::proof]
 #[kani::unwind(5)]
 #[kani::stub(Channel::release, stub_release)]
 fn resend_copies_one() {
-    resend_copies::<1>();
+    resend_copies::<1, false>();
 }
 
 #[kani::proof]
 #[kani::unwind(5)]
 #[kani::stub(Channel::release, stub_release)]
 fn resend_copies_two() {
-    resend_copies::<2>();
+    resend_copies::<2, false>();
 }
 
 #[kani::proof]
 #[kani::unwind(5)]
 #[kani::stub(Channel::release, stub_release)]
 fn resend_copies_three() {
-    resend_copies::<3>();
+    resend_copies::<3, false>();
+}
+
+#[kani::proof]
+#[kani::unwind(5)]
+#[kani::stub(Channel::release, stub_release)]
+fn resend_copies_two_wrapped() {
+    resend_copies::<2, true>();
+}
+
+#[kani::proof]
+#[kani::unwind(5)]
+#[kani::stub(Channel::release, stub_release)]
+fn resend_copies_three_wrapped() {
+    resend_copies::<3, true>();
 }
 
 fn stub_release(_: &mut Channel, next: u64) {
@@ -805,18 +880,19 @@ fn r2_finish() {
     let r = resume.finish(&c, r2);
     match &r {
         Ok((r3, next_h, confirm)) => {
-            assert!(r2.len() == 73 && r2[0] == 6 && passed(TAG));
+            assert!(r2.len() == 73 && r2[0] == 6 && passed(TAG, &r2[41..]));
             assert!(next_h.to_be_bytes()[..] == r2[33..41] && *next_h <= c.send_seq);
             assert!(r3.len() == R3_LEN && r3[0] == 7);
             assert!(r3[1..9] == c.recv_next.to_be_bytes() && confirm.next_d == c.recv_next);
             kani::cover!(*next_h == c.send_seq);
         }
         Err(ProtoError::ResumePoint) => {
-            assert!(r2.len() == 73 && passed(TAG));
+            assert!(r2.len() == 73 && passed(TAG, &r2[41..]));
+            assert!(u64::from_be_bytes(*r2[33..].first_chunk().unwrap()) > c.send_seq);
             kani::cover!();
         }
         Err(ProtoError::BadSignature) => {
-            assert!(r2.len() == 73);
+            assert!(r2.len() == 73 && r2[0] == 6 && asked().no);
             kani::cover!();
         }
         Err(ProtoError::Aborted(_)) => {
@@ -825,6 +901,7 @@ fn r2_finish() {
         }
         Err(_) => assert!((r2.len() != 73 || r2[0] != 6) && r2.first() != Some(&15)),
     }
+    assert!(aborts(&r, r2));
     std::mem::forget((c, r));
 }
 
@@ -840,13 +917,18 @@ fn r3_finish() {
     let r = HostResume { tr2: kani::any() }.finish(&c, r3);
     match &r {
         Ok((next, r4)) => {
-            assert!(r3.len() == 41 && r3[0] == 7 && passed(TAG));
+            assert!(r3.len() == 41 && r3[0] == 7 && passed(TAG, &r3[9..]));
             assert!(next.to_be_bytes()[..] == r3[1..9] && *next <= c.send_seq);
             assert!(r4.len() == R4_LEN && r4[0] == 8);
             kani::cover!();
         }
-        Err(ProtoError::ResumePoint | ProtoError::BadSignature) => {
-            assert!(r3.len() == 41);
+        Err(ProtoError::ResumePoint) => {
+            assert!(r3.len() == 41 && passed(TAG, &r3[9..]));
+            assert!(u64::from_be_bytes(*r3[1..].first_chunk().unwrap()) > c.send_seq);
+            kani::cover!();
+        }
+        Err(ProtoError::BadSignature) => {
+            assert!(r3.len() == 41 && r3[0] == 7 && asked().no);
             kani::cover!();
         }
         Err(_) => assert!(r3.len() != 41 || r3[0] != 7),
@@ -866,17 +948,19 @@ fn r4_check() {
         tr2: kani::any(),
         next_d: kani::any(),
     };
-    match confirm.check(&c, r4) {
+    let r = confirm.check(&c, r4);
+    match &r {
         Ok(()) => {
-            assert!(r4.len() == 33 && r4[0] == 8 && passed(TAG));
+            assert!(r4.len() == 33 && r4[0] == 8 && passed(TAG, &r4[1..]));
             kani::cover!();
         }
-        Err(ProtoError::BadSignature) => assert!(r4.len() == 33 && r4[0] == 8),
+        Err(ProtoError::BadSignature) => assert!(r4.len() == 33 && r4[0] == 8 && asked().no),
         Err(ProtoError::Aborted(_)) => {
             assert!(r4[0] == 15);
             kani::cover!();
         }
         Err(_) => assert!((r4.len() != 33 || r4[0] != 8) && r4.first() != Some(&15)),
     }
-    std::mem::forget(c);
+    assert!(aborts(&r, r4));
+    std::mem::forget((c, r));
 }

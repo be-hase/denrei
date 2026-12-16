@@ -25,6 +25,7 @@ fn header_of_any_datagram() {
             kani::cover!(is_dtls(b));
         }
         None => {
+            assert!(b.len() < 20 || b[0] >= 64 || b[4..8] != [0x21, 0x12, 0xa4, 0x42]);
             kani::cover!(b.is_empty());
             kani::cover!(is_dtls(b));
         }
@@ -32,21 +33,37 @@ fn header_of_any_datagram() {
 }
 
 /// An answer of any content up to 64 bytes (room for an IPv6 address after five empty
-/// attributes): an address is read only from a success response to `txid`.
+/// attributes): an address is read only from a success response to `txid`, and is that of
+/// its first address attribute, found by a walk written out here.
 #[kani::proof]
 #[kani::unwind(17)]
 fn mapped_address_of_any_answer() {
     let bytes: [u8; 64] = kani::any();
     let b = any_input(&bytes);
     let txid: TxId = kani::any();
-    if let Some(a) = mapped_address(b, &txid) {
-        assert!(header(b) == Some((0x0101, txid)));
-        assert!(b.len() >= 20 + 4 + if a.is_ipv4() { 8 } else { 20 });
-        kani::cover!(a.is_ipv4() && b.len() == 32);
-        kani::cover!(a.is_ipv6() && b.len() == 64);
-    } else {
-        kani::cover!(header(b) == Some((0x0101, txid)));
+    let r = mapped_address(b, &txid);
+    let word = |i: usize| usize::from(b[i]) * 256 + usize::from(b[i + 1]);
+    let mut expected = None;
+    if header(b) == Some((0x0101, txid)) && 20 + word(2) <= b.len() {
+        let end = 20 + word(2);
+        let mut at = 20;
+        // An attribute has 4 bytes at least, so 11 fit.
+        for _ in 0..11 {
+            if at + 4 > end || at + 4 + word(at + 2) > end {
+                break;
+            }
+            let next = at + 4 + word(at + 2);
+            if word(at) == 0x20 {
+                expected = xor_address(&b[at + 4..next], &txid);
+                break;
+            }
+            at = (next + 3) & !3;
+        }
     }
+    assert!(r == expected);
+    kani::cover!(r.is_some_and(|a| a.is_ipv4()) && b.len() == 32);
+    kani::cover!(r.is_some_and(|a| a.is_ipv6()) && b.len() == 64);
+    kani::cover!(r.is_none() && header(b) == Some((0x0101, txid)));
 }
 
 /// Every address and port come back from the attribute that RFC 8489 (14.2) makes of them.
@@ -72,16 +89,20 @@ fn xor_address_gives_every_address_back() {
     kani::cover!(port == 0xffff);
 }
 
+/// What the stubs give for the CRC and the HMAC, set by the proof beforehand.
+static mut MADE: (u32, [u8; 20]) = (0, [0; 20]);
 fn stub_crc32(_: &[u8]) -> u32 {
-    kani::any()
+    unsafe { MADE.0 }
 }
-fn stub_hmac_sha1(_: &[u8], _: &[&[u8]]) -> [u8; 20] {
-    kani::any()
+fn stub_hmac_sha1(key: &[u8], _: &[&[u8]]) -> [u8; 20] {
+    assert!(key == KEY);
+    unsafe { MADE.1 }
 }
+const KEY: &[u8] = b"pw";
 
 /// A check of any content up to 72 bytes (five empty attributes before the integrity and the
-/// fingerprint): accepted only if it is as long as it says and its last 32 bytes are these
-/// two.
+/// fingerprint): accepted only if it is as long as it says, and its last 32 bytes are these
+/// two, with the right values. One with nothing else is accepted.
 #[kani::proof]
 #[kani::unwind(21)]
 #[kani::stub(crc32, stub_crc32)]
@@ -89,15 +110,25 @@ fn stub_hmac_sha1(_: &[u8], _: &[&[u8]]) -> [u8; 20] {
 fn verify_of_any_check() {
     let bytes: [u8; 72] = kani::any();
     let b = any_input(&bytes);
-    if verify(b, &[]) {
-        let n = b.len();
-        assert!(is_stun(b) && n >= 52 && n % 4 == 0);
-        assert!(usize::from(b[2]) * 256 + usize::from(b[3]) == n - 20);
-        assert!(b[n - 32..n - 28] == [0, 8, 0, 20]);
-        assert!(b[n - 8..n - 4] == [0x80, 0x28, 0, 4]);
+    let (crc, mac): (u32, [u8; 20]) = (kani::any(), kani::any());
+    unsafe { MADE = (crc, mac) };
+    let n = b.len();
+    let ends = is_stun(b)
+        && n >= 52
+        && n % 4 == 0
+        && usize::from(b[2]) * 256 + usize::from(b[3]) == n - 20
+        && b[n - 32..n - 28] == [0, 8, 0, 20]
+        && b[n - 28..n - 8] == mac
+        && b[n - 8..n - 4] == [0x80, 0x28, 0, 4]
+        && b[n - 4..] == (crc ^ 0x5354_554e).to_be_bytes();
+    if verify(b, KEY) {
+        assert!(ends);
         kani::cover!(n == 52);
         kani::cover!(n == 72);
     } else {
-        kani::cover!(is_stun(b) && b.len() == 72);
+        assert!(!(ends && n == 52));
+        kani::cover!(is_stun(b) && n == 72);
+        // In an attribute that goes on over them, or after an earlier integrity.
+        kani::cover!(ends);
     }
 }

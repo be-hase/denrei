@@ -25,7 +25,7 @@ mod tests {
     #[test]
     fn each_byte_has_its_own_word() {
         let words: std::collections::HashSet<&str> = super::WORDS.lines().collect();
-        assert_eq!(words.len(), 256);
+        assert_eq!((words.len(), super::WORDS.lines().count()), (256, 256));
         assert!(
             words
                 .iter()

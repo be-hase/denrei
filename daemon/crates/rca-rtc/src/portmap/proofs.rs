@@ -12,6 +12,28 @@ fn any_instant() -> Instant {
     zero + Duration::new(kani::any::<u32>().into(), nanos)
 }
 
+/// Everything about a mapping that an answer may change.
+type Changing = (
+    State,
+    Proto,
+    bool,
+    Option<SocketAddrV4>,
+    bool,
+    Option<Ipv4Addr>,
+    Option<(u16, u32, Instant)>,
+);
+fn changing(m: &Mapping) -> Changing {
+    (
+        m.state.clone(),
+        m.proto,
+        m.asked,
+        m.granted,
+        m.refused,
+        m.pmp_ip,
+        m.pmp_port,
+    )
+}
+
 fn any_v4() -> SocketAddrV4 {
     SocketAddrV4::new(Ipv4Addr::from(kani::any::<[u8; 4]>()), kani::any())
 }
@@ -72,6 +94,7 @@ fn holds(m: &Mapping) -> bool {
 fn any_answer() {
     let mut m = any_mapping();
     let (state, proto, refused) = (m.state.clone(), m.proto, m.refused);
+    let before = changing(&m);
     let (pmp_ip, pmp_port) = (m.pmp_ip, m.pmp_port);
     let bytes: [u8; 64] = kani::any();
     let len: usize = kani::any();
@@ -81,9 +104,14 @@ fn any_answer() {
     let ours = sock == m.sock && from == m.gateway;
     let outcome = m.input(sock, from, d, now);
     assert!(holds(&m));
+    // Nothing from elsewhere, for another protocol, or after giving up, changes anything.
+    if !ours || state == State::Failed || len == 0 || (d[0] == 2 && proto == Proto::NatPmp) {
+        assert!(outcome == Outcome::Ignored && changing(&m) == before);
+    }
     match outcome {
         Outcome::Ignored => {
             assert!(m.state == state && m.proto == proto);
+            assert!(m.granted == before.3 && m.refused == refused);
             kani::cover!(!ours);
             kani::cover!(ours && len == 60 && d[0] == 2);
             // A late grant, after a refusal.
@@ -91,7 +119,9 @@ fn any_answer() {
             kani::cover!(ours && refused && len == 60 && d[..4] == [2, 0x81, 0, 0]);
         }
         Outcome::Partial => {
-            assert!(ours);
+            assert!(ours && m.granted == before.3 && m.refused == refused);
+            // A mapping that holds isn't asked for again before its time.
+            assert!(m.state == state || matches!(state, State::Asking { .. }));
             kani::cover!(proto == Proto::Pcp && m.proto == Proto::NatPmp);
             kani::cover!(proto == Proto::NatPmp && m.pmp_port.is_some());
         }
@@ -130,6 +160,7 @@ fn any_answer() {
             assert!(ours && !refused && external.port() != 0);
             assert!(m.external() == Some(external) && m.granted == Some(external));
             if d[0] == 2 {
+                assert!(proto == Proto::Pcp);
                 // The answer to our own request: its nonce, protocol and port.
                 assert!(len >= 60 && d[1] == 0x81 && d[3] == 0);
                 assert!(d[24..36] == m.nonce && d[36] == 17);
