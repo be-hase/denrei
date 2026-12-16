@@ -83,3 +83,59 @@ Results: `quint test lifecycle_test.qnt` passes its 31 scenarios. 50,000 random 
 - Handing an instruction to the waiting `Stop` hook is one step: a revocation comes before it (the instruction is discarded) or after it (it was delivered, and stands).
 - A delivered instruction is `Delivered` when the hook process takes it; a later hook of its turn marks it seen, and one no hook has shown becomes `Unknown` at the next PC input, rc on, restart or session end. It is never delivered again.
 - A reply (`after_seq`) still queued when a turn starts at the PC is discarded, as 05 says.
+
+## The record layer (record.qnt)
+
+[record.qnt](record.qnt) models one channel's record layer and its resumption ([05-protocol](../spec/05-protocol.md#records), [06-security](../spec/06-security.md#channel-resumption), [04-transport](../spec/04-transport.md#framing)) over a network that loses, repeats, reorders and delays frames, breaks connections at any time, and carries frames an attacker puts in. [record_test.qnt](record_test.qnt) drives single paths through it, and [record_bugs_test.qnt](record_bugs_test.qnt) shows that each broken variant is caught.
+
+```sh
+quint typecheck record.qnt
+quint test --max-samples=1 record_test.qnt
+quint test --max-samples=1 record_bugs_test.qnt
+quint run record.qnt --main=record_ok --invariant=allSafety --backend=rust --max-steps=80 --max-samples=50000
+quint run record.qnt --main=record_ok --invariant=recoverable --backend=rust --max-steps=80 --max-samples=20000
+```
+
+What it models:
+
+- **Records**: a sequence number per direction; an exclusive `ack`; every record kept until the peer acknowledges it; the window, for which a message waits, and the allowance beyond it for ack-only records, past which a side closes its transport; duplicates dropped unread; a gap or a record that doesn't open closing only the transport; an `ack` above what was sent ending the channel; and a message going to the channel's queue in the step that counts it received. Sizes are scaled down: the window holds two messages or eight ack-only records, and the allowance two ack-only records.
+- **Resumption**: `r1` to `r4` and `abort`, one attempt at a time. The device uses the old transport until it sends `r3`, may resume on purpose while that one still works, and sends records on the new one only after `r4`. The host switches at a verified `r3`: it closes the old transport, then sends `r4`, then the records the device hasn't got. It refuses an `r3` that is late or whose channel has ended. `next_h` and `next_d` acknowledge what is below them. The device gives the channel up only after an `abort` answering `r1` or an authenticated error. A transport stands for either path, local or internet.
+- **The attacker** can put frames on any transport (while fewer than five wait there one way): a copy of any frame sent so far (so also a record sent back to its sender, or a message of another attempt), a forged record or resumption message, or a cleartext `r1` or `abort`. Frames it makes up never authenticate.
+- **The host ending the channel** (the daemon stopped, the device was revoked, the 10 minutes passed) is one action; `r1` is then answered with an `abort`.
+
+Left out: the handshake that made the channel and the `m1` that may follow an `abort`; the checks on `r1` other than whether the host keeps the channel (version, ids, enrollment, signaling); keys, lengths, and the record and byte limits; messages that authenticate but aren't valid; when a side sends an ack-only record or a keepalive (it may at any time); the host's own 5 s deadline, and its taking a verified `r3` too late; a silent connection noticed by one side first (only a break of both ends, or one side closing first, is modeled); connections an attacker opens to the host, and the limits on connections and kept channels; and an application that falls behind by more than 8 MiB. A random run has at most 3 messages and 8 records each way and 5 transports. Loss and reordering on a connection that stays open go beyond what the real transports do, except with an attacker on the path.
+
+| Invariant | What it says |
+| --- | --- |
+| `exactlyOnceInOrder` | Each application got the peer's messages 1, 2, 3 … up to some point: none missing before it, repeated or out of order |
+| `recordsInOrder` | The same for records, ack-only ones included: each side took 0, 1, 2 … once each, and the next one it expects (the `ack` it sends) is their number |
+| `ackedNotLost` | The channel's queue holds exactly the messages of the records a side took, in their order, as soon as it took them |
+| `nonceUnique` | Each sequence number is sealed once, and every record sent is one that was sealed, unchanged |
+| `windowBound` | The records kept stay within the window and the allowance, no message is sealed beyond the window, and every message an application sent was sealed (the sender waits, and doesn't drop it) |
+| `gapClosesOnlyTransport` | A gap or a record that doesn't open closes the transport it came on, and doesn't end the channel |
+| `noProtocolErrors` | Between two sides that follow the protocol, the channel ends only for the host's reasons or an `abort` answering `r1`, never on an authenticated error |
+| `noStaleReads` | No side tries to open a record off a transport it has left, or (the device) one it hasn't switched to |
+| `r4First` | On a resumed transport the host sends records only after `r4`, the device only after it took `r4` |
+| `recoverable` | Where both sides still keep the channel, a calm network from there on brings the device back live on the host's transport with every message of both sides delivered |
+
+`safety` is the conjunction of all but `noProtocolErrors` and `recoverable`, and `allSafety` adds `noProtocolErrors`. `recoverable` stands in for liveness, and is weaker. From each sampled state where both sides keep the channel it plays one fixed schedule: three rounds in which the device resumes on a fresh transport, the frames of each stream arrive in order, and each side sends what fits its window and acknowledges messages it took. The schedule has transports of its own and no limit on records, so a run that used up its budget isn't a dead end. It then checks delivery, that the channel is live, and the other invariants. It doesn't show that every fair schedule gets there.
+
+`BUG` picks a broken variant, each a module of its own:
+
+| Variant | Caught by |
+| --- | --- |
+| `record_acceptGap`: a record after a gap is taken | `recordsInOrder`, `gapClosesOnlyTransport`, and `exactlyOnceInOrder` when a message is missing |
+| `record_acceptDup`: a duplicate is taken | `recordsInOrder`, `exactlyOnceInOrder` |
+| `record_reseal`: a record sent again is sealed again, with the current `ack` | `nonceUnique` |
+| `record_alterResent`: a record sent again differs from the one sealed | `nonceUnique` |
+| `record_windowDrop`: a message that doesn't fit the window is dropped | `windowBound` |
+| `record_ignoreWindow`: a message is sealed whatever the window | `windowBound` |
+| `record_transportQueue`: a message received waits in a queue of its transport | `ackedNotLost` |
+| `record_endOnGap`: a gap ends the channel | `gapClosesOnlyTransport` |
+| `record_readOld`: the device reads the old transport after its `r3` | `noStaleReads` |
+| `record_recordsBeforeR4`: the host sends records before `r4` | `r4First` |
+| `record_keepBelowNext`: `next_h` and `next_d` don't count as acknowledgements | `recoverable` |
+
+Results: the 21 scenarios of `record_test.qnt` pass, and so do the 14 of `record_bugs_test.qnt`, which expect the violations. 100,000 random runs of 80 steps (two of 50,000) found no violation of `allSafety`, and 40,000 (two of 20,000) none of `recoverable`. The runs reached every witness, the rarest being a late `r3` refused (335 runs) and everything delivered after a gap (427); everything was delivered in 5,300. Random runs of each broken variant (2,000 for each invariant) also found the violations of the table.
+
+The last variant shows why `next_h` and `next_d` have to acknowledge. With a full window and the whole ack-only allowance kept on both sides, neither may send the ack-only record the other waits for. A resumption delivers what was kept, but the first side to acknowledge it closes the transport again. The next resumption's `next_h` and `next_d` then cover those records and make room (`capTest`); if they didn't count, the channel would resume again and again without getting further.
