@@ -370,16 +370,16 @@ impl Mapping {
                     return Answer::Ignored;
                 }
                 // A port granted since the last renewal stands: this is a late answer, or the
-                // same one again, which grants no more time. A first grant too short to be used
-                // gives way to another.
-                if let Some((_, life, _)) = self.pmp_port
-                    && (!self.pending() || Duration::from_secs(life.into()) >= MIN_GRANT)
-                {
+                // same one again, which grants no more time.
+                if self.pmp_port.is_some() {
                     return Answer::Ignored;
                 }
                 let port = u16::from_be_bytes([d[10], d[11]]);
                 let lifetime = u32::from_be_bytes(d[12..16].try_into().expect("4 bytes"));
-                if result != 0 || port == 0 || lifetime == 0 {
+                // A first grant too short to be used is a refusal, as in PCP, whether the
+                // address came already or not.
+                let short = self.pending() && Duration::from_secs(lifetime.into()) < MIN_GRANT;
+                if result != 0 || port == 0 || lifetime == 0 || short {
                     return Answer::Refused;
                 }
                 self.pmp_port = Some((port, lifetime, now));
@@ -956,15 +956,17 @@ pub(crate) mod tests {
             Outcome::Failed
         );
         assert_eq!(fresh.external(), None);
-        // A first grant too short to be used gives way to the next, before the address comes.
-        let mut short = Mapping::new(0, INTERNAL, gateway(), t0);
-        let reqs2 = pmp(&mut short, t0);
-        for life in [30, 600] {
-            let grant = pmp_answer(&reqs2[1], ext, life);
-            assert_eq!(short.input(0, gateway(), &grant, t0), Outcome::Partial);
+        // A first grant too short to be used ends it, before the address comes or after.
+        for address_first in [false, true] {
+            let mut short = Mapping::new(0, INTERNAL, gateway(), t0);
+            let reqs = pmp(&mut short, t0);
+            if address_first {
+                short.input(0, gateway(), &pmp_answer(&reqs[0], ext, 0), t0);
+            }
+            let grant = pmp_answer(&reqs[1], ext, 59);
+            assert_eq!(short.input(0, gateway(), &grant, t0), Outcome::Failed);
+            assert!(!short.pending() && short.external().is_none());
         }
-        short.input(0, gateway(), &pmp_answer(&reqs2[0], ext, 0), t0);
-        assert_eq!(short.deadline(), Some(at(300_000)));
         // A refused renewal: kept until it expires, and not asked for again.
         let mut refused = pmp_answer(&reqs[1], ext, 0);
         refused[3] = 2;

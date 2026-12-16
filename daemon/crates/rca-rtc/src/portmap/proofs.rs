@@ -150,12 +150,16 @@ fn reply(
         (Proto::NatPmp, Some(0))
             if d.len() >= 16 && d[1] == 129 && half(8) == m.internal.port() =>
         {
-            let asking = matches!(m.state, State::Asking { .. });
-            if port.is_some_and(|(_, life, _)| !asking || life >= 60) {
-                // Late or repeated: the port granted since the last renewal stands, unless it
-                // is a first one that can't be used.
+            // A first grant under a minute can't be used.
+            let least = if matches!(m.state, State::Asking { .. }) {
+                60
+            } else {
+                1
+            };
+            if port.is_some() {
+                // Late or repeated: the port granted since the last renewal stands.
                 Reply::Nothing
-            } else if half(2) == 0 && half(10) != 0 && word(12) != 0 {
+            } else if half(2) == 0 && half(10) != 0 && word(12) >= least {
                 port = Some((half(10), word(12), now));
                 Reply::Part
             } else {

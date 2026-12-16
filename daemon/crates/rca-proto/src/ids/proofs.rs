@@ -27,7 +27,7 @@ fn ids_have_one_lowercase_form() {
 fn ids_round_trip() {
     let id: Id = kani::any();
     let text = encode_id(&id);
-    assert!(text.len() == 26);
+    assert!(text.len() == 26 && text.is_ascii());
     let back = decode_id(&text);
     assert!(matches!(&back, Ok(b) if *b == id));
     kani::cover!();
