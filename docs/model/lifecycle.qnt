@@ -91,13 +91,15 @@ module lifecycle {
     epoch: int,
     state: InstrState,
     device: str,
-    devSeq: int,         // the device's own send order
+    devSeq: int,         // ghost: the device's own send order
+    devAt: int,          // sent_at on the device's own clock
     reply: bool,         // carries after_seq: a reply to what the device saw
     viaPush: bool,       // its command arrived as a sealed push
     launch: int,         // the launch whose prompt this is, 0 for none
     gen: int,            // the turn it started, once delivered
     acked: bool,         // a hook of that turn arrived
     revokedBefore: bool, // ghost: its device was revoked before it was delivered
+    openStops: Set[int], // ghost: the stops whose window was open when it was queued
   }
 
   type Launch = {
@@ -115,11 +117,12 @@ module lifecycle {
   type Cmd = {
     id: int,             // command_id
     device: str,
-    devSeq: int,
+    devSeq: int,         // ghost: the device's own send order
+    devAt: int,          // sent_at on the device's own clock
     op: Op,
     session: str,
     launch: int,         // session.end by launch; 0: by session
-    sentAt: int,
+    sentAt: int,         // sent_at corrected by the clock offset: the daemon's time
     sealed: bool,
     epoch: int,          // prompt.send epoch (required when sealed)
     afterAt: int,        // prompt.send after_seq, as the time of that event
@@ -139,21 +142,38 @@ module lifecycle {
     revoked: Set[str],
     nextCmd: int,
     devSeq: str -> int,
+    devClock: str -> int,        // each device's own clock
     outbox: str -> List[Cmd],    // unconfirmed commands, in send order
     channel: str -> List[Cmd],   // in flight on the device's channel
     onChannel: str -> Set[int],  // sent on the current connection
     pushes: Set[Cmd],            // sealed pushes in flight (unordered)
     seen: int -> int,            // commands_seen: command_id -> when it was handled, kept RESULT_TTL
+    // For each session, the stops the daemon took whose window is still open:
+    // (sender, sent_at on the sender's clock, command_id). Each stop has its
+    // own window (the longer of staleThreshold and 11 minutes after it was
+    // received); stopWindowEnds ends them.
+    stopWindows: str -> Set[(str, int, int)],
+    // For each session and sender, the latest stop by sent_at: (sent_at,
+    // command_id), (-1, 0) for none. Stored: after a restart it is compared
+    // again, for a window counted from the daemon's start.
+    stopRecords: str -> (str -> (int, int)),
     restarts: int,
     // Ghost history for the invariants.
+    stoppedRefusals: int,        // instructions refused only for `stopped`
+    // The stops whose window is open, as the spec defines it: (command_id,
+    // when the window began). Windows are as long as each other, so they end
+    // in the order they began; after a restart all of them begin again.
+    windows: Set[(int, int)],
     effects: int -> int,
     effectAuth: int -> bool,
     queuedCount: int -> int,
     deliverCount: int -> int,
     launchStartCounts: Set[int],
-    // Stops that took effect: (device, devSeq, came as a push, epoch, the
-    // instructions queued in the session when it took effect).
-    stopsApplied: str -> Set[(str, int, bool, int, Set[int])],
+    // Stops the daemon took (that recorded their sent_at): (device, devSeq,
+    // came as a push, epoch, the instructions queued in the session when it
+    // arrived, sent_at on the device's clock, whether it took effect: false
+    // for one that changed nothing, the turn already stopping; command_id).
+    stopsApplied: str -> Set[(str, int, bool, int, Set[int], int, bool, int)],
   }
 
   var st: State
@@ -308,41 +328,51 @@ module lifecycle {
 
   pure def handlePrompt(st: State, c: Cmd, viaPush: bool): State = {
     val ss = sess(st, c.session)
-    val ok = ss.status == Active and ss.rc and ready(ss) and inEpoch(ss, c)
+    val otherwiseOk = ss.status == Active and ss.rc and ready(ss) and inEpoch(ss, c)
       // epoch and after_seq (required when sealed): old_epoch, newer_turn, and
       // an after_seq with no event yet is bad_request
       and (c.epoch == -1 or c.epoch == ss.epoch)
       and (c.afterAt == -1 or (c.afterAt >= ss.pcTurnAt and c.afterAt <= c.sentAt))
-      and ss.queue.length() < QUEUE_LIMIT
-    if (not(ok)) st
+    // stopped: sent before a stop the same device sent and the daemon took,
+    // while that stop's window is open (checked after the other reasons)
+    val stopped = st.stopWindows.get(c.session).exists(w => w._1 == c.device and c.devAt < w._2)
+    if (otherwiseOk and stopped) { ...st, stoppedRefusals: st.stoppedRefusals + 1 }
+    else if (not(otherwiseOk and ss.queue.length() < QUEUE_LIMIT)) st
     else {
       val i: Instr = {
         session: c.session, epoch: ss.epoch, state: Queued, device: c.device,
-        devSeq: c.devSeq, reply: c.afterAt != -1, viaPush: viaPush, launch: 0, gen: 0,
+        devSeq: c.devSeq, devAt: c.devAt, reply: c.afterAt != -1, viaPush: viaPush, launch: 0, gen: 0,
         acked: false, revokedBefore: false,
+        openStops: st.windows.fold(Set(), (acc, w) => acc.union(Set(w._1))),
       }
       val st1 = { ...st, instrs: st.instrs.put(c.id, i), queuedCount: inc(st.queuedCount, c.id) }
       recordEffect(setS(st1, c.session, { ...ss, queue: ss.queue.append(c.id) }), c)
     }
   }
 
-  // With `gen`, only for that turn while it is current and running (a stop
-  // for a turn that has ended leaves queued input alone). Without it, a stop
-  // while idle still discards what is queued. A stop while one is in flight
-  // changes nothing.
+  // With `gen`, only for that turn while it is the current one and not ended
+  // (a stop for a turn that has ended, or an older one, takes nothing back and
+  // records nothing). Without it, a stop while idle still discards what is
+  // queued. A stop while one is in flight changes nothing. Every stop that gets
+  // this far records its sent_at for its sender (the latest of them is kept).
   pure def handleStop(st: State, c: Cmd, viaPush: bool): State = {
     val ss = sess(st, c.session)
     val ok = ss.status == Active and ss.rc and ready(ss) and inEpoch(ss, c)
-      and not(stopInFlight(ss))
-      and (if (c.gen == -1) true else (c.gen == ss.gen and stopApplies(st, c.session)))
-    if (not(ok)) st
-    else {
-      val queued = ss.queue.foldl(Set(), (acc, id) => acc.union(Set(id)))
-      val st1 = if (stopApplies(st, c.session)) applyStop(st, c.session) else discardQueue(st, c.session)
-      val st2 = { ...st1, stopsApplied: st1.stopsApplied.set(c.session,
-        st1.stopsApplied.get(c.session).union(Set((c.device, c.devSeq, viaPush, ss.epoch, queued)))) }
-      recordEffect(st2, c)
-    }
+      and (c.gen == -1 or (c.gen == ss.gen and ss.turn != Idle))
+    val rec = st.stopRecords.get(c.session).get(c.device)
+    val noted = { ...st,
+      stopWindows: st.stopWindows.set(c.session, st.stopWindows.get(c.session).union(Set((c.device, c.devAt, c.id)))),
+      stopRecords: if (c.devAt > rec._1) st.stopRecords.set(c.session, st.stopRecords.get(c.session).set(c.device, (c.devAt, c.id)))
+                   else st.stopRecords,
+      windows: st.windows.union(Set((c.id, st.now))) }
+    val queued = ss.queue.foldl(Set(), (acc, id) => acc.union(Set(id)))
+    val effective = not(stopInFlight(ss))
+    val st1 = if (not(effective)) noted
+      else if (stopApplies(noted, c.session)) applyStop(noted, c.session)
+      else discardQueue(noted, c.session)
+    val st2 = { ...st1, stopsApplied: st1.stopsApplied.set(c.session,
+      st1.stopsApplied.get(c.session).union(Set((c.device, c.devSeq, viaPush, ss.epoch, queued, c.devAt, effective, c.id)))) }
+    if (not(ok)) st else recordEffect(st2, c)
   }
 
   // A decision for the latest approval, while pending and open on devices,
@@ -412,8 +442,9 @@ module lifecycle {
         requestOk: authorized(st, c.device), prompt: c.id,
       }
       val i: Instr = {
-        session: "", epoch: 0, state: Held, device: c.device, devSeq: c.devSeq,
+        session: "", epoch: 0, state: Held, device: c.device, devSeq: c.devSeq, devAt: c.devAt,
         reply: false, viaPush: false, launch: l, gen: 0, acked: false, revokedBefore: false,
+        openStops: Set(),
       }
       recordEffect({ ...st,
         launches: st.launches.set(l, L),
@@ -451,16 +482,20 @@ module lifecycle {
     n: int, digest: int, allow: bool,
   }
 
-  action send(d: str, op: Op, sealed: bool, v: View): bool = {
+  // `advance`: how far the device's clock moved since its last command (0:
+  // the same reading).
+  action sendAt(d: str, op: Op, sealed: bool, v: View, advance: int): bool = {
     val c: Cmd = {
-      id: st.nextCmd, device: d, devSeq: st.devSeq.get(d) + 1, op: op,
+      id: st.nextCmd, device: d, devSeq: st.devSeq.get(d) + 1,
+      devAt: st.devClock.get(d) + advance, op: op,
       session: v.session, launch: v.launch, sentAt: st.now, sealed: sealed,
       epoch: if (op == Prompt) v.epoch else -1,
       afterAt: if (op == Prompt) v.afterAt else -1,
       gen: if (op == Stop) v.gen else -1,
       n: v.n, digest: v.digest, allow: v.allow,
     }
-    val base = { ...st, nextCmd: st.nextCmd + 1, devSeq: st.devSeq.set(d, c.devSeq) }
+    val base = { ...st, nextCmd: st.nextCmd + 1, devSeq: st.devSeq.set(d, c.devSeq),
+                 devClock: st.devClock.set(d, c.devAt) }
     all {
       st.nextCmd <= MAX_CMDS,
       if (sealed) all {
@@ -485,6 +520,8 @@ module lifecycle {
     }
   }
 
+  action send(d: str, op: Op, sealed: bool, v: View): bool = sendAt(d, op, sealed, v, 1)
+
   // A device creates a command. Over a channel, unconfirmed commands of its
   // outbox that this connection hasn't carried go first, in order. A sealed
   // push travels alone and may overtake or be overtaken by anything. What the
@@ -506,11 +543,14 @@ module lifecycle {
     nondet n = Set(ss.appr, ss.appr - 1).oneOf()
     nondet digest = Set(-1, digestOf(n), 0).oneOf()
     nondet allow = Set(true, false).oneOf()
-    send(d, op, sealed,
+    // The clock moves on, stays, or was set back.
+    nondet advance = Set(-1, 0, 1).oneOf()
+    sendAt(d, op, sealed,
       if (upToDate) { session: s, launch: l, epoch: ss.epoch, afterAt: st.now, gen: ss.gen,
                       n: ss.appr, digest: digestOf(ss.appr), allow: allow }
       else { session: s, launch: l, epoch: epoch, afterAt: afterAt,
-             gen: gen, n: n, digest: digest, allow: allow })
+             gen: gen, n: n, digest: digest, allow: allow },
+      advance)
   }
 
   // The device (re)sends what its outbox holds that this connection hasn't carried.
@@ -532,9 +572,11 @@ module lifecycle {
   }
 
   // Results reach the device: confirmed commands leave the outbox.
+  // (Over a channel: a revoked device gets no more results.)
   action confirm(d: str): bool = {
     val left = st.outbox.get(d).select(x => not(st.seen.keys().contains(x.id)))
     all {
+      authorized(st, d),
       left.length() < st.outbox.get(d).length(),
       st' = { ...st, outbox: st.outbox.set(d, left) },
     }
@@ -579,11 +621,50 @@ module lifecycle {
     }
   }
 
+  // revoke, in one transaction: the device's channels close and its sealed
+  // messages are ignored from now on. Its instructions still queued in any
+  // session are discarded, its starting launches cancelled (what they started
+  // is stopped), and a bound launch of its whose first prompt isn't queued yet
+  // loses it. Sessions it launched that are bound stay as they are, and what it had delivered or
+  // decided stands. (Its sealed results kept for its next channel are deleted
+  // too; the model doesn't deliver results to devices.)
+  pure def revokeState(st: State, d: str): State = {
+    val mine = st.instrs.keys().filter(id => st.instrs.get(id).device == d and st.instrs.get(id).state == Queued)
+    val st1 = { ...st,
+      instrs: st.instrs.keys().mapBy(id => if (mine.contains(id)) { ...st.instrs.get(id), state: Discarded } else st.instrs.get(id)),
+      sessions: SESSIONS.mapBy(s => { ...sess(st, s), queue: sess(st, s).queue.select(id => not(mine.contains(id))) }) }
+    val st2 = LAUNCHES.fold(st1, (acc, l) => {
+      val L = acc.launches.get(l)
+      if (L.state == Starting and L.device == d)
+        setInstr({ ...acc, launches: acc.launches.set(l, { ...L, state: Cancelled }) },
+                 L.prompt, i => { ...i, state: Discarded })
+      // bound, but its first prompt not queued yet (a Claude launch not yet
+      // confirmed): it loses the prompt
+      else if (L.state == Bound and L.device == d and acc.instrs.get(L.prompt).state == Held)
+        setInstr(acc, L.prompt, i => { ...i, state: Discarded })
+      else acc
+    })
+    { ...st2, revoked: st.revoked.union(Set(d)),
+      channel: st.channel.set(d, List()), onChannel: st.onChannel.set(d, Set()) }
+  }
+
+  // The windows that began first end (all that began together): those stops'
+  // times are no longer compared.
+  action stopWindowEnds: bool = {
+    val first = st.windows.fold(MAX_TIME + 1, (m, w) => if (w._2 < m) w._2 else m)
+    val ending = st.windows.filter(w => w._2 == first).map(w => w._1)
+    all {
+      st.windows.size() > 0,
+      st' = { ...st,
+        windows: st.windows.filter(w => w._2 != first),
+        stopWindows: SESSIONS.mapBy(s => st.stopWindows.get(s).filter(w => not(ending.contains(w._3)))) },
+    }
+  }
+
   action revoke(d: str): bool = all {
     REVOCABLE.contains(d),
     authorized(st, d),
-    st' = { ...st, revoked: st.revoked.union(Set(d)),
-            channel: st.channel.set(d, List()), onChannel: st.onChannel.set(d, Set()) },
+    st' = revokeState(st, d),
   }
 
   action tick: bool = all {
@@ -775,7 +856,10 @@ module lifecycle {
   }
 
   // localTurnStart(device=true): the head of the queue is handed to the
-  // waiting Stop hook and a device turn starts. Only while rc is on.
+  // waiting Stop hook and a device turn starts. Only while rc is on. The
+  // handoff is one step: a revocation comes before it (the instruction is
+  // discarded, 03: "one being handed to a Stop hook isn't delivered") or after
+  // it (what was delivered stands).
   action deliver(s: str): bool = {
     val ss = sess(st, s)
     all {
@@ -818,8 +902,8 @@ module lifecycle {
     }
   }
 
-  // Purge (outside the lifecycle proper): the closed session is deleted. Its
-  // counters are kept, so a session made again with the id starts above them.
+  // Purge (outside the lifecycle proper): the closed session is deleted, with
+  // the stops recorded for it. Its counters are kept, so a session made again with the id starts above them.
   // A bound launch ends with its session.
   action purge(s: str): bool = {
     val ss = sess(st, s)
@@ -830,7 +914,10 @@ module lifecycle {
       else st
     all {
       ss.status == Closed,
-      st' = setS(st1, s, { ...NO_SESSION, incarnation: ss.incarnation, epoch: ss.epoch, gen: ss.gen }),
+      st' = setS({ ...st1, stopWindows: st1.stopWindows.set(s, Set()),
+                   stopRecords: st1.stopRecords.set(s, DEVICES.mapBy(d => (-1, 0))),
+                   stopsApplied: st1.stopsApplied.set(s, Set()) }, s,
+                 { ...NO_SESSION, incarnation: ss.incarnation, epoch: ss.epoch, gen: ss.gen }),
     }
   }
 
@@ -874,10 +961,12 @@ module lifecycle {
     val L = st.launches.get(l)
     val ss = sess(st, L.session)
     val inBindEpoch = ss.status == Active and ss.rc and ss.epoch == L.boundEpoch
-    val st1 = if (inBindEpoch)
+    val held = st.instrs.get(L.prompt).state == Held
+    val st1 = if (inBindEpoch and held)
       setS(setInstr({ ...st, queuedCount: inc(st.queuedCount, L.prompt) }, L.prompt, i => { ...i, state: Queued }),
            L.session, { ...ss, queue: ss.queue.append(L.prompt), awaitingConfirm: false })
-      else setS(setInstr(st, L.prompt, i => { ...i, state: Discarded }), L.session, { ...ss, awaitingConfirm: false })
+      else if (held) setS(setInstr(st, L.prompt, i => { ...i, state: Discarded }), L.session, { ...ss, awaitingConfirm: false })
+      else setS(st, L.session, { ...ss, awaitingConfirm: false })
     all {
       L.state == Bound, not(L.confirmed),
       st' = { ...st1, launches: st1.launches.set(l, { ...L, confirmed: true }) },
@@ -919,11 +1008,11 @@ module lifecycle {
   // (their session is set rc off). Channels drop; pushes in flight and the
   // stored command results survive.
   //
-  // 03 says sessions that "had stop_requested" are kept "in that state". Read
-  // literally (`literal = true`), the session keeps stop_requested and
-  // AwaitingApproval while its approval expires, which breaks unsyncedInert and
-  // awaitingIffPending (see lifecycle_test.qnt). The model reads it as: the stop
-  // is kept, as Stopping, since the approval it waited for is gone.
+  // A session that had stop_requested becomes Stopping (03, restart step 2):
+  // the approval its stop waited for expires here. `literal = true` keeps
+  // stop_requested and AwaitingApproval instead, as an earlier wording of step 2
+  // could be read; lifecycle_test.qnt shows that this breaks unsyncedInert and
+  // awaitingIffPending. The stops recorded for `stopped` are kept.
   pure def restartState(st: State, literal: bool): State = {
     val st1 = SESSIONS.fold(st, (acc, s) => {
       val ss = sess(acc, s)
@@ -949,7 +1038,13 @@ module lifecycle {
         setS(a2, L.session, { ...sess(a2, L.session), awaitingConfirm: false, launch: 0 })
       } else acc
     })
+    // Every stop taken so far is compared again, for a window from now: the
+    // daemon has the latest of each sender's stops for each session.
+    val taken = SESSIONS.fold(Set(), (acc, s) => acc.union(st.stopsApplied.get(s).map(p => p._8)))
     { ...st2,
+      windows: taken.map(id => (id, st.now)),
+      stopWindows: SESSIONS.mapBy(s => DEVICES.filter(d => st.stopRecords.get(s).get(d)._1 >= 0)
+        .map(d => (d, st.stopRecords.get(s).get(d)._1, st.stopRecords.get(s).get(d)._2))),
       restarts: st.restarts + 1,
       channel: DEVICES.mapBy(d => List()),
       onChannel: DEVICES.mapBy(d => Set()) }
@@ -974,12 +1069,17 @@ module lifecycle {
     revoked: Set(),
     nextCmd: 1,
     devSeq: DEVICES.mapBy(d => 0),
+    devClock: DEVICES.mapBy(d => 0),
     outbox: DEVICES.mapBy(d => List()),
     channel: DEVICES.mapBy(d => List()),
     onChannel: DEVICES.mapBy(d => Set()),
     pushes: Set(),
     seen: Map(),
+    stopWindows: SESSIONS.mapBy(s => Set()),
+    stopRecords: SESSIONS.mapBy(s => DEVICES.mapBy(d => (-1, 0))),
+    windows: Set(),
     restarts: 0,
+    stoppedRefusals: 0,
     effects: Map(),
     effectAuth: Map(),
     queuedCount: Map(),
@@ -1012,7 +1112,7 @@ module lifecycle {
       // devices
       deviceSend(d, op, sealed),
       // the network, the daemon's checks and the clock
-      any { flush(d), reconnect(d), confirm(d), receiveChannelWith(d, flag), receivePush(flag), forgetResult, tick },
+      any { flush(d), reconnect(d), confirm(d), receiveChannelWith(d, flag), receivePush(flag), forgetResult, stopWindowEnds, tick },
       // the daemon restarts; a device is revoked (both bounded per run)
       any { restart, revoke(d) },
     }
@@ -1088,27 +1188,34 @@ module lifecycle {
     }),
   }
 
-  // After a stop, no instruction sent before it is still queued. "Before" is
-  // the sending device's own order (03: decided by channel order); there is
-  // no order between devices. A stop counts in its own epoch.
-  // Nothing queued when a stop took effect is still queued, from any device.
+  // After a stop, no instruction sent before it is still queued: by channel
+  // order, and for the stopping device's own instructions also by its send
+  // time, however they arrived. So: nothing queued (from any device) when the
+  // stop took effect is still queued; an instruction that came over the
+  // channel the stop came over was sent after it (a stop counts in its own
+  // epoch); and an instruction from the stopping device, let in while the
+  // stop's window was open, wasn't sent earlier by that device's clock.
   val noQueuedAfterStop: bool =
     SESSIONS.forall(s => sess(st, s).queue.foldl(true, (ok, id) => {
       val i = st.instrs.get(id)
-      ok and st.stopsApplied.get(s).forall(p =>
-        not(p._5.contains(id)) and ((p._1 == i.device and p._4 == i.epoch) implies p._2 < i.devSeq))
+      ok and st.stopsApplied.get(s).forall(p => and {
+        p._7 implies not(p._5.contains(id)),
+        // A stop that changed nothing leaves what was queued when it came;
+        // anything let in after it was not sent before it.
+        not(p._5.contains(id)) implies and {
+          (p._1 == i.device and p._4 == i.epoch and not(p._3) and not(i.viaPush)) implies p._2 < i.devSeq,
+          // within the stop's window
+          (p._1 == i.device and i.openStops.contains(p._8)) implies i.devAt >= p._6,
+        },
+      })
     }))
 
-  // The same, for instructions and stops that both came over a channel: the
-  // order 03 relies on. noQueuedAfterStop itself does not hold when a sealed
-  // push is involved (see README.md and lifecycle_test.qnt).
-  val noQueuedAfterStopOnChannel: bool =
-    SESSIONS.forall(s => sess(st, s).queue.foldl(true, (ok, id) => {
-      val i = st.instrs.get(id)
-      ok and st.stopsApplied.get(s).forall(p =>
-        not(p._5.contains(id)) and
-        ((p._1 == i.device and p._4 == i.epoch and not(p._3) and not(i.viaPush)) implies p._2 < i.devSeq))
-    }))
+  // A revoked device has no queued instructions and no starting launches.
+  val revokedLeavesNothingQueued: bool =
+    st.revoked.forall(d => and {
+      st.instrs.keys().forall(id => st.instrs.get(id).device == d implies st.instrs.get(id).state != Queued),
+      LAUNCHES.forall(l => st.launches.get(l).device == d implies st.launches.get(l).state != Starting),
+    })
 
   // An unsynced session has no queued instructions, no approvals open on
   // devices and no pending stop request. A session bound by a launch not yet
@@ -1181,17 +1288,8 @@ module lifecycle {
   val allInvariants: bool = and {
     atMostOnceEffect, onlyPairedDevices, toolsRequireAuthorizedApproval,
     awaitingIffPending, singleDecision, promptsNotDuplicated, queueCurrentEpoch,
-    noQueuedAfterStop, unsyncedInert, closedSessionsInert, deviceOpenOnlyWhileOn,
-    launchLimit, launchedPromptOnlyWhenBound, attachedNotFromDevice,
-  }
-
-  // What holds today: allInvariants with noQueuedAfterStop narrowed to the
-  // channel.
-  val holdingInvariants: bool = and {
-    atMostOnceEffect, onlyPairedDevices, toolsRequireAuthorizedApproval,
-    awaitingIffPending, singleDecision, promptsNotDuplicated, queueCurrentEpoch,
-    noQueuedAfterStopOnChannel, unsyncedInert, closedSessionsInert, deviceOpenOnlyWhileOn,
-    launchLimit, launchedPromptOnlyWhenBound, attachedNotFromDevice,
+    noQueuedAfterStop, revokedLeavesNothingQueued, unsyncedInert, closedSessionsInert,
+    deviceOpenOnlyWhileOn, launchLimit, launchedPromptOnlyWhenBound, attachedNotFromDevice,
   }
 
   // ---------------------------------------------------------------------------
@@ -1210,7 +1308,7 @@ module lifecycle {
     st.approvals.keys().exists(n => st.approvals.get(n).ran and st.approvals.get(n).by == "pc")
   val reachPcDeny: bool =
     st.approvals.keys().exists(n => st.approvals.get(n).state == DecidedAtPc)
-  val reachStopApplied: bool = SESSIONS.exists(s => st.stopsApplied.get(s).size() > 0)
+  val reachStopApplied: bool = SESSIONS.exists(s => st.stopsApplied.get(s).exists(p => p._7))
   val reachStopRequested: bool = SESSIONS.exists(s => sess(st, s).stopRequested)
   val reachLaunchBound: bool = LAUNCHES.exists(l => st.launches.get(l).everBound)
   val reachUnconfirmedBind: bool =
@@ -1226,11 +1324,22 @@ module lifecycle {
       st.channel.get(d).foldl(false, (f, c) => f or c.id == id)))
   val reachUnknownDelivery: bool =
     st.instrs.keys().exists(id => st.instrs.get(id).state == Unknown)
-  // Not an invariant of 03: an instruction accepted from a device that was
-  // revoked before it was delivered (06 doesn't say that revocation drops the
-  // device's queued instructions or its starting launches).
+  // An instruction accepted from a device that was revoked before it was
+  // delivered: revocation discards what is queued, so this should not happen.
   val reachDeliveredFromRevoked: bool =
     st.instrs.keys().exists(id => st.instrs.get(id).state == Delivered and st.instrs.get(id).revokedBefore)
+  // An instruction refused as `stopped`.
+  val reachStoppedRefusal: bool = st.stoppedRefusals > 0
+  // An instruction queued that its device sent before a stop that took effect,
+  // with the same sent_at (the device's clock didn't move between the two):
+  // sent_at can't tell them apart. Not a violation of noQueuedAfterStop as 03
+  // words it; it shows what equal send times allow.
+  val reachSameTimeOvertake: bool =
+    SESSIONS.exists(s => sess(st, s).queue.foldl(false, (f, id) => {
+      val i = st.instrs.get(id)
+      f or st.stopsApplied.get(s).exists(p => p._1 == i.device and p._2 > i.devSeq and p._6 == i.devAt
+                                               and not(p._5.contains(id)))
+    }))
   // A session made again with an id after the earlier one was purged.
   val reachRecreated: bool =
     SESSIONS.exists(s => sess(st, s).status == Active and sess(st, s).incarnation >= 2)

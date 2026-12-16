@@ -2,7 +2,7 @@
 // and checks the invariants on the way. Run with `quint test lifecycle_test.qnt`.
 //
 // Command ids count from 1 in the order commands are sent, and approval numbers
-// from 1. `ok` checks the invariants that hold (holdingInvariants).
+// from 1. `ok` checks every invariant (allInvariants).
 module lifecycle_test {
   import lifecycle.* from "./lifecycle"
 
@@ -12,7 +12,7 @@ module lifecycle_test {
     n: 0, digest: -1, allow: true,
   }
 
-  val ok: bool = holdingInvariants
+  val ok: bool = allInvariants
 
   def instrState(id: int): InstrState = st.instrs.get(id).state
 
@@ -309,22 +309,111 @@ module lifecycle_test {
       .then(stopConfirmed("s1", false, true))
       .expect(ok and sess(st, "s1").synced and sess(st, "s1").turn == Idle and sess(st, "s1").gen == 1)
 
-  // ---------------------------------------------------------------- spec gaps
-
-  // noQueuedAfterStop needs channel order. A sealed reply and a sealed stop
-  // from the same device can arrive the other way round (APNs doesn't keep
-  // order): the reply, sent first, is queued after the stop.
+  // A sealed reply and a sealed stop from the same device arrive the other
+  // way round (APNs keeps no order): the reply, sent first, is refused as
+  // `stopped`.
   run sealedStopOvertakesReplyTest =
     init
       .then(rcOn("s1"))
-      .then(send("d1", Prompt, true, { ...V, epoch: 1, afterAt: 2 }))
-      .then(send("d1", Stop, true, { ...V, gen: 1 }))
+      .then(send("d1", Prompt, true, { ...V, epoch: 1, afterAt: 2 }))   // 1
+      .then(send("d1", Stop, true, { ...V, gen: 1 }))                   // 2
       .then(receivePushId(2))
       .then(receivePushId(1))
-      .expect(ok and not(noQueuedAfterStop))
+      .expect(ok and not(st.instrs.keys().contains(1)) and reachStoppedRefusal)
 
-  // 03's restart step 2 read literally: a session that had stop_requested keeps
-  // it, though its approval expires.
+  // A stop that changes nothing (the turn is already stopping) still records
+  // its send time; one naming a turn that has ended records nothing.
+  run noOpStopRecordsTest =
+    init
+      .then(rcOn("s1"))
+      .then(send("d2", Stop, false, V))                                  // 1: stops the turn
+      .then(receiveChannel("d2"))
+      .then(send("d1", Prompt, true, { ...V, epoch: 1, afterAt: 2 }))   // 2
+      .then(send("d1", Stop, true, { ...V, gen: 1 }))                   // 3: already stopping
+      .then(receivePushId(3))
+      .expect(ok and st.stopWindows.get("s1").contains(("d1", 2, 3)))
+      .then(receivePushId(2))
+      .expect(ok and not(st.instrs.keys().contains(2)))
+      .then(stopConfirmed("s1", false, false))
+      .then(send("d1", Stop, true, { ...V, gen: 1 }))                   // 4: the turn has ended
+      .then(receivePushId(4))
+      .expect(ok and st.stopWindows.get("s1").filter(w => w._1 == "d1") == Set(("d1", 2, 3)))
+
+  // Once a stop's window ended, its time isn't compared: a reply sent before
+  // it is let in (by then, outside the model, it would be stale).
+  run stopWindowTest =
+    init
+      .then(rcOn("s1"))
+      .then(send("d1", Prompt, true, { ...V, epoch: 1, afterAt: 2 }))   // 1
+      .then(send("d1", Stop, true, { ...V, gen: 1 }))                   // 2
+      .then(receivePushId(2))
+      .then(stopWindowEnds)
+      .then(receivePushId(1))
+      .expect(ok and instrState(1) == Queued)
+
+  // A restart compares the latest stop again, for a window from the restart,
+  // even one whose window had ended.
+  run stopWindowRestartTest =
+    init
+      .then(rcOn("s1"))
+      .then(send("d1", Prompt, true, { ...V, epoch: 1, afterAt: 2 }))   // 1
+      .then(send("d1", Stop, true, { ...V, gen: 1 }))                   // 2
+      .then(receivePushId(2))
+      .then(stopWindowEnds)
+      .then(restart)
+      .then(stopConfirmed("s1", false, true))
+      .then(receivePushId(1))
+      .expect(ok and not(st.instrs.keys().contains(1)) and reachStoppedRefusal)
+
+  // Revoking a device discards what it queued, and cancels its starting
+  // launches; a session it launched that is bound stays.
+  run revokeTest =
+    onAndWaitingTest
+      .then(send("d2", Prompt, false, V))       // 1
+      .then(send("d2", LaunchStart, false, V))  // 2: launch 1
+      .then(send("d2", LaunchStart, false, V))  // 3: launch 2
+      .then(receiveChannel("d2")).then(receiveChannel("d2")).then(receiveChannel("d2"))
+      .then(launchBind(1, "s2", true))
+      .then(send("d1", Prompt, false, V))       // 4
+      .then(receiveChannel("d1"))
+      .then(revoke("d2"))
+      .expect(ok and instrState(1) == Discarded and sess(st, "s1").queue == List(4)
+              and st.launches.get(2).state == Cancelled and instrState(3) == Discarded
+              and st.launches.get(1).state == Bound and instrState(2) == Discarded
+              and sess(st, "s2").rc)
+
+  // A session id purged and reused by a launch: the stops recorded for the old
+  // session went with it, so the launch's prompt, sent before them, is queued.
+  run purgeReuseTest =
+    init
+      .then(rcOn("s1"))
+      .then(send("d1", LaunchStart, false, V))   // 1: launch 1
+      .then(send("d1", Stop, false, V))          // 2
+      .then(receiveChannel("d1")).then(receiveChannel("d1"))
+      .then(stopConfirmed("s1", false, false))
+      .then(localSessionEnd("s1"))
+      .then(purge("s1"))
+      .then(launchBind(1, "s1", true))
+      .expect(ok and sess(st, "s1").queue == List(1))
+
+  // A Claude launch bound before its short id arrived, and its device revoked
+  // then: the launch stays bound, and loses its held prompt; the confirmation
+  // queues nothing.
+  run revokeDuringUnconfirmedBindTest =
+    init
+      .then(send("d2", LaunchStart, false, V))   // 1
+      .then(receiveChannel("d2"))
+      .then(launchBind(1, "s2", false))
+      .then(revoke("d2"))
+      .expect(ok and instrState(1) == Discarded and st.launches.get(1).state == Bound)
+      .then(launchConfirm(1))
+      .expect(ok and instrState(1) == Discarded and sess(st, "s2").queue == List())
+
+  // ------------------------------------------------- an earlier reading of 03
+
+  // Restart step 2 as an earlier wording could be read: a session that had
+  // stop_requested keeps it, though its approval expires. 03 now says it
+  // becomes Stopping.
   action restartLiterally: bool = st' = restartState(st, true)
 
   run restartKeepingStopRequestedTest =
@@ -336,14 +425,4 @@ module lifecycle_test {
       .then(receiveChannel("d1"))
       .then(restartLiterally)
       .expect(not(unsyncedInert) and not(awaitingIffPending))
-
-  // Not one of 03's invariants: an instruction from a device revoked after it
-  // was queued is still delivered.
-  run revokedDeviceInstructionTest =
-    onAndWaitingTest
-      .then(send("d2", Prompt, false, V))
-      .then(receiveChannel("d2"))
-      .then(revoke("d2"))
-      .then(deliver("s1"))
-      .expect(ok and reachDeliveredFromRevoked)
 }
