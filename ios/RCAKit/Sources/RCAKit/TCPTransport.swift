@@ -52,6 +52,8 @@ public final class TCPTransport: FrameTransport {
     }
 
     func send(_ payload: Data) throws(ConnectionError) { try connection.send(payload) }
+    var hasRoom: Bool { connection.outbox.hasRoom }
+    func waitForRoom() async { await connection.outbox.waitForRoom() }
     public func flush() async throws(ConnectionError) { try await connection.outbox.flush() }
     public func close(_ reason: ConnectionError) { connection.close(reason) }
     func observe(_ hearing: HearingClock) { connection.hearing.withLock { $0 = hearing } }

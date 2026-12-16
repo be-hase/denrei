@@ -277,7 +277,8 @@ public enum Resumption {
             using: SymmetricKey(data: channel.resume))
     }
 
-    /// Answers that end a resumption with the channel given up: an `abort` answering R1.
+    /// The reason of an `abort`. Answering R1, it gives the channel up; answering R3, only
+    /// the transport.
     static func aborted(_ message: Data) -> String? {
         message.first == Handshake.typeAbort ? String(decoding: message.dropFirst(), as: UTF8.self) : nil
     }
@@ -331,9 +332,10 @@ public struct ResumeConfirm: Sendable {
     let tr2: Data
     let nextD: UInt64
 
-    /// Checks R4: the host moved the channel to this transport.
+    /// Checks R4: the host moved the channel to this transport. An `abort` in its place
+    /// throws `.notResumed`: unlike one answering R1, it doesn't end the channel.
     public func check(_ channel: Channel, r4: Data) throws(RCAError) {
-        if let why = Resumption.aborted(r4) { throw .aborted(why) }
+        if let why = Resumption.aborted(r4) { throw .notResumed(why) }
         guard r4.count == Resumption.r4Length, r4.first == Resumption.typeR4 else { throw .malformed("r4") }
         guard Resumption.check(channel, "rca/1 resume done", tr2, nextD.bigEndianBytes, mac: Data(r4.dropFirst()))
         else { throw .badSignature }

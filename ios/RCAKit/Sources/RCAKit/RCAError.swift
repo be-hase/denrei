@@ -12,6 +12,9 @@ public enum RCAError: Error, Equatable, Sendable {
     case unsupportedVersion(UInt8)
     /// The peer aborted the handshake with this reason.
     case aborted(String)
+    /// The peer answered R3 of a resumption with an abort and this reason: the transport
+    /// doesn't carry the channel, which is kept, to resume on another.
+    case notResumed(String)
     /// The channel has carried its maximum number of records or bytes.
     case exhausted
     /// The records kept for the peer fill the window: an application message waits for

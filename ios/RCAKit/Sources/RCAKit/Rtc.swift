@@ -400,6 +400,8 @@ public final class RtcAttempt: FrameTransport {
         }
     }
 
+    var hasRoom: Bool { core.outbox.hasRoom }
+    func waitForRoom() async { await core.outbox.waitForRoom() }
     public func flush() async throws(ConnectionError) { try await core.outbox.flush() }
 
     public func receive() async throws(ConnectionError) -> Data {

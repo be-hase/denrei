@@ -135,8 +135,9 @@ public actor ChannelSession {
     /// The transport of the resumption under way, until it carries the channel or is let
     /// go: closed if the channel ends meanwhile.
     private var candidate: (any FrameTransport)?
-    /// A sender's claim is being asked: no acknowledgement goes meanwhile, so the room the
-    /// message had is still there once claimed (the message itself carries the ack).
+    /// A sender's claim is being asked, or was given and its message isn't sealed yet: no
+    /// acknowledgement goes meanwhile, so the room the message had is still there (the
+    /// message itself carries the ack).
     private var claiming = false
     /// Counts the resumptions that moved the channel (R4 checked): resumptions racing on
     /// several transports pass the count they started from, and once one has moved the
@@ -152,10 +153,19 @@ public actor ChannelSession {
     /// Where the transport reached the host, if the path has an address.
     private nonisolated let address: Mutex<String?>
 
-    /// Senders waiting for room in the window or for a transport, first come first served.
+    /// Senders waiting for room in the window or the transport's queue, or for a transport,
+    /// first come first served.
     private var senders: [Int] = []
     private var wakeups: [CheckedContinuation<Void, Never>] = []
     private var tickets = 0
+    /// The transport whose send queue a task watches for room, and since when.
+    private var awaitingRoom: (link: Int, since: ContinuousClock.Instant)?
+    /// An ack-only record is due and waits for that room or for a claim's answer, unless a
+    /// message carries the acknowledgement first.
+    private var ackDeferred = false
+    /// The room just made is for the first sender, until it has looked: an ack-only record
+    /// due meanwhile is deferred.
+    private var roomReserved = false
 
     private init(
         transport: any FrameTransport, channel: Channel, mode: HandshakeMode, deviceID: KeyID, ack: AckState,
@@ -323,10 +333,11 @@ public actor ChannelSession {
     private func livenessDue() -> ContinuousClock.Instant? {
         guard closeReason == nil else { return nil }
         guard let link else { return .now + timers.keepalive }
-        // While records are sent again, no keepalive goes: only silence is watched.
-        let due = resending ? ContinuousClock.now + timers.keepalive : lastSent + timers.keepalive
+        // While records are sent again, or while an ack-only record is already deferred, no
+        // keepalive goes: only silence is watched.
+        let due = (resending || ackDeferred ? ContinuousClock.now : lastSent) + timers.keepalive
         let silentAt = link.hearing.withLock { $0.silentAt(limit: timers.silence) }
-        return min(due, silentAt ?? due)
+        return min(due, silentAt ?? due, stuckAt(link) ?? due)
     }
 
     /// Lets a silent transport go, or keeps a quiet one alive. False once the session has
@@ -339,8 +350,19 @@ public actor ChannelSession {
             lose(link.id, .timeout("the Mac (nothing heard for \(timers.silence.components.seconds) s)"))
             return closeReason == nil
         }
+        if let stuckAt = stuckAt(link), now >= stuckAt {
+            lose(link.id, .timeout("the Mac to take what was sent (for \(timers.silence.components.seconds) s)"))
+            return closeReason == nil
+        }
         if now >= lastSent + timers.keepalive { sendAck() }
         return closeReason == nil
+    }
+
+    /// When a transport whose queue stays half full or more is let go: writing one frame
+    /// makes room, so nothing was written for as long as silence may last.
+    private func stuckAt(_ link: Link) -> ContinuousClock.Instant? {
+        guard let awaitingRoom, awaitingRoom.link == link.id, !link.transport.hasRoom else { return nil }
+        return awaitingRoom.since + timers.silence
     }
 
     /// Reads frames until the transport ends or is let go. The loop holds the session only
@@ -364,11 +386,11 @@ public actor ChannelSession {
     }
 
     /// Sends one application message (UTF-8 JSON, at most 256 KiB), first waiting, in turn
-    /// with other senders, until it fits the window (docs/spec/05-protocol.md#records) and,
-    /// during a resumption, for the new transport. Once sealed, it goes out: on the
-    /// transport, or again after a resumption if the transport is lost meanwhile. Throws,
-    /// sending nothing, while the channel has no transport, and with `.closed` when the
-    /// task is cancelled while it waits.
+    /// with other senders, until it fits the window (docs/spec/05-protocol.md#records) and
+    /// the transport's queue has room, and, during a resumption, for the new transport. Once
+    /// sealed, it goes out: on the transport, or again after a resumption if the transport
+    /// is lost meanwhile. Throws, sending nothing, while the channel has no transport, and
+    /// with `.closed` when the task is cancelled while it waits.
     public func send(json: Data) async throws(ConnectionError) {
         _ = try await send(json: json, if: nil)
     }
@@ -384,39 +406,46 @@ public actor ChannelSession {
         let ticket = tickets
         senders.append(ticket)
         defer {
+            if senders.first == ticket { roomReserved = false }
             senders.removeAll { $0 == ticket }
             wakeSenders()
+            if senders.isEmpty, ackDeferred { sendAck() }
         }
         var claimed = false
+        defer { if claimed { claiming = false } }
         while true {
             if let closeReason { throw closeReason }
             if claimed {
                 // It goes: now, or (sealed while the channel has no transport) when the
                 // resumption sends the records again. Still first in turn, so the room it
-                // had is still there (acknowledgements don't take it).
+                // had is still there (acknowledgements don't take it, and the transport's queue
+                // keeps some).
                 if !resending, channel.fits(json.count) { break }
             } else {
+                if senders.first == ticket { roomReserved = false }
                 // Given up while waiting: nothing was sealed.
                 if Task.isCancelled { throw .closed }
                 if link == nil, !switching { throw transportLost ?? .notConnected }
-                if link != nil, !resending, senders.first == ticket, channel.fits(json.count) {
+                if let link, !resending, senders.first == ticket, channel.fits(json.count), hasRoom(link) {
                     guard let claim else { break }
                     claiming = true
                     let granted = await claim()
-                    claiming = false
                     guard granted else {
-                        if ack.pending, closeReason == nil { sendAck() }
+                        (claiming, roomReserved) = (false, false)
+                        if ack.pending || ackDeferred, closeReason == nil { sendAck() }
                         return false
                     }
                     claimed = true
                     continue
                 }
+                // The window is full, so this message doesn't carry the acknowledgement.
+                if ackDeferred, let link, senders.first == ticket, !channel.fits(json.count) {
+                    sendAck()
+                    // The transport may be gone now: don't wait for a wakeup that has been.
+                    if self.link?.id != link.id { continue }
+                }
             }
-            await withTaskCancellationHandler {
-                await withCheckedContinuation { wakeups.append($0) }
-            } onCancel: {
-                Task { await self.wakeSenders() }
-            }
+            await waitForWakeup()
         }
         let record: Data
         do throws(RCAError) {
@@ -448,6 +477,46 @@ public actor ChannelSession {
         }
     }
 
+    /// Whether the transport's send queue has room now. If not, senders and a deferred
+    /// ack-only record go on once it has.
+    private func hasRoom(_ link: Link) -> Bool {
+        if link.transport.hasRoom {
+            // Something was written since, though the watching task hasn't said so yet.
+            if awaitingRoom?.link == link.id { awaitingRoom?.since = .now }
+            return true
+        }
+        if awaitingRoom?.link != link.id {
+            awaitingRoom = (link.id, .now)
+            Task { [weak self] in
+                await link.transport.waitForRoom()
+                await self?.roomMade(on: link.id)
+            }
+        }
+        return false
+    }
+
+    private func roomMade(on id: Int) {
+        guard awaitingRoom?.link == id else { return }
+        awaitingRoom = nil
+        // A sender that can go carries the acknowledgement, and goes first: acknowledgements
+        // of what keeps arriving would otherwise take the room each time.
+        roomReserved = !senders.isEmpty
+        wakeSenders()
+        if senders.isEmpty, ackDeferred { sendAck() }
+    }
+
+    /// Waits for `wakeSenders`, or until the task is cancelled.
+    private func waitForWakeup() async {
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { wakeups.append($0) }
+        } onCancel: {
+            Task { await self.wakeSenders() }
+        }
+    }
+
+    /// Sends and flushes waiting for `wakeSenders`, for tests.
+    var waitingForWakeup: Int { wakeups.count }
+
     private func wakeSenders() {
         let waiting = wakeups
         wakeups = []
@@ -455,13 +524,26 @@ public actor ChannelSession {
     }
 
     /// Waits until everything sent so far has been written to the transport, for example
-    /// before closing: after a resumption, the records sent again too.
+    /// before closing: after a resumption, the records sent again too. During one, it waits
+    /// for the new transport, as `send` does. Throws the reason once the channel has ended or
+    /// is without a transport, and `.closed` when the task is cancelled while it waits.
     public func flush() async throws(ConnectionError) {
         while true {
             if let closeReason { throw closeReason }
-            guard let link else { throw transportLost ?? .notConnected }
-            guard resending else { return try await link.transport.flush() }
-            await withCheckedContinuation { wakeups.append($0) }
+            if Task.isCancelled { throw .closed }
+            if link == nil, !switching { throw transportLost ?? .notConnected }
+            if let link, !resending {
+                // The channel may leave that transport meanwhile, for one its records go on
+                // again (then those are waited for) or for none (then this throws).
+                do throws(ConnectionError) {
+                    try await link.transport.flush()
+                    if !resumable || self.link?.id == link.id { return }
+                } catch {
+                    if Task.isCancelled || self.link?.id == link.id { throw error }
+                }
+                continue
+            }
+            await waitForWakeup()
         }
     }
 
@@ -539,9 +621,15 @@ public actor ChannelSession {
     }
 
     /// An ack-only record. Without a transport there is none to send: R3 of the resumption
-    /// carries the acknowledgement.
+    /// carries the acknowledgement. While the transport's queue has no room, it waits.
     private func sendAck() {
-        guard let link, !resending, !claiming else { return }
+        guard let link, !resending else { return }
+        // Room the watching task is about to report is for a sender that waits.
+        let awaited = awaitingRoom?.link == link.id && !senders.isEmpty
+        guard !claiming, !roomReserved, !awaited, hasRoom(link) else {
+            ackDeferred = true
+            return
+        }
         let record: Data
         do throws(RCAError) { record = try channel.seal(Data()) } catch .stalled {
             // The daemon acknowledges nothing: the transport goes, the channel stays.
@@ -559,6 +647,7 @@ public actor ChannelSession {
     private func recordSent() {
         lastSent = .now
         ack.sent()
+        ackDeferred = false
         ackGeneration += 1
         ackTimer?.cancel()
         ackTimer = nil
@@ -622,7 +711,6 @@ public actor ChannelSession {
         case refused(String)
     }
 
-    /// Lets the resumption that has waited longest go on.
     /// Hands the turn to the resumption that has waited longest, or frees it.
     private func nextResumption() {
         if resumeWaiters.isEmpty {

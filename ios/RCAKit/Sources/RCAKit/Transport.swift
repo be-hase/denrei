@@ -10,6 +10,12 @@ protocol FrameTransport: Sendable {
     /// send queue (which ends the connection). A write that fails later ends the connection,
     /// and `flush` and `receive` report it.
     func send(_ payload: Data) throws(ConnectionError)
+    /// Whether the send queue is less than half full, or the connection has ended (`send`
+    /// throws then). Records that can wait go only then, so a connection slower than its
+    /// sender slows it down: the rest of the queue is for the frames that don't wait.
+    var hasRoom: Bool { get }
+    /// Waits until `hasRoom`.
+    func waitForRoom() async
     /// Waits until every frame queued so far has been written.
     func flush() async throws(ConnectionError)
     /// The next frame's payload. Frames that arrived before the connection ended are
@@ -27,6 +33,8 @@ protocol FrameTransport: Sendable {
 
 extension FrameTransport {
     var remoteAddress: String? { nil }
+    var hasRoom: Bool { true }
+    func waitForRoom() async {}
     func observe(_ hearing: HearingClock) {}
 }
 
@@ -75,6 +83,8 @@ final class WriteQueue: Sendable {
         var nextID: UInt64 = 0
         /// Flushes waiting until `written` reaches `upTo`.
         var waiters: [(id: UInt64, upTo: UInt64, waiter: Waiter)] = []
+        /// Waiting until the queue is less than half full, or ended.
+        var roomWaiters: [CheckedContinuation<Void, Never>] = []
     }
 
     private let state = Mutex(State())
@@ -99,17 +109,39 @@ final class WriteQueue: Sendable {
         }
     }
 
+    /// Whether the queue is less than half full, in frames and in bytes, or has ended.
+    var hasRoom: Bool { state.withLock { roomy($0) } }
+
+    private func roomy(_ s: State) -> Bool {
+        s.end != nil || s.queued - s.written < UInt64(maxCount / 2) && s.bytes < maxBytes / 2
+    }
+
+    /// Waits until `hasRoom`.
+    func waitForRoom() async {
+        await withCheckedContinuation { c in
+            let now = state.withLock { s in
+                if roomy(s) { return true }
+                s.roomWaiters.append(c)
+                return false
+            }
+            if now { c.resume() }
+        }
+    }
+
     /// A frame was written.
     func written(bytes: Int) {
-        let done = state.withLock { s -> [Waiter] in
+        let (done, room) = state.withLock { s -> ([Waiter], [CheckedContinuation<Void, Never>]) in
             s.written += 1
             s.bytes -= bytes
             let written = s.written
             let done = s.waiters.filter { $0.upTo <= written }.map(\.waiter)
             s.waiters.removeAll { $0.upTo <= written }
-            return done
+            guard roomy(s) else { return (done, []) }
+            defer { s.roomWaiters = [] }
+            return (done, s.roomWaiters)
         }
         for w in done { w.resume(returning: .success(())) }
+        for w in room { w.resume() }
     }
 
     /// Waits until the frames queued before the call have been written. Throws the reason
@@ -140,14 +172,15 @@ final class WriteQueue: Sendable {
         try result.get()
     }
 
-    /// The connection ended: waiting flushes fail with `reason`.
+    /// The connection ended: waiting flushes fail with `reason`, and waits for room end.
     func finish(_ reason: ConnectionError) {
-        let waiters = state.withLock { s -> [Waiter] in
+        let (waiters, room) = state.withLock { s in
             if s.end == nil { s.end = reason }
-            defer { s.waiters = [] }
-            return s.waiters.map(\.waiter)
+            defer { (s.waiters, s.roomWaiters) = ([], []) }
+            return (s.waiters.map(\.waiter), s.roomWaiters)
         }
         for w in waiters { w.resume(returning: .failure(reason)) }
+        for w in room { w.resume() }
     }
 }
 

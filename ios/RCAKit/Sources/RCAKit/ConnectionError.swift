@@ -49,6 +49,7 @@ public enum ConnectionError: Error, Equatable, Sendable, CustomStringConvertible
         case .timeout(let what): "timed out waiting for \(what)"
         case .network(let why): "network: \(why)"
         case .channel(.aborted(let why)): "the Mac refused: \(why)"
+        case .channel(.notResumed(let why)): "the Mac didn't go on with the channel on the new connection: \(why)"
         case .channel(let error): "channel: \(error)"
         case .unexpected(let what): "unexpected: \(what)"
         case .pairingRefused(let why): "pairing failed: \(why)"

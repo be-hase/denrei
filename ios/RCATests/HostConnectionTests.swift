@@ -87,6 +87,18 @@ struct HostConnectionTests {
         })
     }
 
+    @Test(arguments: [(RCAError.aborted("no"), true), (.notResumed("no"), false)])
+    func onlyARefusedDeviceIsToldToPairAgain(error: RCAError, refused: Bool) async throws {
+        let hosts = FakeHosts()
+        let connection = hosts.connection
+        connection.connect = { _, _, _, _ throws(ConnectionError) in throw .channel(error) }
+        connection.start()
+        defer { connection.stop() }
+        #expect(await eventually {
+            if case .failed(let why) = connection.state { why.contains("pair again") == refused } else { false }
+        })
+    }
+
     @Test func aNetworkChangeRetriesAtOnce() async throws {
         let hosts = FakeHosts()
         let connection = hosts.connection
