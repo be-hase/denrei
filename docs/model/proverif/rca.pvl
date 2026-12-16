@@ -111,7 +111,7 @@ event HostRecv(spkey, bitstring, bitstring, bitstring, bitstring, bitstring, bit
 event DevPairReq(spkey, spkey, G, bitstring).
 event HostGotPairReq(spkey, spkey, G, bitstring).
 event HostEnroll(spkey, spkey, G, bitstring).
-event HostPairedSecret(spkey, bitstring, bitstring).
+event HostPairedSecret(spkey, bitstring, bitstring).   (* the fresh value in the `paired` answer *)
 
 (* ---------- Tables ---------- *)
 table hosts(spkey).                              (* host keys a device can have pinned *)
@@ -265,7 +265,10 @@ let HostPairing(skH: sskey, t: bitstring) =
       event HostGotPairReq(pkH, pkD, bpkD, th3);
       get shown(=th3) in                                            (*-no-words*)
       event HostEnroll(pkH, pkD, bpkD, th3);
-      (* the paired answer carries the discovery key: secret *)
+      (* A fresh value standing for what the `paired` answer carries (the host's discovery
+         key, which is host-wide and also reaches the host's other devices, so its secrecy
+         is not this model's claim: the claim is that what the host sends once the words
+         matched goes to that device alone). *)
       new dk: bitstring;
       event HostPairedSecret(pkH, th3, dk);
       in(c, (sq4: bitstring, ak4: bitstring));
@@ -274,8 +277,8 @@ let HostPairing(skH: sskey, t: bitstring) =
   ).
 
 (* ---------- Channel resumption (r1 to r4) ---------- *)
-event HostSentR2(spkey, bitstring, bitstring, bitstring).
-event DevGotR2(spkey, bitstring, bitstring, bitstring).
+event HostSentR2(spkey, bitstring, bitstring, bitstring, bitstring).
+event DevGotR2(spkey, bitstring, bitstring, bitstring, bitstring).
 event DevSentR3(spkey, bitstring, bitstring, bitstring, bitstring, bitstring).
 event HostSwitch(spkey, bitstring, bitstring, bitstring, bitstring, bitstring).
 event DevResumed(spkey, bitstring, bitstring, bitstring, bitstring, bitstring).
@@ -300,7 +303,7 @@ let DeviceResume(pkD: spkey) =
   in(c, (=t_r2, nH: bitstring, nh: bitstring, mh: bitstring));
   let t2 = tr2(did, ch, nD, nH, nh) in
   if mh = mac_h(rs, t2) then
-  event DevGotR2(pkH, did, ch, t2);
+  event DevGotR2(pkH, did, ch, rs, t2);
   in(c, nd: bitstring);
   event DevSentR3(pkH, did, ch, rs, t2, nd);
   out(c, (t_r3, nd, mac_d(rs, t2, nd)));
@@ -318,7 +321,7 @@ let HostResume(skH: sskey) =
   new nH: bitstring;
   in(c, nh: bitstring);
   let t2 = tr2(did, ch, nD, nH, nh) in
-  event HostSentR2(pkH, did, ch, t2);
+  event HostSentR2(pkH, did, ch, rs, t2);
   out(c, (t_r2, nH, nh, mac_h(rs, t2)));
   in(c, (=t_r3, nd: bitstring, md: bitstring));
   if md = mac_d(rs, t2, nd) then

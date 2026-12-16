@@ -1,10 +1,13 @@
 (* Channel resumption r1 to r4 (docs/spec/06-security.md#channel-resumption).
    Run: proverif -lib rca.pvl resume.pv
 
-   Device-mode channels are made with the full handshake, then resumed any number of times,
-   in any order, on new transports. next_h and next_d are the attacker's choice. Any host or
-   device key can leak at any time (LeakHost, LeakDev). In phase 1 every long-term key leaks
-   (with no event) and resumptions go on: the resumption secret doesn't depend on them. *)
+   Channels are made with the full handshake in both modes, then resumed any number of
+   times, in any order, on new transports: the device tries to resume any channel it holds,
+   a pairing channel included, and the host keeps only device-mode channels, so R4 says a
+   pairing channel is never resumed. next_h and next_d are the attacker's choice. Any host
+   or device key, and any ticket, can leak at any time (LeakHost, LeakDev, LeakT). In phase
+   1 every long-term key leaks (with no event) and resumptions go on: the resumption secret
+   doesn't depend on them. *)
 
 query pkH: spkey, did: bitstring, ch: bitstring, t2: bitstring, nd: bitstring,
       th3: bitstring, kd: bitstring, kh: bitstring, rs: bitstring;
@@ -18,8 +21,9 @@ query pkH: spkey, did: bitstring, ch: bitstring, t2: bitstring, nd: bitstring,
      reflection of macH, no replay). *)
   inj-event(DevResumed(pkH, did, ch, rs, t2, nd)) ==> inj-event(HostSwitch(pkH, did, ch, rs, t2, nd)) || event(LeakHost(pkH));
   (* R3. macH comes from the host keeping this channel, in this exchange. *)
-  event(DevGotR2(pkH, did, ch, t2)) ==> event(HostSentR2(pkH, did, ch, t2)) || event(LeakHost(pkH));
-  (* R4. A resumed channel is one this device made with this host (no splicing). *)
+  event(DevGotR2(pkH, did, ch, rs, t2)) ==> event(HostSentR2(pkH, did, ch, rs, t2)) || event(LeakHost(pkH));
+  (* R4. A channel the host switches is one this device made with this host in device
+     mode, with the same resumption secret: no splicing, and no pairing channel. *)
   event(HostSwitch(pkH, did, ch, rs, t2, nd)) ==> event(DevSentM3(pkH, did, mode_dev, th3, kd, kh, ch, rs)) || event(LeakDev(did));
   (* R5. The resumption secret stays secret, also after the long-term keys leak (phase 1). *)
   event(HostAccept(pkH, did, mode_dev, th3, kd, kh, ch, rs)) && attacker(rs) ==> event(LeakDev(did));
@@ -32,6 +36,9 @@ process
       | SignOther(skH)
       | ! HostDevice(skH)
       | ! HostResume(skH)
+      | ! ( new t: bitstring; insert qr(pkH, t);
+            ( (in(c, =reveal); event LeakT(t); out(c, t))
+            | ! HostPairing(skH, t) ) )
       | (phase 1; out(c, skH))
       | (phase 1; ! HostResume(skH)) ) )
 | ( ! new skD: sskey; let pkD = spk(skD) in
@@ -40,6 +47,7 @@ process
       | SignOther(skD)
       | ! ( get hosts(pkH) in new enr: bitstring; insert enrolled(pkH, pkD, enr);
             ! DeviceHS(skD, pkH, mode_dev, empty, g) )
+      | ! ( get qr(pkH, t) in DeviceHS(skD, pkH, mode_pair, t, g) )
       | ! DeviceResume(pkD)
       | (phase 1; out(c, skD))
       | (phase 1; ! DeviceResume(pkD)) ) )

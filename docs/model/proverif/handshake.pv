@@ -2,9 +2,10 @@
    (docs/spec/06-security.md#channel-handshake, #pairing; docs/spec/05-protocol.md#records).
    Run: proverif -lib rca.pvl handshake.pv
 
-   Any number of hosts and devices; any of their long-term keys and any pairing ticket can
-   be given to the attacker at any time (LeakHost, LeakDev, LeakT). Devices pin any host,
-   including leaked ones (a device paired with a malicious Mac). Forward secrecy is in fs.pv. *)
+   Any number of hosts and devices; any host or device signing key and any pairing ticket
+   can be given to the attacker at any time (LeakHost, LeakDev, LeakT). Devices pin any
+   host, including leaked ones (a device paired with a malicious Mac). Box keys play no
+   part here: they are sealed.pv's. Forward secrecy is in fs.pv. *)
 
 (* All queries form one group, so ProVerif saturates once. Each is named in a comment; the
    names are the ones README.md and check.sh use. *)
@@ -61,8 +62,9 @@ query pkH: spkey, pkD: spkey, bpk: G, did: bitstring, md: bitstring, th2: bitstr
   event(HostGotPairReq(pkH, pkD, bpk, th3)) && event(DevKey(pkD))
     ==> event(DevPairReq(pkH, pkD, bpk, th3)) || event(LeakDev(id(pkD)));
 
-  (* P3. The paired answer (discovery key) stays secret once the words matched, even with
-     the ticket, the host key and the device key all leaked. *)
+  (* P3. What the host sends once the words matched (a fresh value standing for the
+     `paired` answer) stays secret, even with the ticket, the host key and the device key
+     all leaked. *)
   event(HostPairedSecret(pkH, th3, dk)) && attacker(dk) ==> false.
 
 process

@@ -11,81 +11,87 @@
 # (default: 4). ProVerif's output is kept in OUT (default: a temporary directory).
 #
 # A model passes when each of its queries has the result listed below, in the order the
-# file asks them, and names the event it is about. Sanity queries (reach:...) are expected
-# false: the event is reachable, so the model isn't vacuous. A variant removes one
-# protection and passes when the query it should break comes out false (ProVerif found an
-# attack); `cannot be proved` is a failure, as is a missing or short result list.
+# file asks them, and ProVerif's result names that very query. Sanity queries (reach:...)
+# are expected false: the event is reachable, so the model isn't vacuous. A variant removes
+# one protection and passes when the query it should break comes out false (ProVerif found
+# an attack); `cannot be proved` is a failure, as is a missing or short result list, a run
+# that didn't finish, and a result left over from an earlier run.
 set -u
 
 cd "$(dirname "$0")" || exit 1
 PROVERIF=${PROVERIF:-proverif}
 JOBS=${JOBS:-4}
 
-# The queries of each model, in order: name, expected result (T true, F false), and a
-# string the RESULT line must contain, so that a reordered or replaced query is caught.
+# The queries of each model, in order: name, expected result (T true, F false), and the
+# query itself as ProVerif prints it, with the spaces taken out and the numbers it adds to
+# variable names removed. The whole formula is compared, so a query that is reordered,
+# changed or replaced by another is caught, however it is numbered.
 queries() {
   case $1 in
     handshake) cat <<'EOF'
-reach:device      F  not event(DevAccept
-reach:pairing     F  mode_pair
-reach:enroll      F  not event(HostEnroll
-reach:record      F  not event(HostRecv
-H1                T  inj-event(HostAccept
-H2                T  inj-event(DevAccept
-H3                T  event(DevGotM2
-H4                T  mode_pair
-H5a               T  event(DevSecret
-H5b               T  mode_dev
-H5c               T  mode_pair
-H6a               T  event(DevRecv
-H6b               T  event(HostRecv
-P1                T  inj-event(HostEnroll
-P2                T  event(HostGotPairReq
-P3                T  event(HostPairedSecret
+reach:device      F  notevent(DevAccept(pkH,did,mode_dev,th3,kd,kh,ch,rs))
+reach:pairing     F  notevent(DevAccept(pkH,did,mode_pair,th3,kd,kh,ch,rs))
+reach:enroll      F  notevent(HostEnroll(pkH,pkD,bpk,th3))
+reach:record      F  notevent(HostRecv(pkH,did,mode_dev,ch,sq,ak,p))
+H1                T  inj-event(HostAccept(pkH,did,mode_dev,th3,kd,kh,ch,rs))==>inj-event(DevSentM3(pkH,did,mode_dev,th3,kd,kh,ch,rs))||event(LeakDev(did))
+H2                T  inj-event(DevAccept(pkH,did,md,th3,kd,kh,ch,rs))==>inj-event(HostAccept(pkH,did,md,th3,kd,kh,ch,rs))||event(LeakHost(pkH))
+H3                T  event(DevGotM2(pkH,did,md,th2))==>event(HostSentM2(pkH,did,md,th2))||event(LeakHost(pkH))
+H4                T  inj-event(HostAccept(pkH,did,mode_pair,th3,kd,kh,ch,rs))==>inj-event(DevSentM3(pkH,did,mode_pair,th3,kd,kh,ch,rs))||(event(HostTicket(th3,t))&&event(LeakT(t)))
+H5a               T  event(DevSecret(pkH,did,md,m))&&attacker(m)==>event(LeakHost(pkH))
+H5b               T  event(HostSecret(pkH,did,mode_dev,th3,m))&&attacker(m)==>event(LeakDev(did))
+H5c               T  event(HostSecret(pkH,did,mode_pair,th3,m))&&attacker(m)==>event(HostTicket(th3,t))&&event(LeakT(t))
+H6a               T  event(DevRecv(pkH,did,md,ch,sq,ak,p))==>event(HostSent(pkH,did,md,ch,sq,ak,p))||event(LeakHost(pkH))
+H6b               T  event(HostRecv(pkH,did,mode_dev,ch,sq,ak,p))==>event(DevSent(pkH,did,mode_dev,ch,sq,ak,p))||event(LeakDev(did))
+P1                T  inj-event(HostEnroll(pkH,pkD,bpk,th3))==>inj-event(DevPairReq(pkH,pkD,bpk,th3))
+P2                T  event(HostGotPairReq(pkH,pkD,bpk,th3))&&event(DevKey(pkD))==>event(DevPairReq(pkH,pkD,bpk,th3))||event(LeakDev(id(pkD)))
+P3                T  not(event(HostPairedSecret(pkH,th3,dk))&&attacker(dk))
 EOF
 ;;
     fs) cat <<'EOF'
-F1                T  event(DevSecret
-F2                T  mode_dev
-F3                T  mode_pair
-F4                T  event(HostPairedSecret
-F5a               T  attacker_p1(kd
-F5b               T  attacker_p1(kh
-F5c               T  attacker_p1(rs
+F1                T  event(DevSecret(pkH,did,md,m))&&attacker_p1(m)==>event(LeakHost(pkH))
+F2                T  event(HostSecret(pkH,did,mode_dev,th3,m))&&attacker_p1(m)==>event(LeakDev(did))
+F3                T  event(HostSecret(pkH,did,mode_pair,th3,m))&&attacker_p1(m)==>event(HostTicket(th3,t))&&event(LeakT(t))
+F4                T  not(event(HostPairedSecret(pkH,th3,dk))&&attacker_p1(dk))
+F5a               T  event(DevAccept(pkH,did,md,th3,kd,kh,ch,rs))&&attacker_p1(kd)==>event(LeakHost(pkH))
+F5b               T  event(DevAccept(pkH,did,md,th3,kd,kh,ch,rs))&&attacker_p1(kh)==>event(LeakHost(pkH))
+F5c               T  event(DevAccept(pkH,did,md,th3,kd,kh,ch,rs))&&attacker_p1(rs)==>event(LeakHost(pkH))
 EOF
 ;;
     resume) cat <<'EOF'
-reach:device      F  not event(DevResumed
-reach:host        F  not event(HostSwitch
-R1                T  inj-event(HostSwitch
-R2                T  inj-event(DevResumed
-R3                T  event(DevGotR2
-R4                T  event(DevSentM3
-R5a               T  event(HostAccept
-R5b               T  event(DevAccept
+reach:device      F  notevent(DevResumed(pkH,did,ch,rs,t2,nd))
+reach:host        F  notevent(HostSwitch(pkH,did,ch,rs,t2,nd))
+R1                T  inj-event(HostSwitch(pkH,did,ch,rs,t2,nd))==>inj-event(DevSentR3(pkH,did,ch,rs,t2,nd))||event(LeakDev(did))
+R2                T  inj-event(DevResumed(pkH,did,ch,rs,t2,nd))==>inj-event(HostSwitch(pkH,did,ch,rs,t2,nd))||event(LeakHost(pkH))
+R3                T  event(DevGotR2(pkH,did,ch,rs,t2))==>event(HostSentR2(pkH,did,ch,rs,t2))||event(LeakHost(pkH))
+R4                T  event(HostSwitch(pkH,did,ch,rs,t2,nd))==>event(DevSentM3(pkH,did,mode_dev,th3,kd,kh,ch,rs))||event(LeakDev(did))
+R5a               T  event(HostAccept(pkH,did,mode_dev,th3,kd,kh,ch,rs))&&attacker_p1(rs)==>event(LeakDev(did))
+R5b               T  event(DevAccept(pkH,did,mode_dev,th3,kd,kh,ch,rs))&&attacker_p1(rs)==>event(LeakHost(pkH))
 EOF
 ;;
     sealed) cat <<'EOF'
-reach:command     F  not event(HostAcceptSealed
-reach:push        F  not event(DevAcceptPush
-reach:offer       F  not event(HostAcceptOffer
-S1                T  event(HostAcceptSealed
-S2                F  inj-event(HostAcceptSealed
-S3                T  event(DevSealed
-S4                T  event(DevAcceptPush
-S5                T  event(HostPushed
-S6                T  LeakT
-S7                T  DevKey
+reach:command     F  notevent(HostAcceptSealed(pkH,did,e,cmd))
+reach:push        F  notevent(DevAcceptPush(pkH,did,m))
+reach:offer       F  notevent(HostAcceptOffer(pkH,t,pkD,bpk,at))
+S1                T  event(HostAcceptSealed(pkH,did,e,cmd))==>event(DevSealed(pkH,did,e,cmd))||event(LeakDev(did))
+S2                F  inj-event(HostAcceptSealed(pkH,did,e,cmd))==>inj-event(DevSealed(pkH,did,e,cmd))||event(LeakDev(did))
+S3                T  event(DevSealed(pkH,did,e,cmd))&&attacker(cmd)==>event(LeakHostBox(pkH))
+S4                T  event(DevAcceptPush(pkH,did,m))==>event(HostPushed(pkH,did,m))||event(LeakHost(pkH))
+S5                T  event(HostPushed(pkH,did,m))&&attacker(m)==>event(LeakDevBox(did))
+S6                T  event(HostAcceptOffer(pkH,t,pkD,bpk,at))==>event(DevSentOffer(pkH,t,pkD,bpk,at))||event(LeakT(t))
+S7                T  event(HostAcceptOffer(pkH,t,pkD,bpk,at))&&event(DevKey(pkD))==>event(DevSentOffer(pkH,t,pkD,bpk,at))||event(LeakDev(id(pkD)))
 EOF
 ;;
     revocation) cat <<'EOF'
-reach:handshake   F  not event(HostAccept1
-reach:resume      F  not event(HostSwitch1
-reach:command     F  not event(HostAcceptSealed1
-V1                T  event(HostAccept1
-V2                T  event(HostSwitch1
-V3                T  event(HostAcceptSealed1
-V4                T  event(DevSealed1
+reach:handshake   F  notevent(HostAccept1(pkH,did,e))
+reach:resume      F  notevent(HostSwitch1(pkH,did,ch,e))
+reach:command     F  notevent(HostAcceptSealed1(pkH,did,e,cmd))
+reach:straddle-handshake F  notevent(HostStraddled(k_handshake,did,e))
+reach:straddle-resume F  notevent(HostStraddled(k_resume,did,e))
+reach:straddle-command F  notevent(HostStraddled(k_command,did,e))
+V1                T  not(event(HostAccept1(pkH,did,e))&&event(Revoked(pkH,did,e)))
+V2                T  not(event(HostSwitch1(pkH,did,ch,e))&&event(Revoked(pkH,did,e)))
+V3                T  not(event(HostAcceptSealed1(pkH,did,e,cmd))&&event(Revoked(pkH,did,e)))
+V4                T  event(HostAcceptSealed1(pkH,id(pkD),e,cmd))&&event(DevKey(pkD))==>event(DevSealed1(pkH,id(pkD),e,cmd))||event(DevSealed(pkH,id(pkD),e,cmd))
 EOF
 ;;
   esac
@@ -135,13 +141,12 @@ build() {
 
 fail() { # name, message...
   local name=$1; shift
-  echo "FAIL $name: $*" > "$OUT/$name.result"
+  echo "FAIL $name: $*" > "$RESULTS/$name"
   exit 1
 }
 
-run_one() { # name -> writes $OUT/name.log and $OUT/name.result
+run_one() { # name -> writes $OUT/name.log and $RESULTS/name
   local name=$1 model q dir v
-  rm -f "$OUT/$name.result"
   v=$(variant "$name")
   if [ -n "$v" ]; then
     model=${v% *} q=${v#* }
@@ -154,7 +159,7 @@ run_one() { # name -> writes $OUT/name.log and $OUT/name.result
   local status=$?
   [ "$dir" = . ] || rm -rf "$dir"
   if [ $status != 0 ]; then
-    { echo "FAIL $name: ProVerif failed (exit $status)"; tail -3 "$OUT/$name.log"; } > "$OUT/$name.result"
+    { echo "FAIL $name: ProVerif failed (exit $status)"; tail -3 "$OUT/$name.log"; } > "$RESULTS/$name"
     exit 1
   fi
   # Results in query order, without the weaker results ProVerif adds in parentheses.
@@ -182,8 +187,14 @@ run_one() { # name -> writes $OUT/name.log and $OUT/name.result
         i++
         if (i > n) { say(sprintf("FAIL %s: more results than the %d expected", name, n)); next }
         got = verdict($0)
-        if (index($0, qmark[i]) == 0) {
-          say(sprintf("FAIL %-12s %-18s result does not name %s", name, qname[i], qmark[i]))
+        f = $0
+        sub(/^RESULT /, "", f)
+        sub(/ is true\.$/, "", f); sub(/ is false\.$/, "", f); sub(/ cannot be proved\.$/, "", f)
+        gsub(/ /, "", f); gsub(/_[0-9]+/, "", f)
+        if (f != qmark[i]) {
+          say(sprintf("FAIL %-12s %-18s is not the query expected here:", name, qname[i]))
+          say("     expected " qmark[i])
+          say("     got      " f)
           next
         }
         if (only == "") {
@@ -202,12 +213,12 @@ run_one() { # name -> writes $OUT/name.log and $OUT/name.result
         if (only != "" && !found) say(sprintf("FAIL %s: query %s has no result", name, only))
         exit bad
       }
-    ' > "$OUT/$name.result"
+    ' > "$RESULTS/$name"
   exit $?
 }
 
 if [ "${1:-}" = --one ]; then # internal: one job, for xargs
-  OUT=$2 run_one "$3"
+  OUT=$2 RESULTS=$3 run_one "$4"
   exit $?
 fi
 
@@ -231,19 +242,25 @@ if [ -z "${OUT:-}" ]; then
   OUT=$(mktemp -d) || exit 2
   trap 'rm -rf "$OUT"' EXIT
 fi
+JOBS_OK=$(printf '%s' "$JOBS" | grep -c '^[1-9][0-9]*$')
+[ "$JOBS_OK" = 1 ] || { echo "JOBS must be a positive number" >&2; exit 2; }
 mkdir -p "$OUT" || { echo "cannot write to $OUT" >&2; exit 2; }
+# The results of this run alone: a fresh directory, so nothing an earlier run left can be
+# taken for a result of this one.
+RESULTS=$(mktemp -d) || exit 2
+trap 'rm -rf "$RESULTS"' EXIT
 export PROVERIF
-printf '%s\n' $names | xargs -P "$JOBS" -n 1 "$0" --one "$OUT"
-
 status=0
+printf '%s\n' $names | xargs -P "$JOBS" -n 1 "$0" --one "$OUT" "$RESULTS" || status=1
+
 for n in $names; do
-  if [ ! -s "$OUT/$n.result" ]; then
+  if [ ! -s "$RESULTS/$n" ]; then
     echo "FAIL $n: no result (the run did not finish)"
     status=1
     continue
   fi
-  cat "$OUT/$n.result" || status=1
-  if grep -q '^FAIL' "$OUT/$n.result"; then status=1; fi
+  cat "$RESULTS/$n" || status=1
+  if grep -q '^FAIL' "$RESULTS/$n"; then status=1; fi
 done
 if [ $status = 0 ]; then echo "all as expected"; else echo "unexpected results" >&2; fi
 exit $status

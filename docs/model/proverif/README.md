@@ -7,7 +7,7 @@
 | [rca.pvl](rca.pvl) | The library: primitives, labels, and the host's and device's processes, shared by all models |
 | [handshake.pv](handshake.pv) | `rca-hs/1` in device and pairing mode, the pair request with its proof of possession, the comparison of the fingerprint words, the `paired` answer, records in both directions |
 | [fs.pv](fs.pv) | Forward secrecy of the same: every long-term key and ticket leaks after the sessions |
-| [resume.pv](resume.pv) | Channel resumption, `r1` to `r4` |
+| [resume.pv](resume.pv) | Channel resumption, `r1` to `r4`, of channels made in either mode |
 | [sealed.pv](sealed.pv) | Sealed messages in both directions, and `pair.offer` |
 | [revocation.pv](revocation.pv) | Handshakes, resumptions and sealed commands after a revocation, including work in flight when it happens, with and without a new pairing of the same key |
 
@@ -22,7 +22,7 @@ ProVerif 2.05: `opam install proverif`, or build the source from its site with O
 proverif -lib rca.pvl handshake.pv    # one model by hand, with ProVerif's full output
 ```
 
-`check.sh` compares every result with the expected one, checks that each result names the event its query is about, and exits non-zero on any difference, missing result or failed run. `PROVERIF` names the binary, `JOBS` the number of runs at once, and `OUT` a directory to keep ProVerif's logs in. The models take about 2 minutes, all variants with them about 11 (4 jobs). The slowest single run, the `mac-no-transcript` variant, takes about 7 minutes and up to about 4 GB of memory.
+`check.sh` compares every result with the expected one, checks that each result names the event its query is about, and exits non-zero on any difference, missing result or failed run. `PROVERIF` names the binary, `JOBS` the number of runs at once, and `OUT` a directory to keep ProVerif's logs in. The models take about 2 minutes, all variants with them about 6 (4 jobs). The slowest single run, the `mac-no-transcript` variant, takes about 5 minutes and up to about 4 GB of memory.
 
 ## The attacker
 
@@ -43,32 +43,32 @@ Expected and obtained results are the same. `reach:` queries ask whether the end
 | --- | --- | --- |
 | H1 | Device mode: each channel the host accepts is one the named device made in this handshake, with the same transcript and keys. The device's key must be secret; the host's needn't (no key compromise impersonation) | true |
 | H2 | Both modes: when the device opens the first host record, the host accepted the same transcript and keys, in the same mode, for this device. Only the host's key must be secret: a leaked device key or ticket doesn't let anyone impersonate the host | true |
-| H3 | A valid `m2` comes from the host, for this very exchange | true |
+| H3 | A valid `m2` comes from the host, for this very exchange, unless the host's signing key leaked | true |
 | H4 | Pairing mode: each pairing channel the host accepts was made by a device holding the ticket, unless the ticket leaked | true |
 | H5a | What the device sends stays secret unless the host's key leaked, from the records it sends right after `m3`, before it has heard from the host, on | true |
 | H5b, H5c | What the host sends stays secret, unless the device's key leaked (device mode) or that ticket leaked (pairing mode) | true |
-| H6a, H6b | Every record a side opens was sealed by its peer, for this channel, this direction, this `seq` and this `ack`: no reflection, and no splicing between channels | true |
+| H6a, H6b | Every record a side opens was sealed by its peer, for this channel, this direction, this `seq` and this `ack`: no reflection, and no splicing between channels. H6a is the device in either mode, H6b the host in device mode | true |
 | P1 | The host adds a device, with its signing and box keys, only if that device asked for it in this very channel, even when the ticket, the device's key and the host's key leaked. It rests on the comparison, which the model takes as exact (see above): with the host's key leaked, the six words are weaker than the model's TH3 | true |
 | P2 | Before the words are compared, a pair request naming an honest device's key comes from that device, for this channel, unless its key leaked | true |
 | P3 | A fresh value the host sends after the words matched, which stands for the `paired` answer, stays secret, whatever leaked | true |
-| F1 to F4 | As H5 and P3, with every host key, device key and ticket leaking after the sessions | true |
+| F1 to F4 | As H5 and P3, with every host and device signing key, every device box key and every ticket leaking after the sessions | true |
 | F5a to F5c | `k_d2h`, `k_h2d` and `resume` of a channel the device accepted stay secret under the same leaks | true |
 | R1 | Each time the host switches a channel to a new transport, the device asked for it in this exchange, with the same channel secret and `next_d`, unless the device's key leaked | true |
 | R2 | Each time the device takes `r4`, the host switched in this exchange, unless the host's key leaked | true |
-| R3 | `macH` comes from the host that keeps the channel, in this exchange | true |
+| R3 | `macH` comes from the host that keeps the channel, with the channel's secret, in this exchange, unless the host's signing key leaked | true |
 | R4 | A channel the host switches is one this device made with this host in device mode: the same channel id and the same resumption secret | true |
-| R5a, R5b | The resumption secret stays secret, also after every long-term key leaks | true |
+| R5a, R5b | The resumption secret of a channel stays secret, also after every long-term key leaks, unless the peer's key had leaked while the channel was made | true |
 | S1 | A command the host accepts was sealed by that device, for this host and this enrollment, unless the device's signing key leaked | true |
 | S2 | Each command the host accepts was sealed once (injective) | **false**, as specified: the seal doesn't stop replays, the receiver's records of `command_id`s and signaling ids do (06, "Limits") |
 | S3, S5 | Sealed content stays secret unless the recipient's box key leaked | true |
-| S4 | A push the device accepts was made by its host, for this device | true |
-| S6, S7 | A `pair.offer` is accepted only from a holder of the ticket; one that names an honest device's key comes from that device, even when the ticket leaked | true |
-| V1 to V3 | After a revocation, nothing from the revoked enrollment is accepted: no handshake, no resumption (the resumption secrets of the revoked device's channels are the attacker's) and no sealed command, even when the device was paired again with the same key, and whether the exchange starts after the revocation or was in flight when it happened | true |
+| S4 | A push the device accepts was made by its host, for this device, unless the host's signing key leaked | true |
+| S6, S7 | A `pair.offer` is accepted only from a holder of the ticket; one that names an honest device's key comes from that device, even when the ticket leaked, unless that device's signing key leaked | true |
+| V1 to V3 | At the host's checks, after a revocation, nothing from the revoked enrollment is accepted: no handshake, no resumption (the resumption secrets of the revoked device's channels are the attacker's) and no sealed command, even when the device was paired again with the same key, and whether the exchange starts after the revocation or was in flight when it happened | true |
 | V4 | A sealed command accepted after the revocation was sealed for the new enrollment by the device itself, as long as its signing key is its own (the stolen device's is the attacker's) | true |
 
 ## Weakened variants
 
-Each variant removes one protection, and the query that depends on it must fail: the models see the attacks these protections stop.
+Each variant removes one protection, and the query that depends on it must fail: the models see the attacks these protections stop. `check.sh` requires that query's result to be false (an attack was found) and, as for a model, that every result still belongs to the query it is listed for; the other queries' results are not required to stay as they were, since removing a protection may well change them.
 
 | Variant | Weakened | Fails |
 | --- | --- | --- |
@@ -98,10 +98,12 @@ Each variant removes one protection, and the query that depends on it must fail:
 - **ECDH** is a Diffie-Hellman equational theory (`(g^x)^y = (g^y)^x`). Points off the curve are refused by the specification. That P-256 ECDH uses only the x-coordinate (so `P` and `-P` give the same secret) isn't modelled; every share is in the signed transcript, or in HPKE's key schedule.
 - **SHA-256, HMAC and HKDF** are random oracles: no collisions, also for the 16-byte ids and, as above, the words. Byte strings that are concatenated are modelled as tuples. That is faithful because the fields have fixed lengths or lengths in front, and the inputs of the three resumption MACs differ in length as well as in label.
 - **ECDSA** signatures are unforgeable and may be changed to their other form of `s` by anyone, which `lowS` undoes in TH3. A key made to fit an existing signature (which ECDSA allows) isn't modelled; it doesn't help, since every signed string names its signer's id (`host_id` or `device_id`), and verifiers take the key from a pinned link or their own list, or check that the key has that id. Signatures in other contexts carry other labels, all longer than TH2 and TH3 or starting with `rca-`.
-- **AES-GCM** is an ideal AEAD. Nonce reuse isn't modelled: a sequence number is used once, which the record layer's counters ensure. The attacker chooses `seq`, `ack`, `next_h` and `next_d`.
+- **AES-GCM** is an ideal AEAD. The attacker chooses `seq`, `ack`, `next_h` and `next_d`, so in the model a side can be made to seal two plaintexts under one key and `seq`; the ideal AEAD hides both. Real AES-GCM needs each nonce once, which the implementations' counters and byte-for-byte retransmission give, and which the model of the record layer checks. H5, H6 and F1 to F4 rest on that.
 - **HPKE** base mode is the DH with the recipient's key, a key schedule over the DH result, `enc`, the recipient's key and `info`, and one AEAD encryption.
+- **One revocation, three effects.** revocation.pv covers the checks that decide whether a channel is kept, whether a channel moves to a new transport, and whether a sealed command acts. What a revocation does besides (ending the channels it holds and its internet attempts, dropping its push addresses and queued work, ending its Live Activities) is the daemon's, and is in the model of the session lifecycle and the daemon's tests. The host's switch is one step here: the daemon commits the move with the engine locked and the channel's own task then adopts the new transport, checking the deadline and that no later resumption has moved the channel, before it writes `r4`. That second pair of checks is state, left out as below.
 - **State** the symbolic model can't express is left out: single use of a ticket, the reservation of a ticket by a `pair.offer`, refusing a `seq` twice, `command_id` and signaling id records, expiry and time windows, and which of two resumptions came later. Queries therefore hold without that state, except S2, which needs it. revocation.pv is the exception: it models the host's record of a device before and after a revocation as two tables, and the daemon's second check before each effect, so that work in flight across the revocation is covered.
-- **The `pair.offer`** is modelled up to the host's acceptance of the offer: the ticket proof over the attempt, both keys and the hash of the reply address. The reply address is one opaque value (its signature, owner, sender, purpose and expiry are the gateway's and the daemon's checks), and the handover from an accepted offer to the data channel it belongs to is state, left out as above; what happens on that channel is the pairing handshake, which handshake.pv covers.
+- **The `pair.offer`** is modelled up to the host's acceptance of the offer: the ticket proof over the attempt, both keys and the hash of the reply address. The reply address is one opaque value (its signature, owner, sender, purpose and expiry are the gateway's and the daemon's checks), and the handover from an accepted offer to the data channel it belongs to is state, left out as above; what happens on that channel is the pairing handshake, which handshake.pv covers. So no query joins the two: that the channel's `m1`, its `m3` and the keys in its `pair` request are the ones the offer reserved is checked by the daemon and its tests, not here.
+- **A device's own bookkeeping** is left out: it is given its enrollment, its host's keys and the host's box key, rather than taking them from a `paired` or `welcome` message and storing them.
 - **The `paired` answer** is modelled as one fresh secret per pairing, not as the host's discovery key, which is host-wide and also goes to the host's other devices. Nor is the device's side of that answer modelled (checking the host id and box key against the pinned link, and storing the enrollment).
 - **The version byte** of `m1` and `r1` is not modelled, and is not in TH2 or TR2 either: today the labels `rca-hs/1` and `rca-resume/1` stand in for it, so a later version must use its own labels (and keep `rca/1` for the record AAD) for the transcripts to stay version-bound.
 - **The device may try to resume any channel it holds**, which is the stronger attacker: the host keeps only device-mode channels, so a pairing channel can never be resumed, as the specification requires.
