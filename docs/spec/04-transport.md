@@ -36,7 +36,7 @@ Each frame is `u32 length (big-endian) || payload`, with a payload of at most 51
 
 - At most 16 connections that haven't finished the handshake, each with 5 s to do so. Further connections are closed at once. A channel resumption counts as a handshake until `r3` is verified.
 - A pairing handshake is accepted only while a ticket is open. The ticket is used up only when a handshake proves knowledge of `T` (a valid `m3`), so a connection that fails before that doesn't block the real device.
-- Keepalive: when a side has sent nothing for 20 s, it sends an empty record (an acknowledgement). A side that hears nothing for 45 s closes the connection (the channel itself can still be resumed, [06-security](06-security.md#channel-resumption)).
+- Keepalive: when a side has sent nothing for 20 s, it sends an empty record (an acknowledgement). A side that hears nothing for 45 s closes the connection (the channel itself can still be resumed, [06-security](06-security.md#channel-resumption)). A device whose records wait because the transport's send queue is filling up does the same when the transport writes nothing for 45 s.
 
 ## Internet path
 
