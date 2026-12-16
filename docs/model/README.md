@@ -4,6 +4,8 @@
 
 The cryptographic protocol has its own models: [proverif/](proverif/README.md) checks the handshake, pairing, the channel keys, resumption, sealed messages and revocation with [ProVerif](https://bblanche.gitlabpages.inria.fr/proverif/).
 
+The daemon's parsers of network bytes have bounded proofs: [kani.md](kani.md).
+
 ## Running it
 
 Quint 0.33 (`npm install -g @informalsystems/quint@0.33.0`, or `mise use npm:@informalsystems/quint@0.33.0`). From this directory:

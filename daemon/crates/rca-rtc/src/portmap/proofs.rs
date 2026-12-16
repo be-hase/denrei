@@ -1,0 +1,151 @@
+//! Kani proofs of the answers of a router to PCP and NAT-PMP (docs/model/kani.md).
+
+use super::*;
+
+/// Any time (its zero is as good as any other).
+///
+/// SAFETY: an `Instant` is whole numbers within their ranges, and zero is in them.
+fn any_instant() -> Instant {
+    let zero: Instant = unsafe { std::mem::zeroed() };
+    zero + Duration::from_secs(kani::any::<u32>().into())
+}
+
+fn any_v4() -> SocketAddrV4 {
+    SocketAddrV4::new(Ipv4Addr::from(kani::any::<[u8; 4]>()), kani::any())
+}
+
+/// Any mapping for which [`holds`].
+fn any_mapping() -> Mapping {
+    let state = match kani::any::<u8>() {
+        0 => State::Failed,
+        1 => State::Asking {
+            sent: kani::any(),
+            next: any_instant(),
+        },
+        _ => State::Mapped {
+            external: any_v4(),
+            renew_at: any_instant(),
+            expires: any_instant(),
+        },
+    };
+    let m = Mapping {
+        sock: kani::any(),
+        gateway: SocketAddr::V4(any_v4()),
+        internal: any_v4(),
+        proto: if kani::any() {
+            Proto::Pcp
+        } else {
+            Proto::NatPmp
+        },
+        nonce: kani::any(),
+        state,
+        asked: kani::any(),
+        granted: kani::any::<bool>().then(any_v4),
+        refused: kani::any(),
+        pmp_ip: kani::any::<bool>().then(|| Ipv4Addr::from(kani::any::<[u8; 4]>())),
+        pmp_port: kani::any::<bool>().then(|| (kani::any(), kani::any(), any_instant())),
+    };
+    kani::assume(holds(&m));
+    m
+}
+
+/// What holds of a mapping between calls: renewed by its expiry, and NAT-PMP's port and
+/// lifetime aren't zero.
+fn holds(m: &Mapping) -> bool {
+    let times = match m.state {
+        State::Mapped {
+            renew_at, expires, ..
+        } => renew_at <= expires,
+        _ => true,
+    };
+    times
+        && m.pmp_port
+            .is_none_or(|(port, life, _)| port != 0 && life != 0)
+}
+
+/// Any datagram up to 64 bytes (a PCP answer has 60), from any IPv4 address, on any socket,
+/// whatever state the mapping is in and at any time.
+#[kani::proof]
+#[kani::unwind(17)]
+fn any_answer() {
+    let mut m = any_mapping();
+    let (state, proto, refused) = (m.state.clone(), m.proto, m.refused);
+    let bytes: [u8; 64] = kani::any();
+    let len: usize = kani::any();
+    kani::assume(len <= 64);
+    let d = &bytes[..len];
+    let (sock, from, now) = (kani::any(), SocketAddr::V4(any_v4()), any_instant());
+    let ours = sock == m.sock && from == m.gateway;
+    let outcome = m.input(sock, from, d, now);
+    assert!(holds(&m));
+    match outcome {
+        Outcome::Ignored => {
+            assert!(m.state == state && m.proto == proto);
+            kani::cover!(!ours);
+            kani::cover!(ours && len == 60 && d[0] == 2);
+            kani::cover!(ours && refused);
+        }
+        Outcome::Partial => {
+            assert!(ours);
+            kani::cover!(proto == Proto::Pcp && m.proto == Proto::NatPmp);
+            kani::cover!(proto == Proto::NatPmp && m.pmp_port.is_some());
+        }
+        Outcome::Failed => {
+            assert!(ours);
+            // A refused renewal keeps what is mapped until it expires.
+            if let State::Mapped {
+                renew_at, expires, ..
+            } = m.state
+            {
+                assert!(renew_at == expires && m.external() == external_of(&state));
+                kani::cover!();
+            }
+            kani::cover!(m.state == State::Failed);
+        }
+        Outcome::Mapped(external) => {
+            assert!(ours && !refused && external.port() != 0);
+            assert!(m.external() == Some(external) && m.granted == Some(external));
+            if d[0] == 2 {
+                // The answer to our own request: its nonce, protocol and port.
+                assert!(len >= 60 && d[1] == 0x81 && d[3] == 0);
+                assert!(d[24..36] == m.nonce && d[36] == 17);
+                assert!(d[40..42] == m.internal.port().to_be_bytes());
+                assert!(d[42..44] == external.port().to_be_bytes());
+                assert!(d[44..54] == [0; 10] && d[54..56] == [255; 2]);
+                assert!(d[56..60] == external.ip().octets());
+                kani::cover!(len == 60);
+            } else {
+                assert!(d[0] == 0 && proto == Proto::NatPmp);
+                assert!(m.pmp_ip == Some(*external.ip()));
+                kani::cover!(len == 12);
+                kani::cover!(len == 16);
+            }
+            let State::Mapped {
+                renew_at, expires, ..
+            } = m.state
+            else {
+                unreachable!()
+            };
+            assert!(now < expires && renew_at <= expires);
+        }
+    }
+}
+
+fn external_of(s: &State) -> Option<SocketAddrV4> {
+    match s {
+        State::Mapped { external, .. } => Some(*external),
+        _ => None,
+    }
+}
+
+/// A renewal goes again later than now, and by the expiry.
+#[kani::proof]
+#[kani::unwind(3)]
+fn retries_come_later() {
+    let (now, expires) = (any_instant(), any_instant());
+    kani::assume(now < expires);
+    let at = retry_at(now, expires);
+    assert!(now < at && at <= expires);
+    kani::cover!(at == expires);
+    kani::cover!(at == now + RENEW_RETRY);
+}

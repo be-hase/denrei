@@ -345,6 +345,18 @@ impl Reassembler {
     /// Adds one message. Returns the frame once its last message is in. Every error is a
     /// protocol violation that closes the attempt.
     pub fn push(&mut self, msg: &[u8], now: Instant) -> Result<Option<Vec<u8>>, ProtoError> {
+        let (more, payload) = self.admit(msg, now)?;
+        self.buf.extend_from_slice(payload);
+        if more {
+            return Ok(None);
+        }
+        self.started = None;
+        Ok(Some(std::mem::take(&mut self.buf)))
+    }
+
+    /// Checks one message against the frame under way, or starts one with it. Returns
+    /// whether more messages follow, and the payload to add.
+    fn admit<'a>(&mut self, msg: &'a [u8], now: Instant) -> Result<(bool, &'a [u8]), ProtoError> {
         let bad = ProtoError::Malformed("data channel message");
         let (&flags, payload) = msg.split_first().ok_or(bad)?;
         if msg.len() > MAX_MESSAGE || flags & !(FLAG_MORE | FLAG_FIRST) != 0 {
@@ -360,12 +372,7 @@ impl Reassembler {
         if self.buf.len() + payload.len() > MAX_FRAME {
             return Err(ProtoError::TooLarge);
         }
-        self.buf.extend_from_slice(payload);
-        if flags & FLAG_MORE != 0 {
-            return Ok(None);
-        }
-        self.started = None;
-        Ok(Some(std::mem::take(&mut self.buf)))
+        Ok((flags & FLAG_MORE != 0, payload))
     }
 
     /// When the frame under way must be complete, if one is.
@@ -386,6 +393,9 @@ impl Reassembler {
         self.buf.len()
     }
 }
+
+#[cfg(kani)]
+mod proofs;
 
 #[cfg(test)]
 mod tests {

@@ -7,7 +7,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::Context;
-use rca_proto::local::{SERVICE_TYPE, day_of, discovery_tag, encode_frame, frame_len, pairing_tag};
+use rca_proto::local::{
+    SERVICE_TYPE, day_of, discovery_tag, encode_frame, pairing_tag, take_frame,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
@@ -282,13 +284,7 @@ async fn read_frames(mut rd: OwnedReadHalf, tx: mpsc::Sender<Vec<u8>>) -> anyhow
     let mut last_heard = Instant::now();
     let mut partial_since: Option<Instant> = None;
     loop {
-        while buf.len() >= 4 {
-            let len = frame_len(buf[..4].try_into().expect("4 bytes"))?;
-            if buf.len() < 4 + len {
-                break;
-            }
-            let frame = buf[4..4 + len].to_vec();
-            buf.drain(..4 + len);
+        while let Some(frame) = take_frame(&mut buf)? {
             if tx.send(frame).await.is_err() {
                 return Ok(());
             }

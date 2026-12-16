@@ -166,6 +166,13 @@ fn ticket_mac(ticket: &[u8; 32], th3: &[u8; 32]) -> [u8; 32] {
     mac.finalize().into_bytes().into()
 }
 
+/// Whether `proof` is [`ticket_mac`], in constant time.
+fn ticket_mac_ok(ticket: &[u8; 32], th3: &[u8; 32], proof: &[u8]) -> bool {
+    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(ticket).expect("any key length");
+    mac.update(th3);
+    mac.verify_slice(proof).is_ok()
+}
+
 fn ecdh(secret: &SecretKey, peer: &[u8]) -> Result<[u8; 32], ProtoError> {
     if peer.len() != 65 || peer[0] != 0x04 {
         return Err(ProtoError::Malformed("ephemeral key"));
@@ -213,11 +220,7 @@ impl DeviceHandshake {
 
     /// Checks M2 and returns M3 and the channel.
     pub fn finish(self, m2: &[u8], auth: DeviceAuth<'_>) -> Result<(Vec<u8>, Channel), ProtoError> {
-        if m2.first() == Some(&MSG_ABORT) {
-            return Err(ProtoError::Aborted(
-                String::from_utf8_lossy(&m2[1..]).into_owned(),
-            ));
-        }
+        check_abort(m2)?;
         if m2.len() != M2_LEN || m2[0] != MSG_M2 {
             return Err(ProtoError::Malformed("m2"));
         }
@@ -310,10 +313,9 @@ impl HostHandshake {
                 verify(key, &self.th3, proof)?;
             }
             (Mode::Pairing, HostCheck::Ticket(t)) => {
-                let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(t).expect("any key length");
-                mac.update(&self.th3);
-                mac.verify_slice(proof)
-                    .map_err(|_| ProtoError::BadSignature)?;
+                if !ticket_mac_ok(t, &self.th3, proof) {
+                    return Err(ProtoError::BadSignature);
+                }
             }
             _ => return Err(ProtoError::Malformed("check does not match mode")),
         }
@@ -368,6 +370,38 @@ pub fn derive_keys(shared: &[u8; 32], th3: &[u8; 32]) -> ChannelKeys {
     keys
 }
 
+/// Encrypts `msg` under the nonce of `seq`: the ciphertext and its tag.
+fn aead_seal(key: &Aes256Gcm, seq: u64, aad: &[u8], msg: &[u8]) -> Result<Vec<u8>, ProtoError> {
+    key.encrypt(
+        Nonce::from_slice(&Channel::nonce(seq)),
+        Payload { msg, aad },
+    )
+    .map_err(|_| ProtoError::Crypto)
+}
+
+/// Decrypts `ct` (ciphertext and tag) under the nonce of `seq`.
+fn aead_open(key: &Aes256Gcm, seq: u64, aad: &[u8], ct: &[u8]) -> Result<Vec<u8>, ProtoError> {
+    key.decrypt(
+        Nonce::from_slice(&Channel::nonce(seq)),
+        Payload { msg: ct, aad },
+    )
+    .map_err(|_| ProtoError::Crypto)
+}
+
+/// The `seq` and `ack` of a record, once its type and length are checked.
+fn record_header(record: &[u8]) -> Result<(u64, u64), ProtoError> {
+    if record.len() < RECORD_OVERHEAD || record[0] != MSG_RECORD {
+        return Err(ProtoError::Malformed("record"));
+    }
+    if record.len() > RECORD_OVERHEAD + MAX_RECORD_PLAINTEXT {
+        return Err(ProtoError::TooLarge);
+    }
+    Ok((
+        u64::from_be_bytes(record[1..9].try_into().expect("8 bytes")),
+        u64::from_be_bytes(record[9..17].try_into().expect("8 bytes")),
+    ))
+}
+
 impl Channel {
     fn derive(role: Role, shared: &[u8; 32], th3: [u8; 32]) -> Self {
         let k = derive_keys(shared, &th3);
@@ -409,37 +443,33 @@ impl Channel {
         .concat()
     }
 
-    /// Encrypts one application message into a record, or an empty one into an ack-only
-    /// record. An application message must fit the window ([`Self::fits`]); ack-only records
-    /// may go [`ACK_ALLOWANCE`] beyond it, and fail with [`ProtoError::Stalled`] after that.
-    pub fn seal(&mut self, plaintext: &[u8]) -> Result<Vec<u8>, ProtoError> {
-        if plaintext.len() > MAX_RECORD_PLAINTEXT {
+    /// Whether [`Self::seal`] takes a plaintext of `len` bytes now.
+    fn check_seal(&self, len: usize) -> Result<(), ProtoError> {
+        if len > MAX_RECORD_PLAINTEXT {
             return Err(ProtoError::TooLarge);
         }
-        let limit = if plaintext.is_empty() {
+        let limit = if len == 0 {
             WINDOW + ACK_ALLOWANCE
         } else {
             WINDOW
         };
-        if self.kept_bytes + plaintext.len() + RECORD_OVERHEAD > limit {
+        if self.kept_bytes + len + RECORD_OVERHEAD > limit {
             return Err(ProtoError::Stalled);
         }
-        if self.send_seq >= MAX_RECORDS || self.sent_bytes + plaintext.len() as u64 > MAX_KEY_BYTES
-        {
+        if self.send_seq >= MAX_RECORDS || self.sent_bytes + len as u64 > MAX_KEY_BYTES {
             return Err(ProtoError::Exhausted);
         }
+        Ok(())
+    }
+
+    /// Encrypts one application message into a record, or an empty one into an ack-only
+    /// record. An application message must fit the window ([`Self::fits`]); ack-only records
+    /// may go [`ACK_ALLOWANCE`] beyond it, and fail with [`ProtoError::Stalled`] after that.
+    pub fn seal(&mut self, plaintext: &[u8]) -> Result<Vec<u8>, ProtoError> {
+        self.check_seal(plaintext.len())?;
         let (seq, ack) = (self.send_seq, self.recv_next);
         let aad = self.aad(seq, ack);
-        let ct = self
-            .send
-            .encrypt(
-                Nonce::from_slice(&Self::nonce(seq)),
-                Payload {
-                    msg: plaintext,
-                    aad: &aad,
-                },
-            )
-            .map_err(|_| ProtoError::Crypto)?;
+        let ct = aead_seal(&self.send, seq, &aad, plaintext)?;
         self.send_seq += 1;
         self.sent_bytes += plaintext.len() as u64;
         let mut out = Vec::with_capacity(17 + ct.len());
@@ -504,14 +534,7 @@ impl Channel {
     /// established channel anyone on the path could forge one. Close reasons travel inside
     /// records.
     pub fn open(&mut self, record: &[u8]) -> Result<Option<Vec<u8>>, ProtoError> {
-        if record.len() < 17 + 16 || record[0] != MSG_RECORD {
-            return Err(ProtoError::Malformed("record"));
-        }
-        if record.len() > 17 + MAX_RECORD_PLAINTEXT + 16 {
-            return Err(ProtoError::TooLarge);
-        }
-        let seq = u64::from_be_bytes(record[1..9].try_into().expect("8 bytes"));
-        let ack = u64::from_be_bytes(record[9..17].try_into().expect("8 bytes"));
+        let (seq, ack) = record_header(record)?;
         if seq < self.recv_next {
             return Ok(None);
         }
@@ -519,16 +542,7 @@ impl Channel {
             return Err(ProtoError::Exhausted);
         }
         let aad = self.aad(seq, ack);
-        let pt = self
-            .recv
-            .decrypt(
-                Nonce::from_slice(&Self::nonce(seq)),
-                Payload {
-                    msg: &record[17..],
-                    aad: &aad,
-                },
-            )
-            .map_err(|_| ProtoError::Crypto)?;
+        let pt = aead_open(&self.recv, seq, &aad, &record[17..])?;
         // Authenticated, and not the next one: a gap. (One that doesn't decrypt is only a
         // record that can't be authenticated.)
         if seq > self.recv_next {
@@ -573,6 +587,15 @@ fn resume_mac(key: &[u8; 32], parts: &[&[u8]]) -> Hmac<Sha256> {
     mac
 }
 
+fn resume_tag(key: &[u8; 32], parts: &[&[u8]]) -> [u8; 32] {
+    resume_mac(key, parts).finalize().into_bytes().into()
+}
+
+/// Whether `tag` is [`resume_tag`], in constant time.
+fn resume_tag_ok(key: &[u8; 32], parts: &[&[u8]], tag: &[u8]) -> bool {
+    resume_mac(key, parts).verify_slice(tag).is_ok()
+}
+
 /// Device side of a channel resumption (docs/spec/06-security.md#channel-resumption), after
 /// sending R1.
 pub struct DeviceResume {
@@ -599,31 +622,25 @@ impl DeviceResume {
         channel: &Channel,
         r2: &[u8],
     ) -> Result<(Vec<u8>, u64, ResumeConfirm), ProtoError> {
-        if r2.first() == Some(&MSG_ABORT) {
-            return Err(ProtoError::Aborted(
-                String::from_utf8_lossy(&r2[1..]).into_owned(),
-            ));
-        }
+        check_abort(r2)?;
         if r2.len() != R2_LEN || r2[0] != MSG_R2 {
             return Err(ProtoError::Malformed("r2"));
         }
         let n_h = &r2[1..33];
         let next_h = u64::from_be_bytes(r2[33..41].try_into().expect("8 bytes"));
         let tr2 = tr2(&self.device_id, &channel.channel_id, &self.n_d, n_h, next_h);
-        resume_mac(&channel.resume, &[b"rca/1 resume host", &tr2])
-            .verify_slice(&r2[41..73])
-            .map_err(|_| ProtoError::BadSignature)?;
+        if !resume_tag_ok(&channel.resume, &[b"rca/1 resume host", &tr2], &r2[41..73]) {
+            return Err(ProtoError::BadSignature);
+        }
         // Authenticated, but asks for records never sent: the channel can't go on.
         if next_h > channel.send_seq {
             return Err(ProtoError::ResumePoint);
         }
         let next_d = channel.recv_next;
-        let mac_d = resume_mac(
+        let mac_d = resume_tag(
             &channel.resume,
             &[b"rca/1 resume device", &tr2, &next_d.to_be_bytes()],
-        )
-        .finalize()
-        .into_bytes();
+        );
         let mut r3 = Vec::with_capacity(R3_LEN);
         r3.push(MSG_R3);
         r3.extend_from_slice(&next_d.to_be_bytes());
@@ -641,20 +658,15 @@ pub struct ResumeConfirm {
 impl ResumeConfirm {
     /// Checks R4: the host moved the channel to this transport.
     pub fn check(&self, channel: &Channel, r4: &[u8]) -> Result<(), ProtoError> {
-        if r4.first() == Some(&MSG_ABORT) {
-            return Err(ProtoError::Aborted(
-                String::from_utf8_lossy(&r4[1..]).into_owned(),
-            ));
-        }
+        check_abort(r4)?;
         if r4.len() != R4_LEN || r4[0] != MSG_R4 {
             return Err(ProtoError::Malformed("r4"));
         }
-        resume_mac(
-            &channel.resume,
-            &[b"rca/1 resume done", &self.tr2, &self.next_d.to_be_bytes()],
-        )
-        .verify_slice(&r4[1..])
-        .map_err(|_| ProtoError::BadSignature)
+        let parts: &[&[u8]] = &[b"rca/1 resume done", &self.tr2, &self.next_d.to_be_bytes()];
+        if !resume_tag_ok(&channel.resume, parts, &r4[1..]) {
+            return Err(ProtoError::BadSignature);
+        }
+        Ok(())
     }
 }
 
@@ -693,9 +705,7 @@ impl HostResume {
         }
         let next_h = channel.recv_next;
         let tr2 = tr2(&device_id, &channel_id, &r1[34..66], &n_h, next_h);
-        let mac_h = resume_mac(&channel.resume, &[b"rca/1 resume host", &tr2])
-            .finalize()
-            .into_bytes();
+        let mac_h = resume_tag(&channel.resume, &[b"rca/1 resume host", &tr2]);
         let mut r2 = Vec::with_capacity(R2_LEN);
         r2.push(MSG_R2);
         r2.extend_from_slice(&n_h);
@@ -712,23 +722,29 @@ impl HostResume {
             return Err(ProtoError::Malformed("r3"));
         }
         let next_d = &r3[1..9];
-        resume_mac(
-            &channel.resume,
-            &[b"rca/1 resume device", &self.tr2, next_d],
-        )
-        .verify_slice(&r3[9..41])
-        .map_err(|_| ProtoError::BadSignature)?;
+        let parts: &[&[u8]] = &[b"rca/1 resume device", &self.tr2, next_d];
+        if !resume_tag_ok(&channel.resume, parts, &r3[9..41]) {
+            return Err(ProtoError::BadSignature);
+        }
         let next = u64::from_be_bytes(next_d.try_into().expect("8 bytes"));
         if next > channel.send_seq {
             return Err(ProtoError::ResumePoint);
         }
-        let mac_a = resume_mac(&channel.resume, &[b"rca/1 resume done", &self.tr2, next_d])
-            .finalize()
-            .into_bytes();
+        let mac_a = resume_tag(&channel.resume, &[b"rca/1 resume done", &self.tr2, next_d]);
         let mut r4 = Vec::with_capacity(R4_LEN);
         r4.push(MSG_R4);
         r4.extend_from_slice(&mac_a);
         Ok((next, r4))
+    }
+}
+
+/// Fails with the reason if `msg` is an abort, which may take the place of any answer.
+fn check_abort(msg: &[u8]) -> Result<(), ProtoError> {
+    match msg.split_first() {
+        Some((&MSG_ABORT, reason)) => Err(ProtoError::Aborted(
+            String::from_utf8_lossy(reason).into_owned(),
+        )),
+        _ => Ok(()),
     }
 }
 
@@ -755,6 +771,9 @@ pub fn verify_pairing_proof(
     }
     verify(device_key, &[b"rca-pair/1".as_slice(), th3].concat(), sig)
 }
+
+#[cfg(kani)]
+mod proofs;
 
 #[cfg(test)]
 mod tests {

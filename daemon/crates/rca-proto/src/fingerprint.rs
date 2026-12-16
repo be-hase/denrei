@@ -20,4 +20,16 @@ mod tests {
         assert!(w.iter().all(|s| !s.is_empty()));
         assert_ne!(super::words(&[1u8; 32]), w);
     }
+
+    /// Every byte has a word of its own, so six words tell 2^48 fingerprints apart.
+    #[test]
+    fn each_byte_has_its_own_word() {
+        let words: std::collections::HashSet<&str> = super::WORDS.lines().collect();
+        assert_eq!(words.len(), 256);
+        assert!(
+            words
+                .iter()
+                .all(|w| w.bytes().all(|b| b.is_ascii_lowercase()) && !w.is_empty())
+        );
+    }
 }

@@ -59,31 +59,42 @@ pub fn hpke_seal(
     Ok([enc.to_bytes().as_slice(), &ct].concat())
 }
 
+/// The encapsulated key and the ciphertext of a sealed message.
+fn split_sealed(sealed: &[u8]) -> Result<(&[u8], &[u8]), ProtoError> {
+    if sealed.len() < 65 + 16 {
+        return Err(ProtoError::Malformed("sealed"));
+    }
+    Ok(sealed.split_at(65))
+}
+
+/// The payload and the signature of an opened message.
+fn split_plaintext(pt: &[u8]) -> Result<(&[u8], &[u8]), ProtoError> {
+    if pt.len() < 4 + 64 {
+        return Err(ProtoError::Malformed("sealed plaintext"));
+    }
+    let len = u32::from_be_bytes(pt[..4].try_into().expect("4 bytes")) as usize;
+    if len != pt.len() - 4 - 64 {
+        return Err(ProtoError::Malformed("sealed plaintext"));
+    }
+    Ok((&pt[4..4 + len], &pt[4 + len..]))
+}
+
 /// HPKE single-shot open with a P-256 private key (32-byte scalar).
 pub fn hpke_open(
     recipient_secret: &[u8],
     info: &[u8],
     sealed: &[u8],
 ) -> Result<Vec<u8>, ProtoError> {
-    if sealed.len() < 65 + 16 {
-        return Err(ProtoError::Malformed("sealed"));
-    }
+    let (enc, ct) = split_sealed(sealed)?;
     let sk = <Kem as hpke::Kem>::PrivateKey::from_bytes(recipient_secret)
         .map_err(|_| ProtoError::Encoding("private key"))?;
-    if sealed[0] != 0x04 {
+    if enc[0] != 0x04 {
         return Err(ProtoError::Malformed("enc"));
     }
-    let enc = <Kem as hpke::Kem>::EncappedKey::from_bytes(&sealed[..65])
+    let enc = <Kem as hpke::Kem>::EncappedKey::from_bytes(enc)
         .map_err(|_| ProtoError::Malformed("enc"))?;
-    hpke::single_shot_open::<AesGcm256, HkdfSha256, Kem>(
-        &OpModeR::Base,
-        &sk,
-        &enc,
-        info,
-        &sealed[65..],
-        b"",
-    )
-    .map_err(|_| ProtoError::Crypto)
+    hpke::single_shot_open::<AesGcm256, HkdfSha256, Kem>(&OpModeR::Base, &sk, &enc, info, ct, b"")
+        .map_err(|_| ProtoError::Crypto)
 }
 
 /// Seals a signed payload.
@@ -122,14 +133,7 @@ pub fn open(
     }
     let info = info(kind, host_id, device_id);
     let pt = hpke_open(recipient_box_secret, &info, sealed)?;
-    if pt.len() < 4 + 64 {
-        return Err(ProtoError::Malformed("sealed plaintext"));
-    }
-    let len = u32::from_be_bytes(pt[..4].try_into().expect("4 bytes")) as usize;
-    if len != pt.len() - 4 - 64 {
-        return Err(ProtoError::Malformed("sealed plaintext"));
-    }
-    let (payload, sig) = (&pt[4..4 + len], &pt[4 + len..]);
+    let (payload, sig) = split_plaintext(&pt)?;
     verify(sender, &[info.as_slice(), payload].concat(), sig)?;
     Ok(payload.to_vec())
 }
@@ -143,6 +147,9 @@ pub fn box_public(secret: &p256::SecretKey) -> [u8; 65] {
 fn _kem_name() -> u16 {
     Kem::KEM_ID
 }
+
+#[cfg(kani)]
+mod proofs;
 
 #[cfg(test)]
 mod tests {

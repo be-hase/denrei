@@ -227,6 +227,9 @@ pub fn binding_success(txid: TxId, mapped: SocketAddr) -> Vec<u8> {
     m
 }
 
+#[cfg(kani)]
+mod proofs;
+
 #[cfg(test)]
 mod tests {
     use super::*;

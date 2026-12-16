@@ -297,6 +297,9 @@ pub fn pair_push_key(ticket: &[u8; 32]) -> SigningKey {
     unreachable!("256 tries without a valid scalar")
 }
 
+#[cfg(kani)]
+mod proofs;
+
 #[cfg(test)]
 mod tests {
     use super::*;

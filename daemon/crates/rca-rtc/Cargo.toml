@@ -22,3 +22,7 @@ serde_json.workspace = true
 socket2.workspace = true
 str0m.workspace = true
 thiserror.workspace = true
+
+[lints.rust]
+# The Kani proofs (docs/model/kani.md).
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }

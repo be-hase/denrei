@@ -16,7 +16,7 @@ use rca_proto::handshake::{
     Channel, DeviceAuth, DeviceHandshake, DeviceResume, Ephemeral, Mode, pairing_proof,
 };
 use rca_proto::ids::{b64, id_of, parse_pub, pub_bytes, unb64};
-use rca_proto::local::{encode_frame, frame_len};
+use rca_proto::local::{encode_frame, take_frame};
 use rca_proto::{ClientMessage, ProtoError, fingerprint, sealed::box_public};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -255,13 +255,8 @@ impl FrameReader {
     /// The next frame, or `None` at the end of the stream.
     async fn next(&mut self) -> anyhow::Result<Option<Vec<u8>>> {
         loop {
-            if self.buf.len() >= 4 {
-                let len = frame_len(self.buf[..4].try_into().expect("4 bytes"))?;
-                if self.buf.len() >= 4 + len {
-                    let frame = self.buf[4..4 + len].to_vec();
-                    self.buf.drain(..4 + len);
-                    return Ok(Some(frame));
-                }
+            if let Some(frame) = take_frame(&mut self.buf)? {
+                return Ok(Some(frame));
             }
             let mut chunk = [0u8; 16 * 1024];
             let n = tokio::time::timeout_at(self.last_heard + SILENCE, self.rd.read(&mut chunk))

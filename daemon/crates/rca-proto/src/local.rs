@@ -62,6 +62,24 @@ pub fn frame_len(header: [u8; 4]) -> Result<usize, ProtoError> {
     Ok(len)
 }
 
+/// Takes the first frame out of the bytes received so far, or nothing while it isn't whole.
+/// A header over the limit is refused before its payload is waited for.
+pub fn take_frame(buf: &mut Vec<u8>) -> Result<Option<Vec<u8>>, ProtoError> {
+    let Some(header) = buf.first_chunk::<4>() else {
+        return Ok(None);
+    };
+    let end = 4 + frame_len(*header)?;
+    if buf.len() < end {
+        return Ok(None);
+    }
+    let frame = buf[4..end].to_vec();
+    buf.drain(..end);
+    Ok(Some(frame))
+}
+
+#[cfg(kani)]
+mod proofs;
+
 #[cfg(test)]
 mod tests {
     use super::*;
