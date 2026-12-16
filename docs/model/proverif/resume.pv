@@ -1,0 +1,45 @@
+(* Channel resumption r1 to r4 (docs/spec/06-security.md#channel-resumption).
+   Run: proverif -lib rca.pvl resume.pv
+
+   Device-mode channels are made with the full handshake, then resumed any number of times,
+   in any order, on new transports. next_h and next_d are the attacker's choice. Any host or
+   device key can leak at any time (LeakHost, LeakDev). In phase 1 every long-term key leaks
+   (with no event) and resumptions go on: the resumption secret doesn't depend on them. *)
+
+query pkH: spkey, did: bitstring, ch: bitstring, t2: bitstring, nd: bitstring,
+      th3: bitstring, kd: bitstring, kh: bitstring, rs: bitstring;
+  (* Sanity: a resumption completes on both sides (expected: false, i.e. reachable). *)
+  event(DevResumed(pkH, did, ch, rs, t2, nd));
+  event(HostSwitch(pkH, did, ch, rs, t2, nd));
+  (* R1. The host switches only for the device holding the channel's secret, after it sent
+     this very r3 (injective: no replay of r1/r3), with the same next_d. *)
+  inj-event(HostSwitch(pkH, did, ch, rs, t2, nd)) ==> inj-event(DevSentR3(pkH, did, ch, rs, t2, nd)) || event(LeakDev(did));
+  (* R2. The device takes r4 only once the host switched in this very exchange (no
+     reflection of macH, no replay). *)
+  inj-event(DevResumed(pkH, did, ch, rs, t2, nd)) ==> inj-event(HostSwitch(pkH, did, ch, rs, t2, nd)) || event(LeakHost(pkH));
+  (* R3. macH comes from the host keeping this channel, in this exchange. *)
+  event(DevGotR2(pkH, did, ch, t2)) ==> event(HostSentR2(pkH, did, ch, t2)) || event(LeakHost(pkH));
+  (* R4. A resumed channel is one this device made with this host (no splicing). *)
+  event(HostSwitch(pkH, did, ch, rs, t2, nd)) ==> event(DevSentM3(pkH, did, mode_dev, th3, kd, kh, ch, rs)) || event(LeakDev(did));
+  (* R5. The resumption secret stays secret, also after the long-term keys leak (phase 1). *)
+  event(HostAccept(pkH, did, mode_dev, th3, kd, kh, ch, rs)) && attacker(rs) ==> event(LeakDev(did));
+  event(DevAccept(pkH, did, mode_dev, th3, kd, kh, ch, rs)) && attacker(rs) ==> event(LeakHost(pkH)).
+
+process
+  ( ! new skH: sskey; let pkH = spk(skH) in
+      insert hosts(pkH); out(c, pkH);
+      ( (in(c, =reveal); event LeakHost(pkH); out(c, skH))
+      | SignOther(skH)
+      | ! HostDevice(skH)
+      | ! HostResume(skH)
+      | (phase 1; out(c, skH))
+      | (phase 1; ! HostResume(skH)) ) )
+| ( ! new skD: sskey; let pkD = spk(skD) in
+      out(c, pkD);
+      ( (in(c, =reveal); event LeakDev(id(pkD)); out(c, skD))
+      | SignOther(skD)
+      | ! ( get hosts(pkH) in new enr: bitstring; insert enrolled(pkH, pkD, enr);
+            ! DeviceHS(skD, pkH, mode_dev, empty, g) )
+      | ! DeviceResume(pkD)
+      | (phase 1; out(c, skD))
+      | (phase 1; ! DeviceResume(pkD)) ) )

@@ -1,0 +1,84 @@
+(* rca-hs/1 in device mode and pairing mode, the pairing exchange, and the record layer
+   (docs/spec/06-security.md#channel-handshake, #pairing; docs/spec/05-protocol.md#records).
+   Run: proverif -lib rca.pvl handshake.pv
+
+   Any number of hosts and devices; any of their long-term keys and any pairing ticket can
+   be given to the attacker at any time (LeakHost, LeakDev, LeakT). Devices pin any host,
+   including leaked ones (a device paired with a malicious Mac). Forward secrecy is in fs.pv. *)
+
+(* All queries form one group, so ProVerif saturates once. Each is named in a comment; the
+   names are the ones README.md and check.sh use. *)
+query pkH: spkey, pkD: spkey, bpk: G, did: bitstring, md: bitstring, th2: bitstring, th3: bitstring,
+      kd: bitstring, kh: bitstring, ch: bitstring, rs: bitstring, sq: bitstring, ak: bitstring,
+      p: bitstring, m: bitstring, t: bitstring, dk: bitstring;
+  (* Sanity: each end of each mode is reachable (expected: false, i.e. reachable). *)
+  event(DevAccept(pkH, did, mode_dev, th3, kd, kh, ch, rs));
+  event(DevAccept(pkH, did, mode_pair, th3, kd, kh, ch, rs));
+  event(HostEnroll(pkH, pkD, bpk, th3));
+  event(HostRecv(pkH, did, mode_dev, ch, sq, ak, p));
+
+  (* H1. The host authenticates the device (device mode): injective agreement on the
+     transcript and every derived key, unless the device's key leaked. No disjunct for the
+     host's own key: key compromise impersonation of the device is ruled out. *)
+  inj-event(HostAccept(pkH, did, mode_dev, th3, kd, kh, ch, rs))
+    ==> inj-event(DevSentM3(pkH, did, mode_dev, th3, kd, kh, ch, rs)) || event(LeakDev(did));
+
+  (* H2. The device authenticates the host, with key confirmation (both modes): at its
+     first host record, the host accepted the same transcript and keys, in the same mode,
+     for this device. Holds even if the device's key or the ticket leaked. *)
+  inj-event(DevAccept(pkH, did, md, th3, kd, kh, ch, rs))
+    ==> inj-event(HostAccept(pkH, did, md, th3, kd, kh, ch, rs)) || event(LeakHost(pkH));
+
+  (* H3. After m2, the host took part in this very exchange (sigH covers TH2). *)
+  event(DevGotM2(pkH, did, md, th2)) ==> event(HostSentM2(pkH, did, md, th2)) || event(LeakHost(pkH));
+
+  (* H4. The host authenticates a pairing device by the ticket: only while T is secret. *)
+  inj-event(HostAccept(pkH, did, mode_pair, th3, kd, kh, ch, rs))
+    ==> inj-event(DevSentM3(pkH, did, mode_pair, th3, kd, kh, ch, rs)) || (event(HostTicket(th3, t)) && event(LeakT(t)));
+
+  (* H5. Secrecy of application payloads (static compromise; fs.pv has forward secrecy).
+     Device to host: unless the host's key leaked, whatever the mode, even with the
+     device's key and the ticket leaked. Host to device: in device mode unless the device's
+     key leaked; in pairing mode unless that ticket leaked. *)
+  event(DevSecret(pkH, did, md, m)) && attacker(m) ==> event(LeakHost(pkH));
+  event(HostSecret(pkH, did, mode_dev, th3, m)) && attacker(m) ==> event(LeakDev(did));
+  event(HostSecret(pkH, did, mode_pair, th3, m)) && attacker(m) ==> event(HostTicket(th3, t)) && event(LeakT(t));
+
+  (* H6. Records: each record a side opens was sealed by its peer on this channel with this
+     seq and ack (no reflection, no splicing between channels). Non-injective: refusing a
+     seq twice is the receiver's counter. *)
+  event(DevRecv(pkH, did, md, ch, sq, ak, p)) ==> event(HostSent(pkH, did, md, ch, sq, ak, p)) || event(LeakHost(pkH));
+  event(HostRecv(pkH, did, mode_dev, ch, sq, ak, p)) ==> event(DevSent(pkH, did, mode_dev, ch, sq, ak, p)) || event(LeakDev(did));
+
+  (* P1. Pairing: the host adds a device (keys, box key) only if that device asked for it
+     in this very channel, even when the ticket leaked (the QR code seen by someone else),
+     the device's key leaked and the host's key leaked. Relies on the user comparing the
+     words. *)
+  inj-event(HostEnroll(pkH, pkD, bpk, th3)) ==> inj-event(DevPairReq(pkH, pkD, bpk, th3));
+
+  (* P2. Pairing, before the comparison: the proof of possession shows that the honest
+     device with that key asked for this pairing channel, unless its key leaked. *)
+  event(HostGotPairReq(pkH, pkD, bpk, th3)) && event(DevKey(pkD))
+    ==> event(DevPairReq(pkH, pkD, bpk, th3)) || event(LeakDev(id(pkD)));
+
+  (* P3. The paired answer (discovery key) stays secret once the words matched, even with
+     the ticket, the host key and the device key all leaked. *)
+  event(HostPairedSecret(pkH, th3, dk)) && attacker(dk) ==> false.
+
+process
+  ( ! new skH: sskey; let pkH = spk(skH) in
+      insert hosts(pkH); out(c, pkH);
+      ( (in(c, =reveal); event LeakHost(pkH); out(c, skH))
+      | SignOther(skH)
+      | ! HostDevice(skH)
+      | ! ( new t: bitstring; insert qr(pkH, t);
+            ( (in(c, =reveal); event LeakT(t); out(c, t))
+            | ! HostPairing(skH, t) ) ) ) )
+| ( ! new skD: sskey; new bskD: exponent; let pkD = spk(skD) in
+      event DevKey(pkD);
+      out(c, (pkD, exp(g, bskD)));
+      ( (in(c, =reveal); event LeakDev(id(pkD)); out(c, skD))
+      | SignOther(skD)
+      | ! ( get hosts(pkH) in new enr: bitstring; insert enrolled(pkH, pkD, enr);
+            ! DeviceHS(skD, pkH, mode_dev, empty, exp(g, bskD)) )
+      | ! ( get qr(pkH, t) in DeviceHS(skD, pkH, mode_pair, t, exp(g, bskD)) ) ) )

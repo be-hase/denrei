@@ -1,0 +1,217 @@
+(* Revocation and enrollments (docs/spec/06-security.md "Revocation", #sealed-messages,
+   #channel-resumption; docs/spec/05-protocol.md#sealed-one-shot-messages).
+   Run: proverif -lib rca.pvl revocation.pv
+
+   One host H and two devices. Before the revocation (phase 0): A is paired in enrollment
+   eA1 and B in eB1; both make channels, resume them and send sealed commands. The user
+   then revokes both (phase 1):
+
+   - A was stolen: its signing key, and the resumption secret of every channel it holds,
+     are given to the attacker, and it is not paired again.
+   - B is paired again with the same signing key, in a new enrollment eB2 (a later
+     added_at), and goes on: new channels, resumptions (of its old channels too) and sealed
+     commands.
+
+   The host's record after the revocations holds only B in eB2 (the tables `enrolled1`,
+   `henrolled1`), which is what its processes in phase 1 read. Enrollment values are public.
+
+   Work in flight across the revocation is modelled too: the `Straddle` processes take the
+   first part of each exchange in phase 0, against the record as it was, and the rest in
+   phase 1. Each then makes the daemon's second check, as one step right before the effect:
+   the device must still be paired with the enrollment the first part read
+   (daemon/crates/rca-daemon/src/link.rs, push/mod.rs). *)
+
+table enrolled1(spkey, spkey, bitstring).        (* the host's list after the revocations *)
+table henrolled1(spkey, spkey, G, bitstring).
+table dpaired1(spkey, spkey, G, bitstring).
+
+event Revoked(spkey, bitstring, bitstring).
+event HostAccept1(spkey, bitstring, bitstring).
+event HostSwitch1(spkey, bitstring, bitstring, bitstring).
+event HostAcceptSealed1(spkey, bitstring, bitstring, bitstring).
+event DevSealed1(spkey, bitstring, bitstring, bitstring).
+
+(* Phase 1 host: device mode handshake against its current list. *)
+let HostDevice1(skH: sskey) =
+  let pkH = spk(skH) in
+  let hid = id(pkH) in
+  in(c, (=t_m1, md: bitstring, did: bitstring, eD: G, nD: bitstring));
+  if md = mode_dev then
+  get enrolled1(=pkH, pkD: spkey, enr: bitstring) suchthat id(pkD) = did in   (*-hs-stale-list*)
+  (*+hs-stale-list: get enrolled(=pkH, pkD: spkey, enr: bitstring) suchthat id(pkD) = did in *)
+  new skeH: exponent;
+  new nH: bitstring;
+  let eH = exp(g, skeH) in
+  let th2 = H((l_hs, md, hid, did, eD, nD, eH, nH)) in
+  let sigH = sign(skH, th2) in
+  out(c, (t_m2, eH, nH, sigH));
+  in(c, (=t_m3, prf: bitstring));
+  let th3 = H((th2, lows(sigH))) in
+  if checksign(prf, pkD, th3) = true then
+  let prk = hkdf_extract(th3, exp(eD, skeH)) in
+  let kd = hkdf_expand(prk, l_d2h) in
+  let kh = hkdf_expand(prk, l_h2d) in
+  let ch = hkdf_expand(prk, l_chid) in
+  let rs = hkdf_expand(prk, l_resume) in
+  event HostAccept1(pkH, did, enr);
+  insert hchan(pkH, did, ch, rs, enr);
+  HostChannel(pkH, did, md, th3, kd, kh, ch).
+
+(* Phase 1 host: resumption, only of a channel made in the device's current enrollment. *)
+let HostResume1(skH: sskey) =
+  let pkH = spk(skH) in
+  in(c, (=t_r1, did: bitstring, ch: bitstring, nD: bitstring));
+  get hchan(=pkH, =did, =ch, rs: bitstring, enr: bitstring) in
+  get enrolled1(=pkH, pkD: spkey, =enr) suchthat id(pkD) = did in   (*-resume-any-enrollment*)
+  new nH: bitstring;
+  in(c, nh: bitstring);
+  let t2 = tr2(did, ch, nD, nH, nh) in
+  out(c, (t_r2, nH, nh, mac_h(rs, t2)));
+  in(c, (=t_r3, nd: bitstring, md: bitstring));
+  if md = mac_d(rs, t2, nd) then
+  event HostSwitch1(pkH, did, ch, enr);
+  out(c, (t_r4, mac_a(rs, t2, nd))).
+
+(* Phase 1 host: sealed commands, for the current enrollment only. *)
+let HostOpen1(skH: sskey, bskH: exponent) =
+  let pkH = spk(skH) in
+  let hid = id(pkH) in
+  in(c, (did: bitstring, enc: G, ct: bitstring));
+  get henrolled1(=pkH, pkD: spkey, bpkD: G, enr: bitstring) suchthat id(pkD) = did in
+  let info = sealed_info(l_sealed, hid, did) in
+  let (payload: bitstring, sg: bitstring) = hpke_open(bskH, info, enc, ct) in
+  if checksign(sg, pkD, sealed_tbs(info, hid, did, payload)) = true then
+  let (cmd: bitstring, e: bitstring) = payload in
+  if e = enr then                                                   (*-sealed-any-enrollment*)
+  event HostAcceptSealed1(pkH, did, e, cmd).
+
+(* ---- In flight across the revocation ---- *)
+
+(* A handshake whose m1 and m2 are in phase 0 and whose m3 arrives in phase 1: before it
+   keeps the channel, the host checks that the device is still paired with the enrollment
+   it answered m1 for. *)
+let HostDeviceStraddle(skH: sskey) =
+  let pkH = spk(skH) in
+  let hid = id(pkH) in
+  in(c, (=t_m1, md: bitstring, did: bitstring, eD: G, nD: bitstring));
+  if md = mode_dev then
+  get enrolled(=pkH, pkD: spkey, enr: bitstring) suchthat id(pkD) = did in
+  new skeH: exponent;
+  new nH: bitstring;
+  let eH = exp(g, skeH) in
+  let th2 = H((l_hs, md, hid, did, eD, nD, eH, nH)) in
+  let sigH = sign(skH, th2) in
+  out(c, (t_m2, eH, nH, sigH));
+  phase 1;
+  in(c, (=t_m3, prf: bitstring));
+  let th3 = H((th2, lows(sigH))) in
+  if checksign(prf, pkD, th3) = true then
+  let prk = hkdf_extract(th3, exp(eD, skeH)) in
+  let kd = hkdf_expand(prk, l_d2h) in
+  let kh = hkdf_expand(prk, l_h2d) in
+  let ch = hkdf_expand(prk, l_chid) in
+  let rs = hkdf_expand(prk, l_resume) in
+  (* Checked again: the device may have been revoked while the handshake ran. *)
+  get enrolled1(=pkH, =pkD, =enr) in                                (*-register-no-recheck*)
+  event HostAccept1(pkH, did, enr);
+  insert hchan(pkH, did, ch, rs, enr);
+  HostChannel(pkH, did, md, th3, kd, kh, ch).
+
+(* A resumption whose r1 and r2 are in phase 0 and whose r3 arrives in phase 1: the host
+   checks again, with the device records locked, before the channel moves. *)
+let HostResumeStraddle(skH: sskey) =
+  let pkH = spk(skH) in
+  in(c, (=t_r1, did: bitstring, ch: bitstring, nD: bitstring));
+  get hchan(=pkH, =did, =ch, rs: bitstring, enr: bitstring) in
+  get enrolled(=pkH, pkD: spkey, =enr) suchthat id(pkD) = did in
+  new nH: bitstring;
+  in(c, nh: bitstring);
+  let t2 = tr2(did, ch, nD, nH, nh) in
+  out(c, (t_r2, nH, nh, mac_h(rs, t2)));
+  phase 1;
+  in(c, (=t_r3, nd: bitstring, md: bitstring));
+  if md = mac_d(rs, t2, nd) then
+  get enrolled1(=pkH, =pkD, =enr) in                                (*-switch-no-recheck*)
+  event HostSwitch1(pkH, did, ch, enr);
+  out(c, (t_r4, mac_a(rs, t2, nd))).
+
+(* A sealed command opened in phase 0 whose effect would fall in phase 1: the daemon checks
+   the enrollment again, with the engine locked, before the command acts. *)
+let HostOpenStraddle(skH: sskey, bskH: exponent) =
+  let pkH = spk(skH) in
+  let hid = id(pkH) in
+  in(c, (did: bitstring, enc: G, ct: bitstring));
+  get henrolled(=pkH, pkD: spkey, bpkD: G, enr: bitstring) suchthat id(pkD) = did in
+  let info = sealed_info(l_sealed, hid, did) in
+  let (payload: bitstring, sg: bitstring) = hpke_open(bskH, info, enc, ct) in
+  if checksign(sg, pkD, sealed_tbs(info, hid, did, payload)) = true then
+  let (cmd: bitstring, e: bitstring) = payload in
+  if e = enr then
+  phase 1;
+  (* Revoked or paired anew meanwhile: nothing runs. *)
+  get henrolled1(=pkH, =pkD, =bpkD, =enr) in                        (*-act-no-recheck*)
+  event HostAcceptSealed1(pkH, did, e, cmd).
+
+(* Phase 1 device B: sealed commands with the enrollment of its new pairing. *)
+let DeviceSeal1(skD: sskey) =
+  let pkD = spk(skD) in
+  let did = id(pkD) in
+  get dpaired1(=pkD, pkH: spkey, bpkH: G, enr: bitstring) in
+  new cmd: bitstring;
+  new e: exponent;
+  let hid = id(pkH) in
+  let info = sealed_info(l_sealed, hid, did) in
+  let payload = (cmd, enr) in
+  event DevSealed1(pkH, did, enr, cmd);
+  let (enc: G, ct: bitstring) = hpke_seal(bpkH, info, e, (payload, sign(skD, sealed_tbs(info, hid, did, payload)))) in
+  out(c, (did, enc, ct)).
+
+query pkH: spkey, pkD: spkey, did: bitstring, e: bitstring, ch: bitstring, cmd: bitstring;
+  (* Sanity (expected: false, i.e. reachable): B works in its new enrollment. *)
+  event(HostAccept1(pkH, did, e));
+  event(HostSwitch1(pkH, did, ch, e));
+  event(HostAcceptSealed1(pkH, did, e, cmd));
+  (* V1. No handshake completes for a revoked enrollment, whether it starts after the
+     revocation or was in flight when it happened. *)
+  event(HostAccept1(pkH, did, e)) && event(Revoked(pkH, did, e)) ==> false;
+  (* V2. No channel of a revoked enrollment is switched to a new transport, even with its
+     resumption secret in the attacker's hands. *)
+  event(HostSwitch1(pkH, did, ch, e)) && event(Revoked(pkH, did, e)) ==> false;
+  (* V3. No sealed command made for a revoked enrollment acts, even when the same signing
+     key is paired again. *)
+  event(HostAcceptSealed1(pkH, did, e, cmd)) && event(Revoked(pkH, did, e)) ==> false;
+  (* V4. A command that acts was sealed for that enrollment by the device itself, as long
+     as its signing key is its own (A's leaked, so A's commands are the attacker's). *)
+  event(HostAcceptSealed1(pkH, id(pkD), e, cmd)) && event(DevKey(pkD))
+    ==> event(DevSealed1(pkH, id(pkD), e, cmd)).
+
+process
+  new skH: sskey; new bskH: exponent;
+  let pkH = spk(skH) in let bpkH = exp(g, bskH) in
+  new skA: sskey; new bskA: exponent; let pkA = spk(skA) in let bpkA = exp(g, bskA) in
+  new skB: sskey; new bskB: exponent; let pkB = spk(skB) in let bpkB = exp(g, bskB) in
+  new eA1: bitstring; new eB1: bitstring; new eB2: bitstring;
+  out(c, (pkH, bpkH, pkA, bpkA, pkB, bpkB, eA1, eB1, eB2));
+  insert enrolled(pkH, pkA, eA1); insert enrolled(pkH, pkB, eB1);
+  insert henrolled(pkH, pkA, bpkA, eA1); insert henrolled(pkH, pkB, bpkB, eB1);
+  insert dpaired(pkA, pkH, bpkH, eA1); insert dpaired(pkB, pkH, bpkH, eB1);
+  ( SignOther(skH) | SignOther(skA) | SignOther(skB)
+  (* phase 0 *)
+  | ! HostDevice(skH) | ! HostResume(skH) | ! HostOpen(skH, bskH)
+  | ! DeviceHS(skA, pkH, mode_dev, empty, bpkA) | ! DeviceResume(pkA) | ! DeviceSeal(skA)
+  | ! DeviceHS(skB, pkH, mode_dev, empty, bpkB) | ! DeviceResume(pkB) | ! DeviceSeal(skB)
+  (* in flight when the revocation happens *)
+  | ! HostDeviceStraddle(skH) | ! HostResumeStraddle(skH) | ! HostOpenStraddle(skH, bskH)
+  (* phase 1: both revoked; A's secrets leak; B paired again with the same key *)
+  | ( phase 1;
+      event Revoked(pkH, id(pkA), eA1);
+      event Revoked(pkH, id(pkB), eB1);
+      insert enrolled1(pkH, pkB, eB2);
+      insert henrolled1(pkH, pkB, bpkB, eB2);
+      insert dpaired1(pkB, pkH, bpkH, eB2);
+      event DevKey(pkB);                (* B's signing key is its own; A's is the attacker's *)
+      out(c, (skA, bskA));
+      ( ! HostDevice1(skH) | ! HostResume1(skH) | ! HostOpen1(skH, bskH)
+      (* the resumption secret of any channel A holds *)
+      | ! (get dchan(pkH2: spkey, =pkA, ch: bitstring, rs: bitstring) in out(c, rs))
+      | ! DeviceHS(skB, pkH, mode_dev, empty, bpkB) | ! DeviceResume(pkB) | ! DeviceSeal1(skB) ) ) )

@@ -1,0 +1,41 @@
+(* Forward secrecy of the channel handshake, both modes.
+   Run: proverif -lib rca.pvl fs.pv
+
+   As handshake.pv, and in phase 1 every long-term secret leaks, with no event: host and
+   device signing keys and every pairing ticket. Records sealed in phase 0 must stay secret.
+   Keys may also leak at any time with an event, as in handshake.pv (a compromised peer). *)
+
+query pkH: spkey, did: bitstring, md: bitstring, th3: bitstring, m: bitstring, t: bitstring,
+      kd: bitstring, kh: bitstring, ch: bitstring, rs: bitstring, dk: bitstring;
+  (* F1. Device to host payloads. *)
+  event(DevSecret(pkH, did, md, m)) && attacker(m) ==> event(LeakHost(pkH));
+  (* F2. Host to device payloads, device mode. *)
+  event(HostSecret(pkH, did, mode_dev, th3, m)) && attacker(m) ==> event(LeakDev(did));
+  (* F3. Host to device payloads, pairing mode. *)
+  event(HostSecret(pkH, did, mode_pair, th3, m)) && attacker(m) ==> event(HostTicket(th3, t)) && event(LeakT(t));
+  (* F4. The paired answer. *)
+  event(HostPairedSecret(pkH, th3, dk)) && attacker(dk) ==> false;
+  (* F5. Every derived key of a channel the device accepted. *)
+  event(DevAccept(pkH, did, md, th3, kd, kh, ch, rs)) && attacker(kd) ==> event(LeakHost(pkH));
+  event(DevAccept(pkH, did, md, th3, kd, kh, ch, rs)) && attacker(kh) ==> event(LeakHost(pkH));
+  event(DevAccept(pkH, did, md, th3, kd, kh, ch, rs)) && attacker(rs) ==> event(LeakHost(pkH)).
+
+process
+  ( ! new skH: sskey; let pkH = spk(skH) in
+      insert hosts(pkH); out(c, pkH);
+      ( (in(c, =reveal); event LeakHost(pkH); out(c, skH))
+      | (phase 1; out(c, skH))
+      | SignOther(skH)
+      | ! HostDevice(skH)
+      | ! ( new t: bitstring; insert qr(pkH, t);
+            ( (in(c, =reveal); event LeakT(t); out(c, t))
+            | (phase 1; out(c, t))
+            | ! HostPairing(skH, t) ) ) ) )
+| ( ! new skD: sskey; new bskD: exponent; let pkD = spk(skD) in
+      out(c, (pkD, exp(g, bskD)));
+      ( (in(c, =reveal); event LeakDev(id(pkD)); out(c, skD))
+      | (phase 1; out(c, (skD, bskD)))
+      | SignOther(skD)
+      | ! ( get hosts(pkH) in new enr: bitstring; insert enrolled(pkH, pkD, enr);
+            ! DeviceHS(skD, pkH, mode_dev, empty, exp(g, bskD)) )
+      | ! ( get qr(pkH, t) in DeviceHS(skD, pkH, mode_pair, t, exp(g, bskD)) ) ) )

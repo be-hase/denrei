@@ -1,0 +1,437 @@
+(* Shared declarations for the ProVerif models of rca/1.
+   See README.md in this directory for what is modelled and the abstractions made.
+   Each .pv file is run with this library: proverif -lib rca.pvl <file>.pv
+   Lines tagged (*-name*) and (*+name: ... *) are switched by check.sh to build the
+   deliberately weakened variants; a plain run uses the protocol as specified. *)
+
+free c: channel.
+
+type sskey.     (* P-256 ECDSA private key *)
+type spkey.     (* P-256 ECDSA public key *)
+type exponent.  (* P-256 ECDH private scalar *)
+type G.         (* P-256 point *)
+
+(* ---------- P-256 ECDH, as Diffie-Hellman ---------- *)
+const g: G [data].
+fun exp(G, exponent): G.
+equation forall x: exponent, y: exponent; exp(exp(g, x), y) = exp(exp(g, y), x).
+
+(* ---------- SHA-256, HMAC-SHA-256, HKDF-SHA-256 (random oracles / PRFs) ---------- *)
+fun H(bitstring): bitstring.
+fun hmac(bitstring, bitstring): bitstring.      (* hmac(key, message) *)
+fun hkdf_extract(bitstring, G): bitstring.           (* HKDF-Extract(salt, ikm = ECDH output) *)
+fun hkdf_expand(bitstring, bitstring): bitstring.    (* HKDF-Expand(prk, label) *)
+
+(* ---------- ECDSA P-256 ----------
+   A signature verifies in either form of s. sign_alt is the other form; anyone can turn
+   one form into the other (flip). lows maps both forms to one, as lowS does. *)
+fun spk(sskey): spkey.
+fun id(spkey): bitstring.                       (* host_id / device_id: hash of the key *)
+fun sign(sskey, bitstring): bitstring.
+fun sign_alt(sskey, bitstring): bitstring.
+reduc forall k: sskey, m: bitstring; flip(sign(k, m)) = sign_alt(k, m);
+      forall k: sskey, m: bitstring; flip(sign_alt(k, m)) = sign(k, m).
+reduc forall k: sskey, m: bitstring; checksign(sign(k, m), spk(k), m) = true;
+      forall k: sskey, m: bitstring; checksign(sign_alt(k, m), spk(k), m) = true.
+reduc forall k: sskey, m: bitstring; lows(sign(k, m)) = sign(k, m);
+      forall k: sskey, m: bitstring; lows(sign_alt(k, m)) = sign(k, m).
+(* Conservatively, a signature reveals what it signs. *)
+reduc forall k: sskey, m: bitstring; sigmsg(sign(k, m)) = m;
+      forall k: sskey, m: bitstring; sigmsg(sign_alt(k, m)) = m.
+
+(* ---------- AES-256-GCM (AEAD) ---------- *)
+fun aead(bitstring, bitstring, bitstring, bitstring): bitstring.   (* key, nonce, aad, plaintext *)
+reduc forall k: bitstring, n: bitstring, a: bitstring, m: bitstring;
+      aead_open(k, n, a, aead(k, n, a, m)) = m.
+
+(* ---------- HPKE base mode, DHKEM(P-256, HKDF-SHA256), single shot ----------
+   The key schedule takes the DH output, enc, the recipient key and info. *)
+fun hpke_key(G, G, G, bitstring): bitstring.
+const hpke_nonce: bitstring.
+const empty: bitstring.
+
+(* ---------- Labels and message types ---------- *)
+const l_hs: bitstring.          (* "rca-hs/1" *)
+const l_d2h: bitstring.         (* "rca/1 d2h" *)
+const l_h2d: bitstring.         (* "rca/1 h2d" *)
+const l_chid: bitstring.        (* "rca/1 channel id" *)
+const l_resume: bitstring.      (* "rca/1 resume" *)
+const l_rca1: bitstring.        (* "rca/1", the record AAD prefix *)
+const l_pair: bitstring.        (* "rca-pair/1" *)
+const l_tr2: bitstring.         (* "rca-resume/1" *)
+const l_rhost: bitstring.       (* "rca/1 resume host" *)
+const l_rdev: bitstring.        (* "rca/1 resume device" *)
+const l_rdone: bitstring.       (* "rca/1 resume done" *)
+const l_sealed: bitstring.      (* "rca-sealed/1" *)
+const l_push: bitstring.        (* "rca-push/1" *)
+const l_offer: bitstring.       (* "rca-pair-offer/1" *)
+const l_other: bitstring.       (* every other signed context: push addresses, requests, bindings *)
+const mode_dev: bitstring.      (* mode 0 *)
+const mode_pair: bitstring.     (* mode 1 *)
+const t_m1: bitstring.
+const t_m2: bitstring.
+const t_m3: bitstring.
+const t_rec: bitstring.
+const t_r1: bitstring.
+const t_r2: bitstring.
+const t_r3: bitstring.
+const t_r4: bitstring.
+const t_pair: bitstring.        (* the "pair" application message *)
+const t_offer: bitstring.       (* the "pair.offer" signaling message *)
+const reveal: bitstring.        (* the attacker asks for a key *)
+
+(* Used only by the static-dh variant (fs.pv): a host whose DH share is long-term. *)
+fun dh_of(sskey): exponent.
+
+(* The proof in m3: Sign(device, TH3), or HMAC(T, TH3) when pairing. The last argument
+   (the device's own share) is used only by the mac-no-transcript variant. *)
+fun g2b(G): bitstring [typeConverter].
+reduc forall k: sskey, t: bitstring, h: bitstring, e: G; m3proof(mode_dev, k, t, h, e) = sign(k, h);   (*-sig-no-transcript*)
+(*+sig-no-transcript: reduc forall k: sskey, t: bitstring, h: bitstring, e: G; m3proof(mode_dev, k, t, h, e) = sign(k, id(spk(k))); *)
+      forall k: sskey, t: bitstring, h: bitstring, e: G; m3proof(mode_pair, k, t, h, e) = hmac(t, h).   (*-mac-no-transcript*)
+(*+mac-no-transcript: forall k: sskey, t: bitstring, h: bitstring, e: G; m3proof(mode_pair, k, t, h, e) = hmac(t, g2b(e)). *)
+
+(* ---------- Events ---------- *)
+event LeakHost(spkey).
+event LeakDev(bitstring).                        (* device id *)
+event LeakT(bitstring).                          (* pairing ticket *)
+event DevKey(spkey).                             (* an honest device key, at its creation *)
+event HostSentM2(spkey, bitstring, bitstring, bitstring).
+event DevGotM2(spkey, bitstring, bitstring, bitstring).
+event DevSentM3(spkey, bitstring, bitstring, bitstring, bitstring, bitstring, bitstring, bitstring).
+event HostAccept(spkey, bitstring, bitstring, bitstring, bitstring, bitstring, bitstring, bitstring).
+event DevAccept(spkey, bitstring, bitstring, bitstring, bitstring, bitstring, bitstring, bitstring).
+event HostTicket(bitstring, bitstring).          (* th3, T *)
+event DevSecret(spkey, bitstring, bitstring, bitstring).
+event HostSecret(spkey, bitstring, bitstring, bitstring, bitstring).
+event DevSent(spkey, bitstring, bitstring, bitstring, bitstring, bitstring, bitstring).
+event DevRecv(spkey, bitstring, bitstring, bitstring, bitstring, bitstring, bitstring).
+event HostSent(spkey, bitstring, bitstring, bitstring, bitstring, bitstring, bitstring).
+event HostRecv(spkey, bitstring, bitstring, bitstring, bitstring, bitstring, bitstring).
+event DevPairReq(spkey, spkey, G, bitstring).
+event HostGotPairReq(spkey, spkey, G, bitstring).
+event HostEnroll(spkey, spkey, G, bitstring).
+event HostPairedSecret(spkey, bitstring, bitstring).
+
+(* ---------- Tables ---------- *)
+table hosts(spkey).                              (* host keys a device can have pinned *)
+table enrolled(spkey, spkey, bitstring).         (* host key, device key, enrollment *)
+table qr(spkey, bitstring).                      (* a pairing link on a host's screen: host key, T *)
+table shown(bitstring).                          (* TH3 whose words the user's phone shows *)
+table hchan(spkey, bitstring, bitstring, bitstring, bitstring).   (* host: key, device id, channel id, resume, enrollment *)
+table dchan(spkey, spkey, bitstring, bitstring).                  (* device: host key, own key, channel id, resume *)
+
+(* Signatures the same key makes in other contexts (push addresses, push requests,
+   bindings, bind confirmations over a gateway-chosen challenge): an oracle for any
+   content under a label that no handshake or sealed signature uses. *)
+let SignOther(sk: sskey) = ! in(c, x: bitstring); out(c, sign(sk, (l_other, x))).
+
+(* ---------- Channel handshake rca-hs/1 ---------- *)
+
+(* Device side. md is the mode; t is the ticket (pairing mode only). bpkD is the device's
+   box key, sent in the pair request. *)
+let DeviceHS(skD: sskey, pkH: spkey, md: bitstring, t: bitstring, bpkD: G) =
+  new skeD: exponent;
+  new nD: bitstring;
+  let pkD = spk(skD) in
+  let did = id(pkD) in
+  let hid = id(pkH) in
+  let eD = exp(g, skeD) in
+  out(c, (t_m1, md, did, eD, nD));
+  in(c, (=t_m2, eH: G, nH: bitstring, sigH: bitstring));
+  let th2 = H((l_hs, md, hid, did, eD, nD, eH, nH)) in             (*-th2-no-did*) (*-th2-no-mode*)
+  (*+th2-no-did: let th2 = H((l_hs, md, hid, eD, nD, eH, nH)) in *)
+  (*+th2-no-mode: let th2 = H((l_hs, hid, did, eD, nD, eH, nH)) in *)
+  if checksign(sigH, pkH, th2) = true then
+  event DevGotM2(pkH, did, md, th2);
+  let th3 = H((th2, lows(sigH))) in
+  let prk = hkdf_extract(th3, exp(eH, skeD)) in
+  let kd = hkdf_expand(prk, l_d2h) in
+  let kh = hkdf_expand(prk, l_h2d) in                                    (*-one-key*)
+  (*+one-key: let kh = hkdf_expand(prk, l_d2h) in *)
+  let ch = hkdf_expand(prk, l_chid) in
+  let rs = hkdf_expand(prk, l_resume) in
+  event DevSentM3(pkH, did, md, th3, kd, kh, ch, rs);
+  out(c, (t_m3, m3proof(md, skD, t, th3, eD)));
+  insert dchan(pkH, pkD, ch, rs);
+  (* The device may send at once after m3 (hello, or the pair request): only the host, which
+     signed m2, can open its records. The channel is established for it at the first host
+     record that opens. *)
+  (
+    (* application records, device to host *)
+    ! ( in(c, (sq1: bitstring, ak1: bitstring));
+        new m: bitstring;
+        event DevSecret(pkH, did, md, m);
+        event DevSent(pkH, did, md, ch, sq1, ak1, m);
+        out(c, (t_rec, sq1, ak1, aead(kd, sq1, (l_rca1, ch, sq1, ak1), m))) )
+  | ( (* pairing: the pair request, with the proof of possession; the phone shows the words *)
+      if md = mode_pair then
+      in(c, (sq3: bitstring, ak3: bitstring));
+      let req = (t_pair, pkD, bpkD, sign(skD, (l_pair, th3))) in   (*-proof-no-transcript*)
+      (*+proof-no-transcript: let req = (t_pair, pkD, bpkD, sign(skD, l_pair)) in *)
+      event DevPairReq(pkH, pkD, bpkD, th3);
+      event DevSent(pkH, did, md, ch, sq3, ak3, req);
+      insert shown(th3);
+      out(c, (t_rec, sq3, ak3, aead(kd, sq3, (l_rca1, ch, sq3, ak3), req))) )
+  | ( in(c, (=t_rec, sq: bitstring, ak: bitstring, ct: bitstring));
+      let p = aead_open(kh, sq, (l_rca1, ch, sq, ak), ct) in
+      event DevRecv(pkH, did, md, ch, sq, ak, p);
+      event DevAccept(pkH, did, md, th3, kd, kh, ch, rs);
+      ! ( in(c, (=t_rec, sq2: bitstring, ak2: bitstring, ct2: bitstring));
+          let p2 = aead_open(kh, sq2, (l_rca1, ch, sq2, ak2), ct2) in
+          event DevRecv(pkH, did, md, ch, sq2, ak2, p2) ) )
+  ).
+
+(* Host side, after m3 verified: the first record, then the device's records. *)
+let HostChannel(pkH: spkey, did: bitstring, md: bitstring, th3: bitstring, kd: bitstring, kh: bitstring, ch: bitstring) =
+  new m: bitstring;
+  event HostSecret(pkH, did, md, th3, m);
+  in(c, (sq: bitstring, ak: bitstring));
+  event HostSent(pkH, did, md, ch, sq, ak, m);
+  out(c, (t_rec, sq, ak, aead(kh, sq, (l_rca1, ch, sq, ak), m)));
+  ! ( in(c, (=t_rec, sq2: bitstring, ak2: bitstring, ct2: bitstring));
+      let p2 = aead_open(kd, sq2, (l_rca1, ch, sq2, ak2), ct2) in
+      event HostRecv(pkH, did, md, ch, sq2, ak2, p2) ).
+
+(* Host, device mode: the key comes from the host's own list, by the device id of m1. *)
+let HostDevice(skH: sskey) =
+  let pkH = spk(skH) in
+  let hid = id(pkH) in
+  in(c, (=t_m1, md: bitstring, did: bitstring, eD: G, nD: bitstring));
+  if md = mode_dev then
+  get enrolled(=pkH, pkD: spkey, enr: bitstring) suchthat id(pkD) = did in   (*-no-id-check*)
+  (*+no-id-check: get enrolled(=pkH, pkD: spkey, enr: bitstring) in *)
+  new skeH: exponent;                                               (*-static-dh*)
+  (*+static-dh: let skeH = dh_of(skH) in *)
+  new nH: bitstring;
+  let eH = exp(g, skeH) in
+  let th2 = H((l_hs, md, hid, did, eD, nD, eH, nH)) in              (*-th2-no-did*) (*-th2-no-mode*)
+  (*+th2-no-did: let th2 = H((l_hs, md, hid, eD, nD, eH, nH)) in *)
+  (*+th2-no-mode: let th2 = H((l_hs, hid, did, eD, nD, eH, nH)) in *)
+  let sigH = sign(skH, th2) in
+  event HostSentM2(pkH, did, md, th2);
+  out(c, (t_m2, eH, nH, sigH));
+  in(c, (=t_m3, prf: bitstring));
+  let th3 = H((th2, lows(sigH))) in
+  if checksign(prf, pkD, th3) = true then                           (*-sig-no-transcript*)
+  (*+sig-no-transcript: if checksign(prf, pkD, did) = true then *)
+  let prk = hkdf_extract(th3, exp(eD, skeH)) in
+  let kd = hkdf_expand(prk, l_d2h) in
+  let kh = hkdf_expand(prk, l_h2d) in                                    (*-one-key*)
+  (*+one-key: let kh = hkdf_expand(prk, l_d2h) in *)
+  let ch = hkdf_expand(prk, l_chid) in
+  let rs = hkdf_expand(prk, l_resume) in
+  event HostAccept(pkH, did, md, th3, kd, kh, ch, rs);
+  insert hchan(pkH, did, ch, rs, enr);
+  HostChannel(pkH, did, md, th3, kd, kh, ch).
+
+(* Host, pairing mode, for the open ticket t. After the channel: the pair request, its
+   proof of possession, and the user's comparison of the words (the phone must show the
+   same TH3). *)
+let HostPairing(skH: sskey, t: bitstring) =
+  let pkH = spk(skH) in
+  let hid = id(pkH) in
+  in(c, (=t_m1, md: bitstring, did: bitstring, eD: G, nD: bitstring));
+  if md = mode_pair then
+  new skeH: exponent;                                               (*-static-dh*)
+  (*+static-dh: let skeH = dh_of(skH) in *)
+  new nH: bitstring;
+  let eH = exp(g, skeH) in
+  let th2 = H((l_hs, md, hid, did, eD, nD, eH, nH)) in              (*-th2-no-did*) (*-th2-no-mode*)
+  (*+th2-no-did: let th2 = H((l_hs, md, hid, eD, nD, eH, nH)) in *)
+  (*+th2-no-mode: let th2 = H((l_hs, hid, did, eD, nD, eH, nH)) in *)
+  let sigH = sign(skH, th2) in
+  event HostSentM2(pkH, did, md, th2);
+  out(c, (t_m2, eH, nH, sigH));
+  in(c, (=t_m3, prf: bitstring));
+  let th3 = H((th2, lows(sigH))) in
+  if prf = hmac(t, th3) then                                        (*-mac-no-transcript*)
+  (*+mac-no-transcript: if prf = hmac(t, g2b(eD)) then *)
+  let prk = hkdf_extract(th3, exp(eD, skeH)) in
+  let kd = hkdf_expand(prk, l_d2h) in
+  let kh = hkdf_expand(prk, l_h2d) in                                    (*-one-key*)
+  (*+one-key: let kh = hkdf_expand(prk, l_d2h) in *)
+  let ch = hkdf_expand(prk, l_chid) in
+  let rs = hkdf_expand(prk, l_resume) in
+  event HostTicket(th3, t);
+  event HostAccept(pkH, did, md, th3, kd, kh, ch, rs);
+  (
+    HostChannel(pkH, did, md, th3, kd, kh, ch)
+  | ( in(c, (=t_rec, sq: bitstring, ak: bitstring, ct: bitstring));
+      let (=t_pair, pkD: spkey, bpkD: G, pr: bitstring) = aead_open(kd, sq, (l_rca1, ch, sq, ak), ct) in
+      if id(pkD) = did then
+      if checksign(pr, pkD, (l_pair, th3)) = true then              (*-proof-no-transcript*)
+      (*+proof-no-transcript: if checksign(pr, pkD, l_pair) = true then *)
+      event HostGotPairReq(pkH, pkD, bpkD, th3);
+      get shown(=th3) in                                            (*-no-words*)
+      event HostEnroll(pkH, pkD, bpkD, th3);
+      (* the paired answer carries the discovery key: secret *)
+      new dk: bitstring;
+      event HostPairedSecret(pkH, th3, dk);
+      in(c, (sq4: bitstring, ak4: bitstring));
+      event HostSent(pkH, did, md, ch, sq4, ak4, dk);
+      out(c,(t_rec, sq4, ak4, aead(kh, sq4, (l_rca1, ch, sq4, ak4), dk))) )
+  ).
+
+(* ---------- Channel resumption (r1 to r4) ---------- *)
+event HostSentR2(spkey, bitstring, bitstring, bitstring).
+event DevGotR2(spkey, bitstring, bitstring, bitstring).
+event DevSentR3(spkey, bitstring, bitstring, bitstring, bitstring, bitstring).
+event HostSwitch(spkey, bitstring, bitstring, bitstring, bitstring, bitstring).
+event DevResumed(spkey, bitstring, bitstring, bitstring, bitstring, bitstring).
+
+(* TR2 = SHA-256("rca-resume/1" || device_id || channel_id || nD || nH || u64(next_h)) *)
+letfun tr2(did: bitstring, ch: bitstring, nD: bitstring, nH: bitstring, nh: bitstring) =
+  H((l_tr2, did, ch, nD, nH, nh)).                                 (*-tr2-no-nd*) (*-tr2-no-nh*)
+  (*+tr2-no-nd: H((l_tr2, did, ch, nH, nh)). *)
+  (*+tr2-no-nh: H((l_tr2, did, ch, nD, nh)). *)
+letfun mac_h(rs: bitstring, t2: bitstring) = hmac(rs, (l_rhost, t2)).
+letfun mac_d(rs: bitstring, t2: bitstring, nd: bitstring) = hmac(rs, (l_rdev, t2, nd)).   (*-macd-no-next*)
+(*+macd-no-next: letfun mac_d(rs: bitstring, t2: bitstring, nd: bitstring) = hmac(rs, (l_rdev, t2)). *)
+letfun mac_a(rs: bitstring, t2: bitstring, nd: bitstring) = hmac(rs, (l_rdone, t2, nd)).  (*-done-as-host*)
+(*+done-as-host: letfun mac_a(rs: bitstring, t2: bitstring, nd: bitstring) = hmac(rs, (l_rhost, t2)). *)
+
+(* Device: resumes a channel it keeps. next_d (its ack) is the attacker's choice. *)
+let DeviceResume(pkD: spkey) =
+  get dchan(pkH: spkey, =pkD, ch: bitstring, rs: bitstring) in
+  let did = id(pkD) in
+  new nD: bitstring;
+  out(c, (t_r1, did, ch, nD));
+  in(c, (=t_r2, nH: bitstring, nh: bitstring, mh: bitstring));
+  let t2 = tr2(did, ch, nD, nH, nh) in
+  if mh = mac_h(rs, t2) then
+  event DevGotR2(pkH, did, ch, t2);
+  in(c, nd: bitstring);
+  event DevSentR3(pkH, did, ch, rs, t2, nd);
+  out(c, (t_r3, nd, mac_d(rs, t2, nd)));
+  in(c, (=t_r4, ma: bitstring));
+  if ma = mac_a(rs, t2, nd) then
+  event DevResumed(pkH, did, ch, rs, t2, nd).
+
+(* Host: answers r1 for a channel it keeps, made by the device r1 names, in that device's
+   current enrollment. next_h (its ack) is the attacker's choice. *)
+let HostResume(skH: sskey) =
+  let pkH = spk(skH) in
+  in(c, (=t_r1, did: bitstring, ch: bitstring, nD: bitstring));
+  get hchan(=pkH, =did, =ch, rs: bitstring, enr: bitstring) in
+  get enrolled(=pkH, pkD: spkey, =enr) suchthat id(pkD) = did in
+  new nH: bitstring;
+  in(c, nh: bitstring);
+  let t2 = tr2(did, ch, nD, nH, nh) in
+  event HostSentR2(pkH, did, ch, t2);
+  out(c, (t_r2, nH, nh, mac_h(rs, t2)));
+  in(c, (=t_r3, nd: bitstring, md: bitstring));
+  if md = mac_d(rs, t2, nd) then
+  event HostSwitch(pkH, did, ch, rs, t2, nd);
+  out(c, (t_r4, mac_a(rs, t2, nd))).
+
+(* ---------- Sealed one-shot messages (HPKE base mode + a signature inside) ----------
+   sealed    = enc || HPKE ciphertext, with info = label || host_id || device_id
+   plaintext = payload || Sign(sender, info || payload) *)
+event LeakHostBox(spkey).
+event LeakDevBox(bitstring).
+event DevSealed(spkey, bitstring, bitstring, bitstring).
+event HostAcceptSealed(spkey, bitstring, bitstring, bitstring).
+event HostPushed(spkey, bitstring, bitstring).
+event DevAcceptPush(spkey, bitstring, bitstring).
+event DevSentOffer(spkey, bitstring, spkey, G, bitstring).
+event HostAcceptOffer(spkey, bitstring, spkey, G, bitstring).
+
+table hboxes(spkey, G).                          (* a host key and its box key, as in a pairing link *)
+table qrb(spkey, G, bitstring).                  (* pairing link: host key, host box key, T *)
+table henrolled(spkey, spkey, G, bitstring).     (* host: host key, device key, device box key, enrollment *)
+table dpaired(spkey, spkey, G, bitstring).       (* device: own key, host key, host box key, enrollment *)
+
+letfun sealed_info(lbl: bitstring, hid: bitstring, did: bitstring) = (lbl, hid, did).
+(* The label of an info string, for the sig-no-host variant. *)
+reduc forall lbl: bitstring, hid: bitstring, did: bitstring; lbl_of((lbl, hid, did)) = lbl.
+(* What the sender signs: info || payload. *)
+letfun sealed_tbs(info: bitstring, hid: bitstring, did: bitstring, payload: bitstring) =
+  (info, payload).                                                  (*-sig-no-host*)
+  (*+sig-no-host: ((lbl_of(info), did), payload). *)
+
+letfun hpke_seal(pkR: G, info: bitstring, e: exponent, pt: bitstring) =
+  (exp(g, e), aead(hpke_key(exp(pkR, e), exp(g, e), pkR, info), hpke_nonce, empty, pt)).
+letfun hpke_open(skR: exponent, info: bitstring, enc: G, ct: bitstring) =
+  aead_open(hpke_key(exp(enc, skR), enc, exp(g, skR), info), hpke_nonce, empty, ct).
+
+(* Device to host: a command, carrying the enrollment it was made for. *)
+let DeviceSeal(skD: sskey) =
+  let pkD = spk(skD) in
+  let did = id(pkD) in
+  get dpaired(=pkD, pkH: spkey, bpkH: G, enr: bitstring) in
+  new cmd: bitstring;
+  new e: exponent;
+  let hid = id(pkH) in
+  let info = sealed_info(l_sealed, hid, did) in
+  let payload = (cmd, enr) in
+  event DevSealed(pkH, did, enr, cmd);
+  let (enc: G, ct: bitstring) = hpke_seal(bpkH, info, e, (payload, sign(skD, sealed_tbs(info, hid, did, payload)))) in
+  out(c, (did, enc, ct)).
+
+(* Host: opens a command from a device it holds, checks the signature with that device's
+   key and the enrollment against the current one. *)
+let HostOpen(skH: sskey, bskH: exponent) =
+  let pkH = spk(skH) in
+  let hid = id(pkH) in
+  in(c, (did: bitstring, enc: G, ct: bitstring));
+  get henrolled(=pkH, pkD: spkey, bpkD: G, enr: bitstring) suchthat id(pkD) = did in
+  let info = sealed_info(l_sealed, hid, did) in
+  let (payload: bitstring, sg: bitstring) = hpke_open(bskH, info, enc, ct) in
+  if checksign(sg, pkD, sealed_tbs(info, hid, did, payload)) = true then
+  let (cmd: bitstring, e: bitstring) = payload in
+  if e = enr then
+  event HostAcceptSealed(pkH, did, e, cmd).
+
+(* Host to device: a push payload. *)
+let HostPush(skH: sskey) =
+  let pkH = spk(skH) in
+  let hid = id(pkH) in
+  get henrolled(=pkH, pkD: spkey, bpkD: G, enr: bitstring) in
+  let did = id(pkD) in
+  new msg: bitstring;
+  new e: exponent;
+  let info = sealed_info(l_push, hid, did) in
+  event HostPushed(pkH, did, msg);
+  let (enc: G, ct: bitstring) = hpke_seal(bpkD, info, e, (msg, sign(skH, sealed_tbs(info, hid, did, msg)))) in
+  out(c, (hid, enc, ct)).
+
+let DeviceOpenPush(skD: sskey, bskD: exponent) =
+  let pkD = spk(skD) in
+  let did = id(pkD) in
+  in(c, (hid: bitstring, enc: G, ct: bitstring));
+  get dpaired(=pkD, pkH: spkey, bpkH: G, enr: bitstring) suchthat id(pkH) = hid in
+  let info = sealed_info(l_push, hid, did) in
+  let (msg: bitstring, sg: bitstring) = hpke_open(bskD, info, enc, ct) in
+  if checksign(sg, pkH, sealed_tbs(info, hid, did, msg)) = true then
+  event DevAcceptPush(pkH, did, msg).
+
+(* pair.offer: from a device the host doesn't know yet, to the box key of a pairing link,
+   signed by the key it carries, with proof = HMAC(T, "rca-pair-offer/1" || attempt ||
+   sign_key || box_key || SHA-256(reply)) and ticket = SHA-256(T). *)
+let DeviceOffer(skD: sskey, bpkD: G) =
+  let pkD = spk(skD) in
+  let did = id(pkD) in
+  get qrb(pkH: spkey, bpkH: G, t: bitstring) in
+  new attempt: bitstring;
+  new reply: bitstring;
+  new e: exponent;
+  let hid = id(pkH) in
+  let info = sealed_info(l_sealed, hid, did) in
+  let payload = (t_offer, attempt, reply, H(t), pkD, bpkD, hmac(t, (l_offer, attempt, pkD, bpkD, H(reply)))) in
+  event DevSentOffer(pkH, t, pkD, bpkD, attempt);
+  let (enc: G, ct: bitstring) = hpke_seal(bpkH, info, e, (payload, sign(skD, sealed_tbs(info, hid, did, payload)))) in
+  out(c, (did, enc, ct)).
+
+let HostOffer(skH: sskey, bskH: exponent, t: bitstring) =
+  let pkH = spk(skH) in
+  let hid = id(pkH) in
+  in(c, (did: bitstring, enc: G, ct: bitstring));
+  let info = sealed_info(l_sealed, hid, did) in
+  let (payload: bitstring, sg: bitstring) = hpke_open(bskH, info, enc, ct) in
+  let (=t_offer, attempt: bitstring, reply: bitstring, ht: bitstring, pkD: spkey, bpkD: G, pr: bitstring) = payload in
+  if id(pkD) = did then
+  if checksign(sg, pkD, sealed_tbs(info, hid, did, payload)) = true then   (*-offer-unsigned*)
+  if ht = H(t) then
+  if pr = hmac(t, (l_offer, attempt, pkD, bpkD, H(reply))) then
+  event HostAcceptOffer(pkH, t, pkD, bpkD, attempt).

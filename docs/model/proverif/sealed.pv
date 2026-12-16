@@ -1,0 +1,55 @@
+(* Sealed one-shot messages, both directions, and pair.offer
+   (docs/spec/06-security.md#sealed-messages, docs/spec/05-protocol.md#signaling-messages).
+   Run: proverif -lib rca.pvl sealed.pv
+
+   Any number of hosts and devices, each pair with an enrollment value the attacker chooses
+   (added_at is public, and two hosts may well hold the same one). Any signing key, box key or
+   ticket can leak at any time. Devices are also paired with leaked hosts. Enrollment across
+   a revocation is in revocation.pv. *)
+
+query pkH: spkey, did: bitstring, e: bitstring, cmd: bitstring, m: bitstring,
+      t: bitstring, pkD: spkey, bpk: G, at: bitstring;
+  (* Sanity (expected: false, i.e. reachable). *)
+  event(HostAcceptSealed(pkH, did, e, cmd));
+  event(DevAcceptPush(pkH, did, m));
+  event(HostAcceptOffer(pkH, t, pkD, bpk, at));
+  (* S1. A command the host accepts was sealed by that device, for this host, for this
+     enrollment, with this content; unless the device's signing key leaked. Neither of the
+     host's keys matters (no key compromise impersonation through the box key). *)
+  event(HostAcceptSealed(pkH, did, e, cmd)) ==> event(DevSealed(pkH, did, e, cmd)) || event(LeakDev(did));
+  (* S2. Expected FALSE: the seal alone doesn't stop a replay. The daemon's command_id and
+     signaling id records do (06, Limits); a symbolic model has no such state. *)
+  inj-event(HostAcceptSealed(pkH, did, e, cmd)) ==> inj-event(DevSealed(pkH, did, e, cmd)) || event(LeakDev(did));
+  (* S3. A command stays secret unless the host's box key leaked. *)
+  event(DevSealed(pkH, did, e, cmd)) && attacker(cmd) ==> event(LeakHostBox(pkH));
+  (* S4. A push the device accepts was made by its host for this device. *)
+  event(DevAcceptPush(pkH, did, m)) ==> event(HostPushed(pkH, did, m)) || event(LeakHost(pkH));
+  (* S5. A push stays secret unless the device's box key leaked. *)
+  event(HostPushed(pkH, did, m)) && attacker(m) ==> event(LeakDevBox(did));
+  (* S6. pair.offer is accepted only from a holder of the ticket. *)
+  event(HostAcceptOffer(pkH, t, pkD, bpk, at)) ==> event(DevSentOffer(pkH, t, pkD, bpk, at)) || event(LeakT(t));
+  (* S7. Even with the ticket leaked, an offer naming a device's keys comes from that device. *)
+  event(HostAcceptOffer(pkH, t, pkD, bpk, at)) && event(DevKey(pkD)) ==> event(DevSentOffer(pkH, t, pkD, bpk, at)) || event(LeakDev(id(pkD))).
+
+process
+  ( ! new skH: sskey; new bskH: exponent; let pkH = spk(skH) in let bpkH = exp(g, bskH) in
+      insert hboxes(pkH, bpkH); out(c, (pkH, bpkH));
+      ( (in(c, =reveal); event LeakHost(pkH); out(c, skH))
+      | (in(c, =reveal); event LeakHostBox(pkH); out(c, bskH))
+      | SignOther(skH)
+      | ! HostOpen(skH, bskH)
+      | ! HostPush(skH)
+      | ! ( new t: bitstring; insert qrb(pkH, bpkH, t);
+            ( (in(c, =reveal); event LeakT(t); out(c, t))
+            | ! HostOffer(skH, bskH, t) ) ) ) )
+| ( ! new skD: sskey; new bskD: exponent; let pkD = spk(skD) in let bpkD = exp(g, bskD) in
+      event DevKey(pkD);
+      out(c, (pkD, bpkD));
+      ( (in(c, =reveal); event LeakDev(id(pkD)); out(c, skD))
+      | (in(c, =reveal); event LeakDevBox(id(pkD)); out(c, bskD))
+      | SignOther(skD)
+      | ! ( get hboxes(pkH, bpkH) in in(c, enr: bitstring);
+            insert henrolled(pkH, pkD, bpkD, enr); insert dpaired(pkD, pkH, bpkH, enr) )
+      | ! DeviceSeal(skD)
+      | ! DeviceOpenPush(skD, bskD)
+      | ! DeviceOffer(skD, bpkD) ) )
