@@ -317,6 +317,7 @@ impl Engine {
             "cannot revoke the device: the database failed"
         );
         self.revoked_devices.insert(d.id.clone());
+        self.give_up_uploads(&d.id);
         self.forget_foreground(&d.id);
         self.live_withdrawals.extend(live);
         self.live_changed();

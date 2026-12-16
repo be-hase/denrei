@@ -465,6 +465,7 @@ impl Engine {
         self.attachments
             .get(aid)
             .filter(|a| a.rec.kind == "upload" && a.rec.device_id.as_deref() == Some(owner))
+            .filter(|_| !self.revoked_devices.contains(owner))
             .ok_or_else(|| CommandResult::err(id, "not_found", "unknown attachment"))
     }
 
@@ -954,6 +955,20 @@ impl Engine {
                 current
             })
             .unwrap_or(false)
+    }
+
+    /// Gives up the work off the lock on uploads of `device`, which was revoked: what it
+    /// reports later changes nothing.
+    pub(super) fn give_up_uploads(&mut self, device: &str) {
+        let busy: Vec<String> = self
+            .attachments
+            .values()
+            .filter(|a| a.busy.is_some() && a.rec.device_id.as_deref() == Some(device))
+            .map(|a| a.rec.id.clone())
+            .collect();
+        for aid in busy {
+            self.attachments.update(&aid, |a| a.busy = None);
+        }
     }
 
     /// Whether the attachments `ids` are all still kept, and ready.

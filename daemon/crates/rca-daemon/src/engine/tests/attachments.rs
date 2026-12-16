@@ -652,6 +652,48 @@ fn a_check_that_never_reports_is_given_up() {
     assert!(dir.join(format!("{aid}.png")).exists());
 }
 
+/// Work on an upload that a revocation finds running changes nothing, and nothing more is
+/// started for the device.
+#[test]
+fn a_revoked_device_s_upload_is_not_finished() {
+    let (mut e, _tmp, _dir) = with_dir();
+    let d = crate::push::tests::Device::new("phone");
+    e.add_device(d.rec.clone()).unwrap();
+    let data = png(8, 8, false);
+    let begin = cmd(CommandOp::AttachBegin {
+        mime: "image/png".into(),
+        bytes: data.len() as u64,
+        sha256: attach::sha256_hex(&data),
+    });
+    let r = e.device_command("phone", &d.rec.id, &begin);
+    let aid = r.data.unwrap()["attachment_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    chunk(&mut e, &d.rec.id, &aid, 0, &data).unwrap();
+    let c = cmd(CommandOp::AttachEnd {
+        attachment_id: aid.clone(),
+    });
+    let plan = e.attach_end_plan(&d.rec.id, &c).ok().unwrap();
+    assert!(e.attach_op_current(&aid, plan.token));
+    e.revoke_device("phone").unwrap();
+    // Asked right before the file is moved into place, and once it is checked.
+    assert!(!e.attach_op_current(&aid, plan.token));
+    let checked = attach::finish_upload(
+        &plan.part,
+        &plan.done,
+        &plan.tmp,
+        plan.bytes,
+        &plan.sha256,
+        &plan.mime,
+        &|| true,
+    );
+    assert!(!e.attach_end_done(&c.command_id, &plan, checked).ok);
+    assert_eq!(e.attachments.get(&aid).unwrap().rec.state, "uploading");
+    let r = e.attach_end_plan(&d.rec.id, &c).err().unwrap();
+    assert_eq!(r.code.as_deref(), Some("not_found"));
+}
+
 #[test]
 fn an_unused_upload_can_be_discarded() {
     let (mut e, _tmp, dir) = with_dir();

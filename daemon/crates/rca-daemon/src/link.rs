@@ -861,14 +861,23 @@ impl ChannelIo {
         }
     }
 
+    /// Takes up a resumption that has committed, if there is one. Never awaits.
+    fn take_up(&mut self) -> anyhow::Result<bool> {
+        let Some(m) = &mut self.member else {
+            return Ok(false);
+        };
+        let Ok(a) = m.membership.attach.try_recv() else {
+            return Ok(false);
+        };
+        self.adopt(a)?;
+        Ok(true)
+    }
+
     /// Takes in what the transport already holds. Never awaits. A resumption that has
     /// committed comes first: nothing more is read from the transport it replaces.
     fn drain(&mut self) -> anyhow::Result<()> {
-        while self.link.is_some() {
-            if let Some(m) = &mut self.member
-                && let Ok(a) = m.membership.attach.try_recv()
-            {
-                self.adopt(a)?;
+        loop {
+            if self.take_up()? {
                 continue;
             }
             let Some(link) = &mut self.link else { break };
@@ -1101,6 +1110,9 @@ impl ChannelIo {
             Ended,
             Expired,
         }
+        if self.take_up()? {
+            return Ok(Step::Progress);
+        }
         self.pump();
         let ev = {
             let Self {
@@ -1211,6 +1223,7 @@ impl ClientIo for ChannelIo {
 
     async fn recv(&mut self) -> anyhow::Result<Option<String>> {
         loop {
+            while self.take_up()? {}
             if let Some(msg) = self.inbox.pop_front() {
                 self.inbox_bytes -= msg.len();
                 return Ok(Some(msg));
@@ -1804,8 +1817,8 @@ pub(crate) mod tests {
     }
 
     /// While a command waits for what it reads, the channel goes on: records are
-    /// acknowledged, events go out, and a resumption is taken up. The results come in the
-    /// commands' order.
+    /// acknowledged, and a resumption is taken up. The events meanwhile come next, then the
+    /// results in the commands' order.
     #[tokio::test]
     async fn a_channel_goes_on_while_a_command_reads() {
         let fx = Fixture::new().await;
@@ -1836,16 +1849,13 @@ pub(crate) mod tests {
                 assert_eq!(phone.channel.open(&f).unwrap().as_deref(), Some(&b""[..]));
             }
             assert!(held.waiting());
-            // An event goes out.
-            tool_use(&fx, 10 * n as u32 + 1);
-            assert_eq!(phone.message().await["t"], "event");
             // The channel moves to another connection, and goes on there.
+            tool_use(&fx, n as u32 + 1);
             phone.resume(&ctx).await.unwrap();
             assert_eq!(ctx.channels.counts(), (1, 0));
-            tool_use(&fx, 10 * n as u32 + 2);
-            assert_eq!(phone.message().await["t"], "event");
             assert!(held.waiting(), "the command still reads");
             drop(held);
+            assert_eq!(phone.message().await["t"], "event");
             let mut results = Vec::new();
             while results.len() < 2 {
                 let m = phone.message().await;
@@ -1982,6 +1992,7 @@ pub(crate) mod tests {
         assert_eq!(resolved(&fx, "ended"), None);
         drop(held);
         until("the command to run", || resolved(&fx, "ended").is_some()).await;
+        assert_eq!(resolved(&fx, "ended").unwrap()["decision"], "allow");
     }
 
     /// What a device sends while a command reads waits in the channel, up to 8 MiB: past
@@ -2042,7 +2053,7 @@ pub(crate) mod tests {
         phone.send(&command("chunk", chunk)).await;
         let r = phone.message().await;
         assert_eq!(r["ok"], true, "{r}");
-        let held = crate::control::hold_image_work().await;
+        let held = crate::control::HeldImageWork::new().await;
         let end = command("end", json!({"op": "attach.end", "attachment_id": id}));
         phone.send(&end).await;
         let device = phone.d.rec.id.clone();
@@ -2052,10 +2063,7 @@ pub(crate) mod tests {
             Ok(_) => panic!("the end isn't running"),
             Err(r) => r,
         };
-        while phone.channel.peer_ack() < phone.channel.next_seq() {
-            let f = phone.conn.frame().await.expect("a record");
-            phone.channel.open(&f).unwrap();
-        }
+        until("the check to start", || held.waiting()).await;
         assert!(!ended().ok);
         ctx.channels.end_all();
         while phone.conn.frame().await.is_some() {}
