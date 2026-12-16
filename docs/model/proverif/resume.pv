@@ -3,8 +3,8 @@
 
    Channels are made with the full handshake in both modes, then resumed any number of
    times, in any order, on new transports: the device tries to resume any channel it holds,
-   a pairing channel included, and the host keeps only device-mode channels, so R4 says a
-   pairing channel is never resumed. next_h and next_d are the attacker's choice. Any host
+   a pairing channel included, and the host keeps only device-mode channels, so R4 and R4b
+   say a pairing channel is never resumed. next_h and next_d are the attacker's choice. Any host
    or device key, and any ticket, can leak at any time (LeakHost, LeakDev, LeakT). In phase
    1 every long-term key leaks (with no event) and resumptions go on: the resumption secret
    doesn't depend on them. *)
@@ -25,6 +25,10 @@ query pkH: spkey, did: bitstring, ch: bitstring, t2: bitstring, nd: bitstring,
   (* R4. A channel the host switches is one this device made with this host in device
      mode, with the same resumption secret: no splicing, and no pairing channel. *)
   event(HostSwitch(pkH, did, ch, rs, t2, nd)) ==> event(DevSentM3(pkH, did, mode_dev, th3, kd, kh, ch, rs)) || event(LeakDev(did));
+  (* R4b. The same restriction from the host's side, with nothing excepted: a channel it
+     switches is one it accepted itself, in device mode, with this channel id and secret.
+     It keeps no pairing channel, so none is ever resumed, whatever the attacker holds. *)
+  event(HostSwitch(pkH, did, ch, rs, t2, nd)) ==> event(HostAccept(pkH, did, mode_dev, th3, kd, kh, ch, rs));
   (* R5. The resumption secret stays secret, also after the long-term keys leak (phase 1). *)
   event(HostAccept(pkH, did, mode_dev, th3, kd, kh, ch, rs)) && attacker(rs) ==> event(LeakDev(did));
   event(DevAccept(pkH, did, mode_dev, th3, kd, kh, ch, rs)) && attacker(rs) ==> event(LeakHost(pkH)).

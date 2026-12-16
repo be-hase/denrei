@@ -64,6 +64,7 @@ R1                T  inj-event(HostSwitch(pkH,did,ch,rs,t2,nd))==>inj-event(DevS
 R2                T  inj-event(DevResumed(pkH,did,ch,rs,t2,nd))==>inj-event(HostSwitch(pkH,did,ch,rs,t2,nd))||event(LeakHost(pkH))
 R3                T  event(DevGotR2(pkH,did,ch,rs,t2))==>event(HostSentR2(pkH,did,ch,rs,t2))||event(LeakHost(pkH))
 R4                T  event(HostSwitch(pkH,did,ch,rs,t2,nd))==>event(DevSentM3(pkH,did,mode_dev,th3,kd,kh,ch,rs))||event(LeakDev(did))
+R4b               T  event(HostSwitch(pkH,did,ch,rs,t2,nd))==>event(HostAccept(pkH,did,mode_dev,th3,kd,kh,ch,rs))
 R5a               T  event(HostAccept(pkH,did,mode_dev,th3,kd,kh,ch,rs))&&attacker_p1(rs)==>event(LeakDev(did))
 R5b               T  event(DevAccept(pkH,did,mode_dev,th3,kd,kh,ch,rs))&&attacker_p1(rs)==>event(LeakHost(pkH))
 EOF
@@ -71,20 +72,23 @@ EOF
     sealed) cat <<'EOF'
 reach:command     F  notevent(HostAcceptSealed(pkH,did,e,cmd))
 reach:push        F  notevent(DevAcceptPush(pkH,did,m))
-reach:offer       F  notevent(HostAcceptOffer(pkH,t,pkD,bpk,at))
+reach:offer       F  notevent(HostAcceptOffer(pkH,t,pkD,bpk,at,rp))
 S1                T  event(HostAcceptSealed(pkH,did,e,cmd))==>event(DevSealed(pkH,did,e,cmd))||event(LeakDev(did))
 S2                F  inj-event(HostAcceptSealed(pkH,did,e,cmd))==>inj-event(DevSealed(pkH,did,e,cmd))||event(LeakDev(did))
 S3                T  event(DevSealed(pkH,did,e,cmd))&&attacker(cmd)==>event(LeakHostBox(pkH))
 S4                T  event(DevAcceptPush(pkH,did,m))==>event(HostPushed(pkH,did,m))||event(LeakHost(pkH))
 S5                T  event(HostPushed(pkH,did,m))&&attacker(m)==>event(LeakDevBox(did))
-S6                T  event(HostAcceptOffer(pkH,t,pkD,bpk,at))==>event(DevSentOffer(pkH,t,pkD,bpk,at))||event(LeakT(t))
-S7                T  event(HostAcceptOffer(pkH,t,pkD,bpk,at))&&event(DevKey(pkD))==>event(DevSentOffer(pkH,t,pkD,bpk,at))||event(LeakDev(id(pkD)))
+S6                T  event(HostAcceptOffer(pkH,t,pkD,bpk,at,rp))==>event(DevSentOffer(pkH,t,pkD,bpk,at,rp))||event(LeakT(t))
+S7                T  event(HostAcceptOffer(pkH,t,pkD,bpk,at,rp))&&event(DevKey(pkD))==>event(DevSentOffer(pkH,t,pkD,bpk,at,rp))||event(LeakDev(id(pkD)))
 EOF
 ;;
     revocation) cat <<'EOF'
 reach:handshake   F  notevent(HostAccept1(pkH,did,e))
 reach:resume      F  notevent(HostSwitch1(pkH,did,ch,e))
 reach:command     F  notevent(HostAcceptSealed1(pkH,did,e,cmd))
+reach:b-handshake F  notevent(HostAccept1(pkH,did,eB2[]))
+reach:b-resume    F  notevent(HostSwitch1(pkH,did,ch,eB2[]))
+reach:b-command   F  notevent(HostAcceptSealed1(pkH,did,eB2[],cmd))
 reach:straddle-handshake F  notevent(HostStraddled(k_handshake,did,e))
 reach:straddle-resume F  notevent(HostStraddled(k_resume,did,e))
 reach:straddle-command F  notevent(HostStraddled(k_command,did,e))
@@ -112,8 +116,10 @@ tr2-no-nd              resume     R2  TR2 leaves out the device's nonce
 tr2-no-nh              resume     R1  TR2 leaves out the host's nonce
 macd-no-next           resume     R1  macD doesn't cover next_d
 done-as-host           resume     R2  macA is macH under another name
+keep-pairing-channel   resume     R4b a pairing channel of a device in the host's list is kept as resumable
 sig-no-host            sealed     S1  the signature in a sealed message doesn't cover the host id
 offer-unsigned         sealed     S7  the signature in a pair.offer isn't checked
+offer-no-reply         sealed     S6  the ticket proof of a pair.offer leaves out the reply address
 hs-stale-list          revocation V1  after a revocation the host still checks its old device list
 resume-any-enrollment  revocation V2  a resumption doesn't check the channel's enrollment
 sealed-any-enrollment  revocation V3  a sealed command's enrollment isn't checked
@@ -145,8 +151,8 @@ fail() { # name, message...
   exit 1
 }
 
-run_one() { # name -> writes $OUT/name.log and $RESULTS/name
-  local name=$1 model q dir v
+run_one() { # name -> writes $RESULTS/name.log (copied to $OUT) and $RESULTS/name
+  local name=$1 model q dir v log=$RESULTS/$1.log
   v=$(variant "$name")
   if [ -n "$v" ]; then
     model=${v% *} q=${v#* }
@@ -155,15 +161,18 @@ run_one() { # name -> writes $OUT/name.log and $RESULTS/name
   else
     model=$name q= dir=.
   fi
-  "$PROVERIF" -lib "$dir/rca.pvl" "$dir/$model.pv" > "$OUT/$name.log" 2>&1
+  # Into this run's own directory, so that a second run with the same OUT can't be read
+  # here, and then copied to OUT to be looked at.
+  "$PROVERIF" -lib "$dir/rca.pvl" "$dir/$model.pv" > "$log" 2>&1
   local status=$?
   [ "$dir" = . ] || rm -rf "$dir"
+  cp "$log" "$OUT/$name.log" 2> /dev/null
   if [ $status != 0 ]; then
-    { echo "FAIL $name: ProVerif failed (exit $status)"; tail -3 "$OUT/$name.log"; } > "$RESULTS/$name"
+    { echo "FAIL $name: ProVerif failed (exit $status)"; tail -3 "$log"; } > "$RESULTS/$name"
     exit 1
   fi
   # Results in query order, without the weaker results ProVerif adds in parentheses.
-  grep '^RESULT ' "$OUT/$name.log" | grep -v '^RESULT (' |
+  grep '^RESULT ' "$log" | grep -v '^RESULT (' |
     awk -v name="$name" -v only="$q" -v want=<(queries "$model") '
       function verdict(l) {
         if (l ~ / is true\.$/) return "T"
@@ -190,7 +199,26 @@ run_one() { # name -> writes $OUT/name.log and $RESULTS/name
         f = $0
         sub(/^RESULT /, "", f)
         sub(/ is true\.$/, "", f); sub(/ is false\.$/, "", f); sub(/ cannot be proved\.$/, "", f)
-        gsub(/ /, "", f); gsub(/_[0-9]+/, "", f)
+        gsub(/ /, "", f)
+        # ProVerif numbers the variables of a query (pkH_8). The expected formulas leave
+        # those numbers out, so they are taken out here too; two variables that then read
+        # the same would make different formulas compare equal, which this refuses.
+        # No declared name ends in _<digits> (checked before the runs), so only those lose one.
+        delete seen
+        g = f
+        while (match(g, /[A-Za-z][A-Za-z0-9_]*_[0-9]+/)) {
+          tok = substr(g, RSTART, RLENGTH)
+          g = substr(g, RSTART + RLENGTH)
+          base = tok; sub(/_[0-9]+$/, "", base)
+          if (base in seen && seen[base] != tok) {
+            say(sprintf("FAIL %-12s %-18s two variables are both written %s (%s, %s):",
+                name, qname[i], base, seen[base], tok))
+            say("     rename one of them in the query")
+            next
+          }
+          seen[base] = tok
+        }
+        gsub(/_[0-9]+/, "", f)
         if (f != qmark[i]) {
           say(sprintf("FAIL %-12s %-18s is not the query expected here:", name, qname[i]))
           say("     expected " qmark[i])
@@ -223,6 +251,12 @@ if [ "${1:-}" = --one ]; then # internal: one job, for xargs
 fi
 
 command -v "$PROVERIF" > /dev/null || { echo "ProVerif not found; set PROVERIF" >&2; exit 2; }
+
+# The results are compared with the numbers ProVerif gives a query's variables taken out, so
+# no declared name may end in _<digits> (it would read as a variable of another name).
+if grep -nE '^(event|fun|free|const|table|letfun|reduc|pred|type)[^=]*[A-Za-z0-9]_[0-9]' rca.pvl ./*.pv; then
+  echo "a declared name ends in _<number>; rename it (see check.sh)" >&2; exit 2
+fi
 
 models="handshake fs resume sealed revocation"
 variants=$(echo "$VARIANTS" | awk 'NF { print $1 }')

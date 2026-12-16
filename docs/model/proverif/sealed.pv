@@ -8,11 +8,11 @@
    a revocation is in revocation.pv. *)
 
 query pkH: spkey, did: bitstring, e: bitstring, cmd: bitstring, m: bitstring,
-      t: bitstring, pkD: spkey, bpk: G, at: bitstring;
+      t: bitstring, pkD: spkey, bpk: G, at: bitstring, rp: bitstring;
   (* Sanity (expected: false, i.e. reachable). *)
   event(HostAcceptSealed(pkH, did, e, cmd));
   event(DevAcceptPush(pkH, did, m));
-  event(HostAcceptOffer(pkH, t, pkD, bpk, at));
+  event(HostAcceptOffer(pkH, t, pkD, bpk, at, rp));
   (* S1. A command the host accepts was sealed by that device, for this host, for this
      enrollment, with this content; unless the device's signing key leaked. Neither of the
      host's keys matters (no key compromise impersonation through the box key). *)
@@ -26,10 +26,11 @@ query pkH: spkey, did: bitstring, e: bitstring, cmd: bitstring, m: bitstring,
   event(DevAcceptPush(pkH, did, m)) ==> event(HostPushed(pkH, did, m)) || event(LeakHost(pkH));
   (* S5. A push stays secret unless the device's box key leaked. *)
   event(HostPushed(pkH, did, m)) && attacker(m) ==> event(LeakDevBox(did));
-  (* S6. pair.offer is accepted only from a holder of the ticket. *)
-  event(HostAcceptOffer(pkH, t, pkD, bpk, at)) ==> event(DevSentOffer(pkH, t, pkD, bpk, at)) || event(LeakT(t));
+  (* S6. pair.offer is accepted only from a holder of the ticket, with the attempt, the keys
+     and the reply address it sent: the ticket proof covers all of them. *)
+  event(HostAcceptOffer(pkH, t, pkD, bpk, at, rp)) ==> event(DevSentOffer(pkH, t, pkD, bpk, at, rp)) || event(LeakT(t));
   (* S7. Even with the ticket leaked, an offer naming a device's keys comes from that device. *)
-  event(HostAcceptOffer(pkH, t, pkD, bpk, at)) && event(DevKey(pkD)) ==> event(DevSentOffer(pkH, t, pkD, bpk, at)) || event(LeakDev(id(pkD))).
+  event(HostAcceptOffer(pkH, t, pkD, bpk, at, rp)) && event(DevKey(pkD)) ==> event(DevSentOffer(pkH, t, pkD, bpk, at, rp)) || event(LeakDev(id(pkD))).
 
 process
   ( ! new skH: sskey; new bskH: exponent; let pkH = spk(skH) in let bpkH = exp(g, bskH) in

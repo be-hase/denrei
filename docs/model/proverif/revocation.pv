@@ -24,6 +24,9 @@
    the device must still be paired with the enrollment the first part read
    (daemon/crates/rca-daemon/src/link.rs, push/mod.rs). *)
 
+(* The enrollments (added_at values) are public and distinct; eB2 is later than eB1. *)
+free eA1, eB1, eB2, eC1: bitstring.
+
 table enrolled1(spkey, spkey, bitstring).        (* the host's list after the revocations *)
 table henrolled1(spkey, spkey, G, bitstring).
 table dpaired1(spkey, spkey, G, bitstring).
@@ -176,10 +179,17 @@ let DeviceSeal1(skD: sskey) =
   out(c, (did, enc, ct)).
 
 query pkH: spkey, pkD: spkey, did: bitstring, e: bitstring, ch: bitstring, cmd: bitstring;
-  (* Sanity (expected: false, i.e. reachable): B works in its new enrollment. *)
+  (* Sanity (expected: false, i.e. reachable): the host does accept work after the
+     revocation. *)
   event(HostAccept1(pkH, did, e));
   event(HostSwitch1(pkH, did, ch, e));
   event(HostAcceptSealed1(pkH, did, e, cmd));
+  (* Sanity: and B in particular, paired again with the same signing key, can hand shake,
+     resume one of its channels and have a sealed command act, in its new enrollment eB2.
+     So V1 to V3 are not held up by B being unable to do anything at all. *)
+  event(HostAccept1(pkH, did, eB2));
+  event(HostSwitch1(pkH, did, ch, eB2));
+  event(HostAcceptSealed1(pkH, did, eB2, cmd));
   (* Sanity: work in flight when the revocation happens does get through each of the three
      checks, for a device that wasn't revoked. *)
   event(HostStraddled(k_handshake, did, e));
@@ -206,8 +216,7 @@ process
   new skA: sskey; new bskA: exponent; let pkA = spk(skA) in let bpkA = exp(g, bskA) in
   new skB: sskey; new bskB: exponent; let pkB = spk(skB) in let bpkB = exp(g, bskB) in
   new skC: sskey; new bskC: exponent; let pkC = spk(skC) in let bpkC = exp(g, bskC) in
-  new eA1: bitstring; new eB1: bitstring; new eB2: bitstring; new eC1: bitstring;
-  out(c, (pkH, bpkH, pkA, bpkA, pkB, bpkB, pkC, bpkC, eA1, eB1, eB2, eC1));
+  out(c, (pkH, bpkH, pkA, bpkA, pkB, bpkB, pkC, bpkC));
   insert enrolled(pkH, pkA, eA1); insert enrolled(pkH, pkB, eB1); insert enrolled(pkH, pkC, eC1);
   insert henrolled(pkH, pkA, bpkA, eA1); insert henrolled(pkH, pkB, bpkB, eB1);
   insert henrolled(pkH, pkC, bpkC, eC1);

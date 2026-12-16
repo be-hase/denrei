@@ -265,6 +265,7 @@ let HostPairing(skH: sskey, t: bitstring) =
       event HostGotPairReq(pkH, pkD, bpkD, th3);
       get shown(=th3) in                                            (*-no-words*)
       event HostEnroll(pkH, pkD, bpkD, th3);
+      (*+keep-pairing-channel: get enrolled(=pkH, =pkD, enr2: bitstring) in insert hchan(pkH, did, ch, rs, enr2); *)
       (* A fresh value standing for what the `paired` answer carries (the host's discovery
          key, which is host-wide and also reaches the host's other devices, so its secrecy
          is not this model's claim: the claim is that what the host sends once the words
@@ -337,8 +338,8 @@ event DevSealed(spkey, bitstring, bitstring, bitstring).
 event HostAcceptSealed(spkey, bitstring, bitstring, bitstring).
 event HostPushed(spkey, bitstring, bitstring).
 event DevAcceptPush(spkey, bitstring, bitstring).
-event DevSentOffer(spkey, bitstring, spkey, G, bitstring).
-event HostAcceptOffer(spkey, bitstring, spkey, G, bitstring).
+event DevSentOffer(spkey, bitstring, spkey, G, bitstring, bitstring).
+event HostAcceptOffer(spkey, bitstring, spkey, G, bitstring, bitstring).
 
 table hboxes(spkey, G).                          (* a host key and its box key, as in a pairing link *)
 table qrb(spkey, G, bitstring).                  (* pairing link: host key, host box key, T *)
@@ -421,8 +422,9 @@ let DeviceOffer(skD: sskey, bpkD: G) =
   new e: exponent;
   let hid = id(pkH) in
   let info = sealed_info(l_sealed, hid, did) in
-  let payload = (t_offer, attempt, reply, H(t), pkD, bpkD, hmac(t, (l_offer, attempt, pkD, bpkD, H(reply)))) in
-  event DevSentOffer(pkH, t, pkD, bpkD, attempt);
+  let payload = (t_offer, attempt, reply, H(t), pkD, bpkD, hmac(t, (l_offer, attempt, pkD, bpkD, H(reply)))) in   (*-offer-no-reply*)
+  (*+offer-no-reply: let payload = (t_offer, attempt, reply, H(t), pkD, bpkD, hmac(t, (l_offer, attempt, pkD, bpkD))) in *)
+  event DevSentOffer(pkH, t, pkD, bpkD, attempt, reply);
   let (enc: G, ct: bitstring) = hpke_seal(bpkH, info, e, (payload, sign(skD, sealed_tbs(info, hid, did, payload)))) in
   out(c, (did, enc, ct)).
 
@@ -436,5 +438,6 @@ let HostOffer(skH: sskey, bskH: exponent, t: bitstring) =
   if id(pkD) = did then
   if checksign(sg, pkD, sealed_tbs(info, hid, did, payload)) = true then   (*-offer-unsigned*)
   if ht = H(t) then
-  if pr = hmac(t, (l_offer, attempt, pkD, bpkD, H(reply))) then
-  event HostAcceptOffer(pkH, t, pkD, bpkD, attempt).
+  if pr = hmac(t, (l_offer, attempt, pkD, bpkD, H(reply))) then       (*-offer-no-reply*)
+  (*+offer-no-reply: if pr = hmac(t, (l_offer, attempt, pkD, bpkD)) then *)
+  event HostAcceptOffer(pkH, t, pkD, bpkD, attempt, reply).
