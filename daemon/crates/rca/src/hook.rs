@@ -384,4 +384,103 @@ mod tests {
         let stdout = out["tool_response"]["stdout"].as_str().unwrap();
         assert!(!stdout.contains("aaaaaaaaaa"), "{stdout}");
     }
+
+    /// Hook input of any shape, with long multi-byte text: slimming never panics, never
+    /// splits a character, and leaves no field over the limit (docs/spec/06-security.md#fuzzing).
+    mod fuzz {
+        use super::*;
+        use proptest::prelude::*;
+
+        fn text(max: usize) -> impl Strategy<Value = String> {
+            prop::collection::vec(
+                prop_oneof![
+                    Just('a'),
+                    Just('\n'),
+                    Just('é'),
+                    Just('😀'),
+                    Just('\u{2028}'),
+                    any::<char>(),
+                ],
+                0..max,
+            )
+            .prop_map(|c| c.into_iter().collect())
+        }
+
+        fn value() -> impl Strategy<Value = Value> {
+            let leaf = prop_oneof![
+                3 => Just(Value::Null),
+                3 => any::<bool>().prop_map(Value::Bool),
+                3 => any::<i64>().prop_map(Value::from),
+                12 => text(64).prop_map(Value::String),
+                // About the field limit, now and then.
+                1 => (MAX_FIELD - 8..MAX_FIELD + 8).prop_map(|n| Value::String("é".repeat(n / 2))),
+            ];
+            leaf.prop_recursive(3, 24, 5, |inner| {
+                let key = prop_oneof![
+                    prop::sample::select(vec![
+                        "tool_name",
+                        "tool_response",
+                        "tool_input",
+                        "stdout",
+                        "stderr",
+                        "interrupted",
+                        "is_error",
+                        "last_assistant_message",
+                        "a/b",
+                        "~x",
+                    ])
+                    .prop_map(str::to_owned),
+                    "[a-z]{1,6}",
+                ];
+                prop_oneof![
+                    prop::collection::vec(inner.clone(), 0..4).prop_map(Value::Array),
+                    prop::collection::btree_map(key, inner, 0..5)
+                        .prop_map(|m| Value::Object(m.into_iter().collect())),
+                ]
+            })
+        }
+
+        fn no_long_field(v: &Value) -> bool {
+            match v {
+                Value::String(s) => s.len() <= MAX_FIELD,
+                Value::Array(a) => a.iter().all(no_long_field),
+                Value::Object(m) => m.values().all(no_long_field),
+                _ => true,
+            }
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig {
+                cases: std::env::var("PROPTEST_CASES").ok().and_then(|v| v.parse().ok()).unwrap_or(64),
+                failure_persistence: None,
+                ..ProptestConfig::default()
+            })]
+
+            #[test]
+            fn slimming_any_input(
+                event in prop::sample::select(vec!["PostToolUse", "PreToolUse", "Stop"]),
+                tool in prop::sample::select(vec!["Bash", "apply_patch", "Read", "x"]),
+                // Long output, cheaply: a random piece, repeated.
+                stdout in (text(300), 1usize..60).prop_map(|(t, n)| t.repeat(n)),
+                mut input in value(),
+            ) {
+                if let Some(obj) = input.as_object_mut() {
+                    obj.insert("tool_name".into(), json!(tool));
+                    obj.insert("tool_response".into(), json!({"stdout": stdout.clone()}));
+                }
+                // Built once: compiling the patterns is the slow part in a debug build.
+                static MASK: std::sync::OnceLock<Redactor> = std::sync::OnceLock::new();
+                let r = MASK.get_or_init(|| Redactor::new(&[]).unwrap());
+                let out = slim(event, input.clone(), &|s| r.text(s));
+                prop_assert!(no_long_field(&out));
+                if event == "PostToolUse" && let Some(s) = out["tool_response"]["stdout"].as_str() {
+                    prop_assert!(s.len() <= 8 * 1024 + '…'.len_utf8());
+                }
+                let _ = slim(event, without_response(input.clone()), &|s| s.to_owned());
+                let mut marked = input;
+                mark_skill_link(Agent::Codex, "UserPromptSubmit", &mut marked);
+                let _ = is_rca_command(Agent::Claude, event, &marked);
+            }
+        }
+    }
 }

@@ -38,5 +38,6 @@ rca-rtc.workspace = true
 e2e-unsignaled-classes = ["rca-rtc/e2e-unsignaled-classes"]
 
 [dev-dependencies]
+proptest.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

@@ -176,6 +176,35 @@ Everything that leaves the daemon is masked before it is stored in the event log
 
 Masking reduces exposure on the phone. It is not a guarantee; the channel is encrypted either way. Images (attachments, the agent's images and their previews) can't be masked and are sent as they are; so are the routing fields of attachment objects.
 
+## Fuzzing
+
+Everything that parses input from outside the daemon has property tests that run under `cargo test` on the stable toolchain ([proptest](https://docs.rs/proptest), with no failure files written). Each test runs a bounded number of generated cases, so it fits in the normal test run. Whatever the input, nothing panics. Each test also checks a property of its own:
+
+- **Wire formats** (`crates/rca-proto/tests/fuzz.rs`):
+  - frame headers, and frames read back as written;
+  - data channel messages and their reassembly;
+  - ids and keys;
+  - signaling `ice` and candidates, from arbitrary text and bytes;
+  - push bodies, push requests, signed addresses and the application messages, from arbitrary JSON.
+  - A channel record, a handshake or resumption message (`m2`, `m3`, `r2`, `r3`) or a sealed message is refused if any byte is changed or it is cut short.
+- **Hook input** (`crates/rca-daemon/src/engine/tests/fuzz.rs`):
+  - sequences of hooks from both agents, made from recorded Codex inputs and from Claude-shaped inputs with keys removed, replaced or added, and arbitrary JSON;
+  - the transcript and rollout readers, on files of arbitrary lines, and the `turn_context` reader, on arbitrary JSON;
+  - the control socket's request parser.
+- **Sealed pushes** (`crates/rca-daemon/src/push/tests.rs`, `any_push_is_handled`): the push path is given validly sealed commands with arbitrary contents. Launch and attachment commands are left out, since they start processes or write files. Afterwards the engine still stores what it is given.
+- **Hook slimming** (`crates/rca/src/hook.rs`): input of any shape, with long multi-byte text. No field is left over its limit, and a character is never split.
+
+A longer run sets the number of cases:
+
+```
+PROPTEST_CASES=100000 cargo test -p rca-proto --test fuzz
+PROPTEST_CASES=5000 cargo test -p rca-daemon fuzz
+PROPTEST_CASES=500 cargo test -p rca-daemon any_push_is_handled
+PROPTEST_CASES=20000 cargo test -p rca fuzz
+```
+
+Coverage-guided fuzzing (`cargo fuzz`) needs a nightly toolchain, so it isn't part of the repository. The property tests above name the entry points such a harness would call.
+
 ## Threats and mitigations
 
 | # | Threat | Mitigation | Residual risk |

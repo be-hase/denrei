@@ -1708,6 +1708,136 @@ async fn a_4xx_refuses_a_push_and_a_5xx_may_have_sent_it() {
     ));
 }
 
+/// Pushes of any shape, and sealed messages from a paired device with bodies of any shape:
+/// handled without a panic (docs/spec/06-security.md#fuzzing). Commands are kept to those
+/// that act on sessions, of which there are none: nothing is launched or written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn any_push_is_handled() {
+    use proptest::prelude::*;
+    use proptest::test_runner::{Config as Runner, TestRunner};
+
+    fn text() -> impl Strategy<Value = String> {
+        prop_oneof![
+            prop::sample::select(vec![
+                "cmd",
+                "push.addresses",
+                "address.ack",
+                "rtc.offer",
+                "pair.offer",
+                "prompt.send",
+                "approval.decide",
+                "turn.stop",
+                "session.rc_off",
+                "session.rename",
+                "session.end",
+                "claude:s1",
+                "allow",
+                "deny",
+                "",
+            ])
+            .prop_map(str::to_owned),
+            "\\PC{0,24}",
+        ]
+    }
+    fn json() -> impl Strategy<Value = Value> {
+        let leaf = prop_oneof![
+            Just(Value::Null),
+            any::<bool>().prop_map(Value::Bool),
+            any::<i64>().prop_map(Value::from),
+            any::<u64>().prop_map(Value::from),
+            text().prop_map(Value::String),
+        ];
+        leaf.prop_recursive(3, 24, 6, |inner| {
+            let key = prop_oneof![
+                prop::sample::select(vec![
+                    "t",
+                    "op",
+                    "s",
+                    "v",
+                    "f",
+                    "rca",
+                    "bind",
+                    "c",
+                    "command_id",
+                    "sent_at",
+                    "gen",
+                    "text",
+                    "decision",
+                    "label",
+                    "addresses",
+                    "gen",
+                    "ice",
+                    "aps",
+                ])
+                .prop_map(str::to_owned),
+                "[a-z_]{1,8}",
+            ];
+            prop_oneof![
+                prop::collection::vec(inner.clone(), 0..4).prop_map(Value::Array),
+                prop::collection::btree_map(key, inner, 0..6)
+                    .prop_map(|m| Value::Object(m.into_iter().collect())),
+            ]
+        })
+    }
+    /// A message a device could seal: mostly well-formed at the top, anything below.
+    fn body() -> impl Strategy<Value = Value> {
+        (
+            text(),
+            prop::option::of(text()),
+            prop::option::of("[0-9a-f-]{0,40}"),
+            prop::option::of(any::<i64>()),
+            prop::collection::btree_map("[a-z_]{1,8}", json(), 0..4),
+        )
+            .prop_map(|(t, op, id, sent, rest)| {
+                let mut m: serde_json::Map<String, Value> = rest.into_iter().collect();
+                m.insert("t".into(), json!(t));
+                if let Some(op) = op {
+                    // Never a launch or an upload.
+                    let safe = !op.starts_with("launch") && !op.starts_with("attach");
+                    m.insert(
+                        "op".into(),
+                        json!(if safe { op } else { "turn.stop".into() }),
+                    );
+                }
+                if let Some(id) = id {
+                    m.insert("command_id".into(), json!(id));
+                }
+                if let Some(sent) = sent {
+                    m.insert("sent_at".into(), json!(sent));
+                }
+                Value::Object(m)
+            })
+    }
+
+    let fx = Fixture::new().await.bound().await;
+    let d = fx.pair("phone");
+    let handle = tokio::runtime::Handle::current();
+    let cases = std::env::var("PROPTEST_CASES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(32);
+    let mut runner = TestRunner::new(Runner {
+        cases,
+        failure_persistence: None,
+        ..Runner::default()
+    });
+    runner
+        .run(&(any::<bool>(), body(), json()), |(sealed, body, outer)| {
+            let payload = if sealed {
+                d.push(&fx.keys, &body)
+            } else {
+                outer
+            };
+            tokio::task::block_in_place(|| handle.block_on(fx.push.dispatch(payload)));
+            Ok(())
+        })
+        .unwrap();
+    // Still working.
+    let stop = command(json!({"op": "turn.stop", "s": "claude:none", "gen": 3}));
+    fx.push.dispatch(d.push(&fx.keys, &stop)).await;
+    assert!(stored(&fx, &stop).is_some());
+}
+
 #[tokio::test]
 async fn a_sealed_push_made_for_another_enrollment_is_ignored() {
     let fx = Fixture::new().await.bound().await;
