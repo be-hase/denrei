@@ -372,6 +372,11 @@ mod tests {
         assert!(g.inbound(l1, r1, &alert));
         assert!(!g.inbound(l1, r2, &alert), "another source");
         assert!(!g.inbound(l2, r1, &alert), "another socket");
+        // DTLS all the same with STUN's cookie in place.
+        let mut disguised = alert.to_vec();
+        disguised.resize(20, 0);
+        disguised[4..8].copy_from_slice(&binding_request([1; 12])[4..8]);
+        assert!(!g.inbound(l2, r2, &disguised));
         // STUN goes on to str0m's own checks.
         assert!(g.inbound(l2, r2, &binding_request([1; 12])));
     }

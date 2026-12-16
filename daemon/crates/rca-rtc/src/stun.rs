@@ -24,9 +24,10 @@ pub fn random_txid() -> TxId {
     t
 }
 
-/// A STUN message: the two top bits clear and the magic cookie in place.
+/// A STUN message (RFC 7983: the first byte is 0 to 3), with the magic cookie in place. One
+/// that starts like a DTLS record is DTLS to str0m, whatever follows.
 pub fn is_stun(b: &[u8]) -> bool {
-    b.len() >= 20 && b[0] & 0xC0 == 0 && b[4..8] == MAGIC.to_be_bytes()
+    b.len() >= 20 && b[0] < 4 && b[4..8] == MAGIC.to_be_bytes()
 }
 
 /// A DTLS record (RFC 7983: the first byte is 20 to 63).
