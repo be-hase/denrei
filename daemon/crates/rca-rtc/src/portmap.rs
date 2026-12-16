@@ -31,6 +31,8 @@ const PCP_VERSION: u8 = 2;
 const PCP_MAP: u8 = 1;
 const PCP_RESPONSE: u8 = 0x80;
 const PCP_UNSUPP_VERSION: u8 = 1;
+/// The header of every PCP message, and the length of a MAP request or response.
+const PCP_HEADER: usize = 24;
 const PCP_LEN: usize = 60;
 const PMP_EXTERNAL: u8 = 0;
 const PMP_MAP_UDP: u8 = 1;
@@ -289,14 +291,16 @@ impl Mapping {
     }
 
     fn pcp_answer(&self, d: &[u8], now: Instant) -> Answer {
-        if d.len() < 4 || d[1] & PCP_RESPONSE == 0 {
+        // A whole header, as RFC 6887 (8.3) wants of any response. Options aren't read.
+        let shaped = (PCP_HEADER..=PCP_MAX).contains(&d.len()) && d.len().is_multiple_of(4);
+        if !shaped || d[1] & PCP_RESPONSE == 0 {
             return Answer::Ignored;
         }
         // Whatever the opcode it echoes.
         if d[3] == PCP_UNSUPP_VERSION {
             return Answer::UseNatPmp;
         }
-        if d[1] != PCP_RESPONSE | PCP_MAP || d.len() > PCP_MAX || !d.len().is_multiple_of(4) {
+        if d[1] != PCP_RESPONSE | PCP_MAP {
             return Answer::Ignored;
         }
         let result = d[3];
@@ -941,6 +945,10 @@ pub(crate) mod tests {
         let mut long = pcp_answer(&req, 0, ext, 600);
         long.push(0);
         assert_eq!(m.input(0, gateway(), &long, t0), Outcome::Ignored);
+        // "Version not supported" counts only with a whole header.
+        let other = pcp_answer(&req, PCP_UNSUPP_VERSION, ext, 0);
+        assert_eq!(m.input(0, gateway(), &other[..4], t0), Outcome::Ignored);
+        assert_eq!(m.proto, Proto::Pcp);
         let none = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0);
         assert_eq!(
             m.input(0, gateway(), &pcp_answer(&req, 0, none, 600), t0),
