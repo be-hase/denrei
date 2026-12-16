@@ -9,7 +9,7 @@ Related ADRs: [0003](../adr/0003-rust-host.md), [0009](../adr/0009-direct-connec
 | A Mac | macOS 26 or later, with Claude Code and/or Codex installed and signed in |
 | An iPhone or iPad | iOS / iPadOS 26 or later |
 
-> This describes rca as designed. Until the Mac app and the internet path are built (milestones M5 and M6), the daemon runs from the terminal (`rca init`, `rca daemon`) and accepts devices over the local path only; see `scripts/local-e2e.py` for what works today.
+> This describes rca as designed. There are no official builds yet: until the first release, build the apps and the daemon [yourself](#building-it-yourself), or run the daemon from the terminal (`rca init`, `rca daemon`).
 
 With the official builds, nothing else is needed: no developer account and no cloud account. Building the apps yourself is described [below](#building-it-yourself).
 

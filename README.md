@@ -54,9 +54,9 @@ The plugin can also be installed from this repository's marketplace: `claude plu
 | [docs/spec/](docs/spec/) | Design specification |
 | [docs/adr/](docs/adr/) | Architecture decision records |
 | [daemon/](daemon/) | Rust workspace: the `rca` binary (daemon, hook client, CLI) and the protocol crate |
-| [plugins/claude/](plugins/claude/), `plugins/codex/` | Claude Code and Codex (planned) plugins (hooks, `/rca:on`, `$rca:on`) |
+| [plugins/claude/](plugins/claude/), [plugins/codex/](plugins/codex/) | Claude Code and Codex plugins (hooks, `/rca:on`, `$rca:on`) |
 | [gateway/](gateway/) | Push gateway (Cloudflare Worker, deployed with the `cf` CLI) |
 | [mac/](mac/) | RCA for Mac: the menu bar app that bundles and runs the daemon |
-| `ios/` | iOS app (`RCA`), the protocol package `RCAKit`; notification and share extensions and the Live Activity widget are planned |
+| [ios/](ios/) | iOS app (`RCA`) with its extensions, and the protocol package `RCAKit` |
 | [protocol/](protocol/) | Cross-language test vectors and the fingerprint word list |
-| `formal/` | Formal model of the session lifecycle (planned) |
+| [docs/model/](docs/model/) | Formal models: the session lifecycle and the record layer (Quint), the cryptographic protocol (ProVerif) |
