@@ -95,6 +95,7 @@ fn any_answer() {
     let mut m = any_mapping();
     let (state, proto, refused) = (m.state.clone(), m.proto, m.refused);
     let before = changing(&m);
+    let (nonce, internal) = (m.nonce, m.internal);
     let (pmp_ip, pmp_port) = (m.pmp_ip, m.pmp_port);
     let bytes: [u8; 64] = kani::any();
     let len: usize = kani::any();
@@ -103,7 +104,17 @@ fn any_answer() {
     let (sock, from, now) = (kani::any(), SocketAddr::V4(any_v4()), any_instant());
     let ours = sock == m.sock && from == m.gateway;
     let outcome = m.input(sock, from, d, now);
-    assert!(holds(&m));
+    assert!(holds(&m) && m.nonce == nonce && m.internal == internal);
+    if m.proto != proto {
+        // NAT-PMP is turned to only while PCP is being asked, by an answer that says
+        // version not supported, in either protocol's form.
+        assert!(proto == Proto::Pcp && matches!(state, State::Asking { .. }));
+        let pcp = d[0] == 2 && len >= 24 && d[1] >= 0x80 && d[3] == 1;
+        let pmp = d[0] == 0 && len >= 8 && matches!(d[1], 0 | 128 | 129) && d[2..4] == [0, 1];
+        assert!(outcome == Outcome::Partial && (pcp || pmp));
+        kani::cover!(pcp);
+        kani::cover!(pmp);
+    }
     // Nothing from elsewhere, for another protocol, or after giving up, changes anything.
     if !ours || state == State::Failed || len == 0 || (d[0] == 2 && proto == Proto::NatPmp) {
         assert!(outcome == Outcome::Ignored && changing(&m) == before);
@@ -163,8 +174,8 @@ fn any_answer() {
                 assert!(proto == Proto::Pcp);
                 // The answer to our own request: its nonce, protocol and port.
                 assert!(len >= 60 && d[1] == 0x81 && d[3] == 0);
-                assert!(d[24..36] == m.nonce && d[36] == 17);
-                assert!(d[40..42] == m.internal.port().to_be_bytes());
+                assert!(d[24..36] == nonce && d[36] == 17);
+                assert!(d[40..42] == internal.port().to_be_bytes());
                 assert!(d[42..44] == external.port().to_be_bytes());
                 assert!(d[44..54] == [0; 10] && d[54..56] == [255; 2]);
                 assert!(d[56..60] == external.ip().octets());
@@ -182,6 +193,18 @@ fn any_answer() {
                 unreachable!()
             };
             assert!(now < expires && renew_at <= expires);
+            // The lifetime granted counts from the answer that granted it.
+            let word = |i: usize| u32::from_be_bytes(*d[i..].first_chunk().unwrap());
+            let (life, at) = match (d[0], len) {
+                (2, _) => (word(4), now),
+                (_, l) if l >= 16 && d[1] == 129 => (word(12), now),
+                _ => {
+                    let (port, life, at) = pmp_port.unwrap();
+                    assert!(port == external.port());
+                    (life, at)
+                }
+            };
+            assert!(expires == at + Duration::from_secs(life.into()));
         }
     }
 }

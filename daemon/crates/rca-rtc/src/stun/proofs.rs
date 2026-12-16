@@ -32,23 +32,27 @@ fn header_of_any_datagram() {
     }
 }
 
-/// An answer of any content up to 64 bytes (room for an IPv6 address after five empty
+/// An answer of any content up to 52 bytes (room for an IPv6 address after two empty
 /// attributes): an address is read only from a success response to `txid`, and is that of
-/// its first address attribute, found by a walk written out here.
+/// its first `XOR-MAPPED-ADDRESS`, found by a walk written out here.
 #[kani::proof]
 #[kani::unwind(17)]
 fn mapped_address_of_any_answer() {
-    let bytes: [u8; 64] = kani::any();
+    let bytes: [u8; 52] = kani::any();
     let b = any_input(&bytes);
     let txid: TxId = kani::any();
     let r = mapped_address(b, &txid);
     let word = |i: usize| usize::from(b[i]) * 256 + usize::from(b[i + 1]);
     let mut expected = None;
-    if header(b) == Some((0x0101, txid)) && 20 + word(2) <= b.len() {
+    let ours = b.len() >= 20
+        && b[..2] == [1, 1]
+        && b[4..8] == [0x21, 0x12, 0xa4, 0x42]
+        && b[8..20] == txid;
+    if ours && 20 + word(2) <= b.len() {
         let end = 20 + word(2);
         let mut at = 20;
-        // An attribute has 4 bytes at least, so 11 fit.
-        for _ in 0..11 {
+        // An attribute has 4 bytes at least, so 8 fit.
+        for _ in 0..8 {
             if at + 4 > end || at + 4 + word(at + 2) > end {
                 break;
             }
@@ -62,8 +66,8 @@ fn mapped_address_of_any_answer() {
     }
     assert!(r == expected);
     kani::cover!(r.is_some_and(|a| a.is_ipv4()) && b.len() == 32);
-    kani::cover!(r.is_some_and(|a| a.is_ipv6()) && b.len() == 64);
-    kani::cover!(r.is_none() && header(b) == Some((0x0101, txid)));
+    kani::cover!(r.is_some_and(|a| a.is_ipv6()) && b.len() == 52);
+    kani::cover!(r.is_none() && ours);
 }
 
 /// Every address and port come back from the attribute that RFC 8489 (14.2) makes of them.

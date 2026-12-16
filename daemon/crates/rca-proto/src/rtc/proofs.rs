@@ -111,7 +111,7 @@ fn holds(r: &Reassembler) -> bool {
 }
 
 /// Any message up to a byte over the limit, at any time, whatever is held of the frame under
-/// way: taken only if its flags fit, it is in time, and the frame stays within its limit.
+/// way: taken exactly if its flags fit, it is in time, and the frame stays within its limit.
 /// Its payload, which isn't looked at, is zeros.
 #[kani::proof]
 fn admit_keeps_the_limits() {
@@ -131,7 +131,14 @@ fn admit_keeps_the_limits() {
     kani::assume(len <= MAX_MESSAGE + 1);
     let msg = &bytes[..len];
     let now = any_instant();
-    match r.admit(msg, now) {
+    let fits = (1..=65536).contains(&len)
+        && msg[0] <= 3
+        && (msg[0] & 2 == 2) == before.is_none()
+        && before.is_none_or(|t| now < t + Duration::from_secs(10))
+        && pending + len - 1 <= 512 * 1024;
+    let admitted = r.admit(msg, now);
+    assert!(admitted.is_ok() == fits);
+    match admitted {
         Ok((more, payload)) => {
             assert!((1..=65536).contains(&len) && msg[0] <= 3);
             assert!(more == (msg[0] & 1 == 1) && (msg[0] & 2 == 2) == before.is_none());
@@ -159,7 +166,8 @@ fn admit_keeps_the_limits() {
     std::mem::forget((r, bytes));
 }
 
-/// A frame cut anywhere in two comes back whole, and leaves nothing behind. For frames up to
+/// A frame cut anywhere in two comes back whole, and leaves nothing behind, if its second
+/// message comes less than 10 s after the first. For frames up to
 /// 4 bytes.
 #[kani::proof]
 fn two_messages_give_the_frame() {
@@ -178,7 +186,9 @@ fn two_messages_give_the_frame() {
     b[cut] = 0;
     assert!(matches!(r.push(&a[..1 + cut], now), Ok(None)));
     assert!(r.pending() == cut);
-    let out = r.push(&b[cut..1 + len], now).unwrap().unwrap();
+    let later = any_instant();
+    kani::assume(now <= later && later < now + PARTIAL_FRAME_LIMIT);
+    let out = r.push(&b[cut..1 + len], later).unwrap().unwrap();
     assert!(out.len() == len);
     let i: usize = kani::any();
     assert!(i >= len || out[i] == frame[i]);

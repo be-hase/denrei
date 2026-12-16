@@ -31,7 +31,7 @@ struct Asked {
     id: Option<Id>,
     sealed: Option<(u64, [u8; 18])>,
     opened: Option<(u64, (*const u8, usize), [u8; 2])>,
-    reason: Option<(*const u8, usize)>,
+    reason: Option<(*const u8, usize, &'static str)>,
     released: Option<u64>,
 }
 
@@ -334,16 +334,24 @@ fn m3_finish() {
 
 /// The decoding of an abort's reason is the standard library's, and stubbed.
 fn stub_lossy(reason: &[u8]) -> std::borrow::Cow<'_, str> {
-    asked().reason = Some(place(reason));
-    std::borrow::Cow::Borrowed(if kani::any() { "x" } else { "" })
+    let text = if kani::any() { "x" } else { "" };
+    asked().reason = Some((reason.as_ptr(), reason.len(), text));
+    std::borrow::Cow::Borrowed(text)
 }
 
-/// Whether `r` is an abort exactly when `msg`, of any length, has its first byte, with all
-/// the rest as the reason.
+/// Whether `r` is an abort exactly when `msg`, of any length, has its first byte, with the
+/// text of all the rest as the reason.
 fn aborts<T>(r: &Result<T, ProtoError>, msg: &[u8]) -> bool {
-    let abort = msg.first() == Some(&15);
-    matches!(r, Err(ProtoError::Aborted(_))) == abort
-        && asked().reason == abort.then(|| place(&msg[1..]))
+    match (r, asked().reason) {
+        (Err(ProtoError::Aborted(reason)), Some((at, len, text))) => {
+            msg[0] == 15
+                && (at, len) == place(&msg[1..])
+                && reason.len() == text.len()
+                && (text.is_empty() || reason.as_bytes()[0] == b'x')
+        }
+        (Err(ProtoError::Aborted(_)), None) => false,
+        _ => msg.first() != Some(&15),
+    }
 }
 
 // ---------------------------------------------------------------- channels
@@ -426,6 +434,20 @@ fn any_channel(n: usize, lens: [usize; KEPT]) -> (Channel, [[u8; 3]; KEPT]) {
     (c, records)
 }
 
+/// Whether the parts of a channel that nothing changes are as in `before`, at any byte.
+fn same_ids(c: &Channel, before: &(Role, [u8; 16], [u8; 32], [u8; 32])) -> bool {
+    let k: usize = kani::any();
+    kani::assume(k < 32);
+    c.role == before.0
+        && c.channel_id[k / 2] == before.1[k / 2]
+        && c.th3[k] == before.2[k]
+        && c.resume[k] == before.3[k]
+}
+
+fn ids(c: &Channel) -> (Role, [u8; 16], [u8; 32], [u8; 32]) {
+    (c.role, c.channel_id, c.th3, c.resume)
+}
+
 /// The numbers of a channel, to see what an operation changed.
 fn numbers(c: &Channel) -> (u64, u64, u64, u64, u64, u64, usize, usize) {
     (
@@ -480,7 +502,8 @@ fn record_header_lengths() {
     }
 }
 
-/// No two records of a channel share a nonce, nor do two headers share additional data.
+/// Different seqs give different nonces, and on one channel, different headers give different
+/// additional data.
 #[kani::proof]
 fn nonce_and_aad_are_injective() {
     let (a, b): (u64, u64) = (kani::any(), kani::any());
@@ -529,16 +552,18 @@ fn seal_limits() {
 /// ([`seal_limits`] has every length).
 fn seal_advances<const N: usize>() {
     let mut c = any_numbers();
-    let kept: u8 = kani::any();
+    let (kept, len): ([u8; 3], usize) = (kani::any(), kani::any());
+    kani::assume(1 <= len && len <= 3);
     c.kept = VecDeque::with_capacity(2);
-    c.kept.push_back(vec![kept]);
+    c.kept.push_back(kept[..len].to_vec());
     kani::assume(holds(&c));
-    let before = numbers(&c);
+    let (before, fixed) = (numbers(&c), ids(&c));
     let pt: [u8; N] = kani::any();
     let allowed = c.check_seal(N);
     let works = set_works();
     let r = c.seal(&pt);
-    assert!(holds(&c) && c.kept[0].len() == 1 && c.kept[0][0] == kept);
+    assert!(holds(&c) && same_ids(&c, &fixed));
+    same(&c.kept[0], &kept, len);
     // Encrypted only when the limits allow it, and then failing only if that does.
     assert!(asked().sealed.is_some() == allowed.is_ok());
     match &allowed {
@@ -606,7 +631,7 @@ enum Opened {
 fn open_classifies() {
     let lens = kani::any();
     let (mut c, kept) = any_channel(kani::any(), lens);
-    let before = numbers(&c);
+    let (before, fixed) = (numbers(&c), ids(&c));
     let bytes: [u8; 33 + 2] = kani::any();
     let record = any_input(&bytes);
     let works = set_works();
@@ -664,7 +689,7 @@ fn open_classifies() {
     } else {
         assert!(numbers(&c) == before);
     }
-    assert!(holds(&c));
+    assert!(holds(&c) && same_ids(&c, &fixed));
     let i: usize = kani::any();
     if i < c.kept.len() {
         same(&c.kept[i], &kept[gone + i], lens[gone + i]);
@@ -690,7 +715,8 @@ fn stub_aad(_: &Channel, _: u64, _: u64) -> Vec<u8> {
 const LENS: [usize; KEPT] = [1, 2, 3];
 
 /// `release(next)`, for any `next`: forgets exactly the kept records below it, and leaves
-/// the others unchanged and in order.
+/// the others unchanged and in order. With the acknowledgement its callers then note, the
+/// channel is again one for which [`holds`].
 #[kani::proof]
 #[kani::unwind(5)]
 fn release_keeps_the_rest() {
@@ -711,54 +737,59 @@ fn release_keeps_the_rest() {
     kani::cover!(gone == 0 && next < before.5);
     kani::cover!(gone == 1 && c.kept.len() == 2);
     kani::cover!(gone == 3);
+    assert!(c.send_seq == before.0 && c.peer_ack == before.4);
     c.peer_ack = c.peer_ack.max(next);
-    assert!(holds(&c) && c.send_seq == before.0);
+    assert!(holds(&c));
     std::mem::forget(c);
 }
 
 /// `resend(next)`, for any `next`: refused above what was sent, changing nothing; otherwise
 /// it releases the records below `next`, once, and gives a copy of each that is then kept,
-/// in order. The releasing is stubbed to keep them all: [`release_keeps_the_rest`] shows
-/// what it leaves, and these are the `N` records here. `WRAPPED`: they start at the end of
-/// the queue's buffer and go on at its start.
+/// in order. The releasing is stubbed, as [`release_keeps_the_rest`] shows what it leaves:
+/// here it leaves the `N` records of another queue, so a copy made before it would show.
+/// `WRAPPED`: they start at the end of the queue's buffer and go on at its start.
 fn resend_copies<const N: usize, const WRAPPED: bool>() {
-    let kept: [[u8; 3]; KEPT] = kani::any();
     let mut c = any_numbers();
-    c.kept = VecDeque::with_capacity(KEPT);
+    let only: u8 = kani::any();
+    c.kept = VecDeque::with_capacity(1);
+    c.kept.push_back(vec![only]);
+    let kept: [[u8; 3]; KEPT] = kani::any();
+    let mut left = VecDeque::with_capacity(KEPT);
     if WRAPPED {
-        c.kept.push_back(Vec::new());
-        c.kept.push_back(Vec::new());
-        c.kept.pop_front();
-        c.kept.pop_front();
+        left.push_back(Vec::new());
+        left.push_back(Vec::new());
+        left.pop_front();
+        left.pop_front();
     }
     for i in 0..N {
-        c.kept.push_back(kept[i][..LENS[i]].to_vec());
+        left.push_back(kept[i][..LENS[i]].to_vec());
     }
-    let before = numbers(&c);
+    unsafe { LEFT = Some(left) };
+    let (before, fixed) = (numbers(&c), ids(&c));
     let next: u64 = kani::any();
-    match c.resend(next) {
+    let r = c.resend(next);
+    match &r {
         Ok(records) => {
             assert!(next <= before.0 && c.peer_ack == before.4.max(next));
             assert!(asked().released == Some(next));
-            assert!(records.len() == N);
+            assert!(records.len() == N && c.kept.len() == N);
             for i in 0..N {
                 same(&records[i], &kept[i], LENS[i]);
+                same(&c.kept[i], &kept[i], LENS[i]);
             }
             kani::cover!();
-            std::mem::forget(records);
         }
         Err(e) => {
             assert!(matches!(e, ProtoError::ResumePoint) && next > before.0);
-            assert!(c.peer_ack == before.4 && asked().released.is_none());
+            assert!(asked().released.is_none() && numbers(&c) == before);
+            assert!(c.kept[0].len() == 1 && c.kept[0][0] == only);
             kani::cover!(next == u64::MAX);
         }
     }
-    assert!((c.send_seq, c.kept_from, c.kept_bytes) == (before.0, before.5, before.6));
-    assert!(c.kept.len() == N);
-    for i in 0..N {
-        same(&c.kept[i], &kept[i], LENS[i]);
-    }
-    std::mem::forget(c);
+    let after = numbers(&c);
+    assert!((after.0, after.1, after.2, after.3) == (before.0, before.1, before.2, before.3));
+    assert!(same_ids(&c, &fixed));
+    std::mem::forget((c, r));
 }
 
 #[kani::proof]
@@ -803,9 +834,14 @@ fn resend_copies_three_wrapped() {
     resend_copies::<3, true>();
 }
 
-fn stub_release(_: &mut Channel, next: u64) {
+/// The records that the stubbed release leaves.
+static mut LEFT: Option<VecDeque<Vec<u8>>> = None;
+
+fn stub_release(c: &mut Channel, next: u64) {
     assert!(asked().released.is_none(), "released once");
     asked().released = Some(next);
+    let left = unsafe { (*std::ptr::addr_of_mut!(LEFT)).take() };
+    std::mem::forget(std::mem::replace(&mut c.kept, left.unwrap()));
 }
 
 /// `record` is the first `len` bytes of `kept`.
