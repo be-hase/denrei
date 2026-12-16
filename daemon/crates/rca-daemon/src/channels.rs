@@ -76,6 +76,9 @@ struct Entry {
     /// A resumption moved it, and its task hasn't taken the new transport yet: the old one
     /// ending meanwhile doesn't detach it.
     adopting: bool,
+    /// While adopting: since when it had no transport before the resumption, if it had
+    /// none, so that a resumption taken up too late doesn't restart its window.
+    detached_before: Option<Instant>,
     /// The number of the latest resumption answered, and of the latest that moved the
     /// channel: one answered before that can't move it any more.
     generation: u64,
@@ -130,6 +133,7 @@ impl Channels {
                 attach: attach_tx,
                 detached_at: None,
                 adopting: false,
+                detached_before: None,
                 generation: 0,
                 committed: 0,
                 _alive: alive_tx,
@@ -203,7 +207,8 @@ impl Channels {
         }
         match e.attach.try_send(attach) {
             Ok(()) => {
-                e.detached_at = None;
+                // Kept from the first resumption on its way, if several are.
+                e.detached_before = e.detached_before.or(e.detached_at.take());
                 e.adopting = true;
                 e.committed = generation;
                 Ok(())
@@ -224,8 +229,30 @@ impl Channels {
             return Some(false);
         }
         e.adopting = false;
+        e.detached_before = None;
         e.detached_at = None;
         Some(true)
+    }
+
+    /// Channel `id`'s task took up resumption `generation` after its deadline: the device
+    /// gave that transport up, and the channel waits for another resumption, without a
+    /// transport since it lost the one it had (now, if `had_transport`), or since before
+    /// the resumption. Returns that time, or `None` if the channel was ended meanwhile.
+    pub fn late(&self, id: &[u8; 16], generation: u64, had_transport: bool) -> Option<Instant> {
+        let mut r = self.lock();
+        let e = r.by_id.get_mut(id)?;
+        if generation < e.committed {
+            // A later resumption is on its way: the task takes that one next.
+            return Some(Instant::now());
+        }
+        e.adopting = false;
+        let since = match e.detached_before.take() {
+            Some(t) if !had_transport => t,
+            _ => Instant::now(),
+        };
+        drop(r);
+        self.park(id, since);
+        Some(since)
     }
 
     /// Channel `id` lost its transport. When the device now has more than
@@ -239,7 +266,19 @@ impl Channels {
         if e.adopting {
             return false;
         }
-        e.detached_at = Some(Instant::now());
+        drop(r);
+        self.park(id, Instant::now());
+        true
+    }
+
+    /// Channel `id` is without a transport since `since`. When the device now has more than
+    /// [`MAX_DETACHED`] channels without one, the one that lost it first ends.
+    fn park(&self, id: &[u8; 16], since: Instant) {
+        let mut r = self.lock();
+        let Some(e) = r.by_id.get_mut(id) else {
+            return;
+        };
+        e.detached_at = Some(since);
         let device = e.device.clone();
         let mut waiting: Vec<([u8; 16], Instant)> = r
             .by_id
@@ -253,7 +292,6 @@ impl Channels {
                 r.by_id.remove(k);
             }
         }
-        true
     }
 
     /// Channel `id`'s window passed: it ends, unless a resumption moved it meanwhile.
@@ -346,6 +384,40 @@ pub(crate) mod tests {
             },
             released,
         )
+    }
+
+    /// A resumption taken up too late leaves the channel waiting with the window it had: a
+    /// channel that had already lost its transport keeps the time it lost it.
+    #[tokio::test]
+    async fn a_late_resumption_keeps_the_window() {
+        let channels = Channels::default();
+        let (_, hc) = channel_pair();
+        let _m = channels.add([1; 16], enrollment("d"), Arc::new(Mutex::new(hc)));
+        let before = Instant::now();
+        assert!(channels.detached(&[1; 16]));
+        let after = Instant::now();
+        let (_, g) = channels.answer(&[1; 16], enrollment("d")).unwrap();
+        assert!(
+            channels
+                .commit(&[1; 16], g, enrollment("d"), attach().0)
+                .is_ok()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let since = channels.late(&[1; 16], g, false).unwrap();
+        assert!(
+            before <= since && since <= after,
+            "the time it lost its transport"
+        );
+        assert_eq!(channels.counts(), (1, 1));
+        // One that had a transport until then waits from now.
+        let (_, g) = channels.answer(&[1; 16], enrollment("d")).unwrap();
+        assert!(
+            channels
+                .commit(&[1; 16], g, enrollment("d"), attach().0)
+                .is_ok()
+        );
+        let now = Instant::now();
+        assert!(channels.late(&[1; 16], g, true).unwrap() >= now);
     }
 
     #[tokio::test]

@@ -979,6 +979,32 @@ impl ChannelIo {
         self.lost();
     }
 
+    /// A resumption taken up after its deadline: the device gave its transport up (and the
+    /// old one, once it sent `r3`), so both are let go, and the channel waits for another
+    /// resumption, with the window it had.
+    fn too_late(&mut self, a: Attach) -> anyhow::Result<()> {
+        tracing::debug!("a resumption was taken up too late");
+        let generation = a.generation;
+        drop(a);
+        let had = self.link.take().inspect(|old| old.moved.set()).is_some();
+        self.backlog.clear();
+        self.ack_due = None;
+        if let Some(m) = &mut self.member {
+            let Some(since) = m
+                .membership
+                .channels
+                .late(&m.membership.id, generation, had)
+            else {
+                bail!("the channel was ended");
+            };
+            m.detached_at = Some(since);
+            if let Some(c) = m.engine_channel {
+                lock(&m.engine).channel_attached(c, false);
+            }
+        }
+        Ok(())
+    }
+
     /// The channel has no transport now: it waits for a resumption.
     fn lost(&mut self) {
         // Every record in it is kept, and sent again on a resumption.
@@ -1001,6 +1027,9 @@ impl ChannelIo {
     /// the records the device is missing, byte for byte. Never awaits, so nothing comes in
     /// between.
     fn adopt(&mut self, a: Attach) -> anyhow::Result<()> {
+        if Instant::now() > a.deadline {
+            return self.too_late(a);
+        }
         if let Some(m) = &self.member {
             match m
                 .membership
@@ -1016,13 +1045,6 @@ impl ChannelIo {
         if let Some(old) = &self.link {
             // Nothing queued for the old transport is written any more.
             old.moved.set();
-        }
-        if Instant::now() > a.deadline {
-            // Too late: the device gave this transport up, and resumes on another.
-            tracing::debug!("a resumption was taken up too late");
-            drop(self.link.take());
-            self.lost();
-            return Ok(());
         }
         let records = self.channel().resend(a.next)?;
         drop(self.link.take());

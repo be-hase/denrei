@@ -158,6 +158,9 @@ async fn write_frames(
                 let by = Instant::now() + WRITE_TIMEOUT;
                 let room = written_up_to(&mut written, (queued + 1).saturating_sub(SEND_WINDOW));
                 timeout_at(by, room).await.context("a write stalled")??;
+                if moved.is_set() {
+                    break;
+                }
                 queue(rtc, id, frame, by).await?;
                 queued += 1;
             }
@@ -187,7 +190,9 @@ async fn write_frames(
             }
         }
     }
-    // The last frames reach SCTP before the attempt closes.
-    let _ = timeout(WRITE_TIMEOUT, written_up_to(&mut written, queued)).await;
+    // The last frames reach SCTP before the attempt closes, unless the channel moved away.
+    if !moved.is_set() {
+        let _ = timeout(WRITE_TIMEOUT, written_up_to(&mut written, queued)).await;
+    }
     Ok(())
 }
