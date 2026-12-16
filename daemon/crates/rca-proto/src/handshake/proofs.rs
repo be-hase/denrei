@@ -788,8 +788,11 @@ fn resend_copies<const N: usize, const WRAPPED: bool>() {
     let (before, fixed) = (numbers(&c), ids(&c));
     let next: u64 = kani::any();
     kani::assume(next <= c.send_seq);
+    // As many are left as the release leaves ([`release_keeps_the_rest`]).
+    kani::assume(c.send_seq - c.kept_from.max(next) == N as u64);
     let records = c.resend(next).unwrap();
     assert!(c.peer_ack == before.4.max(next) && asked().released == Some(next));
+    assert!(holds(&c));
     assert!(records.len() == N && c.kept.len() == N);
     for i in 0..N {
         same(&records[i], &kept[i], LENS[i]);
@@ -850,8 +853,10 @@ static mut LEFT: Option<VecDeque<Vec<u8>>> = None;
 fn stub_release(c: &mut Channel, next: u64) {
     assert!(asked().released.is_none(), "released once");
     asked().released = Some(next);
+    c.kept_from = c.kept_from.max(next);
     let left = unsafe { (*std::ptr::addr_of_mut!(LEFT)).take() };
     std::mem::forget(std::mem::replace(&mut c.kept, left.unwrap()));
+    c.kept_bytes = c.kept.iter().map(Vec::len).sum();
 }
 
 /// `record` is the first `len` bytes of `kept`.

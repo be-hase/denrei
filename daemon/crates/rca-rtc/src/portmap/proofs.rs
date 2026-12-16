@@ -174,7 +174,7 @@ fn reply(
 fn any_answer() {
     let mut m = any_mapping();
     let before = changing(&m);
-    let (nonce, internal) = (m.nonce, m.internal);
+    let fixed = (m.sock, m.gateway, m.internal, m.nonce);
     let bytes: [u8; 64] = kani::any();
     let len: usize = kani::any();
     kani::assume(len <= 64);
@@ -187,7 +187,7 @@ fn any_answer() {
         (Reply::Nothing, m.pmp_ip, m.pmp_port)
     };
     let outcome = m.input(sock, from, d, now);
-    assert!(holds(&m) && m.nonce == nonce && m.internal == internal);
+    assert!(holds(&m) && (m.sock, m.gateway, m.internal, m.nonce) == fixed);
 
     let (mut state, mut proto, asked, mut granted, mut refused, ..) = before;
     let mapped = matches!(state, State::Mapped { .. });

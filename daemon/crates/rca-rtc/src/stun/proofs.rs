@@ -10,8 +10,7 @@ fn any_input<const N: usize>(bytes: &[u8; N]) -> &[u8] {
     &bytes[..len]
 }
 
-/// What `header` reads is in its place. (A datagram can look like DTLS as well, by its first
-/// byte: whoever asks both takes it as STUN.)
+/// What `header` reads is in its place, and no datagram is both STUN and DTLS.
 #[kani::proof]
 #[kani::unwind(13)]
 fn header_of_any_datagram() {
@@ -19,15 +18,16 @@ fn header_of_any_datagram() {
     let b = any_input(&bytes);
     match header(b) {
         Some((t, id)) => {
-            assert!(b.len() >= 20 && b[0] < 64 && b[4..8] == [0x21, 0x12, 0xa4, 0x42]);
-            assert!(t < 0x4000 && t.to_be_bytes() == b[..2] && id == b[8..20]);
+            assert!(
+                b.len() >= 20 && b[0] < 4 && !is_dtls(b) && b[4..8] == [0x21, 0x12, 0xa4, 0x42]
+            );
+            assert!(t < 0x0400 && t.to_be_bytes() == b[..2] && id == b[8..20]);
             kani::cover!(t == BINDING_SUCCESS && b.len() == 20);
-            kani::cover!(is_dtls(b));
         }
         None => {
-            assert!(b.len() < 20 || b[0] >= 64 || b[4..8] != [0x21, 0x12, 0xa4, 0x42]);
+            assert!(b.len() < 20 || b[0] >= 4 || b[4..8] != [0x21, 0x12, 0xa4, 0x42]);
             kani::cover!(b.is_empty());
-            kani::cover!(is_dtls(b));
+            kani::cover!(is_dtls(b) && b.len() == 24 && b[4..8] == [0x21, 0x12, 0xa4, 0x42]);
         }
     }
 }
@@ -86,21 +86,23 @@ fn xor_address_of_any_value() {
     kani::cover!(v.len() == 8 && v[1] == 3);
 }
 
-/// Every address and port come back from the attribute that RFC 8489 (14.2) makes of them.
+/// Every address and port come back from the attribute that RFC 8489 (14.2) makes of them,
+/// whatever its reserved byte.
 #[kani::proof]
 #[kani::unwind(17)]
 fn xor_address_gives_every_address_back() {
     let (port, txid): (u16, TxId) = (kani::any(), kani::any());
     let cookie = [0x21, 0x12, 0xa4, 0x42];
     let x = port ^ 0x2112;
-    let mut v4 = [0, 1, (x >> 8) as u8, x as u8, 0, 0, 0, 0];
+    let reserved: u8 = kani::any();
+    let mut v4 = [reserved, 1, (x >> 8) as u8, x as u8, 0, 0, 0, 0];
     let ip: [u8; 4] = kani::any();
     for i in 0..4 {
         v4[4 + i] = ip[i] ^ cookie[i];
     }
     assert!(xor_address(&v4, &txid) == Some(SocketAddr::new(IpAddr::from(ip), port)));
     let mut v6 = [0u8; 20];
-    v6[1..4].copy_from_slice(&[2, (x >> 8) as u8, x as u8]);
+    v6[..4].copy_from_slice(&[reserved, 2, (x >> 8) as u8, x as u8]);
     let ip: [u8; 16] = kani::any();
     for i in 0..16 {
         v6[4 + i] = ip[i] ^ if i < 4 { cookie[i] } else { txid[i - 4] };
