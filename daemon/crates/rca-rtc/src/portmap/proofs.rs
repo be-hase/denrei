@@ -133,6 +133,8 @@ fn reply(
         (Proto::Pcp, Some(0)) if d.len() >= 8 && half(2) == 1 && matches!(d[1], 0 | 128 | 129) => {
             Reply::Unsupported
         }
+        // Said of a PCP request before, not of one in NAT-PMP.
+        (Proto::NatPmp, Some(0)) if d.len() >= 4 && half(2) == 1 => Reply::Nothing,
         (Proto::NatPmp, Some(0)) if d.len() >= 12 && d[1] == 128 => {
             if half(2) == 0 && word(8) != 0 {
                 ip = Some(Ipv4Addr::new(d[8], d[9], d[10], d[11]));

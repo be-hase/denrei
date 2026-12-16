@@ -37,6 +37,7 @@ const PCP_LEN: usize = 60;
 const PMP_EXTERNAL: u8 = 0;
 const PMP_MAP_UDP: u8 = 1;
 const PMP_RESPONSE: u8 = 128;
+const PMP_UNSUPP_VERSION: u16 = 1;
 const UDP: u8 = 17;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -335,12 +336,14 @@ impl Mapping {
             // some routers send).
             op if self.proto == Proto::Pcp => {
                 let unsupported = [0, PMP_RESPONSE, PMP_RESPONSE + PMP_MAP_UDP];
-                if unsupported.contains(&op) && result == 1 && d.len() >= 8 {
+                if unsupported.contains(&op) && result == PMP_UNSUPP_VERSION && d.len() >= 8 {
                     Answer::UseNatPmp
                 } else {
                     Answer::Ignored
                 }
             }
+            // The same answer to another PCP request, after the first turned to NAT-PMP.
+            _ if result == PMP_UNSUPP_VERSION => Answer::Ignored,
             o if o == PMP_RESPONSE + PMP_EXTERNAL && d.len() >= 12 => {
                 let ip = Ipv4Addr::new(d[8], d[9], d[10], d[11]);
                 if result != 0 || ip.is_unspecified() {
@@ -819,6 +822,13 @@ pub(crate) mod tests {
             m.input(0, gateway(), &pmp_answer(&req, INTERNAL, 0), t0),
             Outcome::Partial
         );
+        // Answers to two PCP requests, however long: the second changes nothing.
+        for op in [PMP_RESPONSE, PMP_RESPONSE + PMP_MAP_UDP] {
+            let mut again = vec![0, op, 0, 1];
+            again.resize(16, 0);
+            again[8..10].copy_from_slice(&INTERNAL.port().to_be_bytes());
+            assert_eq!(m.input(0, gateway(), &again, t0), Outcome::Ignored);
+        }
         let reqs = m.poll(t0);
         assert_eq!(reqs.len(), 2);
         let ext = SocketAddrV4::new(Ipv4Addr::new(198, 51, 100, 7), 61001);
