@@ -332,7 +332,8 @@ Before archiving, the script refuses an `RCA_RTC_XCFRAMEWORK`, even an empty one
 
 - the app and its four extensions have the same version and build number, and each has its privacy manifest with both API categories;
 - the app declares its encryption, its usage strings and its Bonjour service, and targets the production APNs environment;
-- no executable or dylib has the end-to-end switch or a Debug-only hook (Debug builds read a pairing link and a session to open from the launch environment; Release builds don't contain that code), and there is no debug dylib;
+- no executable or dylib has the end-to-end switch or a Debug-only hook (Debug builds read a pairing link, a session to open and the demo screens from the launch environment; Release builds don't contain that code), and there is no debug dylib;
+- the notification content extension links `UserNotificationsUI`;
 - in the `.ipa` only: the signatures verify, every bundle is signed by an Apple distribution identity and has no `get-task-allow`, and the app's `aps-environment` is `production`.
 
 The `.ipa` it checked is the one to upload, with Transporter or `xcrun altool --upload-app`. `ios/scripts/archive.sh --verify <archive or .ipa>` runs the same checks: on an archive without the signature checks, on an `.ipa` with them. Release builds strip symbols when archiving and keep them in the archive's dSYMs; bitcode no longer exists.

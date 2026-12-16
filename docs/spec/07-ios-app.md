@@ -144,5 +144,8 @@ The extension leaves the instruction in its own group's queue. The app takes it 
 
 ## Accessibility and localization
 
-- Dynamic Type everywhere. VoiceOver labels for tool rows and approval cards that read the full command.
-- UI strings in English and Japanese (`Localizable.xcstrings`).
+- Dynamic Type everywhere, up to the largest accessibility sizes. An approval card with almost no room left (the keyboard open at a large text size) becomes a button that opens the whole request, with its actions, in a sheet.
+- VoiceOver labels for tool rows and approval cards that read the full command. A diff reads its added and removed lines as such. Nothing behind the app lock can be reached.
+- An approval whose diff is incomplete (`diff_partial`) says so and shows its full input from the start. It can still be allowed in the app, where all of the input is on the screen; only a notification withholds Allow for it ([08-notifications](08-notifications.md)).
+- UI strings in English (the source) and Japanese, in a string catalog (`Localizable.xcstrings`) for each target and for `RCAKit`. `ios/GLOSSARY.md` holds the Japanese terms. A test fails on a missing Japanese string or on format specifiers that differ; `ios/scripts/sync-strings.sh` updates the catalogs from a build.
+- What agents write, commands, paths and code are never translated. An error has an English `description` for the log and a localized text for the screen. Text that comes from the Mac is translated only when it is exactly a phrase the app knows, and shown as it came otherwise.
