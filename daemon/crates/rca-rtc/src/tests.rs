@@ -563,10 +563,8 @@ fn an_answer_that_cannot_be_the_sockets_address_is_passed_over() {
     let port = server.local_addr().unwrap().port();
     std::thread::spawn(move || {
         let mut buf = [0u8; 1500];
-        while let Ok((n, from)) = server.recv_from(&mut buf) {
-            let Some((_, id)) = crate::stun::header(&buf[..n]) else {
-                continue;
-            };
+        if let Ok((n, from)) = server.recv_from(&mut buf) {
+            let (_, id) = crate::stun::header(&buf[..n]).unwrap();
             // No port, then the other family, then a usable address.
             for mapped in ["8.8.4.4:0", "[2606:4700::1]:4242", "8.8.4.4:4242"] {
                 let answer = crate::stun::binding_success(id, mapped.parse().unwrap());

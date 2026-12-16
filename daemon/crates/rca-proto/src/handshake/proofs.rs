@@ -764,99 +764,86 @@ fn resend_refuses() {
     std::mem::forget((c, r));
 }
 
-/// `resend(next)`, for any `next` up to what was sent ([`resend_refuses`] has the others):
-/// given the records that the release leaves, it releases the records below `next`, once, and gives a copy of each that is then kept,
-/// in order. The releasing is stubbed, as [`release_keeps_the_rest`] shows what it leaves:
-/// here it leaves the `N` records of another queue, so a copy made before it would show.
-/// `WRAPPED`: they start at the end of the queue's buffer and go on at its start.
-fn resend_copies<const N: usize, const WRAPPED: bool>() {
+/// `resend(next)`, for any `next` up to what was sent ([`resend_refuses`] has the others) and
+/// any channel with `KEPT_NOW` kept records, `GONE` of which are below `next`: it gives a
+/// copy of each of the others, in order, and keeps those. `WRAPPED`: the queue starts at the
+/// end of its buffer and goes on at its start.
+///
+/// The release is stubbed to do what [`release_keeps_the_rest`] shows of it, with the number
+/// of records fixed: together, the proofs below have every number of both.
+fn resend_copies<const KEPT_NOW: usize, const GONE: usize, const WRAPPED: bool>() {
     let mut c = any_numbers();
-    c.kept = VecDeque::with_capacity(1);
-    c.kept.push_back(vec![kani::any()]);
     let kept: [[u8; 3]; KEPT] = kani::any();
-    let mut left = VecDeque::with_capacity(KEPT);
+    c.kept = VecDeque::with_capacity(KEPT);
     if WRAPPED {
-        left.push_back(Vec::new());
-        left.push_back(Vec::new());
-        left.pop_front();
-        left.pop_front();
+        c.kept.push_back(Vec::new());
+        c.kept.push_back(Vec::new());
+        c.kept.pop_front();
+        c.kept.pop_front();
     }
-    for i in 0..N {
-        left.push_back(kept[i][..LENS[i]].to_vec());
+    for i in 0..KEPT_NOW {
+        c.kept.push_back(kept[i][..LENS[i]].to_vec());
     }
-    unsafe { LEFT = Some(left) };
+    kani::assume(holds(&c));
     let (before, fixed) = (numbers(&c), ids(&c));
     let next: u64 = kani::any();
-    kani::assume(next <= c.send_seq);
-    // As many are left as the release leaves ([`release_keeps_the_rest`]).
-    kani::assume(c.send_seq - c.kept_from.max(next) == N as u64);
+    kani::assume(next <= c.send_seq && next.saturating_sub(c.kept_from) == GONE as u64);
+    unsafe { BELOW = GONE };
     let records = c.resend(next).unwrap();
     assert!(c.peer_ack == before.4.max(next) && asked().released == Some(next));
-    assert!(holds(&c));
-    assert!(records.len() == N && c.kept.len() == N);
-    for i in 0..N {
-        same(&records[i], &kept[i], LENS[i]);
-        same(&c.kept[i], &kept[i], LENS[i]);
+    assert!(records.len() == KEPT_NOW - GONE && c.kept.len() == KEPT_NOW - GONE);
+    for i in 0..KEPT_NOW - GONE {
+        same(&records[i], &kept[GONE + i], LENS[GONE + i]);
+        same(&c.kept[i], &kept[GONE + i], LENS[GONE + i]);
     }
-    kani::cover!();
     let after = numbers(&c);
     assert!((after.0, after.1, after.2, after.3) == (before.0, before.1, before.2, before.3));
-    assert!(same_ids(&c, &fixed));
+    assert!(holds(&c) && same_ids(&c, &fixed));
+    kani::cover!();
     std::mem::forget((c, records));
 }
 
-#[kani::proof]
-#[kani::unwind(5)]
-#[kani::stub(Channel::release, stub_release)]
-fn resend_copies_none() {
-    resend_copies::<0, false>();
+macro_rules! resend_copies {
+    ($($name:ident: $kept:literal, $gone:literal, $wrapped:literal;)*) => {$(
+        #[kani::proof]
+        #[kani::unwind(5)]
+        #[kani::stub(Channel::release, stub_release)]
+        fn $name() {
+            resend_copies::<$kept, $gone, $wrapped>();
+        }
+    )*};
+}
+resend_copies! {
+    resend_copies_0_of_0: 0, 0, false;
+    resend_copies_1_of_1: 1, 0, false;
+    resend_copies_0_of_1: 1, 1, false;
+    resend_copies_2_of_2: 2, 0, false;
+    resend_copies_1_of_2: 2, 1, false;
+    resend_copies_0_of_2: 2, 2, false;
+    resend_copies_3_of_3: 3, 0, false;
+    resend_copies_2_of_3: 3, 1, false;
+    resend_copies_1_of_3: 3, 2, false;
+    resend_copies_0_of_3: 3, 3, false;
+    resend_copies_2_of_2_wrapped: 2, 0, true;
+    resend_copies_3_of_3_wrapped: 3, 0, true;
+    resend_copies_2_of_3_wrapped: 3, 1, true;
 }
 
-#[kani::proof]
-#[kani::unwind(5)]
-#[kani::stub(Channel::release, stub_release)]
-fn resend_copies_one() {
-    resend_copies::<1, false>();
-}
+/// How many records are below `next`, set by the proof beforehand.
+static mut BELOW: usize = 0;
 
-#[kani::proof]
-#[kani::unwind(5)]
-#[kani::stub(Channel::release, stub_release)]
-fn resend_copies_two() {
-    resend_copies::<2, false>();
-}
-
-#[kani::proof]
-#[kani::unwind(5)]
-#[kani::stub(Channel::release, stub_release)]
-fn resend_copies_three() {
-    resend_copies::<3, false>();
-}
-
-#[kani::proof]
-#[kani::unwind(5)]
-#[kani::stub(Channel::release, stub_release)]
-fn resend_copies_two_wrapped() {
-    resend_copies::<2, true>();
-}
-
-#[kani::proof]
-#[kani::unwind(5)]
-#[kani::stub(Channel::release, stub_release)]
-fn resend_copies_three_wrapped() {
-    resend_copies::<3, true>();
-}
-
-/// The records that the stubbed release leaves.
-static mut LEFT: Option<VecDeque<Vec<u8>>> = None;
-
+/// Releases those records.
 fn stub_release(c: &mut Channel, next: u64) {
+    let below = unsafe { BELOW };
     assert!(asked().released.is_none(), "released once");
     asked().released = Some(next);
-    c.kept_from = c.kept_from.max(next);
-    let left = unsafe { (*std::ptr::addr_of_mut!(LEFT)).take() };
-    std::mem::forget(std::mem::replace(&mut c.kept, left.unwrap()));
-    c.kept_bytes = c.kept.iter().map(Vec::len).sum();
+    assert!(next.saturating_sub(c.kept_from) == below as u64);
+    for _ in 0..below {
+        let r = c.kept.pop_front().unwrap();
+        c.kept_bytes -= r.len();
+        c.kept_from += 1;
+        std::mem::forget(r);
+    }
 }
 
 /// `record` is the first `len` bytes of `kept`.
@@ -945,6 +932,7 @@ fn r2_finish() {
         }
         Err(ProtoError::BadSignature) => {
             assert!(r2.len() == 73 && r2[0] == 6 && asked().no);
+            assert!(asked().checked == place(&r2[41..]));
             kani::cover!();
         }
         Err(ProtoError::Aborted(_)) => {
@@ -981,6 +969,7 @@ fn r3_finish() {
         }
         Err(ProtoError::BadSignature) => {
             assert!(r3.len() == 41 && r3[0] == 7 && asked().no);
+            assert!(asked().checked == place(&r3[9..]));
             kani::cover!();
         }
         Err(_) => assert!(r3.len() != 41 || r3[0] != 7),
@@ -1006,7 +995,9 @@ fn r4_check() {
             assert!(r4.len() == 33 && r4[0] == 8 && passed(TAG, &r4[1..]));
             kani::cover!();
         }
-        Err(ProtoError::BadSignature) => assert!(r4.len() == 33 && r4[0] == 8 && asked().no),
+        Err(ProtoError::BadSignature) => assert!(
+            r4.len() == 33 && r4[0] == 8 && asked().no && asked().checked == place(&r4[1..])
+        ),
         Err(ProtoError::Aborted(_)) => {
             assert!(r4[0] == 15);
             kani::cover!();

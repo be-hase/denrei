@@ -16,7 +16,7 @@ cargo kani -p rca-rtc -Z stubbing -Z unstable-options -j 3 --output-format terse
 cargo kani -p rca-proto -Z stubbing --harness handshake::proofs::open_classifies
 ```
 
-All 44 proofs (37 and 7) succeed, each within 5 minutes, and together in about 10 on an Apple silicon Mac that is busy with other work too. A proof that runs into its time limit or an unwinding limit counts as failed, not as proved. Each `kani::cover!` must be reported as satisfied: it shows that the proof reaches that case, so its assertions aren't empty there.
+All 51 proofs (44 and 7) succeed, each within 5 minutes, and together in about 10 on an Apple silicon Mac that is busy with other work too. A proof that runs into its time limit or an unwinding limit counts as failed, not as proved. Each `kani::cover!` must be reported as satisfied: it shows that the proof reaches that case, so its assertions aren't empty there.
 
 ## What is proved
 
@@ -37,7 +37,7 @@ Apart from aborts, the messages have fixed lengths, so one byte over is enough: 
 
 ### Records (`handshake.rs`)
 
-`holds` in the proofs states what is true of a channel between calls: its counters are within their limits, there are as many kept records as were sent and not acknowledged, and their sizes add up to the count of kept bytes. `a_new_channel_holds` shows it for a new channel. The proofs of opening, sealing and releasing start from any channel for which it holds (within the bounds on kept records), and show that it still does: for releasing, once its caller has noted the acknowledgement. Resending is proved in two steps: what releasing leaves, and then, with releasing stubbed to leave a given queue, that resending copies that queue and the channel holds.
+`holds` in the proofs states what is true of a channel between calls: its counters are within their limits, there are as many kept records as were sent and not acknowledged, and their sizes add up to the count of kept bytes. `a_new_channel_holds` shows it for a new channel. The proofs of opening, sealing, releasing and resending start from any channel for which it holds (within the bounds on kept records), and show that it still does: for releasing, once its caller has noted the acknowledgement.
 
 | Proof | Inputs | Shows |
 | --- | --- | --- |
@@ -48,7 +48,7 @@ Apart from aborts, the messages have fixed lengths, so one byte over is enough: 
 | `seal_advances_ack_only`, `seal_advances_message` | Any channel with 1 kept record, plaintexts of 0 and 2 bytes | It fails only as the limits say or when the encryption does; each `seq` is used once, the record is kept as it was sent, after the others, and a failure changes nothing |
 | `release_keeps_the_rest` | Any channel with up to 3 kept records, any `next` up to what was sent | Exactly the records below `next` are forgotten; the others stay, unchanged and in order |
 | `resend_refuses` | Any channel with up to 3 kept records, any `next` above what was sent | Refused, changing nothing |
-| `resend_copies_*` (6) | Any `next` up to what was sent, 0 to 3 records left by the release, of 1, 2 and 3 bytes, in one piece or wrapped around the queue's buffer | It releases once, up to `next`, and gives a copy of each record that this leaves, in order |
+| `resend_copies_*` (13) | Any channel with 0 to 3 kept records of 1, 2 and 3 bytes, any `next` up to what was sent: a proof for each number of records and of those below `next`, and some with the queue wrapped around its buffer | It releases once, up to `next`, gives a copy of each record from `next` on, in order, and keeps those |
 
 Two things are bounds here, and the proofs say nothing beyond them. The kept records are few, and 1 to 3 bytes long where real ones have 33 or more: the code only copies, counts and drops them. The plaintexts have up to 2 bytes when opening, and 0 or 2 when sealing. The sequence numbers and byte counts have no bound but `holds`.
 
