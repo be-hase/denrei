@@ -1,6 +1,16 @@
 import SwiftUI
 
 @main
+enum Main {
+    static func main() {
+        #if DEBUG
+        // Screenshots with made-up data, instead of the app.
+        if Demo.run() { return }
+        #endif
+        RCAMacApp.main()
+    }
+}
+
 struct RCAMacApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
 

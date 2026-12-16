@@ -3,23 +3,30 @@
 # added (to translate), and ones no longer in the code are removed, or marked stale if they
 # were translated.
 #
-#   ios/scripts/sync-strings.sh [--check] <derived data directory>
+#   ios/scripts/sync-strings.sh [--check] [--mac] <derived data directory>
 #
-# after building the app for the simulator into that directory:
+# after building the app for the simulator (with --mac, the Mac app), Debug, into that
+# directory:
 #
 #   xcodebuild build -project ios/RCA.xcodeproj -scheme RCA -destination 'generic/platform=iOS Simulator' \
 #     -derivedDataPath <derived data directory>
+#   xcodebuild build -project mac/RCAMac.xcodeproj -scheme RCAMac -derivedDataPath <derived data directory>
 #
 # --check changes nothing, and fails if a catalog is out of date.
 set -euo pipefail
 
-ios=$(cd "$(dirname "$0")/.." && pwd)
+root=$(cd "$(dirname "$0")/../.." && pwd)
 check=no
-if [[ "${1:-}" == --check ]]; then
-  check=yes
+app=ios
+while [[ "${1:-}" == --* ]]; do
+  case "$1" in
+    --check) check=yes ;;
+    --mac) app=mac ;;
+    *) break ;;
+  esac
   shift
-fi
-[[ $# -eq 1 && -d "$1" ]] || { echo "usage: $0 [--check] <derived data directory>" >&2; exit 2; }
+done
+[[ $# -eq 1 && -d "$1" ]] || { echo "usage: $0 [--check] [--mac] <derived data directory>" >&2; exit 2; }
 products="$1/Build/Intermediates.noindex"
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/rca-strings.XXXXXX")
 trap 'rm -rf "${scratch:?}"' EXIT
@@ -33,13 +40,19 @@ catalogs=(
   "RCA.build/Debug-iphonesimulator/RCANotificationService.build|RCANotificationService/Localizable.xcstrings"
   "RCAKit.build/Debug-iphonesimulator/RCAKit.build|RCAKit/Sources/RCAKit/Localizable.xcstrings"
 )
-# This Mac's architecture: a simulator build always has it.
+if [[ $app == mac ]]; then
+  catalogs=(
+    "RCAMac.build/Debug/RCAMac.build|RCAMac/Resources/Localizable.xcstrings"
+    "RCAControl.build/Debug/RCAControl.build|RCAControl/Sources/RCAControl/Localizable.xcstrings"
+  )
+fi
+# This Mac's architecture: a Debug build always has it.
 arch=$(uname -m)
 
 status=0
 for entry in "${catalogs[@]}"; do
   from="$products/${entry%%|*}"
-  catalog="$ios/${entry#*|}"
+  catalog="$root/$app/${entry#*|}"
   objects="$from/Objects-normal/$arch"
   # The source files of the last build, one a line.
   sources=("$objects"/*.SwiftFileList)
@@ -58,12 +71,12 @@ for entry in "${catalogs[@]}"; do
   xcrun xcstringstool sync "$copy" --stringsdata "${data[@]}"
   if cmp -s "$copy" "$catalog"; then continue; fi
   if [[ $check == yes ]]; then
-    echo "${entry#*|} is out of date: run ios/scripts/sync-strings.sh" >&2
+    echo "$app/${entry#*|} is out of date: run ios/scripts/sync-strings.sh" >&2
     diff -u "$catalog" "$copy" >&2 || true
     status=1
   else
     cp "$copy" "$catalog"
-    echo "updated ${entry#*|}"
+    echo "updated $app/${entry#*|}"
   fi
 done
 exit $status

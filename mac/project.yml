@@ -25,6 +25,7 @@ targets:
     platform: macOS
     sources:
       - RCAMac/Sources
+      - RCAMac/Resources
     dependencies:
       - package: RCAControl
     settings:
@@ -44,6 +45,10 @@ targets:
         ENABLE_HARDENED_RUNTIME: YES
         # The bundling script reads the daemon from outside the build's declared inputs.
         ENABLE_USER_SCRIPT_SANDBOXING: NO
+      configs:
+        Release:
+          # The made-up data for screenshots.
+          EXCLUDED_SOURCE_FILE_NAMES: Demo.swift
     info:
       path: RCAMac/Info.plist
       properties:
@@ -65,6 +70,9 @@ schemes:
       config: Debug
     test:
       config: Debug
+      # The tests read the English texts, whatever the Mac's language.
+      language: en
+      region: US
       targets:
         - package: RCAControl/RCAControlTests
     archive:

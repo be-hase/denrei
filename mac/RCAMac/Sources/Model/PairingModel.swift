@@ -34,7 +34,20 @@ import RCAControl
         }
     }
 
+    #if DEBUG
+    private var fixed = false
+
+    /// Shows this step, and asks no daemon (Demo.swift).
+    func demo(_ step: Step) {
+        self.step = step
+        fixed = true
+    }
+    #endif
+
     func start() {
+        #if DEBUG
+        if fixed { return }
+        #endif
         cancel()
         attempt += 1
         let current = attempt
@@ -67,7 +80,7 @@ import RCAControl
         case .candidate(let name, let model, let words):
             step = .compare(link: link ?? "", name: name, model: model, words: words)
         case .done(let ok, let message):
-            step = .done(ok: ok, message: message)
+            step = .done(ok: ok, message: DaemonText.shown(message))
         }
     }
 

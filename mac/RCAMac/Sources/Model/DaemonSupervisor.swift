@@ -84,6 +84,14 @@ import os
         client = ControlClient(socketPath: paths.socket.path)
     }
 
+    #if DEBUG
+    /// Shows this state, with no daemon behind it (Demo.swift).
+    func demo(_ state: State, version: String?) {
+        self.state = state
+        self.version = version
+    }
+    #endif
+
     /// Whether a daemon answers, the app's own or another.
     var isReachable: Bool { state == .running || state == .external }
 
@@ -211,7 +219,7 @@ import os
                 // meanwhile fails at once rather than start a second one.
                 if let id {
                     abandoned.insert(id)
-                    unkillable[id] = String(localized: "rca init (pid \(id.pid)) doesn't stop")
+                    unkillable[id] = String(localized: "rca init (pid \(String(id.pid))) doesn't stop")
                 }
                 run.finish(.timedOut)
                 await id?.terminate(grace: Self.stopGrace)
@@ -233,7 +241,7 @@ import os
         case .exited:
             initProcess = nil
             if p.terminationStatus != 0, !FileManager.default.fileExists(atPath: keys.path) {
-                return lastErrorLine() ?? String(localized: "rca init failed")
+                return lastErrorLine().map(DaemonText.shown) ?? String(localized: "rca init failed")
             }
             return nil
         }
@@ -256,7 +264,7 @@ import os
         do {
             try p.run()
         } catch {
-            setState(.failed(reason: "Cannot start the daemon: \(error.localizedDescription)"))
+            setState(.failed(reason: String(localized: "Cannot start the daemon: \(error.localizedDescription)")))
             return
         }
         process = p
@@ -300,7 +308,7 @@ import os
         guard gen == generation, process === p, id.isRunning else { return }
         log.error("rca daemon (pid \(id.pid)) didn't stop")
         abandoned.insert(id)
-        let reason = String(localized: "The daemon (pid \(id.pid)) didn't answer within 20 seconds, and doesn't stop")
+        let reason = String(localized: "The daemon (pid \(String(id.pid))) didn't answer within 20 seconds, and doesn't stop")
         unkillable[id] = reason
         generation += 1
         process = nil
@@ -320,12 +328,14 @@ import os
         let ran = startedAt.map { ContinuousClock.now - $0 } ?? .zero
         fastFailures = ran < Self.fastFailure ? fastFailures + 1 : 1
         // The binary reports a fatal error as its last line, "rca: ...".
+        let said = endReason == nil && !signaled ? lastErrorLine() : nil
         let reason =
             endReason
             ?? (signaled
-                ? "stopped by signal \(status)"
-                : lastErrorLine() ?? "exited with status \(status)")
-        log.error("rca daemon exited (\(status)): \(reason, privacy: .public)")
+                ? String(localized: "stopped by signal \(String(status))")
+                : said.map(DaemonText.shown) ?? String(localized: "exited with status \(String(status))"))
+        let logged = endReason == nil ? said ?? "no error line" : "it didn't answer in time"
+        log.error("rca daemon exited (\(signaled ? "signal" : "status") \(status)): \(logged, privacy: .public)")
         Task {
             switch await stopLeftoverIfRunning() {
             case .none:
@@ -436,7 +446,7 @@ import os
             stray = nil
             if id.isRunning {
                 log.error("the left-over daemon (pid \(id.pid)) didn't stop")
-                scan = .stuck(String(localized: "A daemon left over from an earlier run (pid \(id.pid)) doesn't stop"))
+                scan = .stuck(String(localized: "A daemon left over from an earlier run (pid \(String(id.pid))) doesn't stop"))
             } else {
                 forget(id)
                 if scan == .none { scan = .stopped }
@@ -521,7 +531,8 @@ import os
             try handle.seekToEnd()
             return handle
         } catch {
-            log.error("cannot open the daemon log: \(error.localizedDescription, privacy: .public)")
+            let e = error as NSError
+            log.error("cannot open the daemon log: \(e.domain, privacy: .public) \(e.code)")
             return nil
         }
     }

@@ -13,7 +13,7 @@ public actor PushRelay {
         case sent
         /// The daemon doesn't take the app's requests yet.
         case unsupported
-        case failed(String)
+        case failed(ControlError)
     }
 
     public struct Limits: Sendable {
@@ -190,7 +190,7 @@ public actor PushRelay {
                 note("dropped a push: the daemon doesn't take pushes")
                 remove(done)
             } catch {
-                note("the daemon refused a push: \(error.localizedDescription)")
+                note("the daemon refused a push: \(error)")
                 remove(done)
             }
         }
@@ -245,7 +245,7 @@ public actor PushRelay {
         case let error?:
             // Refused: pushes wait until a daemon takes a token, as they would mean nothing
             // to it without one.
-            await onToken(.failed(error.localizedDescription))
+            await onToken(.failed(error))
             try? await Task.sleep(for: limits.refusedTokenDelay)
             if ready { again(registration) }
         }

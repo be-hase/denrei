@@ -18,14 +18,7 @@ enum CommandLineTool {
                 String(localized: "Build the daemon and then the app again; see mac/README.md."))
             return
         }
-        let alert = NSAlert()
-        alert.messageText = String(localized: "Install the rca command-line tool?")
-        alert.informativeText = String(
-            localized:
-                "RCA for Mac links rca into \(display(defaultDirectory)). The agents' plugins and your terminal use it.")
-        alert.addButton(withTitle: String(localized: "Install"))
-        alert.addButton(withTitle: String(localized: "Cancel"))
-        alert.addButton(withTitle: String(localized: "Choose Another Folder…"))
+        let alert = question()
         NSApp.activate()
         let directory: URL
         switch alert.runModal() {
@@ -48,6 +41,18 @@ enum CommandLineTool {
         link(helper: helper, in: directory)
     }
 
+    static func question() -> NSAlert {
+        let alert = NSAlert()
+        alert.messageText = String(localized: "Install the rca command-line tool?")
+        alert.informativeText = String(
+            localized:
+                "RCA for Mac links rca into \(display(defaultDirectory)). The agents' plugins and your terminal use it.")
+        alert.addButton(withTitle: String(localized: "Install"))
+        alert.addButton(withTitle: String(localized: "Cancel"))
+        alert.addButton(withTitle: String(localized: "Choose Another Folder…"))
+        return alert
+    }
+
     private static func link(helper: URL, in directory: URL) {
         do throws(ToolLink.Failure) {
             // Only a link already named rca is replaced; nothing else is ever removed.
@@ -57,7 +62,7 @@ enum CommandLineTool {
                 String(localized: "rca couldn't be installed"),
                 String(
                     localized:
-                        "There is already a \(kind) named rca in \(display(directory)), and it isn't a link. RCA for Mac leaves it alone: move or rename it, then try again, or choose another folder."))
+                        "There is already \(ToolLink.noun(kind)) named rca in \(display(directory)), and it isn't a link. RCA for Mac leaves it alone: move or rename it, then try again, or choose another folder."))
             return
         } catch {
             Alerts.show(String(localized: "rca couldn't be installed"), error.localizedDescription)

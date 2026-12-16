@@ -1,6 +1,6 @@
 # Japanese terms
 
-The app is in English (the source) and Japanese. These are the words its Japanese uses, so that the same thing has the same name everywhere. The translations are in the `.xcstrings` catalogs of each target and of RCAKit.
+The iOS app and the Mac app are in English (the source) and Japanese. These are the words their Japanese uses, so that the same thing has the same name everywhere. The translations are in the `.xcstrings` catalogs of each target, of RCAKit and of RCAControl.
 
 | English | Japanese | Notes |
 | --- | --- | --- |
@@ -12,7 +12,7 @@ The app is in English (the source) and Japanese. These are the words its Japanes
 | Allow for this session | このセッションで許可 | |
 | Host | Mac | The app never says "host" |
 | Pair, pairing | ペアリング | Button: ペアリング |
-| Forget (a Mac) | 登録解除 | |
+| Forget (a Mac), revoke (a device) | 登録解除 | |
 | Remove (an image) | 削除 | |
 | Discard | 破棄 | |
 | Queue | キューに追加 | A button. Queued: キューで待機中 |
@@ -25,7 +25,11 @@ The app is in English (the source) and Japanese. These are the words its Japanes
 | Prompt | 指示 | The first instruction of a launched session |
 | Reply | 返信 | What an agent writes: 返答 |
 | Dictation | 音声入力 | |
-| Directory | ディレクトリ | Not フォルダ |
+| Directory | ディレクトリ | Not フォルダ, but in the Mac's file dialogs, which say フォルダ |
+| Model (of a device) | 機種 | |
+| Daemon | デーモン | |
+| rc on | rc on | As typed; its sentence form is リモートコントロール |
+| Push (its state on the Mac) | プッシュ通知 | |
 | Worktree | ワークツリー | |
 | Needs you | 対応待ち | |
 | Waiting for you, idle | 待機中 | In an alert that asks for an answer: 入力を待っています |

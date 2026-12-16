@@ -809,6 +809,16 @@
         }
       }
     },
+    "now" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "今"
+          }
+        }
+      }
+    },
     "pairing was interrupted; run rca pair again and scan the new code" : {
       "localizations" : {
         "ja" : {

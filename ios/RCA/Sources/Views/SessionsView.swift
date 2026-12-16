@@ -314,7 +314,7 @@ private struct SessionRow: View {
                         .fixedSize(horizontal: false, vertical: large)
                     if !large { Spacer() }
                     if session.lastActivity > .distantPast {
-                        Text(session.lastActivity, style: .relative)
+                        ElapsedText(since: session.lastActivity)
                             .font(.caption2).foregroundStyle(.secondary)
                     }
                 }

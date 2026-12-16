@@ -18,7 +18,7 @@ import os
         case sent
         /// The daemon doesn't take the app's requests yet.
         case unsupported
-        case failed(String)
+        case failed(ControlError)
     }
 
     let supervisor: DaemonSupervisor
@@ -93,6 +93,17 @@ import os
         supervisor.onReachable = { [weak self] in self?.daemonReachable() }
         supervisor.onUnreachable = { [weak self] in self?.relayEvents.yield(.lost) }
     }
+
+    #if DEBUG
+    /// Shows this state, with no daemon behind it (Demo.swift).
+    func demo(
+        _ state: DaemonSupervisor.State, version: String? = nil, status: DaemonStatus? = nil, sessions: [SessionInfo] = []
+    ) {
+        supervisor.demo(state, version: version)
+        self.status = status
+        connectedSessions = sessions
+    }
+    #endif
 
     var client: ControlClient { supervisor.client }
     var paths: DaemonPaths { supervisor.paths }
@@ -196,7 +207,8 @@ import os
     }
 
     func pushRegistrationFailed(_ error: any Error) {
-        log.notice("remote notification registration failed: \(error.localizedDescription, privacy: .public)")
+        let e = error as NSError
+        log.notice("remote notification registration failed: \(e.domain, privacy: .public) \(e.code)")
         registration = .failed(error.localizedDescription)
         sendPushToken()
     }
@@ -226,7 +238,7 @@ import os
             log.notice("the daemon doesn't take push_token yet")
             tokenDelivery = .unsupported
         case .failed(let why):
-            log.error("push_token failed: \(why, privacy: .public)")
+            log.error("push_token failed: \(why.description, privacy: .public)")
             tokenDelivery = .failed(why)
         }
     }
@@ -282,7 +294,7 @@ import os
         guard let status else { return [] }
         var lines: [String] = []
         switch status.localPath {
-        case .up(let port?): lines.append(String(localized: "Local network: on (port \(port))"))
+        case .up(let port?): lines.append(String(localized: "Local network: on (port \(String(port)))"))
         case .up(nil): lines.append(String(localized: "Local network: on"))
         case .down: lines.append(String(localized: "Local network: off"))
         case .unknown: break
@@ -318,7 +330,7 @@ import os
         case .unsupported:
             return String(localized: "Push: not supported by this daemon yet")
         case .failed(let why):
-            return String(localized: "Push: \(Self.short(why))")
+            return String(localized: "Push: \(Self.short(why.localizedDescription))")
         default:
             break
         }
@@ -328,7 +340,7 @@ import os
         case .bound(let expires?):
             return String(localized: "Push: ready (until \(expires.formatted(date: .abbreviated, time: .omitted)))")
         case .bound(nil): return String(localized: "Push: ready")
-        case .failed(let reason): return String(localized: "Push: failed (\(Self.short(reason)))")
+        case .failed(let reason): return String(localized: "Push: failed (\(Self.short(DaemonText.shown(reason))))")
         case .unknown:
             return registration == .pending
                 ? String(localized: "Push: registering…") : String(localized: "Push: registered")

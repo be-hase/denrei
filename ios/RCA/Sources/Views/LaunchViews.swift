@@ -582,7 +582,7 @@ private struct CandidateRow: View {
                     }
                     if !large { Spacer() }
                     if candidate.lastUsed > 0 {
-                        Text(Date(timeIntervalSince1970: Double(candidate.lastUsed) / 1000), style: .relative)
+                        ElapsedText(since: Date(timeIntervalSince1970: Double(candidate.lastUsed) / 1000))
                             .font(.caption2).foregroundStyle(.secondary)
                     }
                 }

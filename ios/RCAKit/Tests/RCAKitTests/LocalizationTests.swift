@@ -94,6 +94,8 @@ struct LocalizationTests {
             "ios/RCAWidgets/Localizable.xcstrings", "ios/RCAShare/Localizable.xcstrings",
             "ios/RCANotificationContent/Localizable.xcstrings", "ios/RCANotificationService/Localizable.xcstrings",
             "ios/RCAKit/Sources/RCAKit/Localizable.xcstrings",
+            "mac/RCAMac/Resources/Localizable.xcstrings", "mac/RCAMac/Resources/InfoPlist.xcstrings",
+            "mac/RCAControl/Sources/RCAControl/Localizable.xcstrings",
         ] {
             #expect(paths.contains(path), "no strings read from \(path)")
         }
@@ -140,11 +142,15 @@ struct LocalizationTests {
         var known: [String: (String, String)] = [:]
         for catalog in Self.catalogs {
             for (key, entry) in catalog.strings {
-                guard let text = Self.texts(entry.members?["localizations"]?.members?["ja"]).first?.value else { continue }
-                if let (other, path) = known[key] {
-                    #expect(text == other, "“\(key)” differs between \(path) and \(catalog.path)")
+                let localizations = entry.members?["localizations"]?.members
+                guard let text = Self.texts(localizations?["ja"]).first?.value else { continue }
+                // InfoPlist's keys are names; each app has its own English for one.
+                let named = catalog.path.hasSuffix("InfoPlist.xcstrings")
+                let english = named ? Self.texts(localizations?["en"]).first?.value ?? key : key
+                if let (other, path) = known[english] {
+                    #expect(text == other, "“\(english)” differs between \(path) and \(catalog.path)")
                 } else {
-                    known[key] = (text, catalog.path)
+                    known[english] = (text, catalog.path)
                 }
             }
         }

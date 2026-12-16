@@ -20,24 +20,10 @@ public enum ControlError: Error, Equatable, Sendable {
     case badReply(String)
     /// The daemon answered with an error.
     case failed(String)
+    case pathTooLong(String)
+    /// A system call failed, with this `errno`.
+    case system(Int32)
     case io(String)
-}
-
-extension ControlError: LocalizedError {
-    public var errorDescription: String? {
-        switch self {
-        case .notRunning: "The rca daemon is not running."
-        case .otherUser: "The control socket is served by another user."
-        case .unsupported(let what): "This rca daemon doesn't support \(what) yet."
-        case .closed: "The rca daemon closed the connection."
-        case .daemonChanged: "A different rca daemon answered."
-        case .expired: "The push registration reached the rca daemon too late."
-        case .timedOut: "The rca daemon didn't answer in time."
-        case .badReply(let why): "The rca daemon sent a reply the app can't read: \(why)"
-        case .failed(let message): message
-        case .io(let why): why
-        }
-    }
 }
 
 /// One connection to the control socket: newline-delimited JSON in both directions.
@@ -96,7 +82,7 @@ public final class ControlConnection: Sendable {
         let bytes = Array(path.utf8)
         let capacity = MemoryLayout.size(ofValue: addr.sun_path)
         guard !bytes.isEmpty, bytes.count < capacity else {
-            throw .io("The control socket path is too long: \(path)")
+            throw .pathTooLong(path)
         }
         withUnsafeMutableBytes(of: &addr.sun_path) { raw in
             raw.copyBytes(from: bytes)
@@ -105,7 +91,7 @@ public final class ControlConnection: Sendable {
         addr.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
 
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else { throw .io(Self.describe(errno)) }
+        guard fd >= 0 else { throw .system(errno) }
         var one: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
         let rc = withUnsafePointer(to: &addr) {
@@ -118,7 +104,7 @@ public final class ControlConnection: Sendable {
             close(fd)
             switch e {
             case ENOENT, ECONNREFUSED, ENOTDIR: throw .notRunning
-            default: throw .io(Self.describe(e))
+            default: throw .system(e)
             }
         }
         var uid = uid_t(0)
@@ -177,7 +163,7 @@ public final class ControlConnection: Sendable {
         case nil: return
         case EPIPE?, ECONNRESET?: throw .closed
         case EAGAIN?: throw .timedOut
-        case let code?: throw .io(Self.describe(code))
+        case let code?: throw .system(code)
         }
     }
 
@@ -202,7 +188,7 @@ public final class ControlConnection: Sendable {
                 if n < 0 {
                     if errno == EINTR || errno == EAGAIN { continue }
                     if errno == ECONNRESET { return nil }
-                    throw .io(Self.describe(errno))
+                    throw .system(errno)
                 }
                 if n == 0 {
                     // A last line without its newline still counts.
@@ -235,7 +221,7 @@ public final class ControlConnection: Sendable {
             let rc = poll(&p, 1, timeout)
             if rc > 0 { return }
             if rc == 0 { throw .timedOut }
-            if errno != EINTR { throw .io(Self.describe(errno)) }
+            if errno != EINTR { throw .system(errno) }
         }
     }
 
@@ -251,9 +237,5 @@ public final class ControlConnection: Sendable {
         } catch {
             throw .badReply(String(decoding: line.prefix(200), as: UTF8.self))
         }
-    }
-
-    static func describe(_ code: Int32) -> String {
-        String(cString: strerror(code))
     }
 }

@@ -5,12 +5,14 @@ import PackageDescription
 /// and the shapes of the replies the menu shows, and nothing of the protocol to devices.
 let package = Package(
     name: "RCAControl",
+    defaultLocalization: "en",
     platforms: [.macOS(.v26)],
     products: [
         .library(name: "RCAControl", targets: ["RCAControl"]),
     ],
     targets: [
-        .target(name: "RCAControl"),
+        // Localizable.xcstrings: its text for the user (UserText.swift), in English and Japanese.
+        .target(name: "RCAControl", resources: [.process("Localizable.xcstrings")]),
         .testTarget(name: "RCAControlTests", dependencies: ["RCAControl"]),
     ]
 )

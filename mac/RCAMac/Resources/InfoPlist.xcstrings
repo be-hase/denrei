@@ -1,0 +1,23 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "NSLocalNetworkUsageDescription" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "rca announces this Mac on the local network and accepts connections from your paired iPhone and iPad."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このMacをローカルネットワークに知らせ、ペアリング済みのiPhoneやiPadからの接続を受け付けるために使います。"
+          }
+        }
+      }
+    }
+  },
+  "version" : "1.0"
+}

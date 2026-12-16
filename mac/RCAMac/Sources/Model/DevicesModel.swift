@@ -15,7 +15,20 @@ import RCAControl
         self.client = client
     }
 
+    #if DEBUG
+    private var fixed = false
+
+    /// Shows these, and asks no daemon (Demo.swift).
+    func demo(_ devices: [Device]) {
+        self.devices = devices
+        fixed = true
+    }
+    #endif
+
     func refresh() async {
+        #if DEBUG
+        if fixed { return }
+        #endif
         await reload(clearingError: true)
     }
 

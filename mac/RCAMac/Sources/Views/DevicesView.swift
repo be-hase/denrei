@@ -25,6 +25,7 @@ struct DevicesView: View {
                 TableColumn("Added") { d in
                     Text(d.addedAt?.formatted(date: .abbreviated, time: .shortened) ?? "—")
                 }
+                .width(min: 120, ideal: 170)
                 TableColumn("Last Seen") { d in
                     if let seen = d.lastSeenAt {
                         Text(seen, format: .relative(presentation: .named))

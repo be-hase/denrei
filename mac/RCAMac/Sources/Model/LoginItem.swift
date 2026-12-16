@@ -4,14 +4,21 @@ import ServiceManagement
 
 /// Opening at login, with `SMAppService.mainApp`.
 @Observable final class LoginItem {
-    private(set) var status: SMAppService.Status = SMAppService.mainApp.status
+    private(set) var status: SMAppService.Status = current()
+
+    private static func current() -> SMAppService.Status {
+        #if DEBUG
+            if Demo.directory != nil { return .notRegistered }
+        #endif
+        return SMAppService.mainApp.status
+    }
 
     static let askedKey = "RCAAskedAboutLoginItem"
 
     var isEnabled: Bool { status == .enabled || status == .requiresApproval }
 
     func refresh() {
-        status = SMAppService.mainApp.status
+        status = Self.current()
     }
 
     func set(_ enabled: Bool) {
@@ -33,7 +40,7 @@ import ServiceManagement
             let alert = NSAlert()
             alert.messageText = String(localized: "Allow RCA for Mac in System Settings")
             alert.informativeText = String(
-                localized: "macOS asks you to allow RCA for Mac to open at login, in Login Items.")
+                localized: "macOS asks you to allow RCA for Mac to open at login, in General > Login Items & Extensions.")
             alert.addButton(withTitle: String(localized: "Open System Settings"))
             alert.addButton(withTitle: String(localized: "Later"))
             NSApp.activate()
@@ -49,6 +56,14 @@ import ServiceManagement
         guard !defaults.bool(forKey: Self.askedKey) else { return }
         defaults.set(true, forKey: Self.askedKey)
         guard status != .enabled else { return }
+        let alert = Self.question()
+        NSApp.activate()
+        if alert.runModal() == .alertFirstButtonReturn {
+            set(true)
+        }
+    }
+
+    static func question() -> NSAlert {
         let alert = NSAlert()
         alert.messageText = String(localized: "Open RCA for Mac at login?")
         alert.informativeText = String(
@@ -56,10 +71,7 @@ import ServiceManagement
                 "RCA for Mac runs the rca daemon. Your iPhone and iPad can reach this Mac only while it runs. You can change this later in its menu.")
         alert.addButton(withTitle: String(localized: "Open at Login"))
         alert.addButton(withTitle: String(localized: "Not Now"))
-        NSApp.activate()
-        if alert.runModal() == .alertFirstButtonReturn {
-            set(true)
-        }
+        return alert
     }
 }
 

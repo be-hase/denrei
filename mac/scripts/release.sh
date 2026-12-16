@@ -41,6 +41,16 @@ verify_app() {
     fail "the bundled daemon was built with an end-to-end test feature"
   [[ "$(plist "$app/Contents/Info.plist" RCAPushEnvironment)" == production ]] ||
     fail "RCAPushEnvironment isn't production: not a Release build"
+  # Debug builds draw made-up screens when this is in their environment.
+  if LC_ALL=C grep -raq RCA_DEMO_SCREENS "$app/Contents/MacOS"; then
+    fail "the app has a Debug-only hook: not a Release build"
+  fi
+  local resources="$app/Contents/Resources" strings
+  for strings in "$resources" "$resources/RCAControl_RCAControl.bundle/Contents/Resources"; do
+    [[ -s "$strings/ja.lproj/Localizable.strings" ]] || fail "$strings has no Japanese"
+  done
+  [[ -n "$(plist "$resources/ja.lproj/InfoPlist.strings" NSLocalNetworkUsageDescription)" ]] ||
+    fail "the local network prompt has no Japanese"
   codesign --verify --deep --strict --verbose=2 "$app" || fail "the app's signature doesn't verify"
 
   local code details

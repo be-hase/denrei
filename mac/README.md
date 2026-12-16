@@ -17,7 +17,8 @@ It talks to the daemon over the local control socket, like the CLI ([01-architec
 | `project.yml` | The XcodeGen spec of `RCAMac.xcodeproj` (generated, not committed) |
 | `Config/` | `Debug.xcconfig`, `Release.xcconfig`, `Base.xcconfig`; your own values go in `Local.xcconfig` |
 | `RCAMac/Sources/` | The app: SwiftUI `MenuBarExtra` and windows, an AppKit delegate for remote notifications |
-| `RCAControl/` | A Swift package with the control socket client, and its tests |
+| `RCAMac/Resources/` | The app's string catalogs, English and Japanese |
+| `RCAControl/` | A Swift package with the control socket client, its errors' catalog, and its tests |
 | `scripts/bundle-daemon.sh` | The build phase that copies `rca` into the app, checks its architectures and signs it |
 | `scripts/build-universal-daemon.sh` | Builds the universal `rca` that Release builds bundle |
 | `scripts/release.sh` | Builds, signs with Developer ID, notarizes and staples a release, or checks one locally without an account ([09-setup-and-operations](../docs/spec/09-setup-and-operations.md#releasing)) |
@@ -67,6 +68,25 @@ xcodebuild -project RCAMac.xcodeproj -scheme RCAMac -derivedDataPath build/dd -d
 ```
 
 With `RCA_BIN`, a test starts that daemon in a temporary `RCA_HOME`, pairs `rca dev-client` through the client, and renames and revokes the device.
+
+### Text
+
+The app is in English and Japanese, in the words of [GLOSSARY.md](../ios/GLOSSARY.md). Log text is English only. An error has both: its `description` is for the log, its `localizedDescription` for the screen. What the daemon says is shown in the app's language when the app knows it word for word (`DaemonText`), and as it came otherwise.
+
+After changing text, build, bring the catalogs up to date, and fill in the Japanese. The tests of RCAKit check that every string in the catalogs has its Japanese, and `--check` that the catalogs have every string of the build.
+
+```sh
+xcodebuild -project RCAMac.xcodeproj -scheme RCAMac -derivedDataPath build/dd build
+../ios/scripts/sync-strings.sh --mac "$PWD/build/dd"          # --check --mac only compares
+(cd ../ios/RCAKit && swift test --filter LocalizationTests)
+```
+
+A Debug build can draw its menu's items (as a list), windows and questions with made-up data into PNG files. It shows nothing on the desktop, starts no daemon and exits when done. Release builds leave this out.
+
+```sh
+RCA_DEMO_SCREENS="$PWD/build/screens" "build/dd/Build/Products/Debug/RCA for Mac.app/Contents/MacOS/RCA for Mac" \
+  -AppleLanguages "(ja)" -AppleLocale ja_JP
+```
 
 ## Running unsigned, for development
 

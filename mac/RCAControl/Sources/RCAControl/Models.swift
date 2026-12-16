@@ -81,6 +81,8 @@ public struct DaemonStatus: Sendable, Equatable {
         }
     }
 
+    static let unknownReason = "unknown reason"
+
     static func push(_ v: JSONValue?) -> Push {
         let state: String?
         var detail: [String: JSONValue] = [:]
@@ -101,7 +103,7 @@ public struct DaemonStatus: Sendable, Equatable {
         case "failed":
             let reason =
                 (detail["reason"] ?? detail["message"] ?? detail["error"])?.stringValue
-                ?? "unknown reason"
+                ?? Self.unknownReason
             return .failed(reason: reason)
         default: return .unknown
         }

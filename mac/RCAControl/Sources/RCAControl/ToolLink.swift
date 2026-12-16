@@ -7,6 +7,10 @@ public enum ToolLink {
     public enum Failure: Error, Equatable, Sendable {
         /// Something that isn't a symbolic link has the name.
         case occupied(kind: String)
+        /// A system call failed, with this `errno`.
+        case system(Int32)
+        /// What had the name couldn't be put back, and is at `path` now.
+        case moved(name: String, path: String)
         case io(String)
     }
 
@@ -38,7 +42,7 @@ public enum ToolLink {
                 try create(target.path, at: path)
                 return
             }
-            throw .io(String(cString: strerror(e)))
+            throw .system(e)
         }
         let swapped = (try? Self.kind(at: spare)) ?? nil
         if swapped == "link" {
@@ -50,7 +54,7 @@ public enum ToolLink {
         // at the spare name, and the error says where. Only a process of this user racing
         // the install in that instant can cause it, and nothing is removed either way.
         guard renamex_np(spare, path, UInt32(RENAME_SWAP)) == 0 else {
-            throw .io("Cannot put back what was named \(link.lastPathComponent); it is now at \(spare)")
+            throw .moved(name: link.lastPathComponent, path: spare)
         }
         if (try? Self.kind(at: spare)) == "link" { unlink(spare) }
         throw .occupied(kind: swapped ?? "item")
@@ -60,7 +64,7 @@ public enum ToolLink {
         if symlink(target, path) != 0 {
             let e = errno
             if e == EEXIST { throw .occupied(kind: (try? kind(at: path)).flatMap { $0 } ?? "file") }
-            throw .io(String(cString: strerror(e)))
+            throw .system(e)
         }
     }
 
@@ -70,22 +74,13 @@ public enum ToolLink {
         var st = stat()
         if lstat(path, &st) != 0 {
             if errno == ENOENT { return nil }
-            throw .io(String(cString: strerror(errno)))
+            throw .system(errno)
         }
         switch st.st_mode & S_IFMT {
         case S_IFLNK: return "link"
         case S_IFDIR: return "folder"
         case S_IFREG: return "file"
         default: return "item"
-        }
-    }
-}
-
-extension ToolLink.Failure: LocalizedError {
-    public var errorDescription: String? {
-        switch self {
-        case .occupied(let kind): "There is already a \(kind) named rca there, and it isn't a link."
-        case .io(let why): why
         }
     }
 }

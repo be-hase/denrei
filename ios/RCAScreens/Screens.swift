@@ -121,6 +121,7 @@ final class Screens: XCTestCase {
         app.staticTexts["Studio Mac"].tap()
         app.navigationBars.buttons[japanese ? "新規セッション" : "New Session"].firstMatch.tap()
         XCTAssert(app.staticTexts["my-app"].waitForExistence(timeout: 10))
+        try check(app, "10a-launch-directories")
         app.staticTexts["my-app"].firstMatch.tap()
         sleep(1)
         try check(app, "10-launch")
