@@ -170,8 +170,7 @@ fn reply(
 
 /// Any datagram up to 64 bytes (a PCP answer has 60), from any IPv4 address, on any socket,
 /// whatever state the mapping is in and at any time: the outcome and the mapping after it
-/// are exactly those worked out here, but for when it is renewed, of which only the bounds
-/// are.
+/// are exactly those worked out here.
 #[kani::proof]
 #[kani::unwind(17)]
 fn any_answer() {
@@ -246,10 +245,9 @@ fn any_answer() {
                 kani::cover!(life >= 60);
                 Outcome::Failed
             } else {
-                let State::Mapped { renew_at, .. } = m.state else {
-                    unreachable!()
-                };
-                assert!(at < renew_at && renew_at <= expires);
+                // At half the lifetime, but a second after the grant at the least.
+                let half = Duration::from_millis(u64::from(life) * 500);
+                let renew_at = (at + half.max(Duration::from_secs(1))).min(expires);
                 state = State::Mapped {
                     external,
                     renew_at,

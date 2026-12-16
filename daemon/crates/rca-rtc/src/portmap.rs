@@ -84,8 +84,8 @@ pub struct Mapping {
     state: State,
     /// A request went out: the router may hold a mapping, whatever it answered.
     asked: bool,
-    /// A request went out since the last grant: only then is a refusal one of a renewal, and
-    /// not a late answer to a request sent before the grant.
+    /// A request went out since the last grant: without one, a refusal is a late answer to a
+    /// request sent before the grant. (Neither protocol says which request it answers.)
     waiting: bool,
     /// The external address last granted, asked for again by renewals.
     granted: Option<SocketAddrV4>,
