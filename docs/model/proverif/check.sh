@@ -11,7 +11,10 @@
 # (default: 4). ProVerif's output is kept in OUT (default: a temporary directory).
 #
 # A model passes when each of its queries has the result listed below, in the order the
-# file asks them, and ProVerif's result names that very query. Sanity queries (reach:...)
+# file asks them, and ProVerif's result reads as that very query. The comparison is of the
+# formula as ProVerif prints it, so it catches a query that was renamed, reordered, weakened
+# or replaced, but not a name that means something else than it reads: a constant where a
+# variable is expected, or a predicate of the model's own with the name of a built-in one. Sanity queries (reach:...)
 # are expected false: the event is reachable, so the model isn't vacuous. A variant removes
 # one protection and passes when the query it should break comes out false (ProVerif found
 # an attack); `cannot be proved` is a failure, as is a missing or short result list, a run
@@ -174,7 +177,8 @@ run_one() { # name -> writes $RESULTS/name.log (copied to $OUT) and $RESULTS/nam
   "$PROVERIF" -lib "$dir/rca.pvl" "$dir/$model.pv" > "$log" 2>&1
   local status=$?
   [ "$dir" = "$SRC" ] || rm -rf "$dir"
-  cp "$log" "$OUT/$name.log" 2> /dev/null
+  rm -f "$OUT/$name.log" 2> /dev/null   # whether it goes is told by the copy
+  cp "$log" "$OUT/$name.log" || fail "$name" "the log could not be written to $OUT"
   if [ $status != 0 ]; then
     { echo "FAIL $name: ProVerif failed (exit $status)"; tail -3 "$log"; } > "$RESULTS/$name"
     exit 1
@@ -279,6 +283,13 @@ listed=$(echo "$VARIANTS" | grep -c '^[a-z]')
 [ "$listed" -gt 0 ] 2> /dev/null &&
   [ "$(printf '%s\n' $variants | grep -c .)" = "$listed" ] ||
   { echo "the variants could not be read" >&2; exit 2; }
+# Each name belongs to one job: a variant that repeats another name, or a model's, would
+# take its place and leave that one unrun.
+for n in $variants; do
+  case " $models " in *" $n "*) echo "variant $n is also a model" >&2; exit 2 ;; esac
+  [ "$(printf '%s\n' $variants | grep -cx "$n")" = 1 ] ||
+    { echo "variant $n is listed twice" >&2; exit 2; }
+done
 case ${1:-} in
   "") names="$models $variants" ;;
   --models) names=$models ;;
@@ -307,10 +318,13 @@ RESULTS=$(mktemp -d) || exit 2
 # the results covering a mixture of versions.
 SRC=$(mktemp -d) || exit 2
 trap 'rm -rf "$RESULTS" "$SRC"' EXIT
-cp rca.pvl ./*.pv "$SRC" || { echo "cannot copy the models to $SRC" >&2; exit 2; }
+cp rca.pvl ./*.pv "./$(basename "$0")" "$SRC" || { echo "cannot copy the models to $SRC" >&2; exit 2; }
 export PROVERIF SRC
 status=0
-printf '%s\n' $names | xargs -P "$JOBS" -n 1 "$0" --one "$OUT" "$RESULTS" || status=1
+# Each job runs the snapshot's copy of this script, so its tables and the models it reads
+# are the ones this run started with, whatever happens to the working directory meanwhile.
+printf '%s\n' $names |
+  xargs -P "$JOBS" -n 1 bash "$SRC/$(basename "$0")" --one "$OUT" "$RESULTS" || status=1
 
 for n in $names; do
   if [ ! -s "$RESULTS/$n" ]; then
