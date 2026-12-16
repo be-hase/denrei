@@ -484,7 +484,11 @@ mod tests {
                         _ if tool == "Bash" => (out["tool_response"].as_str(), 8 * 1024),
                         _ => (out["tool_response"].as_str(), 2 * 1024),
                     };
-                    let mut kept = kept.expect("kept as text");
+                    // A response too large for the request as a whole is left out.
+                    let Some(mut kept) = kept else {
+                        prop_assert!(out["tool_response"].is_null());
+                        return Ok(());
+                    };
                     if shape == 2 && tool == "apply_patch" {
                         kept = kept.strip_prefix("Exit code: 1\n").expect("the exit code line");
                     }

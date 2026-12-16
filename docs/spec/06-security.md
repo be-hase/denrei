@@ -186,12 +186,12 @@ Everything that parses input from outside the daemon has property tests that run
   - ids and keys, also a real id or key changed in one place: a key that still parses is an uncompressed point;
   - `ice`, from arbitrary text and from a valid one with a field replaced: one that is taken reads back the same from its own encoding; candidates from arbitrary text;
   - signed addresses with a field of the body replaced: refused; push bodies, push requests and the application messages, from arbitrary JSON;
-  - a channel record, a handshake or resumption message (`m2`, `m3`, `r2`, `r3`) or a sealed message changed in any byte is refused, and so is a record cut short; a refused record leaves the channel as it was.
+  - a channel record, a handshake or resumption message (`m2`, `m3`, `r2`, `r3`) or a sealed message changed in any byte is refused, and so is a record cut short; after a refused record, the real one still opens.
 - **Hook input** (`crates/rca-daemon/src/engine/tests/fuzz.rs`):
   - sequences of hooks from both agents, made from recorded Codex inputs and from Claude-shaped inputs with keys removed, replaced or added, and arbitrary JSON; a Codex sandbox reads as safe, so Codex sessions get turned on;
-  - the transcript and rollout readers, on records of the shapes they read with arbitrary values, and arbitrary lines, from offsets at and inside line boundaries; the `turn_context` reader;
-  - the control socket's request parser, with each kind of request.
-- **Sealed pushes** (`crates/rca-daemon/src/push/tests.rs`, `any_push_is_handled`): pushes of any shape, sealed messages with arbitrary contents, and fresh commands with arbitrary fields. Each such command gets a stored result. Launch and attachment commands are left out, since they start processes or write files.
+  - the transcript and rollout readers, on records of the shapes they read with arbitrary values, and arbitrary lines, from offsets at and inside line boundaries; the `turn_context` reader, on sandbox settings in their shapes or not;
+  - the control socket's request parser, with each kind of request and arbitrary fields.
+- **Sealed pushes** (`crates/rca-daemon/src/push/tests.rs`, `any_push_is_handled`): pushes of any shape, sealed messages with arbitrary contents, and fresh commands with arbitrary fields. Each such command gets a stored result, whether it is run or refused. Launch and attachment commands are left out, since they start processes or write files.
 - **Hook slimming** (`crates/rca/src/hook.rs`): input of any shape, with long multi-byte text, in both agents' response shapes. No field is left over its limit. Without masking, what is kept of a command's output is its end, within the limit, and Codex's exit code line stays.
 
 A longer run, from `daemon/`, sets the number of cases:

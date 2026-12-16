@@ -104,6 +104,41 @@ fn channel_pair() -> (Channel, Channel, [u8; 16]) {
     (dc, hc, device_id)
 }
 
+/// A signed address, made and checked once.
+fn address_fixture() -> &'static Signed {
+    static ADDRESS: std::sync::OnceLock<Signed> = std::sync::OnceLock::new();
+    ADDRESS.get_or_init(|| {
+        let owner = SigningKey::random(&mut OsRng);
+        let sender = SigningKey::random(&mut OsRng);
+        let binding = Signed::seal(
+            &owner,
+            b"test",
+            &BindingBody {
+                v: 1,
+                token: "00".into(),
+                app: "ios".into(),
+                env: "sandbox".into(),
+                topic: "t".into(),
+                owner: b64(&pub_bytes(owner.verifying_key())),
+                issued: 1,
+                expires: u64::MAX / 2,
+            },
+        )
+        .unwrap();
+        let address = Address::issue(
+            &owner,
+            binding,
+            sender.verifying_key(),
+            Purpose::Peer,
+            1,
+            u64::MAX / 2,
+        )
+        .unwrap();
+        assert!(Address::open(&address).is_ok());
+        address
+    })
+}
+
 /// `bytes` with byte `at` (wrapped) xored with `with` (never 0).
 fn changed(bytes: &[u8], at: usize, with: u8) -> Vec<u8> {
     let mut b = bytes.to_vec();
@@ -156,8 +191,7 @@ proptest! {
     }
 
     /// A frame split into messages comes back whole; with one message changed or dropped,
-    /// reassembly gives the frame, another of the same length, nothing yet, or an error,
-    /// never a panic.
+    /// reassembly gives some frame, nothing yet, or an error, never a panic.
     #[test]
     fn data_channel_frames(
         len in prop_oneof![0usize..300, (rtc::MAX_MESSAGE - 4)..(3 * rtc::MAX_MESSAGE)],
@@ -249,22 +283,7 @@ proptest! {
         field in prop::sample::select(vec!["v", "binding", "sender", "purpose", "gen", "expires", "x"]),
         v in json(),
     ) {
-        let owner = SigningKey::random(&mut OsRng);
-        let sender = SigningKey::random(&mut OsRng);
-        let binding = Signed::seal(&owner, b"test", &BindingBody {
-            v: 1,
-            token: "00".into(),
-            app: "ios".into(),
-            env: "sandbox".into(),
-            topic: "t".into(),
-            owner: b64(&pub_bytes(owner.verifying_key())),
-            issued: 1,
-            expires: u64::MAX / 2,
-        }).unwrap();
-        let address = Address::issue(
-            &owner, binding, sender.verifying_key(), Purpose::Peer, 1, u64::MAX / 2,
-        ).unwrap();
-        prop_assert!(Address::open(&address).is_ok());
+        let address = address_fixture();
         let mut body: Value = address.decode().unwrap();
         body[field] = v;
         let changed = Signed {

@@ -1849,7 +1849,8 @@ async fn any_push_is_handled() {
                 ],
                 0..5,
             ),
-            0i64..15 * 60_000,
+            // Within the 10 minutes a command stays fresh.
+            0i64..9 * 60_000,
         )
             .prop_map(|(op, fields, ago)| {
                 let mut m = command(json!({"op": op}));
