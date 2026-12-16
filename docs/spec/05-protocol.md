@@ -239,7 +239,7 @@ Allowed commands in sealed messages: `prompt.send` (without attachments, with `e
 
 ### Signaling messages
 
-Sealed messages that set up the internet path or carry push addresses, sent as `sealed` pushes ([04-transport](04-transport.md#signaling)). Every one has `id` (16 random bytes) and `expires` (Unix time, at most 10 minutes ahead); receivers drop expired messages, messages that expire later than that (with a minute's allowance for clocks), and ids they have seen in the last 10 minutes or before the message expires. The daemon keeps the ids it has seen in its database until their messages expire, so a restart doesn't make a message fresh again. It keeps at most 4096; while that many are unexpired it drops new signaling messages.
+Sealed messages that set up the internet path or carry push addresses, sent as `sealed` pushes ([04-transport](04-transport.md#signaling)). Every one has `id` (16 random bytes) and `expires` (Unix time, at most 10 minutes ahead); receivers drop expired messages, messages that expire later than that (with a minute's allowance for clocks), and ids they have seen in the last 10 minutes or before the message expires. The daemon keeps each id it has seen in its database until the later of its message's `expires` and 10 minutes after it arrived, so a restart doesn't make a message fresh again. It keeps at most 4096; while that many are kept it drops new signaling messages. A `pair.offer` takes a place only once its ticket and proof check out.
 
 | `t` | Direction | Fields |
 | --- | --- | --- |

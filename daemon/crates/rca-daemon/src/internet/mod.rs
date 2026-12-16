@@ -1066,9 +1066,12 @@ impl Internet {
                 sign_key: p.sign_key.clone(),
                 box_key: p.box_key.clone(),
             },
-            None => match decode_id(&a.key.peer) {
-                Ok(device) => Expect::Device(device),
-                Err(_) => {
+            None => match (decode_id(&a.key.peer), &a.device) {
+                (Ok(device), Some(rec)) => Expect::Device {
+                    id: device,
+                    added_at: rec.added_at,
+                },
+                _ => {
                     drop(st);
                     self.0.rtc.close(id);
                     return;

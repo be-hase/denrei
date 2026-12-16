@@ -5,6 +5,7 @@
 //! entry ends the channel: its task sees its end signal and stops.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -19,31 +20,32 @@ pub const RESUME_WINDOW: Duration = Duration::from_secs(600);
 /// Channels of one device kept without a transport, at most.
 pub const MAX_DETACHED: usize = 4;
 
-/// What a channel tells the connection it lets go when a resumption moved it to another:
-/// the frames still queued there are dropped, not written.
-#[derive(Debug)]
-pub struct Moved;
+/// Set on a connection when a resumption moves its channel to another: its writer then
+/// writes nothing more, whatever is still queued for it.
+#[derive(Debug, Clone, Default)]
+pub struct Moved(Arc<AtomicBool>);
 
-impl std::fmt::Display for Moved {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("the channel moved to another transport")
+impl Moved {
+    pub fn set(&self) {
+        self.0.store(true, Ordering::SeqCst);
     }
-}
 
-impl std::error::Error for Moved {}
-
-/// Whether a connection's task ended because its channel moved to another transport.
-pub fn moved(r: &anyhow::Result<()>) -> bool {
-    r.as_ref().is_err_and(|e| e.is::<Moved>())
+    pub fn is_set(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
 }
 
 /// A transport handed to a channel by a resumption.
 pub struct Attach {
     pub rx: mpsc::Receiver<Vec<u8>>,
     pub out: mpsc::Sender<Out>,
-    /// Dropped when the channel lets the transport go; [`Moved`] is sent on it when a
-    /// resumption moved the channel to another.
-    pub release: oneshot::Sender<Moved>,
+    /// Dropped when the channel lets the transport go.
+    pub release: oneshot::Sender<()>,
+    /// The connection's, set when a later resumption moves the channel on.
+    pub moved: Moved,
+    /// The resumption's deadline: a transport the channel's task takes up later is let go
+    /// (the device gave it up), and the channel waits for another resumption.
+    pub deadline: tokio::time::Instant,
     /// The device's `next_d`: where the records sent again start.
     pub next: u64,
     /// The resumption's `r4`, which the channel's task writes when it takes the transport,
@@ -327,7 +329,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn attach() -> (Attach, oneshot::Receiver<Moved>) {
+    fn attach() -> (Attach, oneshot::Receiver<()>) {
         let (_, rx) = mpsc::channel(1);
         let (out, _) = mpsc::channel(1);
         let (release, released) = oneshot::channel();
@@ -336,6 +338,8 @@ pub(crate) mod tests {
                 rx,
                 out,
                 release,
+                moved: Moved::default(),
+                deadline: tokio::time::Instant::now() + Duration::from_secs(5),
                 next: 0,
                 r4: Vec::new(),
                 generation: 0,

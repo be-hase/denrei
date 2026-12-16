@@ -16,6 +16,7 @@ use tokio::task::{AbortHandle, JoinHandle};
 use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::bonjour::Registration;
+use crate::channels::Moved;
 use crate::link::{HANDSHAKE_TIMEOUT, LinkCtx, Out, PEER_QUEUE, PeerTask};
 
 /// Connections that haven't finished the handshake (docs/spec/04-transport.md#limits).
@@ -229,9 +230,11 @@ async fn serve_conn(
     let (in_tx, in_rx) = mpsc::channel(PEER_QUEUE);
     let (out_tx, out_rx) = mpsc::channel(PEER_QUEUE);
     let registry = inner.clone();
+    let moved = Moved::default();
     let peer = PeerTask {
         ctx,
         out: out_tx,
+        moved: moved.clone(),
         deadline,
         unauthenticated: Some(permit),
         register: Some(Box::new(move |device: &str| {
@@ -250,14 +253,11 @@ async fn serve_conn(
         }
     };
     let session = async {
-        let mut writer = std::pin::pin!(write_frames(wr, out_rx));
+        let mut writer = std::pin::pin!(write_frames(wr, out_rx, moved));
         tokio::select! {
             r = peer.run(in_rx) => {
-                // What the peer queued last (a refusal, a final answer) still goes out, unless
-                // its channel moved to another transport.
-                if !crate::channels::moved(&r) {
-                    let _ = timeout(WRITE_TIMEOUT, &mut writer).await;
-                }
+                // What the peer queued last (a refusal, a final answer) still goes out.
+                let _ = timeout(WRITE_TIMEOUT, &mut writer).await;
                 r
             }
             // Writing failed: the peer task is dropped, and its guards clean up.
@@ -317,8 +317,17 @@ async fn read_frames(mut rd: OwnedReadHalf, tx: mpsc::Sender<Vec<u8>>) -> anyhow
     }
 }
 
-async fn write_frames(mut wr: OwnedWriteHalf, mut rx: mpsc::Receiver<Out>) -> anyhow::Result<()> {
+/// Writes what the peer queues, until it stops, or its channel moved to another
+/// connection: what is still queued then is dropped.
+async fn write_frames(
+    mut wr: OwnedWriteHalf,
+    mut rx: mpsc::Receiver<Out>,
+    moved: Moved,
+) -> anyhow::Result<()> {
     while let Some(out) = rx.recv().await {
+        if moved.is_set() {
+            break;
+        }
         match out {
             Out::Frame(payload) => {
                 let frame = encode_frame(&payload)?;

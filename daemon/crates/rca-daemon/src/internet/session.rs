@@ -15,6 +15,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::time::{Instant, timeout, timeout_at};
 
 use super::Backend;
+use crate::channels::Moved;
 use crate::link::{Expect, HANDSHAKE_TIMEOUT, LinkCtx, Out, PEER_QUEUE, PeerTask};
 
 /// A channel that hears nothing for this long is closed (as on the local path).
@@ -47,9 +48,11 @@ pub(super) async fn run(
 
     let (in_tx, in_rx) = mpsc::channel(PEER_QUEUE);
     let (out_tx, out_rx) = mpsc::channel(PEER_QUEUE);
+    let moved = Moved::default();
     let peer = PeerTask {
         ctx,
         out: out_tx,
+        moved: moved.clone(),
         // The handshake must finish within 5 s of `open`.
         deadline: Instant::now() + HANDSHAKE_TIMEOUT,
         unauthenticated: None,
@@ -64,14 +67,11 @@ pub(super) async fn run(
         }
     };
     let session = async {
-        let mut writer = std::pin::pin!(write_frames(rtc.as_ref(), id, out_rx, written));
+        let mut writer = std::pin::pin!(write_frames(rtc.as_ref(), id, out_rx, written, moved));
         tokio::select! {
             r = peer.run(in_rx) => {
-                // What the peer queued last (a refusal, a final answer) still goes out, unless
-                // its channel moved to another transport.
-                if !crate::channels::moved(&r) {
-                    let _ = timeout(WRITE_TIMEOUT, &mut writer).await;
-                }
+                // What the peer queued last (a refusal, a final answer) still goes out.
+                let _ = timeout(WRITE_TIMEOUT, &mut writer).await;
                 r
             }
             r = &mut writer => r.and(Err(anyhow::anyhow!("the attempt closed"))),
@@ -145,9 +145,14 @@ async fn write_frames(
     id: AttemptId,
     mut rx: mpsc::Receiver<Out>,
     mut written: watch::Receiver<u64>,
+    moved: Moved,
 ) -> anyhow::Result<()> {
     let mut queued: u64 = 0;
     while let Some(out) = rx.recv().await {
+        // The channel moved to another transport: what is still queued is dropped.
+        if moved.is_set() {
+            break;
+        }
         match out {
             Out::Frame(frame) => {
                 let by = Instant::now() + WRITE_TIMEOUT;

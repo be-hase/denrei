@@ -85,8 +85,9 @@ pub type Register = Box<dyn FnOnce(&str) + Send + Sync>;
 /// started the attempt (docs/spec/04-transport.md#signaling).
 #[derive(Debug, Clone)]
 pub enum Expect {
-    /// Device mode, for the device that signed the `rtc.offer`.
-    Device(Id),
+    /// Device mode, for the device that signed the `rtc.offer`, in the enrollment the
+    /// offer was taken in (its `added_at`): a channel of a later one isn't made on it.
+    Device { id: Id, added_at: i64 },
     /// Pairing mode, with the ticket and the keys of the `pair.offer` that reserved it.
     Pairing {
         ticket: [u8; 32],
@@ -108,6 +109,9 @@ pub struct PeerTask {
     pub unauthenticated: Option<OwnedSemaphorePermit>,
     pub register: Option<Register>,
     pub expect: Option<Expect>,
+    /// Set when a resumption moves the channel on this connection to another: the
+    /// connection's writer then writes nothing more.
+    pub moved: Moved,
 }
 
 impl PeerTask {
@@ -116,6 +120,15 @@ impl PeerTask {
             .send(Out::Frame(frame))
             .await
             .map_err(|_| anyhow::anyhow!("the connection closed"))
+    }
+
+    /// Whether the device's current enrollment is the one an internet attempt was offered
+    /// in (always, for a connection that isn't one).
+    fn expected_enrollment(&self, added_at: i64) -> bool {
+        match &self.expect {
+            Some(Expect::Device { added_at: a, .. }) => *a == added_at,
+            _ => true,
+        }
     }
 
     async fn refuse<T>(&self, why: &str) -> anyhow::Result<T> {
@@ -155,7 +168,7 @@ impl PeerTask {
         };
         let bound = match (&self.expect, mode) {
             (None, _) => true,
-            (Some(Expect::Device(id)), Mode::Device) => *id == device_id,
+            (Some(Expect::Device { id, .. }), Mode::Device) => *id == device_id,
             (Some(Expect::Pairing { sign_key, .. }), Mode::Pairing) => {
                 parse_pub(sign_key).is_ok_and(|k| id_of(&k) == device_id)
             }
@@ -169,7 +182,10 @@ impl PeerTask {
         let device_text = encode_id(&device_id);
         match mode {
             Mode::Device => {
-                let Some(rec) = lock(&self.ctx.engine).active_device(&device_text) else {
+                let Some(rec) = lock(&self.ctx.engine)
+                    .active_device(&device_text)
+                    .filter(|d| self.expected_enrollment(d.added_at))
+                else {
                     return self.refuse("this device is not paired").await;
                 };
                 let key = parse_pub(&rec.sign_key)?;
@@ -216,7 +232,8 @@ impl PeerTask {
                 let link = Link {
                     rx,
                     out: self.out.clone(),
-                    release: Some(release),
+                    _release: Some(release),
+                    moved: self.moved.clone(),
                 };
                 let member = Member {
                     membership,
@@ -236,10 +253,8 @@ impl PeerTask {
                 });
                 // Until the channel lets this connection go (it ended, broke, or the channel
                 // moved to another).
-                match released.await {
-                    Ok(moved) => Err(moved.into()),
-                    Err(_) => Ok(()),
-                }
+                let _ = released.await;
+                Ok(())
             }
             Mode::Pairing => {
                 // An internet attempt uses the ticket its offer reserved.
@@ -316,7 +331,7 @@ impl PeerTask {
         };
         match &self.expect {
             None => {}
-            Some(Expect::Device(id)) if *id == device_id => {}
+            Some(Expect::Device { id, .. }) if *id == device_id => {}
             _ => {
                 return self
                     .refuse("this connection was offered for another device")
@@ -330,7 +345,10 @@ impl PeerTask {
         let answered = {
             let e = lock(&self.ctx.engine);
             e.active_device(&device_text)
-                .filter(|_| !self.ctx.pairing.is_staged(&device_text))
+                .filter(|d| {
+                    !self.ctx.pairing.is_staged(&device_text)
+                        && self.expected_enrollment(d.added_at)
+                })
                 .and_then(|d| {
                     let enrollment = Enrollment {
                         device: &device_text,
@@ -374,6 +392,8 @@ impl PeerTask {
             rx,
             out: self.out.clone(),
             release,
+            moved: self.moved.clone(),
+            deadline: self.deadline,
             next,
             r4,
             generation: 0,
@@ -412,10 +432,8 @@ impl PeerTask {
             return self.refuse("the channel can't be resumed").await;
         }
         tracing::info!(device = device_text, "device channel resumed");
-        match released.await {
-            Ok(moved) => Err(moved.into()),
-            Err(_) => Ok(None),
-        }
+        let _ = released.await;
+        Ok(None)
     }
 
     /// Answers M1 and checks M3, by the handshake deadline.
@@ -461,7 +479,8 @@ impl PeerTask {
         let link = Link {
             rx,
             out: self.out.clone(),
-            release: None,
+            _release: None,
+            moved: self.moved.clone(),
         };
         let mut io = ChannelIo::new(Arc::new(Mutex::new(channel)), link, None);
         let mut result = self
@@ -694,9 +713,10 @@ fn lock_channel(channel: &Mutex<Channel>) -> MutexGuard<'_, Channel> {
 struct Link {
     rx: mpsc::Receiver<Vec<u8>>,
     out: mpsc::Sender<Out>,
-    /// Dropped when the channel lets the transport go: the connection's task then ends,
-    /// after writing what is queued, unless [`Moved`] was sent on it.
-    release: Option<oneshot::Sender<Moved>>,
+    /// Dropped when the channel lets the transport go: the connection's task then ends.
+    _release: Option<oneshot::Sender<()>>,
+    /// Set when a resumption moves the channel on: nothing more is written to this one.
+    moved: Moved,
 }
 
 /// What a device channel needs to outlive its transport.
@@ -956,6 +976,11 @@ impl ChannelIo {
         if self.link.take().is_none() {
             return;
         }
+        self.lost();
+    }
+
+    /// The channel has no transport now: it waits for a resumption.
+    fn lost(&mut self) {
         // Every record in it is kept, and sent again on a resumption.
         self.backlog.clear();
         self.ack_due = None;
@@ -988,18 +1013,25 @@ impl ChannelIo {
                 Some(true) => {}
             }
         }
-        let records = self.channel().resend(a.next)?;
-        if let Some(old) = self.link.take()
-            && let Some(release) = old.release
-        {
+        if let Some(old) = &self.link {
             // Nothing queued for the old transport is written any more.
-            let _ = release.send(Moved);
+            old.moved.set();
         }
+        if Instant::now() > a.deadline {
+            // Too late: the device gave this transport up, and resumes on another.
+            tracing::debug!("a resumption was taken up too late");
+            drop(self.link.take());
+            self.lost();
+            return Ok(());
+        }
+        let records = self.channel().resend(a.next)?;
+        drop(self.link.take());
         self.backlog.clear();
         self.link = Some(Link {
             rx: a.rx,
             out: a.out,
-            release: Some(a.release),
+            _release: Some(a.release),
+            moved: a.moved,
         });
         self.backlog.push_back(Out::Frame(a.r4));
         self.backlog.extend(records.into_iter().map(Out::Frame));
@@ -1238,6 +1270,7 @@ mod tests {
             let peer = PeerTask {
                 ctx: ctx.clone(),
                 out: out_tx,
+                moved: Moved::default(),
                 deadline: Instant::now() + HANDSHAKE_TIMEOUT,
                 unauthenticated: None,
                 register: None,
@@ -1603,11 +1636,13 @@ mod tests {
         let membership = channels.add(id, en(), channel.clone());
         let (old_tx, old_rx) = mpsc::channel(4);
         let (old_out, _old_out_rx) = mpsc::channel(4);
-        let (release, mut released) = oneshot::channel();
+        let (release, _released) = oneshot::channel();
+        let old_moved = Moved::default();
         let link = Link {
             rx: old_rx,
             out: old_out,
-            release: Some(release),
+            _release: Some(release),
+            moved: old_moved.clone(),
         };
         let member = Member {
             membership,
@@ -1626,16 +1661,15 @@ mod tests {
             rx: new_rx,
             out: new_out,
             release,
+            moved: Moved::default(),
+            deadline: Instant::now() + Duration::from_secs(5),
             next: 0,
             r4: b"r4".to_vec(),
             generation: 0,
         };
         assert!(channels.commit(&id, generation, en(), attach).is_ok());
         io.drain().unwrap();
-        assert!(
-            matches!(released.try_recv(), Ok(Moved)),
-            "the old one is told"
-        );
+        assert!(old_moved.is_set(), "the old one writes nothing more");
         assert_eq!(
             channel.lock().unwrap().next_expected(),
             0,
@@ -1647,6 +1681,66 @@ mod tests {
         io.drain().unwrap();
         assert_eq!(channel.lock().unwrap().next_expected(), 1);
         assert_eq!(io.inbox.len(), 1);
+    }
+
+    /// A resumption the channel's task takes up only after its deadline: the device has
+    /// given that transport up, so it is let go, as is the old one, and the channel waits
+    /// for another resumption.
+    #[tokio::test]
+    async fn a_resumption_taken_up_too_late_leaves_the_channel_waiting() {
+        let fx = Fixture::new().await;
+        let (_, hc) = crate::channels::tests::channel_pair();
+        let id = hc.channel_id;
+        let channel = Arc::new(Mutex::new(hc));
+        let channels = Channels::default();
+        let en = || Enrollment {
+            device: "d",
+            sign_key: b"key",
+            added_at: 1,
+        };
+        let membership = channels.add(id, en(), channel.clone());
+        let (_old_tx, old_rx) = mpsc::channel(4);
+        let (old_out, _old_out_rx) = mpsc::channel(4);
+        let (release, mut old_released) = oneshot::channel();
+        let old_moved = Moved::default();
+        let link = Link {
+            rx: old_rx,
+            out: old_out,
+            _release: Some(release),
+            moved: old_moved.clone(),
+        };
+        let member = Member {
+            membership,
+            engine: fx.engine.clone(),
+            engine_channel: None,
+            detached_at: None,
+        };
+        let mut io = ChannelIo::new(channel, link, Some(member));
+        let (_, generation) = channels.answer(&id, en()).unwrap();
+        let (_new_tx, new_rx) = mpsc::channel(4);
+        let (new_out, mut new_out_rx) = mpsc::channel(4);
+        let (release, mut new_released) = oneshot::channel();
+        let attach = Attach {
+            rx: new_rx,
+            out: new_out,
+            release,
+            moved: Moved::default(),
+            deadline: Instant::now(),
+            next: 0,
+            r4: b"r4".to_vec(),
+            generation: 0,
+        };
+        assert!(channels.commit(&id, generation, en(), attach).is_ok());
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        io.drain().unwrap();
+        assert!(old_moved.is_set());
+        assert!(io.link.is_none(), "no transport");
+        // Both connections are let go.
+        use tokio::sync::oneshot::error::TryRecvError::Closed;
+        assert!(matches!(old_released.try_recv(), Err(Closed)));
+        assert!(matches!(new_released.try_recv(), Err(Closed)));
+        assert!(new_out_rx.try_recv().is_err(), "no r4");
+        assert_eq!(channels.counts(), (1, 1), "kept, waiting");
     }
 
     #[tokio::test]
