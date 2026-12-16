@@ -751,7 +751,7 @@ impl HostResume {
     }
 }
 
-/// Fails with the reason if `msg` is an abort, which may take the place of any answer.
+/// Fails with the reason if `msg` is an abort, which may take the place of `m2`, `r2` and `r4`.
 fn check_abort(msg: &[u8]) -> Result<(), ProtoError> {
     match msg.split_first() {
         Some((&MSG_ABORT, reason)) => Err(ProtoError::Aborted(

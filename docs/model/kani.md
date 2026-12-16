@@ -16,7 +16,7 @@ cargo kani -p rca-rtc -Z stubbing -Z unstable-options -j 3 --output-format terse
 cargo kani -p rca-proto -Z stubbing --harness handshake::proofs::open_classifies
 ```
 
-All 51 proofs (44 and 7) succeed, each within 5 minutes, and together in about 10 on an Apple silicon Mac that is busy with other work too. A proof that runs into its time limit or an unwinding limit counts as failed, not as proved. Each `kani::cover!` must be reported as satisfied: it shows that the proof reaches that case, so its assertions aren't empty there.
+All 52 proofs (45 and 7) succeed, each within 5 minutes, and together in about 10 on an Apple silicon Mac that is busy with other work too. A proof that runs into its time limit or an unwinding limit counts as failed, not as proved. Each `kani::cover!` must be reported as satisfied: it shows that the proof reaches that case, so its assertions aren't empty there.
 
 ## What is proved
 
@@ -28,7 +28,7 @@ All 51 proofs (44 and 7) succeed, each within 5 minutes, and together in about 1
 | --- | --- | --- |
 | `m1_peek`, `m1_respond` | `m1` up to 117 bytes | Taken only at 116 bytes with the right type, version and mode; the mode and the device id are read from their places; another version is told apart; the answer is a whole `m2` with the host's nonce |
 | `m1_round_trip` | Any mode, id and nonce | The host reads back the mode and id the device sent |
-| `m2_finish` | `m2` up to 163 bytes, each mode, with a key and with a ticket | Taken only whole (162 bytes), and after the signature in it was checked; `m3` has the length of its mode; an abort is told by its first byte alone, and its reason is all the rest |
+| `m2_finish` | `m2` up to 163 bytes, each mode, with a key and with a ticket | Taken only whole (162 bytes), and after the signature in it was checked; `m3` has the length of its mode; an abort is told by its first byte alone, and its reason is the whole text decoded from all the rest (the decoding is stubbed, and gives any ASCII text of up to 3 characters) |
 | `m3_finish` | `m3` up to 66 bytes, likewise | Taken only at the length of its mode, and after the proof in it passed the check that the mode asks for; a key's id must be the device id of the handshake (which `m1_respond` shows to be the one in `m1`) |
 | `r1_respond`, `r2_finish`, `r3_finish`, `r4_check` | Each message up to one byte over its length, any sequence numbers | Taken only whole, and (from `r2` on) after the MAC in it was checked; a resume point above what was sent is refused, and only once the MAC was checked; `r2` and `r4` may be aborts |
 | `r1_round_trip` | Any ids and nonce | The host reads back the ids the device sent |
@@ -61,6 +61,7 @@ Three things are bounds here, and the proofs say nothing beyond them. The kept r
 | `frames_round_trip` | Payloads up to 3 bytes | A frame comes back as it was encoded |
 | `sealed_parts`, `plaintext_parts` | Up to 256 bytes, any announced length | The parts are exactly the message; an announced length that isn't the payload's is refused |
 | `ids_have_one_lowercase_form` | Every text of 26 ASCII characters | A text that is taken encodes back to itself in lowercase |
+| `ids_round_trip` | Every id | It is read back from its text of 26 characters |
 | `lp_fields_do_not_run_together` | Two pairs of ASCII texts up to 2 bytes each | Length-prefixed fields give the same bytes only if every field is the same |
 
 The fingerprint's words have no proof: a unit test checks that the list has 256 different words, and the code takes the word at the place that the whole byte gives.
@@ -88,7 +89,7 @@ Times are any within 136 years of one origin, to the nanosecond. STUN messages l
 - **Cryptography**: signatures, ECDH, SHA-256, the HMACs, AES-GCM, key derivation, and the CRC of `FINGERPRINT`. A check answers yes or no as Kani likes, but always no to a tag or signature of the wrong length, as the real ones do. What is computed is arbitrary bytes of the right length; encrypting adds 16 bytes and decrypting removes them. The keys in the proofs are placeholders that no code under proof reads.
 - **The additional data** in `open_classifies` and `seal_advances_*`, which has its own proof.
 - **Releasing** in `resend_copies_*`, which has its own proof, and in `resend_refuses`, to show that nothing is released.
-- **The text of an abort's reason**, decoded by the standard library.
+- **The text of an abort's reason**, decoded by the standard library: any ASCII text of up to 3 characters here.
 
 Nothing is proved about the cryptographic libraries, then, nor about the transcripts, nonces, additional data and keys that are passed to them: the test vectors and [proverif/](proverif/README.md) are for that. Memory is assumed not to run out.
 

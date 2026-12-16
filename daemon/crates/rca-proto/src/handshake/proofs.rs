@@ -332,22 +332,31 @@ fn m3_finish() {
     std::mem::forget(r);
 }
 
-/// The decoding of an abort's reason is the standard library's, and stubbed.
+/// The decoding of an abort's reason is the standard library's, and stubbed: it gives any
+/// ASCII text of up to 3 characters.
 fn stub_lossy(reason: &[u8]) -> std::borrow::Cow<'_, str> {
-    let text = if kani::any() { "x" } else { "" };
+    static mut TEXT: [u8; 3] = [0; 3];
+    let (bytes, len): ([u8; 3], usize) = (kani::any(), kani::any());
+    kani::assume(bytes.is_ascii() && len <= 3);
+    // SAFETY: a proof has one thread and decodes one reason, and ASCII is UTF-8.
+    let text = unsafe {
+        TEXT = bytes;
+        std::str::from_utf8_unchecked((&*&raw const TEXT).split_at(len).0)
+    };
+    assert!(asked().reason.is_none(), "decoded once");
     asked().reason = Some((reason.as_ptr(), reason.len(), text));
     std::borrow::Cow::Borrowed(text)
 }
 
 /// Whether `r` is an abort exactly when `msg`, of any length, has its first byte, with the
-/// text of all the rest as the reason.
+/// whole text decoded from all the rest as the reason.
 fn aborts<T>(r: &Result<T, ProtoError>, msg: &[u8]) -> bool {
     match (r, asked().reason) {
         (Err(ProtoError::Aborted(reason)), Some((at, len, text))) => {
-            msg[0] == 15
-                && (at, len) == place(&msg[1..])
-                && reason.len() == text.len()
-                && (text.is_empty() || reason.as_bytes()[0] == b'x')
+            msg[0] == 15 && (at, len) == place(&msg[1..]) && reason.len() == text.len() && {
+                let k: usize = kani::any();
+                k >= text.len() || reason.as_bytes()[k] == text.as_bytes()[k]
+            }
         }
         (Err(ProtoError::Aborted(_)), None) => false,
         _ => msg.first() != Some(&15),
