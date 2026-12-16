@@ -70,12 +70,12 @@ fn mapped_address_of_any_answer() {
     kani::cover!(r.is_none() && ours);
 }
 
-/// Any value of an address attribute up to 21 bytes: only those of the two families, at their
+/// Any value of an address attribute up to 29 bytes (a datagram of 52 has room for 28): only those of the two families, at their
 /// lengths, are addresses, and each of its own family.
 #[kani::proof]
 #[kani::unwind(17)]
 fn xor_address_of_any_value() {
-    let bytes: [u8; 21] = kani::any();
+    let bytes: [u8; 29] = kani::any();
     let v = any_input(&bytes);
     let r = xor_address(v, &kani::any());
     let v4 = v.len() == 8 && v[1] == 1;
