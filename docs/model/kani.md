@@ -16,7 +16,7 @@ cargo kani -p rca-rtc -Z stubbing -Z unstable-options -j 3 --output-format terse
 cargo kani -p rca-proto -Z stubbing --harness handshake::proofs::open_classifies
 ```
 
-All 42 proofs (36 and 6) succeed, each within 5 minutes, and together in about 10 on an Apple silicon Mac that is busy with other work too. A proof that runs into its time limit or an unwinding limit counts as failed, not as proved. Each `kani::cover!` must be reported as satisfied: it shows that the proof reaches that case, so its assertions aren't empty there.
+All 44 proofs (37 and 7) succeed, each within 5 minutes, and together in about 10 on an Apple silicon Mac that is busy with other work too. A proof that runs into its time limit or an unwinding limit counts as failed, not as proved. Each `kani::cover!` must be reported as satisfied: it shows that the proof reaches that case, so its assertions aren't empty there.
 
 ## What is proved
 
@@ -47,7 +47,8 @@ Apart from aborts, the messages have fixed lengths, so one byte over is enough: 
 | `seal_limits` | Any counters, any plaintext length | Exactly the record size, window, record count and byte limits, in this order and without overflow; `fits` is the size and the window of messages |
 | `seal_advances_ack_only`, `seal_advances_message` | Any channel with 1 kept record, plaintexts of 0 and 2 bytes | It fails only as the limits say or when the encryption does; each `seq` is used once, the record is kept as it was sent, after the others, and a failure changes nothing |
 | `release_keeps_the_rest` | Any channel with up to 3 kept records, any `next` up to what was sent | Exactly the records below `next` are forgotten; the others stay, unchanged and in order |
-| `resend_copies_*` (6) | 0 to 3 kept records of 1, 2 and 3 bytes, in one piece or wrapped around the queue's buffer, any `next` | Refused above what was sent, changing nothing; otherwise it releases once, up to `next`, and gives a copy of each record that this leaves, in order |
+| `resend_refuses` | Any channel with up to 3 kept records, any `next` above what was sent | Refused, changing nothing |
+| `resend_copies_*` (6) | Any `next` up to what was sent, 0 to 3 records left by the release, of 1, 2 and 3 bytes, in one piece or wrapped around the queue's buffer | It releases once, up to `next`, and gives a copy of each record that this leaves, in order |
 
 Two things are bounds here, and the proofs say nothing beyond them. The kept records are few, and 1 to 3 bytes long where real ones have 33 or more: the code only copies, counts and drops them. The plaintexts have up to 2 bytes. The sequence numbers and byte counts have no bound but `holds`.
 
@@ -74,12 +75,13 @@ The fingerprint's words need no proof: a unit test checks that each of the 256 b
 | `two_messages_give_the_frame` | Frames up to 4 bytes, cut anywhere, the second message less than 10 s after the first | `push` gives the frame back whole, and leaves nothing behind |
 | `header_of_any_datagram` | Up to 24 bytes | The STUN type and transaction id are read from their places |
 | `mapped_address_of_any_answer` | Up to 52 bytes | An address is taken only from a success response to this transaction, and is the one of its first `XOR-MAPPED-ADDRESS` |
+| `xor_address_of_any_value` | Attribute values up to 21 bytes | Only the two families, at their lengths, give an address |
 | `xor_address_gives_every_address_back` | Every address, port and transaction id | The address is decoded as RFC 8489 encodes it |
-| `verify_of_any_check` | Up to 72 bytes | Accepted only if the message is as long as it says, and its last 32 bytes are a `MESSAGE-INTEGRITY` and a `FINGERPRINT` with the computed values; a message with only these two is accepted |
-| `any_answer` | A PCP or NAT-PMP answer up to 64 bytes, any state of the mapping, any time, from any IPv4 address | Only answers of the gateway to this socket, in the protocol in use, change anything, except that NAT-PMP is turned to when PCP is answered with "version not supported" in either form; a PCP grant needs our nonce, protocol and port; what is granted never has port 0, lasts exactly the lifetime granted from the answer that granted it, hasn't expired already, and is due for renewal by its expiry; a refused renewal keeps what is mapped until it expires, and a late grant doesn't take it up again |
+| `verify_of_any_check` | Up to 60 bytes | Accepted only if the message is as long as it says, and its last two attributes are a `MESSAGE-INTEGRITY` and a `FINGERPRINT` with the computed values; a message with only these two is accepted |
+| `any_answer` | A PCP or NAT-PMP answer up to 64 bytes, any state of the mapping, any time, from any IPv4 address | The outcome and the mapping after it are exactly those that the proof works out from the answer. So only answers of the gateway to this socket, in the protocol in use, change anything, except that NAT-PMP is turned to when PCP is answered with "version not supported" in either form; a PCP grant needs our nonce, protocol and port; an address or port of zero is refused; a grant lasts as long as it says from the answer that gave it, and is due for renewal by its expiry; a refused renewal keeps what is mapped until it expires, and a late grant doesn't take it up again |
 | `retries_come_later` | Any time before any expiry | The time computed for the next try of a renewal is later than now, and at the expiry at the latest |
 
-Times are any within 136 years of one origin, to the nanosecond. STUN messages longer than 52 and 72 bytes, PCP answers with more options than fit in 64, and the copying of payloads over 4 bytes are beyond the bounds.
+Times are any within 136 years of one origin, to the nanosecond. STUN messages longer than 52 and 60 bytes, PCP answers with more options than fit in 64, and the copying of payloads over 4 bytes are beyond the bounds.
 
 ## What is stubbed
 

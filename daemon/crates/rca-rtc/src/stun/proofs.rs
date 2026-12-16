@@ -70,6 +70,22 @@ fn mapped_address_of_any_answer() {
     kani::cover!(r.is_none() && ours);
 }
 
+/// Any value of an address attribute up to 21 bytes: only those of the two families, at their
+/// lengths, are addresses, and each of its own family.
+#[kani::proof]
+#[kani::unwind(17)]
+fn xor_address_of_any_value() {
+    let bytes: [u8; 21] = kani::any();
+    let v = any_input(&bytes);
+    let r = xor_address(v, &kani::any());
+    let v4 = v.len() == 8 && v[1] == 1;
+    let v6 = v.len() == 20 && v[1] == 2;
+    assert!(r.map(|a| a.is_ipv4()) == (v4 || v6).then_some(v4));
+    kani::cover!(v4);
+    kani::cover!(v6);
+    kani::cover!(v.len() == 8 && v[1] == 3);
+}
+
 /// Every address and port come back from the attribute that RFC 8489 (14.2) makes of them.
 #[kani::proof]
 #[kani::unwind(17)]
@@ -104,15 +120,15 @@ fn stub_hmac_sha1(key: &[u8], _: &[&[u8]]) -> [u8; 20] {
 }
 const KEY: &[u8] = b"pw";
 
-/// A check of any content up to 72 bytes (five empty attributes before the integrity and the
+/// A check of any content up to 60 bytes (two empty attributes before the integrity and the
 /// fingerprint): accepted only if it is as long as it says, and its last 32 bytes are these
-/// two, with the right values. One with nothing else is accepted.
+/// two, as attributes of their own, with the right values. One with nothing else is accepted.
 #[kani::proof]
 #[kani::unwind(21)]
 #[kani::stub(crc32, stub_crc32)]
 #[kani::stub(hmac_sha1, stub_hmac_sha1)]
 fn verify_of_any_check() {
-    let bytes: [u8; 72] = kani::any();
+    let bytes: [u8; 60] = kani::any();
     let b = any_input(&bytes);
     let (crc, mac): (u32, [u8; 20]) = (kani::any(), kani::any());
     unsafe { MADE = (crc, mac) };
@@ -127,11 +143,19 @@ fn verify_of_any_check() {
         && b[n - 4..] == (crc ^ 0x5354_554e).to_be_bytes();
     if verify(b, KEY) {
         assert!(ends);
+        // Walking the attributes, of which at most 2 come before, leads to the integrity.
+        let mut at = 20;
+        for _ in 0..2 {
+            if at < n - 32 {
+                at += 4 + (usize::from(b[at + 2]) * 256 + usize::from(b[at + 3])).div_ceil(4) * 4;
+            }
+        }
+        assert!(at == n - 32);
         kani::cover!(n == 52);
-        kani::cover!(n == 72);
+        kani::cover!(n == 60);
     } else {
         assert!(!(ends && n == 52));
-        kani::cover!(is_stun(b) && n == 72);
+        kani::cover!(is_stun(b) && n == 60);
         // In an attribute that goes on over them, or after an earlier integrity.
         kani::cover!(ends);
     }

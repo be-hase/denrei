@@ -743,16 +743,36 @@ fn release_keeps_the_rest() {
     std::mem::forget(c);
 }
 
-/// `resend(next)`, for any `next`: refused above what was sent, changing nothing; otherwise
+/// `resend(next)`, for any `next` above what was sent: refused, changing nothing.
+#[kani::proof]
+#[kani::unwind(5)]
+#[kani::stub(Channel::release, stub_release)]
+fn resend_refuses() {
+    let lens = kani::any();
+    let (mut c, kept) = any_channel(kani::any(), lens);
+    let (before, fixed) = (numbers(&c), ids(&c));
+    let next: u64 = kani::any();
+    kani::assume(next > c.send_seq);
+    let r = c.resend(next);
+    assert!(matches!(r, Err(ProtoError::ResumePoint)) && asked().released.is_none());
+    assert!(numbers(&c) == before && same_ids(&c, &fixed));
+    let i: usize = kani::any();
+    if i < c.kept.len() {
+        same(&c.kept[i], &kept[i], lens[i]);
+    }
+    kani::cover!(next == u64::MAX && c.kept.len() == 3);
+    std::mem::forget((c, r));
+}
+
+/// `resend(next)`, for any `next` up to what was sent ([`resend_refuses`] has the others):
 /// it releases the records below `next`, once, and gives a copy of each that is then kept,
 /// in order. The releasing is stubbed, as [`release_keeps_the_rest`] shows what it leaves:
 /// here it leaves the `N` records of another queue, so a copy made before it would show.
 /// `WRAPPED`: they start at the end of the queue's buffer and go on at its start.
 fn resend_copies<const N: usize, const WRAPPED: bool>() {
     let mut c = any_numbers();
-    let only: u8 = kani::any();
     c.kept = VecDeque::with_capacity(1);
-    c.kept.push_back(vec![only]);
+    c.kept.push_back(vec![kani::any()]);
     let kept: [[u8; 3]; KEPT] = kani::any();
     let mut left = VecDeque::with_capacity(KEPT);
     if WRAPPED {
@@ -767,29 +787,19 @@ fn resend_copies<const N: usize, const WRAPPED: bool>() {
     unsafe { LEFT = Some(left) };
     let (before, fixed) = (numbers(&c), ids(&c));
     let next: u64 = kani::any();
-    let r = c.resend(next);
-    match &r {
-        Ok(records) => {
-            assert!(next <= before.0 && c.peer_ack == before.4.max(next));
-            assert!(asked().released == Some(next));
-            assert!(records.len() == N && c.kept.len() == N);
-            for i in 0..N {
-                same(&records[i], &kept[i], LENS[i]);
-                same(&c.kept[i], &kept[i], LENS[i]);
-            }
-            kani::cover!();
-        }
-        Err(e) => {
-            assert!(matches!(e, ProtoError::ResumePoint) && next > before.0);
-            assert!(asked().released.is_none() && numbers(&c) == before);
-            assert!(c.kept[0].len() == 1 && c.kept[0][0] == only);
-            kani::cover!(next == u64::MAX);
-        }
+    kani::assume(next <= c.send_seq);
+    let records = c.resend(next).unwrap();
+    assert!(c.peer_ack == before.4.max(next) && asked().released == Some(next));
+    assert!(records.len() == N && c.kept.len() == N);
+    for i in 0..N {
+        same(&records[i], &kept[i], LENS[i]);
+        same(&c.kept[i], &kept[i], LENS[i]);
     }
+    kani::cover!();
     let after = numbers(&c);
     assert!((after.0, after.1, after.2, after.3) == (before.0, before.1, before.2, before.3));
     assert!(same_ids(&c, &fixed));
-    std::mem::forget((c, r));
+    std::mem::forget((c, records));
 }
 
 #[kani::proof]
@@ -878,8 +888,9 @@ fn r1_respond() {
     let c = any_numbers();
     let n_h: [u8; 32] = kani::any();
     let r = HostResume::respond(&c, r1, n_h);
+    let for_it = shaped && r1[1] == 1 && r1[18..34] == c.channel_id;
+    assert!(r.is_ok() == for_it);
     if let Ok((_, r2)) = &r {
-        assert!(peeked.unwrap().1 == c.channel_id);
         assert!(r2.len() == R2_LEN && r2[0] == 6 && r2[1..33] == n_h);
         assert!(r2[33..41] == c.recv_next.to_be_bytes());
         kani::cover!();

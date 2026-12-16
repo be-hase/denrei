@@ -73,8 +73,8 @@ fn any_mapping() -> Mapping {
     m
 }
 
-/// What holds of a mapping between calls: renewed by its expiry, and NAT-PMP's port and
-/// lifetime aren't zero.
+/// What holds of a mapping between calls: renewed by its expiry, and what NAT-PMP answered
+/// isn't zero.
 fn holds(m: &Mapping) -> bool {
     let times = match m.state {
         State::Mapped {
@@ -83,130 +83,177 @@ fn holds(m: &Mapping) -> bool {
         _ => true,
     };
     times
+        && m.pmp_ip.is_none_or(|ip| !ip.is_unspecified())
         && m.pmp_port
             .is_none_or(|(port, life, _)| port != 0 && life != 0)
 }
 
+/// What an answer of the gateway says.
+enum Reply {
+    /// Nothing about this mapping.
+    Nothing,
+    /// A part of a NAT-PMP mapping.
+    Part,
+    Refusal,
+    /// Version not supported: ask in NAT-PMP.
+    Unsupported,
+    Grant(SocketAddrV4, u32, Instant),
+}
+
+/// [`Reply`] of `d`, written out from RFC 6887 and RFC 6886, and what NAT-PMP has answered
+/// so far with it.
+fn reply(
+    d: &[u8],
+    m: &Mapping,
+    now: Instant,
+) -> (Reply, Option<Ipv4Addr>, Option<(u16, u32, Instant)>) {
+    let half = |i: usize| u16::from(d[i]) * 256 + u16::from(d[i + 1]);
+    let word = |i: usize| u32::from(half(i)) * 65536 + u32::from(half(i + 2));
+    let (mut ip, mut port) = (m.pmp_ip, m.pmp_port);
+    let reply = match (m.proto, d.first()) {
+        (Proto::Pcp, Some(2)) => {
+            let mine = d.len() >= 60 && d[24..36] == m.nonce && d[36] == 17;
+            if d.len() < 24 || d.len() % 4 != 0 || d[1] < 0x80 {
+                Reply::Nothing
+            } else if d[3] == 1 {
+                Reply::Unsupported
+            } else if d[1] != 0x81 || !mine || half(40) != m.internal.port() {
+                Reply::Nothing
+            } else {
+                let v4 = word(44) == 0 && word(48) == 0 && word(52) == 0xffff;
+                let usable = v4 && word(56) != 0 && half(42) != 0 && word(4) != 0;
+                if d[3] == 0 && usable {
+                    let ip = Ipv4Addr::new(d[56], d[57], d[58], d[59]);
+                    Reply::Grant(SocketAddrV4::new(ip, half(42)), word(4), now)
+                } else {
+                    Reply::Refusal
+                }
+            }
+        }
+        (Proto::Pcp, Some(0)) if d.len() >= 8 && half(2) == 1 && matches!(d[1], 0 | 128 | 129) => {
+            Reply::Unsupported
+        }
+        (Proto::NatPmp, Some(0)) if d.len() >= 12 && d[1] == 128 => {
+            if half(2) == 0 && word(8) != 0 {
+                ip = Some(Ipv4Addr::new(d[8], d[9], d[10], d[11]));
+                Reply::Part
+            } else if ip.is_some() {
+                // A renewal keeps the address it had.
+                Reply::Nothing
+            } else {
+                Reply::Refusal
+            }
+        }
+        (Proto::NatPmp, Some(0))
+            if d.len() >= 16 && d[1] == 129 && half(8) == m.internal.port() =>
+        {
+            if half(2) == 0 && half(10) != 0 && word(12) != 0 {
+                port = Some((half(10), word(12), now));
+                Reply::Part
+            } else {
+                Reply::Refusal
+            }
+        }
+        _ => Reply::Nothing,
+    };
+    // NAT-PMP's two answers together are the grant, from when the port was granted.
+    match (reply, ip, port) {
+        (Reply::Part, Some(to), Some((p, life, at))) => {
+            (Reply::Grant(SocketAddrV4::new(to, p), life, at), ip, port)
+        }
+        (r, ..) => (r, ip, port),
+    }
+}
+
 /// Any datagram up to 64 bytes (a PCP answer has 60), from any IPv4 address, on any socket,
-/// whatever state the mapping is in and at any time.
+/// whatever state the mapping is in and at any time: the outcome and the mapping after it
+/// are exactly those worked out here, but for when it is renewed, of which only the bounds
+/// are.
 #[kani::proof]
 #[kani::unwind(17)]
 fn any_answer() {
     let mut m = any_mapping();
-    let (state, proto, refused) = (m.state.clone(), m.proto, m.refused);
     let before = changing(&m);
     let (nonce, internal) = (m.nonce, m.internal);
-    let (pmp_ip, pmp_port) = (m.pmp_ip, m.pmp_port);
     let bytes: [u8; 64] = kani::any();
     let len: usize = kani::any();
     kani::assume(len <= 64);
     let d = &bytes[..len];
     let (sock, from, now) = (kani::any(), SocketAddr::V4(any_v4()), any_instant());
-    let ours = sock == m.sock && from == m.gateway;
+    let ours = sock == m.sock && from == m.gateway && m.state != State::Failed;
+    let (reply, pmp_ip, pmp_port) = if ours {
+        reply(d, &m, now)
+    } else {
+        (Reply::Nothing, m.pmp_ip, m.pmp_port)
+    };
     let outcome = m.input(sock, from, d, now);
     assert!(holds(&m) && m.nonce == nonce && m.internal == internal);
-    if m.proto != proto {
-        // NAT-PMP is turned to only while PCP is being asked, by an answer that says
-        // version not supported, in either protocol's form.
-        assert!(proto == Proto::Pcp && matches!(state, State::Asking { .. }));
-        let pcp = d[0] == 2 && len >= 24 && d[1] >= 0x80 && d[3] == 1;
-        let pmp = d[0] == 0 && len >= 8 && matches!(d[1], 0 | 128 | 129) && d[2..4] == [0, 1];
-        assert!(outcome == Outcome::Partial && (pcp || pmp));
-        kani::cover!(pcp);
-        kani::cover!(pmp);
-    }
-    // Nothing from elsewhere, for another protocol, or after giving up, changes anything.
-    if !ours || state == State::Failed || len == 0 || (d[0] == 2 && proto == Proto::NatPmp) {
-        assert!(outcome == Outcome::Ignored && changing(&m) == before);
-    }
-    match outcome {
-        Outcome::Ignored => {
-            assert!(m.state == state && m.proto == proto);
-            assert!(m.granted == before.3 && m.refused == refused);
-            kani::cover!(!ours);
-            kani::cover!(ours && len == 60 && d[0] == 2);
-            // A late grant, after a refusal.
-            kani::cover!(refused && pmp_ip.is_some() && m.pmp_port != pmp_port);
-            kani::cover!(ours && refused && len == 60 && d[..4] == [2, 0x81, 0, 0]);
+
+    let (mut state, mut proto, asked, mut granted, mut refused, ..) = before;
+    let mapped = matches!(state, State::Mapped { .. });
+    let expected = match reply {
+        Reply::Nothing => Outcome::Ignored,
+        Reply::Part => Outcome::Partial,
+        Reply::Unsupported => {
+            if matches!(state, State::Asking { .. }) {
+                proto = Proto::NatPmp;
+                state = State::Asking { sent: 0, next: now };
+                kani::cover!(d[0] == 2);
+                kani::cover!(d[0] == 0);
+            }
+            Outcome::Partial
         }
-        Outcome::Partial => {
-            assert!(ours && m.granted == before.3 && m.refused == refused);
-            // A mapping that holds isn't asked for again before its time.
-            assert!(m.state == state || matches!(state, State::Asking { .. }));
-            kani::cover!(proto == Proto::Pcp && m.proto == Proto::NatPmp);
-            kani::cover!(proto == Proto::NatPmp && m.pmp_port.is_some());
-        }
-        Outcome::Failed => {
-            assert!(ours);
-            match (&state, &m.state) {
-                // A refused renewal keeps what is mapped until it expires.
-                (
-                    State::Mapped {
-                        external, expires, ..
-                    },
-                    State::Mapped {
-                        external: still,
-                        renew_at,
-                        expires: until,
-                    },
-                ) => {
-                    assert!(still == external && until == expires && renew_at == until);
-                    assert!(m.refused);
+        Reply::Refusal => {
+            // What is mapped holds until it expires, and isn't asked for again.
+            state = match state {
+                State::Mapped {
+                    external, expires, ..
+                } => {
+                    refused = true;
                     kani::cover!(d[0] == 2);
                     kani::cover!(d[0] == 0);
+                    State::Mapped {
+                        external,
+                        renew_at: expires,
+                        expires,
+                    }
                 }
-                // Only a NAT-PMP grant that has lapsed already ends a mapping.
-                (State::Mapped { .. }, after) => {
-                    let (_, life, at) = m.pmp_port.unwrap();
-                    assert!(*after == State::Failed && d[0] == 0 && !refused);
-                    assert!(at + Duration::from_secs(life.into()) <= now);
-                }
-                (_, after) => {
-                    assert!(*after == State::Failed);
-                    kani::cover!();
-                }
-            }
+                _ => State::Failed,
+            };
+            Outcome::Failed
         }
-        Outcome::Mapped(external) => {
-            assert!(ours && !refused && external.port() != 0);
-            assert!(m.external() == Some(external) && m.granted == Some(external));
-            if d[0] == 2 {
-                assert!(proto == Proto::Pcp);
-                // The answer to our own request: its nonce, protocol and port.
-                assert!(len >= 60 && d[1] == 0x81 && d[3] == 0);
-                assert!(d[24..36] == nonce && d[36] == 17);
-                assert!(d[40..42] == internal.port().to_be_bytes());
-                assert!(d[42..44] == external.port().to_be_bytes());
-                assert!(d[44..54] == [0; 10] && d[54..56] == [255; 2]);
-                assert!(d[56..60] == external.ip().octets());
-                kani::cover!(len == 60);
+        Reply::Grant(..) if refused => {
+            kani::cover!(d[0] == 2);
+            kani::cover!(d[0] == 0);
+            Outcome::Ignored
+        }
+        Reply::Grant(external, life, at) => {
+            granted = Some(external);
+            let expires = at + Duration::from_secs(life.into());
+            // A first grant under a minute isn't used, nor one that has lapsed.
+            if (!mapped && life < 60) || expires <= now {
+                state = State::Failed;
+                kani::cover!(life >= 60);
+                Outcome::Failed
             } else {
-                assert!(d[0] == 0 && proto == Proto::NatPmp);
-                assert!(m.pmp_ip == Some(*external.ip()));
-                kani::cover!(len == 12);
-                kani::cover!(len == 16);
+                let State::Mapped { renew_at, .. } = m.state else {
+                    unreachable!()
+                };
+                assert!(at < renew_at && renew_at <= expires);
+                state = State::Mapped {
+                    external,
+                    renew_at,
+                    expires,
+                };
+                kani::cover!(d[0] == 2 && len == 60);
+                kani::cover!(d[0] == 0 && len == 12);
+                kani::cover!(d[0] == 0 && len == 16 && mapped);
+                Outcome::Mapped(external)
             }
-            let State::Mapped {
-                renew_at, expires, ..
-            } = m.state
-            else {
-                unreachable!()
-            };
-            assert!(now < expires && renew_at <= expires);
-            // The lifetime granted counts from the answer that granted it.
-            let word = |i: usize| u32::from_be_bytes(*d[i..].first_chunk().unwrap());
-            let (life, at) = match (d[0], len) {
-                (2, _) => (word(4), now),
-                (_, l) if l >= 16 && d[1] == 129 => (word(12), now),
-                _ => {
-                    let (port, life, at) = pmp_port.unwrap();
-                    assert!(port == external.port());
-                    (life, at)
-                }
-            };
-            assert!(expires == at + Duration::from_secs(life.into()));
         }
-    }
+    };
+    assert!(outcome == expected);
+    assert!(changing(&m) == (state, proto, asked, granted, refused, pmp_ip, pmp_port));
 }
 
 /// A renewal goes again later than now, and by the expiry.
