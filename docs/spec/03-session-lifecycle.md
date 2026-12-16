@@ -133,7 +133,7 @@ The agents keep running during a daemon restart. Hooks that run while the daemon
 | `singleDecision` | An approval is decided once, even if both a device and the PC answer |
 | `promptsNotDuplicated` | No instruction is queued or delivered twice |
 | `queueCurrentEpoch` | Queued instructions exist only while rc is on and belong to the current epoch |
-| `noQueuedAfterStop` | After a stop, no instruction sent before it is still queued: by channel order, and for the stopping device's own instructions also by its send time, however they arrived |
+| `noQueuedAfterStop` | After a stop, no instruction sent before it is still queued: by channel order, and for the stopping device's own instructions also by its send time, however they arrived, while the stop's window lasts (a reply with the same send time as the stop is not before it) |
 | `revokedLeavesNothingQueued` | A revoked device has no queued instructions and no starting launches |
 | `unsyncedInert` | An unsynced session has no queued instructions, no approvals open on devices and no pending stop request |
 | `closedSessionsInert` | A closed session runs nothing (a stopping session only waits to stop) |
