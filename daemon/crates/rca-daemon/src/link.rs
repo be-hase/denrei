@@ -1204,6 +1204,11 @@ impl ClientIo for ChannelIo {
         self.member.as_ref().map(|_| self.resumed.subscribe())
     }
 
+    async fn idle(&mut self) -> anyhow::Result<()> {
+        while let Step::Progress = self.step().await? {}
+        Ok(())
+    }
+
     async fn recv(&mut self) -> anyhow::Result<Option<String>> {
         loop {
             if let Some(msg) = self.inbox.pop_front() {
@@ -1280,9 +1285,9 @@ fn too_large(r: &rca_proto::CommandResult) -> rca_proto::CommandResult {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use crate::engine::HookCall;
+    use crate::engine::{HookCall, HookReply};
     use crate::push::tests::{Device, Fixture};
     use rca_proto::Agent;
     use rca_proto::handshake::{DeviceAuth, DeviceHandshake, DeviceResume};
@@ -1453,7 +1458,7 @@ mod tests {
         hook(fx, "PostToolUse", read);
     }
 
-    async fn until(what: &str, f: impl Fn() -> bool) {
+    pub(crate) async fn until(what: &str, f: impl Fn() -> bool) {
         let by = Instant::now() + WAIT;
         while !f() {
             assert!(Instant::now() < by, "waited too long for {what}");
@@ -1774,6 +1779,288 @@ mod tests {
         assert!(matches!(new_released.try_recv(), Err(Closed)));
         assert!(new_out_rx.try_recv().is_err(), "no r4");
         assert_eq!(channels.counts(), (1, 1), "kept, waiting");
+    }
+
+    /// Launch locations in an empty directory, for one test at a time: the reads of an
+    /// agent's history are held back for the whole process.
+    async fn no_history(fx: &Fixture) -> (tempfile::TempDir, tokio::sync::MutexGuard<'static, ()>) {
+        static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        let one = ONE.lock().await;
+        let tmp = tempfile::tempdir().unwrap();
+        lock(&fx.engine).set_launch_locations(crate::launch::Locations {
+            home: tmp.path().into(),
+            claude: tmp.path().join("claude"),
+            codex: tmp.path().join("codex"),
+        });
+        (tmp, one)
+    }
+
+    fn command(id: &str, op: Value) -> Value {
+        let mut c = json!({"t": "cmd", "command_id": id, "sent_at": crate::util::now_ms()});
+        c.as_object_mut()
+            .unwrap()
+            .extend(op.as_object().unwrap().clone());
+        c
+    }
+
+    /// While a command waits for what it reads, the channel goes on: records are
+    /// acknowledged, events go out, and a resumption is taken up. The results come in the
+    /// commands' order.
+    #[tokio::test]
+    async fn a_channel_goes_on_while_a_command_reads() {
+        let fx = Fixture::new().await;
+        let _one = no_history(&fx).await;
+        let ctx = ctx(&fx);
+        let mut phone = Phone::connect(&ctx, fx.pair("phone")).await;
+        assert_eq!(phone.message().await["t"], "caught_up");
+        rc_on(&fx, &mut phone).await;
+        for (n, slow) in [
+            json!({"op": "launch.candidates", "agent": "claude"}),
+            json!({"op": "vocab.get", "path": "/nowhere"}),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let held = crate::control::HeldReads::new("history:claude").await;
+            phone.send(&command("slow", slow)).await;
+            phone
+                .send(&command(
+                    "next",
+                    json!({"op": "app.state", "foreground": true}),
+                ))
+                .await;
+            until("the command to read", || held.waiting()).await;
+            // Acknowledged, with nothing else to send.
+            while phone.channel.peer_ack() < phone.channel.next_seq() {
+                let f = phone.conn.frame().await.expect("a record");
+                assert_eq!(phone.channel.open(&f).unwrap().as_deref(), Some(&b""[..]));
+            }
+            assert!(held.waiting());
+            // An event goes out.
+            tool_use(&fx, 10 * n as u32 + 1);
+            assert_eq!(phone.message().await["t"], "event");
+            // The channel moves to another connection, and goes on there.
+            phone.resume(&ctx).await.unwrap();
+            assert_eq!(ctx.channels.counts(), (1, 0));
+            tool_use(&fx, 10 * n as u32 + 2);
+            assert_eq!(phone.message().await["t"], "event");
+            assert!(held.waiting(), "the command still reads");
+            drop(held);
+            let mut results = Vec::new();
+            while results.len() < 2 {
+                let m = phone.message().await;
+                assert_eq!(m["t"], "result", "{m}");
+                results.push(m["command_id"].as_str().unwrap().to_owned());
+            }
+            assert_eq!(results, ["slow", "next"]);
+        }
+    }
+
+    /// A resumption is taken up while a command reads for longer than a resumption may take.
+    #[tokio::test]
+    async fn a_resumption_does_not_wait_for_a_command_that_reads() {
+        let fx = Fixture::new().await;
+        let _one = no_history(&fx).await;
+        let ctx = ctx(&fx);
+        let mut phone = Phone::connect(&ctx, fx.pair("phone")).await;
+        assert_eq!(phone.message().await["t"], "caught_up");
+        let held = crate::control::HeldReads::new("history:codex").await;
+        let slow = json!({"op": "launch.candidates", "agent": "codex"});
+        phone.send(&command("slow", slow)).await;
+        until("the command to read", || held.waiting()).await;
+        phone.resume(&ctx).await.unwrap();
+        assert!(held.waiting(), "the command still reads");
+        drop(held);
+        assert_eq!(phone.message().await["command_id"], "slow");
+    }
+
+    /// An open approval of a file edit in `session`, and the allow of it.
+    pub(crate) fn edit_approval(
+        fx: &Fixture,
+        dir: &std::path::Path,
+        session: &str,
+    ) -> (HookReply, Value) {
+        let sid = format!("claude:{session}");
+        for (event, extra) in [
+            (
+                "UserPromptExpansion",
+                json!({"command_name": "rca:on", "prompt": "/rca:on"}),
+            ),
+            ("UserPromptSubmit", json!({"prompt": "/rca:on"})),
+        ] {
+            let mut extra = extra;
+            extra["session_id"] = json!(session);
+            hook(fx, event, extra);
+        }
+        let tool_input = json!({"file_path": dir.join("new.txt"), "content": "x"});
+        let reply = lock(&fx.engine).hook(HookCall {
+            agent: Agent::Claude,
+            event: "PermissionRequest".into(),
+            base: Some(crate::diff::edit_base("Write", &tool_input, None)),
+            input: json!({"session_id": session, "cwd": dir, "prompt_id": "p0",
+                "permission_mode": "default", "tool_name": "Write", "tool_input": tool_input}),
+            diff: None,
+            diff_token: None,
+            sandbox: None,
+            transcript: None,
+            turn_gen: None,
+            arrival: None,
+        });
+        assert!(matches!(reply, HookReply::PermWait(_)));
+        let asked = lock(&fx.engine)
+            .events_page(&sid, 0)
+            .into_iter()
+            .map(|e| serde_json::to_value(e).unwrap())
+            .find(|e| e["kind"] == "approval.requested")
+            .unwrap();
+        let allow = json!({"op": "approval.decide", "s": sid, "n": asked["n"],
+            "decision": "allow", "digest": asked["digest"]});
+        (reply, command("allow", allow))
+    }
+
+    /// How the approval in `session` was resolved, if it was.
+    pub(crate) fn resolved(fx: &Fixture, session: &str) -> Option<Value> {
+        lock(&fx.engine)
+            .events_page(&format!("claude:{session}"), 0)
+            .into_iter()
+            .map(|e| serde_json::to_value(e).unwrap())
+            .find(|e| e["kind"] == "approval.resolved")
+    }
+
+    /// A device revoked while its allow's files are checked: the allow isn't run, whether
+    /// or not its channel was ended already.
+    #[tokio::test]
+    async fn an_allow_of_a_device_revoked_during_its_check_is_not_run() {
+        for ended in [false, true] {
+            let fx = Fixture::new().await;
+            let tmp = tempfile::tempdir().unwrap();
+            let ctx = ctx(&fx);
+            let clients = Arc::strong_count(&fx.engine);
+            let mut phone = Phone::connect(&ctx, fx.pair("phone")).await;
+            // The approval stays open for this one.
+            fx.pair("tablet");
+            let session = format!("revoked-{ended}");
+            let (_wait, allow) = edit_approval(&fx, tmp.path(), &session);
+            let held =
+                crate::control::HeldReads::new(&format!("base:claude:{session}:{}", allow["n"]))
+                    .await;
+            phone.send(&allow).await;
+            until("the check to start", || held.waiting()).await;
+            {
+                let mut e = lock(&fx.engine);
+                e.revoke_device("phone").unwrap();
+                if ended {
+                    ctx.channels.end_device(&phone.d.rec.id);
+                }
+            }
+            drop(held);
+            while phone.conn.frame().await.is_some() {}
+            until("the channel's task to end", || {
+                Arc::strong_count(&fx.engine) == clients
+            })
+            .await;
+            assert_eq!(resolved(&fx, &session), None);
+        }
+    }
+
+    /// A command taken in runs although its channel ends while it reads.
+    #[tokio::test]
+    async fn a_command_runs_although_its_channel_ends_meanwhile() {
+        let fx = Fixture::new().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = ctx(&fx);
+        let mut phone = Phone::connect(&ctx, fx.pair("phone")).await;
+        let (_wait, allow) = edit_approval(&fx, tmp.path(), "ended");
+        let held =
+            crate::control::HeldReads::new(&format!("base:claude:ended:{}", allow["n"])).await;
+        phone.send(&allow).await;
+        until("the check to start", || held.waiting()).await;
+        ctx.channels.end_all();
+        // The connection is let go at once.
+        while phone.conn.frame().await.is_some() {}
+        assert!(held.waiting());
+        assert_eq!(resolved(&fx, "ended"), None);
+        drop(held);
+        until("the command to run", || resolved(&fx, "ended").is_some()).await;
+    }
+
+    /// What a device sends while a command reads waits in the channel, up to 8 MiB: past
+    /// that the channel ends.
+    #[tokio::test]
+    async fn messages_waiting_for_a_command_are_bounded() {
+        let fx = Fixture::new().await;
+        let _one = no_history(&fx).await;
+        let ctx = ctx(&fx);
+        let mut phone = Phone::connect(&ctx, fx.pair("phone")).await;
+        assert_eq!(phone.message().await["t"], "caught_up");
+        let held = crate::control::HeldReads::new("history:codex").await;
+        let slow = json!({"op": "launch.candidates", "agent": "codex"});
+        phone.send(&command("slow", slow)).await;
+        until("the command to read", || held.waiting()).await;
+        let text = "x".repeat(200 * 1024);
+        let next = command(
+            "next",
+            json!({"op": "prompt.send", "s": "claude:none", "text": text}),
+        );
+        let next = serde_json::to_vec(&next).unwrap();
+        let mut sent = 0;
+        'sending: loop {
+            while !phone.channel.fits(next.len()) {
+                let Some(f) = phone.conn.frame().await else {
+                    break 'sending;
+                };
+                phone.channel.open(&f).unwrap();
+            }
+            let record = phone.channel.seal(&next).unwrap();
+            if phone.conn.tx.send(record).await.is_err() {
+                break;
+            }
+            sent += next.len();
+            assert!(sent < 2 * WINDOW + PEER_QUEUE * next.len(), "never ended");
+        }
+        assert!(sent > WINDOW, "ended after {sent} bytes");
+        assert_eq!(ctx.channels.counts(), (0, 0));
+    }
+
+    /// An upload's check goes on to its end although the channel ends meanwhile.
+    #[tokio::test]
+    async fn an_upload_is_ended_although_its_channel_ends_meanwhile() {
+        let fx = Fixture::new().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = crate::attach::ensure_dir(&tmp.path().join("attachments")).unwrap();
+        lock(&fx.engine).set_attachments_dir(dir);
+        let ctx = ctx(&fx);
+        let mut phone = Phone::connect(&ctx, fx.pair("phone")).await;
+        assert_eq!(phone.message().await["t"], "caught_up");
+        let image = crate::attach::tests::png(8, 8, false);
+        let begin = json!({"op": "attach.begin", "mime": "image/png", "bytes": image.len(),
+            "sha256": crate::attach::sha256_hex(&image)});
+        phone.send(&command("begin", begin)).await;
+        let id = phone.message().await["data"]["attachment_id"].clone();
+        let data = data_encoding::BASE64.encode(&image);
+        let chunk = json!({"op": "attach.chunk", "attachment_id": id, "offset": 0, "data": data});
+        phone.send(&command("chunk", chunk)).await;
+        let r = phone.message().await;
+        assert_eq!(r["ok"], true, "{r}");
+        let held = crate::control::hold_image_work().await;
+        let end = command("end", json!({"op": "attach.end", "attachment_id": id}));
+        phone.send(&end).await;
+        let device = phone.d.rec.id.clone();
+        let cmd: rca_proto::Command = serde_json::from_value(end).unwrap();
+        // Another end of it is refused while the first runs.
+        let ended = || match lock(&fx.engine).attach_end_plan(&device, &cmd) {
+            Ok(_) => panic!("the end isn't running"),
+            Err(r) => r,
+        };
+        while phone.channel.peer_ack() < phone.channel.next_seq() {
+            let f = phone.conn.frame().await.expect("a record");
+            phone.channel.open(&f).unwrap();
+        }
+        assert!(!ended().ok);
+        ctx.channels.end_all();
+        while phone.conn.frame().await.is_some() {}
+        drop(held);
+        until("the upload to end", || ended().ok).await;
     }
 
     #[tokio::test]

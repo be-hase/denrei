@@ -575,6 +575,39 @@ async fn bounded_read<T: Send + 'static>(
     tokio::time::timeout_at(deadline, work).await.ok()?.ok()
 }
 
+/// Keeps image work waiting while held.
+#[cfg(test)]
+pub(crate) async fn hold_image_work() -> tokio::sync::OwnedSemaphorePermit {
+    IMAGE_SLOTS.clone().acquire_many_owned(2).await.unwrap()
+}
+
+/// Keeps the reads of `key` waiting while it is held, as a slow one before them would.
+#[cfg(test)]
+pub(crate) struct HeldReads {
+    key: Arc<tokio::sync::Mutex<()>>,
+    _held: tokio::sync::OwnedMutexGuard<()>,
+}
+
+#[cfg(test)]
+impl HeldReads {
+    pub(crate) async fn new(key: &str) -> Self {
+        let key = {
+            let mut keys = READ_KEYS.lock().unwrap_or_else(|e| e.into_inner());
+            keys.entry(key.to_owned()).or_default().clone()
+        };
+        Self {
+            _held: key.clone().lock_owned().await,
+            key,
+        }
+    }
+
+    /// Whether a read waits for it.
+    pub(crate) fn waiting(&self) -> bool {
+        // Held here twice, and by the table.
+        Arc::strong_count(&self.key) > 3
+    }
+}
+
 /// Codex: reads the sandbox from the rollout at `path`, off the engine lock and bounded in
 /// time (a read that doesn't finish, or can't start, counts as unverified).
 async fn read_sandbox(path: Option<String>) -> Option<SandboxReading> {
@@ -1350,6 +1383,13 @@ fn cli(engine: &SharedEngine, services: &Services, cmd: &str, args: &Value) -> L
 pub trait ClientIo: Send {
     /// The next message, or `None` when the client went away. Must be cancel-safe.
     fn recv(&mut self) -> impl std::future::Future<Output = anyhow::Result<Option<String>>> + Send;
+    /// Keeps the client's channel going while no message is taken from it: what it sends is
+    /// taken in and acknowledged, up to the channel's limit, and kept for `recv`. Resolves
+    /// only once the channel is over. Must be cancel-safe. A local client's socket is just
+    /// not read meanwhile.
+    fn idle(&mut self) -> impl std::future::Future<Output = anyhow::Result<()>> + Send {
+        std::future::pending()
+    }
     fn send(
         &mut self,
         msg: &ServerMessage,
@@ -1790,6 +1830,133 @@ async fn send_sealed_results<I: ClientIo>(
     Ok(())
 }
 
+/// What a command needs before it can be answered, made without the engine lock.
+enum Prepared {
+    /// An `is_offlock_command`, run: its result.
+    Result(CommandResult),
+    /// What the engine is handed with the command.
+    Reads {
+        check: Option<BaseCheck>,
+        launch: Option<crate::launch::Reads>,
+    },
+}
+
+/// A command taken in whose slow part runs. A client has one at a time: the next is taken
+/// from its channel once this one was answered.
+struct Running {
+    cmd: rca_proto::Command,
+    /// When it was taken from the channel, in ms.
+    received: i64,
+    slow: std::pin::Pin<Box<dyn std::future::Future<Output = Prepared> + Send>>,
+}
+
+impl Running {
+    fn new(engine: &SharedEngine, client: &Client, cmd: rca_proto::Command) -> Self {
+        let received = crate::launch::now_ms();
+        let offlock = is_offlock_command(&cmd.op)
+            && !too_long(&cmd.command_id)
+            && !cmd.id.as_deref().is_some_and(too_long);
+        let (engine, work) = (engine.clone(), cmd.clone());
+        let slow: std::pin::Pin<Box<dyn std::future::Future<Output = Prepared> + Send>> = if offlock
+        {
+            let owner = client
+                .paired_id
+                .clone()
+                .unwrap_or_else(|| format!("local:{}", client.name));
+            // Started now, and run to the end even if this connection goes: the upload's
+            // record is taken while it runs.
+            let task = tokio::spawn(offlock_command(engine, owner, work));
+            let command_id = cmd.command_id.clone();
+            Box::pin(async move {
+                Prepared::Result(task.await.unwrap_or_else(|_| {
+                    let text = "the rca daemon couldn't finish the command";
+                    CommandResult::err(&command_id, "storage", text)
+                }))
+            })
+        } else {
+            let local = client.paired_id.is_none();
+            Box::pin(async move {
+                let check = base_check(&engine, &work).await;
+                // A local client's launch command that will be refused reads nothing.
+                let refused =
+                    local && is_launch_command(&work.op) && !lock(&engine).local_launches_allowed();
+                let launch = if refused {
+                    None
+                } else {
+                    launch_reads(&engine, &work).await
+                };
+                Prepared::Reads { check, launch }
+            })
+        };
+        Self {
+            cmd,
+            received,
+            slow,
+        }
+    }
+}
+
+/// Answers `cmd` once its slow part is done: runs it, unless that was all of it. A device
+/// revoked meanwhile gets no answer, and its command isn't run.
+fn answer(
+    engine: &SharedEngine,
+    client: &mut Client,
+    channel: u64,
+    cmd: &rca_proto::Command,
+    (received, clock_offset): (i64, i64),
+    prepared: Prepared,
+) -> anyhow::Result<CommandResult> {
+    let mut e = lock(engine);
+    if !client.authorized(&e) {
+        bail!("the device was revoked");
+    }
+    let (check, launch) = match prepared {
+        Prepared::Result(mut r) => {
+            r.id = cmd.id.clone();
+            return Ok(r);
+        }
+        Prepared::Reads { check, launch } => (check, launch),
+    };
+    e.set_base_check(check);
+    e.set_launch_reads(launch);
+    e.set_command_clock(Some((received, clock_offset)));
+    let result = if cmd.id.as_deref().is_some_and(too_long) {
+        // Too long to echo back in a result that must fit one record.
+        CommandResult::err("", "bad_request", "command ids are at most 64 characters")
+    } else if too_long(&cmd.command_id) {
+        CommandResult {
+            id: cmd.id.clone(),
+            ..CommandResult::err("", "bad_request", "command ids are at most 64 characters")
+        }
+    } else if let (rca_proto::CommandOp::AppState { foreground }, Some(_)) =
+        (&cmd.op, &client.paired_id)
+    {
+        // About this paired device's channel only: nothing to store or run again.
+        e.channel_foreground(channel, *foreground);
+        CommandResult {
+            id: cmd.id.clone(),
+            ..CommandResult::ok(&cmd.command_id, None)
+        }
+    } else if let Some(id) = &client.paired_id {
+        e.device_command(&client.name, id, cmd)
+    } else if is_launch_command(&cmd.op) && !e.local_launches_allowed() {
+        // Launches are a paired device's to ask for.
+        CommandResult {
+            id: cmd.id.clone(),
+            ..CommandResult::err(
+                &cmd.command_id,
+                "not_allowed",
+                "launch commands come from paired devices (local clients need \
+                 [launch] dev_local_clients = true)",
+            )
+        }
+    } else {
+        e.command(&client.name, cmd)
+    };
+    e.set_command_clock(None);
+    Ok(result)
+}
+
 /// Runs the application protocol for one client: `hello`, the welcome and backlog, then
 /// live events and commands (docs/spec/05-protocol.md#application-messages).
 pub async fn serve_client<I: ClientIo>(
@@ -1797,7 +1964,6 @@ pub async fn serve_client<I: ClientIo>(
     mut client: Client,
     mut io: I,
 ) -> anyhow::Result<()> {
-    let device = client.name.clone();
     let Some(first) = timeout(Duration::from_secs(30), io.recv())
         .await
         .context("no hello")??
@@ -1815,7 +1981,7 @@ pub async fn serve_client<I: ClientIo>(
         0
     };
     let channel = lock(&engine).channel_opened(client.paired_id.as_deref());
-    let _guard = ClientGuard(engine.clone(), channel);
+    let guard = ClientGuard(engine.clone(), channel);
     io.opened(channel);
     let mut host_rx;
     // The host details this channel has: only changes are sent.
@@ -1883,171 +2049,142 @@ pub async fn serve_client<I: ClientIo>(
         tokio::time::Instant::now() + ADDRESS_OFFER_AGAIN,
         ADDRESS_OFFER_AGAIN,
     );
-    loop {
-        tokio::select! {
-            Some(Ok(())) = async {
-                match resumptions.as_mut() {
-                    Some(r) => Some(r.changed().await),
-                    None => std::future::pending().await,
-                }
-            } => {
-                send_sealed_results(&engine, &mut client, &mut io, &results).await?;
-            }
-            Ok(()) = more_results.changed() => {
-                send_sealed_results(&engine, &mut client, &mut io, &results).await?;
-            }
-            _ = offer_again.tick(), if client.paired_id.is_some() => {
-                let update = {
-                    let mut e = lock(&engine);
-                    if !client.authorized(&e) {
-                        bail!("the device was revoked");
+    // The command whose slow part runs. The channel goes on meanwhile: records are taken in
+    // and acknowledged, events go out, and a resumption is taken up.
+    let mut running: Option<Running> = None;
+    let ended: anyhow::Result<()> = async {
+        loop {
+            let busy = running.is_some();
+            tokio::select! {
+                Some(Ok(())) = async {
+                    match resumptions.as_mut() {
+                        Some(r) => Some(r.changed().await),
+                        None => std::future::pending().await,
                     }
-                    let id = client.paired_id.clone().unwrap_or_default();
-                    match e.host_address_state(&id) {
-                        Some((acked, current)) if acked < current => {
-                            e.host_address_with_key(&id, crate::util::now_secs())
-                        }
-                        _ => None,
-                    }
-                };
-                if let Some((push, key)) = update {
-                    sent_host = (Some(key.clone()), Some(push.clone()));
-                    // With its key, as every message that carries the address.
-                    let update = host_update(Some(key), Some(push));
-                    io.send(&ServerMessage::Host(update)).await?;
+                } => {
+                    send_sealed_results(&engine, &mut client, &mut io, &results).await?;
                 }
-            }
-            Ok(()) = host_rx.changed(), if client.paired_id.is_some() => {
-                let update = {
-                    let mut e = lock(&engine);
-                    if !client.authorized(&e) {
-                        bail!("the device was revoked");
-                    }
-                    let id = client.paired_id.clone().unwrap_or_default();
-                    let now = host_details(&mut e, &id);
-                    let push = now.1.clone().filter(|a| Some(a) != sent_host.1.as_ref());
-                    // A new address always comes with its key, changed or not.
-                    let discovery_key = if push.is_some() {
-                        now.0.clone()
-                    } else {
-                        now.0.clone().filter(|k| Some(k) != sent_host.0.as_ref())
-                    };
-                    sent_host = now;
-                    host_update(discovery_key, push)
-                };
-                if update.discovery_key.is_some() || update.push.is_some() {
-                    io.send(&ServerMessage::Host(update)).await?;
+                Ok(()) = more_results.changed() => {
+                    send_sealed_results(&engine, &mut client, &mut io, &results).await?;
                 }
-            }
-            ev = rx.recv() => {
-                if !forward(ev, &engine, &mut client, &mut io, &mut cursors).await? {
-                    return Ok(());
-                }
-            }
-            line = io.recv() => {
-                let Some(line) = line? else { return Ok(()) };
-                if line.trim().is_empty() {
-                    continue;
-                }
-                let received = crate::launch::now_ms();
-                let reply = match serde_json::from_str::<ClientMessage>(&line) {
-                    Ok(ClientMessage::Cmd(cmd))
-                        if is_offlock_command(&cmd.op)
-                            && !too_long(&cmd.command_id)
-                            && !cmd.id.as_deref().is_some_and(too_long) =>
-                    {
-                        if !client.authorized(&lock(&engine)) {
-                            bail!("the device was revoked");
-                        }
-                        let owner = client
-                            .paired_id
-                            .clone()
-                            .unwrap_or_else(|| format!("local:{device}"));
-                        // Run to the end even if this connection goes: the upload's record is
-                        // taken while it runs.
-                        let task = offlock_command(engine.clone(), owner, cmd.clone());
-                        let mut r = tokio::spawn(task).await.unwrap_or_else(|_| {
-                            let text = "the rca daemon couldn't finish the command";
-                            rca_proto::CommandResult::err(&cmd.command_id, "storage", text)
-                        });
-                        r.id = cmd.id.clone();
-                        r
-                    }
-                    Ok(ClientMessage::Cmd(cmd)) => {
-                        let check = base_check(&engine, &cmd).await;
-                        // A local client's launch command that will be refused reads nothing.
-                        let refused = client.paired_id.is_none()
-                            && is_launch_command(&cmd.op)
-                            && !lock(&engine).local_launches_allowed();
-                        let reads = if refused {
-                            None
-                        } else {
-                            launch_reads(&engine, &cmd).await
-                        };
+                _ = offer_again.tick(), if client.paired_id.is_some() => {
+                    let update = {
                         let mut e = lock(&engine);
                         if !client.authorized(&e) {
                             bail!("the device was revoked");
                         }
-                        e.set_base_check(check);
-                        e.set_launch_reads(reads);
-                        e.set_command_clock(Some((received, clock_offset)));
-                        let result = if cmd.id.as_deref().is_some_and(too_long) {
-                            // Too long to echo back in a result that must fit one record.
-                            CommandResult::err("", "bad_request", "command ids are at most 64 characters")
-                        } else if too_long(&cmd.command_id) {
-                            CommandResult {
-                                id: cmd.id.clone(),
-                                ..CommandResult::err("", "bad_request", "command ids are at most 64 characters")
+                        let id = client.paired_id.clone().unwrap_or_default();
+                        match e.host_address_state(&id) {
+                            Some((acked, current)) if acked < current => {
+                                e.host_address_with_key(&id, crate::util::now_secs())
                             }
-                        } else if let (rca_proto::CommandOp::AppState { foreground }, Some(_)) =
-                            (&cmd.op, &client.paired_id)
-                        {
-                            // About this paired device's channel only: nothing to store or
-                            // run again.
-                            e.channel_foreground(channel, *foreground);
-                            CommandResult {
-                                id: cmd.id.clone(),
-                                ..CommandResult::ok(&cmd.command_id, None)
-                            }
-                        } else if let Some(id) = &client.paired_id {
-                            e.device_command(&device, id, &cmd)
-                        } else if is_launch_command(&cmd.op) && !e.local_launches_allowed() {
-                            // Launches are a paired device's to ask for.
-                            CommandResult {
-                                id: cmd.id.clone(),
-                                ..CommandResult::err(
-                                    &cmd.command_id,
-                                    "not_allowed",
-                                    "launch commands come from paired devices (local clients need \
-                                     [launch] dev_local_clients = true)",
-                                )
-                            }
-                        } else {
-                            e.command(&device, &cmd)
-                        };
-                        e.set_command_clock(None);
-                        result
-                    }
-                    Ok(ClientMessage::Hello(_)) => CommandResult::err("", "bad_request", "hello was already sent"),
-                    Err(e) => CommandResult::err("", "bad_request", format!("cannot parse message: {e}")),
-                };
-                // What the command did (a launch's first `launch.updated`) goes out
-                // before its result.
-                loop {
-                    let ev = match rx.try_recv() {
-                        Ok(ev) => Ok(ev),
-                        Err(TryRecvError::Lagged(n)) => Err(RecvError::Lagged(n)),
-                        Err(TryRecvError::Closed) => Err(RecvError::Closed),
-                        Err(TryRecvError::Empty) => break,
+                            _ => None,
+                        }
                     };
+                    if let Some((push, key)) = update {
+                        sent_host = (Some(key.clone()), Some(push.clone()));
+                        // With its key, as every message that carries the address.
+                        let update = host_update(Some(key), Some(push));
+                        io.send(&ServerMessage::Host(update)).await?;
+                    }
+                }
+                Ok(()) = host_rx.changed(), if client.paired_id.is_some() => {
+                    let update = {
+                        let mut e = lock(&engine);
+                        if !client.authorized(&e) {
+                            bail!("the device was revoked");
+                        }
+                        let id = client.paired_id.clone().unwrap_or_default();
+                        let now = host_details(&mut e, &id);
+                        let push = now.1.clone().filter(|a| Some(a) != sent_host.1.as_ref());
+                        // A new address always comes with its key, changed or not.
+                        let discovery_key = if push.is_some() {
+                            now.0.clone()
+                        } else {
+                            now.0.clone().filter(|k| Some(k) != sent_host.0.as_ref())
+                        };
+                        sent_host = now;
+                        host_update(discovery_key, push)
+                    };
+                    if update.discovery_key.is_some() || update.push.is_some() {
+                        io.send(&ServerMessage::Host(update)).await?;
+                    }
+                }
+                ev = rx.recv() => {
                     if !forward(ev, &engine, &mut client, &mut io, &mut cursors).await? {
                         return Ok(());
                     }
                 }
-                io.send(&ServerMessage::Result(reply)).await?;
+                prepared = async {
+                    match running.as_mut() {
+                        Some(r) => r.slow.as_mut().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    let Some(Running { cmd, received, .. }) = running.take() else { continue };
+                    let clock = (received, clock_offset);
+                    let reply = answer(&engine, &mut client, channel, &cmd, clock, prepared)?;
+                    // What the command did (a launch's first `launch.updated`) goes out
+                    // before its result.
+                    loop {
+                        let ev = match rx.try_recv() {
+                            Ok(ev) => Ok(ev),
+                            Err(TryRecvError::Lagged(n)) => Err(RecvError::Lagged(n)),
+                            Err(TryRecvError::Closed) => Err(RecvError::Closed),
+                            Err(TryRecvError::Empty) => break,
+                        };
+                        if !forward(ev, &engine, &mut client, &mut io, &mut cursors).await? {
+                            return Ok(());
+                        }
+                    }
+                    io.send(&ServerMessage::Result(reply)).await?;
+                }
+                line = async {
+                    // One command at a time, in order: the next waits in the channel.
+                    if busy {
+                        io.idle().await.map(|()| None)
+                    } else {
+                        io.recv().await
+                    }
+                } => {
+                    let Some(line) = line? else { return Ok(()) };
+                    if line.trim().is_empty() {
+                        continue;
+                    }
+                    let refusal = match serde_json::from_str::<ClientMessage>(&line) {
+                        Ok(ClientMessage::Cmd(cmd)) => {
+                            if !client.authorized(&lock(&engine)) {
+                                bail!("the device was revoked");
+                            }
+                            running = Some(Running::new(&engine, &client, cmd));
+                            continue;
+                        }
+                        Ok(ClientMessage::Hello(_)) => "hello was already sent".to_owned(),
+                        Err(e) => format!("cannot parse message: {e}"),
+                    };
+                    let refusal = CommandResult::err("", "bad_request", refusal);
+                    io.send(&ServerMessage::Result(refusal)).await?;
+                }
             }
         }
     }
+    .await;
+    // The channel is over. A command taken in still runs, if its sender may run it.
+    drop(io);
+    drop(guard);
+    if let Some(Running {
+        cmd,
+        received,
+        slow,
+    }) = running
+        && !is_offlock_command(&cmd.op)
+    {
+        let clock = (received, clock_offset);
+        if let Err(e) = answer(&engine, &mut client, channel, &cmd, clock, slow.await) {
+            tracing::debug!(error = %e, "the last command of a channel wasn't run");
+        }
+    }
+    ended
 }
 
 /// Sends a live event on to the client, or catches up from the event log when the stream
@@ -2087,6 +2224,52 @@ async fn forward<I: ClientIo>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::link::tests::{edit_approval, resolved, until};
+    use crate::push::tests::Fixture;
+
+    /// A local client's commands run one at a time, in order, and one taken in runs
+    /// although the client goes away while it reads.
+    #[tokio::test]
+    async fn a_local_clients_commands_run_in_order_and_to_the_end() {
+        let tmp = tempfile::tempdir().unwrap();
+        for gone in [false, true] {
+            let fx = Fixture::new().await;
+            let session = format!("local-{gone}");
+            let (_wait, allow) = edit_approval(&fx, tmp.path(), &session);
+            let held = HeldReads::new(&format!("base:claude:{session}:{}", allow["n"])).await;
+            let (near, far) = UnixStream::pair().unwrap();
+            let (rd, wr) = near.into_split();
+            let task = tokio::spawn(client(fx.engine.clone(), "dev".into(), Lines::new(rd), wr));
+            let (rd, mut wr) = far.into_split();
+            let mut lines = Lines::new(rd);
+            let hello = json!({"t": "hello", "app": {"version": "0"}, "clock": 0});
+            write_json(&mut wr, &hello).await.unwrap();
+            write_json(&mut wr, &allow).await.unwrap();
+            let next = json!({"t": "cmd", "command_id": "next", "sent_at": 0,
+                "op": "prompt.send", "s": "claude:none", "text": "x"});
+            write_json(&mut wr, &next).await.unwrap();
+            until("the check to start", || held.waiting()).await;
+            assert_eq!(resolved(&fx, &session), None);
+            if gone {
+                drop((lines, wr));
+                drop(held);
+            } else {
+                drop(held);
+                let mut results = Vec::new();
+                while results.len() < 2 {
+                    let line = lines.next().await.unwrap().unwrap();
+                    let m: Value = serde_json::from_str(&line).unwrap();
+                    if m["t"] == "result" {
+                        results.push(m["command_id"].as_str().unwrap().to_owned());
+                    }
+                }
+                assert_eq!(results, ["allow", "next"]);
+                drop((lines, wr));
+            }
+            let _ = task.await.unwrap();
+            assert!(resolved(&fx, &session).is_some(), "the allow ran");
+        }
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_read_that_hangs_holds_back_reads_of_its_file_but_not_others() {
