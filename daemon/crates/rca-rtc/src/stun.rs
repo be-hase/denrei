@@ -143,7 +143,8 @@ pub fn binding_request(txid: TxId) -> [u8; 20] {
     b
 }
 
-/// The `XOR-MAPPED-ADDRESS` of a Binding success response for `txid`.
+/// The `XOR-MAPPED-ADDRESS` of a Binding success response for `txid`. Other attributes are
+/// skipped, known or not: old servers send some of their own, and the address is as good.
 pub fn mapped_address(b: &[u8], txid: &TxId) -> Option<SocketAddr> {
     let (t, id) = header(b)?;
     if t != BINDING_SUCCESS || &id != txid {

@@ -765,7 +765,7 @@ fn resend_refuses() {
 }
 
 /// `resend(next)`, for any `next` up to what was sent ([`resend_refuses`] has the others):
-/// it releases the records below `next`, once, and gives a copy of each that is then kept,
+/// given the records that the release leaves, it releases the records below `next`, once, and gives a copy of each that is then kept,
 /// in order. The releasing is stubbed, as [`release_keeps_the_rest`] shows what it leaves:
 /// here it leaves the `N` records of another queue, so a copy made before it would show.
 /// `WRAPPED`: they start at the end of the queue's buffer and go on at its start.
