@@ -317,7 +317,7 @@ impl Mapping {
         let port = u16::from_be_bytes([d[42], d[43]]);
         let ip = std::net::Ipv6Addr::from(<[u8; 16]>::try_from(&d[44..60]).expect("16 bytes"));
         match ip.to_ipv4_mapped() {
-            Some(v4) if port != 0 && lifetime != 0 => {
+            Some(v4) if !v4.is_unspecified() && port != 0 && lifetime != 0 => {
                 Answer::Mapped(SocketAddrV4::new(v4, port), lifetime, now)
             }
             _ => Answer::Refused,
@@ -949,12 +949,17 @@ pub(crate) mod tests {
         let other = pcp_answer(&req, PCP_UNSUPP_VERSION, ext, 0);
         assert_eq!(m.input(0, gateway(), &other[..4], t0), Outcome::Ignored);
         assert_eq!(m.proto, Proto::Pcp);
-        let none = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0);
-        assert_eq!(
-            m.input(0, gateway(), &pcp_answer(&req, 0, none, 600), t0),
-            Outcome::Failed
-        );
-        assert!(!m.pending());
+        for (ip, port) in [
+            (Ipv4Addr::UNSPECIFIED, 0),
+            (Ipv4Addr::UNSPECIFIED, 61000),
+            (*ext.ip(), 0),
+        ] {
+            let mut m = Mapping::new(0, INTERNAL, gateway(), t0);
+            let req = m.poll(t0).remove(0);
+            let none = pcp_answer(&req, 0, SocketAddrV4::new(ip, port), 600);
+            assert_eq!(m.input(0, gateway(), &none, t0), Outcome::Failed);
+            assert!(!m.pending());
+        }
         let mut m = Mapping::new(0, INTERNAL, gateway(), t0);
         let req = m.poll(t0).remove(0);
         // NOT_AUTHORIZED.
