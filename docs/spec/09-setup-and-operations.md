@@ -298,7 +298,7 @@ The official builds ([ADR-0011](../adr/0011-official-builds-and-push-gateway.md)
 1. The [Apple Developer setup](#apple-developer-setup-once), with the release values in `ios/Config/Local.xcconfig` and `mac/Config/Local.xcconfig`: your bundle IDs, your team, and `RCA_GATEWAY_URL_PRODUCTION`.
 2. An app record in App Store Connect for the iOS bundle ID.
 3. For the Mac app: a Developer ID Application certificate (with its private key) in the login keychain; a Developer ID provisioning profile for the Mac app's App ID with Push Notifications, installed (double-click it); and notarization credentials in the keychain: `xcrun notarytool store-credentials <profile name>`, with an App Store Connect API key or an app-specific password.
-4. An app icon: `ios/RCA/Resources/Assets.xcassets/AppIcon.appiconset` needs a 1024×1024 PNG, named in its `Contents.json`. App Store Connect refuses an app without one, and `archive.sh` stops before archiving.
+4. The app icon: `ios/RCA/Resources/Assets.xcassets/AppIcon.appiconset` has a 1024×1024 PNG for the light, dark and tinted appearances, named in its `Contents.json` and drawn from the SVGs in `ios/design/`. Replace all three to change it. App Store Connect refuses an app without one, and `archive.sh` stops before archiving.
 5. The production gateway, deployed as in [Deploy your gateway](#deploy-your-gateway), with `production` for `sandbox`:
 
    ```sh
