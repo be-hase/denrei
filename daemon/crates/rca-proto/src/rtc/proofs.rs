@@ -174,10 +174,7 @@ fn two_messages_give_the_frame() {
     let frame: [u8; 4] = kani::any();
     let (len, cut): (usize, usize) = (kani::any(), kani::any());
     kani::assume(cut <= len && len <= 4);
-    let mut r = Reassembler {
-        buf: Vec::with_capacity(8),
-        started: None,
-    };
+    let mut r = Reassembler::default();
     let now = any_instant();
     let (mut a, mut b) = ([0u8; 5], [0u8; 5]);
     a[0] = FLAG_FIRST | FLAG_MORE;
@@ -194,6 +191,7 @@ fn two_messages_give_the_frame() {
     assert!(i >= len || out[i] == frame[i]);
     assert!(r.started.is_none() && r.buf.is_empty());
     kani::cover!(cut == 2 && len == 4);
+    kani::cover!(cut == 0 && len == 4);
     kani::cover!(len == 0);
     std::mem::forget((r, out));
 }

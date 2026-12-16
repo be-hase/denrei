@@ -369,13 +369,14 @@ impl Mapping {
                 if u16::from_be_bytes([d[8], d[9]]) != self.internal.port() {
                     return Answer::Ignored;
                 }
+                // A port granted since the last renewal stands: this is a late answer, or the
+                // same one again, which grants no more time.
+                if self.pmp_port.is_some() {
+                    return Answer::Ignored;
+                }
                 let port = u16::from_be_bytes([d[10], d[11]]);
                 let lifetime = u32::from_be_bytes(d[12..16].try_into().expect("4 bytes"));
                 if result != 0 || port == 0 || lifetime == 0 {
-                    // A port granted since the last renewal stands: this is a late answer.
-                    if self.pmp_port.is_some() {
-                        return Answer::Ignored;
-                    }
                     return Answer::Refused;
                 }
                 self.pmp_port = Some((port, lifetime, now));
@@ -863,12 +864,20 @@ pub(crate) mod tests {
             m.input(0, gateway(), &pmp_answer(&reqs[1], ext, 3600), t0),
             Outcome::Partial
         );
-        // A refusal of an earlier request, in any form, changes nothing now.
+        // A refusal of an earlier request, in any form, changes nothing now, and neither does
+        // the same grant again.
         let mut refusal = pmp_answer(&reqs[1], ext, 3600);
         refusal[3] = 2;
         let no_port = pmp_answer(&reqs[1], SocketAddrV4::new(*ext.ip(), 0), 3600);
-        for late in [refusal, no_port, pmp_answer(&reqs[1], ext, 0)] {
-            assert_eq!(m.input(0, gateway(), &late, t0), Outcome::Ignored);
+        let grant = pmp_answer(&reqs[1], ext, 3600);
+        for late in [
+            refusal,
+            no_port,
+            pmp_answer(&reqs[1], ext, 0),
+            grant.clone(),
+        ] {
+            let soon = t0 + Duration::from_secs(1);
+            assert_eq!(m.input(0, gateway(), &late, soon), Outcome::Ignored);
         }
         assert_eq!(
             m.input(
@@ -879,6 +888,8 @@ pub(crate) mod tests {
             ),
             Outcome::Mapped(ext)
         );
+        let late = t0 + Duration::from_secs(10);
+        assert_eq!(m.input(0, gateway(), &grant, late), Outcome::Ignored);
         assert_eq!(m.deadline(), Some(t0 + Duration::from_secs(1800)));
         let del = m.delete();
         assert_eq!(del, vec![pmp_map(INTERNAL.port(), 0, 0)]);
