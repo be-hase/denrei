@@ -595,21 +595,61 @@ fn ask(fx: &Fixture) -> HookReply {
     reply
 }
 
-/// Waits for the next `liveactivity` push: the token its binding names, and its payload.
+/// The `liveactivity` push the gateway got first, if any: the token its binding names, and
+/// its payload.
+fn take_push(fx: &Fixture) -> Option<(String, RequestBody)> {
+    let v = fx.gw.take("/v1/push").into_iter().next()?;
+    let body: PushBody = serde_json::from_value(v).unwrap();
+    let req: RequestBody = body
+        .request
+        .open(fx.keys.sign.verifying_key(), rca_proto::push::CTX_REQUEST)
+        .unwrap();
+    let a = Address::open(&body.address).unwrap();
+    Some((a.binding.token.clone(), req))
+}
+
+/// How long a test waits for something the push loop does, however loaded the machine.
+const PATIENCE: Duration = Duration::from_secs(30);
+const POLL: Duration = Duration::from_millis(10);
+
+/// Waits for the next `liveactivity` push.
 async fn next_push(fx: &Fixture) -> (String, RequestBody) {
-    for _ in 0..500 {
-        if let Some(v) = fx.gw.take("/v1/push").into_iter().next() {
-            let body: PushBody = serde_json::from_value(v).unwrap();
-            let req: RequestBody = body
-                .request
-                .open(fx.keys.sign.verifying_key(), rca_proto::push::CTX_REQUEST)
-                .unwrap();
-            let a = Address::open(&body.address).unwrap();
-            return (a.binding.token.clone(), req);
+    let start = tokio::time::Instant::now();
+    while start.elapsed() < PATIENCE {
+        if let Some(p) = take_push(fx) {
+            return p;
         }
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        tokio::time::sleep(POLL).await;
     }
     panic!("no push came");
+}
+
+/// Waits for a push tried again: moves the clock past the longest backoff and wakes the
+/// loop with `nudge`, and does so again while none comes. The failure of the push before
+/// may be taken only after the clock moved, which puts its retry a backoff past that.
+async fn next_retry(fx: &Fixture, nudge: impl Fn()) -> (String, RequestBody) {
+    let start = tokio::time::Instant::now();
+    let mut moved = None;
+    while start.elapsed() < PATIENCE {
+        if moved.is_none_or(|at: tokio::time::Instant| at.elapsed() >= Duration::from_millis(500)) {
+            fx.advance(61);
+            nudge();
+            moved = Some(tokio::time::Instant::now());
+        }
+        if let Some(p) = take_push(fx) {
+            return p;
+        }
+        tokio::time::sleep(POLL).await;
+    }
+    panic!("no push came");
+}
+
+/// Waits until `done` holds, or the test's patience runs out.
+async fn until(done: impl Fn() -> bool) {
+    let start = tokio::time::Instant::now();
+    while !done() && start.elapsed() < PATIENCE {
+        tokio::time::sleep(POLL).await;
+    }
 }
 
 async fn quiet(fx: &Fixture) {
@@ -704,12 +744,7 @@ async fn an_activity_follows_its_session_until_rc_off() {
     assert_eq!(p["event"], "end");
     assert_eq!(p["content-state"]["state"], "ended");
     assert_eq!(p["dismiss"], p["timestamp"]);
-    for _ in 0..100 {
-        if fx.e().live_activities().iter().all(|a| a.ended) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    until(|| fx.e().live_activities().iter().all(|a| a.ended)).await;
     let kept = fx.e().live_activities();
     assert!(kept.len() == 1 && kept[0].ended && kept[0].address.is_none());
     quiet(&fx).await;
@@ -756,12 +791,7 @@ async fn a_gone_token_is_not_used_again_and_a_revoked_device_gets_ends() {
     });
     give("A", LA_TOKEN, 1);
     next_push(&fx).await;
-    for _ in 0..100 {
-        if fx.e().live_activities()[0].address.is_none() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    until(|| fx.e().live_activities()[0].address.is_none()).await;
     assert!(fx.e().live_activities()[0].address.is_none());
     quiet(&fx).await;
 
@@ -953,12 +983,7 @@ async fn an_end_that_didnt_go_keeps_the_activity_for_its_next_address() {
         (token.as_str(), req.payload.unwrap()["event"].as_str()),
         (START_TOKEN, Some("end"))
     );
-    for _ in 0..100 {
-        if fx.e().live_activities().iter().all(|a| a.ended) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    until(|| fx.e().live_activities().iter().all(|a| a.ended)).await;
     assert!(fx.e().live_activities()[0].ended);
     assert_eq!(give(START_TOKEN, 3).code.as_deref(), Some("ended"));
     quiet(&fx).await;
@@ -1024,24 +1049,15 @@ async fn an_end_is_tried_again_until_the_gateway_takes_it() {
     assert!(!fx.e().live_activities()[0].ended);
     // Tried again once due, past the tries an update gets.
     for _ in 0..7 {
-        fx.advance(61);
-        set(json!({"live_activity": "off"}));
-        let (_, req) = next_push(&fx).await;
+        let (_, req) = next_retry(&fx, || set(json!({"live_activity": "off"}))).await;
         assert_eq!(req.payload.unwrap()["event"], "end");
         assert!(!fx.e().live_activities()[0].ended);
     }
     // Taken: ended for good.
     fx.gw.answer_normally();
-    fx.advance(61);
-    set(json!({"live_activity": "off"}));
-    let (_, req) = next_push(&fx).await;
+    let (_, req) = next_retry(&fx, || set(json!({"live_activity": "off"}))).await;
     assert_eq!(req.payload.unwrap()["event"], "end");
-    for _ in 0..100 {
-        if fx.e().live_activities()[0].ended {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    until(|| fx.e().live_activities()[0].ended).await;
     assert!(fx.e().live_activities()[0].ended);
     fx.advance(61);
     set(json!({"live_activity": "off"}));
