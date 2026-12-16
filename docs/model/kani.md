@@ -16,7 +16,7 @@ cargo kani -p rca-rtc -Z stubbing -Z unstable-options -j 3 --output-format terse
 cargo kani -p rca-proto -Z stubbing --harness handshake::proofs::open_classifies
 ```
 
-All 52 proofs (45 and 7) succeed, each within 5 minutes, and together in about 10 on an Apple silicon Mac that is busy with other work too. A proof that runs into its time limit or an unwinding limit counts as failed, not as proved. Each `kani::cover!` must be reported as satisfied: it shows that the proof reaches that case, so its assertions aren't empty there.
+All 52 proofs (45 and 7) succeed, each within 5 minutes, and together in about 11 on an Apple silicon Mac with little else to do. On one that is very busy, `any_answer` can take almost 9, and may need a longer limit. A proof that runs into its time limit or an unwinding limit counts as failed, not as proved. Each `kani::cover!` must be reported as satisfied: it shows that the proof reaches that case, so its assertions aren't empty there.
 
 ## What is proved
 
