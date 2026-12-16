@@ -1709,8 +1709,9 @@ async fn a_4xx_refuses_a_push_and_a_5xx_may_have_sent_it() {
 }
 
 /// Pushes of any shape, and sealed messages from a paired device with bodies of any shape:
-/// handled without a panic (docs/spec/06-security.md#fuzzing). Commands are kept to those
-/// that act on sessions, of which there are none: nothing is launched or written.
+/// handled without a panic (docs/spec/06-security.md#fuzzing). Well-formed, fresh commands
+/// with arbitrary fields each get a stored result. Commands are kept to those that act on
+/// sessions, of which there are none: nothing is launched or written.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn any_push_is_handled() {
     use proptest::prelude::*;
@@ -1809,6 +1810,57 @@ async fn any_push_is_handled() {
             })
     }
 
+    /// A fresh command for this enrollment, of an allowed kind or another, with arbitrary
+    /// values in its fields.
+    fn fresh_command() -> impl Strategy<Value = Value> {
+        (
+            prop::sample::select(vec![
+                "prompt.send",
+                "approval.decide",
+                "turn.stop",
+                "liveactivity.token",
+                "liveactivity.end",
+                "session.rename",
+                "vocab.get",
+                "x",
+            ]),
+            prop::collection::btree_map(
+                prop::sample::select(vec![
+                    "s",
+                    "gen",
+                    "text",
+                    "epoch",
+                    "after_seq",
+                    "n",
+                    "decision",
+                    "digest",
+                    "token",
+                    "ref",
+                    "activity",
+                    "label",
+                    "x",
+                ])
+                .prop_map(str::to_owned),
+                prop_oneof![
+                    json(),
+                    any::<u64>().prop_map(|n| json!(n % 8)),
+                    prop::sample::select(vec!["claude:s1", "claude:none", "allow"])
+                        .prop_map(|t| json!(t)),
+                ],
+                0..5,
+            ),
+            0i64..15 * 60_000,
+        )
+            .prop_map(|(op, fields, ago)| {
+                let mut m = command(json!({"op": op}));
+                for (k, v) in fields {
+                    m[k] = v;
+                }
+                m["sent_at"] = json!(now_ms() - ago);
+                m
+            })
+    }
+
     let fx = Fixture::new().await.bound().await;
     let d = fx.pair("phone");
     let handle = tokio::runtime::Handle::current();
@@ -1822,15 +1874,21 @@ async fn any_push_is_handled() {
         ..Runner::default()
     });
     runner
-        .run(&(any::<bool>(), body(), json()), |(sealed, body, outer)| {
-            let payload = if sealed {
-                d.push(&fx.keys, &body)
-            } else {
-                outer
-            };
-            tokio::task::block_in_place(|| handle.block_on(fx.push.dispatch(payload)));
-            Ok(())
-        })
+        .run(
+            &(0u8..3, body(), json(), fresh_command()),
+            |(kind, body, outer, cmd)| {
+                let payload = match kind {
+                    0 => d.push(&fx.keys, &body),
+                    1 => outer,
+                    _ => d.push(&fx.keys, &cmd),
+                };
+                tokio::task::block_in_place(|| handle.block_on(fx.push.dispatch(payload)));
+                if kind == 2 {
+                    prop_assert!(stored(&fx, &cmd).is_some(), "{cmd}");
+                }
+                Ok(())
+            },
+        )
         .unwrap();
     // Still working.
     let stop = command(json!({"op": "turn.stop", "s": "claude:none", "gen": 3}));

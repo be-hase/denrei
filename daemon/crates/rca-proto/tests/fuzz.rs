@@ -15,9 +15,9 @@ use rca_proto::handshake::{
     Channel, DeviceAuth, DeviceHandshake, DeviceResume, Ephemeral, HostCheck, HostHandshake,
     HostResume, Mode,
 };
-use rca_proto::ids::{id_of, parse_pub, unb64};
-use rca_proto::push::{Address, PushBody, RequestBody, Signed};
-use rca_proto::rtc::{Candidate, Ice, Reassembler};
+use rca_proto::ids::{b64, decode_id, encode_id, id_of, parse_pub, pub_bytes, unb64};
+use rca_proto::push::{Address, BindingBody, Purpose, PushBody, RequestBody, Signed};
+use rca_proto::rtc::{self, Candidate, Ice, Reassembler};
 use rca_proto::sealed::{self, Kind, box_public};
 use rca_proto::{ClientMessage, ServerMessage, local};
 use serde_json::Value;
@@ -116,13 +116,21 @@ proptest! {
     #![proptest_config(cases(512))]
 
     #[test]
-    fn frame_headers(header in any::<[u8; 4]>()) {
-        if let Ok(len) = local::frame_len(header) {
-            let payload = vec![0u8; len.min(1 << 20)];
-            if payload.len() == len {
-                let frame = local::encode_frame(&payload).unwrap();
-                prop_assert_eq!(&frame[..4], &header[..]);
-            }
+    fn frame_headers(
+        header in prop_oneof![
+            any::<[u8; 4]>(),
+            // About the limit.
+            (0usize..16).prop_map(|d| ((local::MAX_FRAME + 8 - d) as u32).to_be_bytes()),
+        ]
+    ) {
+        let len = u32::from_be_bytes(header) as usize;
+        match local::frame_len(header) {
+            Ok(n) => prop_assert!(n == len && n <= local::MAX_FRAME),
+            Err(_) => prop_assert!(len > local::MAX_FRAME),
+        }
+        if len <= 1 << 16 {
+            let frame = local::encode_frame(&vec![0u8; len]).unwrap();
+            prop_assert_eq!(&frame[..4], &header[..]);
         }
     }
 
@@ -147,13 +155,123 @@ proptest! {
         }
     }
 
+    /// A frame split into messages comes back whole; with one message changed or dropped,
+    /// reassembly gives the frame, another of the same length, nothing yet, or an error,
+    /// never a panic.
     #[test]
-    fn ids_and_keys(text in "\\PC{0,120}", bytes in prop::collection::vec(any::<u8>(), 0..80)) {
+    fn data_channel_frames(
+        len in prop_oneof![0usize..300, (rtc::MAX_MESSAGE - 4)..(3 * rtc::MAX_MESSAGE)],
+        fill in any::<u8>(),
+        pick in any::<usize>(),
+        at in any::<usize>(),
+        with in 1u8..,
+        drop_one in any::<bool>(),
+    ) {
+        let frame: Vec<u8> = (0..len).map(|i| (i as u8).wrapping_add(fill)).collect();
+        let msgs = rtc::split(&frame);
+        let now = std::time::Instant::now();
+        let mut r = Reassembler::default();
+        let mut out = None;
+        for m in &msgs {
+            out = r.push(m, now).unwrap();
+        }
+        prop_assert_eq!(out.as_ref(), Some(&frame));
+        let i = pick % msgs.len();
+        let mut changed_msgs = msgs.clone();
+        if drop_one && msgs.len() > 1 {
+            changed_msgs.remove(i);
+        } else if !changed_msgs[i].is_empty() {
+            changed_msgs[i] = changed(&changed_msgs[i], at, with);
+        }
+        let mut r = Reassembler::default();
+        for m in &changed_msgs {
+            if r.push(m, now).is_err() {
+                break;
+            }
+        }
+    }
+
+    #[test]
+    fn ids_and_keys(
+        text in "\\PC{0,120}",
+        bytes in prop::collection::vec(any::<u8>(), 0..80),
+        at in any::<usize>(),
+        with in 1u8..,
+        c in any::<char>(),
+    ) {
         let _ = unb64(&text);
+        let _ = decode_id(&text);
         let _ = parse_pub(&bytes);
         let _ = Candidate::parse(&text);
         let _ = Ice::parse(text.as_bytes());
         let _ = Ice::parse(&bytes);
+        // A real id with one character replaced, and a real key changed in one byte: an id
+        // that decodes is 16 bytes; a key that parses is still an uncompressed point.
+        let key = SigningKey::random(&mut OsRng);
+        let id = encode_id(&id_of(key.verifying_key()));
+        let mut chars: Vec<char> = id.chars().collect();
+        let n = at % chars.len();
+        chars[n] = c;
+        let _ = decode_id(&chars.into_iter().collect::<String>());
+        let pk = changed(&pub_bytes(key.verifying_key()), at, with);
+        if let Ok(k) = parse_pub(&pk) {
+            prop_assert_eq!(pk[0], 4);
+            prop_assert_eq!(pub_bytes(&k).to_vec(), pk);
+        }
+    }
+
+    /// A valid `ice` with one field replaced by arbitrary JSON: refused, or read back the
+    /// same from its own encoding.
+    #[test]
+    fn ice_fields(
+        field in prop::sample::select(vec!["u", "p", "fp", "c", "x"]),
+        v in json(),
+        candidate in "[0-9a-z: .]{0,60}",
+    ) {
+        let mut ice = serde_json::json!({
+            "u": "aBcD1234",
+            "p": "zYxW+/0987abcdefghijKLmn",
+            "fp": b64(&[7; 32]),
+            "c": ["1052453380 1 2130706431 8.8.8.8 50000 host"],
+        });
+        ice[field] = v;
+        if let Ok(parsed) = Ice::from_value(&ice) {
+            prop_assert_eq!(Ice::parse(parsed.to_json().as_bytes()).unwrap(), parsed);
+        }
+        ice["c"] = serde_json::json!([candidate]);
+        let _ = Ice::from_value(&ice);
+    }
+
+    /// A signed address whose body has one field replaced by arbitrary JSON: the body is
+    /// read to find the owner's key, then refused, since the signature no longer covers it.
+    #[test]
+    fn address_bodies(
+        field in prop::sample::select(vec!["v", "binding", "sender", "purpose", "gen", "expires", "x"]),
+        v in json(),
+    ) {
+        let owner = SigningKey::random(&mut OsRng);
+        let sender = SigningKey::random(&mut OsRng);
+        let binding = Signed::seal(&owner, b"test", &BindingBody {
+            v: 1,
+            token: "00".into(),
+            app: "ios".into(),
+            env: "sandbox".into(),
+            topic: "t".into(),
+            owner: b64(&pub_bytes(owner.verifying_key())),
+            issued: 1,
+            expires: u64::MAX / 2,
+        }).unwrap();
+        let address = Address::issue(
+            &owner, binding, sender.verifying_key(), Purpose::Peer, 1, u64::MAX / 2,
+        ).unwrap();
+        prop_assert!(Address::open(&address).is_ok());
+        let mut body: Value = address.decode().unwrap();
+        body[field] = v;
+        let changed = Signed {
+            body: b64(&serde_json::to_vec(&body).unwrap()),
+            sig: address.sig.clone(),
+        };
+        prop_assert!(Address::open(&changed).is_err());
     }
 
     #[test]
@@ -190,9 +308,6 @@ proptest! {
         prop_assert!(host.open(&changed(&record, at, with)).is_err());
         prop_assert!(host.open(&record[..cut % record.len()]).is_err());
         // A refused record changes nothing: the real one still opens.
-        let (mut device, mut host, _) = channel_pair();
-        let record = device.seal(&plaintext).unwrap();
-        let _ = host.open(&changed(&record, at, with));
         prop_assert_eq!(host.open(&record).unwrap(), Some(plaintext));
     }
 

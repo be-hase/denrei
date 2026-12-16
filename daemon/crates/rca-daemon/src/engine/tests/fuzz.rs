@@ -3,9 +3,10 @@
 //! keys removed, replaced or added, and from arbitrary JSON. Whatever the input, the
 //! engine never panics, and the readers of transcripts, rollouts and prompts don't either.
 //!
-//! The engine doesn't read files here: the reads it asks for are left out (as when they
-//! don't finish in time), and only the parsers of their contents are run, on temporary
-//! files. `PROPTEST_CASES` runs more cases.
+//! The engine doesn't read files here: the transcript reads it asks for are left out (as
+//! when they don't finish in time), a Codex sandbox it asks for reads as safe (so Codex
+//! sessions get turned on), and the parsers of the files' contents are run apart, on
+//! temporary files. `PROPTEST_CASES` runs more cases.
 
 use super::*;
 use proptest::prelude::*;
@@ -284,6 +285,21 @@ fn input_of(s: &Step, claude: &[Value]) -> (Agent, String, Value) {
     (agent, event, input)
 }
 
+/// A transcript or rollout record of a shape the readers look for, with arbitrary values.
+fn record() -> impl Strategy<Value = String> {
+    (0u8..5, json(), text()).prop_map(|(kind, v, t)| {
+        match kind {
+            0 => json!({"type": "assistant", "message": {"content": [{"type": "text", "text": t}, v]}}),
+            1 => json!({"type": "user", "message": {"content": v}}),
+            2 => json!({"type": "response_item", "payload": {"type": "message", "role": "assistant",
+                "content": [{"type": "output_text", "text": t}, v]}}),
+            3 => json!({"type": "turn_context", "payload": v}),
+            _ => json!({"type": "assistant", "message": v}),
+        }
+        .to_string()
+    })
+}
+
 proptest! {
     #![proptest_config(cases(64))]
 
@@ -294,7 +310,9 @@ proptest! {
         for s in &steps {
             let (agent, event, input) = input_of(s, &claude);
             let _ = e.transcript_wanted(agent, &event, &input);
-            let _ = e.sandbox_wanted(agent, &event, &input);
+            let sandbox = e
+                .sandbox_wanted(agent, &event, &input)
+                .map(|path| (path, crate::codex::Sandbox::Safe));
             let _ = e.base_wanted(agent, &event, &input);
             let _ = Engine::read_check_wanted(&event, &input);
             let _ = e.hook(HookCall {
@@ -303,7 +321,7 @@ proptest! {
                 input,
                 diff: None,
                 diff_token: None,
-                sandbox: None,
+                sandbox,
                 transcript: None,
                 turn_gen: None,
                 base: None,
@@ -313,8 +331,17 @@ proptest! {
     }
 
     #[test]
-    fn arbitrary_hook_input(codex in any::<bool>(), event in 0usize..EVENTS.len(), input in json()) {
+    fn arbitrary_hook_input(
+        codex in any::<bool>(),
+        event in 0usize..EVENTS.len(),
+        mut input in json(),
+        session in prop::option::of(prop::sample::select(vec!["s1", "s2"])),
+    ) {
         let agent = if codex { Agent::Codex } else { Agent::Claude };
+        // Mostly with a valid session id, so the input gets past it.
+        if let (Some(sid), Some(obj)) = (session, input.as_object_mut()) {
+            obj.insert("session_id".into(), json!(sid));
+        }
         let mut e = engine();
         let _ = e.hook(HookCall {
             agent,
@@ -334,27 +361,94 @@ proptest! {
 proptest! {
     #![proptest_config(cases(256))]
 
-    /// The transcript and rollout readers on files of any content, from any offset.
+    /// The transcript and rollout readers on files of any content, from any offset: records
+    /// of the shapes they look for (Claude's assistant and user messages, Codex's response
+    /// items and `turn_context`) with arbitrary values in them, and arbitrary lines. Offsets
+    /// fall at line boundaries and inside lines.
     #[test]
     fn transcripts_and_rollouts(
-        lines in prop::collection::vec(prop_oneof![json().prop_map(|v| v.to_string()), "\\PC{0,60}"], 0..8),
-        offset in 0u64..400,
+        lines in prop::collection::vec(prop_oneof![
+            3 => record(),
+            1 => json().prop_map(|v| v.to_string()),
+            1 => "\\PC{0,60}",
+        ], 0..8),
+        at_line in any::<usize>(),
+        within in 0u64..40,
     ) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.jsonl");
-        std::fs::write(&path, lines.join("\n")).unwrap();
+        let text = lines.join("\n");
+        std::fs::write(&path, &text).unwrap();
         let p = path.to_str().unwrap();
-        let _ = transcript::read_new_assistant_texts(p, offset);
+        let starts: Vec<u64> = std::iter::once(0)
+            .chain(text.match_indices('\n').map(|(i, _)| i as u64 + 1))
+            .collect();
+        let offset = starts[at_line % starts.len()] + within % 3;
+        let (_, end) = transcript::read_new_assistant_texts(p, offset);
+        prop_assert!(end <= text.len() as u64 || end == offset);
+        let _ = transcript::read_new_assistant_texts(p, starts[at_line % starts.len()]);
         let _ = transcript::last_exchange(p);
         let _ = crate::codex::sandbox(p);
     }
 
     #[test]
-    fn prompts_and_turn_contexts(prompt in "\\PC{0,80}", tc in json()) {
+    fn prompts_and_turn_contexts(
+        prompt in "\\PC{0,80}",
+        tc in json(),
+        kind in prop::sample::select(vec!["hook", "cli", "app", "client", "x"]),
+        agent in prop::sample::select(vec!["claude", "codex", "x"]),
+    ) {
         let _ = crate::codex::skill_link(&prompt);
         let _ = crate::codex::skill_link(&format!("[$rca:on]({prompt})"));
         let _ = crate::codex::of_turn_context(&tc);
+        let _ = crate::codex::of_turn_context(&json!({"type": "turn_context", "payload": tc.clone()}));
         let _ = serde_json::from_value::<crate::control::LocalRequest>(tc.clone());
+        // The request kinds the control socket takes, with arbitrary fields.
+        let mut req = json!({"type": kind, "agent": agent, "event": "Stop", "cmd": "status"});
+        if let (Some(obj), Some(extra)) = (req.as_object_mut(), tc.as_object()) {
+            for (k, v) in extra {
+                obj.insert(k.clone(), v.clone());
+            }
+        }
+        let _ = serde_json::from_value::<crate::control::LocalRequest>(req);
         let _ = crate::launch::is_marked(&prompt);
     }
+}
+
+/// The sequences reach a Codex session that is on: its `rca:on` prompt, with the sandbox
+/// read as safe, turns it on.
+#[test]
+fn a_codex_session_gets_turned_on() {
+    let claude = claude_shapes();
+    let mut e = engine();
+    let on = Step {
+        codex: true,
+        shape: Some(
+            CODEX
+                .iter()
+                .position(|n| *n == "user_prompt_submit_on")
+                .unwrap(),
+        ),
+        event: None,
+        session: 0,
+        changes: Vec::new(),
+    };
+    let (agent, event, input) = input_of(&on, &claude);
+    let sandbox = e
+        .sandbox_wanted(agent, &event, &input)
+        .map(|path| (path, crate::codex::Sandbox::Safe));
+    assert!(sandbox.is_some());
+    let _ = e.hook(HookCall {
+        agent,
+        event,
+        input,
+        diff: None,
+        diff_token: None,
+        sandbox,
+        transcript: None,
+        turn_gen: None,
+        base: None,
+        arrival: None,
+    });
+    assert!(e.session("codex:s1").is_some_and(|s| s.rc));
 }

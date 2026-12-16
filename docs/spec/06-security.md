@@ -178,23 +178,23 @@ Masking reduces exposure on the phone. It is not a guarantee; the channel is enc
 
 ## Fuzzing
 
-Everything that parses input from outside the daemon has property tests that run under `cargo test` on the stable toolchain ([proptest](https://docs.rs/proptest), with no failure files written). Each test runs a bounded number of generated cases, so it fits in the normal test run. Whatever the input, nothing panics. Each test also checks a property of its own:
+Everything that parses input from outside the daemon has property tests that run under `cargo test` on the stable toolchain ([proptest](https://docs.rs/proptest), with no failure files written). Each test runs a bounded number of generated cases, so it fits in the normal test run. Inputs are arbitrary, and also valid ones with one part changed, so that they get past the first checks. Whatever the input, nothing panics. Where a test checks more, it says so below:
 
 - **Wire formats** (`crates/rca-proto/tests/fuzz.rs`):
-  - frame headers, and frames read back as written;
-  - data channel messages and their reassembly;
-  - ids and keys;
-  - signaling `ice` and candidates, from arbitrary text and bytes;
-  - push bodies, push requests, signed addresses and the application messages, from arbitrary JSON.
-  - A channel record, a handshake or resumption message (`m2`, `m3`, `r2`, `r3`) or a sealed message is refused if any byte is changed or it is cut short.
+  - frame headers: a length is taken exactly when it is within the limit; frames read back as written;
+  - data channel messages: a frame split into messages comes back whole, and arbitrary or changed messages are handled;
+  - ids and keys, also a real id or key changed in one place: a key that still parses is an uncompressed point;
+  - `ice`, from arbitrary text and from a valid one with a field replaced: one that is taken reads back the same from its own encoding; candidates from arbitrary text;
+  - signed addresses with a field of the body replaced: refused; push bodies, push requests and the application messages, from arbitrary JSON;
+  - a channel record, a handshake or resumption message (`m2`, `m3`, `r2`, `r3`) or a sealed message changed in any byte is refused, and so is a record cut short; a refused record leaves the channel as it was.
 - **Hook input** (`crates/rca-daemon/src/engine/tests/fuzz.rs`):
-  - sequences of hooks from both agents, made from recorded Codex inputs and from Claude-shaped inputs with keys removed, replaced or added, and arbitrary JSON;
-  - the transcript and rollout readers, on files of arbitrary lines, and the `turn_context` reader, on arbitrary JSON;
-  - the control socket's request parser.
-- **Sealed pushes** (`crates/rca-daemon/src/push/tests.rs`, `any_push_is_handled`): the push path is given validly sealed commands with arbitrary contents. Launch and attachment commands are left out, since they start processes or write files. Afterwards the engine still stores what it is given.
-- **Hook slimming** (`crates/rca/src/hook.rs`): input of any shape, with long multi-byte text. No field is left over its limit, and a character is never split.
+  - sequences of hooks from both agents, made from recorded Codex inputs and from Claude-shaped inputs with keys removed, replaced or added, and arbitrary JSON; a Codex sandbox reads as safe, so Codex sessions get turned on;
+  - the transcript and rollout readers, on records of the shapes they read with arbitrary values, and arbitrary lines, from offsets at and inside line boundaries; the `turn_context` reader;
+  - the control socket's request parser, with each kind of request.
+- **Sealed pushes** (`crates/rca-daemon/src/push/tests.rs`, `any_push_is_handled`): pushes of any shape, sealed messages with arbitrary contents, and fresh commands with arbitrary fields. Each such command gets a stored result. Launch and attachment commands are left out, since they start processes or write files.
+- **Hook slimming** (`crates/rca/src/hook.rs`): input of any shape, with long multi-byte text, in both agents' response shapes. No field is left over its limit. Without masking, what is kept of a command's output is its end, within the limit, and Codex's exit code line stays.
 
-A longer run sets the number of cases:
+A longer run, from `daemon/`, sets the number of cases:
 
 ```
 PROPTEST_CASES=100000 cargo test -p rca-proto --test fuzz

@@ -462,11 +462,40 @@ mod tests {
                 tool in prop::sample::select(vec!["Bash", "apply_patch", "Read", "x"]),
                 // Long output, cheaply: a random piece, repeated.
                 stdout in (text(300), 1usize..60).prop_map(|(t, n)| t.repeat(n)),
+                // Claude's object, Codex's text, or Codex's text with an exit code line.
+                shape in 0u8..3,
                 mut input in value(),
             ) {
+                let response = match shape {
+                    0 => json!({"stdout": stdout.clone()}),
+                    1 => json!(stdout.clone()),
+                    _ => json!(format!("Exit code: 1\n{stdout}")),
+                };
                 if let Some(obj) = input.as_object_mut() {
                     obj.insert("tool_name".into(), json!(tool));
-                    obj.insert("tool_response".into(), json!({"stdout": stdout.clone()}));
+                    obj.insert("tool_response".into(), response);
+                }
+                // Unmasked, what is kept is the end of the output, whole characters, within
+                // the limits of its tool; Codex's exit code line stays.
+                if event == "PostToolUse" && input.is_object() {
+                    let out = slim(event, input.clone(), &|s| s.to_owned());
+                    let (kept, limit) = match shape {
+                        0 => (out["tool_response"]["stdout"].as_str(), 8 * 1024),
+                        _ if tool == "Bash" => (out["tool_response"].as_str(), 8 * 1024),
+                        _ => (out["tool_response"].as_str(), 2 * 1024),
+                    };
+                    let mut kept = kept.expect("kept as text");
+                    if shape == 2 && tool == "apply_patch" {
+                        kept = kept.strip_prefix("Exit code: 1\n").expect("the exit code line");
+                    }
+                    let tail = kept.strip_prefix('…').unwrap_or(kept);
+                    prop_assert!(tail.len() <= limit);
+                    if !stdout.contains('\r') && !stdout.ends_with('\n') && shape == 0 {
+                        prop_assert!(stdout.ends_with(tail), "a suffix of the output");
+                        if stdout.lines().count() <= 40 && stdout.len() <= limit {
+                            prop_assert_eq!(kept, stdout.as_str());
+                        }
+                    }
                 }
                 // Built once: compiling the patterns is the slow part in a debug build.
                 static MASK: std::sync::OnceLock<Redactor> = std::sync::OnceLock::new();
