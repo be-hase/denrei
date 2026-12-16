@@ -52,18 +52,13 @@ extension MessageSigner {
 }
 
 extension P256.Signing.PublicKey {
-    /// Parses a SEC1 public key, uncompressed (65 bytes) or compressed (33 bytes).
+    /// Parses an uncompressed SEC1 public key (65 bytes, `04 || x || y`), the only encoding
+    /// on the wire: compressed and hybrid ones, and points not on the curve, are refused
+    /// (docs/spec/06-security.md#keys).
     public init(sec1 bytes: some DataProtocol) throws(RCAError) {
         let bytes = Data(bytes)
-        do {
-            switch bytes.count {
-            case 65: try self.init(x963Representation: bytes)
-            case 33: try self.init(compressedRepresentation: bytes)
-            default: throw RCAError.encoding("public key")
-            }
-        } catch {
-            throw .encoding("public key")
-        }
+        guard bytes.count == 65, bytes.first == 0x04 else { throw .encoding("public key") }
+        do { try self.init(x963Representation: bytes) } catch { throw .encoding("public key") }
     }
 
     /// Uncompressed SEC1 (65 bytes), the form used on the wire.
@@ -78,18 +73,13 @@ extension P256.Signing.PublicKey {
 }
 
 extension P256.KeyAgreement.PublicKey {
-    /// Parses a SEC1 public key, uncompressed (65 bytes) or compressed (33 bytes).
+    /// Parses an uncompressed SEC1 public key (65 bytes, `04 || x || y`), the only encoding
+    /// on the wire: compressed and hybrid ones, and points not on the curve, are refused
+    /// (docs/spec/06-security.md#keys).
     public init(sec1 bytes: some DataProtocol) throws(RCAError) {
         let bytes = Data(bytes)
-        do {
-            switch bytes.count {
-            case 65: try self.init(x963Representation: bytes)
-            case 33: try self.init(compressedRepresentation: bytes)
-            default: throw RCAError.encoding("public key")
-            }
-        } catch {
-            throw .encoding("public key")
-        }
+        guard bytes.count == 65, bytes.first == 0x04 else { throw .encoding("public key") }
+        do { try self.init(x963Representation: bytes) } catch { throw .encoding("public key") }
     }
 }
 

@@ -158,9 +158,11 @@ public final class Channel {
     ///
     /// Only records are accepted: a cleartext abort is a handshake message, and on an
     /// established channel anyone on the path could forge one. What can't be authenticated
-    /// throws `.malformed("record")`, `.tooLarge` or `.crypto` (`isUnauthenticated`), which
-    /// ends only the transport; anything else it throws is an authenticated error, which
-    /// ends the channel: `.outOfOrder` for a record after a gap.
+    /// throws `.malformed("record")`, `.tooLarge` or `.crypto` (`isUnauthenticated`); a
+    /// record after a gap throws `.outOfOrder` (the records before it were lost with a
+    /// transport). Either ends only the transport (`closesTransport`): a resumption sends
+    /// the missing records again. Anything else it throws is an authenticated error, which
+    /// ends the channel.
     public func open(_ record: Data) throws(RCAError) -> Data? {
         let record = [UInt8](record)
         guard record.count >= Self.headerLength + Self.tagLength, record[0] == Self.typeRecord else {
@@ -197,6 +199,13 @@ public final class Channel {
         case .crypto, .tooLarge, .malformed("record"): true
         default: false
         }
+    }
+
+    /// Whether an error of `open` closes only the transport, keeping the channel to be
+    /// resumed: a record that can't be authenticated, or a gap
+    /// (docs/spec/05-protocol.md#records).
+    public static func closesTransport(_ error: RCAError) -> Bool {
+        isUnauthenticated(error) || error == .outOfOrder
     }
 }
 

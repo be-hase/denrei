@@ -51,6 +51,8 @@ public enum Sealed {
         guard KeyID(publicKey: sender) == (kind == .command ? deviceID : hostID) else { throw .badSignature }
         let sealed = [UInt8](sealed)
         guard sealed.count >= encLength + 16 else { throw .malformed("sealed") }
+        // `enc` is an uncompressed point, like every public key on the wire.
+        guard sealed[0] == 0x04 else { throw .malformed("enc") }
         let info = info(kind, hostID: hostID, deviceID: deviceID)
         guard var receiver = try? HPKE.Recipient(
             privateKey: recipient, ciphersuite: suite, info: info, encapsulatedKey: Data(sealed[..<encLength]))

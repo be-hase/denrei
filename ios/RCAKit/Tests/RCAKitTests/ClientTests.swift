@@ -27,8 +27,17 @@ import Testing
         #expect(l.boxKey.x963Representation == boxKey.x963Representation)
         #expect(l.ticket == ticket)
         #expect(l.pairingTag == LocalTags.pairing(ticket: ticket))
-        let compressed = try PairingLink(link(bk: Base64URL.encode(boxKey.compressedRepresentation)))
-        #expect(compressed.boxKey.x963Representation == boxKey.x963Representation)
+        // Keys travel uncompressed only.
+        #expect(throws: PairingLink.ParseError.invalid("bk")) {
+            try PairingLink(link(bk: Base64URL.encode(boxKey.compressedRepresentation)))
+        }
+        #expect(throws: PairingLink.ParseError.invalid("hk")) {
+            try PairingLink(link(hk: Base64URL.encode(hostKey.compressedRepresentation)))
+        }
+        // The box key is a key of its own.
+        #expect(throws: PairingLink.ParseError.invalid("bk")) {
+            try PairingLink(link(bk: Base64URL.encode(hostKey.sec1)))
+        }
     }
 
     @Test func rejectsBadLinks() {
@@ -395,7 +404,7 @@ import Testing
         let hostKey = P256.Signing.PrivateKey().publicKey
         let host = PairedHost(
             key: hostKey, name: "mac", boxKey: P256.KeyAgreement.PrivateKey().publicKey,
-            discoveryKey: DiscoveryKey(key: Data(repeating: 9, count: 32), epoch: 4), lastAddress: "[fe80::1%en0]:7400")
+            discoveryKey: DiscoveryKey(key: Data(repeating: 9, count: 32), epoch: 4), lastAddress: "[fe80::1%en0]:7400", enrollment: 1_765_600_000_000)
         let data = try JSONEncoder().encode(host)
         let h = try JSONDecoder().decode(PairedHost.self, from: data)
         #expect(h.id == host.id && h.id == KeyID(publicKey: hostKey))
@@ -474,7 +483,7 @@ final class MemoryTransport: FrameTransport {
     var host: PairedHost {
         PairedHost(
             key: hostSigner.publicKey, name: "mac", boxKey: P256.KeyAgreement.PrivateKey().publicKey,
-            discoveryKey: DiscoveryKey(key: Data(repeating: 1, count: 32), epoch: 1))
+            discoveryKey: DiscoveryKey(key: Data(repeating: 1, count: 32), epoch: 1), enrollment: 1_765_600_000_000)
     }
 
     /// The daemon's side of the handshake, answering the device on `t`.
@@ -963,22 +972,37 @@ final class MemoryTransport: FrameTransport {
         #expect(await !session.kept)
     }
 
-    @Test func aGapEndsTheChannelAndAForgedOneOnlyTheTransport() async throws {
+    @Test func aGapOrAForgedRecordClosesOnlyTheTransport() async throws {
         let (session, host, t) = try await open()
-        _ = try host.seal(Data(#"{"t":"note","lost":1}"#.utf8))
+        let lost = try host.seal(Data(#"{"t":"note","lost":1}"#.utf8))
         var forged = try host.seal(Data(#"{"t":"note","after":1}"#.utf8))
         let gap = forged
         forged[forged.count - 1] ^= 1
         t.push(forged)
-        await #expect(throws: ConnectionError.channel(.crypto)) { for try await _ in session.messages {} }
+        var messages = session.messages.makeAsyncIterator()
+        await #expect(throws: ConnectionError.channel(.crypto)) { _ = try await messages.next() }
         #expect(await session.kept)
         let t2 = MemoryTransport()
         let resumed = Task { try await session.resume(over: t2) }
         _ = try await answerResumption(t2, host)
         #expect(try await resumed.value == .resumed)
+        // Authenticated, after a record lost with a transport: this transport goes too.
         t2.push(gap)
-        await #expect(throws: ConnectionError.channel(.outOfOrder)) { for try await _ in session.messages {} }
-        #expect(await session.closeReason == .channel(.outOfOrder))
+        messages = session.messages.makeAsyncIterator()
+        await #expect(throws: ConnectionError.channel(.outOfOrder)) { _ = try await messages.next() }
+        #expect(await session.kept)
+        // The next resumption brings what was missing, in order.
+        let t3 = MemoryTransport()
+        let again = Task { try await session.resume(over: t3) }
+        let nextD = try await answerResumption(t3, host)
+        #expect(try await again.value == .resumed)
+        #expect(try host.resend(from: nextD) == [lost, gap])
+        t3.push(lost)
+        t3.push(gap)
+        messages = session.messages.makeAsyncIterator()
+        #expect(try await messages.next() == Data(#"{"t":"note","lost":1}"#.utf8))
+        #expect(try await messages.next() == Data(#"{"t":"note","after":1}"#.utf8))
+        await session.close()
     }
 
     @Test func messagesWaitForRoomInTheWindow() async throws {
@@ -1178,6 +1202,7 @@ final class MemoryTransport: FrameTransport {
             ]
             host["discovery_key"] = discovery
             host["discovery_epoch"] = epoch
+            host["enrollment"] = 1_765_600_000_000
             return ["t": "paired", "ok": true, "host": host]
         }
         let response: [String: Any] = switch answer {
@@ -1198,6 +1223,7 @@ final class MemoryTransport: FrameTransport {
             #expect(host.id == link.hostID && host.name == "mac" && host.discoveryKey == discoveryKey)
             #expect(host.discoveryEpoch == 3)
             #expect(host.boxKey.x963Representation == boxKey.x963Representation)
+            #expect(host.enrollment == 1_765_600_000_000)
         case .refused:
             await #expect(throws: ConnectionError.pairingRefused("not confirmed at the Mac")) { try await pairing.outcome() }
         case .otherBoxKey:
@@ -1236,6 +1262,13 @@ final class MemoryTransport: FrameTransport {
         #expect(try welcome(#","discovery_key":"\#(text)","discovery_epoch":0"#) == nil, "epoch 0: ignored")
         #expect(host.update(discoveryKey: try welcome(#","discovery_key":"\#(text)","discovery_epoch":2"#)))
         #expect(host.discoveryKey == key && host.discoveryEpoch == 2)
+        // The enrollment, kept from every welcome.
+        guard case .welcome(let w) = try ServerMessage(json: Data(
+            #"{"t":"welcome","clock":1,"sessions":[],"host":{"name":"mac","enrollment":1765600000123}}"#.utf8))
+        else { throw RCAError.malformed("welcome") }
+        #expect(w.host.enrollment == 1_765_600_000_123)
+        let changed = host.update(enrollment: w.host.enrollment)
+        #expect(changed && host.enrollment == 1_765_600_000_123)
         #expect(!host.update(discoveryKey: try update(#","discovery_key":"\#(text)","discovery_epoch":2"#)), "unchanged")
         #expect(!host.update(discoveryKey: try update("")), "absent: unchanged")
         let next = Data(repeating: 9, count: 32)

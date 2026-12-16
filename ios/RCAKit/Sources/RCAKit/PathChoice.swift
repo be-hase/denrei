@@ -184,7 +184,10 @@ extension ChannelSession {
     ) async throws(ConnectionError) -> Reconnection {
         let kept = await Kept(kept)
         let fallback = host.lastAddress.flatMap { NWEndpoint(hostPort: $0) }
+        // The offer is a sealed message, which names the enrollment: a host stored without
+        // one is reached on the local network until a `welcome` gives it.
         let reachable = internet != nil && host.usableHostPush(device: keys.signer.publicKey) != nil
+            && host.enrollment != nil
         let canBrowse = host.discoveryKey != nil || fallback != nil
         let internetPath: (@Sendable () async throws(ConnectionError) -> Established)? = if let internet, reachable {
             { () throws(ConnectionError) -> Established in

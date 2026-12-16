@@ -30,6 +30,7 @@ struct Vectors: Decodable {
         struct Expect: Decodable {
             let record: Data
             let expect: String
+            let closes: String
         }
 
         let lost: [Lost]
@@ -49,6 +50,47 @@ struct Vectors: Decodable {
         let resent_h2d: [Data]
         let gap_d2h: Expect
         let forged_gap_d2h: Expect
+    }
+
+    /// Answers to the device handshake's M1 that the device must accept or refuse, keys every
+    /// receiver refuses, and a record reflected to its sender.
+    struct Rejected: Decodable {
+        struct Accept: Decodable {
+            let m2: Data
+            let th3: Data
+            let why: String
+        }
+
+        struct Key: Decodable {
+            let key: Data
+            let why: String
+        }
+
+        struct BadEH: Decodable {
+            let m2: Data
+            let why: String
+        }
+
+        struct ChangedM1: Decodable {
+            let field: String
+            let m1: Data
+            let m2: Data
+        }
+
+        struct Reject: Decodable {
+            let bad_eH: [BadEH]
+            let changed_m1: [ChangedM1]
+            let other_host: Data
+        }
+
+        struct Reflected: Decodable {
+            let record: Data
+        }
+
+        let accept: [Accept]
+        let invalid_keys: [Key]
+        let reflected_h2d: Reflected
+        let reject: Reject
     }
 
     struct Handshake: Decodable {
@@ -74,6 +116,7 @@ struct Vectors: Decodable {
         let pairing_tag: String?
         let pairing_proof: Data?
         let resumption: Resumption?
+        let rejected: Rejected?
     }
 
     struct Sealed: Decodable {

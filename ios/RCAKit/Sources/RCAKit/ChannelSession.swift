@@ -493,7 +493,7 @@ public actor ChannelSession {
         do throws(RCAError) {
             plaintext = try channel.open(frame)
         } catch {
-            if Channel.isUnauthenticated(error) {
+            if Channel.closesTransport(error) {
                 lose(id, .channel(error))
             } else {
                 finish(.channel(error))

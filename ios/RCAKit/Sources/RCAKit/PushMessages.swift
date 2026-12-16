@@ -43,6 +43,11 @@ public enum SealedPush {
         case tooLarge
         /// A command that goes only over a channel (a launch).
         case channelOnly
+        /// The device doesn't know its enrollment with the host yet (a host stored before
+        /// it was kept): sealed messages wait until a channel's `welcome` gives it.
+        case noEnrollment
+        /// The message isn't a JSON object.
+        case notAnObject
         case crypto(RCAError)
 
         public var description: String {
@@ -50,27 +55,33 @@ public enum SealedPush {
             case .noAddress: "the Mac has given this device no usable push address"
             case .tooLarge: "too large for a push"
             case .channelOnly: "launches, images and their transfers are sent only over a channel"
+            case .noEnrollment: "this device needs to connect to the Mac once before it can reach it by push"
+            case .notAnObject: "not a JSON object"
             case .crypto(let e): "cannot seal the message: \(e)"
             }
         }
     }
 
-    /// Seals `message` (a JSON object: a command or a signaling message) to `host`, and wraps
-    /// it as a `sealed` push request with the host's address for this device, signed with the
-    /// device key. Checks both budgets.
+    /// Seals `message` (a JSON object: a command or a signaling message) to `host`, with the
+    /// device's `enrollment` added, and wraps it as a `sealed` push request with the host's
+    /// address for this device, signed with the device key. Checks both budgets.
     public static func toHost(
         _ message: Data, host: PairedHost, keys: DeviceKeys, urgent: Bool, now: UInt64 = unixNow()
     ) throws(Failure) -> PushBody {
-        if let object = try? JSONDecoder().decode([String: JSONValue].self, from: message),
-           object["t"] == .string("cmd"), Command.channelOnly(object) {
-            throw .channelOnly
+        guard let object = try? JSONDecoder().decode([String: JSONValue].self, from: message) else {
+            throw .notAnObject
         }
+        if object["t"] == .string("cmd"), Command.channelOnly(object) { throw .channelOnly }
+        guard let enrollment = host.enrollment else { throw .noEnrollment }
         guard let address = host.usableHostPush(device: keys.signer.publicKey, now: now) else { throw .noAddress }
+        guard let payload = withEnrollment(message, enrollment), object["enrollment"] == nil else {
+            throw .notAnObject
+        }
         let sealed: Data
         do {
             sealed = try Sealed.seal(
                 .command, hostID: host.id, deviceID: keys.id, signer: keys.signer, recipient: host.boxKey,
-                payload: message)
+                payload: payload)
         } catch {
             throw .crypto(error)
         }
@@ -88,6 +99,20 @@ public enum SealedPush {
         }
         return body
     }
+
+    /// `message`, a JSON object, with `"enrollment": enrollment` as its first member. The
+    /// rest stays as it was, byte for byte (no number is read and written again).
+    static func withEnrollment(_ message: Data, _ enrollment: Int64) -> Data? {
+        let bytes = [UInt8](message)
+        guard let open = bytes.firstIndex(where: { !(Self.whitespace.contains($0)) }), bytes[open] == UInt8(ascii: "{"),
+              let next = bytes[(open + 1)...].firstIndex(where: { !(Self.whitespace.contains($0)) })
+        else { return nil }
+        let member = Data("\"enrollment\":\(enrollment)".utf8)
+        let separator = bytes[next] == UInt8(ascii: "}") ? Data() : Data(",".utf8)
+        return Data(bytes[...open]) + member + separator + Data(bytes[(open + 1)...])
+    }
+
+    private static let whitespace: Set<UInt8> = [0x20, 0x09, 0x0a, 0x0d]
 
     /// Opens a sealed push from `host`, and checks the host's signature inside.
     public static func fromHost(

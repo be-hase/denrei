@@ -15,7 +15,7 @@ import Testing
     var nowMS: Int64 { Int64(now) * 1000 }
 
     func pairedHost() throws -> PairedHost {
-        var host = PairedHost(key: hostSign.publicKey, name: "mac", boxKey: hostBox.publicKey, discoveryKey: nil)
+        var host = PairedHost(key: hostSign.publicKey, name: "mac", boxKey: hostBox.publicKey, discoveryKey: nil, enrollment: 1_765_600_000_000)
         let b = binding(owner: hostSign.publicKey, app: "mac", topic: "com.example.rca.mac", issued: now)
         let a = try Address.issue(
             owner: hostSign, binding: b, sender: device.signing.publicKey, purpose: .peer, gen: 2, expires: now + 86_400)

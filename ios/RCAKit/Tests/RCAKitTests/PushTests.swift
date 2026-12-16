@@ -34,6 +34,11 @@ struct PushVectors: Decodable {
         let parent, binding: Signed
     }
 
+    struct PairOffer: Decodable {
+        let attempt, box_key, proof, reply_hash, sign_key, ticket, ticket_hash: String
+        let reply: Signed
+    }
+
     let binding: Signed
     let binding_json: String
     let child: Child
@@ -43,6 +48,7 @@ struct PushVectors: Decodable {
     let challenge: Challenge
     let renew: Renew
     let pair_push: PairPush
+    let pair_offer: PairOffer
     let push: Push
     let request_json: String
 
@@ -99,6 +105,17 @@ struct PushVectors: Decodable {
             body: v.address.body,
             sig: Base64URL.encode(try device.sign(v.address.signedBytes(PushContext.address))))
         #expect(throws: RCAError.badSignature) { try Address(forged) }
+    }
+
+    @Test func thePairOfferProofIsRecomputed() throws {
+        let o = v.pair_offer
+        let ticket = try #require(Data(hex: o.ticket))
+        #expect(Data(SHA256.hash(data: ticket)) == Data(hex: o.ticket_hash))
+        #expect(Data(SHA256.hash(data: Data((o.reply.body + "." + o.reply.sig).utf8))) == Data(hex: o.reply_hash))
+        let proof = SignalMessage.pairOfferProof(
+            ticket: ticket, attempt: try #require(Data(hex: o.attempt)), signKey: try #require(Data(hex: o.sign_key)),
+            boxKey: try #require(Data(hex: o.box_key)), reply: o.reply)
+        #expect(proof == Data(hex: o.proof))
     }
 
     @Test func thePairingAddressNamesThePairPushKey() throws {
@@ -387,7 +404,7 @@ func binding(owner: P256.Signing.PublicKey, token: String = String(repeating: "a
 
     func pairedHost() -> PairedHost {
         var host = PairedHost(key: hostKey.publicKey, name: "mac", boxKey: P256.KeyAgreement.PrivateKey().publicKey,
-                              discoveryKey: nil)
+                              discoveryKey: nil, enrollment: 1_765_600_000_000)
         host.restore(discoveryKey: Data(repeating: 1, count: 32), epoch: 0)
         return host
     }
@@ -463,7 +480,7 @@ func binding(owner: P256.Signing.PublicKey, token: String = String(repeating: "a
         _ = stored.update(reachedAt: "192.0.2.1:7400")
         func answer(_ discovery: DiscoveryKey, gen: UInt64?, at address: String? = "192.0.2.7:7400") throws -> PairedHost {
             var host = PairedHost(key: hostKey.publicKey, name: "mac 2", boxKey: stored.boxKey, discoveryKey: discovery,
-                                  lastAddress: address)
+                                  lastAddress: address, enrollment: 1_765_600_000_000)
             if let gen { _ = host.update(hostPush: try hostAddress(gen: gen), device: device.publicKey, now: t0) }
             return host
         }
@@ -559,7 +576,7 @@ func binding(owner: P256.Signing.PublicKey, token: String = String(repeating: "a
 
     func pairedHost(app: String = "mac") throws -> PairedHost {
         var host = PairedHost(key: hostSign.publicKey, name: "mac", boxKey: hostBox.publicKey,
-                              discoveryKey: DiscoveryKey(key: Data(repeating: 1, count: 32), epoch: 1))
+                              discoveryKey: DiscoveryKey(key: Data(repeating: 1, count: 32), epoch: 1), enrollment: 1_765_600_000_000)
         let b = binding(owner: hostSign.publicKey, app: "mac", topic: "com.example.rca.mac", issued: t0)
         let a = try Address.issue(owner: hostSign, binding: b, sender: deviceKeys.signing.publicKey, purpose: .peer,
                                   gen: 2, expires: t0 + 30 * 86_400)
@@ -579,9 +596,41 @@ func binding(owner: P256.Signing.PublicKey, token: String = String(repeating: "a
         let opened = try Sealed.open(
             .command, hostID: host.id, deviceID: deviceKeys.deviceKeys.id, sender: deviceKeys.signing.publicKey,
             recipient: hostBox, sealed: Base64URL.decode(text))
-        #expect(opened == message)
+        // The message as given, with the enrollment it is sealed for.
+        #expect(opened == SealedPush.withEnrollment(message, 1_765_600_000_000))
         let fields = try JSONSerialization.jsonObject(with: opened) as? [String: Any]
         #expect(fields?["t"] as? String == "push.addresses" && (fields?["expires"] as? Int).map(UInt64.init) == t0 + 480)
+        #expect(fields?["enrollment"] as? Int64 == 1_765_600_000_000)
+    }
+
+    @Test func noEnrollmentNoSealedMessage() throws {
+        let stored = try pairedHost()
+        // A host stored before enrollments were kept: nothing sealed until a welcome names it.
+        var data = try JSONEncoder().encode(stored)
+        var object = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        object["enrollment"] = nil
+        data = try JSONSerialization.data(withJSONObject: object)
+        var host = try JSONDecoder().decode(PairedHost.self, from: data)
+        #expect(host.enrollment == nil)
+        #expect(throws: SealedPush.Failure.noEnrollment) {
+            try SealedPush.toHost(Data("{}".utf8), host: host, keys: deviceKeys.deviceKeys, urgent: true, now: t0)
+        }
+        let changed = host.update(enrollment: 1_765_600_000_001)
+        #expect(changed)
+        let same = host.update(enrollment: 1_765_600_000_001)
+        let absent = host.update(enrollment: nil)
+        #expect(!same && !absent)
+        let again = try JSONDecoder().decode(PairedHost.self, from: JSONEncoder().encode(host))
+        #expect(again.enrollment == 1_765_600_000_001)
+        _ = try SealedPush.toHost(Data("{}".utf8), host: host, keys: deviceKeys.deviceKeys, urgent: true, now: t0)
+    }
+
+    @Test func theEnrollmentGoesFirstAndTheRestStaysAsItWas() {
+        #expect(SealedPush.withEnrollment(Data("{}".utf8), 7) == Data(#"{"enrollment":7}"#.utf8))
+        #expect(SealedPush.withEnrollment(Data(" { } ".utf8), 7) == Data(#" {"enrollment":7 } "#.utf8))
+        #expect(SealedPush.withEnrollment(Data(#"{"n":1.50}"#.utf8), 7) == Data(#"{"enrollment":7,"n":1.50}"#.utf8))
+        #expect(SealedPush.withEnrollment(Data("[1]".utf8), 7) == nil)
+        #expect(SealedPush.withEnrollment(Data("".utf8), 7) == nil)
     }
 
     @Test func noAddressNoPush() throws {

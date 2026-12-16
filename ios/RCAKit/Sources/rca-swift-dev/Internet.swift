@@ -88,7 +88,7 @@ func readPushes(
 }
 
 func connectInternet(dir: String, gateway: String, config: String?, switchTo local: NWEndpoint?) async {
-    let identity = Identity.load(dir: dir)
+    var identity = Identity.load(dir: dir)
     let (host, keys) = (identity.paired, identity.keys.deviceKeys)
     let path = internetPath(gateway: gateway, config: config)
     let commands = local == nil ? nil : AsyncStream<String>.makeStream()
@@ -104,6 +104,11 @@ func connectInternet(dir: String, gateway: String, config: String?, switchTo loc
         fail("\(error)")
     }
     if case .internet(let pair) = connected.path { printJSON(["open": printable(pair)]) }
+    // The enrollment the next sealed messages carry.
+    if case .welcome(let welcome)? = try? ServerMessage(json: connected.welcome),
+       identity.host?.update(enrollment: welcome.host.enrollment) == true {
+        do { try identity.save(dir: dir) } catch { warn("cannot save \(dir): \(error)") }
+    }
     print(printable(String(decoding: connected.welcome, as: UTF8.self)))
     let session = connected.session
     guard let local, let commands else {

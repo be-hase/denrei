@@ -713,6 +713,9 @@ public struct Welcome: Decodable, Sendable {
         /// The Mac app's current push address for this device, sent until the device
         /// acknowledges it. `nil` when absent or malformed.
         public var push: Signed?
+        /// The device's current enrollment (its `added_at`, ms), which its sealed messages
+        /// carry (`PairedHost.update(enrollment:)`). `nil` when absent or invalid.
+        public var enrollment: Int64?
 
         public init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: JSONKey.self)
@@ -721,6 +724,7 @@ public struct Welcome: Decodable, Sendable {
             agents = c.get("agents", [:])
             discoveryKey = DiscoveryKey(c)
             push = c.opt("push")
+            enrollment = c.opt("enrollment")
         }
     }
 
@@ -990,6 +994,8 @@ struct PairResponse: Decodable, Sendable {
         var discoveryEpoch: UInt64?
         /// The Mac app's push address for the device; one that can't be read is left out.
         var push: Signed?
+        /// The new enrollment's `added_at` (ms), which the device's sealed messages carry.
+        var enrollment: Int64?
 
         init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: JSONKey.self)
@@ -1000,6 +1006,7 @@ struct PairResponse: Decodable, Sendable {
             discoveryKey = try c.decodeIfPresent(String.self, forKey: JSONKey("discovery_key"))
             discoveryEpoch = try c.decodeIfPresent(UInt64.self, forKey: JSONKey("discovery_epoch"))
             push = c.opt("push")
+            enrollment = try c.decodeIfPresent(Int64.self, forKey: JSONKey("enrollment"))
         }
     }
 

@@ -84,6 +84,10 @@ import Testing
         let ourM3Channel = try again.finish(m3: m3, check: check)
         #expect(ourM3Channel.channelID == hs.channel_id)
 
+        if let rejected = hs.rejected {
+            try self.rejected(rejected, hs: hs, mode: mode, auth: auth, eD: eD, fresh: ourM3Channel)
+        }
+
         // A real host signature differs, but still matches the vector's other bytes.
         let randomM2 = try HostHandshake.respond(hostKey: host, m1: hs.m1, ephemeral: eH).m2
         #expect(randomM2.prefix(98) == hs.m2.prefix(98))
@@ -116,6 +120,61 @@ import Testing
             #expect(throws: RCAError.badSignature) {
                 try PairingProof.verify(proof, deviceID: hostID, deviceKey: host.publicKey, th3: hc.th3)
             }
+        }
+    }
+
+    /// What the device must accept or refuse in place of M2, keys every receiver refuses, and
+    /// a record reflected to the host.
+    func rejected(
+        _ r: Vectors.Rejected, hs: Vectors.Handshake, mode: HandshakeMode, auth: DeviceAuth, eD: Ephemeral,
+        fresh hostChannel: Channel
+    ) throws {
+        let host = v.signingKey("host")
+        let deviceID = KeyID(publicKey: v.signingKey("device").publicKey)
+        func device() -> DeviceHandshake {
+            DeviceHandshake.start(mode: mode, hostKey: host.publicKey, deviceID: deviceID, ephemeral: eD)
+        }
+        // The other `s` verifies, and gives the same TH3: the transcript takes the low one.
+        #expect(!r.accept.isEmpty)
+        for a in r.accept {
+            #expect(a.m2.prefix(130) == hs.m2.prefix(130) && a.m2 != hs.m2, "\(a.why)")
+            let (_, channel) = try device().finish(m2: a.m2, auth: auth)
+            #expect(channel.th3 == a.th3 && a.th3 == hs.th3, "\(a.why)")
+            #expect(Handshake.lowS(Data(a.m2.suffix(64))) == Data(hs.m2.suffix(64)))
+        }
+        #expect(!r.reject.bad_eH.isEmpty)
+        for bad in r.reject.bad_eH {
+            #expect(throws: RCAError.self, "\(bad.why)") { try device().finish(m2: bad.m2, auth: auth) }
+        }
+        #expect(r.reject.changed_m1.map(\.field).sorted() == ["device_id", "mode", "nD"])
+        for changed in r.reject.changed_m1 {
+            #expect(changed.m1 != hs.m1)
+            #expect(throws: RCAError.badSignature, "\(changed.field)") {
+                try device().finish(m2: changed.m2, auth: auth)
+            }
+        }
+        #expect(throws: RCAError.badSignature) { try device().finish(m2: r.reject.other_host, auth: auth) }
+
+        #expect(!r.invalid_keys.isEmpty)
+        for k in r.invalid_keys {
+            #expect(throws: RCAError.encoding("public key"), "\(k.why)") { try P256.Signing.PublicKey(sec1: k.key) }
+            #expect(throws: RCAError.encoding("public key"), "\(k.why)") {
+                try P256.KeyAgreement.PublicKey(sec1: k.key)
+            }
+            #expect(throws: RCAError.malformed("ephemeral key"), "\(k.why)") {
+                try Handshake.ecdh(P256.KeyAgreement.PrivateKey(), k.key)
+            }
+        }
+
+        // The host's own first record, given back to it as the device's: it can't be
+        // authenticated, and closes only the transport.
+        let first = try #require(hs.records.first { $0.dir == "h2d" && $0.seq == 0 })
+        #expect(r.reflected_h2d.record == first.record)
+        do {
+            _ = try hostChannel.open(r.reflected_h2d.record)
+            Issue.record("a reflected record opened")
+        } catch {
+            #expect(Channel.isUnauthenticated(error) && Channel.closesTransport(error))
         }
     }
 
@@ -160,15 +219,16 @@ import Testing
         // A duplicate is dropped unread.
         #expect(try hc.open(againD[0]) == nil)
 
-        // A record after a gap: authenticated, it ends the channel; changed, it can't be
-        // authenticated, and closes only the transport.
+        // A record after a gap: authenticated or changed, it closes only the transport (the
+        // records before it were lost with one, and a resumption sends them again).
         _ = try dc.seal(Data("skipped".utf8))
         #expect(try dc.seal(Data("after a gap".utf8)) == r.gap_d2h.record)
         #expect(r.gap_d2h.expect == "gap" && r.forged_gap_d2h.expect == "unauthenticated")
+        #expect(r.gap_d2h.closes == "transport" && r.forged_gap_d2h.closes == "transport")
         #expect(throws: RCAError.crypto) { try hc.open(r.forged_gap_d2h.record) }
-        #expect(Channel.isUnauthenticated(.crypto))
+        #expect(Channel.isUnauthenticated(.crypto) && Channel.closesTransport(.crypto))
         #expect(throws: RCAError.outOfOrder) { try hc.open(r.gap_d2h.record) }
-        #expect(!Channel.isUnauthenticated(.outOfOrder))
+        #expect(!Channel.isUnauthenticated(.outOfOrder) && Channel.closesTransport(.outOfOrder))
 
         // A wrong macH keeps the channel; an R2 asking for records never sent ends it; a
         // changed R4 isn't the host's.
@@ -228,6 +288,13 @@ import Testing
             #expect(throws: RCAError.crypto) {
                 try Sealed.open(kind, hostID: hostID, deviceID: deviceID, sender: sender.publicKey,
                                 recipient: recipient, sealed: tampered)
+            }
+            // `enc` is an uncompressed point: a hybrid prefix is refused before anything else.
+            var hybrid = s.sealed
+            hybrid[hybrid.startIndex] = 0x06
+            #expect(throws: RCAError.malformed("enc")) {
+                try Sealed.open(kind, hostID: hostID, deviceID: deviceID, sender: sender.publicKey,
+                                recipient: recipient, sealed: hybrid)
             }
 
             // Our own sealing opens the same way.

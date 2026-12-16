@@ -125,7 +125,7 @@ struct HostConnectionTests {
     @Test func aHostWithOnlyAPushAddressIsReachedOverTheInternet() async throws {
         let hosts = FakeHosts()
         let host = PairedHost(key: hosts.hostKey.publicKey, name: "mac", boxKey: hosts.hostBox.publicKey,
-                              discoveryKey: nil, hostPush: try hosts.macAddress(gen: 1))
+                              discoveryKey: nil, hostPush: try hosts.macAddress(gen: 1), enrollment: 1_765_600_000_000)
         // Nothing to look for on the local network, and no internet path in this build.
         let local = HostConnection(host: host, keys: hosts.device.deviceKeys)
         local.start()

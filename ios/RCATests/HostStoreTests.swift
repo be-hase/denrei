@@ -40,7 +40,7 @@ struct HostStoreTests {
     func host(key: UInt8, address: String? = "192.0.2.1:7400") -> PairedHost {
         PairedHost(
             key: P256.Signing.PrivateKey().publicKey, name: "mac", boxKey: P256.KeyAgreement.PrivateKey().publicKey,
-            discoveryKey: DiscoveryKey(key: Data(repeating: key, count: 32), epoch: UInt64(key)), lastAddress: address)
+            discoveryKey: DiscoveryKey(key: Data(repeating: key, count: 32), epoch: UInt64(key)), lastAddress: address, enrollment: 1_765_600_000_000)
     }
 
     var fileHoldsALocator: Bool {
@@ -213,7 +213,7 @@ struct PairingStorageTests {
 
     func paired() -> PairedHost {
         PairedHost(key: P256.Signing.PrivateKey().publicKey, name: "mac", boxKey: P256.KeyAgreement.PrivateKey().publicKey,
-                   discoveryKey: DiscoveryKey(key: Data(repeating: 1, count: 32), epoch: 1), lastAddress: "192.0.2.1:7400")
+                   discoveryKey: DiscoveryKey(key: Data(repeating: 1, count: 32), epoch: 1), lastAddress: "192.0.2.1:7400", enrollment: 1_765_600_000_000)
     }
 
     @Test func aPairedMacThatCantBeSavedIsntAdded() throws {

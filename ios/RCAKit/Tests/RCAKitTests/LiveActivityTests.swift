@@ -10,7 +10,7 @@ import Testing
     let hostBox = P256.KeyAgreement.PrivateKey()
     let now: Int64 = 1_765_700_000
 
-    var host: PairedHost { PairedHost(key: hostSign.publicKey, name: "mac", boxKey: hostBox.publicKey, discoveryKey: nil) }
+    var host: PairedHost { PairedHost(key: hostSign.publicKey, name: "mac", boxKey: hostBox.publicKey, discoveryKey: nil, enrollment: 1_765_600_000_000) }
 
     @Test func theContentReadsAsTheDaemonPushesIt() throws {
         let json = #"{"v":1,"agent":"claude","label":"Session 1","state":"running","since":1765700040,"started":1765700000,"gen":12,"dir":"my-repo","tool":"Bash","later":true}"#
@@ -49,7 +49,7 @@ import Testing
             try LiveActivityReference.open(sealed, host: host, deviceID: device.deviceKeys.id, box: device.box, now: now + 3601)
         }
         // From another Mac, or not a reference: not taken.
-        let other = PairedHost(key: P256.Signing.PrivateKey().publicKey, name: "x", boxKey: hostBox.publicKey, discoveryKey: nil)
+        let other = PairedHost(key: P256.Signing.PrivateKey().publicKey, name: "x", boxKey: hostBox.publicKey, discoveryKey: nil, enrollment: 1_765_600_000_000)
         #expect(throws: LiveActivityReference.Failure.unopened) {
             try LiveActivityReference.open(sealed, host: other, deviceID: device.deviceKeys.id, box: device.box, now: now)
         }

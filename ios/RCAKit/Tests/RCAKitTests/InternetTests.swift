@@ -94,7 +94,7 @@ final class Offers: Sendable {
     func pairedHost() throws -> PairedHost {
         let now = unixNow()
         var host = PairedHost(key: hostSign.publicKey, name: "mac", boxKey: hostBox.publicKey,
-                              discoveryKey: DiscoveryKey(key: Data(repeating: 1, count: 32), epoch: 1))
+                              discoveryKey: DiscoveryKey(key: Data(repeating: 1, count: 32), epoch: 1), enrollment: 1_765_600_000_000)
         let b = binding(owner: hostSign.publicKey, app: "mac", topic: "com.example.rca.mac", issued: now)
         let a = try Address.issue(owner: hostSign, binding: b, sender: deviceKeys.signing.publicKey, purpose: .peer,
                                   gen: 2, expires: now + 30 * 86_400)

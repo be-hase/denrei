@@ -9,7 +9,7 @@ import Foundation
 //   ABORT   0f | reason (UTF-8)
 //
 //   TH2 = SHA-256("rca-hs/1" || mode || host_id || device_id || eD || nD || eH || nH)
-//   TH3 = SHA-256(TH2 || sigH)
+//   TH3 = SHA-256(TH2 || lowS(sigH)), lowS(r || s) = r || min(s, n - s)
 //   sigH = ECDSA(host, TH2), sigD = ECDSA(device, TH3), macD = HMAC-SHA-256(T, TH3)
 
 public enum Handshake {
@@ -27,6 +27,37 @@ public enum Handshake {
         Data([typeAbort]) + Data(reason.utf8)
     }
 
+    /// The order of P-256's base point, big-endian.
+    private static let order: [UInt8] = [
+        0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xbc, 0xe6, 0xfa, 0xad, 0xa7, 0x17, 0x9e, 0x84, 0xf3, 0xb9, 0xca, 0xc2, 0xfc, 0x63, 0x25, 0x51,
+    ]
+
+    /// `r || min(s, n - s)` of a 64-byte `r || s` signature: either form verifies, and the
+    /// transcript takes this one, so a changed `s` changes neither the keys nor the
+    /// fingerprint (docs/spec/06-security.md#channel-handshake).
+    static func lowS(_ signature: Data) -> Data {
+        let sig = [UInt8](signature)
+        guard sig.count == 64 else { return signature }
+        let s = Array(sig[32...])
+        // n - s, by schoolbook subtraction (s < n for a signature that verified).
+        var other = [UInt8](repeating: 0, count: 32)
+        var borrow = 0
+        for i in stride(from: 31, through: 0, by: -1) {
+            var d = Int(order[i]) - Int(s[i]) - borrow
+            borrow = d < 0 ? 1 : 0
+            if d < 0 { d += 256 }
+            other[i] = UInt8(d)
+        }
+        // Big-endian byte arrays of equal length compare as numbers.
+        let low = s.lexicographicallyPrecedes(other) || s == other ? s : other
+        return Data(sig[..<32] + low)
+    }
+
+    static func th3(th2: Data, sigH: Data) -> Data {
+        sha256(th2, lowS(sigH))
+    }
+
     static func th2(
         mode: HandshakeMode, hostID: KeyID, deviceID: KeyID,
         eD: Data, nD: Data, eH: Data, nH: Data
@@ -35,7 +66,7 @@ public enum Handshake {
     }
 
     static func ecdh(_ key: P256.KeyAgreement.PrivateKey, _ peer: Data) throws(RCAError) -> Data {
-        guard let pub = try? P256.KeyAgreement.PublicKey(x963Representation: peer),
+        guard let pub = try? P256.KeyAgreement.PublicKey(sec1: peer),
               let shared = try? key.sharedSecretFromKeyAgreement(with: pub)
         else { throw .malformed("ephemeral key") }
         return shared.withUnsafeBytes { Data($0) }
@@ -118,7 +149,7 @@ public struct DeviceHandshake: ~Copyable, Sendable {
             mode: mode, hostID: KeyID(publicKey: hostKey), deviceID: deviceID,
             eD: ephemeral.publicKey, nD: ephemeral.nonce, eH: eH, nH: nH)
         try hostKey.verify(sigH, over: th2)
-        let th3 = sha256(th2, sigH)
+        let th3 = Handshake.th3(th2: th2, sigH: sigH)
         var m3 = Data([Handshake.typeM3])
         switch (mode, auth) {
         case (.device, .key(let signer)): m3 += try signer.signature(over: th3)
@@ -164,7 +195,7 @@ public struct HostHandshake: ~Copyable, Sendable {
         let th2 = Handshake.th2(
             mode: mode, hostID: hostKey.id, deviceID: deviceID, eD: eD, nD: nD, eH: eH, nH: ephemeral.nonce)
         let sigH = try hostKey.signature(over: th2)
-        let th3 = sha256(th2, sigH)
+        let th3 = Handshake.th3(th2: th2, sigH: sigH)
         let shared = try Handshake.ecdh(ephemeral.key, eD)
         let m2 = Data([Handshake.typeM2]) + eH + ephemeral.nonce + sigH
         return Self(mode: mode, deviceID: deviceID, th3: th3, shared: shared, m2: m2)

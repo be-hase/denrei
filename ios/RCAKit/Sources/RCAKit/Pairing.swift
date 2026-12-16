@@ -70,6 +70,8 @@ public struct PairingLink: Sendable {
         } catch {
             throw error as? ParseError ?? .invalid("bk")
         }
+        // The host's box key is a key of its own, never its signing key.
+        guard boxKey.x963Representation != hostKey.x963Representation else { throw .invalid("bk") }
         do {
             ticket = try Base64URL.decode(try field("t"))
         } catch {
@@ -159,10 +161,15 @@ public struct PairedHost: Codable, Sendable {
     /// The gateway answered `410` for `hostPush`: it isn't used, and only a newer generation
     /// replaces it.
     public internal(set) var hostPushGone = false
+    /// This device's enrollment with the host (its `added_at`, ms), from `paired` and every
+    /// `welcome`: each sealed message to the host carries it. `nil` for a host stored
+    /// without one, to which no sealed message goes until a `welcome` gives it
+    /// (docs/spec/05-protocol.md#sealed-one-shot-messages).
+    public internal(set) var enrollment: Int64?
 
     public init(
         key: P256.Signing.PublicKey, name: String, boxKey: P256.KeyAgreement.PublicKey, discoveryKey: DiscoveryKey?,
-        lastAddress: String? = nil, hostPush: Signed? = nil
+        lastAddress: String? = nil, hostPush: Signed? = nil, enrollment: Int64? = nil
     ) {
         id = KeyID(publicKey: key)
         self.key = key
@@ -172,6 +179,15 @@ public struct PairedHost: Codable, Sendable {
         discoveryEpoch = discoveryKey?.epoch ?? 0
         self.lastAddress = lastAddress
         self.hostPush = hostPush
+        self.enrollment = enrollment
+    }
+
+    /// Keeps the enrollment a `welcome` names: the daemon's current one for this device, so
+    /// any change replaces it. True if it changed.
+    public mutating func update(enrollment new: Int64?) -> Bool {
+        guard let new, new != enrollment else { return false }
+        enrollment = new
+        return true
     }
 
     /// Sets the Mac app's address as stored, without the checks of `update(hostPush:)`: for
@@ -236,6 +252,7 @@ public struct PairedHost: Codable, Sendable {
         case lastAddress = "last_address"
         case hostPush = "host_push"
         case hostPushGone = "host_push_gone"
+        case enrollment
     }
 
     public init(from decoder: any Decoder) throws {
@@ -243,7 +260,7 @@ public struct PairedHost: Codable, Sendable {
         id = try KeyID(text: c.decode(String.self, forKey: .id))
         key = try .init(sec1: Base64URL.decode(c.decode(String.self, forKey: .key)))
         name = try c.decode(String.self, forKey: .name)
-        boxKey = try .init(x963Representation: Base64URL.decode(c.decode(String.self, forKey: .boxKey)))
+        boxKey = try .init(sec1: Base64URL.decode(c.decode(String.self, forKey: .boxKey)))
         discoveryKey = try c.decodeIfPresent(String.self, forKey: .discoveryKey).map { try Base64URL.decode($0) }
         // A key stored before epochs were kept reads as epoch 0: any key from the host wins.
         discoveryEpoch = discoveryKey == nil ? 0 : try c.decodeIfPresent(UInt64.self, forKey: .discoveryEpoch) ?? 0
@@ -251,6 +268,7 @@ public struct PairedHost: Codable, Sendable {
         hostPush = try c.decodeIfPresent(Signed.self, forKey: .hostPush)
         let gone = try c.decodeIfPresent(Bool.self, forKey: .hostPushGone) ?? false
         hostPushGone = hostPush != nil && gone
+        enrollment = try c.decodeIfPresent(Int64.self, forKey: .enrollment)
         guard KeyID(publicKey: key) == id else {
             throw DecodingError.dataCorruptedError(forKey: .id, in: c, debugDescription: "id does not match key")
         }
@@ -271,6 +289,7 @@ public struct PairedHost: Codable, Sendable {
         try c.encodeIfPresent(lastAddress, forKey: .lastAddress)
         try c.encodeIfPresent(hostPush, forKey: .hostPush)
         if hostPush != nil, hostPushGone { try c.encode(true, forKey: .hostPushGone) }
+        try c.encodeIfPresent(enrollment, forKey: .enrollment)
     }
 }
 
@@ -445,7 +464,7 @@ public struct Pairing: Sendable {
         else { throw .unexpected("the daemon's discovery key is missing or invalid") }
         var paired = PairedHost(
             key: link.hostKey, name: host.name, boxKey: link.boxKey, discoveryKey: discoveryKey,
-            lastAddress: session.remoteAddress)
+            lastAddress: session.remoteAddress, enrollment: host.enrollment)
         // Kept if it is the Mac app's own address for this device; acknowledged on the first
         // channel, whose welcome carries it again until then.
         _ = paired.update(hostPush: host.push, device: device)

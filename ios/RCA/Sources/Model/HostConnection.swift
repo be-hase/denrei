@@ -751,6 +751,8 @@ final class HostConnection: Identifiable {
             replaying = true
             hostName = w.host.name
             var (push, changed) = applyHostDetails(discoveryKey: w.host.discoveryKey, push: w.host.push)
+            // The enrollment sealed messages carry: the daemon's current one.
+            if host.update(enrollment: w.host.enrollment) { changed = true }
             if host.name != w.host.name {
                 host.name = w.host.name
                 changed = true

@@ -57,7 +57,7 @@ final class FakeHosts: PushHosts {
 
     init() {
         let host = PairedHost(key: hostKey.publicKey, name: "mac", boxKey: hostBox.publicKey,
-                              discoveryKey: DiscoveryKey(key: Data(repeating: 1, count: 32), epoch: 1))
+                              discoveryKey: DiscoveryKey(key: Data(repeating: 1, count: 32), epoch: 1), enrollment: 1_765_600_000_000)
         let connection = HostConnection(host: host, keys: device.deviceKeys)
         connection.hostChanged = { [weak self] in
             guard let self else { return false }
@@ -475,7 +475,7 @@ struct PushServiceTests {
         ])
         let daemon = try await LoopbackDaemon(hostKey: hosts.hostKey, device: hosts.device.signing.publicKey, welcome: welcome)
         let host = PairedHost(key: hosts.hostKey.publicKey, name: "mac", boxKey: hosts.hostBox.publicKey,
-                              discoveryKey: Self.key(1, 1))
+                              discoveryKey: Self.key(1, 1), enrollment: 1_765_600_000_000)
         let connection = HostConnection(host: host, keys: hosts.device.deviceKeys)
         var storing = false
         var stored: [PairedHost] = []
@@ -507,7 +507,7 @@ struct PushServiceTests {
         let welcome = Data(#"{"t":"welcome","clock":1,"sessions":[],"host":{"name":"mac","version":"1"}}"#.utf8)
         let daemon = try await LoopbackDaemon(hostKey: hosts.hostKey, device: hosts.device.signing.publicKey, welcome: welcome)
         let host = PairedHost(key: hosts.hostKey.publicKey, name: "mac", boxKey: hosts.hostBox.publicKey,
-                              discoveryKey: Self.key(1, 1))
+                              discoveryKey: Self.key(1, 1), enrollment: 1_765_600_000_000)
         let connection = HostConnection(host: host, keys: hosts.device.deviceKeys)
         var tries = 0
         connection.hostChanged = {

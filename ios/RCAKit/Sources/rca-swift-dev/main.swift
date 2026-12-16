@@ -335,11 +335,14 @@ func connect(dir: String, at endpoint: NWEndpoint?, session target: String?) asy
     /// at), and acknowledges the Mac app's push address for this device once they are saved.
     /// If they can't be, nothing is acknowledged and the host goes back to how it was saved,
     /// so the address offered again is new again.
-    func take(discoveryKey: DiscoveryKey?, push: Signed?, reachedAt address: String? = nil) async {
+    func take(
+        discoveryKey: DiscoveryKey?, push: Signed?, reachedAt address: String? = nil, enrollment: Int64? = nil
+    ) async {
         let saved = identity.host!
         var (update, changed) = identity.host!.update(
             hostAddress: push, discoveryKey: discoveryKey, device: identity.keys.signing.publicKey)
         if identity.host!.update(reachedAt: address) { changed = true }
+        if identity.host!.update(enrollment: enrollment) { changed = true }
         if changed {
             do { try identity.save(dir: dir) } catch {
                 warn("cannot save \(dir), so the push address isn't acknowledged: \(error)")
@@ -357,7 +360,9 @@ func connect(dir: String, at endpoint: NWEndpoint?, session target: String?) asy
         }
     }
     guard case .welcome(let welcome) = try? ServerMessage(json: connected.welcome) else { fail("expected welcome first") }
-    await take(discoveryKey: welcome.host.discoveryKey, push: welcome.host.push, reachedAt: connected.address)
+    await take(
+        discoveryKey: welcome.host.discoveryKey, push: welcome.host.push, reachedAt: connected.address,
+        enrollment: welcome.host.enrollment)
     print(printable(String(decoding: connected.welcome, as: UTF8.self)))
 
     let (paired, deviceKeys) = (identity.paired, identity.keys)

@@ -255,6 +255,10 @@ public final class InternetPath: Sendable {
         guard host.usableHostPush(device: keys.signer.publicKey) != nil else {
             throw .unexpected("the Mac hasn't given this device a push address yet")
         }
+        // The offer is a sealed message: it names the enrollment, which a `welcome` gives.
+        guard host.enrollment != nil else {
+            throw .unexpected(SealedPush.Failure.noEnrollment.description)
+        }
         while true {
             try checkQuiet(host.key)
             let pending = try await start(hostKey: host.key, mode: .device)

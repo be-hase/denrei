@@ -101,7 +101,7 @@ final class LoopbackListener: @unchecked Sendable {
         let device = SoftwareDeviceKeys()
         let listener = try await LoopbackListener()
         let host = PairedHost(
-            key: hostSigner.publicKey, name: "mac", boxKey: boxKey, discoveryKey: DiscoveryKey(key: Data(repeating: 1, count: 32), epoch: 1))
+            key: hostSigner.publicKey, name: "mac", boxKey: boxKey, discoveryKey: DiscoveryKey(key: Data(repeating: 1, count: 32), epoch: 1), enrollment: 1_765_600_000_000)
 
         async let connected = ChannelSession.connect(
             to: host, keys: device.deviceKeys, hello: Hello(app: .init(version: "test")), at: listener.endpoint)
