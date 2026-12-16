@@ -265,7 +265,6 @@ let HostPairing(skH: sskey, t: bitstring) =
       event HostGotPairReq(pkH, pkD, bpkD, th3);
       get shown(=th3) in                                            (*-no-words*)
       event HostEnroll(pkH, pkD, bpkD, th3);
-      (*+keep-pairing-channel: get enrolled(=pkH, =pkD, enr2: bitstring) in insert hchan(pkH, did, ch, rs, enr2); *)
       (* A fresh value standing for what the `paired` answer carries (the host's discovery
          key, which is host-wide and also reaches the host's other devices, so its secrecy
          is not this model's claim: the claim is that what the host sends once the words
@@ -274,7 +273,8 @@ let HostPairing(skH: sskey, t: bitstring) =
       event HostPairedSecret(pkH, th3, dk);
       in(c, (sq4: bitstring, ak4: bitstring));
       event HostSent(pkH, did, md, ch, sq4, ak4, dk);
-      out(c,(t_rec, sq4, ak4, aead(kh, sq4, (l_rca1, ch, sq4, ak4), dk))) )
+      out(c,(t_rec, sq4, ak4, aead(kh, sq4, (l_rca1, ch, sq4, ak4), dk))) )   (*-keep-pairing-channel*)
+      (*+keep-pairing-channel: out(c,(t_rec, sq4, ak4, aead(kh, sq4, (l_rca1, ch, sq4, ak4), dk))); get enrolled(=pkH, =pkD, enr2: bitstring) in insert hchan(pkH, did, ch, rs, enr2) ) *)
   ).
 
 (* ---------- Channel resumption (r1 to r4) ---------- *)

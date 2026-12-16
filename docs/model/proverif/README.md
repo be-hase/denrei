@@ -22,7 +22,7 @@ ProVerif 2.05: `opam install proverif`, or build the source from its site with O
 proverif -lib rca.pvl handshake.pv    # one model by hand, with ProVerif's full output
 ```
 
-`check.sh` compares every result with the expected one and the whole query formula with the one it is listed for, so a query that is changed, reordered or replaced is caught, and exits non-zero on any difference, missing result, failed run or run of its own that didn't finish. `PROVERIF` names the binary, `JOBS` the number of runs at once, and `OUT` a directory to keep ProVerif's logs in. On a laptop the models take about 2 minutes and the variants another 6, four runs at a time. The slowest single run, the `keep-pairing-channel` variant, takes about 2 minutes and up to about 2 GB of memory, so four at a time want memory to match.
+`check.sh` compares every result with the expected one and the whole query formula with the one it is listed for, so a query that is changed, reordered or replaced is caught, and exits non-zero on any difference, missing result, failed run or run of its own that didn't finish. It takes one copy of the models when it starts and runs every job from that, so an edit while it runs can't leave its results covering a mixture. `PROVERIF` names the binary, `JOBS` the number of runs at once, and `OUT` a directory to keep ProVerif's logs in. On a laptop everything takes about 6 minutes with four runs at a time (the models alone about 2). The slowest single run, the `keep-pairing-channel` variant, takes about 2 minutes and up to about 2 GB of memory, so four at a time want memory to match.
 
 ## The attacker
 
@@ -37,7 +37,7 @@ The model compares TH3 itself, not the 48 bits the six words carry, and the phon
 
 ## Queries
 
-Expected and obtained results are the same. `reach:` queries ask whether the end of each exchange can be reached at all, so that nothing below holds vacuously; they are false when it can. In revocation.pv they also ask it of the device paired again with the same key, in its new enrollment (`reach:b-...`), and of each check made across the revocation for a device that keeps its enrollment (`reach:straddle-...`), so the checks of V1 to V3 are not a blanket refusal. ProVerif's injective agreement (`inj-event(A) ==> inj-event(B)`) says that each `A` has its own earlier `B` with the same parameters.
+Expected and obtained results are the same. `reach:` queries ask whether the end of each exchange can be reached at all, so that nothing below holds vacuously; they are false when it can. In revocation.pv they also ask it of the device paired again with the same key, in its new enrollment (`reach:b-...`), and of each check made across the revocation for a device that keeps its enrollment (`reach:straddle-...`), so the checks of V1 to V3 are not a blanket refusal. Each is a witness for the one event it names, not for every query under every leak the queries allow. ProVerif's injective agreement (`inj-event(A) ==> inj-event(B)`) says that each `A` has its own earlier `B` with the same parameters.
 
 | Query | Says | Result |
 | --- | --- | --- |
@@ -58,12 +58,12 @@ Expected and obtained results are the same. `reach:` queries ask whether the end
 | R3 | `macH` comes from the host that keeps the channel, with the channel's secret, in this exchange, unless the host's signing key leaked | true |
 | R4 | A channel the host switches is one this device made with this host in device mode: the same channel id and the same resumption secret. Unless the device's signing key leaked, in which case its holder can make channels in its name | true |
 | R4b | The same from the host's side, with nothing excepted: every channel it switches is one it accepted itself in device mode, with this channel id and secret. It keeps no pairing channel, so no pairing channel is ever resumed | true |
-| R5a, R5b | The resumption secret of a channel stays secret from an attacker holding every long-term key (phase 1), unless the peer's key had already leaked while the channel was made (phase 0: `LeakDev`, `LeakHost`) | true |
+| R5a, R5b | The resumption secret of a channel stays secret from an attacker given every long-term key once the sessions are over (phase 1), unless the peer's signing key was given to it in phase 1's stead, as `LeakDev` or `LeakHost`, which the model allows at any time while the sessions run | true |
 | S1 | A command the host accepts was sealed by that device, for this host and this enrollment, unless the device's signing key leaked | true |
 | S2 | Each command the host accepts was sealed once (injective) | **false**, as specified: the seal doesn't stop replays, the receiver's records of `command_id`s and signaling ids do (06, "Limits") |
 | S3, S5 | Sealed content stays secret unless the recipient's box key leaked | true |
 | S4 | A push the device accepts was made by its host, for this device, unless the host's signing key leaked | true |
-| S6, S7 | A `pair.offer` is accepted only from a holder of the ticket, with the attempt, both keys and the reply address it sent; one that names an honest device's key comes from that device, even when the ticket leaked, unless that device's signing key leaked | true |
+| S6, S7 | Every `pair.offer` the host accepts was made by a holder of the ticket, with the attempt, both keys and the reply address that holder chose; one that names an honest device's key was made by that device, even when the ticket leaked, unless that device's signing key leaked. Neither is injective, so the message that arrives may be a copy of one sent earlier | true |
 | V1 to V3 | At the host's checks, after a revocation, nothing from the revoked enrollment is accepted: no handshake, no resumption (the resumption secrets of the revoked device's channels are the attacker's) and no sealed command, even when the device was paired again with the same key, and whether the exchange starts after the revocation or was in flight when it happened | true |
 | V4 | A sealed command the host accepts after the revocation was sealed for that enrollment by the device itself, as long as its signing key is its own (the stolen device's is the attacker's). That covers the device paired again (its new enrollment) and the device left alone (its unchanged one) | true |
 
@@ -90,7 +90,7 @@ Each variant removes one protection, and the query that depends on it must fail:
 | `offer-unsigned` | The signature of a `pair.offer` isn't checked | S7 |
 | `offer-no-reply` | The ticket proof leaves out the hash of the reply address: with the device's key and the host's box key leaked, the address is changed | S6 |
 | `hs-stale-list` | After a revocation the host still looks up its old list | V1 |
-| `resume-any-enrollment` | A resumption doesn't check the channel's enrollment | V2 |
+| `resume-any-enrollment` | A resumption checks that the device is still paired, but not that the channel was made in the enrollment it holds now | V2 |
 | `sealed-any-enrollment` | A sealed command's `enrollment` isn't checked | V3 |
 | `register-no-recheck` | A handshake in flight at the revocation isn't checked again before its channel is kept | V1 |
 | `switch-no-recheck` | A resumption in flight at the revocation isn't checked again before the channel moves | V2 |

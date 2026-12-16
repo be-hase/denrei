@@ -121,7 +121,7 @@ sig-no-host            sealed     S1  the signature in a sealed message doesn't 
 offer-unsigned         sealed     S7  the signature in a pair.offer isn't checked
 offer-no-reply         sealed     S6  the ticket proof of a pair.offer leaves out the reply address
 hs-stale-list          revocation V1  after a revocation the host still checks its old device list
-resume-any-enrollment  revocation V2  a resumption doesn't check the channel's enrollment
+resume-any-enrollment  revocation V2  a resumption checks the device, not the channel's enrollment
 sealed-any-enrollment  revocation V3  a sealed command's enrollment isn't checked
 register-no-recheck    revocation V1  a handshake in flight at the revocation isn't checked again before its channel is kept
 switch-no-recheck      revocation V2  a resumption in flight at the revocation isn't checked again before the channel moves
@@ -132,7 +132,8 @@ variant() { # name -> "model query", or nothing
   echo "$VARIANTS" | awk -v n="$1" '$1 == n { print $2, $3 }'
 }
 
-# Writes a copy of the model and library to $2, with the lines of variant $1 switched.
+# Writes a copy of the model and library (from the snapshot taken when the run started,
+# so that every job reads the same files) to $2, with the lines of variant $1 switched.
 build() {
   local v=$1 dir=$2 f
   for f in rca.pvl "$3.pv"; do
@@ -141,7 +142,7 @@ build() {
       next if /\(\*-\Q$v\E\*\)/;
       s/^(\s*)\(\*\+\Q$v\E: (.*?) \*\)\s*$/$1$2\n/;
       print;
-    ' "$v" "$f" > "$dir/$f" || exit 1
+    ' "$v" "$SRC/$f" > "$dir/$f" || exit 1
   done
 }
 
@@ -159,13 +160,20 @@ run_one() { # name -> writes $RESULTS/name.log (copied to $OUT) and $RESULTS/nam
     dir=$(mktemp -d) || fail "$name" "no temporary directory"
     build "$name" "$dir" "$model" || { rm -rf "$dir"; fail "$name" "the variant could not be built"; }
   else
-    model=$name q= dir=.
+    model=$name q= dir=$SRC
+  fi
+  # The results are compared with the numbers ProVerif gives the variables of a query taken
+  # out, so no name in the files this run reads may end in _<number>: it would read as a
+  # variable of another name. Checked here, after a variant is built.
+  if grep -nE '[A-Za-z][A-Za-z0-9_]*_[0-9]+([^A-Za-z0-9_]|$)' "$dir/rca.pvl" "$dir/$model.pv" > /dev/null; then
+    [ "$dir" = "$SRC" ] || rm -rf "$dir"
+    fail "$name" "a name in the model ends in _<number> (see check.sh)"
   fi
   # Into this run's own directory, so that a second run with the same OUT can't be read
   # here, and then copied to OUT to be looked at.
   "$PROVERIF" -lib "$dir/rca.pvl" "$dir/$model.pv" > "$log" 2>&1
   local status=$?
-  [ "$dir" = . ] || rm -rf "$dir"
+  [ "$dir" = "$SRC" ] || rm -rf "$dir"
   cp "$log" "$OUT/$name.log" 2> /dev/null
   if [ $status != 0 ]; then
     { echo "FAIL $name: ProVerif failed (exit $status)"; tail -3 "$log"; } > "$RESULTS/$name"
@@ -178,6 +186,30 @@ run_one() { # name -> writes $RESULTS/name.log (copied to $OUT) and $RESULTS/nam
         if (l ~ / is true\.$/) return "T"
         if (l ~ / is false\.$/) return "F"
         return "?"
+      }
+      # ProVerif numbers the variables of a query (pkH_8); the expected formulas leave those
+      # numbers out. Only a number at the end of a name is taken off, and two names that
+      # would then read alike are refused, so a formula that says something else cannot
+      # compare equal. No name in the model itself ends in _<number> (refused above).
+      function norm(x,   out, tok, base) {
+        delete seen
+        clash = ""
+        out = ""
+        while (length(x) > 0) {
+          if (match(x, /^[A-Za-z][A-Za-z0-9_]*/)) {
+            tok = substr(x, 1, RLENGTH)
+            x = substr(x, RLENGTH + 1)
+            base = tok
+            sub(/_[0-9]+$/, "", base)
+            if (base in seen && seen[base] != tok) clash = base " (" seen[base] ", " tok ")"
+            seen[base] = tok
+            out = out base
+          } else {
+            out = out substr(x, 1, 1)
+            x = substr(x, 2)
+          }
+        }
+        return out
       }
       function say(s) { print s; if (s ~ /^FAIL/) bad = 1 }
       BEGIN {
@@ -200,25 +232,13 @@ run_one() { # name -> writes $RESULTS/name.log (copied to $OUT) and $RESULTS/nam
         sub(/^RESULT /, "", f)
         sub(/ is true\.$/, "", f); sub(/ is false\.$/, "", f); sub(/ cannot be proved\.$/, "", f)
         gsub(/ /, "", f)
-        # ProVerif numbers the variables of a query (pkH_8). The expected formulas leave
-        # those numbers out, so they are taken out here too; two variables that then read
-        # the same would make different formulas compare equal, which this refuses.
-        # No declared name ends in _<digits> (checked before the runs), so only those lose one.
-        delete seen
-        g = f
-        while (match(g, /[A-Za-z][A-Za-z0-9_]*_[0-9]+/)) {
-          tok = substr(g, RSTART, RLENGTH)
-          g = substr(g, RSTART + RLENGTH)
-          base = tok; sub(/_[0-9]+$/, "", base)
-          if (base in seen && seen[base] != tok) {
-            say(sprintf("FAIL %-12s %-18s two variables are both written %s (%s, %s):",
-                name, qname[i], base, seen[base], tok))
-            say("     rename one of them in the query")
-            next
-          }
-          seen[base] = tok
+        f = norm(f)
+        if (clash != "") {
+          say(sprintf("FAIL %-12s %-18s two names read alike once the numbers are off: %s",
+              name, qname[i], clash))
+          say("     rename one of them in the query")
+          next
         }
-        gsub(/_[0-9]+/, "", f)
         if (f != qmark[i]) {
           say(sprintf("FAIL %-12s %-18s is not the query expected here:", name, qname[i]))
           say("     expected " qmark[i])
@@ -252,20 +272,21 @@ fi
 
 command -v "$PROVERIF" > /dev/null || { echo "ProVerif not found; set PROVERIF" >&2; exit 2; }
 
-# The results are compared with the numbers ProVerif gives a query's variables taken out, so
-# no declared name may end in _<digits> (it would read as a variable of another name).
-if grep -nE '^(event|fun|free|const|table|letfun|reduc|pred|type)[^=]*[A-Za-z0-9]_[0-9]' rca.pvl ./*.pv; then
-  echo "a declared name ends in _<number>; rename it (see check.sh)" >&2; exit 2
-fi
-
 models="handshake fs resume sealed revocation"
-variants=$(echo "$VARIANTS" | awk 'NF { print $1 }')
+variants=$(echo "$VARIANTS" | awk 'NF { print $1 }') || exit 2
+# As many as the table lists: a list that was cut short must not pass for the whole suite.
+listed=$(echo "$VARIANTS" | grep -c '^[a-z]')
+[ "$listed" -gt 0 ] 2> /dev/null &&
+  [ "$(printf '%s\n' $variants | grep -c .)" = "$listed" ] ||
+  { echo "the variants could not be read" >&2; exit 2; }
 case ${1:-} in
   "") names="$models $variants" ;;
   --models) names=$models ;;
   --variants) names=$variants ;;
   *) names="$*" ;;
 esac
+# An empty or blank selection would run nothing and pass.
+[ "$(printf '%s\n' $names | grep -c .)" -gt 0 ] || { echo "nothing to run" >&2; exit 2; }
 for n in $names; do
   if [ -z "$(queries "$n")" ] && [ -z "$(variant "$n")" ]; then
     echo "unknown model or variant: $n" >&2; exit 2
@@ -282,8 +303,12 @@ mkdir -p "$OUT" || { echo "cannot write to $OUT" >&2; exit 2; }
 # The results of this run alone: a fresh directory, so nothing an earlier run left can be
 # taken for a result of this one.
 RESULTS=$(mktemp -d) || exit 2
-trap 'rm -rf "$RESULTS"' EXIT
-export PROVERIF
+# One snapshot of the models for the whole run, so that an edit while it runs can't leave
+# the results covering a mixture of versions.
+SRC=$(mktemp -d) || exit 2
+trap 'rm -rf "$RESULTS" "$SRC"' EXIT
+cp rca.pvl ./*.pv "$SRC" || { echo "cannot copy the models to $SRC" >&2; exit 2; }
+export PROVERIF SRC
 status=0
 printf '%s\n' $names | xargs -P "$JOBS" -n 1 "$0" --one "$OUT" "$RESULTS" || status=1
 

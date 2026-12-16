@@ -72,6 +72,7 @@ let HostResume1(skH: sskey) =
   in(c, (=t_r1, did: bitstring, ch: bitstring, nD: bitstring));
   get hchan(=pkH, =did, =ch, rs: bitstring, enr: bitstring) in
   get enrolled1(=pkH, pkD: spkey, =enr) suchthat id(pkD) = did in   (*-resume-any-enrollment*)
+  (*+resume-any-enrollment: get enrolled1(=pkH, pkD: spkey, e2: bitstring) suchthat id(pkD) = did in *)
   new nH: bitstring;
   in(c, nh: bitstring);
   let t2 = tr2(did, ch, nD, nH, nh) in
