@@ -565,7 +565,7 @@ fn seal_advances<const N: usize>() {
     assert!(holds(&c) && same_ids(&c, &fixed));
     same(&c.kept[0], &kept, len);
     // Encrypted only when the limits allow it, and then failing only if that does.
-    assert!(asked().sealed.is_some() == allowed.is_ok());
+    assert!(asked().sealed.map(|(seq, _)| seq) == allowed.is_ok().then_some(before.0));
     match &allowed {
         Ok(()) => assert!(r.is_ok() == works && (works || matches!(r, Err(ProtoError::Crypto)))),
         Err(e) => {
@@ -574,8 +574,8 @@ fn seal_advances<const N: usize>() {
     }
     match &r {
         Ok(record) => {
-            let (seq, ct) = asked().sealed.unwrap();
-            assert!(seq == before.0 && record.len() == 33 + N);
+            let (_, ct) = asked().sealed.unwrap();
+            assert!(record.len() == 33 + N);
             assert!(record_header(record).unwrap() == (before.0, before.2));
             assert!(c.send_seq == before.0 + 1 && c.sent_bytes == before.1 + N as u64);
             assert!(c.recv_next == before.2 && c.recv_bytes == before.3);

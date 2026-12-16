@@ -369,6 +369,10 @@ impl Mapping {
                     return Answer::Ignored;
                 }
                 if result != 0 {
+                    // A port granted since the last renewal stands: this is a late answer.
+                    if self.pmp_port.is_some() {
+                        return Answer::Ignored;
+                    }
                     return Answer::Refused;
                 }
                 let port = u16::from_be_bytes([d[10], d[11]]);
@@ -861,6 +865,10 @@ pub(crate) mod tests {
             m.input(0, gateway(), &pmp_answer(&reqs[1], ext, 3600), t0),
             Outcome::Partial
         );
+        // A refusal of an earlier request changes nothing now.
+        let mut refusal = pmp_answer(&reqs[1], ext, 3600);
+        refusal[3] = 2;
+        assert_eq!(m.input(0, gateway(), &refusal, t0), Outcome::Ignored);
         assert_eq!(
             m.input(
                 0,
