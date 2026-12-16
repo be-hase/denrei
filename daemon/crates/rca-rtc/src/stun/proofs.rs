@@ -111,20 +111,22 @@ fn xor_address_gives_every_address_back() {
     kani::cover!(port == 0xffff);
 }
 
-/// What the stubs give for the CRC and the HMAC, set by the proof beforehand.
-static mut MADE: (u32, [u8; 20]) = (0, [0; 20]);
+/// What the stubs give for the CRC and the HMAC, and where the key is, set by the proof
+/// beforehand.
+static mut MADE: (u32, [u8; 20], (*const u8, usize)) = (0, [0; 20], (std::ptr::null(), 0));
 fn stub_crc32(_: &[u8]) -> u32 {
     unsafe { MADE.0 }
 }
 fn stub_hmac_sha1(key: &[u8], _: &[&[u8]]) -> [u8; 20] {
-    assert!(key == KEY);
+    assert!((key.as_ptr(), key.len()) == unsafe { MADE.2 });
     unsafe { MADE.1 }
 }
-const KEY: &[u8] = b"pw";
 
 /// A check of any content up to 60 bytes (two empty attributes before the integrity and the
 /// fingerprint): accepted only if it is as long as it says, and its last 32 bytes are these
 /// two, as attributes of their own, with the right values. One with nothing else is accepted.
+/// The key is any of up to 256 bytes (the longest an ICE password can be), and goes to the HMAC
+/// whole.
 #[kani::proof]
 #[kani::unwind(21)]
 #[kani::stub(crc32, stub_crc32)]
@@ -133,17 +135,20 @@ fn verify_of_any_check() {
     let bytes: [u8; 60] = kani::any();
     let b = any_input(&bytes);
     let (crc, mac): (u32, [u8; 20]) = (kani::any(), kani::any());
-    unsafe { MADE = (crc, mac) };
+    let secret: [u8; 256] = kani::any();
+    let key = any_input(&secret);
+    unsafe { MADE = (crc, mac, (key.as_ptr(), key.len())) };
     let n = b.len();
-    let ends = is_stun(b)
-        && n >= 52
+    let ends = n >= 52
+        && b[0] < 4
+        && b[4..8] == [0x21, 0x12, 0xa4, 0x42]
         && n % 4 == 0
         && usize::from(b[2]) * 256 + usize::from(b[3]) == n - 20
         && b[n - 32..n - 28] == [0, 8, 0, 20]
         && b[n - 28..n - 8] == mac
         && b[n - 8..n - 4] == [0x80, 0x28, 0, 4]
         && b[n - 4..] == (crc ^ 0x5354_554e).to_be_bytes();
-    if verify(b, KEY) {
+    if verify(b, key) {
         assert!(ends);
         // Walking the attributes, of which at most 2 come before, leads to the integrity.
         let mut at = 20;

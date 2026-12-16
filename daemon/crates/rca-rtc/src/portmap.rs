@@ -370,8 +370,11 @@ impl Mapping {
                     return Answer::Ignored;
                 }
                 // A port granted since the last renewal stands: this is a late answer, or the
-                // same one again, which grants no more time.
-                if self.pmp_port.is_some() {
+                // same one again, which grants no more time. A first grant too short to be used
+                // gives way to another.
+                if let Some((_, life, _)) = self.pmp_port
+                    && (!self.pending() || Duration::from_secs(life.into()) >= MIN_GRANT)
+                {
                     return Answer::Ignored;
                 }
                 let port = u16::from_be_bytes([d[10], d[11]]);
@@ -953,6 +956,15 @@ pub(crate) mod tests {
             Outcome::Failed
         );
         assert_eq!(fresh.external(), None);
+        // A first grant too short to be used gives way to the next, before the address comes.
+        let mut short = Mapping::new(0, INTERNAL, gateway(), t0);
+        let reqs2 = pmp(&mut short, t0);
+        for life in [30, 600] {
+            let grant = pmp_answer(&reqs2[1], ext, life);
+            assert_eq!(short.input(0, gateway(), &grant, t0), Outcome::Partial);
+        }
+        short.input(0, gateway(), &pmp_answer(&reqs2[0], ext, 0), t0);
+        assert_eq!(short.deadline(), Some(at(300_000)));
         // A refused renewal: kept until it expires, and not asked for again.
         let mut refused = pmp_answer(&reqs[1], ext, 0);
         refused[3] = 2;
