@@ -10,6 +10,7 @@ struct UserTextTests {
         ("another rca daemon is already running (lock /x/daemon.lock)", "another rca daemon is already running (lock /x/daemon.lock)"),
         ("a device named \"iPad\" is already paired", "A device named \"iPad\" is already paired."),
         ("My iPhone is being paired right now; try again in a moment", "My iPhone is being paired right now. Try again in a moment."),
+        ("paired iPad is being paired right now; try again in a moment", "paired iPad is being paired right now. Try again in a moment."),
         ("another rca daemon is already running (/x/control.sock)", "another rca daemon is already running (/x/control.sock)"),
         ("/x/control.sock exists and is not a socket; refusing to replace it", "/x/control.sock isn't a socket, so the daemon doesn't replace it"),
         ("cannot bind /x/control.sock: Permission denied (os error 13)", "cannot open the control socket /x/control.sock: Permission denied (os error 13)"),

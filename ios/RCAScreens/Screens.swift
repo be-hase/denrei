@@ -188,8 +188,10 @@ final class Screens: XCTestCase {
         XCTAssert(springboard.buttons[japanese ? "許可" : "Allow"].firstMatch.exists)
     }
 
+    /// The app's own: the system may have one there too.
     @MainActor private var notification: XCUIElement {
-        springboard.descendants(matching: .any)["NotificationShortLookView"].firstMatch
+        springboard.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == 'NotificationShortLookView' AND label CONTAINS 'my-app'")).firstMatch
     }
 
     /// Has the app send itself the notification, a while later.

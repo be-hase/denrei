@@ -118,11 +118,12 @@ public enum DaemonText {
         case DaemonStatus.unknownReason: return String(localized: "unknown reason", bundle: .module)
         default: break
         }
-        if let name = message.dropping(prefix: "paired ") {
-            return String(localized: "Paired with \(name)", bundle: .module)
-        }
+        // Before "paired …": a device's name may start with that.
         if let name = message.dropping(suffix: " is being paired right now; try again in a moment") {
             return String(localized: "\(name) is being paired right now. Try again in a moment.", bundle: .module)
+        }
+        if let name = message.dropping(prefix: "paired ") {
+            return String(localized: "Paired with \(name)", bundle: .module)
         }
         if let lock = message.dropping(prefix: "another rca daemon is already running (lock ")?.dropping(suffix: ")") {
             return String(localized: "another rca daemon is already running (lock \(lock))", bundle: .module)
