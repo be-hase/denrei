@@ -1,0 +1,45 @@
+# Japanese terms
+
+The app is in English (the source) and Japanese. These are the words its Japanese uses, so that the same thing has the same name everywhere. The translations are in the `.xcstrings` catalogs of each target and of RCAKit.
+
+| English | Japanese | Notes |
+| --- | --- | --- |
+| Session | セッション | |
+| Turn | ターン | |
+| Approval | 承認 | The request to approve: 承認リクエスト |
+| Allow | 許可 | |
+| Deny | 拒否 | |
+| Allow for this session | このセッションで許可 | |
+| Host | Mac | The app never says "host" |
+| Pair, pairing | ペアリング | Button: ペアリング |
+| Forget (a Mac) | 登録解除 | |
+| Remove (an image) | 削除 | |
+| Discard | 破棄 | |
+| Queue | キューに追加 | A button. Queued: キューで待機中 |
+| Stop, interrupt (a turn) | 停止 | |
+| End (a session) | 終了 | Its agent stops too |
+| Launch | 起動 | |
+| Connect, disconnect (a session) | 接続、接続解除 | |
+| Remote control | リモートコントロール | |
+| Instruction | 指示 | What the user sends to an agent |
+| Prompt | 指示 | The first instruction of a launched session |
+| Reply | 返信 | What an agent writes: 返答 |
+| Dictation | 音声入力 | |
+| Directory | ディレクトリ | Not フォルダ |
+| Worktree | ワークツリー | |
+| Needs you | 対応待ち | |
+| Waiting for you, idle | 待機中 | In an alert that asks for an answer: 入力を待っています |
+| Running | 実行中 | |
+| Notification | 通知 | |
+| Quiet hours | おやすみ時間 | |
+| Live Activity | ライブアクティビティ | |
+| Lock Screen | ロック画面 | |
+| Local network | ローカルネットワーク | |
+| Personal Hotspot | インターネット共有 | Apple's name for it |
+| Settings | 設定 | |
+
+- Sentences end in です or ます. Buttons, titles and states are nouns.
+- No space between Japanese and Latin words or digits, and no space before 。 or ？.
+- "Claude Code", "Claude", "Codex", "Mac", "iPhone", "Face ID", "Dynamic Island", "rca", and what is typed (`rca pair`, `/rca:on`) stay as they are.
+- Text from an agent, paths, commands and code are shown as they came. What goes to the log, error codes and the protocol stay English.
+- An error has two texts: `description` for the log, in English, and `userText` for the screen.

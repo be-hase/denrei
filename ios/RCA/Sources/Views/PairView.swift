@@ -117,27 +117,13 @@ struct PairView: View {
                 Text("Connecting to the Mac…")
             }
         case let .compare(words, _):
-            Section {
-                Text(words.joined(separator: "  "))
-                    .font(.title3.monospaced().bold())
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
-                    .accessibilityLabel(words.joined(separator: ", "))
-            } header: {
-                Text("Check the words")
-            } footer: {
-                Text("The Mac shows six words. If they are the same, press y there. If not, press n: someone else may be pairing.")
-            }
-            HStack {
-                ProgressView()
-                Text("Waiting for the Mac…")
-            }
+            PairingWords(words: words)
         case .done(let host):
             Label("Paired with \(host)", systemImage: "checkmark.circle.fill")
-                .foregroundStyle(.green)
+                .foregroundStyle(Color.goodText)
             Button("Done") { leave() }
         case .failed(let why):
-            Label(why, systemImage: "xmark.octagon.fill").foregroundStyle(.red)
+            Label(why, systemImage: "xmark.octagon.fill").foregroundStyle(Color.badText)
             Button("Try again") { step = .scan }
         }
     }
@@ -162,7 +148,7 @@ struct PairView: View {
         do {
             link = try PairingLink(text.trimmingCharacters(in: .whitespacesAndNewlines))
         } catch {
-            step = .failed(String(localized: "This is not an rca pairing link (\(error.description))."))
+            step = .failed(error.userText)
             return true
         }
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -189,7 +175,7 @@ struct PairView: View {
                 step = .failed(Self.explain(error))
                 startPendingLink()
             } catch {
-                step = .failed(String(describing: error))
+                step = .failed(error.userText)
                 startPendingLink()
             }
         }
@@ -223,19 +209,52 @@ struct PairView: View {
         case .notFound:
             String(localized: "The Mac wasn't found on this network. Is rca pair still running there, on the same Wi-Fi or Personal Hotspot as this device?")
         case _ where error.refusal != nil:
-            String(localized: "The Mac refused (\(error.refusal ?? "")). The link may have expired: run rca pair again.")
+            String(localized: "The Mac refused (\(ConnectionError.reason(error.refusal ?? ""))). The link may have expired: run rca pair again.")
         case .network(let why):
-            String(localized: "Can't reach the Mac: \(why). If local network access is off for rca, turn it on in Settings.")
-        case _ where error == InternetPath.newLinkNeeded(.interrupted):
-            String(localized: "Pairing was interrupted; run rca pair again and scan the new code.")
-        case .pairingRefused(let why):
-            String(localized: "Not paired: \(why)")
+            String(localized: "Can't reach the Mac: \(ConnectionError.reason(why)). If local network access is off for rca, turn it on in Settings.")
         case .noAnswer:
             String(localized: "The Mac didn't answer over the internet. Is rca pair still running there? Its app may not be running, or the push was delayed.")
         case .noDirectPath:
             String(localized: "This network can't connect directly to the Mac. Try the iPhone's Personal Hotspot, or the same Wi-Fi as the Mac.")
         default:
-            error.description
+            error.userText
+        }
+    }
+}
+
+/// The six words to compare with the Mac's, in their order: in rows, as many as fit.
+struct PairingWords: View {
+    let words: [String]
+
+    var body: some View {
+        Section {
+            ViewThatFits(in: .horizontal) {
+                ForEach([6, 3, 2, 1], id: \.self) { grid($0) }
+            }
+            .font(.title3.monospaced().bold())
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(words.joined(separator: ", "))
+        } header: {
+            Text("Check the words")
+        } footer: {
+            Text("The Mac shows six words. If they are the same, press y there. If not, press n: someone else may be pairing.")
+        }
+        HStack {
+            ProgressView()
+            Text("Waiting for the Mac…")
+        }
+    }
+
+    private func grid(_ columns: Int) -> some View {
+        Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 8) {
+            ForEach(Array(stride(from: 0, to: words.count, by: columns)), id: \.self) { start in
+                GridRow {
+                    // By place: a word may come up twice.
+                    ForEach(start..<min(start + columns, words.count), id: \.self) { Text(words[$0]).fixedSize() }
+                }
+            }
         }
     }
 }

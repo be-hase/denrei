@@ -10,38 +10,93 @@ struct ApprovalCard: View {
     /// False while not connected, or while the app catches up with the Mac (this may no
     /// longer be the open one).
     var actionable = true
-    let decide: (Decision, String?) async -> Void
+    /// How tall the card may be: it scrolls as a whole where it doesn't fit, and with hardly
+    /// any room (a large text size, a phone on its side, the keyboard) opens in a sheet.
+    var available: CGFloat = .infinity
+    /// Whether the answer was taken up: not when Face ID was cancelled, say.
+    let decide: (Decision, String?) async -> Bool
 
     @State private var busy = false
     @State private var denying = false
     @State private var reason = ""
     @State private var showInput = false
+    @State private var reviewing = false
+    @Environment(AppLock.self) private var lock
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.verticalSizeClass) private var heightClass
+
+    private var tight: Bool { typeSize.isAccessibilitySize || heightClass == .compact }
 
     var body: some View {
+        Group {
+            // Not while a reason is being written here: its keyboard takes the room.
+            if available < 200, !denying || reviewing {
+                Button { reviewing = !lock.locked } label: {
+                    Label("Review \(approval.tool)", systemImage: "hand.raised.fill")
+                        .lineLimit(1)
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+            } else {
+                ScrollView { card(height: tight ? nil : 260) }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .frame(maxHeight: max(available, 120))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .sheet(isPresented: $reviewing, onDismiss: { denying = false }) {
+            NavigationStack {
+                ScrollView { card(height: nil) }
+                    .navigationTitle("Approval")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Close") { reviewing = false }
+                        }
+                    }
+            }
+        }
+        .onChange(of: lock.locked) { _, locked in
+            // Nothing stays above the lock screen.
+            if locked { reviewing = false }
+        }
+        .background(.background, in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(.orange.opacity(0.6)))
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Approval for \(approval.tool): \(approval.command ?? approval.summary)")
+    }
+
+    /// `height`: how tall what will run may be before it scrolls by itself.
+    private func card(height: CGFloat?) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Image(systemName: "hand.raised.fill").foregroundStyle(.orange)
+                    .accessibilityHidden(true)
                 Text(approval.tool).bold()
+                    .accessibilityLabel("Approval for \(approval.tool)")
+                    .accessibilityAddTraits(.isHeader)
                 Spacer()
                 let until = Date(timeIntervalSince1970: TimeInterval(approval.waitUntil) / 1000)
                 if until > .now {
                     Text(timerInterval: Date.now...until, countsDown: true)
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
-                        .accessibilityLabel("Goes back to the Mac in")
+                        .accessibilityLabel("Goes back to the Mac at \(until, style: .time)")
                 }
             }
             if approval.displayable {
                 // What will run, in full: the command or the diff, and the whole input
-                // (open by default when there is neither).
-                ScrollView {
+                // (open by default when there is neither, or the diff isn't all of it).
+                Capped(height: height) {
                     VStack(alignment: .leading, spacing: 6) {
                         if let cwd = approval.cwd {
                             let elsewhere = approval.runsOutside(projectDir)
                             Label(elsewhere ? "Runs outside the project, in \(cwd)" : "In \(cwd)",
                                   systemImage: elsewhere ? "exclamationmark.triangle.fill" : "folder")
                                 .font(elsewhere ? .footnote.bold() : .caption)
-                                .foregroundStyle(elsewhere ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+                                .foregroundStyle(elsewhere ? AnyShapeStyle(Color.warningText) : AnyShapeStyle(.secondary))
                                 .textSelection(.enabled)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
@@ -65,14 +120,12 @@ struct ApprovalCard: View {
                         }
                     }
                 }
-                .frame(maxHeight: 260)
-                .fixedSize(horizontal: false, vertical: true)
                 if agent == .claude, approval.options.contains(.allowSession) {
                     SessionRulesText(rules: approval.sessionRules, partial: approval.sessionRulesPartial)
                 }
                 if !approval.exactNumbers {
                     Text("A number in this request can't be shown exactly as the Mac sent it. Answer it at the Mac, or deny it.")
-                        .font(.caption).foregroundStyle(.orange)
+                        .font(.caption).foregroundStyle(Color.warningText)
                 }
                 if !showsInputByDefault {
                     Button(showInput ? "Hide the full input" : "Show the full input") { showInput.toggle() }
@@ -82,31 +135,19 @@ struct ApprovalCard: View {
                     TextField("Reason (optional)", text: $reason)
                         .textFieldStyle(.roundedBorder)
                 }
-                HStack {
-                    if denying {
-                        Button("Cancel") { denying = false }
+                // In a row, or one under the other where they don't fit.
+                ViewThatFits(in: .horizontal) {
+                    HStack {
+                        leading
                         Spacer()
-                        Button("Deny", role: .destructive) { send(.deny, reason.isEmpty ? nil : reason) }
-                            .buttonStyle(.borderedProminent)
-                    } else {
-                        if approval.options.contains(.deny) {
-                            Button("Deny", role: .destructive) { denying = true }
-                                .buttonStyle(.bordered)
-                        }
-                        Spacer()
-                        if agent == .claude, approval.options.contains(.allowSession) {
-                            Button("Allow for this session") { send(.allowSession, nil) }
-                                .buttonStyle(.bordered)
-                                // Not next to a rule that can't be shown exactly (masked).
-                                .disabled(!SessionRules.allKnown(approval.sessionRules) || approval.sessionRulesPartial
-                                          || !approval.exactNumbers)
-                        }
-                        if approval.options.contains(.allow) {
-                            Button("Allow") { send(.allow, nil) }
-                                .buttonStyle(.borderedProminent)
-                                .disabled(!approval.exactNumbers)
-                        }
+                        trailing
                     }
+                    .fixedSize(horizontal: false, vertical: true)
+                    VStack(spacing: 8) {
+                        trailing
+                        leading
+                    }
+                    .frame(maxWidth: .infinity)
                 }
                 .disabled(busy || !actionable)
                 if agent == .codex {
@@ -125,22 +166,66 @@ struct ApprovalCard: View {
             }
         }
         .padding(12)
-        .background(.background, in: RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(.orange.opacity(0.6)))
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Approval for \(approval.tool): \(approval.command ?? approval.summary)")
+    }
+
+    @ViewBuilder private var leading: some View {
+        if denying {
+            Button("Cancel") { denying = false }
+        } else if approval.options.contains(.deny) {
+            Button("Deny", role: .destructive) { denying = true }
+                .buttonStyle(.bordered)
+        }
+    }
+
+    @ViewBuilder private var trailing: some View {
+        if denying {
+            Button("Deny", role: .destructive) { send(.deny, reason.isEmpty ? nil : reason) }
+                .buttonStyle(.borderedProminent)
+        } else {
+            if agent == .claude, approval.options.contains(.allowSession) {
+                Button("Allow for this session") { send(.allowSession, nil) }
+                    .buttonStyle(.bordered)
+                    // Not next to a rule that can't be shown exactly (masked).
+                    .disabled(!SessionRules.allKnown(approval.sessionRules) || approval.sessionRulesPartial
+                              || !approval.exactNumbers)
+            }
+            if approval.options.contains(.allow) {
+                Button("Allow") { send(.allow, nil) }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!approval.exactNumbers)
+            }
+        }
     }
 
     private var showsInputByDefault: Bool {
-        approval.command == nil && approval.diff == nil
+        approval.diffPartial || (approval.command == nil && approval.diff == nil)
     }
 
     private func send(_ decision: Decision, _ reason: String?) {
         busy = true
         Task {
-            await decide(decision, reason)
+            let taken = await decide(decision, reason)
             busy = false
+            guard taken else { return }
             denying = false
+            reviewing = false
+        }
+    }
+}
+
+/// Scrolls beyond `height`; as tall as its content without one.
+private struct Capped<Content: View>: View {
+    let height: CGFloat?
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        if let height {
+            ScrollView { content }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(maxHeight: height)
+                .fixedSize(horizontal: false, vertical: true)
+        } else {
+            content
         }
     }
 }
@@ -176,7 +261,7 @@ struct DiffIncomplete: View {
     var body: some View {
         Label("Diff incomplete: it doesn't show the whole change", systemImage: "exclamationmark.triangle.fill")
             .font(.footnote.bold())
-            .foregroundStyle(.orange)
+            .foregroundStyle(Color.warningText)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

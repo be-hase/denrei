@@ -4,8 +4,8 @@ import SwiftUI
 extension Agent {
     var displayName: String {
         switch self {
-        case .claude: String(localized: "Claude Code")
-        case .codex: String(localized: "Codex")
+        case .claude: "Claude Code"
+        case .codex: "Codex"
         default: rawValue
         }
     }
@@ -101,7 +101,7 @@ struct NewSessionView: View {
                         .lineLimit(3...10)
                     ImageChipsView(draft: images, locked: locked)
                     VoiceDraftView(voice: voice)
-                    HStack(spacing: 20) {
+                    HStack(spacing: 12) {
                         ImageSourceButtons(draft: images)
                         // Dictation goes into the prompt, to look at before Launch.
                         MicButton(voice: voice) { prompt = prompt.appending(dictation: $0) }
@@ -113,7 +113,9 @@ struct NewSessionView: View {
                 if let unanswered = host.unansweredLaunch {
                     Section {
                         let r = unanswered.request
-                        Text("\(r.agent.displayName) in \(r.candidate.name)\(r.worktree ? String(localized: ", in a new worktree") : "")")
+                        Text(r.worktree
+                             ? "\(r.agent.displayName) in \(r.candidate.name), in a new worktree"
+                             : "\(r.agent.displayName) in \(r.candidate.name)")
                         if !r.prompt.isEmpty {
                             Text(r.prompt).font(.footnote).foregroundStyle(.secondary).lineLimit(3)
                         }
@@ -260,6 +262,7 @@ struct NewSessionView: View {
                     CandidateRow(candidate: c, selected: selected?.path == c.path)
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(selected?.path == c.path ? .isSelected : [])
             }
             if loading {
                 HStack {
@@ -371,7 +374,7 @@ struct NewSessionView: View {
                 } catch {
                     launching = false
                     // The chip says why.
-                    if !(error is AttachmentTransfer.Failure) { self.error = String(describing: error) }
+                    if !(error is AttachmentTransfer.Failure) { self.error = error.userText }
                 }
             }
             return
@@ -556,29 +559,35 @@ struct NewSessionView: View {
 private struct CandidateRow: View {
     let candidate: LaunchCandidate
     let selected: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        HStack(spacing: 10) {
+        let large = typeSize.isAccessibilitySize
+        // At the largest text sizes, the text gets the whole width.
+        let row = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 10))
+        let line = large ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
+        row {
             Image(systemName: selected ? "checkmark.circle.fill" : "folder")
                 .foregroundStyle(selected ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
-                .frame(width: 22)
+                .frame(minWidth: 22)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                HStack {
-                    Text(candidate.name).font(.body.weight(.medium)).lineLimit(1)
+                line {
+                    Text(candidate.name).font(.body.weight(.medium)).lineLimit(large ? 3 : 1)
                     if candidate.git {
                         Text("Git")
                             .font(.caption2.weight(.semibold))
                             .padding(.horizontal, 5).padding(.vertical, 1)
                             .background(.tint.opacity(0.15), in: Capsule())
                     }
-                    Spacer()
+                    if !large { Spacer() }
                     if candidate.lastUsed > 0 {
                         Text(Date(timeIntervalSince1970: Double(candidate.lastUsed) / 1000), style: .relative)
                             .font(.caption2).foregroundStyle(.secondary)
                     }
                 }
                 Text(candidate.path).font(.caption).foregroundStyle(.secondary)
-                    .lineLimit(1).truncationMode(.head)
+                    .lineLimit(large ? 3 : 1).truncationMode(.head)
             }
         }
         .contentShape(Rectangle())
@@ -921,7 +930,9 @@ struct LaunchedListView: View {
                 }
                 selection.remove(Self.key(item.target))
             } catch {
-                errors.append("\(item.title): \(LaunchRefusal.text(error, for: .end))")
+                errors.append(String(
+                    localized: "\(item.title): \(LaunchRefusal.text(error, for: .end))",
+                    comment: "A session's name, then why it couldn't be ended"))
             }
         }
     }

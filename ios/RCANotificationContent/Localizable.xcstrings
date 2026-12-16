@@ -1,0 +1,66 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "Allow for This Session also applies, until the session ends: %@" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「このセッションで許可」では、セッションが終わるまで次のルールも適用されます：%@"
+          }
+        }
+      }
+    },
+    "Diff incomplete: it doesn't show the whole change" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "差分の一部を表示できません。"
+          }
+        }
+      }
+    },
+    "Input" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "入力"
+          }
+        }
+      }
+    },
+    "Not all of this request is shown here, so it can't be allowed from the notification. Open rca to see it and answer, or deny it." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リクエストの一部が表示されていないため、通知からは許可できません。rcaで内容を確認して応答するか、ここで拒否してください。"
+          }
+        }
+      }
+    },
+    "Open in rca" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "rcaで開く"
+          }
+        }
+      }
+    },
+    "Open rca to see this request and answer it." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "rcaを開くと、このリクエストを確認して応答できます。"
+          }
+        }
+      }
+    }
+  },
+  "version" : "1.0"
+}

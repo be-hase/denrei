@@ -50,12 +50,14 @@ struct SessionActivityWidget: Widget {
             } compactTrailing: {
                 if context.state.state == .needsYou {
                     Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.orange)
+                        .accessibilityLabel("Needs you")
                 } else {
                     StateTime(state: context.state).monospacedDigit().frame(maxWidth: 48)
                 }
             } minimal: {
                 Image(systemName: context.state.state == .needsYou ? "exclamationmark.circle.fill" : "terminal")
                     .foregroundStyle(ActivityText.color(context.state))
+                    .accessibilityLabel("\(ActivityText.name(context.state)): \(ActivityText.state(context.state))")
             }
             .widgetURL(LiveActivityLinks.open(context.activityID))
             .keylineTint(ActivityText.color(context.state))
@@ -126,7 +128,7 @@ struct StopButton: View {
 
 enum ActivityText {
     static func agent(_ agent: String) -> String {
-        agent == "codex" ? String(localized: "Codex") : String(localized: "Claude")
+        agent == "codex" ? "Codex" : "Claude"
     }
 
     /// The session's label; without one, a neutral name.
@@ -210,7 +212,7 @@ struct AttentionProvider: TimelineProvider {
         let first = shared.hosts.lazy.flatMap { host in host.sessions.lazy.map { (host, $0) } }
             .first { $0.1.needsYou }
             .map { host, s in
-                (host.id, s.id, s.label ?? String(localized: "\(ActivityText.agent(s.agent)) · \(s.dir)"))
+                (host.id, s.id, s.label ?? "\(ActivityText.agent(s.agent)) · \(s.dir)")
             }
         return AttentionEntry(
             date: .now, count: shared.needingYou, first: first,
@@ -245,6 +247,8 @@ struct AttentionView: View {
                 Text("\(entry.count)")
             }
             .gaugeStyle(.accessoryCircular)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(entry.count) sessions need you")
             .widgetURL(link)
         default:
             VStack(alignment: .leading, spacing: 4) {

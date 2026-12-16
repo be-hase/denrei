@@ -56,7 +56,11 @@ struct DiffView: View {
     let lines: [DiffLine]
     @State private var expanded = false
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+
     private static let collapsedLines = 30
+    @ScaledMetric(relativeTo: .caption) private var numberWidth: CGFloat = 34
+    @ScaledMetric(relativeTo: .caption) private var signWidth: CGFloat = 10
 
     init(_ diff: String) {
         lines = UnifiedDiff.parse(diff)
@@ -89,9 +93,12 @@ struct DiffView: View {
     @ViewBuilder
     private func row(_ line: DiffLine) -> some View {
         HStack(spacing: 6) {
-            Text(line.old.map(String.init) ?? "").frame(width: 34, alignment: .trailing)
-            Text(line.new.map(String.init) ?? "").frame(width: 34, alignment: .trailing)
-            Text(prefix(line.kind)).frame(width: 10)
+            // At the largest text sizes, the width goes to the lines themselves.
+            if !typeSize.isAccessibilitySize {
+                Text(line.old.map(String.init) ?? "").frame(width: numberWidth, alignment: .trailing)
+                Text(line.new.map(String.init) ?? "").frame(width: numberWidth, alignment: .trailing)
+            }
+            Text(prefix(line.kind)).frame(width: signWidth)
             Text(line.text).fixedSize()
             Spacer(minLength: 0)
         }
@@ -99,6 +106,26 @@ struct DiffView: View {
         .padding(.vertical, 1)
         .padding(.trailing, 8)
         .background(background(line.kind))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(spoken(line))
+        .accessibilityValue(numbers(line))
+    }
+
+    /// Its line number, or both where the change moved it.
+    private func numbers(_ line: DiffLine) -> String {
+        if let old = line.old, let new = line.new, old != new {
+            return String(localized: "Line \(new), before the change \(old)")
+        }
+        return (line.new ?? line.old).map { String(localized: "Line \($0)") } ?? ""
+    }
+
+    /// One element for VoiceOver: what happened to the line, then its text.
+    private func spoken(_ line: DiffLine) -> String {
+        switch line.kind {
+        case .added: String(localized: "Added: \(line.text)")
+        case .removed: String(localized: "Removed: \(line.text)")
+        default: line.text
+        }
     }
 
     private func prefix(_ kind: DiffLine.Kind) -> String {

@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import RCA
 
@@ -78,5 +79,51 @@ struct UnifiedDiffTests {
         #expect(lines[6].old == 12 && lines[6].new == 12)
         let stats = UnifiedDiff.stats(lines)
         #expect(stats.added == 1 && stats.removed == 1)
+    }
+
+    @Test func aToolRowIsReadWithItsWholeCommand() {
+        var tool = TimelineItem.Tool(
+            name: "Bash", summary: "swift test…", input: .object(["command": .string("swift test --filter LoginTests\nrm -rf build")]),
+            ok: nil)
+        #expect(tool.spoken == "Bash: swift test --filter LoginTests\nrm -rf build")
+        // As the Mac writes them: the tool's name first, then the command or its description.
+        tool.summary = "Bash: swift test --filter LoginTests"
+        #expect(tool.about == "swift test --filter LoginTests")
+        #expect(tool.spoken == "Bash: swift test --filter LoginTests\nrm -rf build")
+        tool.summary = "Bash: Run the tests"
+        #expect(tool.about == "Run the tests")
+        #expect(tool.spoken == "Bash: Run the tests, swift test --filter LoginTests\nrm -rf build")
+        tool.summary = "Bash"
+        #expect(tool.about.isEmpty)
+        tool.summary = "Bashful"
+        #expect(tool.about == "Bashful")
+        tool.summary = "swift test…"
+        #expect(tool.spokenState == "Running")
+        tool.input = .object([:])
+        tool.ok = true
+        tool.diff = "@@ -1 +1,2 @@\n-a\n+b\n+c"
+        #expect(tool.spoken == "Bash: swift test…")
+        #expect(tool.spokenState == "Done, 2 lines added, 1 line removed")
+        tool.summary = ""
+        tool.ok = false
+        tool.diff = nil
+        #expect(tool.spoken == "Bash")
+        #expect(tool.spokenState == "Failed")
+    }
+
+    /// The app has its Japanese, and English plurals.
+    @Test func theAppHasItsJapanese() throws {
+        let path = try #require(Bundle.main.path(forResource: "ja", ofType: "lproj"))
+        let japanese = try #require(Bundle(path: path))
+        #expect(japanese.localizedString(forKey: "Allow", value: nil, table: nil) == "許可")
+        #expect(japanese.localizedString(forKey: "NSCameraUsageDescription", value: nil, table: "InfoPlist") != "NSCameraUsageDescription")
+        // RCAKit's, which the extensions use too.
+        let kit = try #require(Bundle.main.url(forResource: "RCAKit_RCAKit", withExtension: "bundle").flatMap(Bundle.init(url:)))
+        let kitJapanese = try #require(kit.path(forResource: "ja", ofType: "lproj").flatMap(Bundle.init(path:)))
+        #expect(kitJapanese.localizedString(forKey: "Allow", value: nil, table: nil) == "許可")
+        #expect(kitJapanese.localizedString(forKey: "%@ needs approval", value: nil, table: nil) == "%@：承認が必要です")
+        for count in [1, 2] {
+            #expect(String(localized: "\(count) lines added") == (count == 1 ? "1 line added" : "2 lines added"))
+        }
     }
 }

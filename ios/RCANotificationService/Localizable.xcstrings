@@ -1,0 +1,16 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "Open rca to connect" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "接続するにはrcaを開いてください"
+          }
+        }
+      }
+    }
+  },
+  "version" : "1.0"
+}

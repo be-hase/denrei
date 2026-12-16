@@ -223,6 +223,10 @@ final class HostConnection: Identifiable {
     private var draining: Int?
     /// Host details from the channel couldn't be stored, and were rolled back.
     private var unstored = false
+    #if DEBUG
+    /// Answers commands in place of a Mac (Demo.swift).
+    var demoAnswer: ((Command.Op) -> CommandResult?)?
+    #endif
 
     init(host: PairedHost, keys: DeviceKeys) {
         id = host.id.text
@@ -380,7 +384,7 @@ final class HostConnection: Identifiable {
         if let session, state == .online {
             // The reader sees the transport go, and the next try moves the channel to
             // whichever path answers first.
-            Task { await session.detach(.network("the network changed")) }
+            Task { await session.detach(.network(ConnectionError.Reason.networkChanged)) }
             return
         }
         stop(keep: true)
@@ -455,7 +459,7 @@ final class HostConnection: Identifiable {
                 failPending(error)
                 session = nil
                 path = nil
-                state = .failed(String(describing: error))
+                state = .failed(error.userText)
             }
             note = nil
             guard wanted, current(generation) else { break }
@@ -509,9 +513,9 @@ final class HostConnection: Identifiable {
         case .gateway(.unregistered):
             String(localized: "The Mac can't be reached over the internet until its app gives this device a new address. Connect on the same Wi-Fi once.")
         case _ where error.refusal != nil:
-            String(localized: "The Mac refused this device (\(error.refusal ?? "")). If it was removed there, pair again.")
+            String(localized: "The Mac refused this device (\(ConnectionError.reason(error.refusal ?? ""))). If it was removed there, pair again.")
         default:
-            error.description
+            error.userText
         }
     }
 
@@ -734,7 +738,7 @@ final class HostConnection: Identifiable {
         guard unstored else { return }
         unstored = false
         online = false
-        throw .unexpected(String(localized: "This device couldn't store the Mac's details."))
+        throw .unexpected(ConnectionError.Reason.unstored)
     }
 
     private func handle(_ data: Data) {
@@ -1034,8 +1038,7 @@ final class HostConnection: Identifiable {
                     // No channel takes it: it is taken out, and the user told, so it doesn't
                     // hold up the rest.
                     settled(commandID, CommandResult(
-                        commandID: commandID, ok: false, code: "too_large",
-                        message: String(localized: "too long to send")))
+                        commandID: commandID, ok: false, code: "too_large", message: nil))
                     continue
                 } catch {
                     // The channel ended, or no result came: the rest wait for the next flush.
@@ -1212,7 +1215,10 @@ final class HostConnection: Identifiable {
         if r.code == "bad_attachment" { refusedAttachments.formUnion(unanswered.request.attachments) }
         guard r.ok, let id = Self.launchID(r) else {
             settledLaunch = SettledLaunch(
-                commandID: command, refusal: LaunchRefusal.text(CommandFailed(code: r.code, message: r.message), for: .start),
+                commandID: command,
+                refusal: LaunchRefusal.text(
+                    r.ok ? CommandFailed(code: "bad_response", message: nil) : CommandFailed(code: r.code, message: r.message),
+                    for: .start),
                 request: unanswered.request, attachmentsRefused: r.code == "bad_attachment" ? true : nil)
             return
         }
@@ -1325,12 +1331,71 @@ final class HostConnection: Identifiable {
 
     // MARK: Commands
 
-    struct CommandFailed: Error, CustomStringConvertible {
+    struct CommandFailed: Error, CustomStringConvertible, LocalizedError {
         var code: String?
         var message: String?
         /// What the refusal says besides (`bad_offset`'s `received`).
         var data: JSONValue? = nil
-        var description: String { message ?? code ?? String(localized: "The Mac refused the command") }
+        /// For the log.
+        var description: String { message ?? code ?? "refused" }
+        /// What the user is told: by the code, with the Mac's own words when they add something.
+        var errorDescription: String? {
+            guard let known else {
+                return message.map { String(localized: "The Mac refused: \($0)") }
+                    ?? code.map { String(localized: "The Mac refused (\($0)).") } ?? String(localized: "The Mac refused.")
+            }
+            return detail.map { known + "\n(" + $0 + ")" } ?? known
+        }
+
+        /// The Mac's words, unless they say what the code says already.
+        var detail: String? {
+            guard let message, !message.isEmpty else { return nil }
+            if let code, Self.stock[code]?.contains(message) == true { return nil }
+            return message
+        }
+
+        /// What the Mac writes beside each code that says no more than `known` does.
+        private static let stock: [String: Set<String>] = [
+            "no_session": ["unknown session", "unknown launch"],
+            "rc_off": ["this session is not connected (rc is off)"],
+            "unsynced": ["checking session state, try again in a moment"],
+            "stale": ["this command was sent too long ago"],
+            "old_epoch": [
+                "the session was reconnected after this command was sent",
+                "the session was reconnected after the message you answered",
+            ],
+            "newer_turn": ["a newer turn started at the PC after the message you answered"],
+            "old_turn": ["the turn this stop was meant for has ended"],
+            "stopped": ["the turn was stopped from this device after this was sent"],
+            "not_latest": ["a newer approval request exists"],
+            "closed": ["this request is no longer open"],
+            "handed_back": [
+                "this request can now only be answered at the PC", "the wait for this request ended; answer it at the PC",
+                "the request is no longer waiting; answer it at the PC",
+            ],
+        ]
+
+        private var known: String? {
+            switch code {
+            case "no_session": String(localized: "The Mac doesn't know this session any more.")
+            case "rc_off": String(localized: "This session isn't under remote control any more.")
+            case "unsynced": String(localized: "The Mac is still checking this session. Try again in a moment.")
+            case "stale": String(localized: "It took too long to reach the Mac. Try again.")
+            case "old_epoch": String(localized: "This session was connected again since. Try again.")
+            case "newer_turn": String(localized: "A newer turn started at the Mac after the message you answered.")
+            case "old_turn": String(localized: "That turn has already ended.")
+            case "stopped": String(localized: "The turn was stopped from this device after this was sent.")
+            case "queue_full": String(localized: "Too many instructions wait in this session already.")
+            case "not_latest": String(localized: "A newer approval request has taken this one's place.")
+            case "closed": String(localized: "This request is no longer open.")
+            case "handed_back": String(localized: "This request went back to the Mac. Answer it at the Mac.")
+            case "too_large": String(localized: "Too long to send.")
+            // This app's own: the Mac took a launch, and its answer names none.
+            case "bad_response": String(localized: "The Mac didn't say which launch it started.")
+            case "not_paired", "not_allowed": String(localized: "The Mac doesn't allow that from this device.")
+            default: nil
+            }
+        }
     }
 
     /// Sends a command and waits for its result; throws when it fails or the connection ends.
@@ -1343,6 +1408,9 @@ final class HostConnection: Identifiable {
         _ op: Command.Op, commandID: String = UUIDv7.make(), sentAt: Date = .now,
         handedOff: @escaping @MainActor () -> Void = {}, allowed: @escaping @MainActor () -> Bool = { true }
     ) async throws -> CommandResult {
+        #if DEBUG
+        if let result = demoAnswer?(op) { return result }
+        #endif
         let command = Command(op, commandID: commandID, sentAt: sentAt)
         let json = try JSONEncoder().encode(command)
         if case .launchStart = op, let rid = command.id, commandID == unansweredLaunch?.commandID {
@@ -1427,6 +1495,17 @@ final class HostConnection: Identifiable {
         for (_, w) in waiters { w.waiter.resume(throwing: error) }
     }
 }
+
+#if DEBUG
+extension HostConnection {
+    /// Shows `messages` as if a Mac had sent them, with no connection (Demo.swift).
+    func demo(_ messages: [Data] = [], path: ChannelPath? = nil, failed: ConnectionError? = nil) {
+        for message in messages { handle(message) }
+        self.path = path
+        if let failed { state = .failed(Self.explain(failed)) }
+    }
+}
+#endif
 
 extension ChannelPath {
     /// For the log.

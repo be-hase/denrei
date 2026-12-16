@@ -314,7 +314,7 @@ final class ImageDraft {
     static func describe(_ error: any Error) -> String {
         guard case let AttachmentTransfer.Failure.refused(code, message) = error else {
             if error is ConnectionError { return String(localized: "Not sent: the connection ended. Send again to go on.") }
-            return String(describing: error)
+            return error.userText
         }
         let text: String = switch code {
         case "limit": String(localized: "The Mac holds no more images for now (this device's unsent images, or all it keeps, are at their limit). Send or remove some, or wait: the Mac lets images that aren't sent go an hour after their upload.")
@@ -324,15 +324,15 @@ final class ImageDraft {
         case "incomplete": String(localized: "The upload didn't complete. Send again.")
         case "busy": String(localized: "The Mac is busy checking other images. Send again shortly.")
         case "storage": String(localized: "The Mac couldn't keep the upload. Send again.")
-        default: message ?? code
+        default: String(localized: "The Mac refused the image: \(message ?? code)")
         }
         return text
     }
 }
 
-enum ImageDraftError: Error, CustomStringConvertible {
+enum ImageDraftError: LocalizedError {
     case notReady
-    var description: String { String(localized: "An image isn't ready to send.") }
+    var errorDescription: String? { String(localized: "An image isn't ready to send.") }
 }
 
 extension HostConnection {

@@ -157,18 +157,18 @@ extension HostConnection {
                     if let model = sessions[entry.session] { promptSentHere?(model) }
                 } catch let failed as CommandFailed {
                     // Answered: it won't go as it is.
-                    sharedRefused(entry, failed.description)
+                    sharedRefused(entry, failed.userText)
                 } catch let refused as AttachmentTransfer.Failure {
                     sharedRefused(entry, ImageDraft.describe(refused))
                 } catch ConnectionError.channel(.tooLarge) {
                     // No channel takes it.
-                    sharedRefused(entry, String(localized: "too long to send"))
+                    sharedRefused(entry, String(localized: "Too long to send."))
                 } catch is ConnectionError {
                     // The connection: tried again on the next one.
                     Log.shared.add("shared instruction: not sent yet")
                     return
                 } catch {
-                    sharedRefused(entry, String(describing: error))
+                    sharedRefused(entry, error.userText)
                 }
             }
         }
@@ -185,11 +185,11 @@ extension HostConnection {
 }
 
 /// A shared instruction older than a command may be.
-struct SharedTooOld: Error, CustomStringConvertible {
-    var description: String { String(localized: "it was shared more than 10 minutes ago") }
+struct SharedTooOld: LocalizedError {
+    var errorDescription: String? { String(localized: "It was shared more than 10 minutes ago.") }
 }
 
 /// A shared instruction's image is gone from the queue.
-struct SharedImageMissing: Error, CustomStringConvertible {
-    var description: String { String(localized: "one of its images is gone") }
+struct SharedImageMissing: LocalizedError {
+    var errorDescription: String? { String(localized: "One of its images is gone.") }
 }

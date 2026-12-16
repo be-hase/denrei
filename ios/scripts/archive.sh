@@ -91,6 +91,10 @@ verify_app() {
     fi
     exe="$b/$(plist "$b/Info.plist" CFBundleExecutable)"
     [[ -s "$exe" ]] || fail "$name has no executable"
+    # Without it the extension stops as it starts, and an expanded approval shows nothing.
+    if [[ "$name" == RCANotificationContent.appex ]]; then
+      otool -L "$exe" | grep UserNotificationsUI.framework >/dev/null || fail "$name doesn't link UserNotificationsUI"
+    fi
   done
 
   # Every Mach-O file in the app, extensions and frameworks included.
@@ -101,8 +105,9 @@ verify_app() {
     [[ -s "$code" && -r "$code" ]] || fail "$code can't be read"
     # rca-rtc is linked into every executable: none may have the end-to-end switch.
     "$root/scripts/check-release-build.sh" "$code" >/dev/null || fail "$code: built with an end-to-end test feature"
-    # Debug-only hooks read these from the launch environment.
-    if LC_ALL=C grep -aqE 'RCA_PAIR_LINK|RCA_OPEN_SESSION' "$code"; then
+    # Debug-only hooks read these from the launch environment (a name of 15 bytes or less may
+    # be in the code's instructions only, where this doesn't see it).
+    if LC_ALL=C grep -aqE 'RCA_PAIR_LINK|RCA_OPEN_SESSION|RCA_DEMO_SCREENS' "$code"; then
       fail "$code: has a Debug-only hook: not a Release build"
     fi
   done < <(find "$app" -type f -print0)

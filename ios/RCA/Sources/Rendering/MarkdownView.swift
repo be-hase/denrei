@@ -59,6 +59,7 @@ private struct BlockView: View {
                         Group {
                             if let checked = item.checked {
                                 Image(systemName: checked ? "checkmark.square" : "square")
+                                    .accessibilityLabel(checked ? "Done" : "To do")
                             } else {
                                 Text(ordered ? "\(start + index)." : "•")
                             }
@@ -96,14 +97,17 @@ struct CodeBlockView: View {
             ? lines.prefix(Self.collapsedLines).joined(separator: "\n") : code
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text(language ?? "code").font(.caption2).foregroundStyle(.secondary)
+                (language.map(Text.init(verbatim:)) ?? Text("Code")).font(.caption2).foregroundStyle(.secondary)
                 Spacer()
                 Button {
                     UIPasteboard.general.string = code
                 } label: {
-                    Image(systemName: "doc.on.doc").font(.caption)
+                    Image(systemName: "doc.on.doc").font(.caption).iconButtonSize()
                 }
                 .buttonStyle(.borderless)
+                // Larger to touch than the line it is on.
+                .padding(.vertical, -10)
+                .padding(.trailing, -10)
                 .accessibilityLabel("Copy code")
             }
             .padding(.horizontal, 10)

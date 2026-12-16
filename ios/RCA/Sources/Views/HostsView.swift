@@ -120,23 +120,28 @@ struct HostsView: View {
 
 private struct HostRow: View {
     let host: HostConnection
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        HStack {
+        // At the largest text sizes, the name gets the whole width.
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
+        layout {
             Image(systemName: "laptopcomputer")
                 .foregroundStyle(host.state == .online ? .green : .secondary)
+                .accessibilityHidden(true)
             VStack(alignment: .leading) {
                 Text(host.hostName).font(.headline)
                 StateLabel(host: host).font(.caption).foregroundStyle(.secondary)
             }
-            Spacer()
+            if !typeSize.isAccessibilitySize { Spacer() }
             if host.needsAttention > 0 {
                 Text("\(host.needsAttention)")
                     .font(.caption.bold())
                     .padding(.horizontal, 7)
                     .padding(.vertical, 2)
-                    .background(.orange, in: Capsule())
+                    .background(Color(red: 0.75, green: 0.35, blue: 0), in: Capsule())
                     .foregroundStyle(.white)
+                    .accessibilityLabel("\(host.needsAttention) sessions need you")
             }
         }
     }
@@ -151,7 +156,7 @@ struct StateLabel: View {
         case .offline: Text("Offline")
         case .connecting:
             if let note = host.note {
-                Text("Connecting… \(note)").lineLimit(3)
+                Text("Connecting… \(note)")
             } else {
                 Text("Connecting…")
             }
@@ -161,7 +166,7 @@ struct StateLabel: View {
             case .local?: Text("Online · local network")
             case nil: Text("Online")
             }
-        case .failed(let why): Text("Not connected: \(why)").lineLimit(3)
+        case .failed(let why): Text("Not connected: \(why)")
         }
     }
 }

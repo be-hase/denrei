@@ -127,7 +127,7 @@ struct ApprovalDetail: View {
                     if approval.diffPartial == true {
                         Label("Diff incomplete: it doesn't show the whole change", systemImage: "exclamationmark.triangle.fill")
                             .font(.footnote.bold())
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(Color.warningText)
                     }
                     if let diff = approval.diff {
                         DiffText(diff: diff)

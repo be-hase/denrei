@@ -8,6 +8,7 @@ let rtc = ProcessInfo.processInfo.environment["RCA_RTC_XCFRAMEWORK"] ?? "../buil
 
 let package = Package(
     name: "RCAKit",
+    defaultLocalization: "en",
     platforms: [.iOS(.v26), .macOS(.v26)],
     products: [
         .library(name: "RCAKit", targets: ["RCAKit"]),
@@ -15,7 +16,8 @@ let package = Package(
     ],
     targets: [
         .binaryTarget(name: "RcaRtc", path: rtc),
-        .target(name: "RCAKit", dependencies: ["RcaRtc"]),
+        // Localizable.xcstrings: the kit's text for the user (UserText.swift), in English and Japanese.
+        .target(name: "RCAKit", dependencies: ["RcaRtc"], resources: [.process("Localizable.xcstrings")]),
         // A terminal device client for checking RCAKit against the daemon (macOS only).
         .executableTarget(name: "rca-swift-dev", dependencies: ["RCAKit"]),
         .testTarget(name: "RCAKitTests", dependencies: ["RCAKit"]),

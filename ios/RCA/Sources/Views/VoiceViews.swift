@@ -1,3 +1,4 @@
+import RCAKit
 import SwiftUI
 
 /// The mic: tap to start and tap again to stop, or hold it while speaking and release.
@@ -16,13 +17,14 @@ struct MicButton: View {
             if voice.state == .preparing || voice.state == .finishing {
                 ProgressView()
             } else {
+                // The microphone is on: plain to see at any moment, not only by its color.
                 Image(systemName: listening ? "mic.fill" : "mic")
-                    .foregroundStyle(listening ? AnyShapeStyle(.red) : AnyShapeStyle(.tint))
-                    .symbolEffect(.pulse, isActive: listening)
+                    .foregroundStyle(listening ? AnyShapeStyle(.white) : AnyShapeStyle(.tint))
+                    .padding(8)
+                    .background(listening ? AnyShapeStyle(.red) : AnyShapeStyle(.clear), in: Circle())
             }
         }
-        .frame(minWidth: 28, minHeight: 28)
-        .contentShape(Rectangle())
+        .iconButtonSize()
         .gesture(
             DragGesture(minimumDistance: 0)
                 .onChanged { _ in
@@ -41,9 +43,22 @@ struct MicButton: View {
                 }
         )
         .accessibilityElement()
-        .accessibilityAddTraits(.isButton)
-        .accessibilityLabel(voice.active ? "Stop dictation" : "Dictate")
+        // Nothing to do while it finishes: only how it goes is said.
+        .accessibilityAddTraits(voice.state == .finishing ? [] : .isButton)
+        .accessibilityRespondsToUserInteraction(voice.state != .finishing)
+        .accessibilityLabel(voice.state == .finishing ? "Dictation" : voice.active ? "Stop dictation" : "Dictate")
+        .accessibilityValue(state)
         .accessibilityAction { voice.active ? stop() : start() }
+    }
+
+    /// How dictation goes, for VoiceOver.
+    private var state: String {
+        switch voice.state {
+        case .idle: ""
+        case .preparing: String(localized: "Getting ready")
+        case .listening: String(localized: "Listening")
+        case .finishing: String(localized: "Finishing")
+        }
     }
 
     private func start() {
@@ -62,19 +77,32 @@ struct MicButton: View {
 struct VoiceDraftView: View {
     let voice: VoiceInput
 
+    /// In place of the words, before there are any.
+    private var waiting: String {
+        switch voice.state {
+        case .idle: ""
+        case .preparing: String(localized: "Getting ready")
+        case .listening: String(localized: "Listening…")
+        case .finishing: String(localized: "Finishing")
+        }
+    }
+
     var body: some View {
         if voice.active || voice.error != nil {
             VStack(alignment: .leading, spacing: 2) {
                 if let error = voice.error {
-                    Text(error).font(.caption).foregroundStyle(.red)
+                    Text(error).font(.caption).foregroundStyle(Color.badText)
                 }
                 if voice.active {
-                    Text(voice.draft.isEmpty ? String(localized: "Listening…") : voice.draft)
+                    let said = voice.draft.isEmpty ? waiting : voice.draft
+                    Text(said)
                         .foregroundStyle(voice.draft.isEmpty ? .secondary : .primary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(10)
                         .background(.fill.quaternary, in: RoundedRectangle(cornerRadius: 12))
                         .accessibilityLabel("Dictation")
+                        .accessibilityValue(said)
+                        .accessibilityAddTraits(.updatesFrequently)
                 }
             }
         }

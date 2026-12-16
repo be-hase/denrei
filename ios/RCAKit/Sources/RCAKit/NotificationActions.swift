@@ -9,22 +9,22 @@ extension AlertAction {
     public var notificationAction: UNNotificationAction {
         switch self {
         case .allow:
-            UNNotificationAction(identifier: rawValue, title: String(localized: "Allow"), options: [.authenticationRequired])
+            UNNotificationAction(identifier: rawValue, title: String(localized: "Allow", bundle: .module), options: [.authenticationRequired])
         case .allowSession:
             UNNotificationAction(
-                identifier: rawValue, title: String(localized: "Allow for This Session"), options: [.authenticationRequired])
+                identifier: rawValue, title: String(localized: "Allow for This Session", bundle: .module), options: [.authenticationRequired])
         case .deny:
             UNNotificationAction(
-                identifier: rawValue, title: String(localized: "Deny"), options: [.authenticationRequired, .destructive])
+                identifier: rawValue, title: String(localized: "Deny", bundle: .module), options: [.authenticationRequired, .destructive])
         case .reply:
             UNTextInputNotificationAction(
-                identifier: rawValue, title: String(localized: "Reply"), options: [.authenticationRequired],
-                textInputButtonTitle: String(localized: "Send"), textInputPlaceholder: String(localized: "Instruction"))
+                identifier: rawValue, title: String(localized: "Reply", bundle: .module), options: [.authenticationRequired],
+                textInputButtonTitle: String(localized: "Send", bundle: .module), textInputPlaceholder: String(localized: "Instruction", bundle: .module))
         case .stop:
             UNNotificationAction(
-                identifier: rawValue, title: String(localized: "Stop"), options: [.authenticationRequired, .destructive])
+                identifier: rawValue, title: String(localized: "Stop", bundle: .module), options: [.authenticationRequired, .destructive])
         case .open:
-            UNNotificationAction(identifier: rawValue, title: String(localized: "Open"), options: [.foreground])
+            UNNotificationAction(identifier: rawValue, title: String(localized: "Open", bundle: .module), options: [.foreground])
         }
     }
 }

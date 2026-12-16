@@ -14,8 +14,12 @@ struct SessionView: View {
     @State private var handsFree = 0
     @Environment(\.scenePhase) private var scenePhase
     @Environment(AppModel.self) private var model
+    /// How tall the session is, and its composer: the approval card scrolls within what is
+    /// left.
+    @State private var height: CGFloat = 0
+    @State private var composerHeight: CGFloat = 0
 
-    var body: some View {
+    private var timeline: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
@@ -36,7 +40,8 @@ struct SessionView: View {
                     ApprovalCard(approval: approval, agent: session.summary.agent,
                                  projectDir: session.summary.cwd,
                                  // Connected, and caught up since: a decision can reach the Mac.
-                                 actionable: host.state == .online && session.approvalActionable) { decision, reason in
+                                 actionable: host.state == .online && session.approvalActionable,
+                                 available: height > 0 ? height - composerHeight - 24 : .infinity) { decision, reason in
                         await decide(approval, decision, reason)
                     }
                     .id(approval.n)
@@ -45,9 +50,15 @@ struct SessionView: View {
                 }
                 Composer(session: session, host: host, online: host.state == .online && session.summary.rc, voice: voice,
                          handsFree: handsFree)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
             }
             .background(.bar)
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+    }
+
+    var body: some View {
+        timeline
         .environment(host)
         .navigationTitle(session.title)
         .navigationBarTitleDisplayMode(.inline)
@@ -161,12 +172,12 @@ struct SessionView: View {
         voice.cancel()
     }
 
-    private func decide(_ approval: Event.ApprovalRequest, _ decision: Decision, _ reason: String?) async {
-        guard await AppLock.confirmApproval() else { return }
+    private func decide(_ approval: Event.ApprovalRequest, _ decision: Decision, _ reason: String?) async -> Bool {
+        guard !lock.locked, await AppLock.confirmApproval(), !lock.locked else { return false }
         // Authentication takes a while: the connection may have dropped and come back, with
         // the replay still under way, or the request been answered meanwhile. Then nothing is
         // sent, and the card shows what is current.
-        guard host.state == .online, session.canAnswer(approval) else { return }
+        guard host.state == .online, session.canAnswer(approval) else { return false }
         do {
             // Bound to what the card showed: a request that changed since is refused.
             let result = try await host.send(
@@ -191,8 +202,10 @@ struct SessionView: View {
                 self.error = String(localized: "This request changed, and is no longer waiting here.")
             }
         } catch {
-            self.error = String(describing: error)
+            self.error = error.userText
         }
+        // Also when it failed: the alert that says why shows over the session.
+        return true
     }
 
     private func run(_ op: Command.Op) {
@@ -202,7 +215,7 @@ struct SessionView: View {
                 let result = try await host.send(op)
                 if let message = result.message { session.localNotice(message) }
             } catch {
-                self.error = LaunchRefusal.Kind(op).map { LaunchRefusal.text(error, for: $0) } ?? String(describing: error)
+                self.error = LaunchRefusal.Kind(op).map { LaunchRefusal.text(error, for: $0) } ?? error.userText
             }
         }
     }
@@ -210,6 +223,7 @@ struct SessionView: View {
 
 private struct TimelineRow: View {
     let item: TimelineItem
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         switch item.kind {
@@ -219,14 +233,15 @@ private struct TimelineRow: View {
                 VStack(alignment: .trailing, spacing: 2) {
                     if !attachments.isEmpty {
                         AttachmentThumbnails(attachments: attachments)
+                            .defaultScrollAnchor(.trailing, for: .alignment)
                     }
                     if !text.isEmpty {
                         Text(text)
                             .textSelection(.enabled)
                             .padding(10)
-                            .background(.tint.opacity(0.15), in: RoundedRectangle(cornerRadius: 14))
+                            .background(.tint.opacity(colorScheme == .dark ? 0.32 : 0.15), in: RoundedRectangle(cornerRadius: 14))
                     }
-                    Text(origin == .device ? "this iPhone" : "Mac")
+                    Text(origin == .device ? "This device" : "Mac")
                         .font(.caption2).foregroundStyle(.secondary)
                 }
             }
@@ -237,7 +252,7 @@ private struct TimelineRow: View {
         case let .notice(text, level):
             Text(text)
                 .font(.caption)
-                .foregroundStyle(level == .error ? .red : level == .warn ? .orange : .secondary)
+                .foregroundStyle(level == .error ? AnyShapeStyle(Color.badText) : level == .warn ? AnyShapeStyle(Color.warningText) : AnyShapeStyle(.secondary))
                 .frame(maxWidth: .infinity)
         }
     }
@@ -246,29 +261,46 @@ private struct TimelineRow: View {
 private struct ToolRow: View {
     let tool: TimelineItem.Tool
     @State private var expanded = false
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
+        // At the largest text sizes, its parts go one below the other.
+        let large = typeSize.isAccessibilitySize
+        let parts = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2)) : AnyLayout(HStackLayout(spacing: 6))
         VStack(alignment: .leading, spacing: 6) {
             Button {
                 withAnimation { expanded.toggle() }
             } label: {
                 HStack(spacing: 6) {
                     status
-                    Text(tool.name).bold()
-                    Text(tool.summary).foregroundStyle(.secondary).lineLimit(1)
-                    if let diff = tool.diff {
-                        let s = UnifiedDiff.stats(UnifiedDiff.parse(diff))
-                        Text("+\(s.added)").foregroundStyle(.green)
-                        Text("−\(s.removed)").foregroundStyle(.red)
+                    parts {
+                        Text(tool.name).bold().lineLimit(expanded ? nil : 1)
+                        Text(tool.about).foregroundStyle(.secondary)
+                            // Both ends of a path say something.
+                            .lineLimit(expanded ? nil : large ? 2 : 1).truncationMode(.middle)
+                        if let diff = tool.diff {
+                            let s = UnifiedDiff.stats(UnifiedDiff.parse(diff))
+                            HStack(spacing: 6) {
+                                Text("+\(s.added)").foregroundStyle(Color.goodText)
+                                Text("−\(s.removed)").foregroundStyle(Color.badText)
+                            }
+                            .fixedSize()
+                        }
                     }
                     Spacer(minLength: 0)
                     Image(systemName: expanded ? "chevron.up" : "chevron.down")
                         .foregroundStyle(.tertiary)
                 }
                 .font(.footnote)
+                // All of the row, its empty part too.
+                .padding(8)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("\(tool.name): \(tool.summary)")
+            .padding(-8)
+            .accessibilityLabel(tool.spoken)
+            .accessibilityValue(tool.spokenState)
+            .accessibilityHint(expanded ? "Hides the details" : "Shows the details")
             if let image = tool.image {
                 AttachmentThumbnails(attachments: [image])
             }
@@ -276,10 +308,10 @@ private struct ToolRow: View {
                 if let diff = tool.diff {
                     DiffView(diff)
                 } else {
-                    CodeBlockView(language: "input", code: tool.input.pretty)
+                    CodeBlockView(language: String(localized: "Input"), code: tool.input.pretty)
                 }
                 if let excerpt = tool.excerpt, !excerpt.isEmpty {
-                    CodeBlockView(language: "output", code: excerpt)
+                    CodeBlockView(language: String(localized: "Output"), code: excerpt)
                 }
             }
         }
@@ -291,9 +323,47 @@ private struct ToolRow: View {
     private var status: some View {
         switch tool.ok {
         case nil: ProgressView().controlSize(.mini)
-        case true?: Image(systemName: "checkmark.circle").foregroundStyle(.green)
-        case false?: Image(systemName: "xmark.circle").foregroundStyle(.red)
+        case true?: Image(systemName: "checkmark.circle").foregroundStyle(Color.goodText)
+        case false?: Image(systemName: "xmark.circle").foregroundStyle(Color.badText)
         }
+    }
+}
+
+extension TimelineItem.Tool {
+    /// What the call is about: the Mac's summary, without the tool's name it starts with.
+    var about: String {
+        guard summary.hasPrefix(name) else { return summary }
+        let rest = summary.dropFirst(name.count)
+        guard let next = rest.first else { return "" }
+        return rest.hasPrefix(": ") ? String(rest.dropFirst(2)) : next == " " ? String(rest.dropFirst()) : summary
+    }
+
+    /// What VoiceOver reads for the row: what it is about, and the whole command when the
+    /// tool runs one.
+    var spoken: String {
+        var parts = about.isEmpty ? [] : [about]
+        if case .object(let o) = input, case .string(let command)? = o["command"], !command.isEmpty {
+            // The summary may be the command's own start.
+            if let first = parts.first, command.hasPrefix(first.hasSuffix("…") ? String(first.dropLast()) : first) { parts = [] }
+            parts.append(command)
+        }
+        return parts.isEmpty ? name : "\(name): " + parts.joined(separator: ", ")
+    }
+
+    /// How it goes, and the size of its change.
+    var spokenState: String {
+        let state = switch ok {
+        case nil: String(localized: "Running")
+        case true?: String(localized: "Done")
+        case false?: String(localized: "Failed")
+        }
+        var parts = [state]
+        if let diff {
+            let s = UnifiedDiff.stats(UnifiedDiff.parse(diff))
+            parts.append(String(localized: "\(s.added) lines added"))
+            parts.append(String(localized: "\(s.removed) lines removed"))
+        }
+        return parts.joined(separator: ", ")
     }
 }
 

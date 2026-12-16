@@ -23,6 +23,7 @@ struct Composer: View {
     @Environment(AppLock.self) private var lock
     @Environment(\.scenePhase) private var scenePhase
     @Environment(AppModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     /// Whether the composer is on screen, and the send that happens by itself, if one is on
     /// its way: given up once the composer leaves the screen, the app the front, or the lock
@@ -44,40 +45,32 @@ struct Composer: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if let error {
-                Text(error).font(.caption).foregroundStyle(.red)
+                Text(error).font(.caption).foregroundStyle(Color.badText)
             } else if let note {
                 Text(note).font(.caption).foregroundStyle(.secondary)
             }
             ImageChipsView(draft: images, locked: sending)
             VoiceDraftView(voice: voice)
             TextField(online ? "Instruction" : "Not connected", text: $session.draft, axis: .vertical)
-                .lineLimit(1...8)
+                // At the largest text sizes, an approval above it needs the room.
+                .lineLimit(1...(!typeSize.isAccessibilitySize ? 8 : session.approval == nil ? 3 : 1))
                 .focused($focused)
                 .disabled(sending)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
                 .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 18))
-            HStack(spacing: 16) {
+            // At the largest text sizes, Queue takes a line of its own.
+            let alone = queues && typeSize.isAccessibilitySize
+            HStack(spacing: 4) {
                 ImageSourceButtons(draft: images)
                     .disabled(sending)
                 MicButton(voice: voice) { take($0, sendIfSure: Settings.shared.sendAfterDictation) }
                     .disabled(sending)
                 Spacer()
-                Button {
-                    submit()
-                } label: {
-                    if sending {
-                        ProgressView()
-                    } else if queues {
-                        Text("Queue").bold()
-                    } else {
-                        Image(systemName: "arrow.up.circle.fill").font(.title)
-                    }
-                }
-                .disabled(!canSend)
-                .accessibilityLabel(queues ? "Queue" : "Send")
+                if !alone { sendButton }
             }
             .font(.title3)
+            if alone { sendButton.frame(maxWidth: .infinity, alignment: .trailing) }
         }
         .padding(.horizontal)
         .padding(.vertical, 8)
@@ -105,6 +98,23 @@ struct Composer: View {
         // A send that happens by itself waits for nothing once the app leaves the front.
         .onChange(of: scenePhase) { _, phase in if phase != .active { shown.revoke() } }
         .onChange(of: lock.locked) { _, _ in shown.revoke() }
+    }
+
+    private var sendButton: some View {
+        Button {
+            submit()
+        } label: {
+            if sending {
+                ProgressView().frame(minWidth: 44, minHeight: 44)
+            } else if queues {
+                Text("Queue").bold().frame(minHeight: 44)
+            } else {
+                Image(systemName: "arrow.up.circle.fill").font(.title).iconButtonSize()
+            }
+        }
+        .disabled(!canSend)
+        .accessibilityLabel(queues ? "Queue" : "Send")
+        .accessibilityValue(sending ? String(localized: "Sending") : "")
     }
 
     /// Dictation done: into the composer, and sent at once when that is wanted and safe: the
@@ -214,7 +224,7 @@ struct Composer: View {
                     images.forgetUploads()
                     self.error = String(localized: "The Mac couldn't use the images as uploaded. Send again to upload them anew.")
                 } else {
-                    self.error = failed.description
+                    self.error = failed.userText
                 }
             } catch is AttachmentTransfer.Failure {
                 // The chip says which, and why.
@@ -223,7 +233,7 @@ struct Composer: View {
                 // Never handed to the channel: nothing the Mac could have run, unless an
                 // earlier try of the same command was.
                 if let attempt, fresh, !handed { session.promptSettled(attempt) }
-                self.error = String(describing: error)
+                self.error = error.userText
             }
         }
     }

@@ -60,6 +60,8 @@ final class NotificationService: UNNotificationServiceExtension {
             line = "notification: signaling"
         case .generic(let why):
             line = "notification: generic text (\(why))"
+            // The gateway's fixed text, in the app's language; nothing else is touched.
+            if content.body == AlertPresentation.gatewayBody { content.body = AlertPresentation.generic.body }
             content.categoryIdentifier = ""
         }
         finish(content)

@@ -10,8 +10,10 @@ public struct OutboxEntry: Codable, Sendable, Identifiable, Equatable {
     /// The command as it goes out, JSON, with its `command_id`, `id` (the same) and
     /// `sent_at`.
     public var json: Data
-    /// What it does, for the user ("Allow Bash", "Reply").
+    /// What it does ("Allow Bash", "Reply"), for the log. The user sees `userText`.
     public var summary: String
+    /// For an approval decision, the tool it decides on.
+    public var tool: String?
     /// When the user acted, ms since the Unix epoch (or chose to send it again).
     public var created: Int64
     /// When the user first acted (ms): what `created` was before any Send Again.
@@ -29,7 +31,8 @@ public struct OutboxEntry: Codable, Sendable, Identifiable, Equatable {
     /// The command is kept with its `command_id` as its `id` too: a channel waits for its
     /// result by that, and every attempt (sent again, sealed or over a channel) is the same.
     public init(
-        command: Command, host: String, session: String, summary: String, approval: Int64? = nil
+        command: Command, host: String, session: String, summary: String, approval: Int64? = nil,
+        tool: String? = nil
     ) throws {
         guard !command.op.channelOnly else { throw ChannelOnly() }
         commandID = command.commandID
@@ -42,6 +45,7 @@ public struct OutboxEntry: Codable, Sendable, Identifiable, Equatable {
         created = command.sentAt
         first = command.sentAt
         self.approval = approval
+        self.tool = tool
     }
 
     /// Older than this (ms), the daemon refuses it: the app shows it as not sent, to send
@@ -182,7 +186,8 @@ public struct ActionSender: Sendable {
         do {
             entry = try OutboxEntry(
                 command: command, host: record.host, session: record.session,
-                summary: Self.summary(action, record: record), approval: action.decides ? record.approval?.n : nil)
+                summary: Self.summary(action, record: record), approval: action.decides ? record.approval?.n : nil,
+                tool: action.decides ? record.approval?.tool : nil)
             // One that no channel takes would hold up those after it: never kept.
             guard entry.json.count <= Channel.maxPlaintext else { return .refused(.tooLong) }
             guard try outbox.add(entry) else { return .refused(.answered) }

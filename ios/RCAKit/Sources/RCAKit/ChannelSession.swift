@@ -966,7 +966,7 @@ extension ChannelSession {
     ) async throws(ConnectionError) -> Connected {
         let fallback = host.lastAddress.flatMap { NWEndpoint(hostPort: $0) }
         guard host.discoveryKey != nil || fallback != nil else {
-            throw .unexpected("this Mac can't be found on the local network until it is paired again")
+            throw .unexpected(ConnectionError.Reason.pairAgain)
         }
         return try await LocalPath.first(tags: Set(host.discoveryTags), timeout: timeout, fallback: fallback) {
             endpoint throws(ConnectionError) in try await connect(to: host, keys: keys, hello: hello, at: endpoint)

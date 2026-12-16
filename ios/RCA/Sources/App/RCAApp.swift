@@ -9,7 +9,16 @@ struct RCAApp: App {
     var body: some Scene {
         WindowGroup {
             ZStack {
-                HostsView()
+                Group {
+                    #if DEBUG
+                    if Demo.current == .pairing { DemoPairing() } else { HostsView() }
+                    #else
+                    HostsView()
+                    #endif
+                }
+                // Covered by the lock screen: VoiceOver doesn't reach it either.
+                .accessibilityHidden(lock.locked)
+                .allowsHitTesting(!lock.locked)
                 if lock.locked {
                     LockedView(lock: lock)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -42,6 +51,9 @@ struct RCAApp: App {
             }
         }
         .onChange(of: scenePhase) { _, phase in
+            #if DEBUG
+            if Demo.current != nil { return }
+            #endif
             switch phase {
             case .active:
                 lock.willEnterForeground()

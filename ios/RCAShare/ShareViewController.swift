@@ -89,7 +89,7 @@ struct ShareView: View {
                     if loading {
                         ProgressView()
                     } else if !images.isEmpty {
-                        Label("^[\(images.count) image](inflect: true)", systemImage: "photo")
+                        Label("\(images.count) images", systemImage: "photo")
                     }
                 } footer: {
                     Text(images.isEmpty
@@ -98,11 +98,11 @@ struct ShareView: View {
                 }
                 if !left.isEmpty {
                     Section("Not included") {
-                        ForEach(left, id: \.self) { Text($0).foregroundStyle(.orange) }
+                        ForEach(left, id: \.self) { Text($0).foregroundStyle(Color.warningText) }
                     }
                 }
                 if let problem {
-                    Section { Text(problem).foregroundStyle(.red) }
+                    Section { Text(problem).foregroundStyle(Color.badText) }
                 }
             }
             .navigationTitle("Send to a Session")
@@ -192,11 +192,11 @@ struct ShareView: View {
         }
         text = parts.joined(separator: "\n")
         left = [
-            unreadable > 0 ? String(localized: "^[\(unreadable) image](inflect: true) couldn't be read.") : nil,
-            tooLarge > 0 ? String(localized: "^[\(tooLarge) image](inflect: true) too large, even made smaller.") : nil,
-            beyond > 0 ? String(localized: "^[\(beyond) image](inflect: true) beyond six.") : nil,
-            overBudget > 0 ? String(localized: "^[\(overBudget) image](inflect: true) beyond what one instruction takes.") : nil,
-            textLost > 0 ? String(localized: "^[\(textLost) link or text](inflect: true) couldn't be read.") : nil,
+            unreadable > 0 ? String(localized: "\(unreadable) images couldn't be read.") : nil,
+            tooLarge > 0 ? String(localized: "\(tooLarge) images are too large, even made smaller.") : nil,
+            beyond > 0 ? String(localized: "\(beyond) images are over the limit of six.") : nil,
+            overBudget > 0 ? String(localized: "\(overBudget) images are more than one instruction can carry.") : nil,
+            textLost > 0 ? String(localized: "\(textLost) links or texts couldn't be read.") : nil,
         ].compactMap { $0 }
     }
 
@@ -234,7 +234,7 @@ struct ShareView: View {
                 try SharedPaths.shares.add(host: target.host, session: target.session, text: text, staged: images)
                 return nil
             } catch {
-                return String(localized: "Couldn't keep it for rca: \(String(describing: error))")
+                return String(localized: "Couldn't keep it for rca: \(error.userText)")
             }
         }.value
         if let result {

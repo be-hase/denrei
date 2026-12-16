@@ -20,6 +20,7 @@ struct NotificationSettingsView: View {
                     Text("Started from a device").tag(NotificationPrefs.Turn.device)
                     Text("All").tag(NotificationPrefs.Turn.all)
                 }
+                .roomyChoices()
                 Toggle("Connected and disconnected", isOn: $prefs.connection)
                 Toggle("Problems", isOn: $prefs.problem)
             } header: {

@@ -197,7 +197,7 @@ extension ChannelSession {
             nil
         }
         guard canBrowse || internetPath != nil else {
-            throw .unexpected("this Mac can't be found on the local network until it is paired again")
+            throw .unexpected(ConnectionError.Reason.pairAgain)
         }
         let (established, _) = try await PathChoice.first(
             internetAfter: internetAfter,

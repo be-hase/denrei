@@ -22,7 +22,7 @@ struct ImageSourceButtons: View {
         let full = draft.remaining == 0
         PhotosPicker(selection: $picked, maxSelectionCount: max(1, draft.remaining), matching: .images,
                      photoLibrary: .shared()) {
-            Image(systemName: "photo.on.rectangle")
+            Image(systemName: "photo.on.rectangle").iconButtonSize()
         }
         .disabled(full)
         .accessibilityLabel("Photos")
@@ -37,7 +37,7 @@ struct ImageSourceButtons: View {
             }
         }
         if UIImagePickerController.isSourceTypeAvailable(.camera) {
-            Button { camera = true } label: { Image(systemName: "camera") }
+            Button { camera = true } label: { Image(systemName: "camera").iconButtonSize() }
                 .disabled(full)
                 .accessibilityLabel("Camera")
                 .fullScreenCover(isPresented: $camera) {
@@ -56,8 +56,19 @@ struct ImageSourceButtons: View {
             }
         }
         .labelStyle(.iconOnly)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         .buttonBorderShape(.circle)
         .disabled(full)
+    }
+}
+
+extension View {
+    /// At least as large as a finger needs, and no larger than lets the row of them fit at
+    /// the largest text sizes.
+    nonisolated func iconButtonSize() -> some View {
+        dynamicTypeSize(...DynamicTypeSize.accessibility1)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
     }
 }
 
@@ -79,7 +90,7 @@ struct ImageChipsView: View {
                 }
                 ForEach(draft.chips) { chip in
                     if case .failed(let reason) = chip.state {
-                        Text(reason).font(.caption).foregroundStyle(.red)
+                        Text(reason).font(.caption).foregroundStyle(Color.badText)
                     }
                 }
             }
@@ -104,15 +115,35 @@ private struct ChipView: View {
             .frame(width: 64, height: 64)
             .clipShape(RoundedRectangle(cornerRadius: 10))
             .overlay { overlay }
+            .accessibilityElement(children: .ignore)
+            .accessibilityAddTraits(.isImage)
+            .accessibilityLabel("Image to send")
+            .accessibilityValue(state)
             if !locked {
                 Button(action: remove) {
                     Image(systemName: "xmark.circle.fill")
                         .symbolRenderingMode(.palette)
                         .foregroundStyle(.white, .black.opacity(0.6))
+                        .offset(x: 6, y: -6)
+                        // Larger to touch than to see: the corner of the chip.
+                        .frame(width: 44, height: 44, alignment: .topTrailing)
+                        .contentShape(Rectangle())
                 }
-                .offset(x: 6, y: -6)
+                // The chip doesn't grow, so neither does this: it would cover the image.
+                .dynamicTypeSize(...DynamicTypeSize.xLarge)
                 .accessibilityLabel("Remove image")
             }
+        }
+    }
+
+    /// How the image is doing, for VoiceOver.
+    private var state: String {
+        switch chip.state {
+        case .preparing: String(localized: "Getting ready")
+        case let .uploading(received, total):
+            String(localized: "Uploading, \((Double(received) / Double(max(total, 1))).formatted(.percent.precision(.fractionLength(0))))")
+        case .failed(let why): String(localized: "Failed: \(why)")
+        case .ready, .uploaded: String(localized: "Ready")
         }
     }
 
@@ -261,7 +292,7 @@ struct ImageViewer: View {
         } catch is ConnectionError {
             error = String(localized: "Not connected to the Mac.")
         } catch {
-            self.error = String(describing: error)
+            self.error = error.userText
         }
     }
 }

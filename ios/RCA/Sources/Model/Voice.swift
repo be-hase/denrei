@@ -70,6 +70,14 @@ final class VoiceInput {
     /// How long a pause ends hands-free dictation.
     static let silence: Duration = .seconds(2)
 
+    #if DEBUG
+    init() {
+        guard Demo.current == .voice else { return }
+        state = .listening
+        finalized = Demo.dictated
+    }
+    #endif
+
     var active: Bool { state != .idle }
 
     /// Starts listening in `language`, unless already. Hands-free (`watchSilence`), it calls
@@ -156,7 +164,8 @@ final class VoiceInput {
                 } catch {
                     guard let self, self.generation == generation else { return }
                     self.recognitionFailed = true
-                    self.error = String(describing: error)
+                    Log.shared.add("voice: recognition failed: \(error)")
+                    self.error = String(localized: "Speech recognition failed. Try again.")
                 }
             }
             try await analyzer.start(inputSequence: stream)
@@ -167,7 +176,8 @@ final class VoiceInput {
         } catch {
             // A stop under way ends it.
             guard generation == self.generation, state == .preparing else { return }
-            self.error = (error as? VoiceError)?.description ?? String(describing: error)
+            Log.shared.add("voice: cannot listen: \(error)")
+            self.error = error.userText
             await teardown()
             state = .idle
         }
@@ -336,17 +346,18 @@ final class VoiceInput {
     }
 }
 
-enum VoiceError: Error, CustomStringConvertible {
+enum VoiceError: LocalizedError {
     case noMicrophone
     case unavailable
     case language(String)
     case noHeadphones
 
-    var description: String {
+    var errorDescription: String? {
         switch self {
         case .noMicrophone: String(localized: "rca may not use the microphone. Allow it in Settings.")
         case .unavailable: String(localized: "Speech recognition isn't available on this device.")
-        case .language(let id): String(localized: "Speech recognition doesn't support \(id) on this device.")
+        case .language(let id):
+            String(localized: "Speech recognition doesn't support \(Locale.current.localizedString(forIdentifier: id) ?? id) on this device.")
         case .noHeadphones: String(localized: "Hands-free listening needs headphones.")
         }
     }
@@ -768,7 +779,7 @@ enum SpokenText {
     }
 
     private static func codeBlock(_ lines: Int) -> String {
-        lines == 1 ? String(localized: "Code block, 1 line.") : String(localized: "Code block, \(lines) lines.")
+        String(localized: "Code block, \(lines) lines.")
     }
 
     /// Without the line's block markers: headings, quotes, list bullets, table bars.

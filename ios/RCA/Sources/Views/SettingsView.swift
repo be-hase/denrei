@@ -46,6 +46,7 @@ struct SettingsView: View {
                         Text("Review first").tag(false)
                         Text("Send directly").tag(true)
                     }
+                    .roomyChoices()
                     Toggle("Read replies aloud", isOn: $readRepliesAloud)
                     Toggle("Hands-free with headphones", isOn: $handsFree)
                         .disabled(!readRepliesAloud)
@@ -159,6 +160,24 @@ private struct DebugLogView: View {
         }
         .toolbar {
             ShareLink(item: (Log.shared.lines + ["", "Notifications:"] + extensions).joined(separator: "\n"))
+        }
+    }
+}
+
+extension View {
+    /// A picker's menu cuts a long choice short at the largest text sizes; there, the choices
+    /// open on a page of their own, and the one chosen shows in full.
+    func roomyChoices() -> some View { modifier(RoomyChoices()) }
+}
+
+private struct RoomyChoices: ViewModifier {
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    func body(content: Content) -> some View {
+        if typeSize.isAccessibilitySize {
+            content.pickerStyle(.navigationLink)
+        } else {
+            content
         }
     }
 }

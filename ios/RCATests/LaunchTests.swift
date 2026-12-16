@@ -260,13 +260,31 @@ struct LaunchTests {
             code: "limit", message: "3 launched sessions are already running; end one first"), for: .start)
         #expect(limit.contains("3 launched sessions"))
         // An unknown code: the Mac's own words.
-        #expect(LaunchRefusal.text(HostConnection.CommandFailed(code: "odd", message: "odd thing"), for: .start) == "odd thing")
+        #expect(LaunchRefusal.text(HostConnection.CommandFailed(code: "odd", message: "odd thing"), for: .start) == "The Mac refused: odd thing")
         #expect(LaunchRefusal.advice(
             agent: .claude,
             reason: "Workspace not trusted. Run `claude` in /w/r once and accept the trust prompt, then retry.") != nil)
         #expect(LaunchRefusal.advice(agent: .claude, reason: "not confirmed in time") == nil)
         #expect(LaunchRefusal.advice(agent: .codex, reason: "hooks are not trusted") == nil)
         #expect(LaunchRefusal.advice(agent: .claude, reason: nil) == nil)
+    }
+
+    /// What the code says isn't said twice; anything the Mac adds is kept as it wrote it.
+    @Test func refusalsKeepWhatTheMacAdds() {
+        func text(_ code: String?, _ message: String?) -> String {
+            HostConnection.CommandFailed(code: code, message: message).userText
+        }
+        #expect(text("no_session", "unknown session") == "The Mac doesn't know this session any more.")
+        #expect(text("closed", "this request is no longer open") == "This request is no longer open.")
+        #expect(text("not_latest", "a newer approval request exists")
+            == "A newer approval request has taken this one's place.")
+        // Said beside another code, it adds something.
+        #expect(text("closed", "unknown session") == "This request is no longer open.\n(unknown session)")
+        #expect(text("handed_back", "the session now runs without a sandbox")
+            == "This request went back to the Mac. Answer it at the Mac.\n(the session now runs without a sandbox)")
+        #expect(text("bad_response", nil) == "The Mac didn't say which launch it started.")
+        #expect(text("odd", "odd thing") == "The Mac refused: odd thing")
+        #expect(text("odd", nil) == "The Mac refused (odd).")
     }
 
     @Test func aLaunchFormClosedByTheLockComesBackAsItWas() {

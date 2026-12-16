@@ -19,6 +19,8 @@ struct SessionsView: View {
     @State private var launchedList = false
     @State private var ending: SessionModel?
     @State private var endingLaunch: Launch?
+    /// For what `OutboxSection` offers, which changes with time.
+    @State private var now = Date.now
 
     /// Opens the session a notification named, once it is listed.
     private func openTarget() {
@@ -44,7 +46,7 @@ struct SessionsView: View {
                     AlertPreview(record: record)
                 }
             }
-            OutboxSection(host: host)
+            OutboxSection(host: host, now: now)
             FailedSharesSection(host: host.id)
             if !host.hostNotices.isEmpty {
                 Section("From the Mac") {
@@ -81,6 +83,7 @@ struct SessionsView: View {
                                         Image(systemName: "chevron.right")
                                             .font(.footnote.bold())
                                             .foregroundStyle(.tertiary)
+                                            .accessibilityHidden(true)
                                     }
                                     .contentShape(Rectangle())
                                 }
@@ -111,6 +114,14 @@ struct SessionsView: View {
             }
         }
         .navigationTitle(host.hostName)
+        .task {
+            // The commands waiting: read off the main thread, every few seconds while shown.
+            while !Task.isCancelled {
+                await model.notifier.refreshOutbox()
+                now = .now
+                try? await Task.sleep(for: .seconds(5))
+            }
+        }
         .navigationDestination(item: $opened) { s in
             SessionView(host: host, session: s)
         }
@@ -220,7 +231,7 @@ struct SessionsView: View {
                 if let message = result.message { info = message }
                 then()
             } catch {
-                self.error = LaunchRefusal.Kind(op).map { LaunchRefusal.text(error, for: $0) } ?? String(describing: error)
+                self.error = LaunchRefusal.Kind(op).map { LaunchRefusal.text(error, for: $0) } ?? error.userText
             }
         }
     }
@@ -246,6 +257,7 @@ private struct StartingSection: View {
                         HStack {
                             if launch.state == .failed {
                                 Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+                                    .accessibilityHidden(true)
                             } else {
                                 ProgressView()
                             }
@@ -260,6 +272,7 @@ private struct StartingSection: View {
                             Image(systemName: "chevron.right")
                                 .font(.footnote.bold())
                                 .foregroundStyle(.tertiary)
+                                .accessibilityHidden(true)
                         }
                         .contentShape(Rectangle())
                     }
@@ -279,17 +292,27 @@ private struct StartingSection: View {
 
 private struct SessionRow: View {
     let session: SessionModel
+    @Environment(\.dynamicTypeSize) private var typeSize
+    /// As wide as the widest agent's icon, so that the rows line up.
+    @ScaledMetric private var iconWidth = 26.0
 
     var body: some View {
         let s = session.summary
-        HStack(alignment: .top, spacing: 10) {
+        let large = typeSize.isAccessibilitySize
+        // At the largest text sizes, the text gets the whole width.
+        let row = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: 10))
+        row {
             Image(systemName: s.agent == .codex ? "chevron.left.forwardslash.chevron.right" : "sparkle")
                 .foregroundStyle(.tint)
-                .frame(width: 22)
+                .frame(width: large ? nil : iconWidth)
+                .accessibilityLabel(s.agent.displayName)
             VStack(alignment: .leading, spacing: 2) {
-                HStack {
-                    Text(session.title).font(.headline).lineLimit(1)
-                    Spacer()
+                let layout = large ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
+                layout {
+                    Text(session.title).font(.headline).lineLimit(large ? 3 : 1)
+                        .fixedSize(horizontal: false, vertical: large)
+                    if !large { Spacer() }
                     if session.lastActivity > .distantPast {
                         Text(session.lastActivity, style: .relative)
                             .font(.caption2).foregroundStyle(.secondary)
@@ -297,7 +320,7 @@ private struct SessionRow: View {
                 }
                 Text(Self.describe(s)).font(.caption).foregroundStyle(.secondary)
                 if let line = session.lastLine {
-                    Text(line).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                    Text(line).font(.footnote).foregroundStyle(.secondary).lineLimit(large ? 3 : 1)
                 }
             }
         }
@@ -325,35 +348,27 @@ private struct SessionRow: View {
 /// sent and waiting for its result, waiting to be sent, or too old to send without asking.
 private struct OutboxSection: View {
     let host: HostConnection
+    let now: Date
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 5)) { context in
-            let entries = model.notifier.waiting(host: host.id)
-            if !entries.isEmpty {
-                Section("From notifications and shares") {
-                    ForEach(entries) { entry in
-                        let stale = entry.stale(nowMS: context.date.unixMilliseconds)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(entry.summary)
-                            Text(entry.pushed != nil ? "Sent, not confirmed yet" : stale ? "Not sent" : "Waiting to be sent")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                        .swipeActions {
-                            Button("Discard", role: .destructive) { Task { await model.notifier.discard(entry) } }
-                            if stale, entry.renewable(nowMS: context.date.unixMilliseconds) {
-                                Button("Send Again") { Task { await model.notifier.sendAgain(entry, via: host) } }
-                            }
+        let entries = model.notifier.waiting(host: host.id)
+        if !entries.isEmpty {
+            Section("From notifications and shares") {
+                ForEach(entries) { entry in
+                    let stale = entry.stale(nowMS: now.unixMilliseconds)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(entry.userText)
+                        Text(entry.pushed != nil ? "Sent, not confirmed yet" : stale ? "Not sent" : "Waiting to be sent")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    .swipeActions {
+                        Button("Discard", role: .destructive) { Task { await model.notifier.discard(entry) } }
+                        if stale, entry.renewable(nowMS: now.unixMilliseconds) {
+                            Button("Send Again") { Task { await model.notifier.sendAgain(entry, via: host) } }
                         }
                     }
                 }
-            }
-        }
-        .task {
-            // Read off the main thread, every few seconds while shown.
-            while !Task.isCancelled {
-                await model.notifier.refreshOutbox()
-                try? await Task.sleep(for: .seconds(5))
             }
         }
     }

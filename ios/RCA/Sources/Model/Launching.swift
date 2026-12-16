@@ -173,7 +173,7 @@ extension HostConnection {
     ) async throws -> String {
         let result = try await send(Self.command(request), commandID: commandID, sentAt: sentAt, handedOff: handedOff)
         guard let id = Self.launchID(result) else {
-            throw CommandFailed(code: "bad_response", message: String(localized: "The Mac didn't say which launch it started."))
+            throw CommandFailed(code: "bad_response", message: nil)
         }
         acceptedLaunch(
             Launch(id: id, agent: request.agent, path: request.candidate.path, worktree: request.worktree, state: .starting),
@@ -257,7 +257,7 @@ enum LaunchRefusal {
     }
 
     static func text(_ error: any Error, for kind: Kind) -> String {
-        guard let failed = error as? HostConnection.CommandFailed else { return String(describing: error) }
+        guard let failed = error as? HostConnection.CommandFailed else { return error.userText }
         let base: String? = switch (failed.code, kind) {
         case ("not_found", .start):
             String(localized: "That directory is no longer one this agent was used in. Pick another from the list.")
@@ -277,10 +277,9 @@ enum LaunchRefusal {
         case ("too_large", _): String(localized: "The first prompt is too long to send. Shorten it and launch again.")
         default: nil
         }
-        guard let base else { return failed.description }
+        guard let base else { return failed.userText }
         // The Mac's own words, when they add something (the limit's count, say).
-        if let message = failed.message, !message.isEmpty { return base + "\n(" + message + ")" }
-        return base
+        return failed.detail.map { base + "\n(" + $0 + ")" } ?? base
     }
 
     /// What to do about a failed launch, beside its reason: Claude Code refuses to start in a

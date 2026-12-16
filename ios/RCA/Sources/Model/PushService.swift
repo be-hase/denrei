@@ -493,7 +493,7 @@ final class PushService {
             schedule.tried(now: now, delay: PushSchedule.bindDelay, retryAfter: (error as? GatewayError)?.retryAfter)
             setSchedule(schedule, for: token)
             if registration.currentBinding(owner: owner, now: unixNow()) == nil {
-                status = .failed(String(describing: error))
+                status = .failed(error.userText)
             }
         }
     }

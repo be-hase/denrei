@@ -259,9 +259,15 @@ public struct AlertPresentation: Sendable, Equatable {
     /// What the actions act on, to store before showing.
     public var record: AlertRecord?
 
-    /// The gateway's text stays, with no actions.
-    public static let generic = AlertPresentation(
-        title: "rca", body: "New activity", thread: nil, category: nil, level: nil, sound: false, record: nil)
+    /// What the gateway says of an alert, in the app's language: no details, no actions.
+    public static var generic: AlertPresentation {
+        AlertPresentation(
+            title: "rca", body: String(localized: "New activity", bundle: .module), thread: nil, category: nil,
+            level: nil, sound: false, record: nil)
+    }
+
+    /// The gateway's fixed text (docs/spec/08-notifications.md), which `generic` words.
+    public static let gatewayBody = "New activity"
 }
 
 public enum AlertPlan {
@@ -276,11 +282,12 @@ public enum AlertPlan {
     /// `approvalsOpenApp`: the user wants approvals answered in the app (with Face ID).
     public static func present(_ alert: AlertContent, host: KeyID, now: UInt64, approvalsOpenApp: Bool) -> AlertPresentation {
         let level = AlertPresentation.Level(rawValue: alert.level) ?? .active
+        let (title, body) = AlertText.shown(alert)
         var p = AlertPresentation(
-            title: alert.title, body: alert.body, thread: thread(host: host, session: alert.session), category: nil,
+            title: title, body: body, thread: thread(host: host, session: alert.session), category: nil,
             level: level, sound: level != .passive, record: nil)
         var record = AlertRecord(
-            host: host.text, session: alert.session, agent: alert.agent, title: alert.title, body: alert.body,
+            host: host.text, session: alert.session, agent: alert.agent, title: title, body: body,
             created: now, approval: nil, turn: nil)
         switch alert.kind {
         case .approval:
@@ -875,27 +882,40 @@ public enum SessionRules {
             return rules
         case "addRules":
             guard let rules = rules(o), let behavior else { return nil }
-            return rules.map { "\(behavior.capitalized): \($0)" }
+            return rules.map { rule in
+                behavior == "deny"
+                    ? String(localized: "Deny: \(rule)", bundle: .module) : String(localized: "Ask: \(rule)", bundle: .module)
+            }
         case "replaceRules":
             guard let rules = rules(o), let behavior else { return nil }
             return rules.isEmpty
-                ? ["Removes every \(behavior) rule"]
-                : ["Replaces every \(behavior) rule with: \(rules.joined(separator: ", "))"]
+                ? [String(localized: "Removes every \(Self.name(behavior)) rule", bundle: .module)]
+                : [String(localized: "Replaces every \(Self.name(behavior)) rule with: \(rules.joined(separator: ", "))", bundle: .module)]
         case "removeRules":
             guard let rules = rules(o), let behavior else { return nil }
-            return rules.map { "Removes the \(behavior) rule \($0)" }
+            return rules.map { String(localized: "Removes the \(Self.name(behavior)) rule \($0)", bundle: .module) }
         case "addDirectories":
             guard let dirs = directories(o) else { return nil }
-            return dirs.map { "Access to \($0)" }
+            return dirs.map { String(localized: "Access to \($0)", bundle: .module) }
         case "removeDirectories":
             guard let dirs = directories(o) else { return nil }
-            return dirs.map { "Removes the added directory \($0)" }
+            return dirs.map { String(localized: "Removes the added directory \($0)", bundle: .module) }
         case "setMode":
             let modes = ["default", "acceptEdits", "plan", "bypassPermissions", "dontAsk"]
             guard let mode = o["mode"].flatMap(\.text), modes.contains(mode) else { return nil }
-            return ["Mode: \(mode)"]
+            // Claude Code's name of the mode, as it is there.
+            return [String(localized: "Mode: \(mode)", bundle: .module)]
         default:
             return nil
+        }
+    }
+
+    /// What a rule does, as it reads in a sentence.
+    private static func name(_ behavior: String) -> String {
+        switch behavior {
+        case "allow": String(localized: "allow", bundle: .module)
+        case "deny": String(localized: "deny", bundle: .module)
+        default: String(localized: "ask", bundle: .module)
         }
     }
 

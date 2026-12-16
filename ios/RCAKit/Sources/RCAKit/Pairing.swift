@@ -452,7 +452,7 @@ public struct Pairing: Sendable {
             throw .unexpected("expected paired from the daemon")
         }
         guard response.ok, let host = response.host else {
-            throw .pairingRefused(response.message ?? "the daemon refused")
+            throw .pairingRefused(response.message ?? ConnectionError.Reason.refused)
         }
         guard host.id == link.hostID.text else { throw .unexpected("the daemon answered with another host id") }
         guard let boxKey = try? P256.KeyAgreement.PublicKey(sec1: Base64URL.decode(host.boxKey)),

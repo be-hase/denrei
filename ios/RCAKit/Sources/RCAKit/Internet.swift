@@ -253,7 +253,7 @@ public final class InternetPath: Sendable {
         progress: @escaping @Sendable (InternetProgress) -> Void
     ) async throws(ConnectionError) -> ChannelSession.Established {
         guard host.usableHostPush(device: keys.signer.publicKey) != nil else {
-            throw .unexpected("the Mac hasn't given this device a push address yet")
+            throw .unexpected(ConnectionError.Reason.noPushAddress)
         }
         // The offer is a sealed message: it names the enrollment, which a `welcome` gives.
         guard host.enrollment != nil else {
@@ -443,9 +443,9 @@ public final class InternetPath: Sendable {
     public static func newLinkNeeded(_ why: Spent) -> ConnectionError {
         switch why {
         case .sent:
-            .pairingRefused("this pairing code was already sent to the Mac; run rca pair again and scan the new code")
+            .pairingRefused(ConnectionError.Reason.codeSent)
         case .interrupted:
-            .pairingRefused("pairing was interrupted; run rca pair again and scan the new code")
+            .pairingRefused(ConnectionError.Reason.interrupted)
         }
     }
 
@@ -823,9 +823,9 @@ public final class InternetPath: Sendable {
 
     static func rejected(_ code: String) -> ConnectionError {
         switch code {
-        case "busy": .network("the Mac is busy with other connections")
-        case "revoked": .channel(.aborted("this device was removed at the Mac"))
-        case "pairing_closed": .pairingRefused("the pairing code has been used or has expired; show a new one")
+        case "busy": .network(ConnectionError.Reason.busy)
+        case "revoked": .channel(.aborted(ConnectionError.Reason.revoked))
+        case "pairing_closed": .pairingRefused(ConnectionError.Reason.codeClosed)
         default: .unexpected("the Mac refused the connection (\(code))")
         }
     }

@@ -9,8 +9,6 @@ import UIKit
 @Observable
 final class AppModel: PushHosts {
     private(set) var hosts: [HostConnection] = []
-    /// Set when the keys can't be read (for example, before the first unlock).
-    private(set) var keyError: String?
     /// A pairing link opened from outside the app (a URL or a pasted link).
     var pendingLink: String?
     /// A host to show, such as one just paired.
@@ -74,20 +72,23 @@ final class AppModel: PushHosts {
         }
     }
 
+    #if DEBUG
+    /// Shows `hosts` in place of the paired ones, which stay as stored (Demo.swift).
+    func demo(_ hosts: [HostConnection]) { self.hosts = hosts }
+    #endif
+
     private func loadKeys() {
         do {
             keys = try identity()
-            keyError = nil
             if let keys, SharedPaths.deviceID != keys.id { SharedPaths.deviceID = keys.id }
         } catch {
-            keyError = String(describing: error)
             Log.shared.add("cannot load the device keys: \(error)")
         }
     }
 
     func deviceKeys() throws -> DeviceKeys {
         if keys == nil { loadKeys() }
-        guard let keys else { throw ConnectionError.unexpected(keyError ?? "no device keys") }
+        guard let keys else { throw ConnectionError.unexpected(ConnectionError.Reason.noKeys) }
         return keys
     }
 
@@ -187,8 +188,8 @@ final class AppModel: PushHosts {
 
     // MARK: Pairing
 
-    struct SaveFailed: Error, CustomStringConvertible {
-        var description: String { String(localized: "Couldn't save the paired Mac.") }
+    struct SaveFailed: LocalizedError {
+        var errorDescription: String? { String(localized: "Couldn't save the paired Mac.") }
     }
 
     /// Adds (or replaces) a host after pairing, and connects to it. A host paired again
@@ -196,7 +197,7 @@ final class AppModel: PushHosts {
     /// Throws if it can't be stored: then nothing changes, and it isn't connected to (its
     /// first channel would acknowledge an address this device hasn't kept).
     func add(_ paired: PairedHost) throws {
-        guard let keys else { throw ConnectionError.unexpected(keyError ?? "no device keys") }
+        guard let keys else { throw ConnectionError.unexpected(ConnectionError.Reason.noKeys) }
         var paired = paired
         let old = host(paired.id.text)
         if let old { paired = old.host.pairedAgain(as: paired) }

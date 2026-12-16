@@ -20,6 +20,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         // iOS launches the app in the background for them.
         UNUserNotificationCenter.current().delegate = self
         model.notifier.start()
+        #if DEBUG
+        Demo.fill(model)
+        #endif
         model.liveActivities.start()
         return true
     }

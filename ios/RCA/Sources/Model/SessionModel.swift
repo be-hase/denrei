@@ -210,9 +210,10 @@ final class SessionModel: Identifiable {
                 ? String(localized: "Connected from a device") : String(localized: "Connected at the Mac")
             append(TimelineItem(id: id, at: at, kind: .notice(text: text, level: .info)))
         case let .sessionDisconnected(by, reason):
-            let who = by == .device ? String(localized: "from a device") : String(localized: "at the Mac")
-            append(TimelineItem(id: id, at: at,
-                                kind: .notice(text: String(localized: "Disconnected \(who) (\(reason))"), level: .info)))
+            let why = DisconnectReason.userText(reason)
+            let text = by == .device
+                ? String(localized: "Disconnected from a device (\(why))") : String(localized: "Disconnected at the Mac (\(why))")
+            append(TimelineItem(id: id, at: at, kind: .notice(text: text, level: .info)))
             approval = nil
         case let .messageUser(origin, _, text, attachments):
             append(TimelineItem(id: id, at: at, kind: .user(text: text, origin: origin, attachments: attachments)))
@@ -334,11 +335,11 @@ final class SessionModel: Identifiable {
         case .delivered:
             nil  // the message itself appears
         case .discarded:
-            String(localized: "Discarded") + (reason.map { ": \($0)" } ?? "")
+            reason.map { String(localized: "Discarded: \($0)") } ?? String(localized: "Discarded")
         case .rejected where reason == "attachment_gone":
             String(localized: "Not sent: an image was no longer kept on the Mac, so nothing reached the agent.")
         case .rejected:
-            String(localized: "Not sent") + (reason.map { ": \($0)" } ?? "")
+            reason.map { String(localized: "Not sent: \($0)") } ?? String(localized: "Not sent")
         default:
             String(localized: "May not have arrived")
         }
