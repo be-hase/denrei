@@ -191,8 +191,8 @@ Everything that parses input from outside the daemon has property tests that run
   - sequences of hooks from both agents, made from recorded Codex inputs and from Claude-shaped inputs with keys removed, replaced or added, and arbitrary JSON; a Codex sandbox reads as safe, so Codex sessions get turned on;
   - the transcript and rollout readers, on records of the shapes they read with arbitrary values, and arbitrary lines, from offsets at and inside line boundaries; the `turn_context` reader, on sandbox settings in their shapes or not;
   - the control socket's request parser, with each kind of request and arbitrary fields.
-- **Sealed pushes** (`crates/rca-daemon/src/push/tests.rs`, `any_push_is_handled`): pushes of any shape, sealed messages with arbitrary contents, and fresh commands with arbitrary fields. Each such command gets a stored result, whether it is run or refused. Launch and attachment commands are left out, since they start processes or write files.
-- **Hook slimming** (`crates/rca/src/hook.rs`): input of any shape, with long multi-byte text, in both agents' response shapes. No field is left over its limit. Without masking, what is kept of a command's output is its end, within the limit, and Codex's exit code line stays.
+- **Sealed pushes** (`crates/rca-daemon/src/push/tests.rs`, `any_push_is_handled`): pushes of any shape, sealed messages with arbitrary contents, and fresh commands with arbitrary fields. Each such command that fits in a push gets a stored result, whether it is run or refused. Launch and attachment commands are left out, since they start processes or write files.
+- **Hook slimming** (`crates/rca/src/hook.rs`): input of any shape, with long multi-byte text, in both agents' response shapes. No field is left over its limit. Without masking, what is kept of a command's output is its end, within the limit, and Codex's exit code line stays; output left out because the whole input is too large is named in `rca_omitted`.
 
 A longer run, from `daemon/`, sets the number of cases:
 

@@ -484,21 +484,25 @@ mod tests {
                         _ if tool == "Bash" => (out["tool_response"].as_str(), 8 * 1024),
                         _ => (out["tool_response"].as_str(), 2 * 1024),
                     };
-                    // A response too large for the request as a whole is left out.
-                    let Some(mut kept) = kept else {
-                        prop_assert!(out["tool_response"].is_null());
-                        return Ok(());
-                    };
-                    if shape == 2 && tool == "apply_patch" {
-                        kept = kept.strip_prefix("Exit code: 1\n").expect("the exit code line");
-                    }
-                    let tail = kept.strip_prefix('…').unwrap_or(kept);
-                    prop_assert!(tail.len() <= limit);
-                    if !stdout.contains('\r') && !stdout.ends_with('\n') && shape == 0 {
-                        prop_assert!(stdout.ends_with(tail), "a suffix of the output");
-                        if stdout.lines().count() <= 40 && stdout.len() <= limit {
-                            prop_assert_eq!(kept, stdout.as_str());
+                    if let Some(mut kept) = kept {
+                        if shape == 2 && tool == "apply_patch" {
+                            kept = kept.strip_prefix("Exit code: 1\n").expect("the exit code line");
                         }
+                        let tail = kept.strip_prefix('…').unwrap_or(kept);
+                        prop_assert!(tail.len() <= limit);
+                        if !stdout.contains('\r') && !stdout.ends_with('\n') && shape == 0 {
+                            prop_assert!(stdout.ends_with(tail), "a suffix of the output");
+                            if stdout.lines().count() <= 40 && stdout.len() <= limit {
+                                prop_assert_eq!(kept, stdout.as_str());
+                            }
+                        }
+                    } else {
+                        // Left out only when the request as a whole is too large, and said so.
+                        prop_assert!(out["tool_response"].is_null());
+                        prop_assert!(
+                            out["rca_omitted"].as_array().is_some_and(|o| o.contains(&json!("/tool_response"))),
+                            "{}", out["rca_omitted"]
+                        );
                     }
                 }
                 // Built once: compiling the patterns is the slow part in a debug build.

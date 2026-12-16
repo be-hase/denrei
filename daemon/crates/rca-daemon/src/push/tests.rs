@@ -1883,8 +1883,12 @@ async fn any_push_is_handled() {
                     1 => outer,
                     _ => d.push(&fx.keys, &cmd),
                 };
+                // A push too large to be sealed text is dropped before it is opened.
+                let fits = payload["rca"]["s"]
+                    .as_str()
+                    .is_some_and(|s| s.len() <= MAX_SEALED_TEXT);
                 tokio::task::block_in_place(|| handle.block_on(fx.push.dispatch(payload)));
-                if kind == 2 {
+                if kind == 2 && fits {
                     prop_assert!(stored(&fx, &cmd).is_some(), "{cmd}");
                 }
                 Ok(())
