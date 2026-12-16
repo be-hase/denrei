@@ -112,13 +112,13 @@ fn reply(
     let word = |i: usize| u32::from(half(i)) * 65536 + u32::from(half(i + 2));
     let (mut ip, mut port) = (m.pmp_ip, m.pmp_port);
     let reply = match (m.proto, d.first()) {
-        (Proto::Pcp, Some(2)) => {
+        (Proto::Pcp, Some(1..)) => {
             let mine = d.len() >= 60 && d[24..36] == m.nonce && d[36] == 17;
             if d.len() < 24 || d.len() % 4 != 0 || d[1] < 0x80 {
                 Reply::Nothing
             } else if d[3] == 1 {
                 Reply::Unsupported
-            } else if d[1] != 0x81 || !mine || half(40) != m.internal.port() {
+            } else if d[0] != 2 || d[1] != 0x81 || !mine || half(40) != m.internal.port() {
                 Reply::Nothing
             } else {
                 let v4 = word(44) == 0 && word(48) == 0 && word(52) == 0xffff;
@@ -203,6 +203,7 @@ fn any_answer() {
             if matches!(state, State::Asking { .. }) {
                 proto = Proto::NatPmp;
                 state = State::Asking { sent: 0, next: now };
+                kani::cover!(d[0] == 1);
                 kani::cover!(d[0] == 2);
                 kani::cover!(d[0] == 0);
             }

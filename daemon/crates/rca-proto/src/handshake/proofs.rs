@@ -521,30 +521,49 @@ fn nonce_and_aad_are_injective() {
     std::mem::forget(c);
 }
 
-/// The window, record and byte limits, for any plaintext length: exactly the answer worked
-/// out here, without overflow. `fits` is about the window of messages alone.
+/// What the limits say of sealing `len` bytes on a channel with the numbers of `c`.
+fn limits(c: &Channel, len: usize) -> Result<(), ProtoError> {
+    let window = (8 << 20) + if len == 0 { 64 << 10 } else { 0 };
+    if len > MAX_RECORD_PLAINTEXT {
+        Err(ProtoError::TooLarge)
+    } else if c.kept_bytes + len + 33 > window {
+        Err(ProtoError::Stalled)
+    } else if c.send_seq == MAX_RECORDS || c.sent_bytes + len as u64 > MAX_KEY_BYTES {
+        Err(ProtoError::Exhausted)
+    } else {
+        Ok(())
+    }
+}
+
+/// The window, record and byte limits, for any plaintext length: exactly [`limits`], without
+/// overflow. `fits` is about the window of messages alone. The queue of kept records is
+/// empty here, whatever their count of bytes: `seal_advances` has one in it.
 #[kani::proof]
 fn seal_limits() {
     let c = any_numbers();
     let len: usize = kani::any();
     let r = c.check_seal(len);
-    let window = (8 << 20) + if len == 0 { 64 << 10 } else { 0 };
     assert!(c.fits(len) == (len <= 256 << 10 && c.kept_bytes + len + 33 <= 8 << 20));
-    if len > MAX_RECORD_PLAINTEXT {
-        assert!(matches!(r, Err(ProtoError::TooLarge)));
-        kani::cover!(len == usize::MAX);
-    } else if c.kept_bytes + len + 33 > window {
-        assert!(matches!(r, Err(ProtoError::Stalled)));
-        kani::cover!(len == 0);
-        kani::cover!(len > 0);
-    } else if c.send_seq == MAX_RECORDS || c.sent_bytes + len as u64 > MAX_KEY_BYTES {
-        assert!(matches!(r, Err(ProtoError::Exhausted)));
-        kani::cover!(c.send_seq < MAX_RECORDS);
-        kani::cover!(c.send_seq == MAX_RECORDS);
-    } else {
-        assert!(r.is_ok());
-        kani::cover!(len == MAX_RECORD_PLAINTEXT);
-        kani::cover!(len == 0 && !c.fits(0));
+    match limits(&c, len) {
+        Err(ProtoError::TooLarge) => {
+            assert!(matches!(r, Err(ProtoError::TooLarge)));
+            kani::cover!(len == usize::MAX);
+        }
+        Err(ProtoError::Stalled) => {
+            assert!(matches!(r, Err(ProtoError::Stalled)));
+            kani::cover!(len == 0);
+            kani::cover!(len > 0);
+        }
+        Err(_) => {
+            assert!(matches!(r, Err(ProtoError::Exhausted)));
+            kani::cover!(c.send_seq < MAX_RECORDS);
+            kani::cover!(c.send_seq == MAX_RECORDS);
+        }
+        Ok(()) => {
+            assert!(r.is_ok());
+            kani::cover!(len == MAX_RECORD_PLAINTEXT);
+            kani::cover!(len == 0 && !c.fits(0));
+        }
     }
     std::mem::forget(c);
 }
@@ -553,19 +572,15 @@ fn seal_limits() {
 /// before, and changes nothing when it fails. For plaintexts of 0 and 2 bytes
 /// ([`seal_limits`] has every length).
 fn seal_advances<const N: usize>() {
-    let mut c = any_numbers();
-    let (kept, len): ([u8; 3], usize) = (kani::any(), kani::any());
-    kani::assume(1 <= len && len <= 3);
-    c.kept = VecDeque::with_capacity(2);
-    c.kept.push_back(kept[..len].to_vec());
-    kani::assume(holds(&c));
+    let lens = kani::any();
+    let (mut c, kept) = any_channel(1, lens);
     let (before, fixed) = (numbers(&c), ids(&c));
     let pt: [u8; N] = kani::any();
-    let allowed = c.check_seal(N);
+    let allowed = limits(&c, N);
     let works = set_works();
     let r = c.seal(&pt);
     assert!(holds(&c) && same_ids(&c, &fixed));
-    same(&c.kept[0], &kept, len);
+    same(&c.kept[0], &kept[0], lens[0]);
     // Encrypted only when the limits allow it, and then failing only if that does.
     assert!(asked().sealed.map(|(seq, _)| seq) == allowed.is_ok().then_some(before.0));
     match &allowed {

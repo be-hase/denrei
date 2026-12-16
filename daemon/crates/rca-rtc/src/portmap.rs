@@ -84,8 +84,9 @@ pub struct Mapping {
     state: State,
     /// A request went out: the router may hold a mapping, whatever it answered.
     asked: bool,
-    /// A request was made since the last grant (if not always sent): without one, a refusal is a late answer to a
-    /// request sent before the grant. (Neither protocol says which request it answers.)
+    /// A request was made since the last grant (if not always sent): without one, a refusal
+    /// is a late answer to a request sent before the grant. (Neither protocol says which
+    /// request it answers.)
     waiting: bool,
     /// The external address last granted, asked for again by renewals.
     granted: Option<SocketAddrV4>,
@@ -234,7 +235,7 @@ impl Mapping {
         }
         let answer = match data.first() {
             // Once the mapping is asked for in NAT-PMP, a late PCP answer says nothing about it.
-            Some(&PCP_VERSION) if self.proto == Proto::Pcp => self.pcp_answer(data, now),
+            Some(1..) if self.proto == Proto::Pcp => self.pcp_answer(data, now),
             Some(0) => self.pmp_answer(data, now),
             _ => Answer::Ignored,
         };
@@ -304,11 +305,11 @@ impl Mapping {
         if !shaped || d[1] & PCP_RESPONSE == 0 {
             return Answer::Ignored;
         }
-        // Whatever the opcode it echoes.
+        // Whatever the opcode it echoes, and whichever version it has instead of ours.
         if d[3] == PCP_UNSUPP_VERSION {
             return Answer::UseNatPmp;
         }
-        if d[1] != PCP_RESPONSE | PCP_MAP {
+        if d[0] != PCP_VERSION || d[1] != PCP_RESPONSE | PCP_MAP {
             return Answer::Ignored;
         }
         let result = d[3];
@@ -991,6 +992,13 @@ pub(crate) mod tests {
         let other = pcp_answer(&req, PCP_UNSUPP_VERSION, ext, 0);
         assert_eq!(m.input(0, gateway(), &other[..4], t0), Outcome::Ignored);
         assert_eq!(m.proto, Proto::Pcp);
+        // It may have the router's version instead of ours, which nothing else may.
+        let mut v1 = pcp_answer(&req, 0, ext, 600);
+        v1[0] = 1;
+        assert_eq!(m.input(0, gateway(), &v1, t0), Outcome::Ignored);
+        v1[3] = PCP_UNSUPP_VERSION;
+        assert_eq!(m.input(0, gateway(), &v1[..24], t0), Outcome::Partial);
+        assert_eq!((m.proto, m.poll(t0).len()), (Proto::NatPmp, 2));
         for (ip, port) in [
             (Ipv4Addr::UNSPECIFIED, 0),
             (Ipv4Addr::UNSPECIFIED, 61000),
