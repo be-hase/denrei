@@ -35,6 +35,7 @@ targets:
         MARKETING_VERSION: "0.1.0"
         CURRENT_PROJECT_VERSION: "1"
         GENERATE_INFOPLIST_FILE: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_KEY_CFBundleDisplayName: RCA for Mac
         # A menu bar app: no Dock icon and no main menu.
         INFOPLIST_KEY_LSUIElement: YES

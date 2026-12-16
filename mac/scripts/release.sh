@@ -45,7 +45,10 @@ verify_app() {
   if LC_ALL=C grep -raq RCA_DEMO_SCREENS "$app/Contents/MacOS"; then
     fail "the app has a Debug-only hook: not a Release build"
   fi
-  local resources="$app/Contents/Resources" strings
+  local resources="$app/Contents/Resources" strings icon assets
+  icon=$(plist "$app/Contents/Info.plist" CFBundleIconName) || true
+  assets=$(xcrun assetutil --info "$resources/Assets.car" 2>/dev/null) || true
+  [[ -n "$icon" && "$assets" == *"\"Name\" : \"$icon\""* ]] || fail "the app has no icon"
   for strings in "$resources" "$resources/RCAControl_RCAControl.bundle/Contents/Resources"; do
     [[ -s "$strings/ja.lproj/Localizable.strings" ]] || fail "$strings has no Japanese"
   done

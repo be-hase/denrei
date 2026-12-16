@@ -17,7 +17,8 @@ It talks to the daemon over the local control socket, like the CLI ([01-architec
 | `project.yml` | The XcodeGen spec of `RCAMac.xcodeproj` (generated, not committed) |
 | `Config/` | `Debug.xcconfig`, `Release.xcconfig`, `Base.xcconfig`; your own values go in `Local.xcconfig` |
 | `RCAMac/Sources/` | The app: SwiftUI `MenuBarExtra` and windows, an AppKit delegate for remote notifications |
-| `RCAMac/Resources/` | The app's string catalogs, English and Japanese |
+| `RCAMac/Resources/` | The app's string catalogs, English and Japanese, and its icon |
+| `design/` | The icon's source: `AppIcon.svg`, drawn at each size into `RCAMac/Resources/Assets.xcassets/AppIcon.appiconset` |
 | `RCAControl/` | A Swift package with the control socket client, its errors' catalog, and its tests |
 | `scripts/bundle-daemon.sh` | The build phase that copies `rca` into the app, checks its architectures and signs it |
 | `scripts/build-universal-daemon.sh` | Builds the universal `rca` that Release builds bundle |
