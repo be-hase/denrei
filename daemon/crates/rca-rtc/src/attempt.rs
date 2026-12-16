@@ -459,6 +459,10 @@ impl Attempt {
         if !(self.allow_any_class || wire::is_signaled_ip(mapped.ip())) {
             return true;
         }
+        // An address that can't be this socket's: wait for another answer.
+        if mapped.port() == 0 || mapped.is_ipv4() != self.socks[sock].local.is_ipv4() {
+            return true;
+        }
         if self.socks[sock].answered {
             return true;
         }

@@ -558,6 +558,35 @@ fn gathers_server_reflexive_candidates() {
 }
 
 #[test]
+fn an_answer_that_cannot_be_the_sockets_address_is_passed_over() {
+    let server = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = server.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 1500];
+        while let Ok((n, from)) = server.recv_from(&mut buf) {
+            let Some((_, id)) = crate::stun::header(&buf[..n]) else {
+                continue;
+            };
+            // No port, then the other family, then a usable address.
+            for mapped in ["8.8.4.4:0", "[2606:4700::1]:4242", "8.8.4.4:4242"] {
+                let answer = crate::stun::binding_success(id, mapped.parse().unwrap());
+                let _ = server.send_to(&answer, from);
+            }
+        }
+    });
+    let mut cfg = test_config();
+    cfg.stun = vec![crate::StunServer::parse(&format!("stun:127.0.0.1:{port}")).unwrap()];
+    let mut dev = Side::new(cfg);
+    let a = dev.rtc.begin(Role::Device, WAIT).unwrap();
+    let ice = dev.gathered(a);
+    assert!(
+        ice.candidates[0].ends_with(" 8.8.4.4 4242 srflx"),
+        "{:?}",
+        ice.candidates
+    );
+}
+
+#[test]
 fn gathering_ends_after_two_seconds_without_answers() {
     let silent = UdpSocket::bind("127.0.0.1:0").unwrap();
     let port = silent.local_addr().unwrap().port();
