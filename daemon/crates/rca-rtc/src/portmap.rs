@@ -225,7 +225,8 @@ impl Mapping {
             return Outcome::Ignored;
         }
         let answer = match data.first() {
-            Some(&PCP_VERSION) => self.pcp_answer(data, now),
+            // Once the mapping is asked for in NAT-PMP, a late PCP answer says nothing about it.
+            Some(&PCP_VERSION) if self.proto == Proto::Pcp => self.pcp_answer(data, now),
             Some(0) => self.pmp_answer(data, now),
             _ => Answer::Ignored,
         };
@@ -763,6 +764,33 @@ pub(crate) mod tests {
         assert_eq!(m.deadline(), Some(at(37)));
         assert_eq!(m.poll(at(37)).len(), 1);
         assert_eq!(m.external(), Some(ext));
+    }
+
+    #[test]
+    fn a_late_pcp_answer_leaves_a_nat_pmp_mapping_alone() {
+        let t0 = Instant::now();
+        let ext = SocketAddrV4::new(Ipv4Addr::new(198, 51, 100, 7), 61001);
+        let mut m = Mapping::new(0, INTERNAL, gateway(), t0);
+        let pcp = m.poll(t0).remove(0);
+        m.input(0, gateway(), &pmp_answer(&pcp, INTERNAL, 0), t0);
+        for req in m.poll(t0) {
+            m.input(0, gateway(), &pmp_answer(&req, ext, 3600), t0);
+        }
+        assert_eq!(m.external(), Some(ext));
+        let renew = m.deadline().unwrap();
+        // A refusal would stop the renewals, and a grant would move the mapping.
+        let other = SocketAddrV4::new(*ext.ip(), 7);
+        for late in [
+            pcp_answer(&pcp, 2, ext, 600),
+            pcp_answer(&pcp, 0, other, 600),
+        ] {
+            assert_eq!(m.input(0, gateway(), &late, t0), Outcome::Ignored);
+        }
+        let reqs = m.poll(renew);
+        assert_eq!(
+            m.input(0, gateway(), &pmp_answer(&reqs[1], ext, 3600), renew),
+            Outcome::Mapped(ext)
+        );
     }
 
     #[test]
