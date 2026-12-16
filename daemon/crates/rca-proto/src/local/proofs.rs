@@ -54,7 +54,7 @@ fn take_frame_takes_one_whole_frame() {
         }
         Err(e) => {
             assert!(len >= 4 && announced > MAX_FRAME && matches!(e, ProtoError::TooLarge));
-            assert!(buf.len() == len);
+            assert!(buf.len() == len && (i >= len || buf[i] == bytes[i]));
             kani::cover!(len == 4);
         }
     }

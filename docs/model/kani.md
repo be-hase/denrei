@@ -16,7 +16,7 @@ cargo kani -p rca-rtc -Z stubbing -Z unstable-options -j 3 --output-format terse
 cargo kani -p rca-proto -Z stubbing --harness handshake::proofs::open_classifies
 ```
 
-All 38 proofs (32 and 6) succeed, each in under 2 minutes, and together in about 5 on an Apple silicon Mac. A proof that runs into its time limit or an unwinding limit counts as failed, not as proved. Each `kani::cover!` must be reported as satisfied: it shows that the proof reaches that case, so its assertions aren't empty there.
+All 40 proofs (34 and 6) succeed, each within 5 minutes, and together in about 10 on a busy Apple silicon Mac. A proof that runs into its time limit or an unwinding limit counts as failed, not as proved. Each `kani::cover!` must be reported as satisfied: it shows that the proof reaches that case, so its assertions aren't empty there.
 
 ## What is proved
 
@@ -26,31 +26,30 @@ All 38 proofs (32 and 6) succeed, each in under 2 minutes, and together in about
 
 | Proof | Inputs | Shows |
 | --- | --- | --- |
-| `m1_peek`, `m1_respond` | `m1` up to 117 bytes | Taken only at 116 bytes with the right type, version and mode; the mode and the device id are read from their places; another version is told apart; the answer is a whole `m2` |
-| `m1_round_trip` | Any mode, id and nonce | The host reads back what the device sent |
-| `m2_finish` | `m2` up to 99 bytes, each mode, with a key and with a ticket | Taken only whole, and after the host's signature was checked; `m3` has the length of its mode |
-| `m3_finish` | `m3` up to 66 bytes, likewise | Taken only at the length of its mode, and after the check that the mode asks for |
-| `abort_is_told_by_its_type` | Up to 4 bytes | An abort is told by its first byte alone |
-| `r1_respond`, `r2_finish`, `r3_finish`, `r4_check` | Each message up to one byte over its length, any sequence numbers | Taken only whole, and (from `r2` on) after its MAC was checked; a resume point above what was sent is always refused |
-| `r1_round_trip` | Any ids and nonce | The host reads back what the device sent |
+| `m1_peek`, `m1_respond` | `m1` up to 117 bytes | Taken only at 116 bytes with the right type, version and mode; the mode and the device id are read from their places; another version is told apart; the answer is a whole `m2` with the host's nonce |
+| `m1_round_trip` | Any mode, id and nonce | The host reads back the mode and id the device sent |
+| `m2_finish` | `m2` up to 163 bytes, each mode, with a key and with a ticket | Taken only whole (162 bytes), and after the host's signature was checked; `m3` has the length of its mode; an abort is told by its first byte alone |
+| `m3_finish` | `m3` up to 66 bytes, likewise | Taken only at the length of its mode, and after the check that the mode asks for; a key must be the one whose id `m1` named |
+| `r1_respond`, `r2_finish`, `r3_finish`, `r4_check` | Each message up to one byte over its length, any sequence numbers | Taken only whole, and (from `r2` on) after its MAC was checked; a resume point above what was sent is always refused; `r2` and `r4` may be aborts |
+| `r1_round_trip` | Any ids and nonce | The host reads back the ids the device sent |
 
-The messages have fixed lengths, so one byte over is enough: a longer input differs only in a length that is compared once.
+Apart from aborts, the messages have fixed lengths, so one byte over is enough: a longer input differs only in a length that is compared once.
 
 ### Records (`handshake.rs`)
 
-`holds` in the proofs states what is true of a channel between calls: its counters are within their limits, the kept records are exactly those from the last acknowledged one on, and their sizes add up. `a_new_channel_holds` shows it for a new channel. The proofs of opening, sealing and releasing start from any channel for which it holds, and show that it still does.
+`holds` in the proofs states what is true of a channel between calls: its counters are within their limits, there are as many kept records as were sent and not acknowledged, and their sizes add up to the count of kept bytes. `a_new_channel_holds` shows it for a new channel. The proofs of opening, sealing and releasing start from any channel for which it holds (within the bounds on kept records), and show that it still does.
 
 | Proof | Inputs | Shows |
 | --- | --- | --- |
 | `record_header_lengths` | Any header, any length up to 2 bytes over the largest record | Taken from 33 bytes up to the largest record; `seq` and `ack` are read from their places |
 | `nonce_and_aad_are_injective` | Any two pairs of `seq` and `ack` | Different `seq`, different nonce; different `seq` or `ack`, different additional data |
-| `open_classifies` | Any channel with up to 3 kept records, a record of up to 35 bytes | A duplicate changes nothing. A gap is reported only for a record that decrypted. An `ack` above what was sent is refused. The next record moves the channel on by one and releases what it acknowledges. Every error leaves the channel as it was |
-| `seal_limits` | Any channel, any plaintext length | The window, record and byte limits, without overflow; `fits` agrees with them |
-| `seal_advances_ack_only`, `seal_advances_message` | Any channel, plaintexts of 0 and 2 bytes | Each `seq` is used once, the record is kept as it was sent, and a failure changes nothing |
+| `open_classifies` | Any channel with up to 3 kept records, a record of up to 35 bytes | The answer is exactly the one the proof works out from the header, the counters and whether the record decrypted. So a gap is reported only for a record that decrypted, and an `ack` above what was sent is refused. The next record moves the channel on by one and releases what it acknowledges. Everything else, a duplicate or an error, leaves the channel as it was |
+| `seal_limits` | Any counters, any plaintext length | Exactly the window, record and byte limits, without overflow; `fits` is the window of messages |
+| `seal_advances_ack_only`, `seal_advances_message` | Any channel with 1 kept record, plaintexts of 0 and 2 bytes | Each `seq` is used once, the record is kept as it was sent, after the others, and a failure changes nothing |
 | `release_keeps_the_rest` | Any channel with up to 3 kept records, any `next` up to what was sent | Exactly the records below `next` are forgotten; the others stay, unchanged and in order |
-| `resend_copies_what_is_kept` | Three kept records, any `next` | Refused above what was sent, changing nothing; otherwise a copy of each record left after releasing, in order |
+| `resend_copies_none` to `resend_copies_three` | 0 to 3 kept records, any `next` | Refused above what was sent, changing nothing; otherwise it releases once, up to `next`, and gives a copy of each record then kept, in order |
 
-The number and size of the kept records, and the plaintexts of 0 and 2 bytes, are real bounds: the proofs say nothing beyond them. The code treats every kept record alike and only copies contents. The sequence numbers and byte counts are not bounded, except by `holds`.
+Two things are bounds here, and the proofs say nothing beyond them. The kept records are few, and 1 to 3 bytes long where real ones have 33 or more: the code only copies, counts and drops them. The plaintexts have up to 2 bytes. The sequence numbers and byte counts have no bound but `holds`.
 
 ### Framing, sealed messages, ids and push fields
 
@@ -71,22 +70,22 @@ The fingerprint's words need no proof: a unit test checks that each of the 256 b
 | --- | --- | --- |
 | `every_ipv4_address`, `every_ipv6_address` | Every address | Exactly the address ranges written out in the proof are refused; they include every private, loopback, link-local, multicast and IPv4-mapped one |
 | `ports_are_canonical_decimals` | ASCII texts up to 6 characters | A port is taken only in its one decimal form, from 1 to 65535 |
-| `admit_keeps_the_limits` | Any message length up to one over the limit, any flags and times, any amount already held up to the limit | A frame never grows over 512 KiB; frames can't interleave; one that is late is refused |
-| `two_messages_give_the_frame` | Frames up to 4 bytes, cut anywhere | The frame comes back whole, and nothing is left behind |
+| `admit_keeps_the_limits` | Any message length up to one over the limit, any flags and times, any amount already held up to the limit | What is let through never takes a frame over 512 KiB; frames can't interleave; one that is late is refused |
+| `two_messages_give_the_frame` | Frames up to 4 bytes, cut anywhere | `push` gives the frame back whole, and leaves nothing behind |
 | `header_of_any_datagram` | Up to 24 bytes | The STUN type and transaction id are read from their places |
 | `mapped_address_of_any_answer` | Up to 64 bytes | An address is taken only from a success response to this transaction |
 | `xor_address_gives_every_address_back` | Every address, port and transaction id | The address is decoded as RFC 8489 encodes it |
-| `verify_of_any_check` | Up to 72 bytes | Accepted only if the message ends with exactly a `MESSAGE-INTEGRITY` and a `FINGERPRINT` |
-| `any_answer` | A PCP or NAT-PMP answer up to 64 bytes, any state of the mapping, any time, from any IPv4 address | Only the gateway's answers count; a PCP mapping needs our nonce, protocol and port; a mapping never has port 0 or has expired already, and is renewed by its expiry; a refused renewal keeps what is mapped |
-| `retries_come_later` | Any two times | A renewal is tried again later than now, and by the expiry |
+| `verify_of_any_check` | Up to 72 bytes | Accepted only if the message is as long as it says, and its last 32 bytes are a `MESSAGE-INTEGRITY` and a `FINGERPRINT` |
+| `any_answer` | A PCP or NAT-PMP answer up to 64 bytes, any state of the mapping, any time, from any IPv4 address | Only the gateway's answers count; a PCP grant needs our nonce, protocol and port; what is granted never has port 0 or has expired already, and is renewed by its expiry; a refused renewal keeps what is mapped until it expires, and a late grant doesn't take it up again |
+| `retries_come_later` | Any time before any expiry | A renewal is tried again later than now, and by the expiry |
 
-Attribute lists longer than the 64 and 72 bytes, and PCP answers with more options than fit in 64, are beyond the bounds.
+Times are any within 136 years of one origin, to the nanosecond. Attribute lists longer than the 64 and 72 bytes, PCP answers with more options than fit in 64, and the copying of payloads over 4 bytes are beyond the bounds.
 
 ## What is stubbed
 
-- **Cryptography**: signatures, ECDH, SHA-256, the HMACs, AES-GCM, key derivation, and the CRC of `FINGERPRINT`. A check answers yes or no as Kani likes, but always no to a tag or signature of the wrong length, as the real ones do. What is computed is arbitrary bytes of the right length. Encrypting adds 16 bytes and decrypting removes them; the contents are zeros. Keys are never looked at.
+- **Cryptography**: signatures, ECDH, SHA-256, the HMACs, AES-GCM, key derivation, and the CRC of `FINGERPRINT`. A check answers yes or no as Kani likes, but always no to a tag or signature of the wrong length, as the real ones do. What is computed is arbitrary bytes of the right length; encrypting adds 16 bytes and decrypting removes them. The keys in the proofs are placeholders that no code under proof reads.
 - **The additional data** in `open_classifies` and `seal_advances_*`, which has its own proof.
-- **Releasing** in `resend_copies_what_is_kept`, which has its own proof.
+- **Releasing** in `resend_copies_*`, which has its own proof.
 - **The text of an abort's reason**, decoded by the standard library.
 
 Nothing is proved about the cryptographic libraries, then, nor that a value is passed to them in the right order: the test vectors and [proverif/](proverif/README.md) are for that. Memory is assumed not to run out.

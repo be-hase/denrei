@@ -94,12 +94,14 @@ fn ports_are_canonical_decimals() {
 
 // ---------------------------------------------------------------- reassembly
 
-/// Any time (its zero is as good as any other).
+/// Any time within 136 years of one origin, to the nanosecond.
 ///
 /// SAFETY: an `Instant` is whole numbers within their ranges, and zero is in them.
 fn any_instant() -> Instant {
     let zero: Instant = unsafe { std::mem::zeroed() };
-    zero + Duration::from_millis(kani::any::<u32>().into())
+    let nanos: u32 = kani::any();
+    kani::assume(nanos < 1_000_000_000);
+    zero + Duration::new(kani::any::<u32>().into(), nanos)
 }
 
 /// What holds between messages: no more than a frame is held, and nothing when none is

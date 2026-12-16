@@ -10,7 +10,8 @@ fn any_input<const N: usize>(bytes: &[u8; N]) -> &[u8] {
     &bytes[..len]
 }
 
-/// What `header` reads is in its place; no datagram is both STUN and DTLS.
+/// What `header` reads is in its place. (A datagram can look like DTLS as well, by its first
+/// byte: whoever asks both takes it as STUN.)
 #[kani::proof]
 #[kani::unwind(13)]
 fn header_of_any_datagram() {
@@ -79,7 +80,8 @@ fn stub_hmac_sha1(_: &[u8], _: &[&[u8]]) -> [u8; 20] {
 }
 
 /// A check of any content up to 72 bytes (five empty attributes before the integrity and the
-/// fingerprint): accepted only if it ends with exactly these two, after a whole message.
+/// fingerprint): accepted only if it is as long as it says and its last 32 bytes are these
+/// two.
 #[kani::proof]
 #[kani::unwind(21)]
 #[kani::stub(crc32, stub_crc32)]

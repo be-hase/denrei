@@ -409,13 +409,26 @@ impl Channel {
             Role::Device => (k.d2h, k.h2d),
             Role::Host => (k.h2d, k.d2h),
         };
+        let (send, recv) = (Aes256Gcm::new(&send.into()), Aes256Gcm::new(&recv.into()));
+        Self::with_keys(role, th3, k.channel_id, k.resume, send, recv)
+    }
+
+    /// A channel that has sent and received nothing.
+    fn with_keys(
+        role: Role,
+        th3: [u8; 32],
+        channel_id: [u8; 16],
+        resume: [u8; 32],
+        send: Aes256Gcm,
+        recv: Aes256Gcm,
+    ) -> Self {
         Self {
             role,
-            channel_id: k.channel_id,
+            channel_id,
             th3,
-            resume: k.resume,
-            send: Aes256Gcm::new(&send.into()),
-            recv: Aes256Gcm::new(&recv.into()),
+            resume,
+            send,
+            recv,
             send_seq: 0,
             sent_bytes: 0,
             recv_next: 0,

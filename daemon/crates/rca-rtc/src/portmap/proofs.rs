@@ -2,12 +2,14 @@
 
 use super::*;
 
-/// Any time (its zero is as good as any other).
+/// Any time within 136 years of one origin, to the nanosecond.
 ///
 /// SAFETY: an `Instant` is whole numbers within their ranges, and zero is in them.
 fn any_instant() -> Instant {
     let zero: Instant = unsafe { std::mem::zeroed() };
-    zero + Duration::from_secs(kani::any::<u32>().into())
+    let nanos: u32 = kani::any();
+    kani::assume(nanos < 1_000_000_000);
+    zero + Duration::new(kani::any::<u32>().into(), nanos)
 }
 
 fn any_v4() -> SocketAddrV4 {
@@ -70,6 +72,7 @@ fn holds(m: &Mapping) -> bool {
 fn any_answer() {
     let mut m = any_mapping();
     let (state, proto, refused) = (m.state.clone(), m.proto, m.refused);
+    let (pmp_ip, pmp_port) = (m.pmp_ip, m.pmp_port);
     let bytes: [u8; 64] = kani::any();
     let len: usize = kani::any();
     kani::assume(len <= 64);
@@ -83,7 +86,9 @@ fn any_answer() {
             assert!(m.state == state && m.proto == proto);
             kani::cover!(!ours);
             kani::cover!(ours && len == 60 && d[0] == 2);
-            kani::cover!(ours && refused);
+            // A late grant, after a refusal.
+            kani::cover!(refused && pmp_ip.is_some() && m.pmp_port != pmp_port);
+            kani::cover!(ours && refused && len == 60 && d[..4] == [2, 0x81, 0, 0]);
         }
         Outcome::Partial => {
             assert!(ours);
@@ -92,15 +97,34 @@ fn any_answer() {
         }
         Outcome::Failed => {
             assert!(ours);
-            // A refused renewal keeps what is mapped until it expires.
-            if let State::Mapped {
-                renew_at, expires, ..
-            } = m.state
-            {
-                assert!(renew_at == expires && m.external() == external_of(&state));
-                kani::cover!();
+            match (&state, &m.state) {
+                // A refused renewal keeps what is mapped until it expires.
+                (
+                    State::Mapped {
+                        external, expires, ..
+                    },
+                    State::Mapped {
+                        external: still,
+                        renew_at,
+                        expires: until,
+                    },
+                ) => {
+                    assert!(still == external && until == expires && renew_at == until);
+                    assert!(m.refused);
+                    kani::cover!(d[0] == 2);
+                    kani::cover!(d[0] == 0);
+                }
+                // Only a NAT-PMP grant that has lapsed already ends a mapping.
+                (State::Mapped { .. }, after) => {
+                    let (_, life, at) = m.pmp_port.unwrap();
+                    assert!(*after == State::Failed && d[0] == 0 && !refused);
+                    assert!(at + Duration::from_secs(life.into()) <= now);
+                }
+                (_, after) => {
+                    assert!(*after == State::Failed);
+                    kani::cover!();
+                }
             }
-            kani::cover!(m.state == State::Failed);
         }
         Outcome::Mapped(external) => {
             assert!(ours && !refused && external.port() != 0);
@@ -128,13 +152,6 @@ fn any_answer() {
             };
             assert!(now < expires && renew_at <= expires);
         }
-    }
-}
-
-fn external_of(s: &State) -> Option<SocketAddrV4> {
-    match s {
-        State::Mapped { external, .. } => Some(*external),
-        _ => None,
     }
 }
 
