@@ -48,7 +48,7 @@ Apart from aborts, the messages have fixed lengths, so one byte over is enough: 
 | `seal_advances_ack_only`, `seal_advances_message` | Any channel with 1 kept record, plaintexts of 0 and 2 bytes | It fails only as the limits say or when the encryption does; each `seq` is used once, the record is kept as it was sent, after the others, and a failure changes nothing |
 | `release_keeps_the_rest` | Any channel with up to 3 kept records, any `next` up to what was sent | Exactly the records below `next` are forgotten; the others stay, unchanged and in order |
 | `resend_refuses` | Any channel with up to 3 kept records, any `next` above what was sent | Refused, changing nothing |
-| `resend_copies_*` (13) | Any channel with 0 to 3 kept records of 1, 2 and 3 bytes, any `next` up to what was sent: a proof for each number of records and of those below `next`, and some with the queue wrapped around its buffer | It releases once, up to `next`, gives a copy of each record from `next` on, in order, and keeps those |
+| `resend_copies_*` (13) | Any channel with up to 3 kept records, any `next` up to what was sent: a proof for each number of records and of those below `next`, and some with the queue wrapped around its buffer | It releases once, up to `next`, gives a copy of each record from `next` on, in order, and keeps those |
 
 Two things are bounds here, and the proofs say nothing beyond them. The kept records are few, and 1 to 3 bytes long where real ones have 33 or more: the code only copies, counts and drops them. The plaintexts have up to 2 bytes when opening, and 0 or 2 when sealing. The sequence numbers and byte counts have no bound but `holds`.
 

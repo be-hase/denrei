@@ -711,9 +711,6 @@ fn stub_aad(_: &Channel, _: u64, _: u64) -> Vec<u8> {
     Vec::new()
 }
 
-/// The lengths of the kept records in `resend`'s proofs, which tell them apart.
-const LENS: [usize; KEPT] = [1, 2, 3];
-
 /// `release(next)`, for any `next`: forgets exactly the kept records below it, and leaves
 /// the others unchanged and in order. With the acknowledgement its callers then note, the
 /// channel is again one for which [`holds`].
@@ -773,7 +770,7 @@ fn resend_refuses() {
 /// of records fixed: together, the proofs below have every number of both.
 fn resend_copies<const KEPT_NOW: usize, const GONE: usize, const WRAPPED: bool>() {
     let mut c = any_numbers();
-    let kept: [[u8; 3]; KEPT] = kani::any();
+    let (kept, lens): ([[u8; 3]; KEPT], [usize; KEPT]) = (kani::any(), kani::any());
     c.kept = VecDeque::with_capacity(KEPT);
     if WRAPPED {
         c.kept.push_back(Vec::new());
@@ -782,7 +779,8 @@ fn resend_copies<const KEPT_NOW: usize, const GONE: usize, const WRAPPED: bool>(
         c.kept.pop_front();
     }
     for i in 0..KEPT_NOW {
-        c.kept.push_back(kept[i][..LENS[i]].to_vec());
+        kani::assume(1 <= lens[i] && lens[i] <= 3);
+        c.kept.push_back(kept[i][..lens[i]].to_vec());
     }
     kani::assume(holds(&c));
     let (before, fixed) = (numbers(&c), ids(&c));
@@ -793,8 +791,8 @@ fn resend_copies<const KEPT_NOW: usize, const GONE: usize, const WRAPPED: bool>(
     assert!(c.peer_ack == before.4.max(next) && asked().released == Some(next));
     assert!(records.len() == KEPT_NOW - GONE && c.kept.len() == KEPT_NOW - GONE);
     for i in 0..KEPT_NOW - GONE {
-        same(&records[i], &kept[GONE + i], LENS[GONE + i]);
-        same(&c.kept[i], &kept[GONE + i], LENS[GONE + i]);
+        same(&records[i], &kept[GONE + i], lens[GONE + i]);
+        same(&c.kept[i], &kept[GONE + i], lens[GONE + i]);
     }
     let after = numbers(&c);
     assert!((after.0, after.1, after.2, after.3) == (before.0, before.1, before.2, before.3));
