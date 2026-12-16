@@ -16,7 +16,7 @@ fn any_instant() -> Instant {
 type Changing = (
     State,
     Proto,
-    bool,
+    (bool, bool),
     Option<SocketAddrV4>,
     bool,
     Option<Ipv4Addr>,
@@ -26,7 +26,7 @@ fn changing(m: &Mapping) -> Changing {
     (
         m.state.clone(),
         m.proto,
-        m.asked,
+        (m.asked, m.waiting),
         m.granted,
         m.refused,
         m.pmp_ip,
@@ -64,6 +64,7 @@ fn any_mapping() -> Mapping {
         nonce: kani::any(),
         state,
         asked: kani::any(),
+        waiting: kani::any(),
         granted: kani::any::<bool>().then(any_v4),
         refused: kani::any(),
         pmp_ip: kani::any::<bool>().then(|| Ipv4Addr::from(kani::any::<[u8; 4]>())),
@@ -191,7 +192,7 @@ fn any_answer() {
     let outcome = m.input(sock, from, d, now);
     assert!(holds(&m) && (m.sock, m.gateway, m.internal, m.nonce) == fixed);
 
-    let (mut state, mut proto, asked, mut granted, mut refused, ..) = before;
+    let (mut state, mut proto, (asked, mut waiting), mut granted, mut refused, ..) = before;
     let mapped = matches!(state, State::Mapped { .. });
     let expected = match reply {
         Reply::Nothing => Outcome::Ignored,
@@ -204,6 +205,12 @@ fn any_answer() {
                 kani::cover!(d[0] == 0);
             }
             Outcome::Partial
+        }
+        // A late answer to a request sent before the grant.
+        Reply::Refusal if mapped && !waiting => {
+            kani::cover!(d[0] == 2);
+            kani::cover!(d[0] == 0);
+            Outcome::Ignored
         }
         Reply::Refusal => {
             // What is mapped holds until it expires, and isn't asked for again.
@@ -231,6 +238,7 @@ fn any_answer() {
         }
         Reply::Grant(external, life, at) => {
             granted = Some(external);
+            waiting = false;
             let expires = at + Duration::from_secs(life.into());
             // A first grant under a minute isn't used, nor one that has lapsed.
             if (!mapped && life < 60) || expires <= now {
@@ -255,7 +263,16 @@ fn any_answer() {
         }
     };
     assert!(outcome == expected);
-    assert!(changing(&m) == (state, proto, asked, granted, refused, pmp_ip, pmp_port));
+    let after = (
+        state,
+        proto,
+        (asked, waiting),
+        granted,
+        refused,
+        pmp_ip,
+        pmp_port,
+    );
+    assert!(changing(&m) == after);
 }
 
 /// A renewal goes again later than now, and by the expiry.

@@ -84,6 +84,9 @@ pub struct Mapping {
     state: State,
     /// A request went out: the router may hold a mapping, whatever it answered.
     asked: bool,
+    /// A request went out since the last grant: only then is a refusal one of a renewal, and
+    /// not a late answer to a request sent before the grant.
+    waiting: bool,
     /// The external address last granted, asked for again by renewals.
     granted: Option<SocketAddrV4>,
     /// A renewal was refused: the mapping holds until it expires, and a late answer to an
@@ -108,6 +111,7 @@ impl Mapping {
             nonce,
             state: State::Asking { sent: 0, next: now },
             asked: false,
+            waiting: false,
             granted: None,
             refused: false,
             pmp_ip: None,
@@ -191,6 +195,7 @@ impl Mapping {
 
     fn requests(&mut self, lifetime: u32) -> Vec<Vec<u8>> {
         self.asked = true;
+        self.waiting = true;
         // The port granted last, or else the socket's own.
         let port = self.granted.map_or(self.internal.port(), |g| g.port());
         match self.proto {
@@ -236,6 +241,7 @@ impl Mapping {
         match answer {
             Answer::Ignored => Outcome::Ignored,
             Answer::Partial => Outcome::Partial,
+            Answer::Refused if self.external().is_some() && !self.waiting => Outcome::Ignored,
             Answer::Refused => {
                 // A renewal refused: the mapping holds until it expires, and isn't asked
                 // for again.
@@ -265,6 +271,7 @@ impl Mapping {
             Answer::Mapped(external, lifetime, at) => {
                 let lifetime = Duration::from_secs(u64::from(lifetime));
                 self.granted = Some(external);
+                self.waiting = false;
                 let renewal = matches!(self.state, State::Mapped { .. });
                 if !renewal && lifetime < MIN_GRANT {
                     // Deleted when the attempt closes, as anything asked for is.
@@ -798,6 +805,23 @@ pub(crate) mod tests {
             m.input(0, gateway(), &pmp_answer(&reqs[1], ext, 3600), renew),
             Outcome::Mapped(ext)
         );
+    }
+
+    #[test]
+    fn a_refusal_from_before_the_grant_doesnt_stop_renewals() {
+        let t0 = Instant::now();
+        let ext = SocketAddrV4::new(Ipv4Addr::new(198, 51, 100, 7), 61000);
+        let mut m = Mapping::new(0, INTERNAL, gateway(), t0);
+        let req = m.poll(t0).remove(0);
+        m.input(0, gateway(), &pcp_answer(&req, 0, ext, 600), t0);
+        let refusal = pcp_answer(&req, 2, ext, 0);
+        assert_eq!(m.input(0, gateway(), &refusal, t0), Outcome::Ignored);
+        let renew = t0 + Duration::from_secs(300);
+        assert_eq!(m.deadline(), Some(renew));
+        // Of the renewal itself, it counts.
+        assert_eq!(m.poll(renew).len(), 1);
+        assert_eq!(m.input(0, gateway(), &refusal, renew), Outcome::Failed);
+        assert_eq!(m.deadline(), Some(t0 + Duration::from_secs(600)));
     }
 
     #[test]
