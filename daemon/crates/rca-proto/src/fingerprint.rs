@@ -21,9 +21,10 @@ mod tests {
         assert_ne!(super::words(&[1u8; 32]), w);
     }
 
-    /// Every byte has a word of its own, so six words tell 2^48 fingerprints apart.
+    /// The list has 256 different words, so each value of a byte can have its own, and six
+    /// words tell 2^48 fingerprints apart.
     #[test]
-    fn each_byte_has_its_own_word() {
+    fn the_words_are_all_different() {
         let words: std::collections::HashSet<&str> = super::WORDS.lines().collect();
         assert_eq!((words.len(), super::WORDS.lines().count()), (256, 256));
         assert!(

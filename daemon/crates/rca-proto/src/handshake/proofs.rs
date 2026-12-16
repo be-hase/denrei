@@ -408,8 +408,10 @@ fn any_numbers() -> Channel {
 /// Records of the channels below hold this many kept records at most.
 const KEPT: usize = 3;
 
-/// Any channel with `n` (up to [`KEPT`]) kept records of 1 to 3 bytes each, in a queue that may
-/// wrap around its buffer. The length of a kept record matters only for the sum.
+/// Any channel with `n` (up to [`KEPT`]) kept records of 1 to 3 bytes each, in a queue with room
+/// for [`KEPT`] that starts at the first place of its buffer or at the third, where it wraps
+/// around. Other sizes and places aren't covered. The length of a kept record matters only for
+/// the sum.
 /// Also gives the records, each in the first `lens` bytes of its array.
 fn any_channel(n: usize, lens: [usize; KEPT]) -> (Channel, [[u8; 3]; KEPT]) {
     let mut c = any_numbers();
@@ -763,8 +765,9 @@ fn resend_refuses() {
 
 /// `resend(next)`, for any `next` up to what was sent ([`resend_refuses`] has the others) and
 /// any channel with `KEPT_NOW` kept records, `GONE` of which are below `next`: it gives a
-/// copy of each of the others, in order, and keeps those. `WRAPPED`: the queue starts at the
-/// end of its buffer and goes on at its start.
+/// copy of each of the others, in order, and keeps those. `WRAPPED`: the queue, with room for
+/// [`KEPT`], starts at the last place of its buffer and goes on at its start, instead of
+/// starting at the first.
 ///
 /// The release is stubbed to do what [`release_keeps_the_rest`] shows of it, with the number
 /// of records fixed: together, the proofs below have every number of both.

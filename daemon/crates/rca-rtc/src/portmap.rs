@@ -368,16 +368,13 @@ impl Mapping {
                 if u16::from_be_bytes([d[8], d[9]]) != self.internal.port() {
                     return Answer::Ignored;
                 }
-                if result != 0 {
+                let port = u16::from_be_bytes([d[10], d[11]]);
+                let lifetime = u32::from_be_bytes(d[12..16].try_into().expect("4 bytes"));
+                if result != 0 || port == 0 || lifetime == 0 {
                     // A port granted since the last renewal stands: this is a late answer.
                     if self.pmp_port.is_some() {
                         return Answer::Ignored;
                     }
-                    return Answer::Refused;
-                }
-                let port = u16::from_be_bytes([d[10], d[11]]);
-                let lifetime = u32::from_be_bytes(d[12..16].try_into().expect("4 bytes"));
-                if port == 0 || lifetime == 0 {
                     return Answer::Refused;
                 }
                 self.pmp_port = Some((port, lifetime, now));
@@ -865,10 +862,13 @@ pub(crate) mod tests {
             m.input(0, gateway(), &pmp_answer(&reqs[1], ext, 3600), t0),
             Outcome::Partial
         );
-        // A refusal of an earlier request changes nothing now.
+        // A refusal of an earlier request, in any form, changes nothing now.
         let mut refusal = pmp_answer(&reqs[1], ext, 3600);
         refusal[3] = 2;
-        assert_eq!(m.input(0, gateway(), &refusal, t0), Outcome::Ignored);
+        let no_port = pmp_answer(&reqs[1], SocketAddrV4::new(*ext.ip(), 0), 3600);
+        for late in [refusal, no_port, pmp_answer(&reqs[1], ext, 0)] {
+            assert_eq!(m.input(0, gateway(), &late, t0), Outcome::Ignored);
+        }
         assert_eq!(
             m.input(
                 0,

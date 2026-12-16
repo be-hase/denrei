@@ -153,7 +153,7 @@ fn reply(
             if half(2) == 0 && half(10) != 0 && word(12) != 0 {
                 port = Some((half(10), word(12), now));
                 Reply::Part
-            } else if half(2) != 0 && port.is_some() {
+            } else if port.is_some() {
                 // Late: the port granted since the last renewal stands.
                 Reply::Nothing
             } else {
