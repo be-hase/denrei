@@ -192,7 +192,7 @@ Everything can be built from this repository. A self-built iOS app is a differen
 ```sh
 cd gateway
 npm ci
-npx cf auth login
+npx cf auth login --mode sandbox   # every cf command here needs a mode
 # TOPIC_IOS and TOPIC_MAC are in cloudflare.config.ts: put your bundle IDs there.
 # Deploy one gateway per APNs environment: --mode sandbox for development builds, --mode production for release builds.
 npm run secrets -- sandbox --p8 ~/secure/AuthKey_XXXXXXXXXX.p8 --key-id XXXXXXXXXX --team-id XXXXXXXXXX --new-gateway-key

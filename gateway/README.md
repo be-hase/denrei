@@ -115,7 +115,7 @@ Requires Node.js (the `cf` CLI needs 22.23, 24.22 or 26.12 or later) and a Cloud
 cd gateway
 npm ci
 npm test
-npx cf auth login
+npx cf auth login --mode sandbox   # every cf command here needs a mode
 # Set TOPIC_IOS and TOPIC_MAC in cloudflare.config.ts.
 # The secrets, as a file that git ignores. --new-gateway-key makes the GATEWAY_KEY, for a new gateway only.
 npm run secrets -- sandbox --p8 ~/secure/AuthKey_XXXXXXXXXX.p8 --key-id XXXXXXXXXX --team-id XXXXXXXXXX --new-gateway-key
