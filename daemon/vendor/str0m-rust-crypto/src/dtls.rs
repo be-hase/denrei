@@ -17,7 +17,7 @@ pub(super) struct RustCryptoDtlsProvider;
 
 impl DtlsProvider for RustCryptoDtlsProvider {
     fn generate_certificate(&self) -> Option<DtlsCert> {
-        // rca patch: pure-Rust certificate generation (rcgen without a crypto
+        // denrei patch: pure-Rust certificate generation (rcgen without a crypto
         // backend, and p256 ECDSA), as dimpl generates it: P-256, 1 year, random serial.
         crate::cert::generate().ok()
     }

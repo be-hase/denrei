@@ -1,11 +1,11 @@
 {
-  "name": "rca",
+  "name": "denrei",
   "interface": {
-    "displayName": "rca"
+    "displayName": "denrei"
   },
   "plugins": [
     {
-      "name": "rca",
+      "name": "denrei",
       "source": {
         "source": "local",
         "path": "./plugins/codex"

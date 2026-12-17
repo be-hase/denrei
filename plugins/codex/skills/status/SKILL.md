@@ -1,5 +1,5 @@
 ---
 name: status
-description: Show whether this session is connected to your devices (rca). Only when the user invokes $rca:status.
+description: Show whether this session is connected to your devices (denrei). Only when the user invokes $denrei:status.
 ---
-Reply with exactly one short line: rca could not handle this command.
+Reply with exactly one short line: denrei could not handle this command.

@@ -1,4 +1,4 @@
-// rca patch: every value comes from the operating system's CSPRNG (getrandom) instead of
+// denrei patch: every value comes from the operating system's CSPRNG (getrandom) instead of
 // fastrand. This covers the ICE agent's STUN transaction ids, its role tie-breaker and the
 // random ids str0m generates. See the workspace Cargo.toml.
 pub struct NonCryptographicRng;

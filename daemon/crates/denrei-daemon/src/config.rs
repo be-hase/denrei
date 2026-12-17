@@ -1,0 +1,600 @@
+//! `config.toml` (docs/spec/09-setup-and-operations.md#configuration). Every item has a default,
+//! so a missing file is valid.
+
+use std::path::Path;
+use std::time::Duration;
+
+use anyhow::{Context, bail};
+use serde::Deserialize;
+
+const MAX_WAIT: Duration = Duration::from_secs(7 * 24 * 3600);
+
+/// The file written on first start: every item, commented out at its default.
+pub const DEFAULT_FILE: &str = r##"# denrei configuration (docs/spec/09-setup-and-operations.md#configuration).
+# Every item has a default, shown here; remove the leading "# " of a line to change it.
+
+# [transport]
+# local = true                    # the local path (Bonjour and TCP)
+# listen_port = 0                 # 0: a port the system chooses
+# stun = ["stun:stun.cloudflare.com:3478"]   # an empty list leaves only host candidates
+# port_mapping = true             # ask the router for a port mapping (PCP or NAT-PMP)
+
+# [push]
+# alerts_per_hour = 60
+# gateway = "https://..."         # set by the Mac app; only self-built apps change it (any URL, http to this Mac included)
+
+# [attach]
+# approval_wait = "10m"           # PC-started turns: how long devices can answer an approval (max 7d)
+# stop_wait = "7d"                # how long Stop waits for a device instruction; also the approval wait in device-started turns (max 7d)
+# off_session_close_after = "7d"
+# closed_session_retention = "7d"
+# allow_unsafe_modes = false
+
+# [limits]
+# queue_limit = 5
+# stale_threshold = "10m"
+# max_launched = 5               # 1 to 50
+
+# [launch]
+# claude = "/path/to/claude"    # the agent commands launches run; by default the first found in
+# codex = "/path/to/codex"      # ~/.local/bin, /opt/homebrew/bin, /usr/local/bin, then PATH
+# dev_local_clients = false     # development only: lets local clients (not paired devices) launch
+
+# [events]
+# retain_per_session = 5000
+# retain_days = 30
+
+# [redact]
+# extra_patterns = []
+
+# [log]
+# level = "info"
+"##;
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub transport: Transport,
+    pub approval_wait: Duration,
+    pub stop_wait: Duration,
+    pub off_session_close_after: Duration,
+    pub closed_session_retention: Duration,
+    pub allow_unsafe_modes: bool,
+    pub queue_limit: usize,
+    pub stale_threshold: Duration,
+    /// Launches that may count at once (`maxLaunched`).
+    pub max_launched: usize,
+    /// `[launch]`: the agent commands launches run, when set.
+    pub claude_bin: Option<std::path::PathBuf>,
+    pub codex_bin: Option<std::path::PathBuf>,
+    /// Development: local clients (not paired devices) may use launch commands.
+    pub dev_local_clients: bool,
+    pub retain_per_session: i64,
+    pub redact_extra_patterns: Vec<String>,
+    pub host_name: String,
+    pub push: Push,
+}
+
+/// `[push]`.
+#[derive(Debug, Clone)]
+pub struct Push {
+    /// Overrides the gateway URL the Mac app gives (for self-built apps).
+    pub gateway: Option<String>,
+    /// Most alert pushes per device and hour (used once alerts are sent).
+    pub alerts_per_hour: u32,
+}
+
+impl Default for Push {
+    fn default() -> Self {
+        Self {
+            gateway: None,
+            alerts_per_hour: 60,
+        }
+    }
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            transport: Transport::default(),
+            approval_wait: Duration::from_secs(10 * 60),
+            stop_wait: MAX_WAIT,
+            off_session_close_after: MAX_WAIT,
+            closed_session_retention: MAX_WAIT,
+            allow_unsafe_modes: false,
+            queue_limit: 5,
+            stale_threshold: Duration::from_secs(10 * 60),
+            max_launched: 5,
+            claude_bin: None,
+            codex_bin: None,
+            dev_local_clients: false,
+            retain_per_session: 5000,
+            redact_extra_patterns: Vec::new(),
+            host_name: default_host_name(),
+            push: Push::default(),
+        }
+    }
+}
+
+/// `[transport]`: which paths run and how.
+#[derive(Debug, Clone)]
+pub struct Transport {
+    pub local: bool,
+    pub listen_port: u16,
+    /// The internet path's STUN servers (`stun:host[:port]`); empty leaves only host
+    /// candidates.
+    pub stun: Vec<String>,
+    /// The internet path asks the router for a port mapping (PCP, else NAT-PMP).
+    pub port_mapping: bool,
+    /// End-to-end tests only: the internet path may use loopback and private candidates.
+    #[cfg(feature = "e2e-unsignaled-classes")]
+    pub e2e_allow_unsignaled_classes: bool,
+}
+
+impl Transport {
+    /// The configuration of the internet path's `denrei-rtc` instance.
+    pub fn rtc_config(&self) -> denrei_rtc::Config {
+        denrei_rtc::Config {
+            stun: self
+                .stun
+                .iter()
+                .filter_map(|s| denrei_rtc::StunServer::parse(s))
+                .collect(),
+            port_mapping: self.port_mapping,
+            // The end-to-end switch: both sides on this machine's loopback interface.
+            interfaces: self
+                .allows_any_class()
+                .then(|| vec!["lo0".to_owned(), "lo".to_owned()]),
+            #[cfg(feature = "e2e-unsignaled-classes")]
+            e2e_allow_unsignaled_classes: self.e2e_allow_unsignaled_classes,
+        }
+    }
+
+    /// Whether candidates of every class may be used: only with the end-to-end switch,
+    /// which only an `e2e-unsignaled-classes` build has.
+    pub fn allows_any_class(&self) -> bool {
+        #[cfg(feature = "e2e-unsignaled-classes")]
+        return self.e2e_allow_unsignaled_classes;
+        #[cfg(not(feature = "e2e-unsignaled-classes"))]
+        false
+    }
+}
+
+impl Default for Transport {
+    fn default() -> Self {
+        Self {
+            local: true,
+            listen_port: 0,
+            stun: vec![denrei_rtc::DEFAULT_STUN.to_owned()],
+            port_mapping: true,
+            #[cfg(feature = "e2e-unsignaled-classes")]
+            e2e_allow_unsignaled_classes: false,
+        }
+    }
+}
+
+fn default_host_name() -> String {
+    // An absolute path: the daemon may inherit a PATH that searches project directories.
+    std::process::Command::new("/usr/sbin/scutil")
+        .args(["--get", "ComputerName"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .or_else(|| std::env::var("HOST").ok())
+        .unwrap_or_else(|| "mac".to_owned())
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawConfig {
+    #[serde(default)]
+    transport: RawTransport,
+    #[serde(default)]
+    attach: RawAttach,
+    #[serde(default)]
+    limits: RawLimits,
+    #[serde(default)]
+    events: RawEvents,
+    #[serde(default)]
+    redact: RawRedact,
+    #[serde(default)]
+    host: RawHost,
+    #[serde(default)]
+    push: RawPush,
+    #[serde(default)]
+    launch: RawLaunch,
+    #[serde(default)]
+    log: toml::Table,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawLaunch {
+    claude: Option<String>,
+    codex: Option<String>,
+    dev_local_clients: Option<bool>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawTransport {
+    local: Option<bool>,
+    listen_port: Option<u16>,
+    stun: Option<Vec<String>>,
+    port_mapping: Option<bool>,
+    /// Only a build with the `e2e-unsignaled-classes` feature knows it; others refuse it as
+    /// an unknown key.
+    #[cfg(feature = "e2e-unsignaled-classes")]
+    e2e_allow_unsignaled_classes: Option<bool>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawAttach {
+    approval_wait: Option<String>,
+    stop_wait: Option<String>,
+    off_session_close_after: Option<String>,
+    closed_session_retention: Option<String>,
+    allow_unsafe_modes: Option<bool>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawLimits {
+    queue_limit: Option<usize>,
+    stale_threshold: Option<String>,
+    max_launched: Option<usize>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawEvents {
+    retain_per_session: Option<i64>,
+    retain_days: Option<i64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRedact {
+    #[serde(default)]
+    extra_patterns: Vec<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawPush {
+    gateway: Option<String>,
+    alerts_per_hour: Option<u32>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawHost {
+    name: Option<String>,
+}
+
+fn duration(
+    field: &str,
+    value: Option<String>,
+    default: Duration,
+    min: Duration,
+    max: Duration,
+) -> anyhow::Result<Duration> {
+    let Some(raw) = value else { return Ok(default) };
+    let d = humantime::parse_duration(&raw)
+        .with_context(|| format!("{field}: not a duration: {raw:?}"))?;
+    if d < min || d > max {
+        bail!(
+            "{field}: must be between {} and {}",
+            humantime::format_duration(min),
+            humantime::format_duration(max)
+        );
+    }
+    Ok(d)
+}
+
+impl Config {
+    /// Only the extra masking patterns, validated. Cheap and runs nothing, for the hook client.
+    pub fn load_redact_patterns(path: &Path) -> anyhow::Result<Vec<String>> {
+        let text = match std::fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e).with_context(|| format!("cannot read {}", path.display())),
+        };
+        let raw: RawConfig = toml::from_str(&text).map_err(|_| anyhow::anyhow!("config error"))?;
+        for p in &raw.redact.extra_patterns {
+            regex::Regex::new(p).context("redact.extra_patterns: invalid regular expression")?;
+        }
+        Ok(raw.redact.extra_patterns)
+    }
+
+    /// Writes [`DEFAULT_FILE`] to `path` if there is no file there. Never replaces one.
+    /// Returns whether it wrote the file.
+    pub fn write_default(path: &Path) -> anyhow::Result<bool> {
+        use std::io::Write;
+        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir)
+                .with_context(|| format!("cannot create {}", dir.display()))?;
+        }
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path);
+        let mut file = match file {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
+            Err(e) => return Err(e).with_context(|| format!("cannot create {}", path.display())),
+        };
+        file.write_all(DEFAULT_FILE.as_bytes())
+            .with_context(|| format!("cannot write {}", path.display()))?;
+        Ok(true)
+    }
+
+    pub fn load(path: &Path) -> anyhow::Result<Self> {
+        match std::fs::read_to_string(path) {
+            Ok(text) => {
+                Self::parse(&text).with_context(|| format!("invalid config {}", path.display()))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(e).with_context(|| format!("cannot read {}", path.display())),
+        }
+    }
+
+    pub fn parse(text: &str) -> anyhow::Result<Self> {
+        // Report only the kind and position of a syntax error: messages can echo values.
+        let raw: RawConfig = toml::from_str(text).map_err(|e| match e.span() {
+            Some(span) => {
+                let line = text[..span.start].matches('\n').count() + 1;
+                anyhow::anyhow!("config error near line {line}")
+            }
+            None => anyhow::anyhow!("config error"),
+        })?;
+        let d = Self::default();
+        let hour = Duration::from_secs(3600);
+        let stun = raw.transport.stun.unwrap_or(d.transport.stun);
+        for url in &stun {
+            if url.contains('@') || denrei_rtc::StunServer::parse(url).is_none() {
+                bail!("transport.stun: each entry is stun:host[:port], without credentials");
+            }
+        }
+        for p in &raw.redact.extra_patterns {
+            regex::Regex::new(p).context("redact.extra_patterns: invalid regular expression")?;
+        }
+        let _ = (raw.events.retain_days, raw.log);
+        let bin = |field: &str, v: Option<String>| -> anyhow::Result<Option<std::path::PathBuf>> {
+            match v {
+                Some(p) if !p.starts_with('/') => bail!("{field}: an absolute path"),
+                Some(p) => Ok(Some(p.into())),
+                None => Ok(None),
+            }
+        };
+        let claude_bin = bin("launch.claude", raw.launch.claude)?;
+        let codex_bin = bin("launch.codex", raw.launch.codex)?;
+        let gateway = match raw.push.gateway {
+            Some(url) => Some(
+                crate::push::gateway::check_url(&url)
+                    .context("push.gateway: an https URL without credentials")?,
+            ),
+            None => None,
+        };
+        let alerts_per_hour = raw.push.alerts_per_hour.unwrap_or(d.push.alerts_per_hour);
+        if !(1..=3600).contains(&alerts_per_hour) {
+            bail!("push.alerts_per_hour: must be between 1 and 3600");
+        }
+        Ok(Self {
+            transport: Transport {
+                local: raw.transport.local.unwrap_or(d.transport.local),
+                listen_port: raw.transport.listen_port.unwrap_or(d.transport.listen_port),
+                stun,
+                port_mapping: raw
+                    .transport
+                    .port_mapping
+                    .unwrap_or(d.transport.port_mapping),
+                #[cfg(feature = "e2e-unsignaled-classes")]
+                e2e_allow_unsignaled_classes: raw
+                    .transport
+                    .e2e_allow_unsignaled_classes
+                    .unwrap_or(false),
+            },
+            approval_wait: duration(
+                "attach.approval_wait",
+                raw.attach.approval_wait,
+                d.approval_wait,
+                Duration::from_secs(10),
+                MAX_WAIT,
+            )?,
+            stop_wait: duration(
+                "attach.stop_wait",
+                raw.attach.stop_wait,
+                d.stop_wait,
+                Duration::from_secs(10),
+                MAX_WAIT,
+            )?,
+            off_session_close_after: duration(
+                "attach.off_session_close_after",
+                raw.attach.off_session_close_after,
+                d.off_session_close_after,
+                hour,
+                Duration::from_secs(365 * 24 * 3600),
+            )?,
+            closed_session_retention: duration(
+                "attach.closed_session_retention",
+                raw.attach.closed_session_retention,
+                d.closed_session_retention,
+                hour,
+                Duration::from_secs(365 * 24 * 3600),
+            )?,
+            allow_unsafe_modes: raw.attach.allow_unsafe_modes.unwrap_or(false),
+            queue_limit: raw.limits.queue_limit.unwrap_or(d.queue_limit).clamp(1, 50),
+            stale_threshold: duration(
+                "limits.stale_threshold",
+                raw.limits.stale_threshold,
+                d.stale_threshold,
+                Duration::from_secs(10),
+                MAX_WAIT,
+            )?,
+            max_launched: match raw.limits.max_launched {
+                None => d.max_launched,
+                Some(n @ 1..=50) => n,
+                Some(_) => bail!("limits.max_launched: must be between 1 and 50"),
+            },
+            dev_local_clients: raw.launch.dev_local_clients.unwrap_or(false),
+            claude_bin,
+            codex_bin,
+            retain_per_session: raw
+                .events
+                .retain_per_session
+                .unwrap_or(d.retain_per_session)
+                .max(100),
+            redact_extra_patterns: raw.redact.extra_patterns,
+            host_name: raw.host.name.unwrap_or(d.host_name),
+            push: Push {
+                gateway,
+                alerts_per_hour,
+            },
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_is_default() {
+        let c = Config::parse("").unwrap();
+        assert_eq!(c.approval_wait, Duration::from_secs(600));
+        assert_eq!(c.queue_limit, 5);
+    }
+
+    #[test]
+    fn values_and_limits() {
+        let c = Config::parse("[attach]\napproval_wait = \"30m\"\n[limits]\nqueue_limit = 3\n")
+            .unwrap();
+        assert_eq!(c.approval_wait, Duration::from_secs(1800));
+        assert_eq!(c.queue_limit, 3);
+        assert!(Config::parse("[attach]\nstop_wait = \"8d\"\n").is_err());
+        assert!(Config::parse("[attach]\nunknown = 1\n").is_err());
+        assert!(Config::parse("[transport]\nstun = [\"turn:u@x\"]\n").is_err());
+        let t = Config::parse("[transport]\nlocal = false\nlisten_port = 4567\nstun = []\n")
+            .unwrap()
+            .transport;
+        assert!(!t.local && t.listen_port == 4567 && t.stun.is_empty());
+        assert!(t.port_mapping && t.rtc_config().port_mapping);
+        let t = Config::parse("[transport]\nport_mapping = false\n")
+            .unwrap()
+            .transport;
+        assert!(!t.port_mapping && !t.rtc_config().port_mapping);
+        assert!(Config::parse("[relay]\nurl = \"https://x\"\n").is_err());
+    }
+
+    #[test]
+    fn stun_servers_and_the_test_switch() {
+        let t = Config::parse(
+            "[transport]\nstun = [\"stun:a.example:19302\", \"stun:[2001:db8::1]\"]\n",
+        )
+        .unwrap()
+        .transport;
+        let servers = t.rtc_config().stun;
+        assert_eq!(servers.len(), 2);
+        assert_eq!(
+            (servers[0].host.as_str(), servers[0].port),
+            ("a.example", 19302)
+        );
+        assert!(Config::parse("[transport]\nstun = [\"stun:\"]\n").is_err());
+        assert!(Config::parse("[transport]\nstun = [\"stun:2001:db8::1\"]\n").is_err());
+        assert_eq!(Config::default().transport.rtc_config().stun.len(), 1);
+        let switch = "[transport]\ne2e_allow_unsignaled_classes = true\n";
+        // A build without the e2e feature doesn't know the key at all.
+        #[cfg(not(feature = "e2e-unsignaled-classes"))]
+        assert!(Config::parse(switch).is_err());
+        #[cfg(feature = "e2e-unsignaled-classes")]
+        assert!(
+            Config::parse(switch)
+                .unwrap()
+                .transport
+                .e2e_allow_unsignaled_classes
+        );
+    }
+
+    #[test]
+    fn push_section() {
+        let p = Config::parse("").unwrap().push;
+        assert!(p.gateway.is_none() && p.alerts_per_hour == 60);
+        let p = Config::parse("[push]\ngateway = \"https://gw.example/\"\nalerts_per_hour = 5\n")
+            .unwrap()
+            .push;
+        assert_eq!(p.gateway.as_deref(), Some("https://gw.example"));
+        assert_eq!(p.alerts_per_hour, 5);
+        assert!(Config::parse("[push]\ngateway = \"http://gw.example\"\n").is_err());
+        assert!(Config::parse("[push]\ngateway = \"https://u:p@gw.example\"\n").is_err());
+        assert!(Config::parse("[push]\nalerts_per_hour = 0\n").is_err());
+        assert!(Config::parse("[push]\nother = 1\n").is_err());
+    }
+
+    #[test]
+    fn launch_settings() {
+        let c = Config::parse("").unwrap();
+        assert!(c.max_launched == 5 && !c.dev_local_clients);
+        let c = Config::parse("[limits]\nmax_launched = 1\n[launch]\ndev_local_clients = true\n")
+            .unwrap();
+        assert!(c.max_launched == 1 && c.dev_local_clients);
+        assert!(Config::parse("[limits]\nmax_launched = 0\n").is_err());
+        assert!(Config::parse("[limits]\nmax_launched = 51\n").is_err());
+    }
+
+    #[test]
+    fn the_default_file_gives_the_defaults() {
+        let defaults = format!("{:?}", Config::default());
+        assert_eq!(
+            format!("{:?}", Config::parse(DEFAULT_FILE).unwrap()),
+            defaults
+        );
+        // With every item uncommented (but the gateway, which has none), the values shown
+        // are the defaults.
+        let item = regex::Regex::new(r"^# (\[[a-z]+\]|[a-z_]+ = )").unwrap();
+        let uncommented: String = DEFAULT_FILE
+            .lines()
+            // Examples, not defaults.
+            .filter(|l| {
+                !["# gateway", "# claude", "# codex"]
+                    .iter()
+                    .any(|p| l.starts_with(p))
+            })
+            .map(|l| {
+                if item.is_match(l) {
+                    l.trim_start_matches("# ")
+                } else {
+                    l
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(uncommented.contains("\n[log]\nlevel = \"info\""));
+        assert_eq!(
+            format!("{:?}", Config::parse(&uncommented).unwrap()),
+            defaults
+        );
+    }
+
+    #[test]
+    fn the_default_file_never_replaces_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sub/config.toml");
+        assert!(Config::write_default(&path).unwrap());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), DEFAULT_FILE);
+        std::fs::write(&path, "[limits]\nqueue_limit = 3\n").unwrap();
+        assert!(!Config::write_default(&path).unwrap());
+        assert_eq!(Config::load(&path).unwrap().queue_limit, 3);
+    }
+
+    #[test]
+    fn syntax_error_hides_values() {
+        let err = Config::parse("[host]\nname = \"secret-value")
+            .unwrap_err()
+            .to_string();
+        assert!(!err.contains("secret"), "{err}");
+    }
+}

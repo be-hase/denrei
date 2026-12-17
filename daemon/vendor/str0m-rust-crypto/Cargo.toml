@@ -51,7 +51,7 @@ version = "0.13"
 version = "0.14"
 features = ["ecdh", "ecdsa", "pkcs8"]
 
-# rca patch: build the self-signed certificate with rcgen (no crypto backend)
+# denrei patch: build the self-signed certificate with rcgen (no crypto backend)
 # and a p256 signer, so dimpl's `rcgen` feature (which pulls aws-lc-sys) is off.
 [dependencies.rcgen]
 version = "0.14.7"

@@ -1,0 +1,2291 @@
+//! LocalControl: the Unix socket used by hooks, CLI commands and the development client
+//! (docs/spec/01-architecture.md#local-control-socket).
+//!
+//! The first line of a connection says what it is:
+//! - `{"type":"hook","agent":..,"event":..,"input":{..}}`: one hook call. The daemon answers
+//!   with optional `deliver` messages (each acknowledged by `ack`), then one `result`.
+//! - `{"type":"cli","cmd":..,"args":{..}}`: one CLI request, answered by one `result`.
+//! - `{"type":"app","cmd":..,"args":{..}}`: one request from the Mac app (its APNs token,
+//!   a received push, its menu's status), answered by one `result`.
+//! - `{"type":"client","device":..}`: a development client. After it, the connection carries
+//!   application messages (docs/spec/05-protocol.md) as JSON lines in both directions.
+
+use std::collections::BTreeMap;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use anyhow::{Context, bail};
+use denrei_proto::{Agent, ClientMessage, CommandResult, HostUpdate, ServerMessage};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::broadcast::error::{RecvError, TryRecvError};
+use tokio::time::{sleep_until, timeout};
+
+use crate::engine::{
+    AllowCheck, BaseCheck, CloseReason, Delivery, DiffToken, DiscoveryKey, Engine, HookCall,
+    HookReply, PermOutcome, PermWait, SandboxReading, StopPoll, StopWait, WaitSignal,
+    permission_output,
+};
+use crate::keys::HostKeys;
+use crate::local::LocalHandle;
+use crate::pairing::{PairEvent, Pairing};
+use crate::paths::Paths;
+use crate::push::PushService;
+
+/// A hook's input is cut down to 1 MiB by the hook client, but for an image of a tool's
+/// result (`attach::INLINE_MAX`).
+pub const MAX_REQUEST: u64 = 8 * 1024 * 1024;
+const FIRST_LINE_TIMEOUT: Duration = Duration::from_secs(5);
+const ACK_TIMEOUT: Duration = Duration::from_secs(10);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+const DIFF_TIMEOUT: Duration = Duration::from_secs(2);
+/// Limits of the reads a command waits for: the check of an allow's files, and the agents'
+/// history. Long in tests, which hold such reads back and release them (`HeldReads`).
+#[cfg(not(test))]
+const BASE_TIMEOUT: Duration = DIFF_TIMEOUT;
+#[cfg(not(test))]
+const HISTORY_TIMEOUT: Duration = crate::launch::HISTORY_TIMEOUT;
+#[cfg(test)]
+const BASE_TIMEOUT: Duration = Duration::from_secs(60);
+#[cfg(test)]
+const HISTORY_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long reading a Codex rollout for its sandbox may take.
+const SANDBOX_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long a transcript read for a hook may take.
+const TRANSCRIPT_TIMEOUT: Duration = Duration::from_secs(2);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum LocalRequest {
+    Hook {
+        agent: Agent,
+        event: String,
+        input: Value,
+    },
+    Cli {
+        cmd: String,
+        #[serde(default)]
+        args: Value,
+    },
+    /// From the Mac app (docs/spec/01-architecture.md#requests-from-the-mac-app).
+    App {
+        cmd: String,
+        #[serde(default)]
+        args: Value,
+    },
+    Client {
+        #[serde(default)]
+        device: Option<String>,
+    },
+    Ack {
+        #[serde(rename = "promptId")]
+        prompt_id: String,
+    },
+    /// `denrei pair`: open a pairing ticket and report progress.
+    Pair,
+    /// `denrei pair`: the user's answer after comparing the words.
+    PairConfirm { ok: bool },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum LocalReply {
+    Deliver {
+        #[serde(rename = "promptId")]
+        prompt_id: String,
+        text: String,
+    },
+    Result {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+    },
+    /// Pairing: the link to show as a QR code.
+    PairTicket { link: String, expires_in: u64 },
+    /// Pairing: a device to confirm.
+    PairCandidate {
+        name: String,
+        model: String,
+        words: Vec<String>,
+    },
+    /// Pairing ended.
+    PairDone { ok: bool, message: String },
+}
+
+/// What the control socket needs besides the engine.
+#[derive(Clone, Default)]
+pub struct Services {
+    /// The local path, when it runs.
+    pub local: Option<LocalHandle>,
+    pub keys: Option<Arc<HostKeys>>,
+    pub pairing: Pairing,
+    /// The push side of the Mac app.
+    pub push: Option<PushService>,
+    /// The internet path, when the host keys and the push service are there.
+    pub internet: Option<crate::internet::Internet>,
+    /// Device channels kept for resumption.
+    pub channels: crate::channels::Channels,
+}
+
+pub type SharedEngine = Arc<Mutex<Engine>>;
+
+fn lock(engine: &SharedEngine) -> MutexGuard<'_, Engine> {
+    engine.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The bound socket and the daemon's lock. Dropping it removes the socket file, if it is
+/// still ours.
+pub struct Bound {
+    pub listener: UnixListener,
+    path: PathBuf,
+    ino: u64,
+    _lock: std::fs::File,
+}
+
+impl Drop for Bound {
+    fn drop(&mut self) {
+        if std::fs::metadata(&self.path).is_ok_and(|m| m.ino() == self.ino) {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+pub fn ensure_private_dir(dir: &Path) -> anyhow::Result<()> {
+    std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    Ok(())
+}
+
+/// The uid of the process at the other end of a Unix socket.
+pub fn peer_uid(fd: &impl AsRawFd) -> Option<u32> {
+    let (mut uid, mut gid) = (0, 0);
+    // SAFETY: getpeereid only writes the two integers we pass.
+    let rc = unsafe { libc::getpeereid(fd.as_raw_fd(), &mut uid, &mut gid) };
+    (rc == 0).then_some(uid)
+}
+
+pub fn my_uid() -> u32 {
+    // SAFETY: getuid has no preconditions and cannot fail.
+    unsafe { libc::getuid() }
+}
+
+/// Binds the control socket. Startup is serialized by a lock in the data directory, and
+/// only a stale socket (never another kind of file) is removed.
+pub fn bind(paths: &Paths) -> anyhow::Result<Bound> {
+    ensure_private_dir(&paths.data)?;
+    let lock_path = paths.data.join("daemon.lock");
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock_path)
+        .with_context(|| format!("cannot open {}", lock_path.display()))?;
+    // SAFETY: flock on a file descriptor we own.
+    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        bail!(
+            "another denrei daemon is already running (lock {})",
+            lock_path.display()
+        );
+    }
+    // The socket's directory is made private only when it is denrei's own (or new): a
+    // DENREI_CONTROL_SOCK in a shared directory leaves that directory alone.
+    if let Some(parent) = paths.socket.parent()
+        && (parent == paths.data || !parent.exists())
+    {
+        ensure_private_dir(parent)?;
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(&paths.socket) {
+        if !meta.file_type().is_socket() {
+            bail!(
+                "{} exists and is not a socket; refusing to replace it",
+                paths.socket.display()
+            );
+        }
+        if std::os::unix::net::UnixStream::connect(&paths.socket).is_ok() {
+            bail!(
+                "another denrei daemon is already running ({})",
+                paths.socket.display()
+            );
+        }
+        std::fs::remove_file(&paths.socket)
+            .with_context(|| format!("cannot remove stale {}", paths.socket.display()))?;
+    }
+    let listener = UnixListener::bind(&paths.socket)
+        .with_context(|| format!("cannot bind {}", paths.socket.display()))?;
+    std::fs::set_permissions(&paths.socket, std::fs::Permissions::from_mode(0o600))?;
+    let ino = std::fs::metadata(&paths.socket)?.ino();
+    Ok(Bound {
+        listener,
+        path: paths.socket.clone(),
+        ino,
+        _lock: lock,
+    })
+}
+
+/// Accepts connections until the listener fails.
+pub async fn serve(
+    listener: &UnixListener,
+    engine: SharedEngine,
+    services: Services,
+) -> anyhow::Result<()> {
+    let uid = my_uid();
+    loop {
+        let (stream, _) = listener.accept().await?;
+        match stream.peer_cred() {
+            Ok(cred) if cred.uid() == uid => {}
+            _ => {
+                tracing::warn!("dropped a control connection from another user");
+                continue;
+            }
+        }
+        let engine = engine.clone();
+        let services = services.clone();
+        tokio::spawn(async move {
+            if let Err(e) = handle(stream, engine, services).await {
+                tracing::debug!(error = %e, "control connection ended");
+            }
+        });
+    }
+}
+
+/// Line reader that keeps partial input across cancelled reads.
+pub struct Lines {
+    reader: BufReader<OwnedReadHalf>,
+    buf: Vec<u8>,
+}
+
+impl Lines {
+    pub fn new(rd: OwnedReadHalf) -> Self {
+        Self {
+            reader: BufReader::new(rd),
+            buf: Vec::new(),
+        }
+    }
+
+    /// The next line, or `None` at EOF. Cancel-safe.
+    pub async fn next(&mut self) -> std::io::Result<Option<String>> {
+        loop {
+            let room = MAX_REQUEST.saturating_sub(self.buf.len() as u64);
+            if room == 0 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "line too long",
+                ));
+            }
+            let n = (&mut self.reader)
+                .take(room)
+                .read_until(b'\n', &mut self.buf)
+                .await?;
+            if n == 0 && self.buf.is_empty() {
+                return Ok(None);
+            }
+            if self.buf.last() == Some(&b'\n') || n == 0 {
+                let line = String::from_utf8_lossy(&self.buf).trim_end().to_owned();
+                self.buf.clear();
+                return Ok(Some(line));
+            }
+        }
+    }
+}
+
+pub async fn write_json<T: Serialize>(wr: &mut OwnedWriteHalf, msg: &T) -> std::io::Result<()> {
+    let mut line = serde_json::to_vec(msg).map_err(std::io::Error::other)?;
+    line.push(b'\n');
+    match timeout(WRITE_TIMEOUT, wr.write_all(&line)).await {
+        Ok(r) => r,
+        Err(_) => Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "write timed out",
+        )),
+    }
+}
+
+/// File reads for edits done at once (`edit_reads`).
+static DIFF_SLOTS: std::sync::LazyLock<Arc<tokio::sync::Semaphore>> =
+    std::sync::LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(4)));
+
+/// What a file edit's hook reads, outside the engine lock and bounded in time.
+#[derive(Default)]
+struct EditReads {
+    /// The diff, masked.
+    diff: Option<String>,
+    /// The session state it was computed for.
+    diff_token: Option<DiffToken>,
+    /// A permission request: the state of the files it would change (from the bytes the
+    /// diff was computed from).
+    base: Option<crate::diff::Base>,
+}
+
+async fn edit_reads(engine: &SharedEngine, agent: Agent, event: &str, input: &Value) -> EditReads {
+    let (token, want_base, redactor) = {
+        let e = lock(engine);
+        (
+            e.diff_gate(agent, event, input),
+            e.base_wanted(agent, event, input),
+            e.redactor().clone(),
+        )
+    };
+    if token.is_none() && !want_base {
+        return EditReads::default();
+    }
+    let tool = input
+        .get("tool_name")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let tool_input = input.get("tool_input").cloned().unwrap_or(Value::Null);
+    let cwd = input.get("cwd").and_then(Value::as_str).map(str::to_owned);
+    // Few reads run at once: one that times out keeps running, and others would queue
+    // behind it (and the reads hooks wait on). Without a slot in time, nothing is read:
+    // no diff, and an allow of the request fails.
+    let deadline = tokio::time::Instant::now() + DIFF_TIMEOUT;
+    let Ok(Ok(slot)) = tokio::time::timeout_at(deadline, DIFF_SLOTS.clone().acquire_owned()).await
+    else {
+        return EditReads {
+            diff_token: token,
+            ..EditReads::default()
+        };
+    };
+    let diff_wanted = token.is_some();
+    let work = tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        let (diff, base) = if diff_wanted {
+            crate::diff::tool_diff_based(&tool, &tool_input, &|s| redactor.text(s))
+        } else {
+            (None, None)
+        };
+        let base = want_base.then(|| {
+            base.unwrap_or_else(|| crate::diff::edit_base(&tool, &tool_input, cwd.as_deref()))
+        });
+        (diff, base)
+    });
+    match tokio::time::timeout_at(deadline, work).await {
+        Ok(Ok((diff, base))) => EditReads {
+            diff,
+            diff_token: token,
+            base,
+        },
+        _ => EditReads::default(),
+    }
+}
+
+/// An allow's check of the files its request was shown for, outside the engine lock and
+/// bounded in time (one that doesn't finish fails the allow). Handed to the engine right
+/// before the command (`Engine::set_base_check`).
+pub(crate) async fn base_check(
+    engine: &SharedEngine,
+    cmd: &denrei_proto::Command,
+) -> Option<BaseCheck> {
+    let check = lock(engine).base_to_check(cmd)?;
+    let mut work = check.clone();
+    // Bounded like the other reads: one check of a request at a time.
+    let done = bounded_read(format!("base:{}", check.key()), BASE_TIMEOUT, move || {
+        work.run();
+        work
+    })
+    .await;
+    Some(done.unwrap_or(check))
+}
+
+/// What a launch command needs from the agents' history, read off the engine lock and
+/// bounded in time (`None` when it didn't finish).
+async fn launch_reads(
+    engine: &SharedEngine,
+    cmd: &denrei_proto::Command,
+) -> Option<crate::launch::Reads> {
+    let (agent, path) = Engine::launch_reads_wanted(cmd)?;
+    let page = Engine::launch_page_wanted(cmd);
+    let loc = lock(engine).launch_locations();
+    bounded_read(
+        format!("history:{}", agent.as_str()),
+        HISTORY_TIMEOUT,
+        move || {
+            let reads = crate::launch::read(agent, path.as_deref(), &loc);
+            match page {
+                Some((query, cursor)) => reads.paged(query.as_deref(), cursor.as_deref()),
+                None => reads,
+            }
+        },
+    )
+    .await
+}
+
+/// Image work at once (decoding is heavy): uploads checked, agent images made.
+static IMAGE_SLOTS: std::sync::LazyLock<Arc<tokio::sync::Semaphore>> =
+    std::sync::LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(2)));
+
+/// Runs blocking image work, waiting at most `limit` for a slot; with `bounded`, the work
+/// too must end within `limit` (it then keeps its slot until it ends, so it never piles
+/// up). `None`: it didn't.
+async fn image_work<T: Send + 'static>(
+    limit: Duration,
+    bounded: bool,
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let deadline = tokio::time::Instant::now() + limit;
+    let permit = tokio::time::timeout_at(deadline, IMAGE_SLOTS.clone().acquire_owned())
+        .await
+        .ok()?
+        .ok()?;
+    let task = tokio::task::spawn_blocking(move || {
+        let out = f();
+        drop(permit);
+        out
+    });
+    if bounded {
+        tokio::time::timeout_at(deadline, task).await.ok()?.ok()
+    } else {
+        task.await.ok()
+    }
+}
+
+/// The image of a `PostToolUse` (`Engine::image_wanted`): which file it read, and a copy
+/// made and written to `dir` under a new id, unless that file is in denrei's attachments
+/// directory (`dir_id`). The copy is made of the image in the tool's result; only without
+/// one, of the file, and only while it is still the file checked before the tool read it.
+async fn agent_image(
+    source: crate::engine::ImageSource,
+    dir: PathBuf,
+    dir_id: crate::attach::FileId,
+) -> crate::engine::ImageRead {
+    use crate::engine::{ImageRead, ImageSource};
+    let dir2 = dir.clone();
+    let read = image_work(crate::attach::AGENT_TIME, true, move || {
+        let from_inline = |data: &str| {
+            crate::attach::decode_inline(data)
+                .and_then(|b| crate::attach::agent_image_from_bytes(&b))
+        };
+        match source {
+            ImageSource::File {
+                path,
+                cwd,
+                inline,
+                expect,
+            } => {
+                let check = crate::attach::ReadCheck::new(&path, cwd.as_deref(), &dir2, dir_id);
+                let file = check.target.map(|t| t.id);
+                // denrei's own files are named as they are, never copied.
+                let made = if check.under_dir {
+                    None
+                } else if let Some(data) = inline {
+                    from_inline(&data)
+                } else {
+                    crate::attach::absolute(&path, cwd.as_deref())
+                        .and_then(|p| crate::attach::agent_image_from_file(&p, expect.as_ref()?))
+                };
+                (file, made)
+            }
+            ImageSource::Inline(data) => (None, from_inline(&data)),
+        }
+    })
+    .await;
+    let Some((file, made)) = read else {
+        return ImageRead::default();
+    };
+    // Written only once made in time, so no file is left without its record for long.
+    let made = match made {
+        Some(img) => {
+            let id = crate::attach::new_id();
+            let path = dir.join(format!("{id}.jpg"));
+            let jpeg = img.jpeg.clone();
+            let written =
+                tokio::task::spawn_blocking(move || crate::attach::write_new(&path, &jpeg)).await;
+            match written {
+                Ok(Ok(stat)) => Some((id, img, stat.id)),
+                Ok(Err(e)) => {
+                    tracing::warn!(error = %e, "storing an agent image failed");
+                    None
+                }
+                Err(_) => None,
+            }
+        }
+        None => None,
+    };
+    ImageRead { file, made }
+}
+
+/// Which file a tool is about to read (`Engine::read_check_wanted`), and the attachment
+/// stored as that file, if any, as it is at its own name. A check that doesn't finish in
+/// time goes by the path's text (`ReadCheck::by_name`).
+async fn read_check(
+    engine: &SharedEngine,
+    given: String,
+    cwd: Option<String>,
+    dir: PathBuf,
+    dir_id: crate::attach::FileId,
+) -> crate::attach::ReadCheck {
+    let (path, cwd2, dir2) = (given.clone(), cwd.clone(), dir.clone());
+    let check = bounded_read(format!("read:{given}"), BIND_DIR_TIMEOUT, move || {
+        crate::attach::ReadCheck::new(&path, cwd2.as_deref(), &dir2, dir_id)
+    })
+    .await;
+    let Some(mut check) = check else {
+        // Nothing found in time: what the path's text says.
+        return crate::attach::ReadCheck::by_name(&given, cwd.as_deref(), &dir);
+    };
+    let stored = check
+        .target
+        .and_then(|t| lock(engine).attachment_path_of(t.id));
+    if let Some(stored) = stored {
+        check.stored = bounded_read(format!("read:{given}"), BIND_DIR_TIMEOUT, move || {
+            crate::attach::lstat(&stored)
+        })
+        .await
+        .flatten();
+    }
+    check
+}
+
+/// How long reading where a binding session runs may take.
+const BIND_DIR_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Blocking reads of rollouts and transcripts at once, overall.
+const MAX_READS: usize = 8;
+static READ_SLOTS: std::sync::LazyLock<Arc<tokio::sync::Semaphore>> =
+    std::sync::LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(MAX_READS)));
+/// One read at a time of each file, for each kind of read.
+type ReadKeys = Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>;
+static READ_KEYS: std::sync::LazyLock<ReadKeys> = std::sync::LazyLock::new(Default::default);
+
+/// Runs blocking read `f` off the engine lock within `limit`: one at a time per `key`, and
+/// at most `MAX_READS` overall. A read that times out keeps running and holds its slots,
+/// so the reads after it wait for them (within their own limit) rather than piling up in
+/// the blocking pool. `None` when it didn't finish in time.
+async fn bounded_read<T: Send + 'static>(
+    key: String,
+    limit: Duration,
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let deadline = tokio::time::Instant::now() + limit;
+    let one = {
+        let mut keys = READ_KEYS.lock().unwrap_or_else(|e| e.into_inner());
+        // Keys no read holds or waits for.
+        keys.retain(|_, m| Arc::strong_count(m) > 1);
+        keys.entry(key).or_default().clone()
+    };
+    let held = tokio::time::timeout_at(deadline, one.lock_owned())
+        .await
+        .ok()?;
+    let slot = tokio::time::timeout_at(deadline, READ_SLOTS.clone().acquire_owned())
+        .await
+        .ok()?
+        .ok()?;
+    let work = tokio::task::spawn_blocking(move || {
+        let _held = held;
+        let _slot = slot;
+        f()
+    });
+    tokio::time::timeout_at(deadline, work).await.ok()?.ok()
+}
+
+/// Keeps image work waiting while held.
+#[cfg(test)]
+pub(crate) struct HeldImageWork(#[allow(dead_code)] tokio::sync::OwnedSemaphorePermit);
+
+#[cfg(test)]
+impl HeldImageWork {
+    pub(crate) async fn new() -> Self {
+        Self(IMAGE_SLOTS.clone().acquire_many_owned(2).await.unwrap())
+    }
+
+    /// Whether any waits for it.
+    pub(crate) fn waiting(&self) -> bool {
+        // Held by the static and here.
+        Arc::strong_count(&IMAGE_SLOTS) > 2
+    }
+}
+
+/// Keeps the reads of `key` waiting while it is held, as a slow one before them would.
+#[cfg(test)]
+pub(crate) struct HeldReads {
+    key: Arc<tokio::sync::Mutex<()>>,
+    _held: tokio::sync::OwnedMutexGuard<()>,
+}
+
+#[cfg(test)]
+impl HeldReads {
+    pub(crate) async fn new(key: &str) -> Self {
+        let key = {
+            let mut keys = READ_KEYS.lock().unwrap_or_else(|e| e.into_inner());
+            keys.entry(key.to_owned()).or_default().clone()
+        };
+        Self {
+            _held: key.clone().lock_owned().await,
+            key,
+        }
+    }
+
+    /// Whether a read waits for it.
+    pub(crate) fn waiting(&self) -> bool {
+        // Held here twice, and by the table.
+        Arc::strong_count(&self.key) > 3
+    }
+}
+
+/// Codex: reads the sandbox from the rollout at `path`, off the engine lock and bounded in
+/// time (a read that doesn't finish, or can't start, counts as unverified).
+async fn read_sandbox(path: Option<String>) -> Option<SandboxReading> {
+    let path = path?;
+    let at = path.clone();
+    let sandbox = bounded_read(format!("sandbox:{path}"), SANDBOX_TIMEOUT, move || {
+        crate::codex::sandbox(&at)
+    })
+    .await
+    .unwrap_or_else(|| crate::codex::Sandbox::Unknown("reading the rollout took too long".into()));
+    Some((path, sandbox))
+}
+
+/// Reads the transcript a hook needs, off the engine lock and bounded in time (a read
+/// that doesn't finish, or can't start, mirrors nothing this time).
+async fn read_transcript(
+    want: Option<crate::transcript::Want>,
+) -> Option<crate::transcript::Reading> {
+    let want = want?;
+    let path = match &want {
+        crate::transcript::Want::New { path, .. } | crate::transcript::Want::Start { path } => {
+            path.clone()
+        }
+    };
+    bounded_read(
+        format!("transcript:{path}"),
+        TRANSCRIPT_TIMEOUT,
+        move || want.read(),
+    )
+    .await
+}
+
+async fn handle(
+    stream: UnixStream,
+    engine: SharedEngine,
+    services: Services,
+) -> anyhow::Result<()> {
+    let (rd, mut wr) = stream.into_split();
+    let mut lines = Lines::new(rd);
+    let Some(first) = timeout(FIRST_LINE_TIMEOUT, lines.next())
+        .await
+        .context("no request")??
+    else {
+        return Ok(());
+    };
+    let read = crate::push::ReadOrder::next();
+    let request: LocalRequest = serde_json::from_str(&first).context("bad request")?;
+    match request {
+        LocalRequest::Hook {
+            agent,
+            event,
+            input,
+        } => {
+            // When and in which turn the hook arrived, before anything is read for it.
+            let arrival = crate::engine::next_arrival();
+            let turn_gen = lock(&engine).hook_turn_gen_for(agent, &event, &input);
+            let EditReads {
+                diff,
+                diff_token,
+                base,
+            } = edit_reads(&engine, agent, &event, &input).await;
+            let (wanted, want_transcript, want_last_prompt, want_image, attachments) = {
+                let mut e = lock(&engine);
+                (
+                    e.sandbox_wanted(agent, &event, &input),
+                    e.transcript_wanted(agent, &event, &input),
+                    e.last_prompt_wanted(agent, &event, &input),
+                    e.image_wanted(agent, &event, &input),
+                    e.read_check_dir(),
+                )
+            };
+            let (sandbox, transcript) =
+                tokio::join!(read_sandbox(wanted), read_transcript(want_transcript));
+            // A Stop that may end a launch's check turn from before a restart: the last
+            // prompt of its transcript says whether it does.
+            let last_prompt = match want_last_prompt {
+                Some(path) => bounded_read(
+                    format!("transcript:{path}"),
+                    TRANSCRIPT_TIMEOUT,
+                    move || crate::transcript::last_exchange(&path).0,
+                )
+                .await
+                .flatten(),
+                None => None,
+            };
+            // A prompt that may bind a launch: where its session runs.
+            let bind_dir = match Engine::bind_read_wanted(&event, &input) {
+                Some(cwd) => {
+                    let given = cwd.clone();
+                    // A read that doesn't finish binds nothing (not read again under the lock).
+                    let read = bounded_read(format!("bind:{cwd}"), BIND_DIR_TIMEOUT, move || {
+                        crate::launch::bind_dir(&cwd)
+                    })
+                    .await;
+                    Some(read.unwrap_or(crate::launch::BindDir {
+                        given,
+                        real: None,
+                        git: None,
+                    }))
+                }
+                None => None,
+            };
+            // A tool that reads a file: which file it is (denrei's attachments are their
+            // session's alone).
+            let read_check = match (Engine::read_check_wanted(&event, &input), &attachments) {
+                (Some((given, cwd)), Some((dir, dir_id))) => {
+                    Some(read_check(&engine, given, cwd, dir.clone(), *dir_id).await)
+                }
+                _ => None,
+            };
+            // An image the tool read or returned: a copy made and written off the lock.
+            let image = match (want_image, attachments) {
+                (Some(source), Some((dir, dir_id))) => Some(agent_image(source, dir, dir_id).await),
+                _ => None,
+            };
+            let (reply, unused) = {
+                let mut e = lock(&engine);
+                e.set_hook_bind_dir(bind_dir);
+                e.set_hook_last_prompt(last_prompt);
+                e.set_hook_read(read_check);
+                e.set_hook_image(image);
+                let reply = e.hook(HookCall {
+                    agent,
+                    event,
+                    input,
+                    diff,
+                    diff_token,
+                    sandbox,
+                    transcript,
+                    turn_gen,
+                    base,
+                    arrival: Some(arrival),
+                });
+                e.set_hook_bind_dir(None);
+                e.set_hook_last_prompt(None);
+                e.set_hook_read(None);
+                let unused = e.take_unused_image().zip(e.attachments_dir());
+                (reply, unused)
+            };
+            if let Some((file, dir)) = unused {
+                let _ = tokio::task::spawn_blocking(move || {
+                    crate::attach::remove_files(&dir, &[file]);
+                })
+                .await;
+            }
+            handle_hook(reply, &engine, &mut lines, &mut wr).await
+        }
+        LocalRequest::Cli { cmd, args } => {
+            let reply = if cmd.starts_with("devices.") {
+                devices_cli(&engine, &services, &cmd, &args)
+            } else if cmd == "local" {
+                match &services.local {
+                    Some(l) => LocalReply::Result {
+                        output: Some(json!({"port": l.port()})),
+                        message: Some(format!("local path on TCP port {}", l.port())),
+                    },
+                    None => failed("the local path is not running"),
+                }
+            } else {
+                cli(&engine, &services, &cmd, &args)
+            };
+            write_json(&mut wr, &reply).await?;
+            Ok(())
+        }
+        LocalRequest::App { cmd, args } => {
+            let reply = app(&engine, &services, &cmd, &args, read);
+            write_json(&mut wr, &reply).await?;
+            Ok(())
+        }
+        LocalRequest::Pair => pair(&services, &mut lines, &mut wr).await,
+        LocalRequest::PairConfirm { .. } => Ok(()),
+        LocalRequest::Client { device } => {
+            let device = device.unwrap_or_else(|| "dev-client".to_owned());
+            client(engine, device, lines, wr).await
+        }
+        LocalRequest::Ack { .. } => Ok(()),
+    }
+}
+
+async fn result(wr: &mut OwnedWriteHalf, output: Option<Value>) -> anyhow::Result<()> {
+    write_json(
+        wr,
+        &LocalReply::Result {
+            output,
+            message: None,
+        },
+    )
+    .await?;
+    Ok(())
+}
+
+async fn handle_hook(
+    reply: HookReply,
+    engine: &SharedEngine,
+    lines: &mut Lines,
+    wr: &mut OwnedWriteHalf,
+) -> anyhow::Result<()> {
+    match reply {
+        HookReply::Done(output) => result(wr, output).await,
+        HookReply::Deliver(d) => deliver(d, engine, lines, wr).await,
+        HookReply::StopWait(w) => stop_wait(w, engine, lines, wr).await,
+        HookReply::PermWait(p) => perm_wait(p, engine, lines, wr).await,
+    }
+}
+
+async fn stop_wait(
+    w: StopWait,
+    engine: &SharedEngine,
+    lines: &mut Lines,
+    wr: &mut OwnedWriteHalf,
+) -> anyhow::Result<()> {
+    let StopWait {
+        sid,
+        waiter,
+        mut rx,
+        deadline,
+    } = w;
+    loop {
+        tokio::select! {
+            sig = rx.recv() => match sig {
+                Some(WaitSignal::Wake) => {
+                    // Codex: the sandbox is read again before an instruction is offered.
+                    let recheck = lock(engine).sandbox_recheck(&sid);
+                    let reading = read_sandbox(recheck).await;
+                    let poll = {
+                        let mut e = lock(engine);
+                        if let Some(r) = reading
+                            && e.waiter_current(&sid, waiter)
+                        {
+                            e.note_sandbox(&sid, r);
+                        }
+                        e.stop_poll(&sid, waiter)
+                    };
+                    match poll {
+                        StopPoll::Deliver(d) => return deliver(d, engine, lines, wr).await,
+                        StopPoll::Wait => {}
+                        StopPoll::Release => return result(wr, None).await,
+                    }
+                }
+                Some(WaitSignal::Release) | None => return result(wr, None).await,
+            },
+            _ = sleep_until(deadline.into()) => {
+                lock(engine).stop_wait_ended(&sid, waiter);
+                return result(wr, None).await;
+            }
+            line = lines.next() => {
+                if !matches!(line, Ok(Some(_))) {
+                    // The hook process went away (Esc at the PC).
+                    lock(engine).stop_wait_ended(&sid, waiter);
+                    return Ok(());
+                }
+            }
+        }
+    }
+}
+
+async fn deliver(
+    d: Delivery,
+    engine: &SharedEngine,
+    lines: &mut Lines,
+    wr: &mut OwnedWriteHalf,
+) -> anyhow::Result<()> {
+    let sent = write_json(
+        wr,
+        &LocalReply::Deliver {
+            prompt_id: d.command_id.clone(),
+            text: d.text.clone(),
+        },
+    )
+    .await;
+    let acked = sent.is_ok()
+        && match timeout(ACK_TIMEOUT, lines.next()).await {
+            Ok(Ok(Some(line))) => matches!(
+                serde_json::from_str::<LocalRequest>(&line),
+                Ok(LocalRequest::Ack { prompt_id }) if prompt_id == d.command_id
+            ),
+            _ => false,
+        };
+    if !acked {
+        lock(engine).delivery_failed(&d);
+        let _ = result(wr, None).await;
+        return Ok(());
+    }
+    // Codex: and once more right before it is handed over.
+    let recheck = lock(engine).sandbox_recheck(&d.sid);
+    let reading = read_sandbox(recheck).await;
+    let output = {
+        let mut e = lock(engine);
+        // Read for this waiter: once it is over, the reading may be older than the turn now.
+        if let Some(r) = reading
+            && e.waiter_current(&d.sid, d.waiter)
+        {
+            e.note_sandbox(&d.sid, r);
+        }
+        e.confirm_delivery(&d)
+    };
+    if let Err(e) = result(wr, output).await {
+        // Claude Code may or may not have seen the instruction.
+        lock(engine).delivery_unknown(&d);
+        return Err(e);
+    }
+    Ok(())
+}
+
+async fn perm_wait(
+    p: PermWait,
+    engine: &SharedEngine,
+    lines: &mut Lines,
+    wr: &mut OwnedWriteHalf,
+) -> anyhow::Result<()> {
+    let PermWait {
+        sid,
+        key,
+        mut rx,
+        deadline,
+        ..
+    } = p;
+    let output = loop {
+        tokio::select! {
+            outcome = &mut rx => break outcome.ok().map(|o| permission_output(&o)),
+            _ = sleep_until(deadline.into()) => {
+                lock(engine).approval_wait_ended(&sid, key, CloseReason::Timeout);
+                // A decision may have landed just before the timeout was handled.
+                break rx.try_recv().ok().map(|o| permission_output(&o));
+            }
+            line = lines.next() => {
+                if !matches!(line, Ok(Some(_))) {
+                    lock(engine).approval_wait_ended(&sid, key, CloseReason::HookLost);
+                    return Ok(());
+                }
+            }
+        }
+    };
+    // Codex: a device's allow reaches the agent only if the sandbox, read once more, holds.
+    let gate = lock(engine).allow_gate(&sid, key);
+    let output = match gate {
+        Some(rollout) if output.as_ref().is_some_and(is_allow) => {
+            let read = read_sandbox(rollout);
+            tokio::pin!(read);
+            let reading = loop {
+                tokio::select! {
+                    // The hook going away counts first.
+                    biased;
+                    line = lines.next() => {
+                        if !matches!(line, Ok(Some(_))) {
+                            // The hook went away meanwhile: the allow never reaches Codex.
+                            lock(engine).approval_wait_ended(&sid, key, CloseReason::HookLost);
+                            return Ok(());
+                        }
+                    }
+                    reading = &mut read => break reading,
+                }
+            };
+            match lock(engine).finish_allow(&sid, key, reading, deadline) {
+                AllowCheck::Allow => output,
+                AllowCheck::Deny(message) => {
+                    Some(permission_output(&PermOutcome::Deny { message }))
+                }
+                AllowCheck::HandBack => None,
+            }
+        }
+        _ => output,
+    };
+    // A hook that went away as a device's decision came (its agent asks at the PC, or was
+    // answered there) never takes it: what was shown as decided is corrected.
+    let gone = tokio::select! {
+        biased;
+        line = lines.next() => !matches!(line, Ok(Some(_))),
+        () = std::future::ready(()) => false,
+    };
+    if gone {
+        lock(engine).approval_wait_ended(&sid, key, CloseReason::HookLost);
+        return Ok(());
+    }
+    let written = result(wr, output).await;
+    let mut e = lock(engine);
+    if written.is_ok() {
+        e.decision_delivered(key);
+    } else {
+        e.decision_undelivered(&sid, key);
+    }
+    written
+}
+
+fn is_allow(output: &Value) -> bool {
+    output.pointer("/hookSpecificOutput/decision/behavior") == Some(&json!("allow"))
+}
+
+fn failed(message: impl Into<String>) -> LocalReply {
+    let message = message.into();
+    LocalReply::Result {
+        output: Some(json!({"error": message})),
+        message: Some(message),
+    }
+}
+
+fn devices_cli(engine: &SharedEngine, services: &Services, cmd: &str, args: &Value) -> LocalReply {
+    let arg = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or_default();
+    let mut e = lock(engine);
+    let mut revoked = None;
+    let result = match cmd {
+        "devices.list" => e.devices().map(|list| {
+            let mut text = String::new();
+            for d in list.iter().filter(|d| {
+                d.revoked_at.is_none() || args.get("all").and_then(Value::as_bool) == Some(true)
+            }) {
+                let seen = d
+                    .last_seen_at
+                    .map(|t| format!("last seen {}", crate::util::ago(t)))
+                    .unwrap_or_else(|| "never connected".into());
+                text.push_str(&format!(
+                    "{}  {}  {}  {}{}\n",
+                    crate::util::printable(&d.name),
+                    crate::util::printable(&d.model),
+                    d.id,
+                    seen,
+                    if d.revoked_at.is_some() {
+                        "  (revoked)"
+                    } else {
+                        ""
+                    }
+                ));
+            }
+            if text.is_empty() {
+                text.push_str("no paired devices; run denrei pair\n");
+            }
+            LocalReply::Result {
+                output: Some(json!({"devices": list.iter().map(|d| json!({
+                    "id": d.id, "name": d.name, "model": d.model, "added_at": d.added_at,
+                    "revoked": d.revoked_at.is_some(), "last_seen_at": d.last_seen_at,
+                })).collect::<Vec<_>>()})),
+                message: Some(text),
+            }
+        }),
+        "devices.revoke" => e
+            .find_device(arg("device"))
+            .and_then(|d| {
+                // Its pairing answer is being written: revoked once that settles, not meanwhile.
+                if services.pairing.is_staged(&d.id) {
+                    bail!(
+                        "{} is being paired right now; try again in a moment",
+                        crate::util::printable(&d.name)
+                    )
+                }
+                e.revoke(d)
+            })
+            .map(|d| {
+                revoked = Some(d.id.clone());
+                LocalReply::Result {
+                    output: Some(json!({"revoked": d.id})),
+                    message: Some(format!("revoked {}", crate::util::printable(&d.name))),
+                }
+            }),
+        "devices.rename" => {
+            e.rename_device(arg("device"), arg("name"))
+                .map(|()| LocalReply::Result {
+                    output: Some(json!({})),
+                    message: Some(format!(
+                        "renamed to {}",
+                        crate::util::printable(arg("name").trim())
+                    )),
+                })
+        }
+        other => Ok(failed(format!("unknown command: {other}"))),
+    };
+    match result {
+        Ok(reply) => {
+            // Still with the engine locked: a connection that passed its device check
+            // before the revocation is registered by now (see link::Register).
+            if let Some(id) = &revoked {
+                if let Some(local) = &services.local {
+                    local.disconnect(id);
+                    // The discovery key was replaced.
+                    local.retag();
+                }
+                if let Some(internet) = &services.internet {
+                    internet.revoke(id);
+                }
+                services.channels.end_device(id);
+            }
+            reply
+        }
+        Err(e) => failed(format!("{e:#}")),
+    }
+}
+
+/// `denrei pair`: opens a ticket, shows the link, and passes on the confirmation.
+async fn pair(
+    services: &Services,
+    lines: &mut Lines,
+    wr: &mut OwnedWriteHalf,
+) -> anyhow::Result<()> {
+    let (Some(_), Some(keys)) = (&services.local, &services.keys) else {
+        let message = if services.keys.is_none() {
+            "this Mac has no host keys; run denrei init and restart the daemon"
+        } else {
+            "the local path is not running; check [transport] in the config and the daemon log"
+        };
+        let reply = LocalReply::PairDone {
+            ok: false,
+            message: message.into(),
+        };
+        write_json(wr, &reply).await?;
+        return Ok(());
+    };
+    let (ticket, mut events) = services.pairing.open();
+    // With a binding, devices can also pair over the internet path (from M6).
+    let over_internet = services
+        .internet
+        .as_ref()
+        .is_some_and(crate::internet::Internet::pairs_over_internet);
+    let pa = services
+        .push
+        .as_ref()
+        .filter(|_| over_internet)
+        .and_then(|p| p.pairing_address(&ticket, crate::pairing::TICKET_TTL));
+    let link = crate::pairing::link(
+        &keys.id_text(),
+        &keys.public(),
+        &keys.box_public(),
+        &ticket,
+        pa.as_ref(),
+    );
+    let shown = LocalReply::PairTicket {
+        link,
+        expires_in: crate::pairing::TICKET_TTL.as_secs(),
+    };
+    let result = match write_json(wr, &shown).await {
+        Ok(()) => pair_wait(wr, lines, &mut events, &services.pairing, &ticket).await,
+        Err(e) => Err(e.into()),
+    };
+    // However the terminal's wait ended: an unclaimed ticket is dropped, and a pairing in
+    // progress is told to stop (it closes the ticket itself, after answering the device).
+    services.pairing.cancel(&ticket);
+    result
+}
+
+async fn pair_wait(
+    wr: &mut OwnedWriteHalf,
+    lines: &mut Lines,
+    events: &mut tokio::sync::mpsc::Receiver<PairEvent>,
+    pairing: &Pairing,
+    ticket: &[u8; 32],
+) -> anyhow::Result<()> {
+    // Until the ticket expires; then only while a device that claimed it is still pairing.
+    let mut deadline = pairing
+        .expiry(ticket)
+        .map_or_else(tokio::time::Instant::now, tokio::time::Instant::from_std);
+    loop {
+        tokio::select! {
+            ev = events.recv() => match ev {
+                Some(PairEvent::Candidate { name, model, words, reply }) => {
+                    write_json(wr, &LocalReply::PairCandidate { name, model, words: words.to_vec() }).await?;
+                    let decide_by = tokio::time::Instant::now() + PAIR_DECISION;
+                    // The user's answer, or no if `denrei pair` went away. The pairing may end
+                    // meanwhile (the device left), and the wait has its deadline.
+                    let ok = loop {
+                        tokio::select! {
+                            line = lines.next() => match line {
+                                Ok(Some(line)) => match serde_json::from_str::<LocalRequest>(&line) {
+                                    Ok(LocalRequest::PairConfirm { ok }) => break ok,
+                                    _ => continue,
+                                },
+                                _ => break false,
+                            },
+                            ev = events.recv() => match ev {
+                                Some(PairEvent::Done { ok, message }) => {
+                                    write_json(wr, &LocalReply::PairDone { ok, message }).await?;
+                                    return Ok(());
+                                }
+                                Some(PairEvent::Candidate { .. }) => continue,
+                                None => return Ok(()),
+                            },
+                            () = tokio::time::sleep_until(decide_by) => break false,
+                        }
+                    };
+                    let _ = reply.send(ok);
+                }
+                Some(PairEvent::Done { ok, message }) => {
+                    write_json(wr, &LocalReply::PairDone { ok, message }).await?;
+                    return Ok(());
+                }
+                None => return Ok(()),
+            },
+            line = lines.next() => {
+                if !matches!(line, Ok(Some(_))) {
+                    // `denrei pair` was interrupted.
+                    return Ok(());
+                }
+            }
+            () = tokio::time::sleep_until(deadline) => {
+                if pairing.is_claimed(ticket) {
+                    // The device's pairing task bounds its own steps and reports the end.
+                    deadline = tokio::time::Instant::now() + PAIR_DECISION;
+                    continue;
+                }
+                // The attempt is over. An outcome that arrived meanwhile wins over the
+                // expiry (a candidate before it no longer needs an answer).
+                while let Ok(ev) = events.try_recv() {
+                    if let PairEvent::Done { ok, message } = ev {
+                        write_json(wr, &LocalReply::PairDone { ok, message }).await?;
+                        return Ok(());
+                    }
+                }
+                write_json(wr, &LocalReply::PairDone { ok: false, message: "the pairing ticket expired".into() }).await?;
+                return Ok(());
+            }
+        }
+    }
+}
+
+/// How long the terminal waits for the user's decision.
+const PAIR_DECISION: Duration = Duration::from_secs(300);
+
+/// Requests from the Mac app. Each is answered at once; work they start runs in tasks.
+pub(crate) fn app(
+    engine: &SharedEngine,
+    services: &Services,
+    cmd: &str,
+    args: &Value,
+    read: crate::push::ReadOrder,
+) -> LocalReply {
+    let ok = || LocalReply::Result {
+        output: Some(json!({"ok": true})),
+        message: None,
+    };
+    match (cmd, &services.push) {
+        ("status", push) => {
+            let devices = lock(engine)
+                .devices()
+                .map(|d| d.iter().filter(|d| d.revoked_at.is_none()).count())
+                .unwrap_or(0);
+            LocalReply::Result {
+                output: Some(json!({
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "local": services.local.as_ref().map(|l| json!({"port": l.port()})),
+                    "devices": devices,
+                    "pairing": services.pairing.is_open(),
+                    "push": push.as_ref().map_or(
+                        json!({"state": "failed", "reason": "the push service is not running"}),
+                        |p| serde_json::to_value(p.status()).unwrap_or_default(),
+                    ),
+                    "internet": serde_json::to_value(internet_status(services)).unwrap_or_default(),
+                })),
+                message: None,
+            }
+        }
+        ("push_token", Some(push)) => match push.set_token(args, read) {
+            Ok(crate::engine::TokenApplied::Applied { .. }) => ok(),
+            Ok(crate::engine::TokenApplied::Expired) => LocalReply::Result {
+                output: Some(json!({"ok": false, "code": "expired"})),
+                message: Some("the push_token came after its not_after".into()),
+            },
+            Ok(crate::engine::TokenApplied::Superseded) => LocalReply::Result {
+                output: Some(json!({"ok": false, "code": "superseded"})),
+                message: Some("a push_token read after this one was kept already".into()),
+            },
+            Err(e) => failed(format!("{e:#}")),
+        },
+        ("push", Some(push)) => match args.get("payload") {
+            Some(payload @ Value::Object(_)) => {
+                let size = serde_json::to_vec(payload).map_or(usize::MAX, |b| b.len());
+                if size > crate::push::MAX_PUSH_PAYLOAD {
+                    return failed("payload: too large for a push");
+                }
+                match push.received(payload.clone()) {
+                    Ok(()) => ok(),
+                    Err(e) => failed(format!("{e:#}")),
+                }
+            }
+            _ => failed("payload: the push's userInfo as a JSON object"),
+        },
+        ("push_token" | "push", None) => failed("the push service is not running"),
+        (other, _) => failed(format!("unknown command: {other}")),
+    }
+}
+
+/// The internet path's state, or why it doesn't run.
+fn internet_status(services: &Services) -> crate::internet::InternetStatus {
+    match &services.internet {
+        Some(i) => i.status(),
+        None => crate::internet::InternetStatus {
+            enabled: false,
+            reason: Some(
+                if services.keys.is_none() {
+                    "this Mac has no host keys"
+                } else {
+                    "the push service is not running"
+                }
+                .into(),
+            ),
+            attempts: 0,
+            pairing: false,
+            last: None,
+        },
+    }
+}
+
+fn cli(engine: &SharedEngine, services: &Services, cmd: &str, args: &Value) -> LocalReply {
+    if cmd == "internet" {
+        let status = internet_status(services);
+        return LocalReply::Result {
+            message: Some(status.to_string()),
+            output: Some(serde_json::to_value(status).unwrap_or_default()),
+        };
+    }
+    let mut e = lock(engine);
+    match cmd {
+        "ping" => LocalReply::Result {
+            output: Some(json!({"version": env!("CARGO_PKG_VERSION")})),
+            message: None,
+        },
+        "status" => {
+            let sessions = e.summaries();
+            let mut text = format!(
+                "denrei daemon {} · devices connected: {}\n",
+                env!("CARGO_PKG_VERSION"),
+                e.clients()
+            );
+            // The push service reads the engine itself.
+            drop(e);
+            let push = services.push.as_ref().map(PushService::status);
+            if let Some(p) = &push {
+                text.push_str(&format!("push: {p}\n"));
+            }
+            let internet = internet_status(services);
+            text.push_str(&format!("internet path: {internet}\n"));
+            if sessions.is_empty() {
+                text.push_str("no sessions\n");
+            }
+            for s in &sessions {
+                text.push_str(&format!(
+                    "{} {} {:?} turn={:?} queue={} {}{}\n",
+                    if s.rc { "ON " } else { "off" },
+                    s.id,
+                    s.surface,
+                    s.turn,
+                    s.queue,
+                    s.cwd,
+                    s.label
+                        .as_deref()
+                        .map(|l| format!(" ({l})"))
+                        .unwrap_or_default(),
+                ));
+            }
+            LocalReply::Result {
+                output: Some(json!({"sessions": sessions, "push": push, "internet": internet})),
+                message: Some(text),
+            }
+        }
+        "off" => {
+            let target = args.get("session").and_then(Value::as_str);
+            let ids = e.cli_off(target);
+            let message = if ids.is_empty() {
+                "no connected session matched".to_owned()
+            } else {
+                format!("rc off: {}", ids.join(", "))
+            };
+            LocalReply::Result {
+                output: Some(json!({"sessions": ids})),
+                message: Some(message),
+            }
+        }
+        other => LocalReply::Result {
+            output: None,
+            message: Some(format!("unknown command: {other}")),
+        },
+    }
+}
+
+/// One client connection: the local dev client's socket, or an encrypted channel to a
+/// device. Both carry the same JSON messages.
+pub trait ClientIo: Send {
+    /// The next message, or `None` when the client went away. Must be cancel-safe.
+    fn recv(&mut self) -> impl std::future::Future<Output = anyhow::Result<Option<String>>> + Send;
+    /// Keeps the client's channel going while no message is taken from it: what it sends is
+    /// taken in and acknowledged, up to the channel's limit, and kept for `recv`. Resolves
+    /// only once the channel is over. Must be cancel-safe. A local client's socket is just
+    /// not read meanwhile.
+    fn idle(&mut self) -> impl std::future::Future<Output = anyhow::Result<()>> + Send {
+        std::future::pending()
+    }
+    fn send(
+        &mut self,
+        msg: &ServerMessage,
+    ) -> impl std::future::Future<Output = anyhow::Result<()>> + Send;
+    /// The engine's number for the channel, once it has one.
+    fn opened(&mut self, _engine_channel: u64) {}
+    /// For a channel that can move to another transport: counts the moves.
+    fn resumptions(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        None
+    }
+    /// Sends `msg` and runs `then` once the client has it: for a device channel, once the
+    /// device acknowledged it. If it never does (the channel ends first), `then` is dropped
+    /// without running.
+    fn send_then(
+        &mut self,
+        msg: &ServerMessage,
+        then: Box<dyn FnOnce() + Send>,
+    ) -> impl std::future::Future<Output = anyhow::Result<()>> + Send;
+}
+
+struct LocalIo {
+    lines: Lines,
+    wr: OwnedWriteHalf,
+}
+
+impl ClientIo for LocalIo {
+    async fn recv(&mut self) -> anyhow::Result<Option<String>> {
+        Ok(self.lines.next().await?)
+    }
+
+    async fn send(&mut self, msg: &ServerMessage) -> anyhow::Result<()> {
+        Ok(write_json(&mut self.wr, msg).await?)
+    }
+
+    async fn send_then(
+        &mut self,
+        msg: &ServerMessage,
+        then: Box<dyn FnOnce() + Send>,
+    ) -> anyhow::Result<()> {
+        write_json(&mut self.wr, msg).await?;
+        then();
+        Ok(())
+    }
+}
+
+/// Sends the logged events of one session after its cursor, a page at a time, without
+/// holding the engine while writing.
+async fn replay<I: ClientIo>(
+    engine: &SharedEngine,
+    client: &mut Client,
+    io: &mut I,
+    cursors: &mut BTreeMap<String, i64>,
+    sid: &str,
+    upto: Option<i64>,
+) -> anyhow::Result<()> {
+    // Bounded: events written meanwhile arrive on the live stream. After `welcome`, the
+    // bound is taken with it, so everything after the snapshot is live.
+    let upto = upto.unwrap_or_else(|| lock(engine).last_seq(sid));
+    loop {
+        let after = cursors.get(sid).copied().unwrap_or(0);
+        if after >= upto {
+            return Ok(());
+        }
+        let page = lock(engine).events_page(sid, after);
+        if page.is_empty() {
+            return Ok(());
+        }
+        for ev in page {
+            if ev.seq > upto {
+                return Ok(());
+            }
+            if !client.authorized(&lock(engine)) {
+                bail!("the device was revoked");
+            }
+            let cursor = cursors.entry(ev.s.clone()).or_insert(0);
+            if ev.seq > *cursor {
+                *cursor = ev.seq;
+                io.send(&ServerMessage::Event(ev)).await?;
+            }
+        }
+    }
+}
+
+/// An open channel, counted in the engine while it lasts.
+struct ClientGuard(SharedEngine, u64);
+
+impl Drop for ClientGuard {
+    fn drop(&mut self) {
+        lock(&self.0).channel_closed(self.1);
+    }
+}
+
+async fn client(
+    engine: SharedEngine,
+    device: String,
+    lines: Lines,
+    wr: OwnedWriteHalf,
+) -> anyhow::Result<()> {
+    serve_client(engine, Client::local(device), LocalIo { lines, wr }).await
+}
+
+/// Who is on the other end of a channel.
+pub struct Client {
+    /// Shown in events and logs.
+    name: String,
+    /// The paired device's id, checked before everything sent or run: a revoked device is
+    /// cut off even if its connection is still open. `None` for local clients.
+    paired_id: Option<String>,
+    /// When that device's record was added: a channel belongs to one enrollment, so one
+    /// left over from before a revocation, or from before the device paired again, stays
+    /// cut off.
+    enrolled_at: i64,
+    /// The engine's device epoch when the device was last found authorized.
+    checked: Option<u64>,
+}
+
+/// How often an open channel offers an unacknowledged host address again.
+pub(crate) const ADDRESS_OFFER_AGAIN: Duration = Duration::from_secs(300);
+
+/// Longest `command_id` (a UUID) or `id` accepted, in characters.
+const MAX_COMMAND_ID: usize = 64;
+
+impl Client {
+    pub fn local(name: String) -> Self {
+        Self {
+            name,
+            paired_id: None,
+            enrolled_at: 0,
+            checked: None,
+        }
+    }
+
+    pub fn device(name: String, id: String, enrolled_at: i64) -> Self {
+        Self {
+            name,
+            paired_id: Some(id),
+            enrolled_at,
+            checked: None,
+        }
+    }
+
+    /// Whether the client may still be served: a local client, or a paired device whose
+    /// enrollment is still the active one. Looked up again only after devices changed.
+    pub fn authorized(&mut self, e: &Engine) -> bool {
+        let Some(id) = &self.paired_id else {
+            return true;
+        };
+        let epoch = e.device_epoch();
+        if self.checked == Some(epoch) {
+            return true;
+        }
+        let ok = e
+            .active_device(id)
+            .is_some_and(|d| d.added_at == self.enrolled_at);
+        if ok {
+            self.checked = Some(epoch);
+        }
+        ok
+    }
+}
+
+/// The discovery key and the host's push address for a paired device, as `welcome` and
+/// `host` carry them: an address goes with the key it was issued with.
+fn host_details(
+    e: &mut Engine,
+    device_id: &str,
+) -> (Option<DiscoveryKey>, Option<denrei_proto::push::Signed>) {
+    if let Some((push, key)) = e.host_address_with_key(device_id, crate::util::now_secs()) {
+        return (Some(key), Some(push));
+    }
+    match e.discovery() {
+        Ok((k, epoch)) => (
+            Some(DiscoveryKey {
+                key: denrei_proto::ids::b64(&k),
+                epoch,
+            }),
+            None,
+        ),
+        Err(err) => {
+            tracing::warn!(error = %err, "no discovery key");
+            (None, None)
+        }
+    }
+}
+
+/// A `host` update with the discovery key, its epoch beside it.
+fn host_update(key: Option<DiscoveryKey>, push: Option<denrei_proto::push::Signed>) -> HostUpdate {
+    HostUpdate {
+        discovery_epoch: key.as_ref().map(|k| k.epoch),
+        discovery_key: key.map(|k| k.key),
+        push,
+    }
+}
+
+/// Commands that launch or end launched sessions.
+/// Commands whose file or process work runs off the engine lock (`offlock_command`). Their
+/// results aren't stored: they change nothing when run again.
+fn is_offlock_command(op: &denrei_proto::CommandOp) -> bool {
+    matches!(
+        op,
+        denrei_proto::CommandOp::AttachChunk { .. }
+            | denrei_proto::CommandOp::AttachEnd { .. }
+            | denrei_proto::CommandOp::AttachDiscard { .. }
+            | denrei_proto::CommandOp::AttachGet { .. }
+            | denrei_proto::CommandOp::VocabGet { .. }
+    )
+}
+
+/// Runs an `is_offlock_command` for `owner` (a paired device's id, or `local:<name>`).
+async fn offlock_command(
+    engine: SharedEngine,
+    owner: String,
+    cmd: denrei_proto::Command,
+) -> denrei_proto::CommandResult {
+    use denrei_proto::CommandOp;
+    let (engine, owner, cmd) = (&engine, owner.as_str(), &cmd);
+    let id = cmd.command_id.as_str();
+    match &cmd.op {
+        CommandOp::AttachChunk { .. } => {
+            let plan = match lock(engine).attach_chunk_plan(owner, cmd) {
+                Ok(p) => p,
+                Err(r) => return r,
+            };
+            let (path, offset, data, fresh) = (
+                plan.path.clone(),
+                plan.offset,
+                plan.data.clone(),
+                plan.fresh,
+            );
+            let (shared, aid, token) = (engine.clone(), plan.id.clone(), plan.token);
+            let written = tokio::task::spawn_blocking(move || {
+                if !lock(&shared).attach_op_current(&aid, token) {
+                    return Err(std::io::Error::other("given up"));
+                }
+                crate::attach::write_chunk(&path, offset, &data, fresh)
+            })
+            .await
+            .unwrap_or_else(|e| Err(std::io::Error::other(e)));
+            lock(engine).attach_chunk_done(id, &plan, written)
+        }
+        CommandOp::AttachEnd { .. } => {
+            let plan = match lock(engine).attach_end_plan(owner, cmd) {
+                Ok(p) => p,
+                Err(r) => return r,
+            };
+            let (part, done, tmp, bytes, sha256, mime) = (
+                plan.part.clone(),
+                plan.done.clone(),
+                plan.tmp.clone(),
+                plan.bytes,
+                plan.sha256.clone(),
+                plan.mime.clone(),
+            );
+            // Bounded: one that takes longer is given up (its late result changes nothing),
+            // and the upload can be ended again.
+            let (shared, aid, token) = (engine.clone(), plan.id.clone(), plan.token);
+            let checked = image_work(crate::attach::UPLOAD_TIME, true, move || {
+                // Moved into place only while this end is still the upload's.
+                let current = || lock(&shared).attach_op_current(&aid, token);
+                crate::attach::finish_upload(&part, &done, &tmp, bytes, &sha256, &mime, &current)
+            })
+            .await
+            .unwrap_or(Err(crate::attach::EndError::NotRun));
+            let r = lock(engine).attach_end_done(id, &plan, checked);
+            // Recorded as ended, or dropped: the partial file isn't needed any more.
+            if r.ok || matches!(r.code.as_deref(), Some("checksum" | "bad_image")) {
+                let part = plan.part.clone();
+                let _ = tokio::task::spawn_blocking(move || std::fs::remove_file(part)).await;
+            }
+            r
+        }
+        CommandOp::AttachDiscard { .. } => {
+            let (r, files, dir) = match lock(engine).attach_discard_plan(owner, cmd) {
+                Ok(p) => p,
+                Err(r) => return r,
+            };
+            let _ = tokio::task::spawn_blocking(move || crate::attach::remove_files(&dir, &files))
+                .await;
+            r
+        }
+        CommandOp::AttachGet { .. } => {
+            let plan = match lock(engine).attach_get_plan(owner, cmd) {
+                Ok(p) => p,
+                Err(r) => return r,
+            };
+            let (path, offset) = (plan.path.clone(), plan.offset);
+            let read = tokio::task::spawn_blocking(move || {
+                crate::attach::read_chunk(&path, offset, crate::attach::MAX_CHUNK)
+            })
+            .await
+            .unwrap_or_else(|e| Err(std::io::Error::other(e)));
+            match read {
+                Ok(bytes) if !bytes.is_empty() => {
+                    let mut r = plan.result;
+                    if let Some(serde_json::Value::Object(m)) = r.data.as_mut() {
+                        m.insert("data".into(), json!(data_encoding::BASE64.encode(&bytes)));
+                    }
+                    r
+                }
+                Ok(_) => denrei_proto::CommandResult::err(id, "not_found", "unknown attachment"),
+                Err(e) => {
+                    tracing::warn!(error = %e, "reading an attachment failed");
+                    denrei_proto::CommandResult::err(id, "not_found", "unknown attachment")
+                }
+            }
+        }
+        CommandOp::VocabGet { .. } => {
+            let plan = match lock(engine).vocab_plan(cmd) {
+                Ok(p) => p,
+                Err(r) => return r,
+            };
+            let dir = match &plan.candidate {
+                None => plan.dir.clone(),
+                Some(path) => match vocab_candidate(path.clone(), plan.locations.clone()).await {
+                    Some(dir) => Some(dir),
+                    None => {
+                        return denrei_proto::CommandResult::err(
+                            id,
+                            "not_found",
+                            "not a directory an agent was used in",
+                        );
+                    }
+                },
+            };
+            let (terms, partial) =
+                crate::vocab::terms(dir.as_deref().map(Path::new), &plan.diffs, plan.diffs_cut)
+                    .await;
+            let mut r = denrei_proto::CommandResult::ok(id, None);
+            r.data = Some(if partial {
+                json!({"terms": terms, "partial": true})
+            } else {
+                json!({"terms": terms})
+            });
+            r
+        }
+        _ => denrei_proto::CommandResult::err(id, "bad_request", "not run here"),
+    }
+}
+
+/// `path`, resolved, if it is a launch candidate of either agent.
+async fn vocab_candidate(path: String, loc: crate::launch::Locations) -> Option<String> {
+    for agent in [denrei_proto::Agent::Claude, denrei_proto::Agent::Codex] {
+        let (path, loc) = (path.clone(), loc.clone());
+        let reads = bounded_read(
+            format!("history:{}", agent.as_str()),
+            HISTORY_TIMEOUT,
+            move || crate::launch::read(agent, Some(&path), &loc),
+        )
+        .await;
+        let found = reads.and_then(|r| {
+            let real = r.resolved.and_then(Result::ok)?;
+            r.candidates?.iter().any(|c| c.path == real).then_some(real)
+        });
+        if found.is_some() {
+            return found;
+        }
+    }
+    None
+}
+
+fn is_launch_command(op: &denrei_proto::CommandOp) -> bool {
+    matches!(
+        op,
+        denrei_proto::CommandOp::LaunchCandidates { .. }
+            | denrei_proto::CommandOp::LaunchStart { .. }
+            | denrei_proto::CommandOp::SessionEnd { .. }
+    )
+}
+
+fn too_long(id: &str) -> bool {
+    id.chars().count() > MAX_COMMAND_ID
+}
+
+/// The stored results of sealed commands a channel has sent and the device hasn't
+/// acknowledged yet, and a count of the acknowledged ones.
+#[derive(Default)]
+struct SealedResults {
+    in_flight: Arc<Mutex<std::collections::HashSet<String>>>,
+    acked: Arc<tokio::sync::watch::Sender<u64>>,
+}
+
+/// Sends the stored results of the device's sealed commands that aren't on their way on
+/// this channel already, for its enrollment only. Each one the device has is forgotten and
+/// bumps `acked`: the store gives a page at a time, and the next comes once those are gone.
+async fn send_sealed_results<I: ClientIo>(
+    engine: &SharedEngine,
+    client: &mut Client,
+    io: &mut I,
+    results: &SealedResults,
+) -> anyhow::Result<()> {
+    let Some(id) = client.paired_id.clone() else {
+        return Ok(());
+    };
+    let page = {
+        let e = lock(engine);
+        if !client.authorized(&e) {
+            bail!("the device was revoked");
+        }
+        e.sealed_results(&id)
+    };
+    // Those on their way already are left out now, before a send below can take in an
+    // acknowledgement that forgets one.
+    let page: Vec<_> = {
+        let in_flight = results.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+        page.into_iter()
+            .filter(|r| !in_flight.contains(&r.command_id))
+            .collect()
+    };
+    for r in page {
+        if !client.authorized(&lock(engine)) {
+            bail!("the device was revoked");
+        }
+        let fresh = results
+            .in_flight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(r.command_id.clone());
+        if !fresh {
+            continue;
+        }
+        let (command_id, device_id) = (r.command_id.clone(), id.clone());
+        let (engine, acked, in_flight) = (
+            engine.clone(),
+            results.acked.clone(),
+            results.in_flight.clone(),
+        );
+        let done = move || {
+            lock(&engine).sealed_result_sent(&device_id, &command_id);
+            in_flight
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&command_id);
+            acked.send_modify(|n| *n += 1);
+        };
+        io.send_then(&ServerMessage::Result(r), Box::new(done))
+            .await?;
+    }
+    Ok(())
+}
+
+/// What a command needs before it can be answered, made without the engine lock.
+enum Prepared {
+    /// An `is_offlock_command`, run: its result.
+    Result(CommandResult),
+    /// What the engine is handed with the command.
+    Reads {
+        check: Option<BaseCheck>,
+        launch: Option<crate::launch::Reads>,
+    },
+}
+
+/// The slow part of `cmd`, which runs without the engine lock. An `is_offlock_command` is
+/// started at once, and runs to its end even if this is dropped: its upload's record is
+/// taken while it runs.
+fn prepare(
+    engine: &SharedEngine,
+    client: &Client,
+    cmd: &denrei_proto::Command,
+) -> impl std::future::Future<Output = Prepared> + Send + 'static {
+    let (engine, cmd, local) = (engine.clone(), cmd.clone(), client.paired_id.is_none());
+    let offlock = is_offlock_command(&cmd.op)
+        && !too_long(&cmd.command_id)
+        && !cmd.id.as_deref().is_some_and(too_long);
+    let task = offlock.then(|| {
+        let owner = client
+            .paired_id
+            .clone()
+            .unwrap_or_else(|| format!("local:{}", client.name));
+        tokio::spawn(offlock_command(engine.clone(), owner, cmd.clone()))
+    });
+    async move {
+        if let Some(task) = task {
+            return Prepared::Result(task.await.unwrap_or_else(|_| {
+                let text = "the denrei daemon couldn't finish the command";
+                CommandResult::err(&cmd.command_id, "storage", text)
+            }));
+        }
+        let check = base_check(&engine, &cmd).await;
+        // A local client's launch command that will be refused reads nothing.
+        let refused =
+            local && is_launch_command(&cmd.op) && !lock(&engine).local_launches_allowed();
+        let launch = if refused {
+            None
+        } else {
+            launch_reads(&engine, &cmd).await
+        };
+        Prepared::Reads { check, launch }
+    }
+}
+
+/// Answers `cmd` once its slow part is done: runs it, unless that was all of it. A device
+/// revoked meanwhile gets no answer, and its command isn't run.
+fn answer(
+    engine: &SharedEngine,
+    client: &mut Client,
+    channel: u64,
+    cmd: &denrei_proto::Command,
+    (received, clock_offset): (i64, i64),
+    prepared: Prepared,
+) -> anyhow::Result<CommandResult> {
+    let mut e = lock(engine);
+    if !client.authorized(&e) {
+        bail!("the device was revoked");
+    }
+    let (check, launch) = match prepared {
+        Prepared::Result(mut r) => {
+            r.id = cmd.id.clone();
+            return Ok(r);
+        }
+        Prepared::Reads { check, launch } => (check, launch),
+    };
+    e.set_base_check(check);
+    e.set_launch_reads(launch);
+    e.set_command_clock(Some((received, clock_offset)));
+    let result = if cmd.id.as_deref().is_some_and(too_long) {
+        // Too long to echo back in a result that must fit one record.
+        CommandResult::err("", "bad_request", "command ids are at most 64 characters")
+    } else if too_long(&cmd.command_id) {
+        CommandResult {
+            id: cmd.id.clone(),
+            ..CommandResult::err("", "bad_request", "command ids are at most 64 characters")
+        }
+    } else if let (denrei_proto::CommandOp::AppState { foreground }, Some(_)) =
+        (&cmd.op, &client.paired_id)
+    {
+        // About this paired device's channel only: nothing to store or run again.
+        e.channel_foreground(channel, *foreground);
+        CommandResult {
+            id: cmd.id.clone(),
+            ..CommandResult::ok(&cmd.command_id, None)
+        }
+    } else if let Some(id) = &client.paired_id {
+        e.device_command(&client.name, id, cmd)
+    } else if is_launch_command(&cmd.op) && !e.local_launches_allowed() {
+        // Launches are a paired device's to ask for.
+        CommandResult {
+            id: cmd.id.clone(),
+            ..CommandResult::err(
+                &cmd.command_id,
+                "not_allowed",
+                "launch commands come from paired devices (local clients need \
+                 [launch] dev_local_clients = true)",
+            )
+        }
+    } else {
+        e.command(&client.name, cmd)
+    };
+    e.set_command_clock(None);
+    Ok(result)
+}
+
+/// Runs the application protocol for one client: `hello`, the welcome and backlog, then
+/// live events and commands (docs/spec/05-protocol.md#application-messages).
+pub async fn serve_client<I: ClientIo>(
+    engine: SharedEngine,
+    mut client: Client,
+    mut io: I,
+) -> anyhow::Result<()> {
+    let Some(first) = timeout(Duration::from_secs(30), io.recv())
+        .await
+        .context("no hello")??
+    else {
+        return Ok(());
+    };
+    let hello = match serde_json::from_str::<ClientMessage>(&first) {
+        Ok(ClientMessage::Hello(h)) => h,
+        _ => bail!("expected hello"),
+    };
+    // The daemon's clock minus the device's: corrects `sent_at` of its commands.
+    let clock_offset = if hello.clock > 0 {
+        crate::launch::now_ms().saturating_sub(hello.clock)
+    } else {
+        0
+    };
+    let channel = lock(&engine).channel_opened(client.paired_id.as_deref());
+    let guard = ClientGuard(engine.clone(), channel);
+    io.opened(channel);
+    let mut host_rx;
+    // The host details this channel has: only changes are sent.
+    let mut sent_host: (Option<DiscoveryKey>, Option<denrei_proto::push::Signed>);
+    let (mut rx, welcome, bounds, mut cursors) = {
+        let mut e = lock(&engine);
+        // A device revoked since its handshake gets nothing, the new discovery key least of
+        // all (its connection is being ended).
+        if !client.authorized(&e) {
+            bail!("the device was revoked");
+        }
+        let rx = e.subscribe();
+        host_rx = e.watch_host();
+        host_rx.mark_unchanged();
+        let (mut w, r, c) = e.welcome(&hello);
+        if let Some(id) = &client.paired_id {
+            let (key, push) = host_details(&mut e, id);
+            w.host.discovery_epoch = key.as_ref().map(|k| k.epoch);
+            w.host.discovery_key = key.as_ref().map(|k| k.key.clone());
+            // Sent until the device acknowledges it (address.ack).
+            w.host.push = push.clone();
+            w.host.enrollment = Some(client.enrolled_at);
+            sent_host = (key, push);
+        } else {
+            sent_host = (None, None);
+        }
+        let bounds: Vec<(String, i64)> = r
+            .into_iter()
+            .map(|(sid, _)| {
+                let upto = e.last_seq(&sid);
+                (sid, upto)
+            })
+            .collect();
+        (rx, w, bounds, c)
+    };
+    io.send(&ServerMessage::Welcome(welcome)).await?;
+    for (sid, upto) in bounds {
+        replay(
+            &engine,
+            &mut client,
+            &mut io,
+            &mut cursors,
+            &sid,
+            Some(upto),
+        )
+        .await?;
+    }
+    // In the foreground (alerts it saw held back) only from when the device has all of it:
+    // once it has `caught_up`, not when that was queued.
+    let caught_up = engine.clone();
+    io.send_then(
+        &ServerMessage::CaughtUp,
+        Box::new(move || lock(&caught_up).channel_caught_up(channel)),
+    )
+    .await?;
+    // Results of commands the device sent as sealed pushes. Each is forgotten once the
+    // device has it; one the channel loses goes to the next channel. Those stored while the
+    // channel had no transport go out once it is resumed.
+    let results = SealedResults::default();
+    let mut more_results = results.acked.subscribe();
+    let mut resumptions = io.resumptions();
+    send_sealed_results(&engine, &mut client, &mut io, &results).await?;
+    // An address the device hasn't acknowledged is offered again now and then.
+    let mut offer_again = tokio::time::interval_at(
+        tokio::time::Instant::now() + ADDRESS_OFFER_AGAIN,
+        ADDRESS_OFFER_AGAIN,
+    );
+    loop {
+        tokio::select! {
+            Some(Ok(())) = async {
+                match resumptions.as_mut() {
+                    Some(r) => Some(r.changed().await),
+                    None => std::future::pending().await,
+                }
+            } => {
+                send_sealed_results(&engine, &mut client, &mut io, &results).await?;
+            }
+            Ok(()) = more_results.changed() => {
+                send_sealed_results(&engine, &mut client, &mut io, &results).await?;
+            }
+            _ = offer_again.tick(), if client.paired_id.is_some() => {
+                let update = {
+                    let mut e = lock(&engine);
+                    if !client.authorized(&e) {
+                        bail!("the device was revoked");
+                    }
+                    let id = client.paired_id.clone().unwrap_or_default();
+                    match e.host_address_state(&id) {
+                        Some((acked, current)) if acked < current => {
+                            e.host_address_with_key(&id, crate::util::now_secs())
+                        }
+                        _ => None,
+                    }
+                };
+                if let Some((push, key)) = update {
+                    sent_host = (Some(key.clone()), Some(push.clone()));
+                    // With its key, as every message that carries the address.
+                    let update = host_update(Some(key), Some(push));
+                    io.send(&ServerMessage::Host(update)).await?;
+                }
+            }
+            Ok(()) = host_rx.changed(), if client.paired_id.is_some() => {
+                let update = {
+                    let mut e = lock(&engine);
+                    if !client.authorized(&e) {
+                        bail!("the device was revoked");
+                    }
+                    let id = client.paired_id.clone().unwrap_or_default();
+                    let now = host_details(&mut e, &id);
+                    let push = now.1.clone().filter(|a| Some(a) != sent_host.1.as_ref());
+                    // A new address always comes with its key, changed or not.
+                    let discovery_key = if push.is_some() {
+                        now.0.clone()
+                    } else {
+                        now.0.clone().filter(|k| Some(k) != sent_host.0.as_ref())
+                    };
+                    sent_host = now;
+                    host_update(discovery_key, push)
+                };
+                if update.discovery_key.is_some() || update.push.is_some() {
+                    io.send(&ServerMessage::Host(update)).await?;
+                }
+            }
+            ev = rx.recv() => {
+                if !forward(ev, &engine, &mut client, &mut io, &mut cursors).await? {
+                    return Ok(());
+                }
+            }
+            line = io.recv() => {
+                let Some(line) = line? else { return Ok(()) };
+                if line.trim().is_empty() {
+                    continue;
+                }
+                let received = crate::launch::now_ms();
+                let reply = match serde_json::from_str::<ClientMessage>(&line) {
+                    Ok(ClientMessage::Cmd(cmd)) => {
+                        if !client.authorized(&lock(&engine)) {
+                            bail!("the device was revoked");
+                        }
+                        let offlock = is_offlock_command(&cmd.op);
+                        let slow = prepare(&engine, &client, &cmd);
+                        tokio::pin!(slow);
+                        // The channel goes on meanwhile: records are taken in and
+                        // acknowledged, and a resumption is taken up. The next commands wait
+                        // in it.
+                        let prepared = tokio::select! {
+                            p = &mut slow => Ok(p),
+                            over = io.idle() => Err(over),
+                        };
+                        let clock = (received, clock_offset);
+                        match prepared {
+                            Ok(p) => answer(&engine, &mut client, channel, &cmd, clock, p)?,
+                            Err(over) => {
+                                // The channel is over. The command taken in still runs, if
+                                // its sender may run it (an off-lock one does by itself).
+                                drop(io);
+                                drop(guard);
+                                if !offlock {
+                                    let p = slow.await;
+                                    let _ = answer(&engine, &mut client, channel, &cmd, clock, p)?;
+                                }
+                                return over;
+                            }
+                        }
+                    }
+                    Ok(ClientMessage::Hello(_)) => {
+                        CommandResult::err("", "bad_request", "hello was already sent")
+                    }
+                    Err(e) => {
+                        CommandResult::err("", "bad_request", format!("cannot parse message: {e}"))
+                    }
+                };
+                // What the command did (a launch's first `launch.updated`) goes out
+                // before its result.
+                loop {
+                    let ev = match rx.try_recv() {
+                        Ok(ev) => Ok(ev),
+                        Err(TryRecvError::Lagged(n)) => Err(RecvError::Lagged(n)),
+                        Err(TryRecvError::Closed) => Err(RecvError::Closed),
+                        Err(TryRecvError::Empty) => break,
+                    };
+                    if !forward(ev, &engine, &mut client, &mut io, &mut cursors).await? {
+                        return Ok(());
+                    }
+                }
+                io.send(&ServerMessage::Result(reply)).await?;
+            }
+        }
+    }
+}
+
+/// Sends a live event on to the client, or catches up from the event log when the stream
+/// fell behind. `false` once the stream is closed.
+async fn forward<I: ClientIo>(
+    ev: Result<denrei_proto::Event, RecvError>,
+    engine: &SharedEngine,
+    client: &mut Client,
+    io: &mut I,
+    cursors: &mut BTreeMap<String, i64>,
+) -> anyhow::Result<bool> {
+    match ev {
+        Ok(ev) => {
+            let cursor = cursors.entry(ev.s.clone()).or_insert(0);
+            if ev.seq <= *cursor {
+                return Ok(true);
+            }
+            *cursor = ev.seq;
+            if !client.authorized(&lock(engine)) {
+                bail!("the device was revoked");
+            }
+            io.send(&ServerMessage::Event(ev)).await?;
+        }
+        Err(RecvError::Lagged(_)) => {
+            // Fell behind the live stream: catch up from the event log.
+            let mut ids = lock(engine).session_ids();
+            ids.push(String::new());
+            for sid in ids {
+                replay(engine, client, io, cursors, &sid, None).await?;
+            }
+        }
+        Err(RecvError::Closed) => return Ok(false),
+    }
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::link::tests::{edit_approval, resolved, until};
+    use crate::push::tests::Fixture;
+
+    /// A local client's commands run one at a time, in order, and one taken in runs
+    /// although the client goes away while it reads.
+    #[tokio::test]
+    async fn a_local_clients_commands_run_in_order_and_to_the_end() {
+        let tmp = tempfile::tempdir().unwrap();
+        for gone in [false, true] {
+            let fx = Fixture::new().await;
+            let session = format!("local-{gone}");
+            let (_wait, allow) = edit_approval(&fx, tmp.path(), &session);
+            let held = HeldReads::new(&format!("base:claude:{session}:{}", allow["n"])).await;
+            let (near, far) = UnixStream::pair().unwrap();
+            let (rd, wr) = near.into_split();
+            let task = tokio::spawn(client(fx.engine.clone(), "dev".into(), Lines::new(rd), wr));
+            let (rd, mut wr) = far.into_split();
+            let mut lines = Lines::new(rd);
+            let hello = json!({"t": "hello", "app": {"version": "0"}, "clock": 0});
+            write_json(&mut wr, &hello).await.unwrap();
+            write_json(&mut wr, &allow).await.unwrap();
+            let next = json!({"t": "cmd", "command_id": "next", "sent_at": 0,
+                "op": "prompt.send", "s": "claude:none", "text": "x"});
+            write_json(&mut wr, &next).await.unwrap();
+            until("the check to start", || held.waiting()).await;
+            assert_eq!(resolved(&fx, &session), None);
+            if gone {
+                drop((lines, wr));
+                drop(held);
+            } else {
+                drop(held);
+                let mut results = Vec::new();
+                while results.len() < 2 {
+                    let line = lines.next().await.unwrap().unwrap();
+                    let m: Value = serde_json::from_str(&line).unwrap();
+                    if m["t"] == "result" {
+                        results.push(m["command_id"].as_str().unwrap().to_owned());
+                    }
+                }
+                assert_eq!(results, ["allow", "next"]);
+                drop((lines, wr));
+            }
+            let _ = task.await.unwrap();
+            assert_eq!(resolved(&fx, &session).unwrap()["decision"], "allow");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_read_that_hangs_holds_back_reads_of_its_file_but_not_others() {
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let hung = tokio::spawn(bounded_read(
+            "test:a".into(),
+            Duration::from_millis(50),
+            move || rx.recv().is_ok(),
+        ));
+        assert_eq!(hung.await.unwrap(), None, "timed out, still running");
+        // The next read of that file doesn't start while it runs.
+        let next = bounded_read("test:a".into(), Duration::from_millis(50), || true).await;
+        assert_eq!(next, None);
+        // Another file's does.
+        let other = bounded_read("test:b".into(), Duration::from_millis(500), || true).await;
+        assert_eq!(other, Some(true));
+        // Once the hung read ends, its file can be read again.
+        tx.send(()).unwrap();
+        let mut again = None;
+        for _ in 0..50 {
+            again = bounded_read("test:a".into(), Duration::from_millis(100), || true).await;
+            if again.is_some() {
+                break;
+            }
+        }
+        assert_eq!(again, Some(true));
+    }
+}

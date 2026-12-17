@@ -1,0 +1,46 @@
+#!/bin/sh
+# Runs `denrei hook <event>`. Hooks may run without the terminal's environment, so look for the
+# denrei binary in fixed places first (docs/spec/02-agent-adapters.md): DENREI_BIN, the one inside
+# denrei for Mac, ~/.local/bin, the Homebrew and /usr/local directories and ~/.cargo/bin; then
+# PATH, absolute entries only. Only an absolute path to an executable regular file counts,
+# so a relative PATH entry can't make a project's own `denrei` run. If none is found, do
+# nothing: the agent then behaves as if this plugin weren't there.
+run_if() {
+  candidate=$1
+  shift
+  case $candidate in
+    /*) ;;
+    *) return 0 ;;
+  esac
+  if [ -f "$candidate" ] && [ -x "$candidate" ]; then
+    exec "$candidate" hook --agent claude "$@"
+  fi
+}
+# A directory counts only if it is absolute: an empty or relative one (HOME unset, an
+# empty PATH entry) is skipped rather than read as `/`.
+in_dir() {
+  dir=$1
+  name=$2
+  shift 2
+  case $dir in
+    /?*) run_if "$dir/$name" "$@" ;;
+  esac
+}
+run_if "$DENREI_BIN" "$@"
+run_if "/Applications/denrei for Mac.app/Contents/Helpers/denrei" "$@"
+in_dir "$HOME" "Applications/denrei for Mac.app/Contents/Helpers/denrei" "$@"
+in_dir "$HOME" .local/bin/denrei "$@"
+run_if /opt/homebrew/bin/denrei "$@"
+run_if /usr/local/bin/denrei "$@"
+in_dir "$HOME" .cargo/bin/denrei "$@"
+set -f
+saved_ifs=$IFS
+IFS=:
+for dir in $PATH; do
+  IFS=$saved_ifs
+  in_dir "$dir" denrei "$@"
+  IFS=:
+done
+IFS=$saved_ifs
+/bin/cat >/dev/null
+exit 0

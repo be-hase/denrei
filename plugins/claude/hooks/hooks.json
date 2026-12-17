@@ -1,12 +1,12 @@
 {
-  "description": "rca: connect this session to your devices",
+  "description": "denrei: connect this session to your devices",
   "hooks": {
     "UserPromptExpansion": [
       {
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/rca-hook\" UserPromptExpansion",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/denrei-hook\" UserPromptExpansion",
             "timeout": 30
           }
         ]
@@ -17,7 +17,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/rca-hook\" UserPromptSubmit",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/denrei-hook\" UserPromptSubmit",
             "timeout": 30
           }
         ]
@@ -29,7 +29,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/rca-hook\" PreToolUse",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/denrei-hook\" PreToolUse",
             "timeout": 30
           }
         ]
@@ -41,7 +41,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/rca-hook\" PostToolUse",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/denrei-hook\" PostToolUse",
             "timeout": 30
           }
         ]
@@ -53,9 +53,9 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/rca-hook\" PermissionRequest",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/denrei-hook\" PermissionRequest",
             "timeout": 691200,
-            "statusMessage": "rca: waiting for a decision from your device"
+            "statusMessage": "denrei: waiting for a decision from your device"
           }
         ]
       }
@@ -65,9 +65,9 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/rca-hook\" Stop",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/denrei-hook\" Stop",
             "timeout": 691200,
-            "statusMessage": "rca: waiting for your phone (Esc to leave)"
+            "statusMessage": "denrei: waiting for your phone (Esc to leave)"
           }
         ]
       }
@@ -77,7 +77,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/rca-hook\" Notification",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/denrei-hook\" Notification",
             "timeout": 10
           }
         ]
@@ -88,7 +88,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/rca-hook\" SessionEnd",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/denrei-hook\" SessionEnd",
             "timeout": 10
           }
         ]

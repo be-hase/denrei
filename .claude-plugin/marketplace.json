@@ -1,15 +1,15 @@
 {
   "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
-  "name": "rca",
-  "description": "rca: self-hosted remote control for Claude Code and Codex sessions",
+  "name": "denrei",
+  "description": "denrei: self-hosted remote control for Claude Code and Codex sessions",
   "owner": {
     "name": "be-hase"
   },
   "plugins": [
     {
-      "name": "rca",
+      "name": "denrei",
       "source": "./plugins/claude",
-      "description": "Remote control for this Claude Code session from your own devices, through your own rca daemon"
+      "description": "Remote control for this Claude Code session from your own devices, through your own denrei daemon"
     }
   ]
 }

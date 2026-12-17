@@ -1,0 +1,560 @@
+//! The `denrei` binary: daemon, hook client and CLI.
+
+mod codexcheck;
+mod devclient;
+mod devdevice;
+#[cfg(feature = "e2e-unsignaled-classes")]
+mod devinternet;
+mod hook;
+mod logfile;
+
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::process::ExitCode;
+use std::time::Duration;
+
+use anyhow::Context;
+use clap::{Parser, Subcommand, ValueEnum};
+use denrei_daemon::config::Config;
+use denrei_daemon::control::{LocalReply, LocalRequest};
+use denrei_daemon::paths::Paths;
+use denrei_daemon::util::printable;
+use denrei_proto::Agent;
+use serde_json::{Value, json};
+
+#[derive(Parser)]
+#[command(
+    name = "denrei",
+    version,
+    about = "Remote control for Claude Code and Codex sessions from your own devices"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Cmd,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum AgentArg {
+    Claude,
+    Codex,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Run the daemon in the foreground.
+    Daemon,
+    /// Hook client, run by the agent plugins. Reads the hook input from stdin.
+    Hook {
+        #[arg(long, value_enum, default_value = "claude")]
+        agent: AgentArg,
+        /// Hook event name, e.g. Stop.
+        event: String,
+    },
+    /// Show the daemon and its sessions.
+    Status,
+    /// Turn rc off for a session (by id or id suffix), or for all connected sessions.
+    Off { session: Option<String> },
+    /// Development client that stands in for the phone, over the local socket.
+    DevClient {
+        /// Show this many recent events of each session at start.
+        #[arg(long, default_value_t = 20)]
+        history: i64,
+        /// Print every event as JSON.
+        #[arg(long)]
+        raw: bool,
+        /// Connect over the local path as the paired dev device (see --pair).
+        #[arg(long)]
+        device: bool,
+        /// The daemon's local path address for --device and --pair; by default, the port the
+        /// running daemon reports, on the loopback address.
+        #[arg(long, value_name = "HOST:PORT")]
+        addr: Option<std::net::SocketAddr>,
+        /// Pair this terminal as a device from a pairing link printed by denrei pair, then exit.
+        #[arg(long, value_name = "LINK")]
+        pair: Option<String>,
+        /// Device name to pair with.
+        #[arg(long, default_value = "dev-client")]
+        name: String,
+        /// End-to-end test builds only: connect as the paired dev device over the internet
+        /// path on the loopback interface. Prints the gateway request with the offer, reads
+        /// the answer push from standard input, and exits after the welcome.
+        #[cfg(feature = "e2e-unsignaled-classes")]
+        #[arg(long)]
+        internet: bool,
+        /// The device's APNs token, for the address its offer carries (with --internet).
+        #[cfg(feature = "e2e-unsignaled-classes")]
+        #[arg(long, value_name = "HEX", default_value = "")]
+        token: String,
+        /// With --internet: stay after the welcome, and take /drop, /resume local and
+        /// /resume internet from standard input (local at --addr).
+        #[cfg(feature = "e2e-unsignaled-classes")]
+        #[arg(long)]
+        switch: bool,
+    },
+    /// Create the host keys.
+    Init,
+    /// Pair a new device: shows a QR code and asks you to compare six words.
+    Pair,
+    /// Manage paired devices.
+    Devices {
+        #[command(subcommand)]
+        command: Option<DevicesCmd>,
+    },
+    /// Check the installation.
+    Doctor,
+    /// Configuration file commands.
+    Config {
+        #[command(subcommand)]
+        command: ConfigCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum DevicesCmd {
+    /// List paired devices.
+    List {
+        /// Include revoked devices.
+        #[arg(long)]
+        all: bool,
+    },
+    /// Revoke a device: it can no longer connect.
+    Revoke { device: String },
+    /// Rename a device.
+    Rename { device: String, name: String },
+}
+
+#[derive(Subcommand)]
+enum ConfigCmd {
+    /// Validate the configuration file.
+    Check,
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    match cli.command {
+        Cmd::Hook { agent, event } => {
+            let agent = match agent {
+                AgentArg::Claude => Agent::Claude,
+                AgentArg::Codex => Agent::Codex,
+            };
+            ExitCode::from(hook::run(agent, &event) as u8)
+        }
+        other => match run(other) {
+            Ok(code) => code,
+            Err(e) => {
+                eprintln!("denrei: {e:#}");
+                ExitCode::FAILURE
+            }
+        },
+    }
+}
+
+fn runtime() -> anyhow::Result<tokio::runtime::Runtime> {
+    Ok(tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?)
+}
+
+fn run(cmd: Cmd) -> anyhow::Result<ExitCode> {
+    let paths = Paths::from_env();
+    match cmd {
+        Cmd::Daemon => {
+            init_daemon_log(&paths);
+            write_default_config(&paths);
+            let cfg = Config::load(&paths.config_file)?;
+            runtime()?.block_on(denrei_daemon::run(&paths, cfg, shutdown_signal()))?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Status => {
+            let (output, message) = cli_request(&paths, "status", json!({}))?;
+            let _ = output;
+            print!("{}", message.unwrap_or_default());
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Off { session } => {
+            let (_, message) = cli_request(&paths, "off", json!({"session": session}))?;
+            println!("{}", message.unwrap_or_default());
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::DevClient {
+            history,
+            raw,
+            device,
+            addr,
+            pair,
+            name,
+            #[cfg(feature = "e2e-unsignaled-classes")]
+            internet,
+            #[cfg(feature = "e2e-unsignaled-classes")]
+            token,
+            #[cfg(feature = "e2e-unsignaled-classes")]
+            switch,
+        } => {
+            let local_addr = || match addr {
+                Some(a) => Ok(a),
+                None => local_port(&paths)
+                    .map(|port| std::net::SocketAddr::from(([127, 0, 0, 1], port))),
+            };
+            #[cfg(feature = "e2e-unsignaled-classes")]
+            if internet {
+                let switch = if switch { Some(local_addr()?) } else { None };
+                let rt = runtime()?;
+                let result = rt.block_on(devinternet::connect(&paths.data, &token, switch));
+                rt.shutdown_background();
+                result?;
+                return Ok(ExitCode::SUCCESS);
+            }
+            if let Some(link) = pair {
+                let addr = local_addr()?;
+                runtime()?.block_on(devdevice::pair(&paths.data, addr, &link, &name))?;
+                return Ok(ExitCode::SUCCESS);
+            }
+            let device = if device { Some(local_addr()?) } else { None };
+            let rt = runtime()?;
+            let result = rt.block_on(devclient::run(devclient::Options {
+                history,
+                raw,
+                device,
+            }));
+            // Reading stdin blocks a runtime thread that never ends on its own: don't wait
+            // for it when the connection ends first.
+            rt.shutdown_background();
+            result?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Init => init(&paths),
+        Cmd::Pair => pair(&paths),
+        Cmd::Devices { command } => {
+            let (cmd, args) = match command.unwrap_or(DevicesCmd::List { all: false }) {
+                DevicesCmd::List { all } => ("devices.list", json!({"all": all})),
+                DevicesCmd::Revoke { device } => ("devices.revoke", json!({"device": device})),
+                DevicesCmd::Rename { device, name } => {
+                    ("devices.rename", json!({"device": device, "name": name}))
+                }
+            };
+            let (output, message) = cli_request(&paths, cmd, args)?;
+            let failed = output.as_ref().and_then(|o| o.get("error")).is_some();
+            let text = message.unwrap_or_default();
+            if failed {
+                eprintln!("denrei: {text}");
+                return Ok(ExitCode::FAILURE);
+            }
+            print!("{text}");
+            if !text.ends_with('\n') {
+                println!();
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Doctor => Ok(doctor(&paths)),
+        Cmd::Config {
+            command: ConfigCmd::Check,
+        } => {
+            Config::load(&paths.config_file)?;
+            println!("{}: ok", paths.config_file.display());
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Hook { .. } => unreachable!("handled in main"),
+    }
+}
+
+/// The daemon's log: readable lines on stderr, and JSON lines in `daemon.jsonl`.
+fn init_daemon_log(paths: &Paths) {
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::util::SubscriberInitExt;
+    let filter = tracing_subscriber::EnvFilter::try_from_env("DENREI_LOG")
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    let (file, failure) = match logfile::JsonLog::open(&paths.logs) {
+        Ok(l) => (Some(l), None),
+        Err(e) => (None, Some(e)),
+    };
+    tracing_subscriber::registry()
+        .with(filter)
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_writer(std::io::stderr)
+                // Colors only for a terminal, not for a captured log file.
+                .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr())),
+        )
+        .with(file)
+        .init();
+    if let Some(e) = failure {
+        tracing::warn!(error = %e, dir = %paths.logs.display(), "cannot write daemon.jsonl");
+    }
+}
+
+/// The config file with every item at its default, on first start. An existing one is
+/// never replaced.
+fn write_default_config(paths: &Paths) {
+    match Config::write_default(&paths.config_file) {
+        Ok(true) => tracing::info!(path = %paths.config_file.display(), "created the config file"),
+        Ok(false) => {}
+        Err(e) => tracing::warn!(error = %format!("{e:#}"), "cannot create the config file"),
+    }
+}
+
+/// `denrei init`: the host keys, and the config file if there is none.
+fn init(paths: &Paths) -> anyhow::Result<ExitCode> {
+    denrei_daemon::control::ensure_private_dir(&paths.data)?;
+    if Config::write_default(&paths.config_file)? {
+        println!("created {}", paths.config_file.display());
+    }
+    let keys = match denrei_daemon::keys::HostKeys::load(&paths.data)? {
+        Some(k) => {
+            println!("host keys already exist in {}", paths.data.display());
+            k
+        }
+        None => {
+            let k = denrei_daemon::keys::HostKeys::create(&paths.data)?;
+            println!("created host keys in {}", paths.data.display());
+            k
+        }
+    };
+    println!(
+        "host id: {}\n\nRestart the daemon if it is running, then pair a device with denrei pair.",
+        keys.id_text()
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The TCP port of the running daemon's local path.
+fn local_port(paths: &Paths) -> anyhow::Result<u16> {
+    let (output, message) = cli_request(paths, "local", json!({}))?;
+    output
+        .as_ref()
+        .and_then(|o| o.get("port"))
+        .and_then(Value::as_u64)
+        .and_then(|p| u16::try_from(p).ok())
+        .with_context(|| message.unwrap_or_else(|| "the daemon reported no local port".into()))
+}
+
+/// `denrei pair`: shows the QR code and asks for the confirmation.
+fn pair(paths: &Paths) -> anyhow::Result<ExitCode> {
+    let stream = connect_daemon(paths)?;
+    let mut w = stream.try_clone()?;
+    let send = |w: &mut UnixStream, req: &LocalRequest| -> anyhow::Result<()> {
+        let mut line = serde_json::to_vec(req)?;
+        line.push(b'\n');
+        w.write_all(&line)?;
+        Ok(())
+    };
+    send(&mut w, &LocalRequest::Pair)?;
+    // Daemon replies and the user's answer arrive on one channel, so an outcome (the device
+    // left, the ticket expired) shows even while the question is open.
+    enum Input {
+        Reply(anyhow::Result<LocalReply>),
+        Answer(String),
+    }
+    let (tx, rx) = std::sync::mpsc::channel::<Input>();
+    {
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(stream);
+            loop {
+                let mut line = String::new();
+                let reply = match reader.read_line(&mut line) {
+                    Ok(0) => Err(anyhow::anyhow!("the daemon closed the connection")),
+                    Ok(_) => {
+                        serde_json::from_str::<LocalReply>(line.trim_end()).map_err(Into::into)
+                    }
+                    Err(e) => Err(e.into()),
+                };
+                let end = reply.is_err();
+                if tx.send(Input::Reply(reply)).is_err() || end {
+                    return;
+                }
+            }
+        });
+    }
+    loop {
+        let Ok(input) = rx.recv() else {
+            anyhow::bail!("the daemon closed the connection");
+        };
+        match input {
+            Input::Answer(answer) => {
+                let ok = matches!(answer.trim(), "y" | "Y" | "yes");
+                // A late answer may find the pairing already over: its reply still comes.
+                let _ = send(&mut w, &LocalRequest::PairConfirm { ok });
+            }
+            Input::Reply(reply) => match reply? {
+                LocalReply::PairTicket { link, expires_in } => {
+                    let qr = qrcode::QrCode::new(link.as_bytes())
+                        .map_err(|e| anyhow::anyhow!("cannot make a QR code: {e}"))?;
+                    let art = qr
+                        .render::<qrcode::render::unicode::Dense1x2>()
+                        .dark_color(qrcode::render::unicode::Dense1x2::Light)
+                        .light_color(qrcode::render::unicode::Dense1x2::Dark)
+                        .build();
+                    println!(
+                        "Scan this with the denrei app (valid for {} minutes):\n\n{art}\n",
+                        expires_in / 60
+                    );
+                    println!("Or open this link on the device:\n{link}\n");
+                    println!("Waiting for a device…");
+                }
+                LocalReply::PairCandidate { name, model, words } => {
+                    let (name, model) = (printable(&name), printable(&model));
+                    println!("\nDevice: {name} ({model})");
+                    println!("Words:  {}\n", words.join(" "));
+                    print!("Do the same six words show on the device? [y/N] ");
+                    std::io::stdout().flush()?;
+                    let tx = tx.clone();
+                    std::thread::spawn(move || {
+                        let mut answer = String::new();
+                        let _ = std::io::stdin().read_line(&mut answer);
+                        let _ = tx.send(Input::Answer(answer));
+                    });
+                }
+                LocalReply::PairDone { ok, message } => {
+                    let message = printable(&message);
+                    if ok {
+                        println!("{message}");
+                        return Ok(ExitCode::SUCCESS);
+                    }
+                    eprintln!("\ndenrei: {message}");
+                    return Ok(ExitCode::FAILURE);
+                }
+                _ => {}
+            },
+        }
+    }
+}
+
+async fn shutdown_signal() {
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        .expect("signal handler");
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = term.recv() => {}
+    }
+}
+
+/// Connects to the daemon's socket, checking that it is served by this user.
+fn connect_daemon(paths: &Paths) -> anyhow::Result<UnixStream> {
+    let stream = UnixStream::connect(&paths.socket).with_context(|| {
+        format!(
+            "the denrei daemon is not running ({})",
+            paths.socket.display()
+        )
+    })?;
+    if denrei_daemon::control::peer_uid(&stream) != Some(denrei_daemon::control::my_uid()) {
+        anyhow::bail!("{} is served by another user", paths.socket.display());
+    }
+    Ok(stream)
+}
+
+fn cli_request(
+    paths: &Paths,
+    cmd: &str,
+    args: Value,
+) -> anyhow::Result<(Option<Value>, Option<String>)> {
+    let stream = connect_daemon(paths)?;
+    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+    let mut w = stream.try_clone()?;
+    let mut line = serde_json::to_vec(&LocalRequest::Cli {
+        cmd: cmd.to_owned(),
+        args,
+    })?;
+    line.push(b'\n');
+    w.write_all(&line)?;
+    let mut reply = String::new();
+    BufReader::new(stream).read_line(&mut reply)?;
+    match serde_json::from_str::<LocalReply>(reply.trim_end())
+        .context("bad reply from the daemon")?
+    {
+        LocalReply::Result { output, message } => Ok((output, message)),
+        _ => anyhow::bail!("unexpected reply from the daemon"),
+    }
+}
+
+fn doctor(paths: &Paths) -> ExitCode {
+    let mut ok = true;
+    let mut check = |name: &str, result: Result<String, String>| match result {
+        Ok(detail) => println!("ok    {name}: {detail}"),
+        Err(detail) => {
+            ok = false;
+            println!("FAIL  {name}: {detail}");
+        }
+    };
+    check(
+        "config",
+        Config::load(&paths.config_file)
+            .map(|_| paths.config_file.display().to_string())
+            .map_err(|e| format!("{e:#}")),
+    );
+    check(
+        "daemon",
+        cli_request(paths, "ping", json!({}))
+            .map(|(out, _)| {
+                let v = out
+                    .and_then(|o| o.get("version").and_then(Value::as_str).map(str::to_owned))
+                    .unwrap_or_default();
+                format!("running {v} at {}", paths.socket.display())
+            })
+            .map_err(|e| format!("{e:#}; start it with `denrei daemon`")),
+    );
+    if Config::load(&paths.config_file).is_ok_and(|c| c.transport.local) {
+        check(
+            "local path",
+            local_port(paths)
+                .map(|port| format!("listening on TCP port {port}"))
+                .map_err(|e| format!("{e:#}; see the daemon log")),
+        );
+    }
+    // Not a failure: without it, the local path still works.
+    if let Ok((Some(out), message)) = cli_request(paths, "internet", json!({})) {
+        let message = message.unwrap_or_default();
+        let enabled = out.get("enabled").and_then(Value::as_bool) == Some(true);
+        let last = out
+            .pointer("/last/result")
+            .and_then(Value::as_str)
+            .unwrap_or("connected");
+        if enabled && last == "connected" {
+            println!("ok    internet path: {message}");
+        } else if enabled {
+            println!("WARN  internet path: {message}");
+        } else {
+            println!("WARN  internet path: {message}; only the local path works");
+        }
+    }
+    let mut found = Vec::new();
+    for (name, args) in [("claude", ["--version"]), ("codex", ["--version"])] {
+        let r = std::process::Command::new(name).args(args).output();
+        match r {
+            Ok(o) if o.status.success() => {
+                found.push(name);
+                println!(
+                    "ok    {name}: {}",
+                    String::from_utf8_lossy(&o.stdout).trim()
+                );
+            }
+            _ => println!("-     {name}: not found on PATH"),
+        }
+    }
+    // Not failures: they matter only for Codex sessions.
+    if found.contains(&"codex") {
+        // Hooks can differ by project (its own `.codex` hooks); this checks the current one.
+        let cwd = std::env::current_dir().unwrap_or_else(|_| ".".into());
+        match codexcheck::plugin_hooks(&cwd) {
+            Ok(detail) => println!("ok    Codex plugin: {detail}"),
+            Err(detail) => println!("WARN  Codex plugin: {detail}"),
+        }
+    }
+    let exe = std::env::current_exe()
+        .map(|p| p.display().to_string())
+        .unwrap_or_default();
+    match codexcheck::launcher_target() {
+        Some(p) => println!(
+            "ok    denrei binary: the hook launchers run {} (this is {exe})",
+            p.display()
+        ),
+        None => println!(
+            "WARN  denrei binary: the hook launchers find none (they try DENREI_BIN, denrei for Mac, \
+             ~/.local/bin, /opt/homebrew/bin, /usr/local/bin, ~/.cargo/bin, then PATH); this is {exe}"
+        ),
+    }
+    if ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}

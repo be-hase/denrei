@@ -1,4 +1,4 @@
-//! Self-signed ECDSA P-256 certificate without aws-lc (rca patch: see the workspace Cargo.toml).
+//! Self-signed ECDSA P-256 certificate without aws-lc (denrei patch: see the workspace Cargo.toml).
 
 use p256::ecdsa::signature::Signer;
 use p256::ecdsa::{Signature, SigningKey};
@@ -41,7 +41,7 @@ pub(crate) fn generate() -> Result<DtlsCert, String> {
 
     let mut params = CertificateParams::new(Vec::<String>::new()).map_err(|e| e.to_string())?;
     let mut dn = DistinguishedName::new();
-    dn.push(DnType::CommonName, "rca");
+    dn.push(DnType::CommonName, "denrei");
     params.distinguished_name = dn;
     params.is_ca = IsCa::NoCa;
     let now = time::OffsetDateTime::now_utc();

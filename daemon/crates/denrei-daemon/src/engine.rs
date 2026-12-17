@@ -1,0 +1,4786 @@
+//! AttachedSessions, Mirror and EventLog: the session, turn, instruction and approval state
+//! machines of docs/spec/03-session-lifecycle.md, driven by agent hooks and device commands.
+//!
+//! All methods are synchronous and run under one lock. Hooks that must wait (a `Stop` hook
+//! waiting for an instruction, a `PermissionRequest` waiting for a decision) get a channel
+//! back and wait outside the lock (see `control.rs`).
+
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::time::{Duration, Instant};
+
+use denrei_proto::{
+    Agent, ApprovalResolution, Command, CommandOp, CommandResult, Decision, Event, EventBody,
+    Hello, HostInfo, NoticeLevel, Origin, PromptState, SessionStatus, SessionSummary, Surface,
+    TurnState, Welcome,
+};
+use serde_json::{Value, json};
+use tokio::sync::{broadcast, mpsc, oneshot};
+
+use crate::codex;
+use crate::config::Config;
+use crate::diff;
+use crate::redact::Redactor;
+use crate::store::{ApprovalRec, LaunchRec, PromptRec, PromptRowState, SessionRec, Store, StoreOp};
+use crate::transcript;
+use crate::util::{now_ms, truncate_chars};
+
+pub const STOP_REASON: &str =
+    "Stopped from denrei. Do not use more tools; report the current state and finish.";
+pub const PREFIX: &str = "[denrei] ";
+/// Tool calls in a launch's or a wake's check turn are denied with this.
+pub const CHECK_REASON: &str = "denrei launch check: no tools. Reply only 'ready'.";
+/// In the output of a `UserPromptSubmit` with a marked prompt: the daemon bound the launch
+/// or started the wake. The hook client lets a marked prompt run only with it, and takes
+/// it out of what it prints.
+pub const LAUNCH_CONFIRMED: &str = "denrei_launch_confirmed";
+const MAX_EVENT_TEXT: usize = 64 * 1024;
+const MAX_CONTEXT_TEXT: usize = 2000;
+const BACKLOG_PAGE: usize = 1000;
+/// Largest tool input (serialized) that devices may approve; larger ones go to the PC.
+const MAX_APPROVAL_INPUT: usize = 128 * 1024;
+
+/// One hook call, as sent by `denrei hook`.
+#[derive(Debug, Clone)]
+pub struct HookCall {
+    pub agent: Agent,
+    pub event: String,
+    pub input: Value,
+    /// Diff of the file edit, computed (and masked) outside the engine lock.
+    pub diff: Option<String>,
+    /// What `diff_gate` returned before the diff was computed.
+    pub diff_token: Option<DiffToken>,
+    /// Codex: the sandbox read from the rollout `sandbox_wanted` named, outside the lock.
+    pub sandbox: Option<SandboxReading>,
+    /// The transcript read `transcript_wanted` asked for, outside the lock.
+    pub transcript: Option<transcript::Reading>,
+    /// The session's turn generation when the hook arrived, before those reads
+    /// (`hook_turn_gen`); `None` when not known.
+    pub turn_gen: Option<i64>,
+    /// A permission request for a file edit: the files it would change, as read (with the
+    /// diff, from the same bytes) outside the lock. `None` when not read (in time).
+    pub base: Option<crate::diff::Base>,
+    /// When the hook arrived (`next_arrival`), before anything was read for it; `None`:
+    /// as it is handled.
+    pub arrival: Option<u64>,
+}
+
+/// A stamp in the order hooks arrive at the daemon.
+pub fn next_arrival() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// A denrei command's place: the turn it was typed in, and when its hook arrived.
+type CmdStamp = (Option<String>, u64);
+
+/// Whether denrei command `b` was typed after `a`: by Codex turn ids where both are known and
+/// differ, else in the order their hooks arrived.
+fn typed_after(a: &CmdStamp, b: &CmdStamp) -> bool {
+    if let (Some(x), Some(y)) = (&a.0, &b.0)
+        && x != y
+        && let Some(newer) = turn_newer(x, y)
+    {
+        return newer;
+    }
+    b.1 > a.1
+}
+
+/// The files an approved edit would change, as they were when the request was shown. An
+/// allow is refused if they no longer are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileBase {
+    Files(crate::diff::Base),
+    /// Not read (in time): no allow can be bound to them.
+    Unknown,
+}
+
+impl FileBase {
+    /// What the digest binds: the files' states keyed with a secret of this daemon run, so
+    /// a device can't test guesses about masked file contents against the digest.
+    fn digest_value(&self) -> Value {
+        use rand_core::RngCore;
+        use sha2::Digest;
+        static KEY: std::sync::LazyLock<[u8; 32]> = std::sync::LazyLock::new(|| {
+            let mut k = [0u8; 32];
+            rand_core::OsRng.fill_bytes(&mut k);
+            k
+        });
+        let plain = match self {
+            FileBase::Files(b) => json!(b),
+            FileBase::Unknown => json!("unknown"),
+        };
+        let mut h = sha2::Sha256::new();
+        h.update(*KEY);
+        h.update(plain.to_string().as_bytes());
+        json!(denrei_proto::ids::b64(&h.finalize()))
+    }
+
+    /// Whether every file is still as it was. Reads them: done outside the engine lock
+    /// (`Engine::base_to_check`).
+    pub fn holds(&self) -> bool {
+        match self {
+            // Only files whose content was told can vouch for an allow.
+            FileBase::Files(b) => b.iter().all(|(path, state)| {
+                crate::diff::state_binds(state) && crate::diff::file_state(path) == *state
+            }),
+            FileBase::Unknown => false,
+        }
+    }
+}
+
+/// An allow's check of its approval's files, made outside the lock right before the
+/// command runs (`Engine::base_to_check`, `Engine::set_base_check`).
+#[derive(Debug, Clone)]
+pub struct BaseCheck {
+    sid: String,
+    n: i64,
+    base: FileBase,
+    holds: bool,
+}
+
+impl BaseCheck {
+    /// The request it is for.
+    pub fn key(&self) -> String {
+        format!("{}:{}", self.sid, self.n)
+    }
+
+    /// Reads the files (blocking).
+    pub fn run(&mut self) {
+        self.holds = self.base.holds();
+    }
+}
+
+/// A rollout path and the sandbox read from it.
+pub type SandboxReading = (String, codex::Sandbox);
+
+/// Why a Codex session may not be controlled remotely.
+enum Unsafe {
+    /// It runs without a sandbox: why, in words for a notice.
+    Unsandboxed(String),
+    /// Its sandbox can't be verified.
+    Unverified,
+}
+
+/// Session state a diff was computed for: rc epoch and turn generation.
+pub type DiffToken = (i64, i64);
+
+/// What the control socket should do with a hook call.
+pub enum HookReply {
+    /// Answer at once; `None` means no output.
+    Done(Option<Value>),
+    /// A `Stop` hook waiting for an instruction.
+    StopWait(StopWait),
+    /// Hand an instruction to the hook (two-phase: deliver, ack, confirm).
+    Deliver(Delivery),
+    /// A `PermissionRequest` waiting for a decision.
+    PermWait(PermWait),
+}
+
+pub struct StopWait {
+    pub sid: String,
+    pub waiter: u64,
+    pub rx: mpsc::UnboundedReceiver<WaitSignal>,
+    pub deadline: Instant,
+}
+
+#[derive(Debug)]
+pub struct Delivery {
+    pub sid: String,
+    pub waiter: u64,
+    pub command_id: String,
+    pub text: String,
+}
+
+pub struct PermWait {
+    pub sid: String,
+    pub key: u64,
+    pub rx: oneshot::Receiver<PermOutcome>,
+    pub deadline: Instant,
+    pub event: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaitSignal {
+    /// An instruction was queued: poll again.
+    Wake,
+    /// The wait ends with no output.
+    Release,
+}
+
+/// Result of polling a waiting `Stop` hook.
+pub enum StopPoll {
+    Deliver(Delivery),
+    Wait,
+    Release,
+}
+
+#[derive(Debug)]
+pub enum PermOutcome {
+    Allow { updated_permissions: Option<Value> },
+    Deny { message: String },
+}
+
+/// Why a device-side approval wait ended without a decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseReason {
+    Timeout,
+    HookLost,
+}
+
+struct Waiter {
+    id: u64,
+    tx: mpsc::UnboundedSender<WaitSignal>,
+    deadline: Instant,
+    /// The instruction handed to this waiter and not yet acknowledged.
+    delivering: Option<String>,
+    /// The turn whose `Stop` hook waits (Codex names it).
+    turn: Option<String>,
+}
+
+struct Approval {
+    key: u64,
+    /// Assigned when the request is shown on devices. Held requests have none.
+    n: Option<i64>,
+    turn_gen: i64,
+    tool: String,
+    input: Value,
+    suggestions: Option<Value>,
+    tool_use_id: Option<String>,
+    summary: String,
+    diff: Option<String>,
+    command: Option<String>,
+    /// The directory the tool would run in (Codex sends it with each request).
+    cwd: Option<String>,
+    displayable: bool,
+    wait_until: i64,
+    device_open: bool,
+    tx: Option<oneshot::Sender<PermOutcome>>,
+    /// The digest of the masked input devices were shown (`approval.requested`).
+    digest: Option<String>,
+    /// A file edit: its files when the request was shown.
+    base: Option<FileBase>,
+}
+
+/// Codex: what becomes of a device's allow after its final check (`finish_allow`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AllowCheck {
+    /// It goes to the hook.
+    Allow,
+    /// The turn is stopping: the hook gets this denial instead.
+    Deny(String),
+    /// The hook gets no decision, so the agent asks at the PC.
+    HandBack,
+}
+
+/// Codex: a device's allow on its way to the waiting hook. It counts (is recorded and
+/// shown as decided) only once the sandbox, read right before the hand-over, still holds.
+struct Allowing {
+    key: u64,
+    n: i64,
+    rc_epoch: i64,
+    turn_gen: i64,
+    rec: ApprovalRec,
+    resolution: ApprovalResolution,
+    by: String,
+}
+
+struct InflightTool {
+    tool_use_id: Option<String>,
+    name: String,
+    input: Value,
+    agent_id: Option<String>,
+}
+
+/// `HookCall::turn_gen` of a `SessionEnd` that arrived before its session was known.
+pub const NO_SESSION_GEN: i64 = i64::MIN;
+
+/// Requests left to the PC kept per session (`Session::make_room`).
+const MAX_HANDED_BACK: usize = 32;
+
+/// Requests waiting on devices per session; more are left to the PC.
+const MAX_WAITING: usize = 32;
+
+pub struct Session {
+    pub rec: SessionRec,
+    queue: VecDeque<PromptRec>,
+    waiter: Option<Waiter>,
+    approvals: Vec<Approval>,
+    inflight: Vec<InflightTool>,
+    /// The one-line turn that answers `on`: not mirrored.
+    on_turn: bool,
+    last_final: Option<String>,
+    sent_summary: Option<SessionSummary>,
+    /// Codex: an instruction handed to the `Stop` hook and the turn it continues, until a
+    /// later hook shows whether Codex continued with it.
+    sent: Option<(PromptRec, Option<String>)>,
+    /// Codex: the rollout the latest hook named (`None` when it named none).
+    rollout: Option<String>,
+    /// Codex: the sandbox last read from a rollout, off the engine lock.
+    sandbox: Option<SandboxReading>,
+    /// Codex: allows from devices awaiting the final sandbox check (`finish_allow`).
+    allowing: Vec<Allowing>,
+    /// The seq of the event that started the latest turn at the PC: a reply to an earlier
+    /// event is refused. After a restart, read from the log (`Store::pc_turn_start`).
+    pc_turn_seq: i64,
+    /// Queued replies bound to an event (`after_seq`): dropped when a turn starts at the
+    /// PC before they are delivered. In memory only: a restart discards the queue.
+    bound: HashSet<String>,
+    /// The seq of the latest `session.connected` or `session.disconnected` (in memory).
+    conn_seq: i64,
+    /// Codex: the turn an `Interrupt` ended (in memory), whose late `Stop` ends nothing.
+    interrupted: Option<String>,
+    /// Launched sessions: the launch (`launches.rs`).
+    launch: Option<denrei_proto::LaunchRef>,
+    /// A Claude launch bound before `claude --bg` named the session it started: devices
+    /// can't send to it until that confirms it (in memory; a restart fails such a launch).
+    provisional: bool,
+    /// The stops each sender sent, by its own clock, and when each was taken (the
+    /// daemon's clock; a restart's time after one): an instruction it sent before one that
+    /// arrives after it (a sealed push can overtake another) is refused, for as long as
+    /// such an instruction could still be accepted (`stop_window`). Only the stops that no
+    /// later-taken stop with a later send time covers are kept.
+    stops: HashMap<String, Vec<(i64, i64)>>,
+}
+
+impl Session {
+    fn new(rec: SessionRec) -> Self {
+        let rollout = rec.transcript_path.clone();
+        let pc_turn_seq = rec.last_seq;
+        // A launch's check turn stays one across a restart: not mirrored, no tools.
+        let on_turn = rec.check_turn;
+        Self {
+            rec,
+            queue: VecDeque::new(),
+            waiter: None,
+            approvals: Vec::new(),
+            inflight: Vec::new(),
+            on_turn,
+            last_final: None,
+            sent_summary: None,
+            sent: None,
+            rollout,
+            sandbox: None,
+            allowing: Vec::new(),
+            pc_turn_seq,
+            bound: HashSet::new(),
+            conn_seq: 0,
+            interrupted: None,
+            launch: None,
+            provisional: false,
+            stops: HashMap::new(),
+        }
+    }
+
+    pub fn summary(&self) -> SessionSummary {
+        SessionSummary {
+            id: self.rec.id.clone(),
+            agent: self.rec.agent,
+            cwd: self.rec.cwd.clone(),
+            label: self.rec.label.clone(),
+            surface: self.rec.surface,
+            rc: self.rec.rc,
+            status: self.rec.status,
+            turn: self.rec.turn,
+            synced: self.rec.synced,
+            queue: self.queue.len(),
+            last_seq: self.rec.last_seq,
+            launch: self.launch.clone(),
+        }
+    }
+
+    fn turn_active(&self) -> bool {
+        matches!(
+            self.rec.turn,
+            TurnState::Running | TurnState::AwaitingApproval
+        )
+    }
+
+    /// Approvals still pending: open on devices, handed back to the PC, or shown only at the
+    /// PC. A deferred stop waits for them.
+    /// Requests the PC decides are kept until their tool runs, which one denied there
+    /// never does: past a bound, the oldest is forgotten.
+    /// Returns the record that closes it in the store, if it was stored.
+    fn make_room(&mut self) -> Option<ApprovalRec> {
+        if self.approvals.iter().filter(|a| !a.device_open).count() < MAX_HANDED_BACK {
+            return None;
+        }
+        let i = self.approvals.iter().position(|a| !a.device_open)?;
+        let a = self.approvals.remove(i);
+        a.n?;
+        Some(Engine::approval_rec(&self.rec.id, &a, "expired"))
+    }
+
+    fn open_or_handed_back(&self) -> usize {
+        self.approvals
+            .iter()
+            .filter(|a| a.n.is_some() || !a.device_open)
+            .count()
+    }
+
+    fn open_approval(&self) -> Option<&Approval> {
+        self.approvals
+            .iter()
+            .find(|a| a.n.is_some() && a.device_open)
+    }
+}
+
+pub struct Engine {
+    cfg: Config,
+    store: Store,
+    /// Devices revoked while the daemon runs: their open channels get nothing more.
+    revoked_devices: HashSet<String>,
+    /// Bumped whenever a device is added, taken back or revoked, so a channel rechecks its
+    /// device only then.
+    device_epoch: u64,
+    /// The last pairing whose answer was written (device id, `added_at`).
+    answered_enrollment: Option<(String, i64)>,
+    redactor: Redactor,
+    sessions: HashMap<String, Session>,
+    host_seq: i64,
+    events: broadcast::Sender<Event>,
+    /// Bumped when host details that open channels carry change (the discovery key).
+    host_changes: tokio::sync::watch::Sender<u64>,
+    pending_events: Vec<Event>,
+    /// Approval answers, released to the waiting hooks only once the decision is stored.
+    outbox: Vec<(oneshot::Sender<PermOutcome>, PermOutcome)>,
+    ops: Vec<StoreOp>,
+    dirty: HashSet<String>,
+    next_id: u64,
+    /// `prompt_id` of the last denrei command handled per session, so its second copy is ignored.
+    handled_commands: HashMap<String, String>,
+    /// Codex: the sandbox read for the hook being handled.
+    hook_sandbox: Option<SandboxReading>,
+    /// Where the session of the hook being handled runs, read off the lock when its prompt
+    /// may bind a launch (`set_hook_bind_dir`).
+    hook_bind_dir: Option<crate::launch::BindDir>,
+    /// The last prompt of the transcript of the session whose Stop is being handled, read
+    /// off the lock when it may end a launch's check turn (`last_prompt_wanted`).
+    hook_last_prompt: Option<String>,
+    /// The transcript read for the current hook (`HookCall::transcript`).
+    hook_transcript: Option<transcript::Reading>,
+    /// The turn generation when the current hook arrived (`HookCall::turn_gen`).
+    hook_turn_gen: Option<i64>,
+    /// When the current hook arrived (`HookCall::arrival`).
+    hook_arrival: u64,
+    /// Codex: the current `Stop` ended the turn without the instruction handed to it.
+    hook_discarded: bool,
+    /// The base of the approval being shown, for its digest (`emit`).
+    approval_base: Option<Value>,
+    /// The current command's check of an approval's files (`set_base_check`).
+    base_checked: Option<BaseCheck>,
+    /// The latest rc off typed at the PC in each session, known or not yet (in memory):
+    /// an rc on typed before it, handled late, doesn't undo it.
+    rc_off_typed: HashMap<String, CmdStamp>,
+    /// Device decisions on their way to their hooks, by approval key: what was recorded,
+    /// until the hook took it (`decision_delivered`, `decision_undelivered`).
+    handed_over: VecDeque<(u64, i64, ApprovalRec)>,
+    /// Events made while recovering from a restart, before anything could follow them.
+    recovered: Vec<Event>,
+    channels: notify::Channels,
+    /// The last write to the database failed. Device commands are refused until a write
+    /// succeeds again, so nothing is acknowledged that a restart would forget.
+    store_failed: bool,
+    /// Set at shutdown: nothing is written after it.
+    stopped: bool,
+    /// Signs the push addresses the host issues; absent before `denrei init`.
+    host_keys: Option<std::sync::Arc<crate::keys::HostKeys>>,
+    /// Bumped when the push state changed (see `push.rs`).
+    push_changes: tokio::sync::watch::Sender<u64>,
+    /// Bumped when Live Activities, or what decides their content outside the sessions,
+    /// changed (see `live.rs`).
+    live_changes: tokio::sync::watch::Sender<u64>,
+    /// The activities of devices revoked, to end once (`take_live_withdrawals`).
+    live_withdrawals: Vec<crate::store::LiveRec>,
+    /// Launches from devices, by id (`launches.rs`).
+    launches: HashMap<String, launches::Launch>,
+    /// What the launch runner is to do once the state behind it is stored.
+    launch_actions: Vec<crate::launch::Action>,
+    launch_tx: Option<mpsc::UnboundedSender<crate::launch::Action>>,
+    /// What the current launch command read off the lock (`set_launch_reads`).
+    launch_reads: Option<crate::launch::Reads>,
+    /// The command being run: when its channel received it, and the channel's clock offset
+    /// (`set_command_clock`).
+    command_clock: Option<(i64, i64)>,
+    /// Where the agents keep their history.
+    locations: crate::launch::Locations,
+    /// Uploads and the agents' images, by id (`attachments.rs`), and where their files are.
+    attachments: attachments::Attachments,
+    attachments_dir: Option<std::path::PathBuf>,
+    /// Which directory that is.
+    attachments_dir_id: Option<crate::attach::FileId>,
+    /// The file the `PreToolUse` being handled reads, checked off the lock.
+    hook_read: Option<crate::attach::ReadCheck>,
+    /// The image of the `PostToolUse` being handled, read off the lock.
+    hook_image: Option<attachments::ImageRead>,
+    /// The files tools were about to read, by session and tool use: an image a tool shows is
+    /// taken from the file only if it is still the one checked then (`image_wanted`).
+    pre_reads: std::collections::VecDeque<(String, String, crate::attach::FileStat)>,
+    /// The last token of an attachment operation run off the lock.
+    attach_token: u64,
+}
+
+fn s_str<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
+    v.get(k).and_then(Value::as_str)
+}
+
+fn block(reason: impl Into<String>) -> Option<Value> {
+    Some(json!({"decision": "block", "reason": reason.into()}))
+}
+
+/// The result for a `command_id` another device or client already used.
+fn in_use(command_id: &str) -> CommandResult {
+    CommandResult::err(
+        command_id,
+        "bad_request",
+        "this command_id was already used by another device",
+    )
+}
+
+/// The reason of a queued instruction rejected because an image of it is no longer kept.
+const ATTACHMENT_GONE: &str = "attachment_gone";
+
+/// How large an instruction and its previews may be together in a `message.user`, below
+/// the 256 KiB of an application message.
+const MESSAGE_WITH_PREVIEWS: usize = 192 * 1024;
+
+/// A `Read` of an attachment of the session, and of any other file in the attachments
+/// directory.
+const READ_ALLOWED: &str = "denrei: an image attached to this session";
+const READ_DENIED: &str = "denrei: this file isn't an attachment of this session";
+
+/// Allows a `Read` of `file` (resolved), the input otherwise as it was: the tool reads the
+/// file that was checked even if a link on the way changes.
+fn allow_read(reason: &str, input: &Value, file: &std::path::Path) -> Option<Value> {
+    let mut tool_input = input
+        .get("tool_input")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    if let Some(m) = tool_input.as_object_mut() {
+        m.insert("file_path".into(), json!(file.display().to_string()));
+    }
+    Some(json!({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "allow",
+        "permissionDecisionReason": reason,
+        "updatedInput": tool_input,
+    }}))
+}
+
+fn deny_tool(reason: &str) -> Option<Value> {
+    Some(json!({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "deny",
+        "permissionDecisionReason": reason,
+    }}))
+}
+
+/// The hook output for a permission decision.
+pub fn permission_output(outcome: &PermOutcome) -> Value {
+    let decision = match outcome {
+        PermOutcome::Allow {
+            updated_permissions: Some(p),
+        } => json!({"behavior": "allow", "updatedPermissions": p}),
+        PermOutcome::Allow {
+            updated_permissions: None,
+        } => json!({"behavior": "allow"}),
+        PermOutcome::Deny { message } => json!({"behavior": "deny", "message": message}),
+    };
+    json!({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": decision}})
+}
+
+/// denrei's own commands, as typed at the PC.
+/// The input field in which the hook client names the denrei command a Codex desktop-app skill
+/// link stands for.
+pub const DENREI_SKILL: &str = "denrei_skill";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DenreiCommand {
+    On,
+    Off,
+    Status,
+}
+
+fn parse_denrei_command(agent: Agent, event: &str, input: &Value) -> Option<DenreiCommand> {
+    let name = if event == "UserPromptExpansion" {
+        s_str(input, "command_name")?.to_owned()
+    } else {
+        let prompt = s_str(input, "prompt")?.trim();
+        // The Codex desktop app sends a skill as a link to its SKILL.md. The hook client
+        // checks the link against the plugin it runs from (`codex::denrei_skill`) and names the
+        // command in `denrei_skill`.
+        let link = (agent == Agent::Codex)
+            .then(|| s_str(input, DENREI_SKILL))
+            .flatten()
+            .filter(|_| codex::skill_link(prompt).is_some());
+        match link {
+            Some(name) => name.to_owned(),
+            None => {
+                let word = prompt.split_whitespace().next()?;
+                let word = word.strip_prefix('/').or_else(|| word.strip_prefix('$'))?;
+                word.to_owned()
+            }
+        }
+    };
+    match name.as_str() {
+        "denrei:on" => Some(DenreiCommand::On),
+        "denrei:off" => Some(DenreiCommand::Off),
+        "denrei:status" => Some(DenreiCommand::Status),
+        _ => None,
+    }
+}
+
+/// Whether a hook input names one of denrei's commands. Used by the hook client when the daemon
+/// can't be reached.
+pub fn is_denrei_command(agent: Agent, event: &str, input: &Value) -> bool {
+    matches!(event, "UserPromptExpansion" | "UserPromptSubmit")
+        && parse_denrei_command(agent, event, input).is_some()
+}
+
+/// How denrei's command `name` is typed in `agent`: `/denrei:on` or `$denrei:on`.
+fn spelled(agent: Agent, name: &str) -> String {
+    match agent {
+        Agent::Claude => format!("/denrei:{name}"),
+        Agent::Codex => format!("$denrei:{name}"),
+    }
+}
+
+/// Whether a Codex `PermissionRequest` input is the input of an earlier `PreToolUse`: Codex
+/// adds fields such as `description` (why it asks), so the request may carry more keys.
+fn same_tool_input(agent: Agent, requested: &Value, started: &Value) -> bool {
+    match (agent, requested, started) {
+        (Agent::Codex, Value::Object(r), Value::Object(s)) => {
+            !s.is_empty() && s.iter().all(|(k, v)| r.get(k) == Some(v))
+        }
+        _ => requested == started,
+    }
+}
+
+/// Top-level event fields that are never rewritten by masking: ids that route and correlate
+/// messages, and protocol enums (a custom pattern matching one would only get the event
+/// withheld).
+const ROUTING_KEYS: &[&str] = &[
+    "kind",
+    "s",
+    "command_id",
+    "tool_use_id",
+    "id",
+    "origin",
+    "by",
+    "state",
+    "level",
+    "code",
+    "decision",
+    "options",
+    "agent",
+    "surface",
+    "status",
+    "turn",
+    "digest",
+    "launch",
+    "session",
+];
+
+fn session_key(agent: Agent, input: &Value) -> Option<String> {
+    let id = s_str(input, "session_id").filter(|s| !s.is_empty())?;
+    Some(format!("{}:{id}", agent.as_str()))
+}
+
+/// What **Allow for this session** grants: Claude's permission suggestions, kept for the
+/// session (`destination: session`). Codex offers none.
+fn session_rules(agent: Agent, suggestions: Option<&Value>) -> Option<Value> {
+    match (agent, suggestions) {
+        (Agent::Claude, Some(Value::Array(list))) if !list.is_empty() => Some(Value::Array(
+            list.iter()
+                .map(|sug| {
+                    let mut sug = sug.clone();
+                    if let Some(o) = sug.as_object_mut() {
+                        o.insert("destination".into(), json!("session"));
+                    }
+                    sug
+                })
+                .collect(),
+        )),
+        _ => None,
+    }
+}
+
+/// Whether Codex turn id `b` is newer than `a`, when both are UUIDv7 (ordered by time).
+fn turn_newer(a: &str, b: &str) -> Option<bool> {
+    let v7 = |s: &str| {
+        s.len() == 36
+            && s.as_bytes()[14] == b'7'
+            && s.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-')
+    };
+    (v7(a) && v7(b)).then(|| b.to_ascii_lowercase() > a.to_ascii_lowercase())
+}
+
+fn prompt_id(input: &Value) -> Option<String> {
+    s_str(input, "prompt_id")
+        .or_else(|| s_str(input, "turn_id"))
+        .map(str::to_owned)
+}
+
+/// JSON pointers the hook client left out because they were too large.
+fn omitted(input: &Value) -> Vec<String> {
+    input
+        .get("denrei_omitted")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Shortens long strings inside a tool input for display.
+fn display_input(v: &Value) -> Value {
+    match v {
+        Value::String(s) if s.len() > 16 * 1024 => {
+            Value::String(format!("{}… ({} bytes)", truncate_chars(s, 4000), s.len()))
+        }
+        Value::Array(a) => Value::Array(a.iter().map(display_input).collect()),
+        Value::Object(m) => Value::Object(
+            m.iter()
+                .map(|(k, v)| (k.clone(), display_input(v)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+impl Engine {
+    pub fn new(cfg: Config, store: Store) -> anyhow::Result<Self> {
+        let redactor = Redactor::new(&cfg.redact_extra_patterns)?;
+        let (events, _) = broadcast::channel(4096);
+        let host_seq = store.max_host_seq()?;
+        let mut engine = Self {
+            cfg,
+            store,
+            redactor,
+            sessions: HashMap::new(),
+            host_seq,
+            events,
+            host_changes: tokio::sync::watch::Sender::new(0),
+            pending_events: Vec::new(),
+            outbox: Vec::new(),
+            revoked_devices: HashSet::new(),
+            device_epoch: 0,
+            answered_enrollment: None,
+            ops: Vec::new(),
+            dirty: HashSet::new(),
+            next_id: 1,
+            handled_commands: HashMap::new(),
+            hook_sandbox: None,
+            hook_bind_dir: None,
+            hook_last_prompt: None,
+            attachments: attachments::Attachments::default(),
+            attachments_dir: None,
+            attachments_dir_id: None,
+            hook_read: None,
+            hook_image: None,
+            pre_reads: std::collections::VecDeque::new(),
+            attach_token: 0,
+            hook_transcript: None,
+            hook_turn_gen: None,
+            hook_arrival: 0,
+            hook_discarded: false,
+            approval_base: None,
+            base_checked: None,
+            handed_over: VecDeque::new(),
+            rc_off_typed: HashMap::new(),
+            recovered: Vec::new(),
+            channels: notify::Channels::default(),
+            store_failed: false,
+            stopped: false,
+            host_keys: None,
+            push_changes: tokio::sync::watch::Sender::new(0),
+            live_changes: tokio::sync::watch::Sender::new(0),
+            live_withdrawals: Vec::new(),
+            launches: HashMap::new(),
+            launch_actions: Vec::new(),
+            launch_tx: None,
+            launch_reads: None,
+            command_clock: None,
+            locations: crate::launch::Locations::from_env(),
+        };
+        engine.recover()?;
+        engine.recover_enrollment()?;
+        Ok(engine)
+    }
+
+    pub fn config(&self) -> &Config {
+        &self.cfg
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<Event> {
+        self.events.subscribe()
+    }
+
+    /// Changes when host details that open channels carry change.
+    pub fn watch_host(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.host_changes.subscribe()
+    }
+
+    pub fn host_name(&self) -> &str {
+        &self.cfg.host_name
+    }
+
+    pub fn session(&self, sid: &str) -> Option<SessionSummary> {
+        self.sessions.get(sid).map(Session::summary)
+    }
+
+    pub fn summaries(&self) -> Vec<SessionSummary> {
+        let mut v: Vec<_> = self
+            .sessions
+            .values()
+            .filter(|s| s.rec.status == SessionStatus::Active)
+            .map(Session::summary)
+            .collect();
+        v.sort_by_key(|s| std::cmp::Reverse(self.sessions[&s.id].rec.last_active_at));
+        v
+    }
+
+    fn next_id(&mut self) -> u64 {
+        self.next_id += 1;
+        self.next_id
+    }
+
+    // ---------------------------------------------------------------- restart recovery
+
+    /// docs/spec/03-session-lifecycle.md#daemon-restart
+    fn recover(&mut self) -> anyhow::Result<()> {
+        for rec in self.store.load_sessions()? {
+            let mut s = Session::new(rec);
+            // Where the latest PC turn started, from the log; its last event if the log no
+            // longer says.
+            if let Some(seq) = self.store.pc_turn_start(&s.rec.id)? {
+                s.pc_turn_seq = seq;
+            }
+            self.sessions.insert(s.rec.id.clone(), s);
+        }
+        let now = now_ms();
+        for (sid, owner, sent_at) in self.store.stops()? {
+            if let Some(s) = self.sessions.get_mut(&sid) {
+                s.stops.insert(owner, vec![(sent_at, now)]);
+            }
+        }
+        let ids: Vec<String> = self.sessions.keys().cloned().collect();
+        for sid in &ids {
+            let s = self.sessions.get_mut(sid).expect("listed");
+            if s.rec.status != SessionStatus::Active {
+                continue;
+            }
+            s.rec.synced = false;
+            if s.rec.stop_requested {
+                s.rec.stop_requested = false;
+                s.rec.turn = TurnState::Stopping;
+            }
+            self.dirty.insert(sid.clone());
+            self.report_unknown_delivery(sid);
+        }
+        for a in self.store.pending_approvals()? {
+            self.ops.push(StoreOp::Approval(ApprovalRec {
+                status: "expired",
+                device_open: false,
+                ..a.clone()
+            }));
+            if self.sessions.contains_key(&a.session_id) {
+                self.emit(
+                    &a.session_id,
+                    EventBody::ApprovalResolved {
+                        n: a.seq,
+                        decision: ApprovalResolution::Expired,
+                        by: None,
+                    },
+                );
+            }
+        }
+        // Decided on a device, but the daemon stopped before the hook took it: the agent
+        // never had it.
+        for a in self.store.undelivered_approvals()? {
+            self.ops.push(StoreOp::Approval(a.clone()));
+            self.ops.push(StoreOp::Handoff {
+                session_id: a.session_id.clone(),
+                seq: a.seq,
+                open: false,
+            });
+            if self.sessions.contains_key(&a.session_id) {
+                self.emit(
+                    &a.session_id,
+                    EventBody::ApprovalResolved {
+                        n: a.seq,
+                        decision: ApprovalResolution::Expired,
+                        by: None,
+                    },
+                );
+            }
+        }
+        for p in self.store.queued_prompts()? {
+            self.ops.push(StoreOp::Prompt(PromptRec {
+                state: PromptRowState::Discarded,
+                ..p.clone()
+            }));
+            if self.sessions.contains_key(&p.session_id) {
+                self.emit(
+                    &p.session_id,
+                    EventBody::PromptState {
+                        command_id: p.command_id.clone(),
+                        state: PromptState::Discarded,
+                        reason: Some("the denrei daemon restarted".into()),
+                        position: None,
+                    },
+                );
+            }
+        }
+        for sid in &ids {
+            if let Some(s) = self.sessions.get_mut(sid)
+                && s.rec.status == SessionStatus::Active
+                && s.rec.turn == TurnState::AwaitingApproval
+            {
+                s.rec.turn = TurnState::Running;
+            }
+        }
+        self.recover_launches()?;
+        self.recover_attachments()?;
+        self.recovered = self.pending_events.clone();
+        self.commit();
+        if self.store_failed {
+            anyhow::bail!("cannot write the recovered state to the database");
+        }
+        Ok(())
+    }
+
+    // ---------------------------------------------------------------- events and persistence
+
+    fn emit(&mut self, sid: &str, body: EventBody) {
+        let seq = if sid.is_empty() {
+            self.host_seq += 1;
+            self.host_seq
+        } else {
+            let Some(s) = self.sessions.get_mut(sid) else {
+                return;
+            };
+            s.rec.last_seq += 1;
+            if matches!(
+                body,
+                EventBody::SessionConnected { .. } | EventBody::SessionDisconnected { .. }
+            ) {
+                s.conn_seq = s.rec.last_seq;
+            }
+            self.dirty.insert(sid.to_owned());
+            s.rec.last_seq
+        };
+        let mut ev = Event {
+            s: sid.to_owned(),
+            seq,
+            at: now_ms(),
+            body,
+        };
+        // `by` is an enum in session events but a device name in approval events.
+        let keep: Vec<&str> = ROUTING_KEYS
+            .iter()
+            .copied()
+            .filter(|k| !(*k == "by" && matches!(ev.body, EventBody::ApprovalResolved { .. })))
+            .collect();
+        let raw_rules = match &ev.body {
+            EventBody::ApprovalRequested { session_rules, .. } => session_rules.clone(),
+            _ => None,
+        };
+        // Images aren't masked: a pattern could match inside a preview's base64.
+        let images = match &mut ev.body {
+            EventBody::MessageUser { attachments, .. } => (std::mem::take(attachments), None),
+            EventBody::ToolFinished { image, .. } => (Vec::new(), image.take()),
+            _ => (Vec::new(), None),
+        };
+        let masked = serde_json::to_value(&ev.body).ok().and_then(|mut v| {
+            self.redactor.value_keeping(&mut v, &keep);
+            serde_json::from_value::<EventBody>(v).ok()
+        });
+        match masked {
+            Some(mut m) => {
+                if let EventBody::ApprovalRequested {
+                    input,
+                    session_rules,
+                    session_rules_partial,
+                    digest,
+                    ..
+                } = &mut m
+                {
+                    // Masking hid part of what Allow for this session adds.
+                    *session_rules_partial = *session_rules != raw_rules;
+                    *digest = Some(approval_digest(
+                        input,
+                        session_rules.as_ref(),
+                        self.approval_base.take().as_ref(),
+                    ));
+                }
+                match &mut m {
+                    EventBody::MessageUser { attachments, .. } => *attachments = images.0,
+                    EventBody::ToolFinished { image, .. } => *image = images.1,
+                    _ => {}
+                }
+                ev.body = m
+            }
+            None => {
+                // A custom pattern changed the event's structure: withhold it.
+                ev.body = EventBody::Notice {
+                    launch: None,
+                    level: NoticeLevel::Warn,
+                    code: "event.withheld".into(),
+                    text: "An event was withheld because masking changed its structure.".into(),
+                };
+            }
+        }
+        self.ops.push(StoreOp::Event(ev.clone()));
+        self.pending_events.push(ev);
+    }
+
+    /// Masks, then shortens: a cut must never hide the start of a secret from the masker.
+    fn clip(&self, text: &str, max: usize) -> String {
+        truncate_chars(&self.redactor.text(text), max)
+    }
+
+    fn masked(&self, v: &Value) -> Value {
+        let mut v = v.clone();
+        self.redactor.value(&mut v);
+        v
+    }
+
+    /// One-line summary of a tool call, from the masked input.
+    fn masked_summary(&self, tool: &str, input: &Value) -> String {
+        diff::tool_summary(tool, &self.masked(input))
+    }
+
+    pub fn redactor(&self) -> &Redactor {
+        &self.redactor
+    }
+
+    fn touch(&mut self, sid: &str) {
+        if let Some(s) = self.sessions.get_mut(sid) {
+            s.rec.last_active_at = now_ms();
+            self.dirty.insert(sid.to_owned());
+        }
+    }
+
+    /// Writes everything the current operation changed in one transaction, then publishes
+    /// its events.
+    fn commit(&mut self) {
+        if self.stopped || self.store_failed {
+            // Shutting down (another daemon may own the database now), or the database
+            // failed: nothing more is written, announced or answered.
+            self.dirty.clear();
+            self.ops.clear();
+            self.pending_events.clear();
+            self.outbox.clear();
+            self.launch_actions.clear();
+            return;
+        }
+        let dirty: Vec<String> = self.dirty.drain().collect();
+        for sid in &dirty {
+            let Some(s) = self.sessions.get(sid) else {
+                continue;
+            };
+            // last_seq in the summary changes with every event; compare without it.
+            let mut now = s.summary();
+            now.last_seq = 0;
+            let changed = s.sent_summary.as_ref() != Some(&now);
+            if changed {
+                let summary = s.summary();
+                self.emit(sid, EventBody::SessionUpdated(summary));
+                if let Some(s) = self.sessions.get_mut(sid) {
+                    s.sent_summary = Some(now);
+                }
+            }
+            if let Some(s) = self.sessions.get(sid) {
+                self.ops.push(StoreOp::Session(Box::new(s.rec.clone())));
+            }
+        }
+        self.dirty.clear();
+        let ops = std::mem::take(&mut self.ops);
+        if let Err(e) = self.store.apply(&ops) {
+            // Sticky: memory and the database now disagree until the daemon restarts.
+            // Unstored events and decisions are dropped: waiting hooks fall back to the PC.
+            tracing::error!(error = %e, "store write failed");
+            self.store_failed = true;
+            self.pending_events.clear();
+            self.outbox.clear();
+            self.launch_actions.clear();
+            return;
+        }
+        for ev in self.pending_events.drain(..) {
+            let _ = self.events.send(ev);
+        }
+        self.send_launch_actions();
+        for (tx, outcome) in self.outbox.drain(..) {
+            let _ = tx.send(outcome);
+        }
+    }
+
+    fn set_turn(&mut self, sid: &str, state: TurnState, new_turn: Option<Origin>) {
+        let Some(s) = self.sessions.get_mut(sid) else {
+            return;
+        };
+        let changed = s.rec.turn != state || new_turn.is_some();
+        if let Some(origin) = new_turn {
+            s.rec.turn_gen += 1;
+            s.rec.turn_origin = Some(origin);
+        }
+        s.rec.turn = state;
+        self.dirty.insert(sid.to_owned());
+        if changed {
+            let (gen_, origin) = (s.rec.turn_gen, s.rec.turn_origin.unwrap_or(Origin::Pc));
+            self.emit(
+                sid,
+                EventBody::TurnUpdated {
+                    state,
+                    generation: gen_,
+                    origin,
+                },
+            );
+            if new_turn == Some(Origin::Pc)
+                && let Some(s) = self.sessions.get_mut(sid)
+            {
+                s.pc_turn_seq = s.rec.last_seq;
+                self.drop_bound_replies(sid);
+            }
+        }
+    }
+
+    /// A turn started at the PC: queued replies bound to an earlier event no longer answer
+    /// what they were sent for (docs/spec/05-protocol.md#sealed-one-shot-messages).
+    fn drop_bound_replies(&mut self, sid: &str) {
+        let Some(s) = self.sessions.get_mut(sid) else {
+            return;
+        };
+        if s.bound.is_empty() {
+            return;
+        }
+        let delivering = s.waiter.as_ref().and_then(|w| w.delivering.clone());
+        let bound = std::mem::take(&mut s.bound);
+        let (dropped, kept): (Vec<PromptRec>, Vec<PromptRec>) = s.queue.drain(..).partition(|p| {
+            bound.contains(&p.command_id) && delivering.as_deref() != Some(&p.command_id)
+        });
+        s.queue = kept.into();
+        s.bound = bound
+            .into_iter()
+            .filter(|id| s.queue.iter().any(|p| &p.command_id == id))
+            .collect();
+        if dropped.is_empty() {
+            return;
+        }
+        self.dirty.insert(sid.to_owned());
+        for p in dropped {
+            self.ops.push(StoreOp::Prompt(PromptRec {
+                state: PromptRowState::Discarded,
+                ..p.clone()
+            }));
+            self.emit(
+                sid,
+                EventBody::PromptState {
+                    command_id: p.command_id,
+                    state: PromptState::Discarded,
+                    reason: Some(
+                        "a newer turn started at the PC after the message you answered".into(),
+                    ),
+                    position: None,
+                },
+            );
+        }
+    }
+
+    /// Running ⇄ AwaitingApproval from the approvals that are still pending.
+    fn refresh_turn(&mut self, sid: &str) {
+        let Some(s) = self.sessions.get(sid) else {
+            return;
+        };
+        if !s.turn_active() {
+            return;
+        }
+        let want = if s.approvals.iter().any(|a| a.n.is_some()) {
+            TurnState::AwaitingApproval
+        } else {
+            TurnState::Running
+        };
+        if want != s.rec.turn {
+            self.set_turn(sid, want, None);
+        }
+    }
+
+    fn approval_rec(sid: &str, a: &Approval, status: &'static str) -> ApprovalRec {
+        ApprovalRec {
+            session_id: sid.to_owned(),
+            seq: a.n.unwrap_or(0),
+            turn_gen: a.turn_gen,
+            tool_use_id: a.tool_use_id.clone(),
+            tool_name: a.tool.clone(),
+            input_json: a.input.to_string(),
+            suggestions: a.suggestions.as_ref().map(Value::to_string),
+            status,
+            device_open: a.device_open,
+            decided_by: None,
+            decision: None,
+            reason: None,
+            expires_at: a.wait_until,
+        }
+    }
+
+    // ---------------------------------------------------------------- shared transitions
+
+    /// An instruction acknowledged by a hook process is confirmed by any later hook (Claude
+    /// Code; Codex's are settled by `settle_sent`).
+    fn hook_seen(&mut self, sid: &str) {
+        // A hook from before the instruction's turn began confirms nothing.
+        if self.stop_from_before(sid) {
+            return;
+        }
+        if let Some(s) = self.sessions.get_mut(sid)
+            && s.rec.agent == Agent::Claude
+            && s.rec.delivery_command_id.take().is_some()
+        {
+            self.dirty.insert(sid.to_owned());
+        }
+    }
+
+    fn report_unknown_delivery(&mut self, sid: &str) {
+        let Some(s) = self.sessions.get_mut(sid) else {
+            return;
+        };
+        s.sent = None;
+        let Some(cmd) = s.rec.delivery_command_id.take() else {
+            return;
+        };
+        self.dirty.insert(sid.to_owned());
+        self.emit(
+            sid,
+            EventBody::PromptState {
+                command_id: cmd,
+                state: PromptState::Unknown,
+                reason: Some("this instruction may not have arrived; resend it if needed".into()),
+                position: None,
+            },
+        );
+    }
+
+    fn release_waiter(&mut self, sid: &str) {
+        if let Some(s) = self.sessions.get_mut(sid)
+            && let Some(w) = s.waiter.take()
+        {
+            let _ = w.tx.send(WaitSignal::Release);
+        }
+    }
+
+    fn discard_queue(&mut self, sid: &str, reason: &str) {
+        let Some(s) = self.sessions.get_mut(sid) else {
+            return;
+        };
+        let dropped: Vec<PromptRec> = s.queue.drain(..).collect();
+        s.bound.clear();
+        if let Some(w) = s.waiter.as_mut() {
+            w.delivering = None;
+        }
+        if dropped.is_empty() {
+            return;
+        }
+        self.dirty.insert(sid.to_owned());
+        for p in dropped {
+            self.ops.push(StoreOp::Prompt(PromptRec {
+                state: PromptRowState::Discarded,
+                ..p.clone()
+            }));
+            self.emit(
+                sid,
+                EventBody::PromptState {
+                    command_id: p.command_id,
+                    state: PromptState::Discarded,
+                    reason: Some(reason.to_owned()),
+                    position: None,
+                },
+            );
+        }
+    }
+
+    /// Approvals can no longer be answered from devices; the PC decides now. Held requests
+    /// go back to the terminal without ever being shown.
+    fn hand_back_approvals(&mut self, sid: &str) {
+        let Some(s) = self.sessions.get_mut(sid) else {
+            return;
+        };
+        let mut resolved = Vec::new();
+        s.approvals.retain_mut(|a| {
+            if !a.device_open {
+                return true;
+            }
+            a.device_open = false;
+            a.tx = None;
+            match a.n {
+                Some(n) => {
+                    resolved.push((n, Self::approval_rec(sid, a, "pending")));
+                    true
+                }
+                // Never shown, but the PC asks it now: a stop waits for that answer.
+                None => true,
+            }
+        });
+        for (n, rec) in resolved {
+            self.ops.push(StoreOp::Approval(rec));
+            self.emit(
+                sid,
+                EventBody::ApprovalResolved {
+                    n,
+                    decision: ApprovalResolution::HandedBack,
+                    by: None,
+                },
+            );
+        }
+    }
+
+    /// Closes every approval of the session with `decision` (expired, or decided at the PC).
+    fn close_approvals(&mut self, sid: &str, decision: ApprovalResolution) {
+        let Some(s) = self.sessions.get_mut(sid) else {
+            return;
+        };
+        let closed: Vec<Approval> = std::mem::take(&mut s.approvals);
+        for a in closed {
+            if let Some(n) = a.n {
+                // Only a request already handed back can have been answered at the PC.
+                let decision = if decision == ApprovalResolution::Pc && a.device_open {
+                    ApprovalResolution::Expired
+                } else {
+                    decision
+                };
+                let (status, by) = match decision {
+                    ApprovalResolution::Pc => ("denied", Some("pc".to_owned())),
+                    _ => ("expired", None),
+                };
+                let mut rec = Self::approval_rec(sid, &a, status);
+                rec.device_open = false;
+                rec.decided_by = by.clone();
+                self.ops.push(StoreOp::Approval(rec));
+                self.emit(sid, EventBody::ApprovalResolved { n, decision, by });
+            }
+        }
+    }
+
+    /// Shows the oldest held approval when none is open on devices.
+    fn show_next_approval(&mut self, sid: &str) {
+        let Some(s) = self.sessions.get_mut(sid) else {
+            return;
+        };
+        if s.open_approval().is_some() {
+            return;
+        }
+        let gen_ = s.rec.turn_gen;
+        let Some(idx) = s
+            .approvals
+            .iter()
+            .position(|a| a.n.is_none() && a.device_open && a.turn_gen == gen_)
+        else {
+            self.refresh_turn(sid);
+            return;
+        };
+        s.rec.approval_seq += 1;
+        let n = s.rec.approval_seq;
+        let options = match s.rec.agent {
+            Agent::Claude => vec![Decision::Allow, Decision::AllowSession, Decision::Deny],
+            Agent::Codex => vec![Decision::Allow, Decision::Deny],
+        };
+        let a = &mut s.approvals[idx];
+        a.n = Some(n);
+        let body = EventBody::ApprovalRequested {
+            n,
+            tool: a.tool.clone(),
+            summary: a.summary.clone(),
+            input: a.input.clone(),
+            diff: a.diff.clone(),
+            // Told before masking, which could alter the marker; and a diff masking changes
+            // (Codex's patch, not masked yet) hides part of what it does.
+            diff_partial: a
+                .diff
+                .as_deref()
+                .is_some_and(|d| crate::diff::is_summary(d) || self.redactor.text(d) != d),
+            command: a.command.clone(),
+            cwd: a.cwd.clone(),
+            options,
+            wait_until: a.wait_until,
+            displayable: a.displayable,
+            session_rules: session_rules(s.rec.agent, a.suggestions.as_ref()),
+            // Told as the event is masked (`emit`).
+            session_rules_partial: false,
+            digest: None,
+        };
+        let rec = Self::approval_rec(sid, a, "pending");
+        self.approval_base = a.base.as_ref().map(FileBase::digest_value);
+        self.dirty.insert(sid.to_owned());
+        self.ops.push(StoreOp::Approval(rec));
+        self.emit(sid, body);
+        self.approval_base = None;
+        // The digest of the input as devices see it, masked (computed in `emit`).
+        let digest = match self.pending_events.last().map(|e| &e.body) {
+            Some(EventBody::ApprovalRequested { digest, .. }) => digest.clone(),
+            _ => None,
+        };
+        if let Some(a) = self
+            .sessions
+            .get_mut(sid)
+            .and_then(|s| s.approvals.iter_mut().find(|a| a.n == Some(n)))
+        {
+            a.digest = digest;
+        }
+        self.refresh_turn(sid);
+    }
+
+    fn rc_off(&mut self, sid: &str, by: Origin, reason: &str) {
+        let Some(s) = self.sessions.get_mut(sid) else {
+            return;
+        };
+        if !s.rec.rc {
+            return;
+        }
+        s.rec.rc = false;
+        self.dirty.insert(sid.to_owned());
+        self.launch_rc_off(sid);
+        self.discard_queue(sid, &format!("rc was turned off ({reason})"));
+        self.release_waiter(sid);
+        self.hand_back_approvals(sid);
+        self.emit(
+            sid,
+            EventBody::SessionDisconnected {
+                by,
+                reason: reason.to_owned(),
+            },
+        );
+        // A stop that is still to be confirmed, or deferred behind a PC approval, stays.
+        if let Some(s) = self.sessions.get(sid)
+            && s.rec.turn != TurnState::Stopping
+            && !s.rec.stop_requested
+        {
+            self.set_turn(sid, TurnState::Idle, None);
+        }
+    }
+
+    /// Mirrors assistant text written to the transcript since the last read.
+    fn pull_transcript(&mut self, sid: &str, final_text: Option<&str>) {
+        let Some(s) = self.sessions.get_mut(sid) else {
+            return;
+        };
+        // Read outside the lock before the hook; one that no longer fits (another hook read
+        // meanwhile) is left for the next hook.
+        let read = match self.hook_transcript.take() {
+            Some(transcript::Reading::New {
+                path,
+                offset,
+                texts,
+                end,
+            }) if s.rec.transcript_path.as_ref() == Some(&path)
+                && s.rec.transcript_offset == offset =>
+            {
+                Some((texts, end))
+            }
+            _ => None,
+        };
+        let Some((mut texts, offset)) = read else {
+            return;
+        };
+        s.rec.transcript_offset = offset;
+        self.dirty.insert(sid.to_owned());
+        if s.on_turn {
+            return;
+        }
+        if let (Some(f), Some(last)) = (final_text, texts.last())
+            && last.trim() == f.trim()
+        {
+            texts.pop();
+        }
+        let last_final = s.last_final.clone();
+        for t in texts {
+            if last_final.as_deref().map(str::trim) == Some(t.trim()) {
+                continue;
+            }
+            self.emit(
+                sid,
+                EventBody::MessageAssistant {
+                    is_final: false,
+                    markdown: self.clip(&t, MAX_EVENT_TEXT),
+                },
+            );
+        }
+    }
+
+    // ---------------------------------------------------------------- hooks
+
+    pub fn hook(&mut self, call: HookCall) -> HookReply {
+        if self.stopped {
+            return HookReply::Done(None);
+        }
+        let reply = self.hook_inner(call);
+        self.commit();
+        // A launch confirmed but not stored isn't confirmed.
+        if self.store_failed
+            && let HookReply::Done(Some(v)) = &reply
+            && v.get(LAUNCH_CONFIRMED).is_some()
+        {
+            return HookReply::Done(block(
+                "denrei: the launch couldn't be recorded, so it was not run.",
+            ));
+        }
+        reply
+    }
+
+    fn hook_inner(&mut self, call: HookCall) -> HookReply {
+        let HookCall {
+            agent,
+            event,
+            input,
+            mut diff,
+            diff_token,
+            sandbox,
+            transcript,
+            turn_gen,
+            base,
+            arrival,
+        } = call;
+        self.hook_arrival = arrival.unwrap_or_else(next_arrival);
+        self.hook_transcript = transcript;
+        self.hook_turn_gen = turn_gen;
+        self.hook_discarded = false;
+        let Some(sid) = session_key(agent, &input) else {
+            return HookReply::Done(None);
+        };
+        // The hook itself is current (the agent waits on it), but a diff computed while the
+        // session moved on may describe a file another turn has changed: drop it.
+        if diff.is_some() && diff_token != self.diff_token(&sid) {
+            diff = None;
+        }
+        // An end handled after the session moved on (resumed meanwhile) is of the earlier run.
+        if event == "SessionEnd" && self.stop_from_before(&sid) {
+            return HookReply::Done(None);
+        }
+        if self.sessions.contains_key(&sid) {
+            self.touch(&sid);
+            // A late hook from an earlier turn reports an old mode and rollout, and an
+            // interrupt of an earlier turn is ignored before it changes anything.
+            // Input (a new turn's included) is always current.
+            let prompt = matches!(event.as_str(), "UserPromptSubmit" | "UserPromptExpansion");
+            // Codex input of an older turn, handled late, reports an old mode too.
+            let stale = (!prompt && self.is_stale_hook(&sid, &input))
+                || (prompt && self.is_older_codex_turn(&sid, &input))
+                || (event == "Interrupt" && self.is_stale_interrupt(&sid, &input))
+                || (event == "Stop"
+                    && self.stop_from_before(&sid)
+                    && !self.codex_newer_turn(&sid, &input))
+                || (!prompt && event != "SessionEnd" && self.stale_gen(&sid, &input));
+            if !stale {
+                self.check_turn_disproved(&sid, &event, &input);
+            }
+            if !stale && !prompt && event != "SessionEnd" {
+                if self.is_unseen_turn(&sid, &input) {
+                    self.unseen_turn(&sid, &input);
+                } else {
+                    self.unseen_turn_rc_off(&sid, &input);
+                }
+            }
+            if stale {
+                if event == "Interrupt" {
+                    return HookReply::Done(None);
+                }
+            } else {
+                // A current hook of a turn shows a wake's turn ran (a prompt may be blocked).
+                if !prompt {
+                    self.wake_progressed(&sid);
+                }
+                // Codex: the sandbox is read from the rollout the latest hook named.
+                if agent == Agent::Codex
+                    && let Some(s) = self.sessions.get_mut(&sid)
+                {
+                    s.rollout = s_str(&input, "transcript_path").map(str::to_owned);
+                    if sandbox.is_some() {
+                        s.sandbox = sandbox.clone();
+                    }
+                }
+                // Any current hook can be the first to report a switch to an unsafe mode, or
+                // (Codex) a sandbox that is off or can't be verified.
+                if !self.check_unsafe(&sid, &input) && event != "SessionEnd" {
+                    self.drop_unsafe_codex(&sid);
+                }
+            }
+        }
+        self.hook_sandbox = sandbox;
+        if agent == Agent::Codex
+            && !(matches!(event.as_str(), "UserPromptSubmit")
+                && self.is_older_codex_turn(&sid, &input))
+        {
+            self.settle_sent(&sid, &event, &input);
+        }
+        match event.as_str() {
+            "UserPromptExpansion" | "UserPromptSubmit" => {
+                HookReply::Done(self.on_prompt(agent, &sid, &event, &input))
+            }
+            "PreToolUse" => {
+                // Reads of denrei's attachment files: only a session's own.
+                match self.attachment_read(agent, &sid, &input) {
+                    Some(Err(())) => HookReply::Done(deny_tool(READ_DENIED)),
+                    allowed => {
+                        let out = self.on_pre_tool(&sid, &input, diff);
+                        HookReply::Done(out.or_else(|| match allowed {
+                            Some(Ok(file)) => allow_read(READ_ALLOWED, &input, &file),
+                            _ => None,
+                        }))
+                    }
+                }
+            }
+            "PostToolUse" => HookReply::Done(self.on_post_tool(&sid, &input)),
+            "PermissionRequest" => self.on_permission_request(&sid, &input, diff, base),
+            "Stop" => self.on_stop(&sid, &input),
+            "Interrupt" => {
+                self.on_interrupt(&sid, &input);
+                // A launched Codex session: what is queued now needs a wake.
+                self.maybe_wake(&sid, false);
+                HookReply::Done(None)
+            }
+            "Notification" => {
+                self.on_notification(&sid, &input);
+                HookReply::Done(None)
+            }
+            // A launch's `exec` ends its session when it exits: the thread stays, and the
+            // exit (reported by the runner) hands it over to wakes.
+            "SessionEnd" if self.exec_phase(&sid) => HookReply::Done(None),
+            "SessionEnd" => {
+                self.on_session_end(&sid);
+                HookReply::Done(None)
+            }
+            _ => HookReply::Done(None),
+        }
+    }
+
+    fn diff_token(&self, sid: &str) -> Option<DiffToken> {
+        let s = self.sessions.get(sid)?;
+        Some((s.rec.rc_epoch, s.rec.turn_gen))
+    }
+
+    /// Whether a hook wants an edit diff: only for connected sessions that aren't stopping,
+    /// so the work never delays a stop.
+    pub fn diff_gate(&self, agent: Agent, event: &str, input: &Value) -> Option<DiffToken> {
+        if !matches!(event, "PreToolUse" | "PermissionRequest") {
+            return None;
+        }
+        if !matches!(
+            s_str(input, "tool_name"),
+            Some("Write" | "Edit" | "MultiEdit")
+        ) {
+            return None;
+        }
+        let sid = session_key(agent, input)?;
+        let s = self.sessions.get(&sid)?;
+        if !self.rc_is_on(&sid) || s.rec.turn == TurnState::Stopping || s.rec.stop_requested {
+            return None;
+        }
+        self.diff_token(&sid)
+    }
+
+    /// Whether a hook is a permission request for a file edit of a session under remote
+    /// control, so the state of its files is read for it (`HookCall::base`).
+    pub fn base_wanted(&self, agent: Agent, event: &str, input: &Value) -> bool {
+        event == "PermissionRequest"
+            && crate::diff::edits_files(s_str(input, "tool_name").unwrap_or_default())
+            && session_key(agent, input).is_some_and(|sid| self.rc_is_on(&sid))
+    }
+
+    fn rc_is_on(&self, sid: &str) -> bool {
+        self.sessions
+            .get(sid)
+            .is_some_and(|s| s.rec.rc && s.rec.status == SessionStatus::Active)
+    }
+
+    fn is_unsafe(&self, input: &Value) -> bool {
+        !self.cfg.allow_unsafe_modes && s_str(input, "permission_mode") == Some("bypassPermissions")
+    }
+
+    /// After rc on, an unsafe permission mode turns rc off. Returns true when it did.
+    fn check_unsafe(&mut self, sid: &str, input: &Value) -> bool {
+        if self.rc_is_on(sid) && self.is_unsafe(input) {
+            let what = match self.sessions[sid].rec.agent {
+                Agent::Claude => "switched to bypassPermissions",
+                Agent::Codex => "switched to never asking for approval",
+            };
+            self.turn_off_unsafe(sid, what);
+            return true;
+        }
+        false
+    }
+
+    fn turn_off_unsafe(&mut self, sid: &str, what: &str) {
+        self.emit(
+            sid,
+            EventBody::Notice {
+                launch: None,
+                level: NoticeLevel::Warn,
+                code: "session.unsafe_mode".into(),
+                text: format!("The session {what}, so rc was turned off."),
+            },
+        );
+        self.rc_off(sid, Origin::Pc, "unsafe permission mode");
+    }
+
+    /// Codex: the rollout to read the sandbox from before acting for a session that is rc
+    /// on, for the caller to read off the lock and hand to `hook` (as `HookCall::sandbox`).
+    /// For other hooks, only `UserPromptSubmit` (it may be `$denrei:on`) needs one.
+    pub fn sandbox_wanted(&self, agent: Agent, event: &str, input: &Value) -> Option<String> {
+        if agent != Agent::Codex || self.cfg.allow_unsafe_modes {
+            return None;
+        }
+        let sid = session_key(agent, input)?;
+        if !self.rc_is_on(&sid) && event != "UserPromptSubmit" {
+            return None;
+        }
+        s_str(input, "transcript_path").map(str::to_owned)
+    }
+
+    /// The transcript read a hook needs, for the caller to do off the lock and hand to
+    /// `hook` (as `HookCall::transcript`): what `denrei on` shows, or the text a connected
+    /// session appended since the last read.
+    /// The session's turn generation as a hook arrives (`HookCall::turn_gen`).
+    /// The generation a hook arrived in. For a `SessionEnd` of a session not known then,
+    /// `NO_SESSION_GEN`: a session attached meanwhile is not the one it ends.
+    pub fn hook_turn_gen_for(&self, agent: Agent, event: &str, input: &Value) -> Option<i64> {
+        self.hook_turn_gen(agent, input)
+            .or_else(|| (event == "SessionEnd").then_some(NO_SESSION_GEN))
+    }
+
+    pub fn hook_turn_gen(&self, agent: Agent, input: &Value) -> Option<i64> {
+        let sid = session_key(agent, input)?;
+        self.sessions.get(&sid).map(|s| s.rec.turn_gen)
+    }
+
+    /// Claude, after a restart: a Stop of a session whose launch check turn may still run
+    /// names no turn. The transcript to read its last prompt from, to tell whether it is
+    /// that turn's.
+    pub fn last_prompt_wanted(&self, agent: Agent, event: &str, input: &Value) -> Option<String> {
+        if agent != Agent::Claude || event != "Stop" {
+            return None;
+        }
+        let s = self.sessions.get(&session_key(agent, input)?)?;
+        (s.rec.check_turn && !s.rec.synced)
+            .then(|| s_str(input, "transcript_path").map(str::to_owned))
+            .flatten()
+    }
+
+    /// Hands over what `last_prompt_wanted` asked to read, for the next hook.
+    pub fn set_hook_last_prompt(&mut self, prompt: Option<String>) {
+        self.hook_last_prompt = prompt;
+    }
+
+    /// A current hook of session `sid` that shows a turn other than its launch's check
+    /// turn ends that: an unmarked prompt, or (Codex) another turn's id. Its turn is then
+    /// mirrored as usual.
+    fn check_turn_disproved(&mut self, sid: &str, event: &str, input: &Value) {
+        let Some(s) = self.sessions.get_mut(sid) else {
+            return;
+        };
+        if !s.rec.check_turn {
+            return;
+        }
+        let unmarked = event == "UserPromptSubmit"
+            && crate::launch::marker(s_str(input, "prompt").unwrap_or("")).is_none();
+        let other = s.rec.agent == Agent::Codex
+            && prompt_id(input).is_some_and(|id| Some(&id) != s.rec.turn_prompt_id.as_ref());
+        if unmarked || other {
+            tracing::debug!(sid, "a launch's check turn is over");
+            s.rec.check_turn = false;
+            s.on_turn = false;
+            self.dirty.insert(sid.to_owned());
+        }
+    }
+
+    pub fn transcript_wanted(
+        &self,
+        agent: Agent,
+        event: &str,
+        input: &Value,
+    ) -> Option<transcript::Want> {
+        if parse_denrei_command(agent, event, input) == Some(DenreiCommand::On) {
+            let path = s_str(input, "transcript_path")?.to_owned();
+            return Some(transcript::Want::Start { path });
+        }
+        let sid = session_key(agent, input)?;
+        let s = self.sessions.get(&sid)?;
+        if !self.rc_is_on(&sid) {
+            return None;
+        }
+        Some(transcript::Want::New {
+            path: s.rec.transcript_path.clone()?,
+            offset: s.rec.transcript_offset,
+        })
+    }
+
+    /// Codex: the rollout to read again right before an instruction or an allow is handed
+    /// over (see `note_sandbox`).
+    pub fn sandbox_recheck(&self, sid: &str) -> Option<String> {
+        let s = self.sessions.get(sid)?;
+        if s.rec.agent != Agent::Codex || self.cfg.allow_unsafe_modes || !self.rc_is_on(sid) {
+            return None;
+        }
+        s.rollout.clone()
+    }
+
+    /// Whether the `Stop` hook waiting as `waiter` still waits (a reading taken for it is of
+    /// the current turn).
+    pub fn waiter_current(&self, sid: &str, waiter: u64) -> bool {
+        self.sessions
+            .get(sid)
+            .and_then(|s| s.waiter.as_ref())
+            .is_some_and(|w| w.id == waiter)
+    }
+
+    /// Codex: records a sandbox read off the lock from the session's current rollout.
+    pub fn note_sandbox(&mut self, sid: &str, reading: SandboxReading) {
+        if let Some(s) = self.sessions.get_mut(sid)
+            && s.rollout.as_deref() == Some(reading.0.as_str())
+        {
+            s.sandbox = Some(reading);
+        }
+    }
+
+    /// Codex: whether the session at `rollout`, with the sandbox last read, may be controlled
+    /// remotely. Fails closed: no rollout (an `--ephemeral` session), one that can't be read,
+    /// or one with no sandbox settings counts like no sandbox.
+    fn codex_verdict(
+        &self,
+        agent: Agent,
+        sid: &str,
+        rollout: Option<&str>,
+        reading: Option<&SandboxReading>,
+    ) -> Result<(), Unsafe> {
+        if agent != Agent::Codex || self.cfg.allow_unsafe_modes {
+            return Ok(());
+        }
+        let unverified = |why: &str| {
+            tracing::warn!(
+                sid,
+                code = "codex.sandbox_unknown",
+                why,
+                "the sandbox can't be verified"
+            );
+            Err(Unsafe::Unverified)
+        };
+        let Some(path) = rollout else {
+            return unverified("the session has no rollout");
+        };
+        match reading.filter(|(p, _)| p == path).map(|(_, sb)| sb) {
+            None => unverified("the rollout wasn't read"),
+            Some(codex::Sandbox::Unknown(why)) => unverified(why),
+            Some(codex::Sandbox::Unsafe(why)) => Err(Unsafe::Unsandboxed(why.clone())),
+            Some(codex::Sandbox::Safe) => Ok(()),
+        }
+    }
+
+    /// Codex: turns rc off for a connected session whose sandbox is off or can't be
+    /// verified, from the sandbox last read. Returns true when it did.
+    fn drop_unsafe_codex(&mut self, sid: &str) -> bool {
+        let Some(s) = self.sessions.get(sid) else {
+            return false;
+        };
+        if !self.rc_is_on(sid) {
+            return false;
+        }
+        let verdict =
+            self.codex_verdict(s.rec.agent, sid, s.rollout.as_deref(), s.sandbox.as_ref());
+        match verdict {
+            Ok(()) => false,
+            Err(Unsafe::Unsandboxed(why)) => {
+                self.turn_off_unsafe(sid, &why);
+                true
+            }
+            Err(Unsafe::Unverified) => {
+                self.turn_off_unsafe(sid, "can no longer be verified to run in a sandbox");
+                true
+            }
+        }
+    }
+
+    /// Codex: the rollout to read right before a device's allow reaches the hook waiting
+    /// with `key`, or `None` when no allow awaits that check (`finish_allow`).
+    pub fn allow_gate(&self, sid: &str, key: u64) -> Option<Option<String>> {
+        let s = self.sessions.get(sid)?;
+        s.allowing
+            .iter()
+            .any(|a| a.key == key)
+            .then(|| s.rollout.clone())
+    }
+
+    /// Codex: the final check of a device's allow, with the sandbox just read from the
+    /// rollout `allow_gate` named. The allow goes to the hook only while rc is still on from
+    /// the same `rc on`, its turn is current and not stopping, the reading is of the
+    /// session's current rollout and shows a sandbox, and it is recorded; then it is shown
+    /// as decided. A stopping turn gets a denial. Otherwise the request is handed back to
+    /// the PC (and rc turned off if the sandbox is off or can't be verified).
+    pub fn finish_allow(
+        &mut self,
+        sid: &str,
+        key: u64,
+        reading: Option<SandboxReading>,
+        deadline: Instant,
+    ) -> AllowCheck {
+        let Some(s) = self.sessions.get_mut(sid) else {
+            return AllowCheck::HandBack;
+        };
+        let Some(pos) = s.allowing.iter().position(|a| a.key == key) else {
+            return AllowCheck::HandBack;
+        };
+        let a = s.allowing.remove(pos);
+        let stopping = s.rec.turn == TurnState::Stopping || s.rec.stop_requested;
+        // An interrupt ends the turn without a new generation.
+        let same_turn = s.rec.turn_gen == a.turn_gen && s.rec.turn != TurnState::Idle;
+        let fresh = reading
+            .as_ref()
+            .is_some_and(|(p, _)| s.rollout.as_ref() == Some(p));
+        let current = self.rc_is_on(sid) && self.sessions[sid].rec.rc_epoch == a.rc_epoch;
+        // A stop is of the current turn: a request of an earlier one goes back to the PC.
+        let check = if !current || !same_turn {
+            AllowCheck::HandBack
+        } else if stopping {
+            AllowCheck::Deny(STOP_REASON.into())
+        } else if Instant::now() >= deadline || !fresh {
+            // The hook's wait ended during the read (a stop above still denies), or the
+            // session moved on during it: what was read can't vouch for it.
+            AllowCheck::HandBack
+        } else {
+            self.note_sandbox(sid, reading.expect("fresh"));
+            if self.drop_unsafe_codex(sid) {
+                AllowCheck::HandBack
+            } else {
+                AllowCheck::Allow
+            }
+        };
+        match &check {
+            AllowCheck::Allow => {
+                self.ops.push(StoreOp::Approval(a.rec.clone()));
+                self.handing_over(key, a.n, a.rec);
+                self.emit(
+                    sid,
+                    EventBody::ApprovalResolved {
+                        n: a.n,
+                        decision: a.resolution,
+                        by: Some(a.by),
+                    },
+                );
+            }
+            AllowCheck::Deny(_) => {
+                // Denied by the stop, not by the device that allowed it.
+                let rec = ApprovalRec {
+                    status: "denied",
+                    decided_by: None,
+                    decision: Some("deny".into()),
+                    reason: None,
+                    ..a.rec
+                };
+                self.ops.push(StoreOp::Approval(rec.clone()));
+                self.handing_over(key, a.n, rec);
+                self.emit(
+                    sid,
+                    EventBody::ApprovalResolved {
+                        n: a.n,
+                        decision: ApprovalResolution::Deny,
+                        by: None,
+                    },
+                );
+            }
+            AllowCheck::HandBack => self.hand_back_allow(sid, a),
+        }
+        // Written to SQLite under the engine lock, by design: the daemon is the database's
+        // only writer (WAL), so CLI reads don't block it, and the allow must be on disk
+        // before it reaches the agent.
+        self.commit();
+        if self.store_failed || self.stopped {
+            // Not recorded: it must not reach the agent.
+            return AllowCheck::HandBack;
+        }
+        check
+    }
+
+    /// An allow that didn't reach the hook: the PC decides.
+    fn hand_back_allow(&mut self, sid: &str, a: Allowing) {
+        // Kept in the store as over for devices: nothing in memory follows it any more,
+        // so a pending row would only pile up for a restart to expire.
+        let rec = ApprovalRec {
+            status: "expired",
+            decided_by: None,
+            decision: None,
+            reason: None,
+            ..a.rec
+        };
+        self.ops.push(StoreOp::Approval(rec));
+        self.emit(
+            sid,
+            EventBody::ApprovalResolved {
+                n: a.n,
+                decision: ApprovalResolution::HandedBack,
+                by: None,
+            },
+        );
+    }
+
+    /// The first hook after an unsynced period tells the daemon what the agent is doing.
+    fn resync_running(&mut self, sid: &str, input: &Value) {
+        // A hook of an earlier turn tells nothing about the current one.
+        if self.is_stale_hook(sid, input) || self.stale_gen(sid, input) {
+            return;
+        }
+        let Some(s) = self.sessions.get_mut(sid) else {
+            return;
+        };
+        // Codex names the turn in every hook; Claude Code only when a prompt is submitted.
+        let seen = match s.rec.agent {
+            Agent::Codex => prompt_id(input),
+            Agent::Claude => None,
+        };
+        if s.rec.synced {
+            // A late hook of the Codex turn that already ended starts nothing.
+            if s.rec.turn == TurnState::Idle && (seen.is_none() || seen != s.rec.turn_prompt_id) {
+                // A turn we didn't see start (for example input queued at the PC during a wait).
+                // The wait is over: an instruction offered to it and not yet acknowledged
+                // stays queued, unless it answered an earlier event (`drop_bound_replies`).
+                s.rec.turn_prompt_id = seen;
+                self.release_waiter(sid);
+                self.set_turn(sid, TurnState::Running, Some(Origin::Pc));
+            }
+            return;
+        }
+        s.rec.synced = true;
+        self.dirty.insert(sid.to_owned());
+        // Codex naming the turn last seen: the same turn goes on (its generation, state
+        // and start stay); a turn that already ended sends no more hooks.
+        if seen.is_some() && seen == s.rec.turn_prompt_id {
+            if s.rec.turn == TurnState::Idle {
+                return;
+            }
+            let state = s.rec.turn;
+            self.set_turn(sid, state, None);
+            return;
+        }
+        let other_turn = seen.is_some();
+        s.rec.turn_prompt_id = seen;
+        // A stop asked for an earlier turn is not this one's.
+        let state = if s.rec.turn == TurnState::Stopping && !other_turn {
+            TurnState::Stopping
+        } else {
+            if other_turn {
+                s.rec.stop_requested = false;
+            }
+            TurnState::Running
+        };
+        self.set_turn(sid, state, Some(Origin::Pc));
+    }
+
+    /// A `Stop` or `PermissionRequest` from a PC turn other than the current one: the user
+    /// already started a newer turn, so it must not end or block that one.
+    fn is_stale_hook(&self, sid: &str, input: &Value) -> bool {
+        let (Some(s), Some(pid)) = (self.sessions.get(sid), prompt_id(input)) else {
+            return false;
+        };
+        // A hook of a turn an interrupt already ended (handled late) ends or opens nothing.
+        let stale = s.interrupted.as_ref() == Some(&pid)
+            || s.rec.turn_prompt_id.as_ref().is_some_and(|cur| {
+                *cur != pid
+                    && match turn_newer(cur, &pid) {
+                        // Codex turn ids tell which turn is older, after a restart too.
+                        Some(newer) => !newer,
+                        None => {
+                            s.rec.synced
+                                && s.rec.turn_origin == Some(Origin::Pc)
+                                && s.rec.turn != TurnState::Idle
+                        }
+                    }
+            });
+        if stale {
+            tracing::debug!(sid, "ignored a hook from an earlier turn");
+        }
+        stale
+    }
+
+    /// A hook that arrived in an earlier turn generation than the current one: of an
+    /// earlier turn, unless it names the current Codex turn (which a device continued).
+    fn stale_gen(&self, sid: &str, input: &Value) -> bool {
+        self.stop_from_before(sid)
+            && !self.codex_newer_turn(sid, input)
+            && !self.sessions.get(sid).is_some_and(|s| {
+                s.rec.agent == Agent::Codex
+                    && prompt_id(input).is_some()
+                    && prompt_id(input) == s.rec.turn_prompt_id
+            })
+    }
+
+    /// A Codex hook naming a turn newer than the current one (UUIDv7 order): current,
+    /// whatever generation it arrived in.
+    fn codex_newer_turn(&self, sid: &str, input: &Value) -> bool {
+        let (Some(s), Some(pid)) = (self.sessions.get(sid), prompt_id(input)) else {
+            return false;
+        };
+        s.rec.agent == Agent::Codex
+            && s.rec
+                .turn_prompt_id
+                .as_ref()
+                .is_some_and(|cur| turn_newer(cur, &pid) == Some(true))
+    }
+
+    /// Codex input of a turn older than the current one (its hook was handled late): it
+    /// starts nothing and settles nothing.
+    fn is_older_codex_turn(&self, sid: &str, input: &Value) -> bool {
+        let (Some(s), Some(pid)) = (self.sessions.get(sid), prompt_id(input)) else {
+            return false;
+        };
+        s.rec.agent == Agent::Codex
+            && (s.interrupted.as_ref() == Some(&pid)
+                || s.rec
+                    .turn_prompt_id
+                    .as_ref()
+                    .is_some_and(|cur| *cur != pid && turn_newer(cur, &pid) == Some(false)))
+    }
+
+    /// A `Stop` handled after a newer turn began (it waited on the transcript read): it ends
+    /// an earlier turn, and must not end or wait in the newer one.
+    fn stop_from_before(&self, sid: &str) -> bool {
+        self.hook_turn_gen
+            .is_some_and(|g| self.sessions.get(sid).is_some_and(|s| s.rec.turn_gen != g))
+    }
+
+    /// Codex names the turn in every hook. A current hook (not stale) naming another turn
+    /// than the one last seen belongs to a turn that started at the PC unseen (its input's
+    /// hook was missed, or came while the daemon was down): what the earlier turn left,
+    /// a stop asked for it included, is over before the hook is handled.
+    fn is_unseen_turn(&self, sid: &str, input: &Value) -> bool {
+        let Some(s) = self.sessions.get(sid) else {
+            return false;
+        };
+        s.rec.agent == Agent::Codex
+            && self.rc_is_on(sid)
+            && matches!(
+                (prompt_id(input), s.rec.turn_prompt_id.as_ref()),
+                (Some(pid), Some(cur)) if pid != *cur
+            )
+    }
+
+    /// A turn started at the PC that no input hook showed: as `on_prompt` does for a new
+    /// turn, the previous one is over.
+    fn unseen_turn(&mut self, sid: &str, input: &Value) {
+        tracing::debug!(sid, "a turn started at the PC unseen");
+        self.release_waiter(sid);
+        self.report_unknown_delivery(sid);
+        self.close_approvals(sid, ApprovalResolution::Pc);
+        let Some(s) = self.sessions.get_mut(sid) else {
+            return;
+        };
+        s.inflight.clear();
+        s.on_turn = false;
+        s.rec.check_turn = false;
+        s.rec.stop_requested = false;
+        s.rec.turn_prompt_id = prompt_id(input);
+        self.set_turn(sid, TurnState::Running, Some(Origin::Pc));
+        // The hook being handled belongs to the turn it just started.
+        if let Some(s) = self.sessions.get(sid) {
+            self.hook_turn_gen = Some(s.rec.turn_gen);
+        }
+    }
+
+    /// As `unseen_turn`, for a session with rc off: only what the earlier turn left, a
+    /// stop asked for it above all, is over. Its turns aren't followed otherwise.
+    fn unseen_turn_rc_off(&mut self, sid: &str, input: &Value) {
+        let Some(s) = self.sessions.get(sid) else {
+            return;
+        };
+        let pid = prompt_id(input);
+        if s.rec.agent != Agent::Codex
+            || self.rc_is_on(sid)
+            || pid.is_none()
+            || pid == s.rec.turn_prompt_id
+        {
+            return;
+        }
+        let leftover = s.rec.stop_requested || s.rec.turn == TurnState::Stopping;
+        let s = self.sessions.get_mut(sid).expect("checked");
+        s.rec.turn_prompt_id = pid;
+        s.rec.stop_requested = false;
+        self.dirty.insert(sid.to_owned());
+        if leftover {
+            tracing::debug!(sid, "a turn started at the PC unseen ended a stop");
+            self.close_approvals(sid, ApprovalResolution::Pc);
+            self.set_turn(sid, TurnState::Idle, None);
+        }
+    }
+
+    fn on_prompt(&mut self, agent: Agent, sid: &str, event: &str, input: &Value) -> Option<Value> {
+        // denrei's own prompts: a launch's first prompt, or a Codex wake.
+        if event == "UserPromptSubmit"
+            && let Some(marker) = crate::launch::marker(s_str(input, "prompt").unwrap_or(""))
+        {
+            return self.on_marked(agent, sid, input, marker);
+        }
+        let pid = prompt_id(input);
+        // Claude sends a command twice (`UserPromptExpansion`, then `UserPromptSubmit`) with
+        // one `prompt_id`. Codex has one hook per input, and more input for a running turn
+        // keeps its `turn_id`.
+        let dedup = if agent == Agent::Claude {
+            pid.clone()
+        } else {
+            None
+        };
+        // Input of an older Codex turn handled late, a denrei command included: what came
+        // after it stands.
+        if self.is_older_codex_turn(sid, input) {
+            tracing::debug!(sid, "ignored input of an earlier turn");
+            return None;
+        }
+        if let Some(cmd) = parse_denrei_command(agent, event, input) {
+            if dedup.is_some() && self.handled_commands.get(sid) == dedup.as_ref() {
+                return None;
+            }
+            if let Some(p) = &dedup {
+                self.handled_commands.insert(sid.to_owned(), p.clone());
+            }
+            // Hooks of commands typed one after the other can be handled out of order (an
+            // rc on reads the sandbox first): an rc on typed before the latest rc off, or
+            // that can't be told to be after it, leaves rc off.
+            // An rc off of a session not known yet counts too: its first rc on may still be
+            // under way.
+            let stamp = (pid.clone(), self.hook_arrival);
+            match cmd {
+                DenreiCommand::Off => {
+                    if self.rc_off_typed.len() >= 1024 {
+                        let known = &self.sessions;
+                        self.rc_off_typed.retain(|k, _| known.contains_key(k));
+                    }
+                    let newer = self
+                        .rc_off_typed
+                        .get(sid)
+                        .is_none_or(|o| typed_after(o, &stamp));
+                    if newer {
+                        self.rc_off_typed.insert(sid.to_owned(), stamp);
+                    }
+                }
+                DenreiCommand::On => {
+                    if self
+                        .rc_off_typed
+                        .get(sid)
+                        .is_some_and(|o| !typed_after(o, &stamp))
+                    {
+                        tracing::info!(sid, "ignored an rc on typed before an rc off");
+                        return block(format!(
+                            "denrei: still off: {} was typed after this.",
+                            spelled(agent, "off")
+                        ));
+                    }
+                }
+                DenreiCommand::Status => {}
+            }
+            return match cmd {
+                DenreiCommand::On => self.cmd_on(agent, sid, event, input),
+                DenreiCommand::Off => self.cmd_off(sid),
+                DenreiCommand::Status => block(self.status_line(agent, sid)),
+            };
+        }
+        if event == "UserPromptExpansion" {
+            return None;
+        }
+        if dedup.is_some() && self.handled_commands.get(sid) == dedup.as_ref() {
+            return None;
+        }
+        let turn = self.sessions.get(sid)?.rec.turn;
+        let prompt = s_str(input, "prompt").unwrap_or("").to_owned();
+        let is_user = s_str(input, "source").is_none_or(|src| src == "user")
+            && !prompt.trim_start().starts_with("<task-notification>");
+        if !self.rc_is_on(sid) {
+            // New input at the PC confirms a stop that was still pending.
+            if turn == TurnState::Stopping {
+                self.set_turn(sid, TurnState::Idle, None);
+            }
+            let s = self.sessions.get_mut(sid)?;
+            let new_turn = pid.is_none() || pid != s.rec.turn_prompt_id;
+            if is_user && new_turn {
+                s.rec.check_turn = false;
+            }
+            let leftover = s.rec.stop_requested || !s.approvals.is_empty();
+            if is_user && leftover && new_turn {
+                // A new turn: what the previous one left (a deferred stop, requests answered
+                // at the PC) no longer applies to it.
+                s.rec.stop_requested = false;
+                s.inflight.clear();
+                self.dirty.insert(sid.to_owned());
+                self.close_approvals(sid, ApprovalResolution::Pc);
+            }
+            return None;
+        }
+        if self.check_unsafe(sid, input) {
+            return None;
+        }
+        if !is_user {
+            // Background notifications are not the user taking over.
+            return None;
+        }
+        let s = &self.sessions[sid];
+        // Codex names the turn, so more input for it is known after a restart too.
+        let same_turn = (s.rec.synced || s.rec.agent == Agent::Codex)
+            && s.turn_active()
+            && pid.is_some()
+            && pid == s.rec.turn_prompt_id;
+        if same_turn && !self.sessions[sid].rec.synced {
+            let s = self.sessions.get_mut(sid).expect("checked");
+            s.rec.synced = true;
+            self.dirty.insert(sid.to_owned());
+        }
+        if !same_turn && self.drop_unsafe_codex(sid) {
+            return None;
+        }
+        if !same_turn {
+            // A new turn at the PC ends the previous one.
+            self.release_waiter(sid);
+            self.report_unknown_delivery(sid);
+            self.close_approvals(sid, ApprovalResolution::Pc);
+            let s = self.sessions.get_mut(sid).expect("checked");
+            s.inflight.clear();
+            s.on_turn = false;
+            s.rec.check_turn = false;
+            s.rec.stop_requested = false;
+            s.rec.synced = true;
+            s.rec.turn_prompt_id = pid;
+            self.set_turn(sid, TurnState::Running, Some(Origin::Pc));
+        }
+        self.pull_transcript(sid, None);
+        if !prompt.trim().is_empty() {
+            let text = self.clip(&prompt, MAX_EVENT_TEXT);
+            self.emit(
+                sid,
+                EventBody::MessageUser {
+                    origin: Origin::Pc,
+                    device: None,
+                    text,
+                    attachments: Vec::new(),
+                },
+            );
+        }
+        None
+    }
+
+    fn cmd_on(&mut self, agent: Agent, sid: &str, event: &str, input: &Value) -> Option<Value> {
+        if self.is_unsafe(input) {
+            let what = match agent {
+                Agent::Claude => "bypasses permission prompts (bypassPermissions)",
+                Agent::Codex => "never asks for approval (approval_policy = \"never\")",
+            };
+            return block(format!(
+                "denrei: not turned on. This session {what}, so it can't be controlled remotely. \
+                 Set attach.allow_unsafe_modes = true to allow it."
+            ));
+        }
+        let reading = self.hook_sandbox.clone();
+        match self.codex_verdict(
+            agent,
+            sid,
+            s_str(input, "transcript_path"),
+            reading.as_ref(),
+        ) {
+            Ok(()) => {}
+            Err(Unsafe::Unsandboxed(why)) => {
+                return block(format!(
+                    "denrei: not turned on. This session {why}, so it can't be controlled remotely. \
+                     Set attach.allow_unsafe_modes = true to allow it."
+                ));
+            }
+            Err(Unsafe::Unverified) => {
+                return block(
+                    "denrei: denrei can't verify this Codex session's sandbox (for example an \
+                     --ephemeral session), so remote control stays off.",
+                );
+            }
+        }
+        let was_on = self.connect(agent, sid, input, reading, Origin::Pc, Surface::Terminal);
+        let devices = match self.channel_count() {
+            0 => "No device is connected right now; instructions sent later will still reach this session.".to_owned(),
+            1 => "1 device is connected.".to_owned(),
+            n => format!("{n} devices are connected."),
+        };
+        let again = if was_on {
+            " (it was already on; reconnected)"
+        } else {
+            ""
+        };
+        let off = spelled(agent, "off");
+        let context = format!(
+            "denrei: remote control is now ON for this session{again}. {devices} \
+             For this reply only: answer with exactly one short line confirming that remote control is on, \
+             followed by \"To disconnect, press Esc to leave the wait, then {off}.\" Do not use any tools. \
+             Do not mention remote control in later replies."
+        );
+        Some(json!({"hookSpecificOutput": {"hookEventName": event, "additionalContext": context}}))
+    }
+
+    /// Connects session `sid` from its current hook, as `on` at the PC (`by: Pc`) or a
+    /// launch's binding (`by: Device`): a new epoch, synced, a turn running from `by` that
+    /// isn't mirrored. Creates the session if it is new. Returns whether rc was already on.
+    fn connect(
+        &mut self,
+        agent: Agent,
+        sid: &str,
+        input: &Value,
+        reading: Option<SandboxReading>,
+        by: Origin,
+        surface: Surface,
+    ) -> bool {
+        let now = now_ms();
+        // A new rc epoch: a wake asked for in an earlier one no longer applies, and a session
+        // turned on at the PC isn't waiting for a launch's confirmation.
+        self.launch_rc_off(sid);
+        if let Some(s) = self.sessions.get_mut(sid) {
+            s.provisional = false;
+        }
+        let cwd = s_str(input, "cwd").unwrap_or("").to_owned();
+        let transcript_path = s_str(input, "transcript_path").map(str::to_owned);
+        let first = !self.sessions.contains_key(sid);
+        if first {
+            // Above every epoch, generation and approval number a purged session had, so
+            // nothing a device kept for one of them (a notification) matches this session.
+            let floor = self.store.session_floor().unwrap_or_else(|e| {
+                tracing::warn!(error = %e, "reading the session floor failed");
+                0
+            });
+            let agent_session_id = sid
+                .split_once(':')
+                .map(|(_, id)| id.to_owned())
+                .unwrap_or_default();
+            let rec = SessionRec {
+                id: sid.to_owned(),
+                agent,
+                agent_session_id,
+                cwd: cwd.clone(),
+                label: None,
+                surface,
+                status: SessionStatus::Active,
+                rc: false,
+                rc_epoch: floor,
+                rc_epoch_at: now,
+                synced: true,
+                turn: TurnState::Idle,
+                turn_gen: floor,
+                turn_origin: None,
+                turn_prompt_id: None,
+                delivery_command_id: None,
+                stop_requested: false,
+                approval_seq: floor,
+                created_by: by,
+                created_at: now,
+                last_active_at: now,
+                closed_at: None,
+                last_seq: 0,
+                transcript_path: None,
+                transcript_offset: 0,
+                check_turn: false,
+            };
+            self.sessions.insert(sid.to_owned(), Session::new(rec));
+        }
+        // rc on again: the previous turn is over, and so is the previous epoch's queue.
+        self.report_unknown_delivery(sid);
+        self.release_waiter(sid);
+        self.discard_queue(sid, "the session was reconnected");
+        self.close_approvals(sid, ApprovalResolution::Expired);
+        let s = self.sessions.get_mut(sid).expect("inserted");
+        let was_on = s.rec.rc;
+        s.rec.status = SessionStatus::Active;
+        s.rec.closed_at = None;
+        if !cwd.is_empty() {
+            s.rec.cwd = cwd;
+        }
+        s.rec.rc = true;
+        s.rec.rc_epoch += 1;
+        s.rec.rc_epoch_at = now;
+        s.rec.synced = true;
+        s.rec.stop_requested = false;
+        s.rec.turn_prompt_id = prompt_id(input);
+        s.rec.last_active_at = now;
+        s.inflight.clear();
+        s.on_turn = true;
+        s.rec.check_turn = false;
+        // Read outside the lock before the hook. Without that read, mirroring starts from
+        // the end of the transcript as the next hook finds it.
+        let (last_prompt, last_reply, offset) = match self.hook_transcript.take() {
+            Some(transcript::Reading::Start {
+                path,
+                prompt,
+                reply,
+                len,
+            }) if transcript_path.as_ref() == Some(&path) => (prompt, reply, len),
+            _ => (None, None, transcript::FROM_THE_END),
+        };
+        // A launch's check isn't context to show.
+        let (last_prompt, last_reply) = match last_prompt {
+            Some(p) if crate::launch::is_marked(&p) => (None, None),
+            p => (p, last_reply),
+        };
+        let s = self.sessions.get_mut(sid).expect("checked");
+        s.rec.transcript_offset = offset;
+        s.rollout = transcript_path.clone();
+        s.sandbox = reading;
+        s.rec.transcript_path = transcript_path;
+        self.dirty.insert(sid.to_owned());
+        self.emit(
+            sid,
+            EventBody::SessionConnected {
+                by,
+                last_prompt: last_prompt.map(|t| self.clip(&t, MAX_CONTEXT_TEXT)),
+                last_reply: last_reply.map(|t| self.clip(&t, MAX_CONTEXT_TEXT)),
+            },
+        );
+        self.set_turn(sid, TurnState::Running, Some(by));
+        was_on
+    }
+
+    fn cmd_off(&mut self, sid: &str) -> Option<Value> {
+        if !self.rc_is_on(sid) {
+            return block("denrei: this session is not connected.");
+        }
+        self.rc_off(sid, Origin::Pc, "turned off at the PC");
+        block("denrei: off. This session is no longer connected to your devices.")
+    }
+
+    fn status_line(&self, agent: Agent, sid: &str) -> String {
+        match self.sessions.get(sid) {
+            Some(s) if s.rec.rc && s.rec.status == SessionStatus::Active => format!(
+                "denrei: on. Devices connected: {}. Queued instructions: {}.",
+                self.channel_count(),
+                s.queue.len()
+            ),
+            Some(s) => format!(
+                "denrei: off. Use {} to connect this session.",
+                spelled(s.rec.agent, "on")
+            ),
+            None => format!(
+                "denrei: off. Use {} to connect this session.",
+                spelled(agent, "on")
+            ),
+        }
+    }
+
+    fn on_pre_tool(&mut self, sid: &str, input: &Value, diff: Option<String>) -> Option<Value> {
+        // A late hook of an earlier turn must not change the current one; while a stop is
+        // underway it is denied all the same, since which turn it is may be unclear (a
+        // resync after a restart starts a generation within the same turn).
+        let stale = self.is_stale_hook(sid, input) || self.stale_gen(sid, input);
+        let s = self.sessions.get_mut(sid)?;
+        if !stale && s.rec.stop_requested && s.open_or_handed_back() == 0 {
+            // A stop deferred behind a PC approval takes effect now, even if rc is off.
+            s.rec.stop_requested = false;
+            self.set_turn(sid, TurnState::Stopping, None);
+        }
+        let s = self.sessions.get(sid)?;
+        if s.rec.turn == TurnState::Stopping {
+            if !stale {
+                self.hook_seen(sid);
+            }
+            return deny_tool(STOP_REASON);
+        }
+        if stale {
+            return None;
+        }
+        // A launch's check turn never uses tools, rc on or not.
+        if s.rec.check_turn {
+            self.hook_seen(sid);
+            return deny_tool(CHECK_REASON);
+        }
+        if !self.rc_is_on(sid) {
+            return None;
+        }
+        self.hook_seen(sid);
+        self.resync_running(sid, input);
+        self.pull_transcript(sid, None);
+        let name = s_str(input, "tool_name").unwrap_or("").to_owned();
+        let tool_input = input.get("tool_input").cloned().unwrap_or(Value::Null);
+        let tool_use_id = s_str(input, "tool_use_id").map(str::to_owned);
+        let agent_id = s_str(input, "agent_id").map(str::to_owned);
+        let diff = diff.or_else(|| {
+            (name == "apply_patch")
+                .then(|| s_str(&tool_input, "command").map(str::to_owned))
+                .flatten()
+        });
+        let s = self.sessions.get_mut(sid).expect("checked");
+        s.inflight.push(InflightTool {
+            tool_use_id: tool_use_id.clone(),
+            name: name.clone(),
+            input: tool_input.clone(),
+            agent_id: agent_id.clone(),
+        });
+        if s.inflight.len() > 256 {
+            s.inflight.remove(0);
+        }
+        let summary = self.masked_summary(&name, &tool_input);
+        let shown = display_input(&self.masked(&tool_input));
+        self.emit(
+            sid,
+            EventBody::ToolStarted {
+                tool_use_id,
+                summary,
+                input: shown,
+                name,
+                diff,
+                subagent: agent_id.is_some(),
+            },
+        );
+        None
+    }
+
+    fn on_post_tool(&mut self, sid: &str, input: &Value) -> Option<Value> {
+        let rc = self.rc_is_on(sid);
+        if rc {
+            self.hook_seen(sid);
+            self.resync_running(sid, input);
+        }
+        let tool_use_id = s_str(input, "tool_use_id").map(str::to_owned);
+        let name = s_str(input, "tool_name").unwrap_or("").to_owned();
+        let response = input.get("tool_response").cloned().unwrap_or(Value::Null);
+        let s = self.sessions.get_mut(sid)?;
+        if let Some(id) = &tool_use_id {
+            s.inflight.retain(|t| t.tool_use_id.as_ref() != Some(id));
+            // A request handed back to the terminal and allowed there.
+            if let Some(pos) = s
+                .approvals
+                .iter()
+                .position(|a| !a.device_open && a.tool_use_id.as_ref() == Some(id))
+            {
+                let a = s.approvals.remove(pos);
+                if let Some(n) = a.n {
+                    let mut rec = Self::approval_rec(sid, &a, "allowed");
+                    rec.decided_by = Some("pc".into());
+                    rec.decision = Some("allow".into());
+                    self.ops.push(StoreOp::Approval(rec));
+                    self.emit(
+                        sid,
+                        EventBody::ApprovalResolved {
+                            n,
+                            decision: ApprovalResolution::Pc,
+                            by: Some("pc".into()),
+                        },
+                    );
+                }
+                self.refresh_turn(sid);
+            }
+        }
+        if !rc {
+            return None;
+        }
+        self.pull_transcript(sid, None);
+        let image = self.hook_image_ref(sid);
+        self.emit(
+            sid,
+            EventBody::ToolFinished {
+                tool_use_id,
+                ok: diff::tool_ok(&name, &response),
+                excerpt: diff::tool_excerpt(&name, &response),
+                image,
+            },
+        );
+        None
+    }
+
+    fn on_permission_request(
+        &mut self,
+        sid: &str,
+        input: &Value,
+        diff: Option<String>,
+        base: Option<crate::diff::Base>,
+    ) -> HookReply {
+        let Some(s) = self.sessions.get(sid) else {
+            return HookReply::Done(None);
+        };
+        if s.rec.turn == TurnState::Stopping || s.rec.stop_requested {
+            // A stop is underway (or waiting for the PC's answer to another request): nothing
+            // new is approved, from devices or by waiting; a request that may be of an
+            // earlier turn included, denying being the safe side.
+            return HookReply::Done(Some(permission_output(&PermOutcome::Deny {
+                message: STOP_REASON.into(),
+            })));
+        }
+        // Of an earlier turn (or read while a newer one began): left to the PC.
+        if self.is_stale_hook(sid, input) || self.stale_gen(sid, input) {
+            return HookReply::Done(None);
+        }
+        if !self.rc_is_on(sid) {
+            return HookReply::Done(None);
+        }
+        if self.drop_unsafe_codex(sid) {
+            // Codex asks at the PC.
+            return HookReply::Done(None);
+        }
+        self.hook_seen(sid);
+        self.resync_running(sid, input);
+        let agent = self.sessions[sid].rec.agent;
+        let tool = s_str(input, "tool_name").unwrap_or("").to_owned();
+        let tool_input = input.get("tool_input").cloned().unwrap_or(Value::Null);
+        let agent_id = s_str(input, "agent_id").map(str::to_owned);
+        let cwd = s_str(input, "cwd").map(str::to_owned);
+        // Codex's patch is its own diff.
+        let diff = diff.or_else(|| {
+            (tool == "apply_patch")
+                .then(|| s_str(&tool_input, "command").map(str::to_owned))
+                .flatten()
+        });
+        // A file edit whose diff couldn't be computed (in time, or at all) can't show what
+        // it changes.
+        let diff = diff.or_else(|| {
+            matches!(
+                tool.as_str(),
+                "Write" | "Edit" | "MultiEdit" | "NotebookEdit"
+            )
+            .then(|| {
+                s_str(&tool_input, "file_path")
+                    .or_else(|| s_str(&tool_input, "notebook_path"))
+                    .map(crate::diff::unavailable)
+            })
+            .flatten()
+        });
+        let suggestions = input
+            .get("permission_suggestions")
+            .filter(|v| v.as_array().is_some_and(|a| !a.is_empty()))
+            .cloned();
+        let key = self.next_id();
+        let summary = self.masked_summary(&tool, &tool_input);
+        // What the approval event carries, as sent: masked, JSON-escaped, plus room for the
+        // envelope and its other fields.
+        let json_len = |t: &str| serde_json::to_string(t).map_or(t.len(), |j| j.len());
+        let size = self.masked(&tool_input).to_string().len()
+            + diff.as_deref().map_or(0, json_len)
+            + if tool == "Bash" {
+                s_str(&tool_input, "command").map_or(0, json_len)
+            } else {
+                0
+            }
+            + suggestions.as_ref().map_or(0, |v| v.to_string().len())
+            + cwd.as_deref().map_or(0, json_len)
+            + json_len(&summary)
+            + 4096;
+        let s = self.sessions.get_mut(sid).expect("rc on");
+        let matches: Vec<&InflightTool> = s
+            .inflight
+            .iter()
+            .filter(|t| {
+                t.name == tool
+                    && same_tool_input(agent, &tool_input, &t.input)
+                    && t.agent_id == agent_id
+            })
+            .collect();
+        let tool_use_id = if matches.len() == 1 {
+            matches[0].tool_use_id.clone()
+        } else {
+            None
+        };
+        // Devices answer only what they can show in full, within one message.
+        let omitted_input = omitted(input).iter().any(|p| p.starts_with("/tool_input"));
+        // Requests waiting on devices are bounded too: past that, the PC asks.
+        let crowded = s.approvals.iter().filter(|a| a.device_open).count() >= MAX_WAITING;
+        if omitted_input || size > MAX_APPROVAL_INPUT || crowded {
+            // Kept, never shown: a stop requested meanwhile waits for the PC's answer.
+            if let Some(rec) = s.make_room() {
+                self.ops.push(StoreOp::Approval(rec));
+            }
+            s.approvals.push(Approval {
+                key,
+                n: None,
+                turn_gen: s.rec.turn_gen,
+                tool,
+                input: Value::Null,
+                suggestions: None,
+                tool_use_id,
+                summary: summary.clone(),
+                diff: None,
+                command: None,
+                cwd: None,
+                displayable: false,
+                wait_until: 0,
+                device_open: false,
+                tx: None,
+                digest: None,
+                base: None,
+            });
+            let why = if crowded {
+                "too many requests waiting on devices"
+            } else {
+                "too large to show on a device"
+            };
+            let text = self.clip(
+                &format!("Approval needed at the PC ({why}): {summary}"),
+                500,
+            );
+            self.emit(
+                sid,
+                EventBody::Notice {
+                    launch: None,
+                    level: NoticeLevel::Warn,
+                    code: "approval.at_pc".into(),
+                    text,
+                },
+            );
+            return HookReply::Done(None);
+        }
+        let wait = if s.rec.turn_origin == Some(Origin::Device) {
+            self.cfg.stop_wait
+        } else {
+            self.cfg.approval_wait
+        };
+        let deadline = Instant::now() + wait;
+        let wait_until = now_ms() + wait.as_millis() as i64;
+        let (tx, rx) = oneshot::channel();
+        let command = (tool == "Bash")
+            .then(|| s_str(&tool_input, "command").map(str::to_owned))
+            .flatten();
+        if let Some(rec) = s.make_room() {
+            self.ops.push(StoreOp::Approval(rec));
+        }
+        // An allow is bound to the files as they were read, or fails if they weren't.
+        let base = crate::diff::edits_files(&tool)
+            .then(|| base.map_or(FileBase::Unknown, FileBase::Files));
+        s.approvals.push(Approval {
+            key,
+            n: None,
+            turn_gen: s.rec.turn_gen,
+            summary,
+            diff,
+            command,
+            cwd,
+            tool,
+            input: tool_input,
+            suggestions,
+            tool_use_id,
+            displayable: true,
+            wait_until,
+            device_open: true,
+            tx: Some(tx),
+            digest: None,
+            base,
+        });
+        self.show_next_approval(sid);
+        HookReply::PermWait(PermWait {
+            sid: sid.to_owned(),
+            key,
+            rx,
+            deadline,
+            event: "PermissionRequest".into(),
+        })
+    }
+
+    /// The device-side wait of an approval ended without a decision.
+    /// A device's decision of approval `n` (its hook waiting with `key`) is on its way.
+    /// Kept in the database too, with the decision, so a restart before the hook takes it
+    /// reports it as no longer waiting.
+    fn handing_over(&mut self, key: u64, n: i64, rec: ApprovalRec) {
+        // Hooks are handed theirs within moments; few can be under way at once.
+        if self.handed_over.len() >= 64
+            && let Some((_, _, old)) = self.handed_over.pop_front()
+        {
+            self.ops.push(StoreOp::Handoff {
+                session_id: old.session_id,
+                seq: old.seq,
+                open: false,
+            });
+        }
+        self.ops.push(StoreOp::Handoff {
+            session_id: rec.session_id.clone(),
+            seq: rec.seq,
+            open: true,
+        });
+        self.handed_over.push_back((key, n, rec));
+    }
+
+    /// The hook waiting with `key` took the device's decision.
+    pub fn decision_delivered(&mut self, key: u64) {
+        let Some(pos) = self.handed_over.iter().position(|(k, _, _)| *k == key) else {
+            return;
+        };
+        let (_, _, rec) = self.handed_over.remove(pos).expect("found");
+        self.ops.push(StoreOp::Handoff {
+            session_id: rec.session_id,
+            seq: rec.seq,
+            open: false,
+        });
+        self.commit();
+    }
+
+    /// The hook waiting with `key` went away as the device's decision was handed to it:
+    /// the agent asks at the PC, or has its answer from there. What was recorded and
+    /// shown as the device's decision is corrected.
+    pub fn decision_undelivered(&mut self, sid: &str, key: u64) {
+        let Some(pos) = self.handed_over.iter().position(|(k, _, _)| *k == key) else {
+            return;
+        };
+        let (_, n, rec) = self.handed_over.remove(pos).expect("found");
+        self.ops.push(StoreOp::Handoff {
+            session_id: rec.session_id.clone(),
+            seq: rec.seq,
+            open: false,
+        });
+        if rec.session_id != sid {
+            self.commit();
+            return;
+        }
+        tracing::info!(sid, n, "a device's decision didn't reach its hook");
+        let rec = ApprovalRec {
+            status: "expired",
+            device_open: false,
+            decided_by: None,
+            decision: None,
+            reason: None,
+            ..rec
+        };
+        self.ops.push(StoreOp::Approval(rec));
+        self.emit(
+            sid,
+            EventBody::ApprovalResolved {
+                n,
+                decision: ApprovalResolution::Expired,
+                by: None,
+            },
+        );
+        self.commit();
+    }
+
+    pub fn approval_wait_ended(&mut self, sid: &str, key: u64, reason: CloseReason) {
+        if reason == CloseReason::HookLost {
+            // A device's decision may have come just before.
+            self.decision_undelivered(sid, key);
+        }
+        let Some(s) = self.sessions.get_mut(sid) else {
+            return;
+        };
+        if reason == CloseReason::HookLost
+            && let Some(pos) = s.allowing.iter().position(|a| a.key == key)
+        {
+            // A device's allow never reached the hook.
+            let a = s.allowing.remove(pos);
+            self.hand_back_allow(sid, a);
+            self.commit();
+            return;
+        }
+        let Some(pos) = s.approvals.iter().position(|a| a.key == key) else {
+            return;
+        };
+        if !s.approvals[pos].device_open {
+            return;
+        }
+        let shown = s.approvals[pos].n.is_some();
+        tracing::debug!(sid, key, ?reason, shown, "approval wait ended");
+        if shown {
+            // The open one goes to the terminal, and so does everything held behind it.
+            self.hand_back_approvals(sid);
+        } else {
+            s.approvals.remove(pos);
+        }
+        self.commit();
+    }
+
+    fn on_stop(&mut self, sid: &str, input: &Value) -> HookReply {
+        let Some(s) = self.sessions.get(sid) else {
+            return HookReply::Done(None);
+        };
+        let was_stopping = s.rec.turn == TurnState::Stopping;
+        let resync = !s.rec.synced;
+        // A Stop of an earlier turn (or of one an interrupt ended) ends nothing, whether rc
+        // is on or not.
+        if self.is_stale_hook(sid, input) {
+            return HookReply::Done(None);
+        }
+        if self.stop_from_before(sid) {
+            tracing::debug!(sid, "ignored a Stop from before a newer turn");
+            return HookReply::Done(None);
+        }
+        if !self.rc_is_on(sid) {
+            // The turn ended: a pending or deferred stop is over, and so are its approvals.
+            let deferred = s.rec.stop_requested;
+            if was_stopping || deferred {
+                self.close_approvals(sid, ApprovalResolution::Expired);
+                if let Some(s) = self.sessions.get_mut(sid) {
+                    s.rec.stop_requested = false;
+                }
+                self.set_turn(sid, TurnState::Idle, None);
+            }
+            return HookReply::Done(None);
+        }
+        let s = &self.sessions[sid];
+        let named = (s.rec.agent == Agent::Codex)
+            .then(|| prompt_id(input))
+            .flatten();
+        let same_turn = named.is_some() && named == s.rec.turn_prompt_id;
+        // The turn this Stop ends ran unseen, a new generation its final reply belongs to:
+        // after a gap, unless Codex names the same turn as before; or (Claude, whose Stop
+        // names no turn) when no turn was running, since input at the PC during a wait
+        // starts one without a prompt hook. (Codex turns named otherwise were handled as
+        // the hook came in.)
+        // After a restart, a Claude Stop (which names no turn) is the check turn's, and isn't
+        // mirrored, only when its transcript's last prompt is the check's marked one. When
+        // that can't be told, the turn is mirrored: a check reply shown beats a reply hidden.
+        let last_prompt = self.hook_last_prompt.take();
+        let check = s.rec.agent == Agent::Claude
+            && s.rec.check_turn
+            && last_prompt.is_some_and(|p| crate::launch::marker(&p).is_some());
+        let unseen = if resync {
+            !same_turn && !check
+        } else {
+            s.rec.agent == Agent::Claude && s.rec.turn == TurnState::Idle
+        };
+        if unseen {
+            self.unseen_turn(sid, input);
+        }
+        self.hook_seen(sid);
+        let final_text = s_str(input, "last_assistant_message").map(str::to_owned);
+        self.pull_transcript(sid, final_text.as_deref());
+        let s = self.sessions.get_mut(sid).expect("rc on");
+        // A turn that ended without the instruction handed to it has no reply to it: the text
+        // is the one before.
+        if !s.on_turn
+            && !self.hook_discarded
+            && let Some(text) = final_text.filter(|t| !t.trim().is_empty())
+        {
+            s.last_final = Some(text.clone());
+            self.emit(
+                sid,
+                EventBody::MessageAssistant {
+                    is_final: true,
+                    markdown: self.clip(&text, MAX_EVENT_TEXT),
+                },
+            );
+        }
+        self.close_approvals(sid, ApprovalResolution::Expired);
+        let s = self.sessions.get_mut(sid).expect("rc on");
+        s.inflight.clear();
+        s.on_turn = false;
+        s.rec.check_turn = false;
+        s.rec.stop_requested = false;
+        s.rec.synced = true;
+        if s.rec.agent == Agent::Codex {
+            // The turn whose Stop hook waits, also when it is the first hook seen after a
+            // gap: an interrupt of it ends the wait.
+            s.rec.turn_prompt_id = prompt_id(input).or(s.rec.turn_prompt_id.take());
+        }
+        if was_stopping {
+            self.emit(
+                sid,
+                EventBody::Notice {
+                    launch: None,
+                    level: NoticeLevel::Info,
+                    code: "turn.stopped".into(),
+                    text: "Stopped.".into(),
+                },
+            );
+        }
+        self.set_turn(sid, TurnState::Idle, None);
+
+        if self.drop_unsafe_codex(sid) {
+            return HookReply::Done(None);
+        }
+        // Codex: the bind turn's Stop returns at once, so that `exec` exits; the thread is
+        // woken on its local app-server for what is queued.
+        if self.exec_phase(sid) {
+            return HookReply::Done(None);
+        }
+
+        // Wait for the next instruction.
+        self.release_waiter(sid);
+        let id = self.next_id();
+        let (tx, rx) = mpsc::unbounded_channel();
+        let deadline = Instant::now() + self.cfg.stop_wait;
+        let s = self.sessions.get_mut(sid).expect("rc on");
+        s.waiter = Some(Waiter {
+            id,
+            tx,
+            deadline,
+            delivering: None,
+            turn: prompt_id(input),
+        });
+        match self.take_for_delivery(sid) {
+            Some(d) => HookReply::Deliver(d),
+            None => HookReply::StopWait(StopWait {
+                sid: sid.to_owned(),
+                waiter: id,
+                rx,
+                deadline,
+            }),
+        }
+    }
+
+    fn take_for_delivery(&mut self, sid: &str) -> Option<Delivery> {
+        let queued = self.sessions.get(sid).is_some_and(|s| !s.queue.is_empty());
+        if queued && self.drop_unsafe_codex(sid) {
+            return None;
+        }
+        // Its images are kept no more (past their time, or their session's gone): it isn't
+        // sent without them.
+        let gone = self
+            .sessions
+            .get(sid)?
+            .queue
+            .front()
+            .is_some_and(|p| !self.attachments_kept(&p.attachments));
+        let s = self.sessions.get_mut(sid)?;
+        if !s.rec.rc || !s.rec.synced {
+            return None;
+        }
+        let w = s.waiter.as_mut()?;
+        if w.delivering.is_some() || Instant::now() >= w.deadline {
+            return None;
+        }
+        let p = s.queue.front()?;
+        if gone {
+            let p = s.queue.pop_front().expect("checked");
+            s.bound.remove(&p.command_id);
+            self.dirty.insert(sid.to_owned());
+            self.ops.push(StoreOp::Prompt(PromptRec {
+                state: PromptRowState::Discarded,
+                ..p.clone()
+            }));
+            self.emit(
+                sid,
+                EventBody::PromptState {
+                    command_id: p.command_id,
+                    state: PromptState::Rejected,
+                    reason: Some(ATTACHMENT_GONE.into()),
+                    position: None,
+                },
+            );
+            self.positions_changed(sid);
+            return self.take_for_delivery(sid);
+        }
+        w.delivering = Some(p.command_id.clone());
+        let (waiter, command_id, mut text) =
+            (w.id, p.command_id.clone(), format!("{PREFIX}{}", p.text));
+        let ids = p.attachments.clone();
+        text.push_str(&self.attachment_block(&ids));
+        Some(Delivery {
+            sid: sid.to_owned(),
+            waiter,
+            command_id,
+            text,
+        })
+    }
+
+    /// A waiting `Stop` hook was woken.
+    pub fn stop_poll(&mut self, sid: &str, waiter: u64) -> StopPoll {
+        let current = self
+            .sessions
+            .get(sid)
+            .and_then(|s| s.waiter.as_ref())
+            .map(|w| w.id);
+        if current != Some(waiter) {
+            return StopPoll::Release;
+        }
+        let r = match self.take_for_delivery(sid) {
+            Some(d) => StopPoll::Deliver(d),
+            None => StopPoll::Wait,
+        };
+        self.commit();
+        r
+    }
+
+    /// The `Stop` hook's wait ended (timeout, or the hook process went away).
+    pub fn stop_wait_ended(&mut self, sid: &str, waiter: u64) {
+        if let Some(s) = self.sessions.get_mut(sid)
+            && s.waiter.as_ref().is_some_and(|w| w.id == waiter)
+        {
+            s.waiter = None;
+            // A launched Codex session: what is queued now needs a wake.
+            if self.maybe_wake(sid, false) {
+                self.commit();
+            }
+        }
+    }
+
+    /// The hook acknowledged an instruction. Returns the hook output, or `None` if the
+    /// instruction was withdrawn in the meantime (stop, rc off).
+    pub fn confirm_delivery(&mut self, d: &Delivery) -> Option<Value> {
+        if self.stopped || self.store_failed {
+            return None;
+        }
+        let out = self.confirm_delivery_inner(d);
+        self.commit();
+        if self.store_failed {
+            // Not recorded as delivered: it stays queued on disk, so it must not run now and
+            // again after a restart.
+            return None;
+        }
+        out
+    }
+
+    fn confirm_delivery_inner(&mut self, d: &Delivery) -> Option<Value> {
+        let sid = d.sid.as_str();
+        // Checked again right before Codex continues: the offer may have waited.
+        if self.drop_unsafe_codex(sid) {
+            return None;
+        }
+        let s = self.sessions.get_mut(sid)?;
+        let ours = s.waiter.as_ref().is_some_and(|w| {
+            w.id == d.waiter && w.delivering.as_deref() == Some(d.command_id.as_str())
+        });
+        if !ours || s.queue.front().map(|p| p.command_id.as_str()) != Some(d.command_id.as_str()) {
+            if s.waiter.as_ref().is_some_and(|w| w.id == d.waiter) {
+                s.waiter = None;
+                // The thread is no longer held: a launched one may need waking for its queue.
+                self.maybe_wake(sid, false);
+            }
+            return None;
+        }
+        let turn = s.waiter.take().and_then(|w| w.turn);
+        let p = s.queue.pop_front().expect("checked");
+        s.bound.remove(&p.command_id);
+        s.rec.delivery_command_id = Some(p.command_id.clone());
+        // Codex may still drop a Stop hook's continuation (another hook can end the turn), so
+        // it is only sent until a later hook shows Codex went on with it (`settle_sent`).
+        let state = if s.rec.agent == Agent::Codex {
+            s.sent = Some((p.clone(), turn));
+            PromptState::Sent
+        } else {
+            PromptState::Delivered
+        };
+        self.dirty.insert(sid.to_owned());
+        self.ops.push(StoreOp::Prompt(PromptRec {
+            state: PromptRowState::Delivered,
+            ..p.clone()
+        }));
+        self.emit(
+            sid,
+            EventBody::PromptState {
+                command_id: p.command_id.clone(),
+                state,
+                reason: None,
+                position: None,
+            },
+        );
+        let mut attachments = self.show_attachments(&p.attachments);
+        // The event must fit in a message: a long instruction keeps its images' ids but not
+        // their previews, and one too long even alone is shown shortened (masked first, so
+        // a cut never hides the start of a secret). The agent gets all of it.
+        let size = |t: &str| serde_json::to_string(t).map_or(usize::MAX, |j| j.len());
+        let masked = self.redactor.text(&p.text);
+        let shortened = size(&masked) > MESSAGE_WITH_PREVIEWS;
+        let text = if shortened {
+            let mut keep = masked.chars().count();
+            let mut short = masked.clone();
+            // Sized as it is sent: masked once more.
+            while keep > 0 && size(&self.redactor.text(&short)) > MESSAGE_WITH_PREVIEWS {
+                keep /= 2;
+                short = truncate_chars(&masked, keep);
+            }
+            short
+        } else {
+            p.text.clone()
+        };
+        let previews: usize = attachments
+            .iter()
+            .filter_map(|a| a.thumb.as_ref().map(String::len))
+            .sum();
+        if shortened || size(&masked).saturating_add(previews) > MESSAGE_WITH_PREVIEWS {
+            for a in &mut attachments {
+                a.thumb = None;
+            }
+        }
+        self.emit(
+            sid,
+            EventBody::MessageUser {
+                origin: Origin::Device,
+                device: Some(p.device_id.clone()),
+                text,
+                attachments,
+            },
+        );
+        self.set_turn(sid, TurnState::Running, Some(Origin::Device));
+        self.positions_changed(sid);
+        block(d.text.clone())
+    }
+
+    /// Codex: whether an instruction sent through the `Stop` hook was taken up, from the next
+    /// hooks of the session. A tool hook or a `PermissionRequest` of the turn whose `Stop`
+    /// hook took it, or that turn's next `Stop` with `stop_hook_active`, shows Codex
+    /// continued with it: delivered. Input that starts another turn, that turn's `Stop`
+    /// without `stop_hook_active`, or the end of the session shows it didn't: discarded.
+    /// Hooks of other turns (a late one from an earlier turn) and more input for the same
+    /// turn settle nothing, and an `Interrupt` leaves it unknown (`on_interrupt`).
+    fn settle_sent(&mut self, sid: &str, event: &str, input: &Value) {
+        let Some(s) = self.sessions.get_mut(sid) else {
+            return;
+        };
+        let Some((_, turn)) = &s.sent else {
+            return;
+        };
+        let pid = prompt_id(input);
+        let same_turn = turn.is_none() || pid.is_none() || pid == *turn;
+        let continued = input.get("stop_hook_active").and_then(Value::as_bool) == Some(true);
+        let delivered = match event {
+            "SessionEnd" => false,
+            "UserPromptSubmit" if !same_turn => false,
+            _ if !same_turn => return,
+            "PreToolUse" | "PostToolUse" | "PermissionRequest" => true,
+            "Stop" => continued,
+            _ => return,
+        };
+        let (p, _) = s.sent.take().expect("checked");
+        s.rec.delivery_command_id = None;
+        self.dirty.insert(sid.to_owned());
+        if delivered {
+            self.emit(
+                sid,
+                EventBody::PromptState {
+                    command_id: p.command_id,
+                    state: PromptState::Delivered,
+                    reason: None,
+                    position: None,
+                },
+            );
+        } else {
+            self.hook_discarded = event == "Stop";
+            self.ops.push(StoreOp::Prompt(PromptRec {
+                state: PromptRowState::Discarded,
+                ..p.clone()
+            }));
+            self.emit(
+                sid,
+                EventBody::PromptState {
+                    command_id: p.command_id,
+                    state: PromptState::Discarded,
+                    reason: Some(
+                        "Codex ended the turn without going on with it (another hook may have \
+                         stopped it); send it again if needed"
+                            .into(),
+                    ),
+                    position: None,
+                },
+            );
+        }
+    }
+
+    /// The hook acknowledged, but its result couldn't be written: delivery is unknown.
+    pub fn delivery_unknown(&mut self, d: &Delivery) {
+        if self
+            .sessions
+            .get(&d.sid)
+            .and_then(|s| s.rec.delivery_command_id.as_deref())
+            == Some(d.command_id.as_str())
+        {
+            self.report_unknown_delivery(&d.sid);
+            self.commit();
+        }
+    }
+
+    /// The hook went away before acknowledging: the instruction stays queued.
+    pub fn delivery_failed(&mut self, d: &Delivery) {
+        if let Some(s) = self.sessions.get_mut(&d.sid)
+            && s.waiter.as_ref().is_some_and(|w| w.id == d.waiter)
+        {
+            s.waiter = None;
+            // A launched Codex session: the instruction still queued needs a wake.
+            if self.maybe_wake(&d.sid, false) {
+                self.commit();
+            }
+        }
+    }
+
+    /// Discards the instructions `owner` sent that are still queued, in every session: its
+    /// device was revoked (docs/spec/06-security.md#revocation). One being handed to a
+    /// `Stop` hook isn't delivered: the hook's take of it no longer matches, and the hook
+    /// ends with nothing (as when a stop discards the queue).
+    pub(super) fn discard_queued_from(&mut self, owner: &str, reason: &str) {
+        let ids: Vec<String> = self.sessions.keys().cloned().collect();
+        for sid in ids {
+            let s = self.sessions.get_mut(&sid).expect("listed");
+            if !s.queue.iter().any(|p| p.owner == owner) {
+                continue;
+            }
+            let (dropped, kept): (Vec<PromptRec>, Vec<PromptRec>) =
+                s.queue.drain(..).partition(|p| p.owner == owner);
+            s.queue = kept.into();
+            for p in &dropped {
+                s.bound.remove(&p.command_id);
+            }
+            if let Some(w) = s.waiter.as_mut()
+                && dropped
+                    .iter()
+                    .any(|p| w.delivering.as_deref() == Some(p.command_id.as_str()))
+            {
+                w.delivering = None;
+            }
+            self.dirty.insert(sid.clone());
+            for p in dropped {
+                self.ops.push(StoreOp::Prompt(PromptRec {
+                    state: PromptRowState::Discarded,
+                    ..p.clone()
+                }));
+                self.emit(
+                    &sid,
+                    EventBody::PromptState {
+                        command_id: p.command_id,
+                        state: PromptState::Discarded,
+                        reason: Some(reason.to_owned()),
+                        position: None,
+                    },
+                );
+            }
+            self.positions_changed(&sid);
+        }
+    }
+
+    fn positions_changed(&mut self, sid: &str) {
+        let Some(s) = self.sessions.get(sid) else {
+            return;
+        };
+        let updates: Vec<(String, usize)> = s
+            .queue
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (p.command_id.clone(), i + 1))
+            .collect();
+        for (command_id, position) in updates {
+            self.emit(
+                sid,
+                EventBody::PromptState {
+                    command_id,
+                    state: PromptState::Queued,
+                    reason: None,
+                    position: Some(position),
+                },
+            );
+        }
+    }
+
+    /// Codex runs the `Interrupt` hook after the turn is detached, so a newer turn may
+    /// already be running: an interrupt applies only to its own turn.
+    fn is_stale_interrupt(&self, sid: &str, input: &Value) -> bool {
+        let Some(s) = self.sessions.get(sid) else {
+            return false;
+        };
+        // An interrupt naming a newer turn (Codex turn ids tell) is that turn's.
+        let stale = matches!(
+            (prompt_id(input), s.rec.turn_prompt_id.as_ref()),
+            (Some(pid), Some(cur)) if pid != *cur && turn_newer(cur, &pid) != Some(true)
+        );
+        if stale {
+            tracing::debug!(sid, "ignored an interrupt of an earlier turn");
+        }
+        stale
+    }
+
+    fn on_interrupt(&mut self, sid: &str, input: &Value) {
+        let Some(s) = self.sessions.get(sid) else {
+            return;
+        };
+        if self.is_stale_interrupt(sid, input) {
+            return;
+        }
+        let was_stopping = s.rec.turn == TurnState::Stopping;
+        let ended = prompt_id(input).or_else(|| s.rec.turn_prompt_id.clone());
+        if let Some(s) = self.sessions.get_mut(sid) {
+            s.interrupted = ended;
+        }
+        if !self.rc_is_on(sid) {
+            // An instruction handed to the turn and not yet taken up may never have been.
+            self.report_unknown_delivery(sid);
+            // The turn ended: a pending or deferred stop is over, and so are its approvals.
+            let deferred = self.sessions[sid].rec.stop_requested;
+            if was_stopping || deferred {
+                self.close_approvals(sid, ApprovalResolution::Pc);
+                if let Some(s) = self.sessions.get_mut(sid) {
+                    s.rec.stop_requested = false;
+                }
+                self.set_turn(sid, TurnState::Idle, None);
+            }
+            return;
+        }
+        self.release_waiter(sid);
+        self.report_unknown_delivery(sid);
+        self.close_approvals(sid, ApprovalResolution::Expired);
+        if let Some(s) = self.sessions.get_mut(sid) {
+            s.inflight.clear();
+            s.rec.stop_requested = false;
+        }
+        if was_stopping {
+            self.emit(
+                sid,
+                EventBody::Notice {
+                    launch: None,
+                    level: NoticeLevel::Info,
+                    code: "turn.stopped".into(),
+                    text: "Stopped.".into(),
+                },
+            );
+        }
+        self.set_turn(sid, TurnState::Idle, None);
+    }
+
+    fn on_notification(&mut self, sid: &str, input: &Value) {
+        if !self.rc_is_on(sid) {
+            return;
+        }
+        let kind = s_str(input, "notification_type").unwrap_or("");
+        let s = &self.sessions[sid];
+        if kind == "permission_prompt" && s.open_approval().is_some() {
+            return;
+        }
+        // Waiting for input only between turns: one handled after a newer turn started (its
+        // hook waited on the transcript meanwhile) is about an earlier turn.
+        if kind == "idle_prompt"
+            && (s.waiter.is_some()
+                || s.rec.turn != TurnState::Idle
+                || self.hook_turn_gen.is_some_and(|g| g != s.rec.turn_gen))
+        {
+            return;
+        }
+        let Some(message) = s_str(input, "message").filter(|m| !m.is_empty()) else {
+            return;
+        };
+        let text = self.clip(message, 2000);
+        self.emit(
+            sid,
+            EventBody::Notice {
+                launch: None,
+                level: NoticeLevel::Info,
+                code: format!(
+                    "agent.{}",
+                    if kind.is_empty() {
+                        "notification"
+                    } else {
+                        kind
+                    }
+                ),
+                text,
+            },
+        );
+    }
+
+    fn on_session_end(&mut self, sid: &str) {
+        let Some(s) = self.sessions.get(sid) else {
+            return;
+        };
+        if s.rec.status == SessionStatus::Closed {
+            return;
+        }
+        let was_on = s.rec.rc;
+        self.launch_rc_off(sid);
+        self.report_unknown_delivery(sid);
+        self.release_waiter(sid);
+        self.discard_queue(sid, "the session ended");
+        self.close_approvals(sid, ApprovalResolution::Expired);
+        let s = self.sessions.get_mut(sid).expect("checked");
+        s.inflight.clear();
+        s.rec.rc = false;
+        s.rec.stop_requested = false;
+        s.rec.status = SessionStatus::Closed;
+        s.rec.closed_at = Some(now_ms());
+        self.dirty.insert(sid.to_owned());
+        if was_on {
+            self.emit(
+                sid,
+                EventBody::SessionDisconnected {
+                    by: Origin::Pc,
+                    reason: "the session ended".into(),
+                },
+            );
+        }
+        self.set_turn(sid, TurnState::Idle, None);
+    }
+
+    // ---------------------------------------------------------------- device commands
+
+    /// A command from a client that isn't a paired device (the local development client).
+    pub fn command(&mut self, device: &str, cmd: &Command) -> CommandResult {
+        self.run_command(device, None, cmd, None)
+    }
+
+    /// A command from a paired device's channel. `name` is shown in events.
+    pub fn device_command(&mut self, name: &str, device_id: &str, cmd: &Command) -> CommandResult {
+        self.run_command(name, Some(device_id), cmd, None)
+    }
+
+    /// A command from a sealed push (docs/spec/05-protocol.md#sealed-one-shot-messages):
+    /// the same de-duplication and path as a channel command, for the commands a sealed
+    /// message may carry, bound to what the user saw. `now_ms` is the receive time.
+    pub fn sealed_command(
+        &mut self,
+        device: &crate::store::DeviceRec,
+        cmd: &Command,
+        now_ms: i64,
+    ) -> CommandResult {
+        let refusal = sealed_refusal(cmd, now_ms);
+        let result = self.run_command(&device.name, Some(&device.id), cmd, refusal);
+        self.keep_sealed_result(&device.id, &result);
+        result
+    }
+
+    /// The device's next channel gets the result (see `sealed_results`).
+    fn keep_sealed_result(&mut self, device_id: &str, result: &CommandResult) {
+        if self.stopped || self.store_failed || result.command_id.is_empty() {
+            return;
+        }
+        let json = serde_json::to_string(result).unwrap_or_default();
+        if let Err(e) = self
+            .store
+            .put_sealed_result(device_id, &result.command_id, &json)
+        {
+            tracing::warn!(error = %e, "cannot keep a command result");
+        }
+    }
+
+    /// Results of the device's sealed commands that no channel has carried yet.
+    pub fn sealed_results(&self, device_id: &str) -> Vec<CommandResult> {
+        self.store
+            .sealed_results(device_id)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(_, json)| serde_json::from_str(&json).ok())
+            .collect()
+    }
+
+    /// A channel carried the result.
+    pub fn sealed_result_sent(&mut self, device_id: &str, command_id: &str) {
+        if self.stopped {
+            return;
+        }
+        if let Err(e) = self.store.drop_sealed_result(device_id, command_id) {
+            tracing::warn!(error = %e, "cannot forget a command result");
+        }
+    }
+
+    /// Stores and returns `result` for a sealed command that couldn't be read as one the
+    /// daemon knows (an op it doesn't implement yet), unless `command_id` already has one.
+    pub fn refuse_command(
+        &mut self,
+        device: &crate::store::DeviceRec,
+        command_id: &str,
+        result: CommandResult,
+    ) -> CommandResult {
+        if self.store_failed || self.stopped {
+            return result;
+        }
+        match self.store.command_result(command_id) {
+            Ok(Some((_, owner))) if owner.as_deref() != Some(device.id.as_str()) => {
+                let r = in_use(command_id);
+                self.keep_sealed_result(&device.id, &r);
+                return r;
+            }
+            Ok(Some((stored, _))) => {
+                if let Ok(r) = serde_json::from_str::<CommandResult>(&stored) {
+                    // Asked again: the device's next channel gets it again.
+                    self.keep_sealed_result(&device.id, &r);
+                    return r;
+                }
+            }
+            _ => {}
+        }
+        self.ops.push(StoreOp::CommandSeen {
+            command_id: command_id.to_owned(),
+            device_id: device.name.clone(),
+            owner: device.id.clone(),
+            result_json: serde_json::to_string(&result).unwrap_or_default(),
+        });
+        self.commit();
+        self.keep_sealed_result(&device.id, &result);
+        result
+    }
+
+    fn run_command(
+        &mut self,
+        device: &str,
+        device_id: Option<&str>,
+        cmd: &Command,
+        refusal: Option<CommandResult>,
+    ) -> CommandResult {
+        let result = self.run_command_checked(device, device_id, cmd, refusal);
+        // Only ever for the command it was made for.
+        self.base_checked = None;
+        result
+    }
+
+    /// The files an allow in `cmd` is bound to, if it is one: read them (`BaseCheck::run`)
+    /// outside the lock, then hand the check to `set_base_check` right before the command.
+    pub fn base_to_check(&self, cmd: &Command) -> Option<BaseCheck> {
+        let CommandOp::ApprovalDecide {
+            s: sid,
+            n,
+            decision,
+            ..
+        } = &cmd.op
+        else {
+            return None;
+        };
+        if *decision == Decision::Deny {
+            return None;
+        }
+        let a = self
+            .sessions
+            .get(sid)?
+            .approvals
+            .iter()
+            .find(|a| a.n == Some(*n) && a.device_open)?;
+        Some(BaseCheck {
+            sid: sid.clone(),
+            n: *n,
+            base: a.base.clone()?,
+            holds: false,
+        })
+    }
+
+    /// The check `base_to_check` asked for, made; for the next command only.
+    pub fn set_base_check(&mut self, check: Option<BaseCheck>) {
+        self.base_checked = check;
+    }
+
+    fn run_command_checked(
+        &mut self,
+        device: &str,
+        device_id: Option<&str>,
+        cmd: &Command,
+        refusal: Option<CommandResult>,
+    ) -> CommandResult {
+        let storage_error = |cmd: &Command| {
+            let mut r = CommandResult::err(
+                &cmd.command_id,
+                "storage",
+                "the denrei daemon can't write its database",
+            );
+            r.id = cmd.id.clone();
+            r
+        };
+        if self.store_failed {
+            return storage_error(cmd);
+        }
+        let owner = Self::owner_of(device, device_id);
+        match self.store.command_result(&cmd.command_id) {
+            // Another sender's: neither its result nor run again.
+            Ok(Some((_, seen_by))) if seen_by.as_deref() != Some(owner.as_str()) => {
+                let mut r = in_use(&cmd.command_id);
+                r.id = cmd.id.clone();
+                return r;
+            }
+            Ok(Some((stored, _))) => {
+                if let Ok(mut r) = serde_json::from_str::<CommandResult>(&stored) {
+                    r.id = cmd.id.clone();
+                    return r;
+                }
+            }
+            Ok(None) => {}
+            Err(e) => {
+                tracing::error!(error = %e, "store read failed");
+                return storage_error(cmd);
+            }
+        }
+        if self.stopped {
+            return storage_error(cmd);
+        }
+        let mut result = match refusal {
+            Some(r) => r,
+            None => self.command_inner(device, device_id, cmd),
+        };
+        result.command_id = cmd.command_id.clone();
+        self.ops.push(StoreOp::CommandSeen {
+            command_id: cmd.command_id.clone(),
+            device_id: device.to_owned(),
+            owner,
+            result_json: serde_json::to_string(&result).unwrap_or_default(),
+        });
+        self.commit();
+        if self.store_failed {
+            // The effect happened in memory but wasn't recorded: report failure, not success.
+            tracing::error!(command_id = %cmd.command_id, "command result not persisted");
+            return storage_error(cmd);
+        }
+        result.id = cmd.id.clone();
+        result
+    }
+
+    /// The result stored for a command, if it ran.
+    pub fn stored_result(&self, command_id: &str) -> Option<CommandResult> {
+        let (text, _) = self.store.command_result(command_id).ok()??;
+        serde_json::from_str(&text).ok()
+    }
+
+    /// Writes what is pending and stops writing, before the startup lock is released.
+    pub fn shutdown(&mut self) {
+        self.commit();
+        self.stopped = true;
+    }
+
+    pub fn store_failed(&self) -> bool {
+        self.store_failed
+    }
+
+    /// Sets when the next commands' channel received them (ms since the Unix epoch, before
+    /// anything was read for them) and the channel's clock offset (the daemon's clock minus
+    /// the device's, from its `hello`). `None`: received now, on the daemon's clock.
+    pub fn set_command_clock(&mut self, clock: Option<(i64, i64)>) {
+        self.command_clock = clock;
+    }
+
+    /// A device's `sent_at`, corrected to the daemon's clock.
+    fn on_daemon_clock(&self, sent_at: i64) -> i64 {
+        sent_at.saturating_add(self.command_clock.map_or(0, |(_, offset)| offset))
+    }
+
+    /// Whether a command sent at `sent_at` (the device's clock) was received more than
+    /// `staleThreshold` after it was sent.
+    pub(super) fn sent_too_long_ago(&self, sent_at: i64) -> bool {
+        let received = self.received_at();
+        received.saturating_sub(self.on_daemon_clock(sent_at))
+            > self.cfg.stale_threshold.as_millis() as i64
+    }
+
+    /// Common acceptance rules for commands that act on a running session.
+    #[allow(clippy::result_large_err)]
+    fn check_live(&self, sid: &str, sent_at: i64) -> Result<(), CommandResult> {
+        let err = |code: &str, msg: &str| Err(CommandResult::err("", code, msg));
+        let Some(s) = self.sessions.get(sid) else {
+            return err("no_session", "unknown session");
+        };
+        if s.rec.status != SessionStatus::Active || !s.rec.rc {
+            return err("rc_off", "this session is not connected (rc is off)");
+        }
+        if !s.rec.synced || s.provisional {
+            return err("unsynced", "checking session state, try again in a moment");
+        }
+        if self.sent_too_long_ago(sent_at) {
+            return err("stale", "this command was sent too long ago");
+        }
+        if self.on_daemon_clock(sent_at) < s.rec.rc_epoch_at {
+            return err(
+                "old_epoch",
+                "the session was reconnected after this command was sent",
+            );
+        }
+        Ok(())
+    }
+
+    fn command_inner(
+        &mut self,
+        device: &str,
+        device_id: Option<&str>,
+        cmd: &Command,
+    ) -> CommandResult {
+        let id = &cmd.command_id;
+        match &cmd.op {
+            CommandOp::LaunchCandidates { .. }
+            | CommandOp::LaunchStart { .. }
+            | CommandOp::SessionEnd { .. } => self.launch_command(device, device_id, cmd),
+            CommandOp::AttachBegin {
+                mime,
+                bytes,
+                sha256,
+            } => {
+                let owner = Self::owner_of(device, device_id);
+                self.attach_begin(&owner, id, mime, *bytes, sha256)
+            }
+            // Run with work off the lock (`control.rs`).
+            CommandOp::AttachChunk { .. }
+            | CommandOp::AttachEnd { .. }
+            | CommandOp::AttachDiscard { .. }
+            | CommandOp::AttachGet { .. }
+            | CommandOp::VocabGet { .. } => {
+                CommandResult::err(id, "not_allowed", "this command is for channels only")
+            }
+            CommandOp::PromptSend {
+                s: sid,
+                text,
+                attachments,
+                epoch,
+                after_seq,
+            } => {
+                if let Err(mut r) = self.check_live(sid, cmd.sent_at) {
+                    // A launched Codex session not re-synced (its wake failed): wake it again.
+                    if r.code.as_deref() == Some("unsynced") && self.maybe_wake(sid, true) {
+                        r.message =
+                            Some("resuming the Codex session; try again in a moment".into());
+                    }
+                    self.reject_prompt(sid, id, &r);
+                    return r;
+                }
+                // A reply is bound to the rc epoch and the event it answers.
+                let s = &self.sessions[sid];
+                let bound = match (epoch, after_seq) {
+                    (None, None) => Ok(()),
+                    (Some(e), Some(_)) if *e != s.rec.rc_epoch => Err(CommandResult::err(
+                        id,
+                        "old_epoch",
+                        "the session was reconnected after the message you answered",
+                    )),
+                    (Some(_), Some(seq)) if *seq > s.rec.last_seq || *seq < 1 => {
+                        Err(CommandResult::err(
+                            id,
+                            "bad_request",
+                            "after_seq names no event of this session",
+                        ))
+                    }
+                    (Some(_), Some(seq)) if s.pc_turn_seq > *seq => Err(CommandResult::err(
+                        id,
+                        "newer_turn",
+                        "a newer turn started at the PC after the message you answered",
+                    )),
+                    (Some(_), Some(_)) => Ok(()),
+                    _ => Err(CommandResult::err(
+                        id,
+                        "bad_request",
+                        "epoch and after_seq go together",
+                    )),
+                };
+                if let Err(r) = bound {
+                    self.reject_prompt(sid, id, &r);
+                    return r;
+                }
+                // Sent before a stop from the same sender, and overtaken by it.
+                let owner = Self::owner_of(device, device_id);
+                let (window, received) = (self.stop_window(), self.received_at());
+                if self.sessions[sid].stops.get(&owner).is_some_and(|v| {
+                    v.iter()
+                        .any(|(at, taken)| cmd.sent_at < *at && received - taken <= window)
+                }) {
+                    let r = CommandResult::err(
+                        id,
+                        "stopped",
+                        "the turn was stopped from this device after this was sent",
+                    );
+                    self.reject_prompt(sid, id, &r);
+                    return r;
+                }
+                if text.trim().is_empty() && attachments.is_empty() {
+                    return CommandResult::err(id, "empty", "the instruction is empty");
+                }
+                if let Err(r) = self.check_attachments(id, &owner, attachments, Some(sid)) {
+                    self.reject_prompt(sid, id, &r);
+                    return r;
+                }
+                let s = self.sessions.get_mut(sid).expect("checked");
+                if s.queue.len() >= self.cfg.queue_limit {
+                    let waiting = s.queue.len();
+                    // A launched Codex session whose wake failed: try again for what waits.
+                    let woken = self.maybe_wake(sid, false);
+                    let r = CommandResult::err(
+                        id,
+                        "queue_full",
+                        if woken {
+                            format!(
+                                "{waiting} instructions are already waiting; resuming the Codex \
+                                 session to deliver them"
+                            )
+                        } else {
+                            format!("{waiting} instructions are already waiting")
+                        },
+                    );
+                    self.reject_prompt(sid, id, &r);
+                    return r;
+                }
+                let p = PromptRec {
+                    command_id: id.clone(),
+                    session_id: sid.clone(),
+                    device_id: device.to_owned(),
+                    text: text.clone(),
+                    attachments: attachments.clone(),
+                    sent_at: cmd.sent_at,
+                    received_at: now_ms(),
+                    state: PromptRowState::Queued,
+                    owner: owner.clone(),
+                };
+                s.queue.push_back(p.clone());
+                if after_seq.is_some() {
+                    s.bound.insert(id.clone());
+                }
+                let position = s.queue.len();
+                let waiting = s.waiter.as_ref().is_some_and(|w| w.delivering.is_none());
+                let busy = s.turn_active() || s.rec.turn == TurnState::Stopping;
+                if let Some(w) = &s.waiter {
+                    let _ = w.tx.send(WaitSignal::Wake);
+                }
+                self.bind_attachments(attachments, Some(sid), None);
+                self.dirty.insert(sid.clone());
+                self.ops.push(StoreOp::Prompt(p));
+                self.emit(
+                    sid,
+                    EventBody::PromptState {
+                        command_id: id.clone(),
+                        state: PromptState::Queued,
+                        reason: None,
+                        position: Some(position),
+                    },
+                );
+                let woken = !waiting
+                    && if busy {
+                        self.retry_cleanup(sid);
+                        false
+                    } else {
+                        self.maybe_wake(sid, false)
+                    };
+                let message = if waiting {
+                    "delivering".to_owned()
+                } else if woken {
+                    "queued; resuming the Codex session to deliver it".to_owned()
+                } else if busy {
+                    format!(
+                        "queued; will be delivered when the current turn ends ({position} in queue)"
+                    )
+                } else {
+                    "queued, but the agent is not waiting for remote instructions; it will be delivered when its next turn ends".to_owned()
+                };
+                let mut r = CommandResult::ok(id, Some(message));
+                r.data = Some(json!({"state": "queued", "position": position}));
+                r
+            }
+            CommandOp::ApprovalDecide {
+                s: sid,
+                n,
+                decision,
+                reason,
+                digest,
+            } => {
+                if let Err(r) = self.check_live(sid, cmd.sent_at) {
+                    return r;
+                }
+                self.decide(
+                    device,
+                    sid,
+                    *n,
+                    *decision,
+                    reason.clone(),
+                    digest.as_deref(),
+                    id,
+                )
+            }
+            CommandOp::TurnStop { s: sid, generation } => {
+                if let Err(r) = self.check_live(sid, cmd.sent_at) {
+                    return r;
+                }
+                if let Some(g) = generation
+                    && self.sessions[sid].rec.turn_gen != *g
+                {
+                    return CommandResult::err(
+                        id,
+                        "old_turn",
+                        "the turn this stop was meant for has ended",
+                    );
+                }
+                // A stop for a turn that has since ended leaves the queue to the next one.
+                if generation.is_some() && self.sessions[sid].rec.turn == TurnState::Idle {
+                    return CommandResult::ok(id, Some("nothing is running".to_owned()));
+                }
+                let owner = Self::owner_of(device, device_id);
+                self.note_stop(sid, &owner, cmd.sent_at);
+                self.stop_turn(device, sid, id)
+            }
+            CommandOp::SessionRcOff { s: sid } => {
+                if !self.rc_is_on(sid) {
+                    return CommandResult::err(
+                        id,
+                        "rc_off",
+                        "this session is not connected (rc is off)",
+                    );
+                }
+                if self.on_daemon_clock(cmd.sent_at) < self.sessions[sid].rec.rc_epoch_at {
+                    return CommandResult::err(
+                        id,
+                        "old_epoch",
+                        "the session was reconnected after this command was sent",
+                    );
+                }
+                self.rc_off(sid, Origin::Device, "turned off from a device");
+                CommandResult::ok(id, Some("rc off".to_owned()))
+            }
+            CommandOp::SessionRename { s: sid, label } => {
+                let Some(s) = self.sessions.get_mut(sid) else {
+                    return CommandResult::err(id, "no_session", "unknown session");
+                };
+                let label = label.trim();
+                s.rec.label = (!label.is_empty()).then(|| truncate_chars(label, 64));
+                self.dirty.insert(sid.clone());
+                CommandResult::ok(id, None)
+            }
+            CommandOp::PushAddresses { addresses } => {
+                let Some(device_id) = device_id else {
+                    return CommandResult::err(
+                        id,
+                        "not_paired",
+                        "only paired devices have push addresses",
+                    );
+                };
+                let acks =
+                    self.accept_device_addresses(device_id, addresses, crate::util::now_secs());
+                let mut r = CommandResult::ok(id, None);
+                r.data = Some(json!({"acks": acks
+                    .iter()
+                    .map(|(slot, g)| json!({"slot": slot, "gen": g}))
+                    .collect::<Vec<_>>()}));
+                r
+            }
+            CommandOp::AddressAck { slot, generation } => {
+                let Some(device_id) = device_id else {
+                    return CommandResult::err(
+                        id,
+                        "not_paired",
+                        "only paired devices have push addresses",
+                    );
+                };
+                match self.host_address_acked(device_id, slot, *generation) {
+                    Ok(()) => CommandResult::ok(id, None),
+                    Err(e) => CommandResult::err(id, "bad_request", format!("{e:#}")),
+                }
+            }
+            CommandOp::PushPrefs { prefs } => {
+                let Some(device_id) = device_id else {
+                    return CommandResult::err(
+                        id,
+                        "not_paired",
+                        "only paired devices have notification preferences",
+                    );
+                };
+                match self.set_push_prefs(device_id, prefs) {
+                    Ok(p) => {
+                        let mut r = CommandResult::ok(id, None);
+                        r.data = Some(json!({"prefs": p}));
+                        r
+                    }
+                    Err(e) => CommandResult::err(id, "bad_request", e),
+                }
+            }
+            CommandOp::LiveActivityToken {
+                activity,
+                s,
+                address,
+                reference,
+            } => {
+                let Some(device_id) = device_id else {
+                    return CommandResult::err(
+                        id,
+                        "not_paired",
+                        "only paired devices have Live Activities",
+                    );
+                };
+                self.live_token(
+                    id,
+                    device_id,
+                    activity,
+                    s,
+                    address,
+                    reference.as_deref(),
+                    crate::util::now_secs(),
+                )
+            }
+            CommandOp::LiveActivityEnd { activity } => {
+                let Some(device_id) = device_id else {
+                    return CommandResult::err(
+                        id,
+                        "not_paired",
+                        "only paired devices have Live Activities",
+                    );
+                };
+                self.live_end(id, device_id, activity)
+            }
+            // Handled by the channel it is about (control.rs).
+            CommandOp::AppState { .. } => {
+                CommandResult::err(id, "not_allowed", "app.state is sent on a channel")
+            }
+        }
+    }
+
+    /// How long after a stop was taken an instruction sent before it can still arrive and
+    /// pass the freshness checks: the longer of `staleThreshold` and a sealed message's
+    /// 10 minutes, with its minute for clocks. Past that, the stop's time is no longer
+    /// compared, so a device clock that ran ahead and was set back refuses nothing for
+    /// long.
+    fn stop_window(&self) -> i64 {
+        const SEALED_WINDOW_MS: i64 = 11 * 60 * 1000;
+        (self.cfg.stale_threshold.as_millis() as i64).max(SEALED_WINDOW_MS)
+    }
+
+    /// A stop from `owner` sent at `sent_at` (its clock) was taken: what it sent before
+    /// is refused from now on.
+    fn note_stop(&mut self, sid: &str, owner: &str, sent_at: i64) {
+        let (window, now) = (self.stop_window(), self.received_at());
+        let Some(s) = self.sessions.get_mut(sid) else {
+            return;
+        };
+        // Each stop keeps its own window; one taken now covers those sent no later.
+        let v = s.stops.entry(owner.to_owned()).or_default();
+        v.retain(|(at, taken)| now - taken <= window && *at > sent_at);
+        v.push((sent_at, now));
+        // Stored: the latest, compared again for a window after a restart.
+        let latest = v.iter().map(|(at, _)| *at).max().unwrap_or(sent_at);
+        self.ops.push(StoreOp::Stop {
+            session_id: sid.to_owned(),
+            owner: owner.to_owned(),
+            sent_at: latest,
+        });
+    }
+
+    /// When the command being run was received (the daemon's clock).
+    fn received_at(&self) -> i64 {
+        self.command_clock.map_or_else(now_ms, |(at, _)| at)
+    }
+
+    fn reject_prompt(&mut self, sid: &str, command_id: &str, r: &CommandResult) {
+        if self.sessions.contains_key(sid) {
+            self.emit(
+                sid,
+                EventBody::PromptState {
+                    command_id: command_id.to_owned(),
+                    state: PromptState::Rejected,
+                    reason: r.message.clone(),
+                    position: None,
+                },
+            );
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn decide(
+        &mut self,
+        device: &str,
+        sid: &str,
+        n: i64,
+        decision: Decision,
+        reason: Option<String>,
+        digest: Option<&str>,
+        id: &str,
+    ) -> CommandResult {
+        let s = self.sessions.get_mut(sid).expect("checked");
+        if n != s.rec.approval_seq {
+            return CommandResult::err(id, "not_latest", "a newer approval request exists");
+        }
+        let agent = s.rec.agent;
+        let Some(pos) = s.approvals.iter().position(|a| a.n == Some(n)) else {
+            return CommandResult::err(id, "closed", "this request is no longer open");
+        };
+        if !s.approvals[pos].device_open {
+            return CommandResult::err(
+                id,
+                "handed_back",
+                "this request can now only be answered at the PC",
+            );
+        }
+        // Bound to the exact input the device showed.
+        if let Some(d) = digest
+            && s.approvals[pos].digest.as_deref() != Some(d)
+        {
+            return CommandResult::err(
+                id,
+                "changed",
+                "this request isn't the one you answered; look at it again",
+            );
+        }
+        if now_ms() >= s.approvals[pos].wait_until {
+            self.hand_back_approvals(sid);
+            return CommandResult::err(
+                id,
+                "handed_back",
+                "the wait for this request ended; answer it at the PC",
+            );
+        }
+        // Checked again right before an allow: the request may have waited for days.
+        if decision != Decision::Deny && self.drop_unsafe_codex(sid) {
+            return CommandResult::err(
+                id,
+                "handed_back",
+                "the session now runs without a sandbox, so rc was turned off; answer it at the PC",
+            );
+        }
+        // An allow of a file edit holds only for the files as they were shown: the diff of
+        // one changed since is not what the user saw. Checked outside the lock right before
+        // this command (`base_to_check`), never under it: without that check (the request
+        // opened meanwhile), the allow is refused and can be sent again.
+        let checked = self.base_checked.take();
+        let s = self.sessions.get_mut(sid).expect("checked");
+        if decision != Decision::Deny
+            && let Some(pos) = s.approvals.iter().position(|a| a.n == Some(n))
+            && let Some(base) = s.approvals[pos].base.clone()
+        {
+            let holds = match checked {
+                Some(c) if c.sid == sid && c.n == n && c.base == base => c.holds,
+                _ => {
+                    return CommandResult::err(
+                        id,
+                        "changed",
+                        "this request isn't the one you answered; look at it again",
+                    );
+                }
+            };
+            if !holds {
+                self.hand_back_approvals(sid);
+                return CommandResult::err(
+                    id,
+                    "changed",
+                    "the file changed since this request was shown; answer it at the PC",
+                );
+            }
+        }
+        let s = self.sessions.get_mut(sid).expect("checked");
+        let Some(pos) = s.approvals.iter().position(|a| a.n == Some(n)) else {
+            return CommandResult::err(id, "closed", "this request is no longer open");
+        };
+        let mut a = s.approvals.remove(pos);
+        let mut message = None;
+        let outcome = match decision {
+            Decision::Allow => PermOutcome::Allow {
+                updated_permissions: None,
+            },
+            Decision::AllowSession => match session_rules(agent, a.suggestions.as_ref()) {
+                Some(updated) => PermOutcome::Allow {
+                    updated_permissions: Some(updated),
+                },
+                _ => {
+                    message = Some(
+                        "no session-wide rule is available for this request; allowed once"
+                            .to_owned(),
+                    );
+                    PermOutcome::Allow {
+                        updated_permissions: None,
+                    }
+                }
+            },
+            Decision::Deny => PermOutcome::Deny {
+                message: reason
+                    .clone()
+                    .map(|r| format!("Denied from denrei: {r}"))
+                    .unwrap_or_else(|| "Denied from denrei.".into()),
+            },
+        };
+        // What was applied: a session-wide allow with no rule to add is an allow-once.
+        let applied = if decision == Decision::AllowSession && message.is_some() {
+            Decision::Allow
+        } else {
+            decision
+        };
+        let waiting = a.tx.as_ref().is_some_and(|tx| !tx.is_closed());
+        if waiting {
+            let tx = a.tx.take().expect("checked");
+            self.outbox.push((tx, outcome));
+        } else {
+            // The hook is gone; the agent asks at the PC.
+            let s = self.sessions.get_mut(sid).expect("checked");
+            s.approvals.insert(pos.min(s.approvals.len()), a);
+            self.hand_back_approvals(sid);
+            return CommandResult::err(
+                id,
+                "handed_back",
+                "the request is no longer waiting; answer it at the PC",
+            );
+        }
+        a.device_open = false;
+        let status = if decision == Decision::Deny {
+            "denied"
+        } else {
+            "allowed"
+        };
+        let mut rec = Self::approval_rec(sid, &a, status);
+        rec.decided_by = Some(device.to_owned());
+        rec.decision = serde_json::to_value(applied)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_owned));
+        rec.reason = reason;
+        let resolution = match applied {
+            Decision::Allow => ApprovalResolution::Allow,
+            Decision::AllowSession => ApprovalResolution::AllowSession,
+            Decision::Deny => ApprovalResolution::Deny,
+        };
+        if agent == Agent::Codex && !self.cfg.allow_unsafe_modes && applied != Decision::Deny {
+            // Recorded once the sandbox is read again right before the hand-over.
+            let s = self.sessions.get_mut(sid).expect("checked");
+            s.allowing.push(Allowing {
+                key: a.key,
+                n,
+                rc_epoch: s.rec.rc_epoch,
+                turn_gen: a.turn_gen,
+                rec,
+                resolution,
+                by: device.to_owned(),
+            });
+        } else {
+            self.ops.push(StoreOp::Approval(rec.clone()));
+            self.handing_over(a.key, n, rec);
+            self.emit(
+                sid,
+                EventBody::ApprovalResolved {
+                    n,
+                    decision: resolution,
+                    by: Some(device.to_owned()),
+                },
+            );
+        }
+        self.show_next_approval(sid);
+        self.refresh_turn(sid);
+        CommandResult::ok(id, message)
+    }
+
+    fn stop_turn(&mut self, device: &str, sid: &str, id: &str) -> CommandResult {
+        // A stop already asked for (deferred behind a PC approval): as while stopping.
+        if self.sessions[sid].rec.stop_requested {
+            return CommandResult::ok(id, Some("already stopping".to_owned()));
+        }
+        match self.sessions[sid].rec.turn {
+            TurnState::Idle => {
+                // A stop from the app with nothing running still clears the queue (a sealed
+                // stop for a turn that has ended returned before this).
+                self.discard_queue(sid, "the turn was stopped");
+                return CommandResult::ok(id, Some("nothing is running".to_owned()));
+            }
+            // Queued after the first stop: for the turn after it.
+            TurnState::Stopping => {
+                return CommandResult::ok(id, Some("already stopping".to_owned()));
+            }
+            TurnState::Running | TurnState::AwaitingApproval => {}
+        }
+        self.discard_queue(sid, "the turn was stopped");
+        let s = self.sessions.get_mut(sid).expect("checked");
+        // Requests still answerable from devices are denied with the stop message.
+        let mut resolved = Vec::new();
+        let mut stop_denials = Vec::new();
+        s.approvals.retain_mut(|a| {
+            if !a.device_open {
+                return true;
+            }
+            if let Some(tx) = a.tx.take() {
+                stop_denials.push(tx);
+            }
+            if let Some(n) = a.n {
+                let mut rec = Self::approval_rec(sid, a, "denied");
+                rec.device_open = false;
+                rec.decided_by = Some(device.to_owned());
+                rec.decision = Some("deny".into());
+                resolved.push((n, rec));
+            }
+            false
+        });
+        let handed_back = !s.approvals.is_empty();
+        for tx in stop_denials {
+            self.outbox.push((
+                tx,
+                PermOutcome::Deny {
+                    message: STOP_REASON.into(),
+                },
+            ));
+        }
+        for (n, rec) in resolved {
+            self.ops.push(StoreOp::Approval(rec));
+            self.emit(
+                sid,
+                EventBody::ApprovalResolved {
+                    n,
+                    decision: ApprovalResolution::Deny,
+                    by: Some(device.to_owned()),
+                },
+            );
+        }
+        if handed_back {
+            // The PC decides the open request first; the stop takes effect after it.
+            let s = self.sessions.get_mut(sid).expect("checked");
+            s.rec.stop_requested = true;
+            self.dirty.insert(sid.to_owned());
+            return CommandResult::ok(
+                id,
+                Some(
+                    "an approval is waiting at the PC; the turn stops after it is answered"
+                        .to_owned(),
+                ),
+            );
+        }
+        self.set_turn(sid, TurnState::Stopping, None);
+        CommandResult::ok(id, Some("stopping".to_owned()))
+    }
+
+    // ---------------------------------------------------------------- clients
+
+    /// Answers `hello`: the welcome, where to replay from, and the cursors live events are
+    /// compared with. Subscribe before calling, so no live event is missed. The replay itself
+    /// is read page by page with `events_page`, so the engine is never held for long.
+    pub fn welcome(&self, hello: &Hello) -> (Welcome, Vec<(String, i64)>, BTreeMap<String, i64>) {
+        let sessions: Vec<SessionSummary> = self
+            .summaries()
+            .into_iter()
+            .map(|mut s| {
+                s.cwd = self.redactor.text(&s.cwd);
+                s.label = s.label.map(|l| self.redactor.text(&l));
+                s
+            })
+            .collect();
+        let mut gaps = BTreeMap::new();
+        let mut replay = Vec::new();
+        let mut cursors = BTreeMap::new();
+        for s in &sessions {
+            cursors.insert(s.id.clone(), s.last_seq);
+        }
+        let mut from = |sid: &str, after: i64, last: i64| {
+            // A cursor ahead of the log belongs to another history (a reset database).
+            let after = if after > last {
+                gaps.insert(sid.to_owned(), "reset".to_owned());
+                0
+            } else {
+                after
+            };
+            match self.store.events_after(sid, after, 1) {
+                Ok((_, true)) => {
+                    gaps.entry(sid.to_owned())
+                        .or_insert_with(|| "truncated".to_owned());
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    tracing::warn!(error = %e, "reading the event log failed");
+                    gaps.entry(sid.to_owned())
+                        .or_insert_with(|| "unavailable".to_owned());
+                }
+            }
+            replay.push((sid.to_owned(), after));
+            after
+        };
+        // Explicit cursors are honored even for sessions that closed meanwhile.
+        for (sid, &after) in &hello.resume.sessions {
+            let Some(s) = self.sessions.get(sid) else {
+                continue;
+            };
+            let after = from(sid, after, s.rec.last_seq);
+            cursors.insert(sid.clone(), after);
+        }
+        // Sessions the device has no cursor for: their latest events, when asked.
+        let history = hello.want.history.clamp(0, denrei_proto::MAX_HISTORY);
+        if history > 0 {
+            for s in &sessions {
+                if hello.resume.sessions.contains_key(&s.id) {
+                    continue;
+                }
+                let after = from(&s.id, (s.last_seq - history).max(0), s.last_seq);
+                cursors.insert(s.id.clone(), after);
+            }
+        }
+        let host_after = hello
+            .resume
+            .host
+            .map(|after| from("", after, self.host_seq));
+        cursors.insert(String::new(), host_after.unwrap_or(self.host_seq));
+        let welcome = Welcome {
+            host: HostInfo {
+                name: self.cfg.host_name.clone(),
+                version: env!("CARGO_PKG_VERSION").to_owned(),
+                push: None,
+                discovery_key: None,
+                discovery_epoch: None,
+                enrollment: None,
+            },
+            clock: now_ms(),
+            sessions,
+            launches: self.welcome_launches(),
+            gaps,
+        };
+        (welcome, replay, cursors)
+    }
+
+    /// Up to `BACKLOG_PAGE` events after `after`. An empty page ends a replay.
+    pub fn events_page(&self, sid: &str, after: i64) -> Vec<Event> {
+        match self.store.events_after(sid, after, BACKLOG_PAGE) {
+            Ok((page, _)) => page,
+            Err(e) => {
+                tracing::warn!(error = %e, "reading the event log failed");
+                Vec::new()
+            }
+        }
+    }
+
+    /// The newest event of a session (`""` for host-wide events). A replay stops there: what
+    /// follows arrives live.
+    pub fn last_seq(&self, sid: &str) -> i64 {
+        if sid.is_empty() {
+            self.host_seq
+        } else {
+            self.sessions.get(sid).map_or(0, |s| s.rec.last_seq)
+        }
+    }
+
+    pub fn session_ids(&self) -> Vec<String> {
+        self.sessions.keys().cloned().collect()
+    }
+
+    // ---------------------------------------------------------------- CLI
+
+    /// `denrei off`: turns rc off for one session, or for all.
+    pub fn cli_off(&mut self, target: Option<&str>) -> Vec<String> {
+        let ids: Vec<String> = self
+            .sessions
+            .iter()
+            .filter(|(id, s)| {
+                s.rec.rc
+                    && target.is_none_or(|t| id.as_str() == t || id.ends_with(&format!(":{t}")))
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in &ids {
+            self.rc_off(id, Origin::Pc, "turned off with denrei off");
+        }
+        self.commit();
+        ids
+    }
+
+    pub fn clients(&self) -> usize {
+        self.channel_count()
+    }
+
+    // ---------------------------------------------------------------- maintenance
+
+    /// Hourly: closes sessions idle and off for too long, purges old closed sessions and
+    /// prunes the event log. Returns the attachment files to remove (off the lock).
+    pub fn maintenance(&mut self) -> Vec<String> {
+        if self.stopped || self.store_failed {
+            return Vec::new();
+        }
+        let now = now_ms();
+        let close_after = self.cfg.off_session_close_after.as_millis() as i64;
+        let retention = self.cfg.closed_session_retention.as_millis() as i64;
+        let to_close: Vec<String> = self
+            .sessions
+            .values()
+            .filter(|s| {
+                s.rec.status == SessionStatus::Active
+                    && !s.rec.rc
+                    && s.rec.turn == TurnState::Idle
+                    && s.queue.is_empty()
+                    && now - s.rec.last_active_at > close_after
+            })
+            .map(|s| s.rec.id.clone())
+            .collect();
+        for sid in to_close {
+            if let Some(s) = self.sessions.get_mut(&sid) {
+                s.rec.status = SessionStatus::Closed;
+                s.rec.closed_at = Some(now);
+                self.dirty.insert(sid);
+            }
+        }
+        self.commit();
+        let to_purge: Vec<String> = self
+            .sessions
+            .values()
+            .filter(|s| {
+                s.rec.status == SessionStatus::Closed
+                    && s.rec.closed_at.is_some_and(|c| now - c > retention)
+            })
+            .map(|s| s.rec.id.clone())
+            .collect();
+        // A withdrawal still owed to a device keeps the session, for up to a week.
+        let week_ago = now - Duration::from_secs(7 * 24 * 3600).as_millis() as i64;
+        let to_purge: Vec<String> = to_purge
+            .into_iter()
+            .filter(|sid| !self.store.owes_withdrawal(sid, week_ago).unwrap_or(true))
+            .collect();
+        for sid in to_purge {
+            if let Err(e) = self.store.purge_session(&sid) {
+                tracing::warn!(error = %e, "purging a session failed");
+                continue;
+            }
+            self.launch_session_purged(&sid);
+            self.sessions.remove(&sid);
+            self.handled_commands.remove(&sid);
+        }
+        // Launches ended with their sessions.
+        self.commit();
+        let thirty_days = Duration::from_secs(30 * 24 * 3600).as_millis() as i64;
+        let week = Duration::from_secs(7 * 24 * 3600).as_millis() as i64;
+        self.prune_launches(now - retention);
+        if let Err(e) = self
+            .store
+            .prune(self.cfg.retain_per_session, thirty_days, week)
+        {
+            tracing::warn!(error = %e, "pruning the event log failed");
+        }
+        let files = self.purge_attachments(now);
+        self.commit();
+        // Files go only once their records are gone for good.
+        if self.store_failed {
+            return Vec::new();
+        }
+        files
+    }
+}
+
+/// The digest of an approval's masked input: SHA-256 of its compact JSON with sorted keys
+/// (`serde_json`'s map is ordered), base64url (docs/spec/05-protocol.md#events-daemon--device).
+pub fn input_digest(input: &Value) -> String {
+    use sha2::Digest;
+    let text = serde_json::to_vec(input).unwrap_or_default();
+    denrei_proto::ids::b64(&sha2::Sha256::digest(&text))
+}
+
+/// The digest of what an approval shows: its masked input, and with the session rules an
+/// allow for the session grants and, for a file edit, the state of its files (kept in the
+/// daemon), `{"input": …, "session_rules": …, "base": …}`.
+pub fn approval_digest(
+    input: &Value,
+    session_rules: Option<&Value>,
+    base: Option<&Value>,
+) -> String {
+    if session_rules.is_none() && base.is_none() {
+        return input_digest(input);
+    }
+    let mut v = json!({"input": input});
+    if let Some(rules) = session_rules {
+        v["session_rules"] = rules.clone();
+    }
+    if let Some(base) = base {
+        v["base"] = base.clone();
+    }
+    input_digest(&v)
+}
+
+/// Why a command from a sealed push is refused before it runs, if it is: only the commands
+/// docs/spec/05-protocol.md#sealed-one-shot-messages allows, with the fields that bind them
+/// to what the user saw, sent within the last 10 minutes.
+fn sealed_refusal(cmd: &Command, now_ms: i64) -> Option<CommandResult> {
+    let id = &cmd.command_id;
+    let refuse = |code: &str, msg: &str| Some(CommandResult::err(id, code, msg));
+    const WINDOW_MS: i64 = 10 * 60 * 1000;
+    const SKEW_MS: i64 = 60 * 1000;
+    if now_ms.saturating_sub(cmd.sent_at) > WINDOW_MS
+        || cmd.sent_at.saturating_sub(now_ms) > SKEW_MS
+    {
+        return refuse("stale", "this command was sent too long ago");
+    }
+    match &cmd.op {
+        CommandOp::TurnStop { generation, .. } => {
+            if generation.is_none() {
+                return refuse("bad_request", "a stop sent as a push names its turn (gen)");
+            }
+            None
+        }
+        CommandOp::PromptSend {
+            attachments,
+            epoch,
+            after_seq,
+            ..
+        } => {
+            if !attachments.is_empty() || epoch.is_none() || after_seq.is_none() {
+                return refuse(
+                    "bad_request",
+                    "a reply sent as a push has no attachments and names its epoch and event",
+                );
+            }
+            None
+        }
+        CommandOp::ApprovalDecide { digest, .. } => {
+            if digest.is_none() {
+                return refuse("bad_request", "a decision sent as a push names its digest");
+            }
+            None
+        }
+        CommandOp::LiveActivityToken { .. } | CommandOp::LiveActivityEnd { .. } => None,
+        _ => refuse("not_allowed", "this command can't be sent as a push"),
+    }
+}
+
+mod devices;
+pub use devices::check_device_name;
+mod attachments;
+pub use attachments::{ChunkPlan, EndPlan, GetPlan, ImageRead, ImageSource, VocabPlan};
+mod launches;
+pub use launches::Reporter;
+mod live;
+pub use live::{
+    LIVE_APP, LIVE_LIFETIME, LIVE_REF_LIFETIME, LIVE_SLOT, LiveSession, MAX_LIVE_PER_DEVICE,
+    valid_activity,
+};
+mod notify;
+pub use notify::{AlertDevice, AlertSession, PushPrefs, Quiet, SEEN_AFTER_MS, Seen, TurnPref};
+mod push;
+pub use push::{
+    DEVICE_SLOTS, DiscoveryKey, HOST_ADDRESS_LIFETIME, HOST_SLOT, MAC_APP, MAX_SAFE_INTEGER,
+    PendingAddress, PushToken, StoredBinding, TokenApplied,
+};
+
+#[cfg(test)]
+mod tests;

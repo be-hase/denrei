@@ -1,12 +1,12 @@
 {
-  "description": "rca: connect this session to your devices",
+  "description": "denrei: connect this session to your devices",
   "hooks": {
     "UserPromptSubmit": [
       {
         "hooks": [
           {
             "type": "command",
-            "command": "\"${PLUGIN_ROOT}/bin/rca-hook\" UserPromptSubmit",
+            "command": "\"${PLUGIN_ROOT}/bin/denrei-hook\" UserPromptSubmit",
             "timeout": 30
           }
         ]
@@ -18,7 +18,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${PLUGIN_ROOT}/bin/rca-hook\" PreToolUse",
+            "command": "\"${PLUGIN_ROOT}/bin/denrei-hook\" PreToolUse",
             "timeout": 30
           }
         ]
@@ -30,7 +30,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${PLUGIN_ROOT}/bin/rca-hook\" PostToolUse",
+            "command": "\"${PLUGIN_ROOT}/bin/denrei-hook\" PostToolUse",
             "timeout": 30
           }
         ]
@@ -42,9 +42,9 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${PLUGIN_ROOT}/bin/rca-hook\" PermissionRequest",
+            "command": "\"${PLUGIN_ROOT}/bin/denrei-hook\" PermissionRequest",
             "timeout": 691200,
-            "statusMessage": "rca: waiting for a decision from your device"
+            "statusMessage": "denrei: waiting for a decision from your device"
           }
         ]
       }
@@ -54,9 +54,9 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${PLUGIN_ROOT}/bin/rca-hook\" Stop",
+            "command": "\"${PLUGIN_ROOT}/bin/denrei-hook\" Stop",
             "timeout": 691200,
-            "statusMessage": "rca: waiting for your phone (Esc to leave)"
+            "statusMessage": "denrei: waiting for your phone (Esc to leave)"
           }
         ]
       }
@@ -66,7 +66,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${PLUGIN_ROOT}/bin/rca-hook\" Interrupt",
+            "command": "\"${PLUGIN_ROOT}/bin/denrei-hook\" Interrupt",
             "timeout": 3
           }
         ]
@@ -77,7 +77,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${PLUGIN_ROOT}/bin/rca-hook\" SessionEnd",
+            "command": "\"${PLUGIN_ROOT}/bin/denrei-hook\" SessionEnd",
             "timeout": 3
           }
         ]

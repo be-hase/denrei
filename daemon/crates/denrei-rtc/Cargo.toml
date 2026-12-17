@@ -1,0 +1,28 @@
+[package]
+name = "denrei-rtc"
+description = "denrei internet path: WebRTC data channels on str0m, with sockets, gathering and a C ABI"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[features]
+# Lets a configuration accept and signal candidates of every class, loopback and private
+# ones included, so two processes on one machine can connect in an end-to-end test. Never
+# enabled by a release build.
+e2e-unsignaled-classes = []
+
+[dependencies]
+denrei-proto.workspace = true
+getrandom.workspace = true
+libc.workspace = true
+mio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+socket2.workspace = true
+str0m.workspace = true
+thiserror.workspace = true
+
+[lints.rust]
+# The Kani proofs (docs/model/kani.md).
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }

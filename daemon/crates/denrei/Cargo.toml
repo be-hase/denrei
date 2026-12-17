@@ -1,0 +1,38 @@
+[package]
+name = "denrei"
+description = "denrei: remote control for Claude Code and Codex sessions from your own devices"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "denrei"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+data-encoding.workspace = true
+qrcode.workspace = true
+p256.workspace = true
+rand_core.workspace = true
+clap.workspace = true
+humantime.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+denrei-daemon.workspace = true
+denrei-proto.workspace = true
+denrei-rtc.workspace = true
+
+[features]
+# End-to-end tests of the internet path on one machine (see denrei-daemon's feature of the same
+# name), and the device side for them (`denrei dev-client --internet`).
+e2e-unsignaled-classes = ["denrei-daemon/e2e-unsignaled-classes", "denrei-rtc/e2e-unsignaled-classes"]
+
+[dev-dependencies]
+proptest.workspace = true
+tempfile.workspace = true

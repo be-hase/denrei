@@ -1,11 +1,11 @@
 [workspace]
 resolver = "3"
-members = ["crates/rca-proto", "crates/rca-rtc", "crates/rca-daemon", "crates/rca"]
+members = ["crates/denrei-proto", "crates/denrei-rtc", "crates/denrei-daemon", "crates/denrei"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-repository = "https://github.com/be-hase/rca"
+repository = "https://github.com/be-hase/denrei"
 rust-version = "1.90"
 
 [workspace.dependencies]
@@ -45,9 +45,9 @@ mio = { version = "1", features = ["os-poll", "net", "os-ext"] }
 socket2 = { version = "0.6", features = ["all"] }
 # Exact pins: the vendored patches below are made against these versions (ADR-0012).
 str0m = { version = "=0.26.0", default-features = false, features = ["rust-crypto"] }
-rca-proto = { path = "crates/rca-proto" }
-rca-rtc = { path = "crates/rca-rtc" }
-rca-daemon = { path = "crates/rca-daemon" }
+denrei-proto = { path = "crates/denrei-proto" }
+denrei-rtc = { path = "crates/denrei-rtc" }
+denrei-daemon = { path = "crates/denrei-daemon" }
 
 [profile.release]
 lto = "thin"
@@ -60,7 +60,7 @@ strip = true
 #   p256 signer, so dimpl's `rcgen` feature, which pulls in aws-lc-sys, stays off
 #   (src/cert.rs, src/dtls.rs, Cargo.toml).
 # - str0m-proto: its random source uses getrandom instead of fastrand (src/rng.rs, Cargo.toml).
-# The crate tests in rca-rtc check that the dependency tree has no C build.
+# The crate tests in denrei-rtc check that the dependency tree has no C build.
 [patch.crates-io]
 str0m-rust-crypto = { path = "vendor/str0m-rust-crypto" }
 str0m-proto = { path = "vendor/str0m-proto" }
