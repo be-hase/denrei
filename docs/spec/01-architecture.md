@@ -6,12 +6,12 @@ Related ADRs: [0001](../adr/0001-attach-via-hooks.md), [0003](../adr/0003-rust-h
 
 | Component | Where | Responsibility |
 | --- | --- | --- |
-| RCA for Mac | Host | A Swift menu bar app, signed and notarized. It bundles the `rca` binary, runs `rca daemon` as its child, opens at login, registers for pushes and hands its APNs token and every received push to the daemon. It shows status, pairing (QR code and fingerprint words) and devices, and can install the `rca` command-line tool ([ADR-0010](../adr/0010-mac-app-runs-the-daemon.md)) |
-| `rca` binary | Host (inside the Mac app) | A single Rust binary. `rca daemon` is the long-running daemon, `rca hook` is the hook client, and the other subcommands are the CLI (`pair`, `devices`, `status`, `off`, `doctor`, `config check`) |
-| Claude Code plugin | Host | Hooks (`UserPromptExpansion`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PermissionRequest`, `Stop`, `Notification`, `SessionEnd`) and the commands `/rca:on`, `/rca:off` and `/rca:status`. Every hook runs `rca hook <event>` |
-| Codex plugin | Host | Hooks (`UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PermissionRequest`, `Stop`, `Interrupt`, `SessionEnd`) and the skills `$rca:on`, `$rca:off` and `$rca:status`. Every hook runs `rca hook --agent codex <event>` |
+| denrei for Mac | Host | A Swift menu bar app, signed and notarized. It bundles the `denrei` binary, runs `denrei daemon` as its child, opens at login, registers for pushes and hands its APNs token and every received push to the daemon. It shows status, pairing (QR code and fingerprint words) and devices, and can install the `denrei` command-line tool ([ADR-0010](../adr/0010-mac-app-runs-the-daemon.md)) |
+| `denrei` binary | Host (inside the Mac app) | A single Rust binary. `denrei daemon` is the long-running daemon, `denrei hook` is the hook client, and the other subcommands are the CLI (`pair`, `devices`, `status`, `off`, `doctor`, `config check`) |
+| Claude Code plugin | Host | Hooks (`UserPromptExpansion`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PermissionRequest`, `Stop`, `Notification`, `SessionEnd`) and the commands `/denrei:on`, `/denrei:off` and `/denrei:status`. Every hook runs `denrei hook <event>` |
+| Codex plugin | Host | Hooks (`UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PermissionRequest`, `Stop`, `Interrupt`, `SessionEnd`) and the skills `$denrei:on`, `$denrei:off` and `$denrei:status`. Every hook runs `denrei hook --agent codex <event>` |
 | Push gateway | Cloudflare (the project's account for official builds) | A stateless Worker that holds the APNs key. It checks signed push addresses and requests and forwards pushes to APNs: signaling for the internet path, notifications and Live Activity updates. It never carries channel content ([04-transport](04-transport.md#push-gateway)) |
-| rca app | iPhone / iPad | Pairing, host and session lists, the session chat, the composer (text, images, voice), approvals, launching sessions, settings |
+| denrei app | iPhone / iPad | Pairing, host and session lists, the session chat, the composer (text, images, voice), approvals, launching sessions, settings |
 | Notification Service Extension | iPhone / iPad | Decrypts push payloads and builds the visible notification |
 | Notification Content Extension | iPhone / iPad | A rich expanded view of an approval request (command, diff) |
 | Share Extension | iPhone / iPad | Sends text, URLs and images from other apps to a session |
@@ -30,23 +30,23 @@ Related ADRs: [0001](../adr/0001-attach-via-hooks.md), [0003](../adr/0003-rust-h
 | Attachments | Receives chunked uploads from devices, verifies and stores them, and turns them into file references for the agent |
 | Channels | One end-to-end encrypted channel per connected device ([06-security](06-security.md#channel-handshake)). It decrypts device commands and encrypts outgoing events |
 | LocalLink | The TCP listener and its Bonjour registration with the discovery tags ([04-transport](04-transport.md#local-path)). Each accepted connection carries one channel |
-| RtcLinks | WebRTC data channels for the internet path, through `rca-rtc` ([04-transport](04-transport.md#rca-rtc)). It answers sealed offers that the Mac app hands over, within the limits in [04-transport](04-transport.md#signaling) |
+| RtcLinks | WebRTC data channels for the internet path, through `denrei-rtc` ([04-transport](04-transport.md#denrei-rtc)). It answers sealed offers that the Mac app hands over, within the limits in [04-transport](04-transport.md#signaling) |
 | PushAddresses | The Mac app's APNs token, the push addresses the daemon signs for it, and the devices' addresses |
 | PushSender | Builds sealed push payloads and sends them to the gateway over HTTPS, with coalescing and rate limits ([08-notifications](08-notifications.md)) |
 | Devices | Paired device records, their keys and preferences. Pairing sessions |
 
-The daemon runs as a child of the Mac app; it also runs on its own (`rca daemon`) for development, with the local path only. The daemon doesn't run any agent. The agents run in the terminal, in a desktop app, or as processes the daemon started for a launch. The daemon only answers their hooks ([ADR-0001](../adr/0001-attach-via-hooks.md)).
+The daemon runs as a child of the Mac app; it also runs on its own (`denrei daemon`) for development, with the local path only. The daemon doesn't run any agent. The agents run in the terminal, in a desktop app, or as processes the daemon started for a launch. The daemon only answers their hooks ([ADR-0001](../adr/0001-attach-via-hooks.md)).
 
 ### Local control socket
 
-- Path: `~/Library/Application Support/rca/control.sock`. The directory is `0700` and the socket is `0600`. The path can be changed with `RCA_CONTROL_SOCK`, but agent processes started by Codex's app-server and by `claude --bg` don't inherit the terminal's environment. Launches therefore require the default path ([02-agent-adapters](02-agent-adapters.md)).
+- Path: `~/Library/Application Support/denrei/control.sock`. The directory is `0700` and the socket is `0600`. The path can be changed with `DENREI_CONTROL_SOCK`, but agent processes started by Codex's app-server and by `claude --bg` don't inherit the terminal's environment. Launches therefore require the default path ([02-agent-adapters](02-agent-adapters.md)).
 - Peer check: the daemon reads the peer's uid with `getpeereid(2)` and drops connections that come from another uid. No token file is needed.
 - One request per connection, as newline-delimited JSON.
-  - Request: `{"type":"hook","agent":"claude|codex","event":"...","input":{...}}`, `{"type":"cli","cmd":"status|off|ping|...","args":{...}}`, `{"type":"app","cmd":"push_token|push|...","args":{...}}` (from the Mac app: its APNs token and environment, each received push, and the status its menu shows), or `{"type":"client","device":"..."}`. A `client` connection (used by `rca dev-client`) then carries application messages ([05-protocol](05-protocol.md)) as JSON lines in both directions, without the encryption layers.
+  - Request: `{"type":"hook","agent":"claude|codex","event":"...","input":{...}}`, `{"type":"cli","cmd":"status|off|ping|...","args":{...}}`, `{"type":"app","cmd":"push_token|push|...","args":{...}}` (from the Mac app: its APNs token and environment, each received push, and the status its menu shows), or `{"type":"client","device":"..."}`. A `client` connection (used by `denrei dev-client`) then carries application messages ([05-protocol](05-protocol.md)) as JSON lines in both directions, without the encryption layers.
   - Response: zero or more interim messages, then `{"type":"result","output":{...}?,"message":"..."?}`. The hook client prints `output` as the hook's JSON result. With no `output` it prints nothing.
   - Delivery to a waiting `Stop` hook is two-phase. The daemon sends `{"type":"deliver","promptId":"...","text":"..."}`. The hook client answers `{"type":"ack","promptId":"..."}`. Only after the ack does the daemon remove the instruction from the queue and send the final `result` (`decision: "block"`). If the connection drops before the ack (the user pressed Esc and the hook was killed), the instruction stays queued. If it drops after the ack, delivery is *unknown*, and the user is told it may not have arrived ([02-agent-adapters](02-agent-adapters.md#claude-code)).
-- Size limits: the hook client drops `tool_response` except for the output excerpt it needs, and omits any field over 64 KiB, so it never truncates in the middle of a secret the masker must recognize. It reports what it omitted as JSON pointers in `input.rca_omitted`, and approvals whose input was omitted are marked not displayable. The input it sends stays under 1 MiB, but for the first image block of a `PostToolUse` result (base64, at most 6 MiB), which goes whole as `input.rca_image` ([02-agent-adapters](02-agent-adapters.md#mirroring)). The daemon reads at most 8 MiB per request and closes connections that send nothing for 5 s.
-- When the daemon isn't running or the socket is missing, the hook client exits 0 and prints nothing, so the agent behaves as if rca weren't installed. The exceptions are rca's own commands (`/rca:on` and friends), which report that the daemon is unreachable without sending anything to the model, and launch confirmations ([02-agent-adapters](02-agent-adapters.md#launching-sessions-from-a-device)).
+- Size limits: the hook client drops `tool_response` except for the output excerpt it needs, and omits any field over 64 KiB, so it never truncates in the middle of a secret the masker must recognize. It reports what it omitted as JSON pointers in `input.denrei_omitted`, and approvals whose input was omitted are marked not displayable. The input it sends stays under 1 MiB, but for the first image block of a `PostToolUse` result (base64, at most 6 MiB), which goes whole as `input.denrei_image` ([02-agent-adapters](02-agent-adapters.md#mirroring)). The daemon reads at most 8 MiB per request and closes connections that send nothing for 5 s.
+- When the daemon isn't running or the socket is missing, the hook client exits 0 and prints nothing, so the agent behaves as if denrei weren't installed. The exceptions are denrei's own commands (`/denrei:on` and friends), which report that the daemon is unreachable without sending anything to the model, and launch confirmations ([02-agent-adapters](02-agent-adapters.md#launching-sessions-from-a-device)).
 - The daemon refuses to start when another daemon owns the socket. On exit it removes only a socket it created.
 
 ### Requests from the Mac app
@@ -61,9 +61,9 @@ The Mac app sends `{"type": "app", "cmd": ..., "args": {...}}`, one request per 
 
 `push_token` and `push` answer `{"ok": true}`, or `{"error": "..."}` for arguments they can't use.
 
-`not_after` keeps a `push_token` that arrives late (it timed out on the app's side, and the app sent a newer one) from replacing a newer token. The app and the daemon run on the same Mac and share its wall clock. The app sets `not_after` to the current time plus 5 seconds, in Unix milliseconds, and waits for the answer a second longer than that. The daemon refuses a request it reads after `not_after` with `{"ok": false, "code": "expired"}`, checks again right before it stores the token and refuses then too, and refuses a `not_after` more than 60 seconds ahead as invalid. So once the app has given up on a request, that request can't be stored any more, and as the app sends a token only after the one before it was taken or timed out, tokens are stored in the order the app sent them. On `expired` the app sends again at once with a fresh `not_after` (it was only slow), and after that waits as after a timeout. The daemon also notes the order in which it reads `push_token` requests off their sockets, and refuses one read before a request it has already stored with `{"ok": false, "code": "superseded"}`, so a request still pending from an app that has quit can't replace the token of its relaunch; the app takes `superseded` as done, as a newer request won. Between two copies of the app (a misconfiguration) the last one wins. A jump of the Mac's clock backwards by more than the window while a request is in flight could still let a late request be stored; that is accepted. The app and the daemon it bundles ship together, so the daemon requires `not_after`. `status` answers `{"version": "0.1.0", "local": {"port": 51234} | null, "devices": 2, "pairing": false, "push": {"state": "bound", "expires": 1802860000}, "internet": {...}}`, with `reason` in place of `expires` for `failed`. `internet` is `{"enabled": true, "attempts": 1, "pairing": false, "last": {"at": 1802860000, "mode": "device", "result": "connected"}}`: `enabled` is false, with a `reason`, while the Mac app has no push binding (offers and answers travel as pushes) or the daemon has no host keys; `attempts` counts the attempts open; `pairing` says whether devices may pair over the internet path; `last` is the last attempt (`null` before the first), whose `result` is `connected` (its data channel opened), `failed` or `rejected`, with a `reason` for the last two: a `closed` reason of `rca-rtc` ([04-transport](04-transport.md#rca-rtc)), a rejection code, or a local one such as `no_push_address` or `push_too_large`. `rca status` and `rca doctor` show the same.
+`not_after` keeps a `push_token` that arrives late (it timed out on the app's side, and the app sent a newer one) from replacing a newer token. The app and the daemon run on the same Mac and share its wall clock. The app sets `not_after` to the current time plus 5 seconds, in Unix milliseconds, and waits for the answer a second longer than that. The daemon refuses a request it reads after `not_after` with `{"ok": false, "code": "expired"}`, checks again right before it stores the token and refuses then too, and refuses a `not_after` more than 60 seconds ahead as invalid. So once the app has given up on a request, that request can't be stored any more, and as the app sends a token only after the one before it was taken or timed out, tokens are stored in the order the app sent them. On `expired` the app sends again at once with a fresh `not_after` (it was only slow), and after that waits as after a timeout. The daemon also notes the order in which it reads `push_token` requests off their sockets, and refuses one read before a request it has already stored with `{"ok": false, "code": "superseded"}`, so a request still pending from an app that has quit can't replace the token of its relaunch; the app takes `superseded` as done, as a newer request won. Between two copies of the app (a misconfiguration) the last one wins. A jump of the Mac's clock backwards by more than the window while a request is in flight could still let a late request be stored; that is accepted. The app and the daemon it bundles ship together, so the daemon requires `not_after`. `status` answers `{"version": "0.1.0", "local": {"port": 51234} | null, "devices": 2, "pairing": false, "push": {"state": "bound", "expires": 1802860000}, "internet": {...}}`, with `reason` in place of `expires` for `failed`. `internet` is `{"enabled": true, "attempts": 1, "pairing": false, "last": {"at": 1802860000, "mode": "device", "result": "connected"}}`: `enabled` is false, with a `reason`, while the Mac app has no push binding (offers and answers travel as pushes) or the daemon has no host keys; `attempts` counts the attempts open; `pairing` says whether devices may pair over the internet path; `last` is the last attempt (`null` before the first), whose `result` is `connected` (its data channel opened), `failed` or `rejected`, with a `reason` for the last two: a `closed` reason of `denrei-rtc` ([04-transport](04-transport.md#denrei-rtc)), a rejection code, or a local one such as `no_push_address` or `push_too_large`. `denrei status` and `denrei doctor` show the same.
 
-Pairing and devices use the same requests as `rca pair` and `rca devices`. The app passes every push as received and never decides what it means.
+Pairing and devices use the same requests as `denrei pair` and `denrei devices`. The app passes every push as received and never decides what it means.
 
 Because the hook client is a native binary, it starts in a few milliseconds. Hooks in sessions that aren't connected stay effectively free.
 
@@ -72,7 +72,7 @@ Because the hook client is a native binary, it starts in a few milliseconds. Hoo
 ### Connecting a PC session (rc on)
 
 ```
-[Mac]  /rca:on (Claude) or $rca:on (Codex)
+[Mac]  /denrei:on (Claude) or $denrei:on (Codex)
   → hook → LocalControl → AttachedSessions: create or reuse the session, start a new rc epoch
   → EventLog: session.connected (with the last prompt and reply, for context)
   → Channels: stream to connected devices. PushSender: "Connected: <label>" (if enabled)
@@ -114,12 +114,12 @@ Because the hook client is a native binary, it starts in a few milliseconds. Hoo
 
 ## Persistence (daemon SQLite)
 
-The state machine tables follow [03-session-lifecycle](03-session-lifecycle.md). The tables below are the starting point. Column-level details are settled during implementation and kept in `daemon/crates/rca-daemon/migrations/`.
+The state machine tables follow [03-session-lifecycle](03-session-lifecycle.md). The tables below are the starting point. Column-level details are settled during implementation and kept in `daemon/crates/denrei-daemon/migrations/`.
 
 ```sql
 CREATE TABLE devices (
   id             TEXT PRIMARY KEY,      -- derived from the signing key (see 06)
-  name           TEXT NOT NULL,         -- shown in rca devices and in the app
+  name           TEXT NOT NULL,         -- shown in denrei devices and in the app
   sign_pub       BLOB NOT NULL,         -- P-256 public key (SEC1)
   box_pub        BLOB NOT NULL,         -- P-256 public key for sealed messages and pushes
   push_json      TEXT,                  -- the device's push addresses (app, Live Activity push-to-start)
@@ -212,7 +212,7 @@ CREATE TABLE attachments (
 );
 
 CREATE TABLE launches (
-  id             TEXT PRIMARY KEY,       -- 8 characters, used in the marker [rca <id>]
+  id             TEXT PRIMARY KEY,       -- 8 characters, used in the marker [denrei <id>]
   device_id      TEXT NOT NULL,
   device_name    TEXT NOT NULL,
   command_id     TEXT NOT NULL UNIQUE,   -- of launch.start; a retry gets the same launch
@@ -286,18 +286,18 @@ CREATE TABLE push_outbox (
 
 ```
 daemon/                  Rust workspace
-  crates/rca-proto/      wire types, framing, crypto (shared by daemon and tests; test vectors)
-  crates/rca-daemon/     daemon library: store, state machines, adapters, transport
-  crates/rca/            the rca binary (daemon, hook, CLI)
+  crates/denrei-proto/   wire types, framing, crypto (shared by daemon and tests; test vectors)
+  crates/denrei-daemon/  daemon library: store, state machines, adapters, transport
+  crates/denrei/         the denrei binary (daemon, hook, CLI)
 plugins/
   claude/                Claude Code plugin (.claude-plugin/plugin.json, hooks/hooks.json, commands/)
   codex/                 Codex plugin (hooks/hooks.json, skills/)
 gateway/                 push gateway: Cloudflare Worker (TypeScript, cf CLI)
-mac/                     RCA for Mac: Xcode project (XcodeGen), bundles the rca binary
+mac/                     denrei for Mac: Xcode project (XcodeGen), bundles the denrei binary
 ios/                     Xcode project (generated from project.yml with XcodeGen)
-  RCA/                   app
-  RCANotificationService/, RCANotificationContent/, RCAShare/, RCAWidgets/
-  RCAKit/                Swift package shared by the app and extensions: protocol, crypto, transport
+  Denrei/                app
+  DenreiNotificationService/, DenreiNotificationContent/, DenreiShare/, DenreiWidgets/
+  DenreiKit/             Swift package shared by the app and extensions: protocol, crypto, transport
 protocol/                schemas and test vectors used by both Rust and Swift tests
 docs/model/              Quint model of the session lifecycle
 docs/spec/, docs/adr/

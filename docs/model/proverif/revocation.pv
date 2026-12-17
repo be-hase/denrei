@@ -1,6 +1,6 @@
 (* Revocation and enrollments (docs/spec/06-security.md "Revocation", #sealed-messages,
    #channel-resumption; docs/spec/05-protocol.md#sealed-one-shot-messages).
-   Run: proverif -lib rca.pvl revocation.pv
+   Run: proverif -lib denrei.pvl revocation.pv
 
    One host H and three devices. Before the revocation (phase 0): A is paired in enrollment
    eA1, B in eB1 and C in eC1; each makes channels, resumes them and sends sealed commands.
@@ -22,7 +22,7 @@
    first part of each exchange in phase 0, against the record as it was, and the rest in
    phase 1. Each then makes the daemon's second check, as one step right before the effect:
    the device must still be paired with the enrollment the first part read
-   (daemon/crates/rca-daemon/src/link.rs, push/mod.rs). *)
+   (daemon/crates/denrei-daemon/src/link.rs, push/mod.rs). *)
 
 (* The enrollments (added_at values) are public and distinct; eB2 is later than eB1. *)
 free eA1, eB1, eB2, eC1: bitstring.

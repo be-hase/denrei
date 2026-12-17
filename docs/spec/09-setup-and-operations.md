@@ -9,37 +9,37 @@ Related ADRs: [0003](../adr/0003-rust-host.md), [0009](../adr/0009-direct-connec
 | A Mac | macOS 26 or later, with Claude Code and/or Codex installed and signed in |
 | An iPhone or iPad | iOS / iPadOS 26 or later |
 
-> This describes rca as designed. There are no official builds yet: until the first release, build the apps and the daemon [yourself](#building-it-yourself), or run the daemon from the terminal (`rca init`, `rca daemon`).
+> This describes denrei as designed. There are no official builds yet: until the first release, build the apps and the daemon [yourself](#building-it-yourself), or run the daemon from the terminal (`denrei init`, `denrei daemon`).
 
 With the official builds, nothing else is needed: no developer account and no cloud account. Building the apps yourself is described [below](#building-it-yourself).
 
 ## 1. Install the Mac app
 
-1. Download RCA for Mac from the GitHub releases (a notarized disk image), and move it to Applications.
-2. Open it. It asks to open at login, starts the daemon, and shows its state in the menu bar. On first start it creates the host keys and `~/.config/rca/config.toml`, with every item commented out at its default (`rca init` and `rca daemon` create the file too when it is missing, and never replace one).
-3. Choose **Install Command Line Tool** in its menu. This links `rca` into `~/.local/bin` (or another directory on `PATH` you choose), for the plugins and the terminal.
+1. Download denrei for Mac from the GitHub releases (a notarized disk image), and move it to Applications.
+2. Open it. It asks to open at login, starts the daemon, and shows its state in the menu bar. On first start it creates the host keys and `~/.config/denrei/config.toml`, with every item commented out at its default (`denrei init` and `denrei daemon` create the file too when it is missing, and never replace one).
+3. Choose **Install Command Line Tool** in its menu. This links `denrei` into `~/.local/bin` (or another directory on `PATH` you choose), for the plugins and the terminal.
 4. Allow what macOS asks for: access to the local network (to announce itself with Bonjour and accept devices), and incoming connections if the firewall is on. The local path needs both.
 
 ## 2. Install the plugins
 
 ```sh
-claude plugin marketplace add be-hase/rca
-claude plugin install rca@rca
+claude plugin marketplace add be-hase/denrei
+claude plugin install denrei@denrei
 
-codex plugin marketplace add be-hase/rca
-codex plugin add rca@rca                    # then trust the hooks: at the next TUI start, or with /hooks
+codex plugin marketplace add be-hase/denrei
+codex plugin add denrei@denrei                    # then trust the hooks: at the next TUI start, or with /hooks
 ```
 
-The plugins look for `rca` inside the Mac app and in the usual install directories first, then on `PATH` (absolute entries only).
+The plugins look for `denrei` inside the Mac app and in the usual install directories first, then on `PATH` (absolute entries only).
 
 ## 3. Install the iOS app and pair
 
-1. Install rca from the App Store (or TestFlight) on the iPhone or iPad. Allow notifications and local network access when it asks.
-2. On the Mac, choose **Pair a Device…** in the menu (or run `rca pair` in a terminal). It shows a QR code.
+1. Install denrei from the App Store (or TestFlight) on the iPhone or iPad. Allow notifications and local network access when it asks.
+2. On the Mac, choose **Pair a Device…** in the menu (or run `denrei pair` in a terminal). It shows a QR code.
 3. In the app, choose **Pair a Mac** and scan the QR code. Pairing works on the same network, and also over the internet when the networks allow it ([06-security](06-security.md#pairing)).
 4. Compare the six words shown on the Mac and on the phone, then confirm on the Mac.
 
-The Mac app's **Devices** window (or `rca devices`) lists the paired devices, and renames or revokes them. A revoked device is disconnected at once and can't connect again.
+The Mac app's **Devices** window (or `denrei devices`) lists the paired devices, and renames or revokes them. A revoked device is disconnected at once and can't connect again.
 
 ## Connecting
 
@@ -52,11 +52,11 @@ The Mac app's **Devices** window (or `rca devices`) lists the paired devices, an
 At the PC:
 
 ```
-> /rca:on          (Claude Code)
-> $rca:on          (Codex)
+> /denrei:on       (Claude Code)
+> $denrei:on       (Codex)
 ```
 
-The session appears on the phone. When you are back, type in the terminal as usual. To disconnect, press Esc to leave the wait first, then `/rca:off` or `$rca:off`.
+The session appears on the phone. When you are back, type in the terminal as usual. To disconnect, press Esc to leave the wait first, then `/denrei:off` or `$denrei:off`.
 
 The menu bar shows whether the daemon runs, whether the local path is up, the number of paired devices, the push state, and the sessions that are rc on.
 
@@ -64,17 +64,17 @@ CLI:
 
 | Command | Purpose |
 | --- | --- |
-| `rca status [--all]` | Connected sessions (and disconnected ones with `--all`), the push state and the internet path's state |
-| `rca off` | Disconnect all sessions |
-| `rca pair` | Pair a new device, in the terminal |
-| `rca devices [list\|revoke <name>\|rename]` | Manage paired devices |
-| `rca doctor` | Check the installation (below) |
-| `rca config check` | Validate the config |
-| `rca logs [-f]` | Show daemon logs |
+| `denrei status [--all]` | Connected sessions (and disconnected ones with `--all`), the push state and the internet path's state |
+| `denrei off` | Disconnect all sessions |
+| `denrei pair` | Pair a new device, in the terminal |
+| `denrei devices [list\|revoke <name>\|rename]` | Manage paired devices |
+| `denrei doctor` | Check the installation (below) |
+| `denrei config check` | Validate the config |
+| `denrei logs [-f]` | Show daemon logs |
 
 ## Configuration
 
-`~/.config/rca/config.toml` (override with `RCA_CONFIG`). Every item has a default.
+`~/.config/denrei/config.toml` (override with `DENREI_CONFIG`). Every item has a default.
 
 ```toml
 [transport]
@@ -117,13 +117,13 @@ level = "info"
 
 Builds with the `e2e-unsignaled-classes` Cargo feature, for end-to-end tests on one machine, also take `e2e_allow_unsignaled_classes = true` in `[transport]`: the internet path then uses loopback and private candidates. Other builds refuse the key as unknown, and `scripts/check-release-build.sh` checks that a release build has no such switch.
 
-## `rca doctor`
+## `denrei doctor`
 
 Checks the following and prints OK, WARN or FAIL with a fix for each. It never changes anything. The Mac app shows the same checks.
 
 | Check | FAIL / WARN when |
 | --- | --- |
-| Binary | `rca` isn't on `PATH`, or isn't where the plugins look for it |
+| Binary | `denrei` isn't on `PATH`, or isn't where the plugins look for it |
 | Keys | missing, or permissions aren't `0600` / `0700` |
 | Config | missing or invalid |
 | Daemon | the control socket doesn't answer within 5 s |
@@ -142,9 +142,9 @@ Checks the following and prints OK, WARN or FAIL with a fix for each. It never c
 
 | File | Contents |
 | --- | --- |
-| `~/Library/Logs/rca/daemon.jsonl` | Operational log (no content), one JSON object per line: `ts`, `level`, `target`, `msg` and `fields`. Written by the daemon alongside its readable output on standard error. At 10 MiB it moves to `daemon.jsonl.1`, replacing the one there |
-| `~/Library/Logs/rca/audit.jsonl` | Audit log ([06-security](06-security.md#audit-log)) |
-| `~/Library/Logs/rca/daemon.stderr.log` | The daemon's standard output and error, kept by the Mac app: start-up failures and crashes. **Open Logs** in its menu opens this folder |
+| `~/Library/Logs/denrei/daemon.jsonl` | Operational log (no content), one JSON object per line: `ts`, `level`, `target`, `msg` and `fields`. Written by the daemon alongside its readable output on standard error. At 10 MiB it moves to `daemon.jsonl.1`, replacing the one there |
+| `~/Library/Logs/denrei/audit.jsonl` | Audit log ([06-security](06-security.md#audit-log)) |
+| `~/Library/Logs/denrei/daemon.stderr.log` | The daemon's standard output and error, kept by the Mac app: start-up failures and crashes. **Open Logs** in its menu opens this folder |
 
 ## Failure behavior
 
@@ -156,12 +156,12 @@ Checks the following and prints OK, WARN or FAIL with a fix for each. It never c
 | No direct connection from this network | The app says so | Personal Hotspot, or the same Wi-Fi |
 | Gateway or APNs down | No internet connections and no notifications. Local connections work | Automatic when it is back |
 | APNs reports a token as invalid | The sender drops that push address. The owner of the token gets a new binding and sends new addresses over a channel, or as a push with the other side's address | Automatic while one side can still reach the other. If both addresses are stale, connect once over the local path (Personal Hotspot), or pair again |
-| Lost phone | — | Revoke it in the Mac app, or `rca devices revoke <name>` |
+| Lost phone | — | Revoke it in the Mac app, or `denrei devices revoke <name>` |
 | Moving to a new Mac | — | Install the Mac app on the new Mac and pair again. The old host can be removed from the app |
 
 ## Backups
 
-- The daemon leaves its state directory (`~/Library/Application Support/rca`: the database and the host keys) out of Time Machine backups at every start, as `tmutil addexclusion` does. The configuration file and the logs are backed up as usual.
+- The daemon leaves its state directory (`~/Library/Application Support/denrei`: the database and the host keys) out of Time Machine backups at every start, as `tmutil addexclusion` does. The configuration file and the logs are backed up as usual.
 - Restoring the Mac from a backup, or moving to a new Mac, means pairing the devices again: the restored Mac is a new host to them. Copying a state directory back in (from another backup tool, or another Mac) is unsupported. Devices only ever move forward with the host's discovery key epochs and address generations ([05-protocol](05-protocol.md#hello)), so an older copy would leave them unable to find the host or take its pushes. The daemon doesn't try to detect such a copy: anything it could check would be copied along with it.
 
 ## Upgrades
@@ -183,7 +183,7 @@ Everything can be built from this repository. A self-built iOS app is a differen
 
 ### Apple Developer setup (once)
 
-1. Create App IDs for the iOS app (for example `com.example.rca`) with Push Notifications, App Groups (`group.com.example.rca`, `group.com.example.rca.widget` and `group.com.example.rca.share`) and Keychain Sharing, and for its extensions: `.NotificationService` and `.NotificationContent` (the first App Group and Keychain Sharing), `.Widgets` (the `.widget` group only) and `.Share` (the `.share` group only). Create an App ID for the Mac app (for example `com.example.rca.mac`) with Push Notifications.
+1. Create App IDs for the iOS app (for example `com.example.denrei`) with Push Notifications, App Groups (`group.com.example.denrei`, `group.com.example.denrei.widget` and `group.com.example.denrei.share`) and Keychain Sharing, and for its extensions: `.NotificationService` and `.NotificationContent` (the first App Group and Keychain Sharing), `.Widgets` (the `.widget` group only) and `.Share` (the `.share` group only). Create an App ID for the Mac app (for example `com.example.denrei.mac`) with Push Notifications.
 2. Create an APNs authentication key (`.p8`). Note its Key ID and your Team ID.
 3. Put your bundle ID prefix, team, App Group and gateway URL in `ios/Config/Local.xcconfig` and `mac/Config/Local.xcconfig`. The files are in `.gitignore`; copy them from the `.example` files.
 
@@ -210,33 +210,33 @@ Always pass `--mode` to `cf build` and `cf deploy`. Without it they use the mode
 ### Build the host side
 
 ```sh
-mac/scripts/build-universal-daemon.sh   # rca for arm64 and x86_64, in mac/build/daemon/rca
-cd mac && xcodegen && xcodebuild -scheme RCAMac -configuration Release   # bundles it
+mac/scripts/build-universal-daemon.sh   # denrei for arm64 and x86_64, in mac/build/daemon/denrei
+cd mac && xcodegen && xcodebuild -scheme DenreiMac -configuration Release   # bundles it
 ```
 
 [mac/README.md](../../mac/README.md) describes Debug builds, which run without a team or the push entitlement, and signing for push.
 
-`rca daemon` also runs on its own, without the Mac app, for development. It then offers the local path only. When one is already running, the Mac app uses it instead of starting its own, and its menu says so.
+`denrei daemon` also runs on its own, without the Mac app, for development. It then offers the local path only. When one is already running, the Mac app uses it instead of starting its own, and its menu says so.
 
 ### Build the iOS app
 
 ```sh
-scripts/build-rtc-xcframework.sh           # rca-rtc for the app, in ios/build/RcaRtc.xcframework
+scripts/build-rtc-xcframework.sh           # denrei-rtc for the app, in ios/build/DenreiRtc.xcframework
 cp ios/Config/Local.xcconfig.example ios/Config/Local.xcconfig   # your bundle ID, team and gateway
 cd ios
 xcodegen
-open RCA.xcodeproj                          # run on your device
+open Denrei.xcodeproj                       # run on your device
 ```
 
-RCAKit links the internet path's library, `rca-rtc`, as the binary target `RcaRtc`, an xcframework with a slice for iOS devices, one for the simulator and one for macOS (arm64), which `swift test` and `rca-swift-dev` use. Build it before `swift build`, `swift test`, `xcodegen` or `xcodebuild`, and again after `rca-rtc` changes; it needs the Rust targets `aarch64-apple-ios`, `aarch64-apple-ios-sim` and `aarch64-apple-darwin` (`rustup target add`). The library is built for size with full LTO, and adds about 1.8 MB to the app's executable as installed (stripped, as an archive build does; a plain `xcodebuild build` keeps the symbols, which about doubles the difference). `RCA_RTC_XCFRAMEWORK` points RCAKit at another xcframework, relative to `ios/RCAKit` (the end-to-end test build below uses it).
+DenreiKit links the internet path's library, `denrei-rtc`, as the binary target `DenreiRtc`, an xcframework with a slice for iOS devices, one for the simulator and one for macOS (arm64), which `swift test` and `denrei-swift-dev` use. Build it before `swift build`, `swift test`, `xcodegen` or `xcodebuild`, and again after `denrei-rtc` changes; it needs the Rust targets `aarch64-apple-ios`, `aarch64-apple-ios-sim` and `aarch64-apple-darwin` (`rustup target add`). The library is built for size with full LTO, and adds about 1.8 MB to the app's executable as installed (stripped, as an archive build does; a plain `xcodebuild build` keeps the symbols, which about doubles the difference). `DENREI_RTC_XCFRAMEWORK` points DenreiKit at another xcframework, relative to `ios/DenreiKit` (the end-to-end test build below uses it).
 
 Without a device, the app runs in the simulator (no Secure Enclave there: it uses a software key in the Keychain). The simulator shares the Mac's network, so it finds a daemon on the same Mac over the local path. A debug build takes a pairing link from the launch environment, because the simulator can't scan a QR code:
 
 ```sh
-xcodebuild -project RCA.xcodeproj -scheme RCA -destination 'generic/platform=iOS Simulator' \
+xcodebuild -project Denrei.xcodeproj -scheme Denrei -destination 'generic/platform=iOS Simulator' \
   -derivedDataPath build/dd build CODE_SIGN_IDENTITY=-
-xcrun simctl install booted build/dd/Build/Products/Debug-iphonesimulator/RCA.app
-SIMCTL_CHILD_RCA_PAIR_LINK='<link from rca pair>' xcrun simctl launch booted com.example.rca
+xcrun simctl install booted build/dd/Build/Products/Debug-iphonesimulator/Denrei.app
+SIMCTL_CHILD_DENREI_PAIR_LINK='<link from denrei pair>' xcrun simctl launch booted com.example.denrei
 ```
 
 ### Trying it without the app
@@ -244,26 +244,26 @@ SIMCTL_CHILD_RCA_PAIR_LINK='<link from rca pair>' xcrun simctl launch booted com
 The development client pairs and connects like a device over the local path:
 
 ```sh
-rca daemon                                  # terminal 1
-rca pair                                    # terminal 2: prints a link below the QR code
-rca dev-client --pair '<link>' --name test  # terminal 3: compare the words, press y at rca pair
-rca dev-client --local                      # the session list and commands, over the local path
+denrei daemon                                  # terminal 1
+denrei pair                                    # terminal 2: prints a link below the QR code
+denrei dev-client --pair '<link>' --name test  # terminal 3: compare the words, press y at denrei pair
+denrei dev-client --local                      # the session list and commands, over the local path
 ```
 
-`scripts/local-e2e.py` runs the same steps in a temporary directory, and also checks that revoking the device ends its live connection. With `--swift <path>`, the script plays the device with `rca-swift-dev`, a terminal client built on the app's Swift package, so the client code of the iOS app is checked against the daemon as well.
+`scripts/local-e2e.py` runs the same steps in a temporary directory, and also checks that revoking the device ends its live connection. With `--swift <path>`, the script plays the device with `denrei-swift-dev`, a terminal client built on the app's Swift package, so the client code of the iOS app is checked against the daemon as well.
 
 `scripts/push-e2e.py` checks sealed pushes through the gateway without a phone or the Mac app:
 
 ```sh
-python3 scripts/push-e2e.py daemon/target/debug/rca ios/RCAKit/.build/debug/rca-swift-dev
+python3 scripts/push-e2e.py daemon/target/debug/denrei ios/DenreiKit/.build/debug/denrei-swift-dev
 ```
 
-It runs the daemon with `[push] gateway` set to a fake on this machine, which plays the gateway and APNs and checks the signatures a real gateway checks. The script plays the Mac app (it hands the daemon an APNs token and delivers its pushes over the control socket), and `rca-swift-dev` plays the device with a token of its own. Both tokens are bound through challenge pushes; the device pairs, then, with no channel open, sends `push.addresses` as a sealed push, which the daemon opens and acknowledges with a sealed push back. It also checks that a tampered push, a replayed one and one from a revoked device are ignored, and that the device still paired gets the discovery key that replaced the revoked device's, with a higher epoch, as a `host.address` push (about a minute after the revocation).
+It runs the daemon with `[push] gateway` set to a fake on this machine, which plays the gateway and APNs and checks the signatures a real gateway checks. The script plays the Mac app (it hands the daemon an APNs token and delivers its pushes over the control socket), and `denrei-swift-dev` plays the device with a token of its own. Both tokens are bound through challenge pushes; the device pairs, then, with no channel open, sends `push.addresses` as a sealed push, which the daemon opens and acknowledges with a sealed push back. It also checks that a tampered push, a replayed one and one from a revoked device are ignored, and that the device still paired gets the discovery key that replaced the revoked device's, with a higher epoch, as a `host.address` push (about a minute after the revocation).
 
-`scripts/liveactivity-e2e.py` checks Live Activity pushes the same way, with `rca dev-client --device` as the device:
+`scripts/liveactivity-e2e.py` checks Live Activity pushes the same way, with `denrei dev-client --device` as the device:
 
 ```sh
-python3 scripts/liveactivity-e2e.py daemon/target/debug/rca
+python3 scripts/liveactivity-e2e.py daemon/target/debug/denrei
 ```
 
 The fake issues bindings for made-up Live Activity tokens to the device's key, and the dev client signs their addresses (`/la`, `/address`) as the app does for the tokens iOS gives it. The fake checks each `liveactivity` request as the gateway does and turns it into the APNs request the gateway would make, which the script compares in full: a new token gets the session's state at once, a change of state goes at once (into "needs you" at priority 10) while a new tool waits for the coalescing, rc off ends the activity and dismisses it, a session that needs you starts an activity on a device in the background that wants it, with a reference only that device can open, an activity ended on the device stays ended, and revoking the device ends its activities. It takes about a minute. Its fake gateway can be imported by another script that plays the device differently.
@@ -272,15 +272,15 @@ The fake issues bindings for made-up Live Activity tokens to the device's key, a
 
 ```sh
 cargo build --manifest-path daemon/Cargo.toml --features e2e-unsignaled-classes --target-dir daemon/target/e2e
-python3 scripts/internet-e2e.py daemon/target/e2e/debug/rca            # the device is rca dev-client
+python3 scripts/internet-e2e.py daemon/target/e2e/debug/denrei            # the device is denrei dev-client
 
-RCA_RTC_FEATURES=e2e-unsignaled-classes scripts/build-rtc-xcframework.sh ios/build/e2e/RcaRtc.xcframework
-RCA_RTC_XCFRAMEWORK=../build/e2e/RcaRtc.xcframework \
-  swift build --package-path ios/RCAKit --scratch-path ios/RCAKit/.build-e2e
-python3 scripts/internet-e2e.py daemon/target/e2e/debug/rca --swift ios/RCAKit/.build-e2e/debug/rca-swift-dev
+DENREI_RTC_FEATURES=e2e-unsignaled-classes scripts/build-rtc-xcframework.sh ios/build/e2e/DenreiRtc.xcframework
+DENREI_RTC_XCFRAMEWORK=../build/e2e/DenreiRtc.xcframework \
+  swift build --package-path ios/DenreiKit --scratch-path ios/DenreiKit/.build-e2e
+python3 scripts/internet-e2e.py daemon/target/e2e/debug/denrei --swift ios/DenreiKit/.build-e2e/debug/denrei-swift-dev
 ```
 
-`RCA_RTC_FEATURES` needs an output of its own, so the xcframework the app links never has the feature. With `--swift`, `rca-swift-dev` plays the device, with its own APNs token bound at the fake gateway. `--pair-over-internet` also pairs it over the internet path, with a `pair.offer`, which needs a daemon that answers pairing offers.
+`DENREI_RTC_FEATURES` needs an output of its own, so the xcframework the app links never has the feature. With `--swift`, `denrei-swift-dev` plays the device, with its own APNs token bound at the fake gateway. `--pair-over-internet` also pairs it over the internet path, with a `pair.offer`, which needs a daemon that answers pairing offers.
 
 ## Releasing
 
@@ -295,10 +295,10 @@ The official builds ([ADR-0011](../adr/0011-official-builds-and-push-gateway.md)
 
 ### Before the first release (once)
 
-1. The [Apple Developer setup](#apple-developer-setup-once), with the release values in `ios/Config/Local.xcconfig` and `mac/Config/Local.xcconfig`: your bundle IDs, your team, and `RCA_GATEWAY_URL_PRODUCTION`.
+1. The [Apple Developer setup](#apple-developer-setup-once), with the release values in `ios/Config/Local.xcconfig` and `mac/Config/Local.xcconfig`: your bundle IDs, your team, and `DENREI_GATEWAY_URL_PRODUCTION`.
 2. An app record in App Store Connect for the iOS bundle ID.
 3. For the Mac app: a Developer ID Application certificate (with its private key) in the login keychain; a Developer ID provisioning profile for the Mac app's App ID with Push Notifications, installed (double-click it); and notarization credentials in the keychain: `xcrun notarytool store-credentials <profile name>`, with an App Store Connect API key or an app-specific password.
-4. The app icon: `ios/RCA/Resources/Assets.xcassets/AppIcon.appiconset` has a 1024×1024 PNG for the light, dark and tinted appearances, named in its `Contents.json` and drawn from the SVGs in `ios/design/`. Replace all three to change it. App Store Connect refuses an app without one, and `archive.sh` stops before archiving.
+4. The app icon: `ios/Denrei/Resources/Assets.xcassets/AppIcon.appiconset` has a 1024×1024 PNG for the light, dark and tinted appearances, named in its `Contents.json` and drawn from the SVGs in `ios/design/`. Replace all three to change it. App Store Connect refuses an app without one, and `archive.sh` stops before archiving.
 5. The production gateway, deployed as in [Deploy your gateway](#deploy-your-gateway), with `production` for `sandbox`:
 
    ```sh
@@ -316,19 +316,19 @@ The official builds ([ADR-0011](../adr/0011-official-builds-and-push-gateway.md)
 ### The iOS app
 
 ```sh
-scripts/build-rtc-xcframework.sh          # rca-rtc, without test features
-DEVELOPMENT_TEAM=<team ID> RCA_EXPORT_OPTIONS=<path>/ExportOptions.plist RCA_BUILD_NUMBER=<n> \
-  ios/scripts/archive.sh                  # ios/build/release/RCA.xcarchive and export/
+scripts/build-rtc-xcframework.sh          # denrei-rtc, without test features
+DEVELOPMENT_TEAM=<team ID> DENREI_EXPORT_OPTIONS=<path>/ExportOptions.plist DENREI_BUILD_NUMBER=<n> \
+  ios/scripts/archive.sh                  # ios/build/release/Denrei.xcarchive and export/
 ```
 
 | Variable | |
 | --- | --- |
 | `DEVELOPMENT_TEAM` | Required. Your team ID |
-| `RCA_EXPORT_OPTIONS` | Required. An export options plist: `method` `app-store-connect`, and optionally `teamID` (which must match). The script exports with a copy whose `destination` is `export` and whose `manageAppVersionAndBuildNumber` is `false`, so it never uploads, and the build number is the one given |
-| `RCA_BUILD_NUMBER` | The build number of the app and of every extension, which App Store Connect wants higher for each upload of a version. Without it, the project's `CURRENT_PROJECT_VERSION` |
-| `RCA_ASC_KEY_PATH`, `RCA_ASC_KEY_ID`, `RCA_ASC_ISSUER_ID` | An App Store Connect API key, for signing without an account signed in to Xcode |
+| `DENREI_EXPORT_OPTIONS` | Required. An export options plist: `method` `app-store-connect`, and optionally `teamID` (which must match). The script exports with a copy whose `destination` is `export` and whose `manageAppVersionAndBuildNumber` is `false`, so it never uploads, and the build number is the one given |
+| `DENREI_BUILD_NUMBER` | The build number of the app and of every extension, which App Store Connect wants higher for each upload of a version. Without it, the project's `CURRENT_PROJECT_VERSION` |
+| `DENREI_ASC_KEY_PATH`, `DENREI_ASC_KEY_ID`, `DENREI_ASC_ISSUER_ID` | An App Store Connect API key, for signing without an account signed in to Xcode |
 
-Before archiving, the script refuses an `RCA_RTC_XCFRAMEWORK`, even an empty one (release builds link `ios/build/RcaRtc.xcframework`), an rca-rtc with the end-to-end switch, a Release configuration with `DEBUG` or testability, and a missing app icon. It archives the Release configuration with automatic signing; the archive is signed for development, and the export signs it for distribution. It checks the archive, exports it to `export/`, and checks the `.ipa`:
+Before archiving, the script refuses a `DENREI_RTC_XCFRAMEWORK`, even an empty one (release builds link `ios/build/DenreiRtc.xcframework`), a denrei-rtc with the end-to-end switch, a Release configuration with `DEBUG` or testability, and a missing app icon. It archives the Release configuration with automatic signing; the archive is signed for development, and the export signs it for distribution. It checks the archive, exports it to `export/`, and checks the `.ipa`:
 
 - the app and its four extensions have the same version and build number, and each has its privacy manifest with both API categories;
 - the app declares its encryption, its usage strings and its Bonjour service, and targets the production APNs environment;
@@ -345,7 +345,7 @@ In App Store Connect, the build goes to TestFlight, then to review. The answers 
 Each bundle (the app, the notification service and content extensions, the widgets and the share extension) has a `PrivacyInfo.xcprivacy`:
 
 - No tracking, no tracking domains, and no collected data types.
-- APIs that need a reason: file timestamps, `C617.1` (the sizes and modification dates of files in the app's container and its App Groups: caches, queues and lock files, read to age and bound them); user defaults, `CA92.1` (the app's own settings) and `1C8F.1` (the App Group suites the app shares with its own extensions). Every target links RCAKit and rca-rtc, so each one declares the same. In rca-rtc, `fstat` comes from Rust's standard library: rca-rtc reads no file's metadata, and the standard library's backtrace printer, which reads the loaded images, runs only on a panic while another panic unwinds, or with `RUST_BACKTRACE` set, which the apps never set.
+- APIs that need a reason: file timestamps, `C617.1` (the sizes and modification dates of files in the app's container and its App Groups: caches, queues and lock files, read to age and bound them); user defaults, `CA92.1` (the app's own settings) and `1C8F.1` (the App Group suites the app shares with its own extensions). Every target links DenreiKit and denrei-rtc, so each one declares the same. In denrei-rtc, `fstat` comes from Rust's standard library: denrei-rtc reads no file's metadata, and the standard library's backtrace printer, which reads the loaded images, runs only on a panic while another panic unwinds, or with `RUST_BACKTRACE` set, which the apps never set.
 - The automatic recognition language follows the keyboard last used in the app (the notification iOS posts when it changes) and doesn't read the list of active keyboards, an API that needs a reason.
 
 The App Privacy answer, and the manifests' `NSPrivacyCollectedDataTypes` that must match it, are the publisher's to decide, from what the gateway they run keeps. The manifests declare no collected data. The facts:
@@ -356,11 +356,11 @@ The App Privacy answer, and the manifests' `NSPrivacyCollectedDataTypes` that mu
 
 A publisher who judges that this keeps nothing beyond serving each request answers **Data Not Collected**. One who counts the counters as collected data declares Device ID (the push token, under its HMAC), not linked to the user and not used for tracking, for App Functionality, in App Store Connect and in all five manifests. With request logs kept, the answer must be reassessed.
 
-The usage strings: the camera (scanning the pairing QR code, and photos to send), the microphone and speech recognition (dictation, recognized on the device), Face ID (the app lock and approvals), and the local network, with `NSBonjourServices` `_rca._tcp`. Photos are picked with the system picker, which runs outside the app and needs no permission, and the app never saves to the photo library, so it has neither photo library usage string.
+The usage strings: the camera (scanning the pairing QR code, and photos to send), the microphone and speech recognition (dictation, recognized on the device), Face ID (the app lock and approvals), and the local network, with `NSBonjourServices` `_denrei._tcp`. Photos are picked with the system picker, which runs outside the app and needs no permission, and the app never saves to the photo library, so it has neither photo library usage string.
 
 ### Export compliance
 
-The app has `ITSAppUsesNonExemptEncryption` set to `YES`. Besides Apple's CryptoKit (the handshake, the channel, sealed messages: P-256 ECDH and ECDSA, HKDF-SHA256, AES-256-GCM, HPKE), it contains encryption of its own: rca-rtc implements DTLS for the internet path's data channel, with its own ciphers. All of it uses standard algorithms, for the app's own communication.
+The app has `ITSAppUsesNonExemptEncryption` set to `YES`. Besides Apple's CryptoKit (the handshake, the channel, sealed messages: P-256 ECDH and ECDSA, HKDF-SHA256, AES-256-GCM, HPKE), it contains encryption of its own: denrei-rtc implements DTLS for the internet path's data channel, with its own ciphers. All of it uses standard algorithms, for the app's own communication.
 
 The answers in App Store Connect:
 
@@ -373,22 +373,22 @@ If the publisher confirms that the finished app meets the EAR's mass-market crit
 ### The Mac app
 
 ```sh
-DEVELOPMENT_TEAM=<team ID> RCA_DEVELOPER_ID='Developer ID Application: <name> (<team ID>)' \
-RCA_MAC_PROFILE='<profile name>' NOTARY_PROFILE=<profile name> RCA_BUILD_NUMBER=<n> \
-  mac/scripts/release.sh                  # mac/build/release/RCA-for-Mac-<version>-<build>.zip
+DEVELOPMENT_TEAM=<team ID> DENREI_DEVELOPER_ID='Developer ID Application: <name> (<team ID>)' \
+DENREI_MAC_PROFILE='<profile name>' NOTARY_PROFILE=<profile name> DENREI_BUILD_NUMBER=<n> \
+  mac/scripts/release.sh                  # mac/build/release/denrei-for-Mac-<version>-<build>.zip
 ```
 
 | Variable | |
 | --- | --- |
 | `DEVELOPMENT_TEAM` | Required. Your team ID |
-| `RCA_DEVELOPER_ID` | Required. The signing identity, as `security find-identity -v -p codesigning` lists it; it must be a Developer ID Application identity of that team, in the keychain |
-| `RCA_MAC_PROFILE` | Required. The name of the Developer ID provisioning profile with Push Notifications |
+| `DENREI_DEVELOPER_ID` | Required. The signing identity, as `security find-identity -v -p codesigning` lists it; it must be a Developer ID Application identity of that team, in the keychain |
+| `DENREI_MAC_PROFILE` | Required. The name of the Developer ID provisioning profile with Push Notifications |
 | `NOTARY_PROFILE` | Required. The `notarytool` keychain profile |
-| `RCA_BUILD_NUMBER` | The build number (`CFBundleVersion`) |
+| `DENREI_BUILD_NUMBER` | The build number (`CFBundleVersion`) |
 
-The script builds the universal daemon (`mac/scripts/build-universal-daemon.sh`, which needs the Rust targets `aarch64-apple-darwin` and `x86_64-apple-darwin`) and checks that it is a release build without the end-to-end switch (`scripts/check-release-build.sh`; the build phase also fails a Release build with one). It archives the Release configuration, signed with the Developer ID identity, the profile, the hardened runtime and a secure timestamp: the daemon in `Contents/Helpers/rca` first, then the app. It checks that the signature verifies, that both executables have the hardened runtime, a Developer ID signature of the team and a timestamp, that neither has `get-task-allow`, that the app's `aps-environment` is `production` and that the profile is embedded. Then it submits a zip of the app with `xcrun notarytool submit --keychain-profile "$NOTARY_PROFILE" --wait`, staples the ticket to the app (`xcrun stapler staple`, then `validate`), checks that Gatekeeper accepts it, and zips the stapled app with its SHA-256.
+The script builds the universal daemon (`mac/scripts/build-universal-daemon.sh`, which needs the Rust targets `aarch64-apple-darwin` and `x86_64-apple-darwin`) and checks that it is a release build without the end-to-end switch (`scripts/check-release-build.sh`; the build phase also fails a Release build with one). It archives the Release configuration, signed with the Developer ID identity, the profile, the hardened runtime and a secure timestamp: the daemon in `Contents/Helpers/denrei` first, then the app. It checks that the signature verifies, that both executables have the hardened runtime, a Developer ID signature of the team and a timestamp, that neither has `get-task-allow`, that the app's `aps-environment` is `production` and that the profile is embedded. Then it submits a zip of the app with `xcrun notarytool submit --keychain-profile "$NOTARY_PROFILE" --wait`, staples the ticket to the app (`xcrun stapler staple`, then `validate`), checks that Gatekeeper accepts it, and zips the stapled app with its SHA-256.
 
-Gatekeeper's verdicts, with `spctl -a -t exec -vv "RCA for Mac.app"`:
+Gatekeeper's verdicts, with `spctl -a -t exec -vv "denrei for Mac.app"`:
 
 | Build | Verdict |
 | --- | --- |
@@ -396,4 +396,4 @@ Gatekeeper's verdicts, with `spctl -a -t exec -vv "RCA for Mac.app"`:
 | Developer ID, not notarized | `rejected`, `source=Unnotarized Developer ID` |
 | Ad hoc, or unsigned | `rejected` |
 
-`mac/scripts/release.sh --local-check` needs no account. It builds the same Release app unsigned, with the universal daemon if `mac/build/daemon/rca` is one and otherwise a release daemon for this Mac, signs it ad hoc with the hardened runtime and the release entitlements, and runs the checks that don't need Developer ID: the signature verifies with `codesign --verify --deep --strict`, both executables have the hardened runtime, neither has `get-task-allow`, the APNs environment is production, the app has its icon (drawn from `mac/design/AppIcon.svg`) and its Japanese and no demo code, and the daemon has no end-to-end switch. It shows what `spctl` says, which for an ad hoc signature is `rejected`.
+`mac/scripts/release.sh --local-check` needs no account. It builds the same Release app unsigned, with the universal daemon if `mac/build/daemon/denrei` is one and otherwise a release daemon for this Mac, signs it ad hoc with the hardened runtime and the release entitlements, and runs the checks that don't need Developer ID: the signature verifies with `codesign --verify --deep --strict`, both executables have the hardened runtime, neither has `get-task-allow`, the APNs environment is production, the app has its icon (drawn from `mac/design/AppIcon.svg`) and its Japanese and no demo code, and the daemon has no end-to-end switch. It shows what `spctl` says, which for an ad hoc signature is `rejected`.

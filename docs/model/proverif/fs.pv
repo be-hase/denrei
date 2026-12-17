@@ -1,5 +1,5 @@
 (* Forward secrecy of the channel handshake, both modes.
-   Run: proverif -lib rca.pvl fs.pv
+   Run: proverif -lib denrei.pvl fs.pv
 
    As handshake.pv, and in phase 1 every long-term secret of the handshake leaks, with no
    event: host and device signing keys, the devices' box keys and every pairing ticket.

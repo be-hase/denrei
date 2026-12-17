@@ -11,9 +11,9 @@ handshake                         see 06-security
 frames                            length-prefixed on a local TCP connection, or WebRTC data channel messages
 ```
 
-The protocol is defined once, in `protocol/`: JSON Schemas for the messages, and test vectors for the handshake, channel resumption, records and sealed messages. The Rust crate `rca-proto` and the Swift package `RCAKit` both test against these vectors.
+The protocol is defined once, in `protocol/`: JSON Schemas for the messages, and test vectors for the handshake, channel resumption, records and sealed messages. The Rust crate `denrei-proto` and the Swift package `DenreiKit` both test against these vectors.
 
-Protocol version: `rca/1`. The handshake carries the version. A major mismatch fails the handshake with a message that names the newer side, so the user knows what to update.
+Protocol version: `denrei/1`. The handshake carries the version. A major mismatch fails the handshake with a message that names the newer side, so the user knows what to update.
 
 ## Records
 
@@ -23,7 +23,7 @@ After the handshake, each frame payload is one record:
 u8   type        0x04
 u64  seq         per direction, starting at 0. Also the AES-GCM nonce counter
 u64  ack         the next seq expected from the peer: every seq below it was received
-...  ciphertext  AES-256-GCM(key_dir, nonce = 4 zero bytes || seq, aad = "rca/1" || channel_id || seq || ack)
+...  ciphertext  AES-256-GCM(key_dir, nonce = 4 zero bytes || seq, aad = "denrei/1" || channel_id || seq || ack)
 ```
 
 Integers are big-endian. `ack` is exclusive: `ack = 3` acknowledges seq 0, 1 and 2. A record whose `ack` is above the number of records the receiver has sent is invalid. A record with an empty plaintext carries only its `ack`. A channel carries at most 2^32 records and 64 GiB of plaintext per direction; after that a new handshake is required.
@@ -88,7 +88,7 @@ A channel made with the pairing handshake ([06-security](06-security.md#pairing)
   "model": "iPhone18,1",
   "sign_key": "<P-256 public key, uncompressed SEC1, base64url>",
   "box_key": "<P-256 public key, uncompressed SEC1, base64url>",
-  "proof": "<Sign(sign_key, \"rca-pair/1\" || TH3), base64url>",
+  "proof": "<Sign(sign_key, \"denrei-pair/1\" || TH3), base64url>",
   "push": {"ios": {"body": "...", "sig": "..."}, "ios-start": {"body": "...", "sig": "..."}}
 }
 ```
@@ -106,7 +106,7 @@ The daemon checks that the id of `sign_key` is the `device_id` of the handshake 
           "enrollment": 1765600000000}}
 ```
 
-or `{"t": "paired", "ok": false, "message": "…"}`. `discovery_key` lets the device recognize the host on the local network ([04-transport](04-transport.md#discovery)); `discovery_epoch` is its epoch (above). `enrollment` is the new enrollment's `added_at` (below); a device stores it and puts it in its sealed messages ([Sealed one-shot messages](#sealed-one-shot-messages)). A device without one sends no sealed message until a `welcome` gives it one. `push` is the Mac app's push address with the device's signing key as `sender`; it is absent when the Mac app isn't running or has no APNs token, and then arrives later over a channel or as a sealed push. The daemon answers `ok` only after the new device is stored, so the device can connect in device mode at once. Either way the daemon then closes the ticket, which ends the pairing connection. If the daemon cannot send the whole `ok` answer in time, it takes the enrollment back (the device's earlier record returns, or the new one is revoked); until the answer is written the new device can't connect and can't be revoked, and an enrollment left unanswered by a crash is taken back when the daemon starts (unless the device has connected since, which shows it got the answer). An enrollment that can't be taken back cuts the device off, and is taken back at the next pairing or start. Each enrollment of a device gets a later `added_at` than the one before, and a channel serves only the enrollment it was opened with. An answer that was sent but never read leaves the device paired at the Mac; pairing it again replaces the record, and `rca devices revoke` removes it. Enrollments run one at a time. Names are 1 to 64 characters without control characters.
+or `{"t": "paired", "ok": false, "message": "…"}`. `discovery_key` lets the device recognize the host on the local network ([04-transport](04-transport.md#discovery)); `discovery_epoch` is its epoch (above). `enrollment` is the new enrollment's `added_at` (below); a device stores it and puts it in its sealed messages ([Sealed one-shot messages](#sealed-one-shot-messages)). A device without one sends no sealed message until a `welcome` gives it one. `push` is the Mac app's push address with the device's signing key as `sender`; it is absent when the Mac app isn't running or has no APNs token, and then arrives later over a channel or as a sealed push. The daemon answers `ok` only after the new device is stored, so the device can connect in device mode at once. Either way the daemon then closes the ticket, which ends the pairing connection. If the daemon cannot send the whole `ok` answer in time, it takes the enrollment back (the device's earlier record returns, or the new one is revoked); until the answer is written the new device can't connect and can't be revoked, and an enrollment left unanswered by a crash is taken back when the daemon starts (unless the device has connected since, which shows it got the answer). An enrollment that can't be taken back cuts the device off, and is taken back at the next pairing or start. Each enrollment of a device gets a later `added_at` than the one before, and a channel serves only the enrollment it was opened with. An answer that was sent but never read leaves the device paired at the Mac; pairing it again replaces the record, and `denrei devices revoke` removes it. Enrollments run one at a time. Names are 1 to 64 characters without control characters.
 
 ### Events (daemon → device)
 
@@ -178,7 +178,7 @@ A launch's `state`:
 | --- | --- |
 | `starting` | The agent was started; its first prompt hasn't reached the daemon yet |
 | `bound` | Its first prompt reached the daemon: `session` names the new session, which is rc on, and the prompt is queued as its first instruction (`prompt.state` under the `command_id` of `launch.start`) |
-| `failed` | It didn't start or wasn't bound: `reason` says why (the agent's error, "not confirmed in time", an unsafe mode, "bound to a session it didn't start", "the rca daemon restarted"). Not retried |
+| `failed` | It didn't start or wasn't bound: `reason` says why (the agent's error, "not confirmed in time", an unsafe mode, "bound to a session it didn't start", "the denrei daemon restarted"). Not retried |
 | `cancelled` | Ended from a device before it was bound |
 | `ended` | Ended from a device after it was bound, or its session was purged |
 
@@ -251,9 +251,9 @@ Sealed messages that set up the internet path or carry push addresses, sent as `
 | `host.address` | host → device | `push`, the Mac app's new push address for this device, and `discovery_key` and `discovery_epoch`, the discovery key the address was issued with and its epoch (always present) |
 | `address.ack` | both | `slot`, `gen`: acknowledges an address received as a push, one message per slot |
 
-`ice` is compact: `{"u": ufrag, "p": pwd, "fp": SHA-256 certificate fingerprint (32 bytes), "c": candidates}`. Each candidate is a string `"<foundation> <component> <priority> <ip> <port> <type>"`, with `type` `host` or `srflx`, UDP only, at most 8, only of the classes that may be signaled ([04-transport](04-transport.md#ice)), in the order `rca-rtc` lists them. A `srflx` candidate is sent without its related address (the local address it was mapped from), so a private address never appears in signaling. A receiver ignores a related address if one is present. Each side applies `ice` directly to its WebRTC session, with no SDP ([04-transport](04-transport.md#ice)). Binary values are base64url without padding.
+`ice` is compact: `{"u": ufrag, "p": pwd, "fp": SHA-256 certificate fingerprint (32 bytes), "c": candidates}`. Each candidate is a string `"<foundation> <component> <priority> <ip> <port> <type>"`, with `type` `host` or `srflx`, UDP only, at most 8, only of the classes that may be signaled ([04-transport](04-transport.md#ice)), in the order `denrei-rtc` lists them. A `srflx` candidate is sent without its related address (the local address it was mapped from), so a private address never appears in signaling. A receiver ignores a related address if one is present. Each side applies `ice` directly to its WebRTC session, with no SDP ([04-transport](04-transport.md#ice)). Binary values are base64url without padding.
 
-**Limits.** These are checked on offers and answers before anything reaches str0m, and `rca-rtc` generates values within them. An `ice` that breaks any of them is malformed: the message is dropped, with no answer and no reservation.
+**Limits.** These are checked on offers and answers before anything reaches str0m, and `denrei-rtc` generates values within them. An `ice` that breaks any of them is malformed: the message is dropped, with no answer and no reservation.
 - `u` is 4 to 32 ice-chars and `p` is 22 to 64 ice-chars, where an ice-char is one of `A-Z`, `a-z`, `0-9`, `+` and `/`.
 - `fp` is exactly 32 bytes.
 - `c` has at most 8 strings, each at most 128 bytes, with exactly six space-separated fields:
@@ -267,7 +267,7 @@ Sealed messages that set up the internet path or carry push addresses, sent as `
 A candidate that is well formed but of a class that isn't signaled is dropped without making the `ice` malformed.
 
 - The daemon answers an `rtc.offer` only from a paired, non-revoked device.
-- The daemon answers a `pair.offer` only for the open ticket, and only if `proof = HMAC-SHA-256(T, "rca-pair-offer/1" || attempt || sign_key || box_key || SHA-256(reply.body || "." || reply.sig))` is valid, where `attempt` is the 16 raw bytes, the keys are 65-byte SEC1, and `reply.body` and `reply.sig` are the base64url strings as sent. **Reservation.** One rule, applied atomically per ticket: the live ticket has at most one reservation, for one `(attempt, sign_key)`.
+- The daemon answers a `pair.offer` only for the open ticket, and only if `proof = HMAC-SHA-256(T, "denrei-pair-offer/1" || attempt || sign_key || box_key || SHA-256(reply.body || "." || reply.sig))` is valid, where `attempt` is the 16 raw bytes, the keys are 65-byte SEC1, and `reply.body` and `reply.sig` are the base64url strings as sent. **Reservation.** One rule, applied atomically per ticket: the live ticket has at most one reservation, for one `(attempt, sign_key)`.
   - An offer that passes every check below but finds the live ticket used up, expired or reserved for another attempt gets `rtc.reject` with `pairing_closed` at its `reply`, and one beyond the limit on open attempts gets `busy`; neither reserves anything.
   - Before reserving, the daemon checks that the message opens as sealed to the host, that `proof` is valid, and that `reply` is a valid address. A valid `reply` has a valid signature, its owner is `sign_key`, its sender is the host signing key, it hasn't expired, its binding's `app` is `ios` and its `purpose` is `peer`. The daemon also checks that `ice` is well formed (Limits above). Candidates dropped by their class ([04-transport](04-transport.md#ice)) aren't errors, but an `ice` with no usable candidate is. A message that fails any check is dropped without reserving anything.
   - Only a valid `m3` on the data channel of that same attempt consumes the ticket. After that, a pairing that fails or drops needs a new ticket.
@@ -280,7 +280,7 @@ A candidate that is well formed but of a class that isn't signaled is dropped wi
 
 ## Test vectors
 
-`protocol/vectors/rca-1.json` is built from fixed keys and nonces (each secret is `SHA-256("rca-test-vector/" || label)`), by the `rca-proto` test `vectors`:
+`protocol/vectors/denrei-1.json` is built from fixed keys and nonces (each secret is `SHA-256("denrei-test-vector/" || label)`), by the `denrei-proto` test `vectors`:
 
 - handshake transcripts (device and pairing mode), the derived keys and the fingerprint words
 - record encryption in both directions, with acknowledgements
@@ -288,4 +288,4 @@ A candidate that is well formed but of a class that isn't signaled is dropped wi
 - sealed messages (HPKE base mode, P-256), as ciphertexts to open
 - the canonical byte strings that are signed (bindings, push addresses, push requests), the pairing push key derived from `T`, the `pair.offer` proof, the local discovery tags, local frames, the compact `ice` encoding with candidate strings and their parsed fields (for round trips), and data channel fragments
 
-ECDSA signatures in the file happen to be deterministic, but implementations may sign with a random nonce: check signatures by verifying them, not by comparing bytes. HPKE encapsulation is randomized, so sealed vectors are opened, not recreated. `RCA_UPDATE_VECTORS=1 cargo test -p rca-proto --test vectors` rewrites the file after a deliberate change.
+ECDSA signatures in the file happen to be deterministic, but implementations may sign with a random nonce: check signatures by verifying them, not by comparing bytes. HPKE encapsulation is randomized, so sealed vectors are opened, not recreated. `DENREI_UPDATE_VECTORS=1 cargo test -p denrei-proto --test vectors` rewrites the file after a deliberate change.

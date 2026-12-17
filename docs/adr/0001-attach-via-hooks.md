@@ -16,7 +16,7 @@ Handing work from the PC to the phone and back is a core requirement.
 
 ## Decision
 
-rca connects through plugin hooks for both agents and never runs an agent itself. Sessions launched from a device are started as ordinary agent processes (`claude --bg`, `codex exec`) and connected through the same hooks.
+denrei connects through plugin hooks for both agents and never runs an agent itself. Sessions launched from a device are started as ordinary agent processes (`claude --bg`, `codex exec`) and connected through the same hooks.
 
 ## Consequences
 

@@ -2,7 +2,7 @@
 
 Related ADRs: [0005](../adr/0005-p256-identities-and-e2e.md), [0008](../adr/0008-minimal-live-activity-content.md), [0009](../adr/0009-direct-connections-only.md), [0011](../adr/0011-official-builds-and-push-gateway.md)
 
-rca turns taps on a phone into code running on a Mac. Its security rests on three things: only paired devices can send commands, nobody between the devices and the Mac can read or change the traffic, and the agents' own permission systems stay in force.
+denrei turns taps on a phone into code running on a Mac. Its security rests on three things: only paired devices can send commands, nobody between the devices and the Mac can read or change the traffic, and the agents' own permission systems stay in force.
 
 ## Assets
 
@@ -16,7 +16,7 @@ rca turns taps on a phone into code running on a Mac. Its security rests on thre
 ## Trust boundaries
 
 ```
-[iPhone: rca app, Secure Enclave] ⇄ direct path (local TCP or WebRTC) ⇄ [Mac: RCA app, daemon] ⇄ [agents running as the user]
+[iPhone: denrei app, Secure Enclave] ⇄ direct path (local TCP or WebRTC) ⇄ [Mac: denrei app, daemon] ⇄ [agents running as the user]
         trusted                     untrusted network                      trusted                constrained by their own settings
 
 [push gateway] → [Apple APNs] → app       untrusted for content, trusted for availability
@@ -29,7 +29,7 @@ The channel never passes through a server. Notifications and the actions taken o
 
 | Key | Algorithm | Where | Use |
 | --- | --- | --- | --- |
-| Host signing key | P-256 ECDSA | `~/Library/Application Support/rca/keys/host_sign.pem` (`0600`; macOS Keychain as an option) | Handshakes, push addresses and push requests, sealed messages |
+| Host signing key | P-256 ECDSA | `~/Library/Application Support/denrei/keys/host_sign.pem` (`0600`; macOS Keychain as an option) | Handshakes, push addresses and push requests, sealed messages |
 | Host box key | P-256 ECDH | Same directory | Receiving sealed messages from devices |
 | Discovery key | 32 random bytes | Daemon database; on devices, in the Keychain | Local discovery tags ([04-transport](04-transport.md#discovery)). Not a secret that protects anything but privacy on the local network |
 | Device signing key | P-256 ECDSA | **Secure Enclave**, `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, shared with the app's extensions through a keychain access group | Handshakes, push addresses and push requests, sealed messages |
@@ -38,43 +38,43 @@ The channel never passes through a server. Notifications and the actions taken o
 
 - `host_id` and `device_id` are the first 16 bytes of SHA-256 over the compressed public signing key, written in lowercase base32. They identify themselves: anyone can check that an id belongs to a key.
 - P-256 is used everywhere so the device signing key can live in the Secure Enclave ([ADR-0005](../adr/0005-p256-identities-and-e2e.md)).
-- The daemon's state directory (`~/Library/Application Support/rca`: the database, with the discovery key, and the host keys) is left out of Time Machine backups, and is never restored or copied to another Mac ([09-setup-and-operations](09-setup-and-operations.md#backups)). A restored copy would bring back discovery keys and push address generations that devices have moved past, and a copied one would give two Macs the same host identity.
+- The daemon's state directory (`~/Library/Application Support/denrei`: the database, with the discovery key, and the host keys) is left out of Time Machine backups, and is never restored or copied to another Mac ([09-setup-and-operations](09-setup-and-operations.md#backups)). A restored copy would bring back discovery keys and push address generations that devices have moved past, and a copied one would give two Macs the same host identity.
 - Signatures are 64 bytes, `r || s`. Verifiers accept either form of `s`: the Secure Enclave doesn't produce low-S signatures, so requiring them would reject devices. A transcript that covers a signature hashes its low-S form ([Channel handshake](#channel-handshake)).
 - Public keys travel as 65-byte uncompressed SEC1, `04 || x || y`, everywhere: in handshakes, pairing links and messages, push objects and sealed messages (`enc` included). Every receiver refuses other encodings (compressed, hybrid) and points that aren't on the curve.
 - A side's signing key and box key are different keys. Pairing refuses a device whose box key is its signing key, and a device refuses a pairing link whose box key is the host's signing key.
 
 ## Pairing
 
-1. On the Mac, the Mac app's "Pair a device" window (or `rca pair`) asks the daemon for a ticket. The daemon creates a 32-byte secret `T`, valid for 5 minutes (one open ticket per host). It announces the pairing tag on the local network ([04-transport](04-transport.md#discovery)) and, when the Mac app has a binding for its APNs token, signs a pairing push address that expires with the ticket. The address's sender is the **pairing push key**, a P-256 key derived from the ticket: its private scalar is `HKDF-SHA-256(salt = "rca-pair-push/1", ikm = T, info = counter, 32)`, read as a big-endian integer, with `counter` a single byte counting up from 0 until the scalar is between 1 and n − 1. So only a holder of `T` can push with the address. It shows a QR code containing:
+1. On the Mac, the Mac app's "Pair a device" window (or `denrei pair`) asks the daemon for a ticket. The daemon creates a 32-byte secret `T`, valid for 5 minutes (one open ticket per host). It announces the pairing tag on the local network ([04-transport](04-transport.md#discovery)) and, when the Mac app has a binding for its APNs token, signs a pairing push address that expires with the ticket. The address's sender is the **pairing push key**, a P-256 key derived from the ticket: its private scalar is `HKDF-SHA-256(salt = "denrei-pair-push/1", ikm = T, info = counter, 32)`, read as a big-endian integer, with `counter` a single byte counting up from 0 until the scalar is between 1 and n − 1. So only a holder of `T` can push with the address. It shows a QR code containing:
 
    ```
-   rca://pair?v=2&host=<host_id>&hk=<host signing public key>&bk=<host box public key>&t=<T>&pa=<pairing push address>
+   denrei://pair?v=2&host=<host_id>&hk=<host signing public key>&bk=<host box public key>&t=<T>&pa=<pairing push address>
    ```
 
    `pa` is the address's `body` and `sig` joined by a `.`. It is absent when the Mac app has no binding for its APNs token; pairing then works only on the local network. Links carry `pa` from M6, when the daemon answers `pair.offer`. A copyable link with the same content is shown below the QR code, for pairing an iPad that can't scan a screen.
 2. The app scans the QR code and checks that `host` matches `hk`. It looks for the pairing tag on the local network for 2 s, and connects there if it finds it. Otherwise, with `pa`, it sends a `pair.offer` through the gateway, signed with the pairing push key, and connects over the internet path. The offer carries the device's keys and an HMAC with `T`, which the daemon checks before it starts ICE ([05-protocol](05-protocol.md#signaling-messages)). On the new connection it runs the pairing handshake (below). The host key from the QR code is pinned, so nobody on the path can intercept.
-3. Inside the new channel, the device sends its name, model, signing and box public keys, its push addresses, and a proof of possession: `Sign(device_sign, "rca-pair/1" || TH3)`. The host checks that the signing key's id is the `device_id` the handshake used.
-4. The Mac shows the device name and a 6-word fingerprint of the handshake transcript, in the Mac app (or in the terminal for `rca pair`). The app shows the same words. The user compares them and confirms. Only then is the device added. The ticket is consumed either way. A newer ticket replaces the open one, and a pairing still running on the replaced one can't add its device.
+3. Inside the new channel, the device sends its name, model, signing and box public keys, its push addresses, and a proof of possession: `Sign(device_sign, "denrei-pair/1" || TH3)`. The host checks that the signing key's id is the `device_id` the handshake used.
+4. The Mac shows the device name and a 6-word fingerprint of the handshake transcript, in the Mac app (or in the terminal for `denrei pair`). The app shows the same words. The user compares them and confirms. Only then is the device added. The ticket is consumed either way. A newer ticket replaces the open one, and a pairing still running on the replaced one can't add its device.
 5. The app stores the host: id, pinned signing key, box key, name, discovery key (with its epoch) and the Mac app's push address.
 
 Someone who sees the QR code and pairs first doesn't succeed without the confirmation, because the Mac shows *their* device name and fingerprint.
 
 ## Channel handshake
 
-Version `rca-hs/1`, run over any transport ([04-transport](04-transport.md)). It is a SIGMA-style signed ephemeral Diffie–Hellman.
+Version `denrei-hs/1`, run over any transport ([04-transport](04-transport.md)). It is a SIGMA-style signed ephemeral Diffie–Hellman.
 
 ```
 D → H  m1: version, mode, device_id, eD (ephemeral P-256), nD (32 bytes)
 H → D  m2: eH, nH, sigH = Sign(host_sign, TH2)
-           TH2 = SHA-256("rca-hs/1" || mode || host_id || device_id || eD || nD || eH || nH)
+           TH2 = SHA-256("denrei-hs/1" || mode || host_id || device_id || eD || nD || eH || nH)
 D → H  m3: sigD = Sign(device_sign, TH3)          TH3 = SHA-256(TH2 || lowS(sigH))
            (pairing: macD = HMAC-SHA-256(T, TH3) instead of sigD)
 
 PRK      = HKDF-Extract(salt = TH3, ikm = ECDH(eD, eH))
-k_d2h    = HKDF-Expand(PRK, "rca/1 d2h", 32)
-k_h2d    = HKDF-Expand(PRK, "rca/1 h2d", 32)
-channel  = HKDF-Expand(PRK, "rca/1 channel id", 16)
-resume   = HKDF-Expand(PRK, "rca/1 resume", 32)
+k_d2h    = HKDF-Expand(PRK, "denrei/1 d2h", 32)
+k_h2d    = HKDF-Expand(PRK, "denrei/1 h2d", 32)
+channel  = HKDF-Expand(PRK, "denrei/1 channel id", 16)
+resume   = HKDF-Expand(PRK, "denrei/1 resume", 32)
 ```
 
 Wire format (each message starts with a type byte, so handshake messages and records share one stream; keys are 65-byte uncompressed SEC1, signatures 64-byte raw `r || s`):
@@ -89,7 +89,7 @@ abort  0f | reason (UTF-8), during the handshake only
 - `Sign(key, m)` is ECDSA P-256 with SHA-256 over `m`. TH2 and TH3 are already hashes, so the signature hashes the 32-byte value again: `sigH` signs SHA-256(TH2), and implementations must not pass TH2 as a prehashed digest.
 - `lowS(sig)` is `r || min(s, n − s)`. Either form of `sigH` verifies, and both give the same TH3, so a changed `s` on the path changes neither the keys nor the fingerprint.
 - The device verifies `sigH` with the pinned host key. The host verifies `sigD` with the device's key from its own database, checks that the key's id is the `device_id` of m1, and rejects revoked devices.
-- `mode` is in the transcript, so a pairing handshake can't be passed off as a device handshake or the reverse. The version byte isn't: the labels `rca-hs/1` and `rca-resume/1` stand for it, so a later version must change them.
+- `mode` is in the transcript, so a pairing handshake can't be passed off as a device handshake or the reverse. The version byte isn't: the labels `denrei-hs/1` and `denrei-resume/1` stand for it, so a later version must change them.
 - The host sends no application data before `m3` is verified. The first record each side decrypts confirms that the peer derived the same keys. For the device, the channel counts as established only at the first host record it authenticates: before it, `sigH` shows the host took part, but not that it accepted `m3`.
 - A cleartext `abort` is accepted only while the handshake runs. On an established channel, close reasons travel inside records, so nobody on the path can forge them.
 - Ephemeral keys give forward secrecy. Channel keys are never stored.
@@ -107,10 +107,10 @@ H → D  r2: nH (32 bytes, fresh), next_h, macH
 D → H  r3: next_d, macD
 H → D  r4: macA                                (the host switched)
 
-TR2  = SHA-256("rca-resume/1" || device_id || channel_id || nD || nH || u64(next_h))
-macH = HMAC-SHA-256(resume, "rca/1 resume host" || TR2)
-macD = HMAC-SHA-256(resume, "rca/1 resume device" || TR2 || u64(next_d))
-macA = HMAC-SHA-256(resume, "rca/1 resume done" || TR2 || u64(next_d))
+TR2  = SHA-256("denrei-resume/1" || device_id || channel_id || nD || nH || u64(next_h))
+macH = HMAC-SHA-256(resume, "denrei/1 resume host" || TR2)
+macD = HMAC-SHA-256(resume, "denrei/1 resume device" || TR2 || u64(next_d))
+macA = HMAC-SHA-256(resume, "denrei/1 resume done" || TR2 || u64(next_d))
 ```
 
 ```
@@ -139,8 +139,8 @@ These are one-shot messages, for when no channel exists. They travel as pushes (
 
 | Direction | Use | Construction |
 | --- | --- | --- |
-| Device → host | Notification actions, Live Activity buttons, signaling (`rtc.offer`, `pair.offer`, `push.addresses`) | HPKE base mode (RFC 9180), suite DHKEM(P-256, HKDF-SHA256), HKDF-SHA256, AES-256-GCM, to the host box key. `info = "rca-sealed/1" || host_id || device_id`. The plaintext is signed by the device |
-| Host → device | Notification content, the references of Live Activities the daemon starts, signaling (`rtc.answer`, `rtc.reject`, `host.address`) | Same suite, to the device box key. `info = "rca-push/1" || host_id || device_id`. The plaintext is signed by the host |
+| Device → host | Notification actions, Live Activity buttons, signaling (`rtc.offer`, `pair.offer`, `push.addresses`) | HPKE base mode (RFC 9180), suite DHKEM(P-256, HKDF-SHA256), HKDF-SHA256, AES-256-GCM, to the host box key. `info = "denrei-sealed/1" || host_id || device_id`. The plaintext is signed by the device |
+| Host → device | Notification content, the references of Live Activities the daemon starts, signaling (`rtc.answer`, `rtc.reject`, `host.address`) | Same suite, to the device box key. `info = "denrei-push/1" || host_id || device_id`. The plaintext is signed by the host |
 
 The plaintext is `len (u32) || payload || Sign(sender, info || payload)`, and the sealed message is `enc (65, uncompressed) || ciphertext`. The receiver checks the signature with the key of the party named in `info`: the device for messages to the host, the host for messages to a device. A `pair.offer` comes from a device the host doesn't know yet: its signature is checked with the `sign_key` it carries, whose id must be the `device_id` in `info`. It is accepted only for the open ticket and with a valid HMAC proof of `T`, and the pairing that follows must use the same keys. The pairing handshake then proves knowledge of `T` again, bound to the transcript.
 
@@ -155,16 +155,16 @@ Replays are rejected by `command_id` de-duplication and a 10-minute window on `s
 - **Local listener.** Anyone on the same network can connect to the daemon's port. Before the handshake completes, the daemon accepts nothing but handshake messages, within the limits in [04-transport](04-transport.md#limits). A device handshake needs a paired, non-revoked device key. A pairing handshake is accepted only while a ticket is open.
 - **Pairing.** `T` is never sent to any server: the QR code carries it from the Mac's screen to the phone. The pairing handshake proves knowledge of it, and the confirmation at the Mac decides. The daemon takes up at most one pairing per ticket, from either path. The live ticket has at most one reservation, for one attempt and `sign_key`. A `pair.offer` reserves it only after its seal, its proof, its `reply` address and its `ice` all check out. Only a valid `m3` on that attempt's data channel, or a local pairing handshake that proves `T` first, uses the ticket up. A release concerns only that ticket and attempt: if the attempt closes first (an answer the gateway refuses leaves it open until its deadline), the ticket is open again. If that pairing fails or drops, a new ticket is needed ([05-protocol](05-protocol.md#signaling-messages)). Anyone holding the QR code can still use up a ticket; the confirmation at the Mac protects enrollment. The pairing address in the QR code lets only holders of `T` push to the Mac app, and expires with the ticket.
 - **Gateway.** The gateway authorizes pushes, not devices: a push needs a binding, which proves the recipient's app receives pushes at the token, an address signed by the recipient, and a request signed by the sender that the address names ([04-transport](04-transport.md#push-gateway)). What a paired device may do is decided only by the daemon.
-- **Revocation.** Revoking a device (in the Mac app, or `rca devices revoke <name>`) marks it revoked, closes its channels and its internet attempts at once, drops its push addresses, replaces the discovery key, ends its Live Activities ([08-notifications](08-notifications.md#withdrawal)), and makes the daemon ignore its sealed messages and offers. What it asked for and that hasn't taken effect is dropped: its instructions still queued are discarded (`prompt.state` `discarded`, saying the device was revoked; one being handed to a `Stop` hook isn't delivered), its `starting` launches are cancelled and what they started is stopped, a bound launch of its whose first prompt isn't queued yet loses that prompt, and the results of its sealed messages kept for its next channel are deleted. Sessions it launched that are already bound are left running: they are the user's sessions, at the PC and from other devices, and the revoked device can no longer reach them. Instructions it had delivered and decisions it had made stand ([03-session-lifecycle](03-session-lifecycle.md#transitions)). The revocation and the work it drops are stored in one transaction: if that write fails, the revocation fails. Ending its Live Activities is best effort: the ends are sent after that write, and one not yet sent when the daemon stops isn't sent later. The device still holds the Mac app's address for it, so it can make the Mac app receive pushes until that address expires (at most 30 days); they are ignored, and rate limited by the gateway.
+- **Revocation.** Revoking a device (in the Mac app, or `denrei devices revoke <name>`) marks it revoked, closes its channels and its internet attempts at once, drops its push addresses, replaces the discovery key, ends its Live Activities ([08-notifications](08-notifications.md#withdrawal)), and makes the daemon ignore its sealed messages and offers. What it asked for and that hasn't taken effect is dropped: its instructions still queued are discarded (`prompt.state` `discarded`, saying the device was revoked; one being handed to a `Stop` hook isn't delivered), its `starting` launches are cancelled and what they started is stopped, a bound launch of its whose first prompt isn't queued yet loses that prompt, and the results of its sealed messages kept for its next channel are deleted. Sessions it launched that are already bound are left running: they are the user's sessions, at the PC and from other devices, and the revoked device can no longer reach them. Instructions it had delivered and decisions it had made stand ([03-session-lifecycle](03-session-lifecycle.md#transitions)). The revocation and the work it drops are stored in one transaction: if that write fails, the revocation fails. Ending its Live Activities is best effort: the ends are sent after that write, and one not yet sent when the daemon stops isn't sent later. The device still holds the Mac app's address for it, so it can make the Mac app receive pushes until that address expires (at most 30 days); they are ignored, and rate limited by the gateway.
 
 ## Unsafe modes
 
-rca refuses sessions that would run device instructions without any check:
+denrei refuses sessions that would run device instructions without any check:
 
 - Claude Code: `permission_mode` is `bypassPermissions`.
-- Codex: the approval policy is `never` (it arrives as `bypassPermissions`), or the sandbox is off according to the rollout's latest `turn_context` (`danger-full-access`, a disabled profile, or unrestricted file-system access), or the sandbox can't be verified at all: the session has no rollout (`--ephemeral`), or it can't be read, records no sandbox settings, or records ones rca doesn't know ([02](02-agent-adapters.md#codex)). This check fails closed: only settings known to keep a sandbox pass. It runs on every hook of a connected session and is repeated right before an instruction or a device's allow reaches Codex; an allow that fails it is handed back to the PC, not recorded as allowed.
+- Codex: the approval policy is `never` (it arrives as `bypassPermissions`), or the sandbox is off according to the rollout's latest `turn_context` (`danger-full-access`, a disabled profile, or unrestricted file-system access), or the sandbox can't be verified at all: the session has no rollout (`--ephemeral`), or it can't be read, records no sandbox settings, or records ones denrei doesn't know ([02](02-agent-adapters.md#codex)). This check fails closed: only settings known to keep a sandbox pass. It runs on every hook of a connected session and is repeated right before an instruction or a device's allow reaches Codex; an allow that fails it is handed back to the PC, not recorded as allowed.
 
-rc on is refused for such sessions, and a session that switches into such a mode while connected is set to rc off. `allowUnsafeModes = true` in the config disables this check; `rca doctor` reports it. Modes such as `acceptEdits` and `auto` are allowed. Within their scope, device instructions run without asking.
+rc on is refused for such sessions, and a session that switches into such a mode while connected is set to rc off. `allowUnsafeModes = true` in the config disables this check; `denrei doctor` reports it. Modes such as `acceptEdits` and `auto` are allowed. Within their scope, device instructions run without asking.
 
 ## Masking
 
@@ -180,27 +180,27 @@ Masking reduces exposure on the phone. It is not a guarantee; the channel is enc
 
 Everything that parses input from outside the daemon has property tests that run under `cargo test` on the stable toolchain ([proptest](https://docs.rs/proptest), with no failure files written). Each test runs a bounded number of generated cases, so it fits in the normal test run. Inputs are arbitrary, and also valid ones with one part changed, so that they get past the first checks. Whatever the input, nothing panics. Where a test checks more, it says so below:
 
-- **Wire formats** (`crates/rca-proto/tests/fuzz.rs`):
+- **Wire formats** (`crates/denrei-proto/tests/fuzz.rs`):
   - frame headers: a length is taken exactly when it is within the limit; frames read back as written;
   - data channel messages: a frame split into messages comes back whole, and arbitrary or changed messages are handled;
   - ids and keys, also a real id or key changed in one place: a key that still parses is an uncompressed point;
   - `ice`, from arbitrary text and from a valid one with a field replaced: one that is taken reads back the same from its own encoding; candidates from arbitrary text;
   - signed addresses with a field of the body replaced: refused; push bodies, push requests and the application messages, from arbitrary JSON;
   - a channel record, a handshake or resumption message (`m2`, `m3`, `r2`, `r3`) or a sealed message changed in any byte is refused, and so is a record cut short; after a refused record, the real one still opens.
-- **Hook input** (`crates/rca-daemon/src/engine/tests/fuzz.rs`):
+- **Hook input** (`crates/denrei-daemon/src/engine/tests/fuzz.rs`):
   - sequences of hooks from both agents, made from recorded Codex inputs and from Claude-shaped inputs with keys removed, replaced or added, and arbitrary JSON; a Codex sandbox reads as safe, so Codex sessions get turned on;
   - the transcript and rollout readers, on records of the shapes they read with arbitrary values, and arbitrary lines, from offsets at and inside line boundaries; the `turn_context` reader, on sandbox settings in their shapes or not;
   - the control socket's request parser, with each kind of request and arbitrary fields.
-- **Sealed pushes** (`crates/rca-daemon/src/push/tests.rs`, `any_push_is_handled`): pushes of any shape, sealed messages with arbitrary contents, and fresh commands with arbitrary fields. Each such command that fits in a push gets a stored result, whether it is run or refused. Launch and attachment commands are left out, since they start processes or write files.
-- **Hook slimming** (`crates/rca/src/hook.rs`): input of any shape, with long multi-byte text, in both agents' response shapes. No field is left over its limit. Without masking, what is kept of a command's output is its end, within the limit, and Codex's exit code line stays; output left out because the whole input is too large is named in `rca_omitted`.
+- **Sealed pushes** (`crates/denrei-daemon/src/push/tests.rs`, `any_push_is_handled`): pushes of any shape, sealed messages with arbitrary contents, and fresh commands with arbitrary fields. Each such command that fits in a push gets a stored result, whether it is run or refused. Launch and attachment commands are left out, since they start processes or write files.
+- **Hook slimming** (`crates/denrei/src/hook.rs`): input of any shape, with long multi-byte text, in both agents' response shapes. No field is left over its limit. Without masking, what is kept of a command's output is its end, within the limit, and Codex's exit code line stays; output left out because the whole input is too large is named in `denrei_omitted`.
 
 A longer run, from `daemon/`, sets the number of cases:
 
 ```
-PROPTEST_CASES=100000 cargo test -p rca-proto --test fuzz
-PROPTEST_CASES=5000 cargo test -p rca-daemon fuzz
-PROPTEST_CASES=500 cargo test -p rca-daemon any_push_is_handled
-PROPTEST_CASES=20000 cargo test -p rca fuzz
+PROPTEST_CASES=100000 cargo test -p denrei-proto --test fuzz
+PROPTEST_CASES=5000 cargo test -p denrei-daemon fuzz
+PROPTEST_CASES=500 cargo test -p denrei-daemon any_push_is_handled
+PROPTEST_CASES=20000 cargo test -p denrei fuzz
 ```
 
 Coverage-guided fuzzing (`cargo fuzz`) needs a nightly toolchain, so it isn't part of the repository. The property tests above name the entry points such a harness would call.
@@ -212,24 +212,24 @@ Coverage-guided fuzzing (`cargo fuzz`) needs a nightly toolchain, so it isn't pa
 | T1 | Someone on the network path reads or changes traffic | End-to-end channel on every path. The host key is pinned at pairing, and device keys are checked against the daemon's own list | Metadata (T13) |
 | T2 | A stranger sends commands | Only paired, non-revoked device keys can open channels or send sealed messages. The local listener accepts only handshakes before authentication | — |
 | T3 | The QR code leaks during pairing | 5-min single-use ticket. Confirmation on the Mac with the device name and fingerprint | The user presses `y` without checking |
-| T4 | A lost or stolen phone | Optional app lock (Face ID). Notification actions require the phone to be unlocked. `rca devices revoke` from the Mac | Until revoked, an unlocked phone can control the Mac |
+| T4 | A lost or stolen phone | Optional app lock (Face ID). Notification actions require the phone to be unlocked. `denrei devices revoke` from the Mac | Until revoked, an unlocked phone can control the Mac |
 | T5 | A replayed command | `command_id` de-duplication. Record sequence numbers. Time window for sealed messages | — |
 | T6 | Another local user, or a process of another user, talks to the control socket | Socket in a `0700` directory. The peer uid is checked | Malware running as the same user (the host is already compromised) |
 | T7 | Prompt injection drives the agent | The agent's own permissions and sandbox. Approvals show the full command and diff. Unsafe modes are refused | Actions allowed by `auto` or `acceptEdits` run without asking |
 | T8 | An approval looks different from what will run | The full tool input is shown, never a summary of it. Inputs too large to show are not answerable on the device (`displayable: false`) | The agent-written Bash `description` in progress lines may be misleading; it is never used for approvals |
 | T9 | Secrets in output reach the phone or the lock screen | Masking. Notifications use the iOS preview settings. Minimal Live Activity content ([ADR-0008](../adr/0008-minimal-live-activity-content.md)): the agent, the masked label and state, and at the `standard` level the masked directory and tool names; never commands, paths, prompts or replies | Masking can miss things. Live Activity content is plaintext to the gateway and APNs, and shows on the lock screen |
 | T10 | Launches from a compromised phone | Only directories from the agent history; a concurrency limit; unsafe modes refused | Same power as T4 |
-| T11 | Host keys stolen from disk | `0600` files in a `0700` directory (Keychain optional). `rca doctor` checks the permissions | A thief with the keys can impersonate the host to devices until they are rotated |
+| T11 | Host keys stolen from disk | `0600` files in a `0700` directory (Keychain optional). `denrei doctor` checks the permissions | A thief with the keys can impersonate the host to devices until they are rotated |
 | T12 | Flooding the local listener or the gateway | Local: limits on unauthenticated connections and a 5 s handshake deadline. Gateway: signed addresses and requests, a rate limit per recipient, Cloudflare protections | Availability only |
-| T13 | Metadata exposure | No content passes through any server. Discovery tags change daily and only paired devices can recognize them (the host name and IP address of the Mac are still visible on the local network). Live Activity detail is set per device | The gateway sees APNs tokens and public keys in addresses (linking a host to its devices), and the time and size of each push. Apple sees the same for APNs. The STUN server sees the source address of every path it is asked from, and when. For example, a probe on the physical interface of a Mac with a split-tunnel VPN shows the ISP's address. A paired peer learns the candidates signaled to it: server-reflexive addresses and global host addresses, including those of interfaces ICE doesn't select. Server-reflexive candidates are sent without their related (local) address, and private host addresses are never signaled, so LAN addresses stay private. Per-attempt certificates don't link attempts. The local network sees that some `_rca._tcp` service is there. On the local TCP path, `m1` carries the `device_id` in the clear, and `r1` the `device_id` and the `channel_id`, and the `device_id` stays the same: someone who sees that traffic can tell that the same device connects, on other days and networks too. On WebRTC they are inside DTLS |
+| T13 | Metadata exposure | No content passes through any server. Discovery tags change daily and only paired devices can recognize them (the host name and IP address of the Mac are still visible on the local network). Live Activity detail is set per device | The gateway sees APNs tokens and public keys in addresses (linking a host to its devices), and the time and size of each push. Apple sees the same for APNs. The STUN server sees the source address of every path it is asked from, and when. For example, a probe on the physical interface of a Mac with a split-tunnel VPN shows the ISP's address. A paired peer learns the candidates signaled to it: server-reflexive addresses and global host addresses, including those of interfaces ICE doesn't select. Server-reflexive candidates are sent without their related (local) address, and private host addresses are never signaled, so LAN addresses stay private. Per-attempt certificates don't link attempts. The local network sees that some `_denrei._tcp` service is there. On the local TCP path, `m1` carries the `device_id` in the clear, and `r1` the `device_id` and the `channel_id`, and the `device_id` stays the same: someone who sees that traffic can tell that the same device connects, on other days and networks too. On WebRTC they are inside DTLS |
 | T14 | Unwanted pushes to a known APNs token | A push needs a binding (proof that the token's app receives there) and an address its owner signed for the sender. Payloads must be sealed and signed by a paired key; others are ignored. The gateway rate-limits per recipient | A revoked device can push until its address expires (30 days). The gateway's operator holds the APNs key and can push visible alerts and Live Activity states with any text to tokens it has seen; it can't forge sealed content, and approval actions appear only on verified content ([08-notifications](08-notifications.md#actions)) |
 | T15 | A network that blocks direct connections is used to deny service | Personal Hotspot puts the phone and the Mac on one network, with no server involved | No remote access from such networks |
-| T16 | Signaled candidates make one side send UDP to a third party, or to the other side's own network (reflection) | Only server-reflexive and global host candidates are signaled and accepted; private, unique local, loopback, link-local, shared (100.64/10), multicast and every other address in IANA's special-purpose registries are dropped on receipt. `rca-rtc` enforces the rest at the datagram layer, below str0m, on every datagram str0m emits. A datagram to an address outside the signaled classes is sent only to an address that has sent the attempt an authenticated Binding request (peer-reflexive). An attempt uses at most 16 distinct (socket, remote address) tuples, or it closes. A rolling budget of 1,280 datagrams in any 60 s toward any one address, across all attempts, covers every STUN datagram, requests and responses alike, and every datagram before the channel opens; datagrams beyond it are dropped. Binding responses must come from the address the request went to, on the same socket. DTLS and data go only to a pair that answered authenticated checks ([04-transport](04-transport.md#ice)), so after open DTLS records are outside the budget. Received DTLS reaches str0m only from a (socket, address) tuple that completed an authenticated check, so an unrelated host can't end a pending handshake with a plaintext alert. ICE passwords and STUN transaction ids come from the operating system's random source, and every check and response carries `MESSAGE-INTEGRITY` keyed by the password, so a guessed transaction id can't produce a response that is accepted | A paired peer, or the holder of a pairing QR code, can still make the other side send up to that budget of STUN datagrams to a public address it names. Nothing goes to a private address unless that address itself sent an authenticated check |
+| T16 | Signaled candidates make one side send UDP to a third party, or to the other side's own network (reflection) | Only server-reflexive and global host candidates are signaled and accepted; private, unique local, loopback, link-local, shared (100.64/10), multicast and every other address in IANA's special-purpose registries are dropped on receipt. `denrei-rtc` enforces the rest at the datagram layer, below str0m, on every datagram str0m emits. A datagram to an address outside the signaled classes is sent only to an address that has sent the attempt an authenticated Binding request (peer-reflexive). An attempt uses at most 16 distinct (socket, remote address) tuples, or it closes. A rolling budget of 1,280 datagrams in any 60 s toward any one address, across all attempts, covers every STUN datagram, requests and responses alike, and every datagram before the channel opens; datagrams beyond it are dropped. Binding responses must come from the address the request went to, on the same socket. DTLS and data go only to a pair that answered authenticated checks ([04-transport](04-transport.md#ice)), so after open DTLS records are outside the budget. Received DTLS reaches str0m only from a (socket, address) tuple that completed an authenticated check, so an unrelated host can't end a pending handshake with a plaintext alert. ICE passwords and STUN transaction ids come from the operating system's random source, and every check and response carries `MESSAGE-INTEGRITY` keyed by the password, so a guessed transaction id can't produce a response that is accepted | A paired peer, or the holder of a pairing QR code, can still make the other side send up to that budget of STUN datagrams to a public address it names. Nothing goes to a private address unless that address itself sent an authenticated check |
 | T17 | A same-user process uses device launches: it submits a launch's marker first, or swaps a candidate directory | Launch commands only from paired devices. The marker carries a 160-bit secret no device or log sees, used once, and binding needs the launch's directory. Restart cleanup signals only a process whose pid, start time, executable and marker match | A same-user process that reads the agent's command line (`ps`) has the secret; a directory replaced by a symlink after the daemon's last check is where the agent starts (same user) |
 | T18 | A Codex `exec` left over from before a restart changes itself while it is being stopped | Before each signal, its pid, start time, executable and the marker in its command line are checked again; its process group is signalled only while it leads it, or once no process has its pid | An `exec` that replaces itself with the same executable without the marker after `SIGTERM` still gets `SIGKILL`, also through its original group; one that replaces itself with another program after `SIGTERM` counts as gone, so cleanup reports success while a child of it may still hold the thread |
-| T19 | An agent session reads images sent to another session, or rca's attachment files are swapped | `Read` of an attachment is allowed only for its own session, by file identity (device and inode, whatever the path's spelling), and only while the file at its stored name still has that identity, its size and a single link; reads of other files in the attachments directory are denied for every session. Files are `0600` in a `0700` directory, created only by the daemon. Uploads are bound to the device that sent them, and sessions to the attachments they used | Other tools (Bash `cat`, MCP tools) aren't checked, and a same-user process can read the files. A same-user process could also replace a file between rca's check and the agent's read; the directory is the user's own (`0700`) |
+| T19 | An agent session reads images sent to another session, or denrei's attachment files are swapped | `Read` of an attachment is allowed only for its own session, by file identity (device and inode, whatever the path's spelling), and only while the file at its stored name still has that identity, its size and a single link; reads of other files in the attachments directory are denied for every session. Files are `0600` in a `0700` directory, created only by the daemon. Uploads are bound to the device that sent them, and sessions to the attachments they used | Other tools (Bash `cat`, MCP tools) aren't checked, and a same-user process can read the files. A same-user process could also replace a file between denrei's check and the agent's read; the directory is the user's own (`0700`) |
 | T20 | The gateway changes what a Live Activity shows, or the turn its **Stop** names | Live Activity content is plaintext by design ([ADR 0008](../adr/0008-minimal-live-activity-content.md)). **Stop** goes only to the host and session the app recorded for the activity, and when the app knows the session's current turn (its channel is up and caught up) it stops only that turn, and only when it is the one the content names; otherwise the host stops only the turn the content names ([07-ios-app](07-ios-app.md#live-activities-and-widgets)) | A gateway can make a Live Activity's Stop interrupt the session's current turn |
 
 ## Audit log
 
-The daemon writes `~/Library/Logs/rca/audit.jsonl` and rotates it after 30 days. It records pairing and revocation; rc on and rc off; commands from devices (instructions shortened to 200 characters); approvals and their decisions (who, how, the tool and a summary); launches; and rejected commands with the reason.
+The daemon writes `~/Library/Logs/denrei/audit.jsonl` and rotates it after 30 days. It records pairing and revocation; rc on and rc off; commands from devices (instructions shortened to 200 characters); approvals and their decisions (who, how, the tool and a summary); launches; and rejected commands with the reason.

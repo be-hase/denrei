@@ -139,7 +139,7 @@ variant() { # name -> "model query", or nothing
 # so that every job reads the same files) to $2, with the lines of variant $1 switched.
 build() {
   local v=$1 dir=$2 f
-  for f in rca.pvl "$3.pv"; do
+  for f in denrei.pvl "$3.pv"; do
     perl -ne '
       BEGIN { $v = shift @ARGV }
       next if /\(\*-\Q$v\E\*\)/;
@@ -168,13 +168,13 @@ run_one() { # name -> writes $RESULTS/name.log (copied to $OUT) and $RESULTS/nam
   # The results are compared with the numbers ProVerif gives the variables of a query taken
   # out, so no name in the files this run reads may end in _<number>: it would read as a
   # variable of another name. Checked here, after a variant is built.
-  if grep -nE '[A-Za-z][A-Za-z0-9_]*_[0-9]+([^A-Za-z0-9_]|$)' "$dir/rca.pvl" "$dir/$model.pv" > /dev/null; then
+  if grep -nE '[A-Za-z][A-Za-z0-9_]*_[0-9]+([^A-Za-z0-9_]|$)' "$dir/denrei.pvl" "$dir/$model.pv" > /dev/null; then
     [ "$dir" = "$SRC" ] || rm -rf "$dir"
     fail "$name" "a name in the model ends in _<number> (see check.sh)"
   fi
   # Into this run's own directory, so that a second run with the same OUT can't be read
   # here, and then copied to OUT to be looked at.
-  "$PROVERIF" -lib "$dir/rca.pvl" "$dir/$model.pv" > "$log" 2>&1
+  "$PROVERIF" -lib "$dir/denrei.pvl" "$dir/$model.pv" > "$log" 2>&1
   local status=$?
   [ "$dir" = "$SRC" ] || rm -rf "$dir"
   rm -f "$OUT/$name.log" 2> /dev/null   # whether it goes is told by the copy
@@ -318,7 +318,7 @@ RESULTS=$(mktemp -d) || exit 2
 # the results covering a mixture of versions.
 SRC=$(mktemp -d) || exit 2
 trap 'rm -rf "$RESULTS" "$SRC"' EXIT
-cp rca.pvl ./*.pv "./$(basename "$0")" "$SRC" || { echo "cannot copy the models to $SRC" >&2; exit 2; }
+cp denrei.pvl ./*.pv "./$(basename "$0")" "$SRC" || { echo "cannot copy the models to $SRC" >&2; exit 2; }
 export PROVERIF SRC
 status=0
 # Each job runs the snapshot's copy of this script, so its tables and the models it reads

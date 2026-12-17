@@ -1,6 +1,6 @@
-(* Shared declarations for the ProVerif models of rca/1.
+(* Shared declarations for the ProVerif models of denrei/1.
    See README.md in this directory for what is modelled and the abstractions made.
-   Each .pv file is run with this library: proverif -lib rca.pvl <file>.pv
+   Each .pv file is run with this library: proverif -lib denrei.pvl <file>.pv
    Lines tagged (*-name*) and (*+name: ... *) are switched by check.sh to build the
    deliberately weakened variants; a plain run uses the protocol as specified. *)
 
@@ -51,20 +51,20 @@ const hpke_nonce: bitstring.
 const empty: bitstring.
 
 (* ---------- Labels and message types ---------- *)
-const l_hs: bitstring.          (* "rca-hs/1" *)
-const l_d2h: bitstring.         (* "rca/1 d2h" *)
-const l_h2d: bitstring.         (* "rca/1 h2d" *)
-const l_chid: bitstring.        (* "rca/1 channel id" *)
-const l_resume: bitstring.      (* "rca/1 resume" *)
-const l_rca1: bitstring.        (* "rca/1", the record AAD prefix *)
-const l_pair: bitstring.        (* "rca-pair/1" *)
-const l_tr2: bitstring.         (* "rca-resume/1" *)
-const l_rhost: bitstring.       (* "rca/1 resume host" *)
-const l_rdev: bitstring.        (* "rca/1 resume device" *)
-const l_rdone: bitstring.       (* "rca/1 resume done" *)
-const l_sealed: bitstring.      (* "rca-sealed/1" *)
-const l_push: bitstring.        (* "rca-push/1" *)
-const l_offer: bitstring.       (* "rca-pair-offer/1" *)
+const l_hs: bitstring.          (* "denrei-hs/1" *)
+const l_d2h: bitstring.         (* "denrei/1 d2h" *)
+const l_h2d: bitstring.         (* "denrei/1 h2d" *)
+const l_chid: bitstring.        (* "denrei/1 channel id" *)
+const l_resume: bitstring.      (* "denrei/1 resume" *)
+const l_denrei1: bitstring.     (* "denrei/1", the record AAD prefix *)
+const l_pair: bitstring.        (* "denrei-pair/1" *)
+const l_tr2: bitstring.         (* "denrei-resume/1" *)
+const l_rhost: bitstring.       (* "denrei/1 resume host" *)
+const l_rdev: bitstring.        (* "denrei/1 resume device" *)
+const l_rdone: bitstring.       (* "denrei/1 resume done" *)
+const l_sealed: bitstring.      (* "denrei-sealed/1" *)
+const l_push: bitstring.        (* "denrei-push/1" *)
+const l_offer: bitstring.       (* "denrei-pair-offer/1" *)
 const l_other: bitstring.       (* every other signed context: push addresses, requests, bindings *)
 const mode_dev: bitstring.      (* mode 0 *)
 const mode_pair: bitstring.     (* mode 1 *)
@@ -126,7 +126,7 @@ table dchan(spkey, spkey, bitstring, bitstring).                  (* device: hos
    content under a label that no handshake or sealed signature uses. *)
 let SignOther(sk: sskey) = ! in(c, x: bitstring); out(c, sign(sk, (l_other, x))).
 
-(* ---------- Channel handshake rca-hs/1 ---------- *)
+(* ---------- Channel handshake denrei-hs/1 ---------- *)
 
 (* Device side. md is the mode; t is the ticket (pairing mode only). bpkD is the device's
    box key, sent in the pair request. *)
@@ -163,7 +163,7 @@ let DeviceHS(skD: sskey, pkH: spkey, md: bitstring, t: bitstring, bpkD: G) =
         new m: bitstring;
         event DevSecret(pkH, did, md, m);
         event DevSent(pkH, did, md, ch, sq1, ak1, m);
-        out(c, (t_rec, sq1, ak1, aead(kd, sq1, (l_rca1, ch, sq1, ak1), m))) )
+        out(c, (t_rec, sq1, ak1, aead(kd, sq1, (l_denrei1, ch, sq1, ak1), m))) )
   | ( (* pairing: the pair request, with the proof of possession; the phone shows the words *)
       if md = mode_pair then
       in(c, (sq3: bitstring, ak3: bitstring));
@@ -172,13 +172,13 @@ let DeviceHS(skD: sskey, pkH: spkey, md: bitstring, t: bitstring, bpkD: G) =
       event DevPairReq(pkH, pkD, bpkD, th3);
       event DevSent(pkH, did, md, ch, sq3, ak3, req);
       insert shown(th3);
-      out(c, (t_rec, sq3, ak3, aead(kd, sq3, (l_rca1, ch, sq3, ak3), req))) )
+      out(c, (t_rec, sq3, ak3, aead(kd, sq3, (l_denrei1, ch, sq3, ak3), req))) )
   | ( in(c, (=t_rec, sq: bitstring, ak: bitstring, ct: bitstring));
-      let p = aead_open(kh, sq, (l_rca1, ch, sq, ak), ct) in
+      let p = aead_open(kh, sq, (l_denrei1, ch, sq, ak), ct) in
       event DevRecv(pkH, did, md, ch, sq, ak, p);
       event DevAccept(pkH, did, md, th3, kd, kh, ch, rs);
       ! ( in(c, (=t_rec, sq2: bitstring, ak2: bitstring, ct2: bitstring));
-          let p2 = aead_open(kh, sq2, (l_rca1, ch, sq2, ak2), ct2) in
+          let p2 = aead_open(kh, sq2, (l_denrei1, ch, sq2, ak2), ct2) in
           event DevRecv(pkH, did, md, ch, sq2, ak2, p2) ) )
   ).
 
@@ -188,9 +188,9 @@ let HostChannel(pkH: spkey, did: bitstring, md: bitstring, th3: bitstring, kd: b
   event HostSecret(pkH, did, md, th3, m);
   in(c, (sq: bitstring, ak: bitstring));
   event HostSent(pkH, did, md, ch, sq, ak, m);
-  out(c, (t_rec, sq, ak, aead(kh, sq, (l_rca1, ch, sq, ak), m)));
+  out(c, (t_rec, sq, ak, aead(kh, sq, (l_denrei1, ch, sq, ak), m)));
   ! ( in(c, (=t_rec, sq2: bitstring, ak2: bitstring, ct2: bitstring));
-      let p2 = aead_open(kd, sq2, (l_rca1, ch, sq2, ak2), ct2) in
+      let p2 = aead_open(kd, sq2, (l_denrei1, ch, sq2, ak2), ct2) in
       event HostRecv(pkH, did, md, ch, sq2, ak2, p2) ).
 
 (* Host, device mode: the key comes from the host's own list, by the device id of m1. *)
@@ -258,7 +258,7 @@ let HostPairing(skH: sskey, t: bitstring) =
   (
     HostChannel(pkH, did, md, th3, kd, kh, ch)
   | ( in(c, (=t_rec, sq: bitstring, ak: bitstring, ct: bitstring));
-      let (=t_pair, pkD: spkey, bpkD: G, pr: bitstring) = aead_open(kd, sq, (l_rca1, ch, sq, ak), ct) in
+      let (=t_pair, pkD: spkey, bpkD: G, pr: bitstring) = aead_open(kd, sq, (l_denrei1, ch, sq, ak), ct) in
       if id(pkD) = did then
       if checksign(pr, pkD, (l_pair, th3)) = true then              (*-proof-no-transcript*)
       (*+proof-no-transcript: if checksign(pr, pkD, l_pair) = true then *)
@@ -273,8 +273,8 @@ let HostPairing(skH: sskey, t: bitstring) =
       event HostPairedSecret(pkH, th3, dk);
       in(c, (sq4: bitstring, ak4: bitstring));
       event HostSent(pkH, did, md, ch, sq4, ak4, dk);
-      out(c,(t_rec, sq4, ak4, aead(kh, sq4, (l_rca1, ch, sq4, ak4), dk))) )   (*-keep-pairing-channel*)
-      (*+keep-pairing-channel: out(c,(t_rec, sq4, ak4, aead(kh, sq4, (l_rca1, ch, sq4, ak4), dk))); get enrolled(=pkH, =pkD, enr2: bitstring) in insert hchan(pkH, did, ch, rs, enr2) ) *)
+      out(c,(t_rec, sq4, ak4, aead(kh, sq4, (l_denrei1, ch, sq4, ak4), dk))) )   (*-keep-pairing-channel*)
+      (*+keep-pairing-channel: out(c,(t_rec, sq4, ak4, aead(kh, sq4, (l_denrei1, ch, sq4, ak4), dk))); get enrolled(=pkH, =pkD, enr2: bitstring) in insert hchan(pkH, did, ch, rs, enr2) ) *)
   ).
 
 (* ---------- Channel resumption (r1 to r4) ---------- *)
@@ -284,7 +284,7 @@ event DevSentR3(spkey, bitstring, bitstring, bitstring, bitstring, bitstring).
 event HostSwitch(spkey, bitstring, bitstring, bitstring, bitstring, bitstring).
 event DevResumed(spkey, bitstring, bitstring, bitstring, bitstring, bitstring).
 
-(* TR2 = SHA-256("rca-resume/1" || device_id || channel_id || nD || nH || u64(next_h)) *)
+(* TR2 = SHA-256("denrei-resume/1" || device_id || channel_id || nD || nH || u64(next_h)) *)
 letfun tr2(did: bitstring, ch: bitstring, nD: bitstring, nH: bitstring, nh: bitstring) =
   H((l_tr2, did, ch, nD, nH, nh)).                                 (*-tr2-no-nd*) (*-tr2-no-nh*)
   (*+tr2-no-nd: H((l_tr2, did, ch, nH, nh)). *)
@@ -411,7 +411,7 @@ let DeviceOpenPush(skD: sskey, bskD: exponent) =
   event DevAcceptPush(pkH, did, msg).
 
 (* pair.offer: from a device the host doesn't know yet, to the box key of a pairing link,
-   signed by the key it carries, with proof = HMAC(T, "rca-pair-offer/1" || attempt ||
+   signed by the key it carries, with proof = HMAC(T, "denrei-pair-offer/1" || attempt ||
    sign_key || box_key || SHA-256(reply)) and ticket = SHA-256(T). *)
 let DeviceOffer(skD: sskey, bpkD: G) =
   let pkD = spk(skD) in

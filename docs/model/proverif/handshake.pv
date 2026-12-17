@@ -1,6 +1,6 @@
-(* rca-hs/1 in device mode and pairing mode, the pairing exchange, and the record layer
+(* denrei-hs/1 in device mode and pairing mode, the pairing exchange, and the record layer
    (docs/spec/06-security.md#channel-handshake, #pairing; docs/spec/05-protocol.md#records).
-   Run: proverif -lib rca.pvl handshake.pv
+   Run: proverif -lib denrei.pvl handshake.pv
 
    Any number of hosts and devices; any host or device signing key and any pairing ticket
    can be given to the attacker at any time (LeakHost, LeakDev, LeakT). Devices pin any

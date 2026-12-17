@@ -1,6 +1,6 @@
 (* Sealed one-shot messages, both directions, and pair.offer
    (docs/spec/06-security.md#sealed-messages, docs/spec/05-protocol.md#signaling-messages).
-   Run: proverif -lib rca.pvl sealed.pv
+   Run: proverif -lib denrei.pvl sealed.pv
 
    Any number of hosts and devices, each pair with an enrollment value the attacker chooses
    (added_at is public, and two hosts may well hold the same one). Any signing key, box key or

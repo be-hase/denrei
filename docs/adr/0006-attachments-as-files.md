@@ -9,7 +9,7 @@ Instructions reach a running session as the text result of a hook (`Stop` with `
 
 ## Decision
 
-The device uploads downscaled images to the daemon, which stores them in a private attachments directory. The delivered instruction lists their absolute paths and asks the agent to view them. rca's `PreToolUse` hook allows `Read` of exactly those paths for that session. Where the agent offers native image input (`codex exec --image` at launch), it is used.
+The device uploads downscaled images to the daemon, which stores them in a private attachments directory. The delivered instruction lists their absolute paths and asks the agent to view them. denrei's `PreToolUse` hook allows `Read` of exactly those paths for that session. Where the agent offers native image input (`codex exec --image` at launch), it is used.
 
 ## Consequences
 

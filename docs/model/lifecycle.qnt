@@ -1,6 +1,6 @@
 // -*- mode: Bluespec; -*-
 //
-// Session lifecycle of the rca daemon, as specified in
+// Session lifecycle of the denrei daemon, as specified in
 // docs/spec/03-session-lifecycle.md, with the parts of 02-agent-adapters
 // (hooks, launching) and 05-protocol (commands, approvals, sealed messages)
 // that the lifecycle depends on.

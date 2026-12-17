@@ -1,6 +1,6 @@
 # Bounded proofs of the parsers
 
-[Kani](https://model-checking.github.io/kani/) proofs of the code that reads bytes from the network, in `daemon/crates/rca-proto` and `daemon/crates/rca-rtc`. Each covers every input up to a stated bound, where the property tests ([06-security](../spec/06-security.md#fuzzing)) sample a wider range.
+[Kani](https://model-checking.github.io/kani/) proofs of the code that reads bytes from the network, in `daemon/crates/denrei-proto` and `daemon/crates/denrei-rtc`. Each covers every input up to a stated bound, where the property tests ([06-security](../spec/06-security.md#fuzzing)) sample a wider range.
 
 Every proof shows that the code it runs doesn't panic, overflow an integer, or read outside a slice, along with the properties below. The proofs are the `proofs.rs` next to each module, compiled only under `cfg(kani)`. They are about this code, and not about the protocol's design, for which there are the [other models](README.md).
 
@@ -9,11 +9,11 @@ Every proof shows that the code it runs doesn't panic, overflow an integer, or r
 Kani 0.68 (`cargo install --locked kani-verifier@0.68.0`, then `cargo kani setup`, about 1.7 GB: part in `~/.kani`, the rest a nightly toolchain that rustup keeps beside the others). From `daemon/`:
 
 ```sh
-cargo kani -p rca-proto -Z stubbing -Z unstable-options -j 3 --output-format terse --harness-timeout 10m
-cargo kani -p rca-rtc -Z stubbing -Z unstable-options -j 3 --output-format terse --harness-timeout 10m
+cargo kani -p denrei-proto -Z stubbing -Z unstable-options -j 3 --output-format terse --harness-timeout 10m
+cargo kani -p denrei-rtc -Z stubbing -Z unstable-options -j 3 --output-format terse --harness-timeout 10m
 
 # One module, or one proof.
-cargo kani -p rca-proto -Z stubbing --harness handshake::proofs::open_classifies
+cargo kani -p denrei-proto -Z stubbing --harness handshake::proofs::open_classifies
 ```
 
 All 52 proofs (45 and 7) succeed, each within 5 minutes, and together in about 11 on an Apple silicon Mac with little else to do. On one that is very busy, `any_answer` can take almost 9, and may need a longer limit. A proof that runs into its time limit or an unwinding limit counts as failed, not as proved. Each `kani::cover!` must be reported as satisfied: it shows that the proof reaches that case, so its assertions aren't empty there.
@@ -66,7 +66,7 @@ Three things are bounds here, and the proofs say nothing beyond them. The kept r
 
 The fingerprint's words have no proof: a unit test checks that the list has 256 different words, and the code takes the word at the place that the whole byte gives.
 
-### Internet path (`rtc.rs`, and `stun.rs` and `portmap.rs` in `rca-rtc`)
+### Internet path (`rtc.rs`, and `stun.rs` and `portmap.rs` in `denrei-rtc`)
 
 | Proof | Inputs | Shows |
 | --- | --- | --- |

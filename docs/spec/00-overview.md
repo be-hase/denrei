@@ -21,7 +21,7 @@ Let one person control the Claude Code and Codex sessions on **their own Mac** f
 - iOS and iPadOS 26 or later
 - One owner per host. The owner may pair several devices (iPhone and iPad), and one device may pair with several hosts
 - Direct connections only: on the same network (Personal Hotspot or Wi-Fi), or over the internet with a WebRTC data channel when the networks allow it. No relay, no TURN ([ADR-0009](../adr/0009-direct-connections-only.md))
-- RCA for Mac, a menu bar app that runs the daemon and receives pushes ([ADR-0010](../adr/0010-mac-app-runs-the-daemon.md))
+- denrei for Mac, a menu bar app that runs the daemon and receives pushes ([ADR-0010](../adr/0010-mac-app-runs-the-daemon.md))
 - Official builds of the iOS app and the Mac app, and a push gateway run by the project that carries pushes but no content. Building the apps and running the gateway yourself stays possible ([ADR-0011](../adr/0011-official-builds-and-push-gateway.md))
 
 ### Out of scope (v1)
@@ -40,10 +40,10 @@ Let one person control the Claude Code and Codex sessions on **their own Mac** f
 | Term | Meaning |
 | --- | --- |
 | host | The Mac where the agents run |
-| daemon | `rca daemon`, the long-running process on the host, run by the Mac app. It connects agent hooks and devices |
-| Mac app | RCA for Mac, the menu bar app. It runs the daemon, receives pushes for it and shows pairing and status |
-| hook client | `rca hook <event>`, started by the agent's plugin for each hook. It talks to the daemon over the local control socket |
-| device | A paired iPhone or iPad running the rca app |
+| daemon | `denrei daemon`, the long-running process on the host, run by the Mac app. It connects agent hooks and devices |
+| Mac app | denrei for Mac, the menu bar app. It runs the daemon, receives pushes for it and shows pairing and status |
+| hook client | `denrei hook <event>`, started by the agent's plugin for each hook. It talks to the daemon over the local control socket |
+| device | A paired iPhone or iPad running the denrei app |
 | gateway | The push gateway, a Cloudflare Worker that holds the APNs key and forwards signed pushes to APNs. It carries signaling and notifications, never channel content |
 | path | How a channel reaches the Mac: local (TCP on the same network) or internet (WebRTC data channel) |
 | channel | An end-to-end encrypted, authenticated byte stream between one device and the daemon. It runs over either path |
@@ -57,7 +57,7 @@ Let one person control the Claude Code and Codex sessions on **their own Mac** f
 ## Big picture
 
 ```
- iPhone / iPad (rca app + extensions)
+ iPhone / iPad (denrei app + extensions)
    │  ▲  end-to-end encrypted channel (P-256 identities, AES-256-GCM)
    │  │
    │  ├── local: TCP on the same network, found with Bonjour ────────────────────▶ daemon
@@ -67,16 +67,16 @@ Let one person control the Claude Code and Codex sessions on **their own Mac** f
    │  device ⇄ push gateway ⇄ APNs ⇄ Mac app / iPhone app
    ▼
  Mac (host)
-   RCA for Mac (menu bar) ── runs ──▶ rca daemon ── SQLite (sessions, event log, approvals, devices)
+   denrei for Mac (menu bar) ── runs ──▶ denrei daemon ── SQLite (sessions, event log, approvals, devices)
      ▲  local control socket (peer uid checked)
-     │  rca hook <event>
+     │  denrei hook <event>
    Claude Code / Codex plugins (hooks) in the terminal, Claude Desktop, the Codex desktop app,
    or sessions launched by the daemon (claude --bg / codex exec)
 ```
 
 Data flow, briefly:
 
-1. On the Mac, the user types `/rca:on` (Claude) or `$rca:on` (Codex). The hook tells the daemon, and the session appears on the phone.
+1. On the Mac, the user types `/denrei:on` (Claude) or `$denrei:on` (Codex). The hook tells the daemon, and the session appears on the phone.
 2. The hooks report prompts, tool calls, approvals and final replies. The daemon appends them to the session's event log and streams them to connected devices. It also sends a push when something needs attention.
 3. When the agent finishes a turn, its `Stop` hook waits in the daemon. An instruction from the phone is returned to the agent as the hook's result, and the agent continues with it.
 4. A `PermissionRequest` hook waits in the daemon while the phone shows the request. The answer is returned as the hook's decision.

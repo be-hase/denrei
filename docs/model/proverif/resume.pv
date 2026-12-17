@@ -1,5 +1,5 @@
 (* Channel resumption r1 to r4 (docs/spec/06-security.md#channel-resumption).
-   Run: proverif -lib rca.pvl resume.pv
+   Run: proverif -lib denrei.pvl resume.pv
 
    Channels are made with the full handshake in both modes, then resumed any number of
    times, in any order, on new transports: the device tries to resume any channel it holds,
