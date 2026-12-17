@@ -959,7 +959,7 @@ public struct CommandResult: Decodable, Sendable {
 
 // MARK: - Pairing channels
 
-/// The device's request on a pairing channel (docs/spec/05-protocol.md#pair-pairing-channels-only).
+/// The device's request on a pairing channel (docs/spec/05-protocol.md#pairing-messages).
 struct PairRequest: Encodable, Sendable {
     var name: String
     var model: String

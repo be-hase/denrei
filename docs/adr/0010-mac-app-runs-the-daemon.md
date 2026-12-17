@@ -24,5 +24,5 @@ The host side also needs a few things that a command-line tool does poorly: star
 - One download installs the host side: the app, the daemon and the CLI, always of the same version.
 - The daemon runs while the app runs. Quitting the app makes the Mac unreachable, which the menu bar makes visible.
 - The host side now has two languages: Swift for a thin app, Rust for everything else. The app holds no protocol logic, so it doesn't need the protocol's test vectors.
-- Releases are a notarized app (a disk image on GitHub Releases, and a Homebrew cask later) instead of a bare binary.
+- Releases are a notarized app (a ZIP on GitHub Releases, and a Homebrew cask later) instead of a bare binary.
 - The local control socket gains requests from the app (its push token, received pushes, status for the menu).

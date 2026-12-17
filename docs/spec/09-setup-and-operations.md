@@ -15,7 +15,7 @@ With the official builds, nothing else is needed: no developer account and no cl
 
 ## 1. Install the Mac app
 
-1. Download denrei for Mac from the GitHub releases (a notarized disk image), and move it to Applications.
+1. Download denrei for Mac from the GitHub releases (a ZIP with the notarized app), open the ZIP, and move the app to Applications.
 2. Open it. It asks to open at login, starts the daemon, and shows its state in the menu bar. On first start it creates the host keys and `~/.config/denrei/config.toml`, with every item commented out at its default (`denrei init` and `denrei daemon` create the file too when it is missing, and never replace one).
 3. Choose **Install Command Line Tool** in its menu. This links `denrei` into `~/.local/bin` (or another directory on `PATH` you choose), for the plugins and the terminal.
 4. Allow what macOS asks for: access to the local network (to announce itself with Bonjour and accept devices), and incoming connections if the firewall is on. The local path needs both.
@@ -234,7 +234,7 @@ Without a device, the app runs in the simulator (no Secure Enclave there: it use
 
 ```sh
 xcodebuild -project Denrei.xcodeproj -scheme Denrei -destination 'generic/platform=iOS Simulator' \
-  -derivedDataPath build/dd build CODE_SIGN_IDENTITY=-
+  -derivedDataPath build/dd build ARCHS=arm64 CODE_SIGN_IDENTITY=-
 xcrun simctl install booted build/dd/Build/Products/Debug-iphonesimulator/Denrei.app
 SIMCTL_CHILD_DENREI_PAIR_LINK='<link from denrei pair>' xcrun simctl launch booted com.example.denrei
 ```

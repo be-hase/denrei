@@ -874,8 +874,8 @@ fn push_vectors() -> Value {
         t + 300,
     )
     .unwrap();
-    // A `pair.offer` (docs/spec/05-protocol.md#signaling): its reply is the device's address
-    // for the host, and its proof binds the attempt, both keys and that reply to T.
+    // A `pair.offer` (docs/spec/05-protocol.md#signaling-messages): its reply is the device's
+    // address for the host, and its proof binds the attempt, both keys and that reply to T.
     let reply = Address::issue(
         &device,
         parent.clone(),

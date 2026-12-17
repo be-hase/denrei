@@ -9,7 +9,7 @@
 # directory:
 #
 #   xcodebuild build -project ios/Denrei.xcodeproj -scheme Denrei -destination 'generic/platform=iOS Simulator' \
-#     -derivedDataPath <derived data directory>
+#     -derivedDataPath <derived data directory> ARCHS=arm64
 #   xcodebuild build -project mac/DenreiMac.xcodeproj -scheme DenreiMac -derivedDataPath <derived data directory>
 #
 # --check changes nothing, and fails if a catalog is out of date.
