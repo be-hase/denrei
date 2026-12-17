@@ -295,6 +295,24 @@ fn duration(
     Ok(d)
 }
 
+/// The error is one line, like every fatal error: the Mac app shows the last line the daemon
+/// printed. regex's own text has several, the last being the reason; the others repeat the
+/// pattern.
+fn check_patterns(patterns: &[String]) -> anyhow::Result<()> {
+    for (i, p) in patterns.iter().enumerate() {
+        if let Err(e) = regex::Regex::new(p) {
+            let text = e.to_string();
+            let last = text.lines().last().unwrap_or_default().trim();
+            let why = last.strip_prefix("error: ").unwrap_or(last);
+            bail!(
+                "redact.extra_patterns: entry {} is not a valid regular expression: {why}",
+                i + 1
+            );
+        }
+    }
+    Ok(())
+}
+
 impl Config {
     /// Only the extra masking patterns, validated. Cheap and runs nothing, for the hook client.
     pub fn load_redact_patterns(path: &Path) -> anyhow::Result<Vec<String>> {
@@ -304,9 +322,7 @@ impl Config {
             Err(e) => return Err(e).with_context(|| format!("cannot read {}", path.display())),
         };
         let raw: RawConfig = toml::from_str(&text).map_err(|_| anyhow::anyhow!("config error"))?;
-        for p in &raw.redact.extra_patterns {
-            regex::Regex::new(p).context("redact.extra_patterns: invalid regular expression")?;
-        }
+        check_patterns(&raw.redact.extra_patterns)?;
         Ok(raw.redact.extra_patterns)
     }
 
@@ -359,9 +375,7 @@ impl Config {
                 bail!("transport.stun: each entry is stun:host[:port], without credentials");
             }
         }
-        for p in &raw.redact.extra_patterns {
-            regex::Regex::new(p).context("redact.extra_patterns: invalid regular expression")?;
-        }
+        check_patterns(&raw.redact.extra_patterns)?;
         let _ = (raw.events.retain_days, raw.log);
         let bin = |field: &str, v: Option<String>| -> anyhow::Result<Option<std::path::PathBuf>> {
             match v {
@@ -467,6 +481,24 @@ mod tests {
         let c = Config::parse("").unwrap();
         assert_eq!(c.approval_wait, Duration::from_secs(600));
         assert_eq!(c.queue_limit, 5);
+    }
+
+    #[test]
+    fn a_bad_pattern_is_reported_in_one_line() {
+        for (second, why) in [
+            ("k(ey", "unclosed group"),
+            ("(?x)\\nk(ey", "unclosed group"),
+            ("(a{1000}){1000}", "size limit"),
+        ] {
+            let text = format!("[redact]\nextra_patterns = [\"ok\", \"{second}\"]\n");
+            let e = format!("{:#}", Config::parse(&text).unwrap_err());
+            assert!(
+                e.starts_with("redact.extra_patterns: entry 2 is not"),
+                "{e}"
+            );
+            assert!(e.contains(why) && !e.contains("k(ey"), "{e}");
+            assert_eq!(e.lines().count(), 1, "{e}");
+        }
     }
 
     #[test]
