@@ -2,14 +2,14 @@
 
 import { concat, utf8 } from "./bytes";
 
-export const CTX_BINDING = "rca-binding/1";
-export const CTX_ADDRESS = "rca-push-address/1";
-export const CTX_REQUEST = "rca-push-request/1";
-export const CTX_BIND = "rca-bind/1";
-export const CTX_BIND_CONFIRM = "rca-bind-confirm/1";
-export const CTX_BIND_RENEW = "rca-bind-renew/1";
-export const CTX_BIND_CHILD = "rca-bind-child/1";
-export const BIND_KEY_SALT = "rca-bind-key/1";
+export const CTX_BINDING = "denrei-binding/1";
+export const CTX_ADDRESS = "denrei-push-address/1";
+export const CTX_REQUEST = "denrei-push-request/1";
+export const CTX_BIND = "denrei-bind/1";
+export const CTX_BIND_CONFIRM = "denrei-bind-confirm/1";
+export const CTX_BIND_RENEW = "denrei-bind-renew/1";
+export const CTX_BIND_CHILD = "denrei-bind-child/1";
+export const BIND_KEY_SALT = "denrei-bind-key/1";
 
 /** A binding is valid for 400 days. */
 export const BINDING_LIFETIME = 400 * 86_400;

@@ -1,6 +1,6 @@
-# rca push gateway
+# denrei push gateway
 
-A Cloudflare Worker that forwards APNs pushes for rca: the signaling of the internet path and the notifications. It never carries channel content, stores no messages, has no accounts, and keeps no state beyond rate-limit counters. The design is in [docs/spec/04-transport.md](../docs/spec/04-transport.md#push-gateway) and [ADR-0011](../docs/adr/0011-official-builds-and-push-gateway.md). The spec is authoritative; this file describes the implementation and how to run it.
+A Cloudflare Worker that forwards APNs pushes for denrei: the signaling of the internet path and the notifications. It never carries channel content, stores no messages, has no accounts, and keeps no state beyond rate-limit counters. The design is in [docs/spec/04-transport.md](../docs/spec/04-transport.md#push-gateway) and [ADR-0011](../docs/adr/0011-official-builds-and-push-gateway.md). The spec is authoritative; this file describes the implementation and how to run it.
 
 The official builds use the project's gateway. A self-built app has its own bundle IDs and APNs key, so it needs its own deployment of this Worker ([09-setup-and-operations](../docs/spec/09-setup-and-operations.md#building-it-yourself)).
 
@@ -45,7 +45,7 @@ Times that should have just passed (a challenge's `t`, a renewal's or a child bi
 
 ### APNs requests
 
-The payload builders are pure functions in [src/payloads.ts](src/payloads.ts); [test/payloads.test.ts](test/payloads.test.ts) fixes the exact payload of each kind. `sealed` and `alert` carry `"rca": {"v": 1, "f": from, "s": payload}`, and their visible texts are fixed by the gateway.
+The payload builders are pure functions in [src/payloads.ts](src/payloads.ts); [test/payloads.test.ts](test/payloads.test.ts) fixes the exact payload of each kind. `sealed` and `alert` carry `"denrei": {"v": 1, "f": from, "s": payload}`, and their visible texts are fixed by the gateway.
 
 For `liveactivity`, the request's `payload` is an object whose fields the gateway copies into `aps`:
 
@@ -101,7 +101,7 @@ One JSON line per request, with the path, the status, the reason of a refusal, a
 | `BIND_IP_LIMITER` | Binding | Rate limit, 5 per 60 s |
 | `BindLimiter` | Export | Durable Object with SQLite storage (so it works on the free plan), reached through `ctx.exports` |
 
-All of them are declared in [cloudflare.config.ts](cloudflare.config.ts), the configuration of the `cf` CLI. Its bundle IDs (`com.example.rca`, `com.example.rca.mac`) are examples: put in your own. The rate-limit `namespace` IDs are any integers unique among your account's rate limiters. One deployment serves one APNs environment, so the file has two modes, each a Worker of its own: `sandbox` (`rca-gateway-sandbox`), for development builds, and `production` (`rca-gateway-production`), for release builds. The modes `test` (the tests) and `development` (`cf dev`) get a local Worker on the sandbox. The modes are listed in [modes.ts](modes.ts), and the config refuses any other mode, so a misspelled one fails instead of picking a Worker. Always pass `--mode`: `cf build` and `cf deploy` without it use Vite's default mode, `production`, which the config can't tell from an explicit one. The package scripts always pass it. [src/config.ts](src/config.ts) has the `Env` the Worker reads, and the type check fails if it differs from what the config declares ([test/config-types.ts](test/config-types.ts)).
+All of them are declared in [cloudflare.config.ts](cloudflare.config.ts), the configuration of the `cf` CLI. Its bundle IDs (`com.example.denrei`, `com.example.denrei.mac`) are examples: put in your own. The rate-limit `namespace` IDs are any integers unique among your account's rate limiters. One deployment serves one APNs environment, so the file has two modes, each a Worker of its own: `sandbox` (`denrei-gateway-sandbox`), for development builds, and `production` (`denrei-gateway-production`), for release builds. The modes `test` (the tests) and `development` (`cf dev`) get a local Worker on the sandbox. The modes are listed in [modes.ts](modes.ts), and the config refuses any other mode, so a misspelled one fails instead of picking a Worker. Always pass `--mode`: `cf build` and `cf deploy` without it use Vite's default mode, `production`, which the config can't tell from an explicit one. The package scripts always pass it. [src/config.ts](src/config.ts) has the `Env` the Worker reads, and the type check fails if it differs from what the config declares ([test/config-types.ts](test/config-types.ts)).
 
 Each mode needs its own secrets.
 
@@ -121,12 +121,12 @@ npx cf auth login --mode sandbox   # every cf command here needs a mode
 npm run secrets -- sandbox --p8 ~/secure/AuthKey_XXXXXXXXXX.p8 --key-id XXXXXXXXXX --team-id XXXXXXXXXX --new-gateway-key
 # Back up secrets.sandbox.json now.
 npx cf deploy --mode sandbox --secrets-file secrets.sandbox.json
-curl https://rca-gateway-sandbox.<your-subdomain>.workers.dev/v1/healthz   # ok
+curl https://denrei-gateway-sandbox.<your-subdomain>.workers.dev/v1/healthz   # ok
 ```
 
 `npm run secrets` writes `secrets.<mode>.json` with mode `0600` (through a temporary file, renamed over the old one). To change the APNs values later, run it again without `--new-gateway-key`: it keeps the file's `GATEWAY_KEY`. It never makes a key on its own. Without a secrets file, or with one that has no `GATEWAY_KEY`, it stops unless you pass `--new-gateway-key`, because a new key would make every app bind again. If you've lost the file of a running gateway, restore it from your backup; there's no way to read the key back from Cloudflare. With `--new-gateway-key` it refuses to replace a key that is already in the file. It never prints the file's contents.
 
-For release builds, repeat with `production` for `sandbox`. Pass `--secrets-file` on the first deploy and whenever the secrets change; later deploys keep them (`npm run deploy:sandbox`, `npm run deploy:production`). Then put the gateway's URL in your builds' `Local.xcconfig` files. `npx cf observability tail --worker rca-gateway-sandbox` follows its logs. The production gateway has no Workers Logs (`logs` in `modes.ts`): use the dashboard's live view, which keeps nothing.
+For release builds, repeat with `production` for `sandbox`. Pass `--secrets-file` on the first deploy and whenever the secrets change; later deploys keep them (`npm run deploy:sandbox`, `npm run deploy:production`). Then put the gateway's URL in your builds' `Local.xcconfig` files. `npx cf observability tail --worker denrei-gateway-sandbox` follows its logs. The production gateway has no Workers Logs (`logs` in `modes.ts`): use the dashboard's live view, which keeps nothing.
 
 `npm run --silent gen-key` prints a new `GATEWAY_KEY` on its own, for a secrets file you write yourself (JSON or `.env` format, with only these four keys).
 
@@ -143,4 +143,4 @@ APNs accepts only HTTP/2. A deployed Worker's `fetch` reaches it over HTTP/2, bu
 
 [scripts/local-worker.mjs](scripts/local-worker.mjs) runs the Worker locally with APNs replaced, for the end-to-end scripts: it builds it as `cf build --mode development` does and runs the bundle in workerd through Miniflare (a dev dependency, pinned to the version the Cloudflare packages use), with secrets made for the run and every request to APNs sent to a URL you give it. `python3 scripts/push-e2e.py … --real-gateway` and `python3 scripts/liveactivity-e2e.py … --real-gateway` (from the repository root) use it in place of their fake gateway, and check the APNs requests the Worker makes.
 
-The tests check the gateway against the protocol's vectors ([protocol/vectors/rca-1.json](../protocol/vectors/rca-1.json), the `push` section): they derive `K_bind` and recompute the challenge from the gateway seed, reproduce the binding's Ed25519 signature byte for byte, verify the P-256 signatures in both forms of `s`, issue the vectors' binding from `/v1/bind/confirm`, and accept the vectors' push.
+The tests check the gateway against the protocol's vectors ([protocol/vectors/denrei-1.json](../protocol/vectors/denrei-1.json), the `push` section): they derive `K_bind` and recompute the challenge from the gateway seed, reproduce the binding's Ed25519 signature byte for byte, verify the P-256 signatures in both forms of `s`, issue the vectors' binding from `/v1/bind/confirm`, and accept the vectors' push.

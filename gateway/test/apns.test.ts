@@ -78,7 +78,7 @@ describe("APNs request", () => {
   it("goes to the deployment's environment with the plan's headers", async () => {
     const { creds: c } = await creds("KEYD");
     const apns = fakeApns();
-    const plan = { pushType: "alert", priority: 10, topic: "com.example.rca", payload: { aps: {} } } as const;
+    const plan = { pushType: "alert", priority: 10, topic: "com.example.denrei", payload: { aps: {} } } as const;
     await sendApns(apns.fetch, "production", c, 1000, {
       token: "cd".repeat(32),
       plan,
@@ -93,7 +93,7 @@ describe("APNs request", () => {
     expect(call.headers).toMatchObject({
       "apns-push-type": "alert",
       "apns-priority": "10",
-      "apns-topic": "com.example.rca",
+      "apns-topic": "com.example.denrei",
       "apns-expiration": "1600",
       "apns-collapse-id": "turn:x",
       "apns-id": "11111111-1111-1111-1111-111111111111",

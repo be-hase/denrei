@@ -1,4 +1,4 @@
-// rca push gateway: a Cloudflare Worker that forwards APNs pushes for bound tokens
+// denrei push gateway: a Cloudflare Worker that forwards APNs pushes for bound tokens
 // (docs/spec/04-transport.md#push-gateway).
 
 import type { Env } from "./config";

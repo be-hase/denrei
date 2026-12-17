@@ -6,7 +6,7 @@ import type { App, PushRequest, Purpose } from "../src/objects";
 import { readRequest } from "../src/objects";
 import { challengePlan, checkCombination, planPush } from "../src/payloads";
 
-const topics = { ios: "com.example.rca", mac: "com.example.rca.mac" };
+const topics = { ios: "com.example.denrei", mac: "com.example.denrei.mac" };
 const common = { address_sig: "sig", id: "AAAAAAAAAAAAAAAAAAAAAA", expires: 1000 };
 const FROM = "ykbjkeoztnf3kcbggijz4qhgjm";
 
@@ -22,19 +22,19 @@ describe("APNs payloads", () => {
     const p = plan("mac", { kind: "sealed", urgent: true, from: FROM, payload: "c2VhbGVk" });
     expect(p.pushType).toBe("alert");
     expect(p.priority).toBe(10);
-    expect(p.topic).toBe("com.example.rca.mac");
+    expect(p.topic).toBe("com.example.denrei.mac");
     expect(p.json).toBe(
-      '{"aps":{"alert":{"title":"rca","body":"A device is connecting"},"content-available":1},' +
-        '"rca":{"v":1,"f":"ykbjkeoztnf3kcbggijz4qhgjm","s":"c2VhbGVk"}}',
+      '{"aps":{"alert":{"title":"denrei","body":"A device is connecting"},"content-available":1},' +
+        '"denrei":{"v":1,"f":"ykbjkeoztnf3kcbggijz4qhgjm","s":"c2VhbGVk"}}',
     );
   });
 
   it("urgent sealed to the iOS app: a mutable alert that also wakes the app", () => {
     const p = plan("ios", { kind: "sealed", urgent: true, from: FROM, payload: "c2VhbGVk" });
-    expect([p.pushType, p.priority, p.topic]).toEqual(["alert", 10, "com.example.rca"]);
+    expect([p.pushType, p.priority, p.topic]).toEqual(["alert", 10, "com.example.denrei"]);
     expect(p.json).toBe(
-      '{"aps":{"alert":{"title":"rca","body":"Your Mac answered"},"content-available":1,"mutable-content":1},' +
-        '"rca":{"v":1,"f":"ykbjkeoztnf3kcbggijz4qhgjm","s":"c2VhbGVk"}}',
+      '{"aps":{"alert":{"title":"denrei","body":"Your Mac answered"},"content-available":1,"mutable-content":1},' +
+        '"denrei":{"v":1,"f":"ykbjkeoztnf3kcbggijz4qhgjm","s":"c2VhbGVk"}}',
     );
   });
 
@@ -44,7 +44,7 @@ describe("APNs payloads", () => {
       expect([p.pushType, p.priority]).toEqual(["background", 5]);
       expect(p.topic).toBe(app === "mac" ? topics.mac : topics.ios);
       expect(p.json).toBe(
-        '{"aps":{"content-available":1},"rca":{"v":1,"f":"ykbjkeoztnf3kcbggijz4qhgjm","s":"c2VhbGVk"}}',
+        '{"aps":{"content-available":1},"denrei":{"v":1,"f":"ykbjkeoztnf3kcbggijz4qhgjm","s":"c2VhbGVk"}}',
       );
     }
   });
@@ -56,11 +56,11 @@ describe("APNs payloads", () => {
       alert: { thread: "abcdefghijklmnopqrstuvwxyz", level: "time-sensitive", priority: 10 },
       payload: "c2VhbGVk",
     });
-    expect([p.pushType, p.priority, p.topic]).toEqual(["alert", 10, "com.example.rca"]);
+    expect([p.pushType, p.priority, p.topic]).toEqual(["alert", 10, "com.example.denrei"]);
     expect(p.json).toBe(
-      '{"aps":{"alert":{"title":"rca","body":"New activity"},"mutable-content":1,' +
+      '{"aps":{"alert":{"title":"denrei","body":"New activity"},"mutable-content":1,' +
         '"thread-id":"abcdefghijklmnopqrstuvwxyz","interruption-level":"time-sensitive"},' +
-        '"rca":{"v":1,"f":"ykbjkeoztnf3kcbggijz4qhgjm","s":"c2VhbGVk"}}',
+        '"denrei":{"v":1,"f":"ykbjkeoztnf3kcbggijz4qhgjm","s":"c2VhbGVk"}}',
     );
     expect(p.json).not.toContain("category");
     const passive = plan("ios", {
@@ -75,7 +75,7 @@ describe("APNs payloads", () => {
 
   it("background: content-available and nothing else", () => {
     const p = plan("ios", { kind: "background" });
-    expect([p.pushType, p.priority, p.topic]).toEqual(["background", 5, "com.example.rca"]);
+    expect([p.pushType, p.priority, p.topic]).toEqual(["background", 5, "com.example.denrei"]);
     expect(p.json).toBe('{"aps":{"content-available":1}}');
   });
 
@@ -88,7 +88,7 @@ describe("APNs payloads", () => {
         "content-state": { state: "needs-you", since: 880 },
         "attributes-type": "SessionAttributes",
         attributes: { label: "Session 1", ref: "cmVm" },
-        alert: { title: "rca", body: "Session 1 needs you" },
+        alert: { title: "denrei", body: "Session 1 needs you" },
         stale: 2000,
         priority: 10,
         "input-push-token": true,
@@ -97,12 +97,12 @@ describe("APNs payloads", () => {
     expect([p.pushType, p.priority, p.topic]).toEqual([
       "liveactivity",
       10,
-      "com.example.rca.push-type.liveactivity",
+      "com.example.denrei.push-type.liveactivity",
     ]);
     expect(p.json).toBe(
       '{"aps":{"timestamp":900,"event":"start","content-state":{"state":"needs-you","since":880},' +
         '"stale-date":2000,"attributes-type":"SessionAttributes","attributes":{"label":"Session 1","ref":"cmVm"},' +
-        '"alert":{"title":"rca","body":"Session 1 needs you"},"input-push-token":1}}',
+        '"alert":{"title":"denrei","body":"Session 1 needs you"},"input-push-token":1}}',
     );
   });
 
@@ -114,7 +114,7 @@ describe("APNs payloads", () => {
     expect([u.pushType, u.priority, u.topic]).toEqual([
       "liveactivity",
       5,
-      "com.example.rca.push-type.liveactivity",
+      "com.example.denrei.push-type.liveactivity",
     ]);
     expect(u.json).toBe(
       '{"aps":{"timestamp":901,"event":"update","content-state":{"state":"running"},"stale-date":3000,"relevance-score":75}}',
@@ -130,10 +130,10 @@ describe("APNs payloads", () => {
 
   it("the bind challenge", () => {
     const c = new Uint8Array(32).fill(0xab);
-    const p = challengePlan("com.example.rca.mac", c, 1765700000);
-    expect([p.pushType, p.priority, p.topic]).toEqual(["background", 5, "com.example.rca.mac"]);
+    const p = challengePlan("com.example.denrei.mac", c, 1765700000);
+    expect([p.pushType, p.priority, p.topic]).toEqual(["background", 5, "com.example.denrei.mac"]);
     expect(JSON.stringify(p.payload)).toBe(
-      '{"aps":{"content-available":1},"rca":{"v":1,"bind":{"c":"q6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6s","t":1765700000}}}',
+      '{"aps":{"content-available":1},"denrei":{"v":1,"bind":{"c":"q6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6s","t":1765700000}}}',
     );
   });
 });

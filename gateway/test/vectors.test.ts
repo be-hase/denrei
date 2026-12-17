@@ -1,4 +1,4 @@
-// The gateway against protocol/vectors/rca-1.json (the `push` section).
+// The gateway against protocol/vectors/denrei-1.json (the `push` section).
 
 import { describe, expect, it } from "vitest";
 import { fromUtf8, hex } from "../src/bytes";
@@ -43,7 +43,7 @@ async function verifyP256(pubB64: string, message: Uint8Array, sig: string): Pro
 
 describe("push vectors", () => {
   it("derive K_bind from the gateway seed", async () => {
-    const k = await deriveKey("rca-bind-key/1", unhex(V.gateway_seed));
+    const k = await deriveKey("denrei-bind-key/1", unhex(V.gateway_seed));
     expect(hex(k)).toBe(V.k_bind);
     expect(hex((await gateway()).publicKey)).toBe(V.gateway_public);
   });
@@ -149,11 +149,11 @@ describe("push vectors", () => {
     expect(call.headers["apns-priority"]).toBe("10");
     expect(call.headers["apns-topic"]).toBe(ch.topic);
     expect(call.headers["apns-expiration"]).toBe(String(request.expires));
-    expect(call.headers["apns-id"]).toBe("f17f9282-c6fa-d84c-9b32-7496f368c42d");
+    expect(call.headers["apns-id"]).toBe("0450628c-0ebe-4eea-40e3-fc80fc90164e");
     expect(call.body).toBe(
       JSON.stringify({
         aps: { alert: { title: TITLE, body: TEXT_MAC_CONNECTING }, "content-available": 1 },
-        rca: { v: 1, f: DEVICE_ID, s: request.payload },
+        denrei: { v: 1, f: DEVICE_ID, s: request.payload },
       }),
     );
   });

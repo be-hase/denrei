@@ -19,14 +19,14 @@ export interface Deployment {
 
 export const deployments: Record<string, Deployment> = {
   sandbox: {
-    name: "rca-gateway-sandbox",
+    name: "denrei-gateway-sandbox",
     apnsEnvironment: "sandbox",
     pushNamespace: "4701",
     bindNamespace: "4711",
     logs: true,
   },
   production: {
-    name: "rca-gateway-production",
+    name: "denrei-gateway-production",
     apnsEnvironment: "production",
     pushNamespace: "4702",
     bindNamespace: "4712",
@@ -35,7 +35,7 @@ export const deployments: Record<string, Deployment> = {
 };
 
 const local: Deployment = {
-  name: "rca-gateway-dev",
+  name: "denrei-gateway-dev",
   apnsEnvironment: "sandbox",
   pushNamespace: "4700",
   bindNamespace: "4710",

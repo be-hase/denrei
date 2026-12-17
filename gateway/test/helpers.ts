@@ -1,7 +1,7 @@
 // Test helpers: the protocol vectors, keys, signed objects, and a mocked APNs.
 
 import { env as workerEnv, exports as workerExports } from "cloudflare:workers";
-import vectors from "../../protocol/vectors/rca-1.json";
+import vectors from "../../protocol/vectors/denrei-1.json";
 import { b64url, concat, unb64url, unhex, utf8 } from "../src/bytes";
 import { CTX_ADDRESS, CTX_BINDING, CTX_REQUEST, signedBytes } from "../src/canonical";
 import type { Env } from "../src/config";
@@ -13,9 +13,9 @@ import type { Signed } from "../src/objects";
 export { vectors };
 export const V = vectors.push;
 
-export const TOPIC_IOS = "example.rca";
+export const TOPIC_IOS = "example.denrei";
 /** The topic in the vectors' binding. */
-export const TOPIC_MAC = "example.rca.mac";
+export const TOPIC_MAC = "example.denrei.mac";
 /** The time of the vectors' challenge. */
 export const T0 = V.challenge.t;
 

@@ -54,7 +54,7 @@ async function bind(
     deps,
   );
   const call = apns.calls[0];
-  const challenge = call ? ((call.payload as { rca: { bind: Challenge } }).rca.bind as Challenge) : undefined;
+  const challenge = call ? ((call.payload as { denrei: { bind: Challenge } }).denrei.bind as Challenge) : undefined;
   return { res, apns, challenge, deps };
 }
 
@@ -89,7 +89,7 @@ describe("POST /v1/bind", () => {
     expect(call.headers["apns-expiration"]).toBe("0");
     expect(challenge!.t).toBe(T0);
     expect(unb64url(challenge!.c)).toHaveLength(32);
-    expect(Object.keys(call.payload as object)).toEqual(["aps", "rca"]);
+    expect(Object.keys(call.payload as object)).toEqual(["aps", "denrei"]);
   });
 
   it("uses the iOS topic for the iOS app", async () => {

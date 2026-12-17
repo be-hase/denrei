@@ -25,8 +25,8 @@ describe("worker", () => {
   });
 
   it("gets the bindings and the Durable Object from cloudflare.config.ts", () => {
-    expect(workerEnv.TOPIC_IOS).toBe("com.example.rca");
-    expect(workerEnv.TOPIC_MAC).toBe("com.example.rca.mac");
+    expect(workerEnv.TOPIC_IOS).toBe("com.example.denrei");
+    expect(workerEnv.TOPIC_MAC).toBe("com.example.denrei.mac");
     expect(workerEnv.APNS_ENVIRONMENT).toBe("sandbox");
     expect(typeof workerEnv.BIND_IP_LIMITER.limit).toBe("function");
     expect(typeof exports.BindLimiter.idFromName).toBe("function");

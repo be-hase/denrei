@@ -16,7 +16,7 @@ const mode = () => statSync(file()).mode & 0o777;
 const args = (extra = {}) => ({ mode: "sandbox", p8, keyId: "KEY1", teamId: "TEAM1", dir, ...extra });
 
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), "rca-secrets-"));
+  dir = mkdtempSync(join(tmpdir(), "denrei-secrets-"));
   p8 = join(dir, "AuthKey.p8");
   writeFileSync(p8, "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n");
 });

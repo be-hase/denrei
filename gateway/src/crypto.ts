@@ -127,7 +127,7 @@ export async function gatewayKeyFromSeed(seed: Uint8Array): Promise<GatewayKey> 
   const publicKey = unb64(jwk.x!.replace(/-/g, "+").replace(/_/g, "/"))!;
   const pub = await crypto.subtle.importKey("raw", publicKey, "Ed25519", false, ["verify"]);
   const bindKey = await hmacKey(await deriveKey(BIND_KEY_SALT, seed));
-  const limitKey = await hmacKey(await deriveKey("rca-limit-key/1", seed));
+  const limitKey = await hmacKey(await deriveKey("denrei-limit-key/1", seed));
   return {
     publicKey,
     bindKey,

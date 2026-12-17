@@ -5,10 +5,10 @@ import { deploymentFor } from "../modes.ts";
 
 describe("modes", () => {
   it("pick one Worker each", () => {
-    expect(deploymentFor("sandbox")).toMatchObject({ name: "rca-gateway-sandbox", apnsEnvironment: "sandbox" });
-    expect(deploymentFor("production")).toMatchObject({ name: "rca-gateway-production", apnsEnvironment: "production" });
-    expect(deploymentFor("test").name).toBe("rca-gateway-dev");
-    expect(deploymentFor("development").name).toBe("rca-gateway-dev");
+    expect(deploymentFor("sandbox")).toMatchObject({ name: "denrei-gateway-sandbox", apnsEnvironment: "sandbox" });
+    expect(deploymentFor("production")).toMatchObject({ name: "denrei-gateway-production", apnsEnvironment: "production" });
+    expect(deploymentFor("test").name).toBe("denrei-gateway-dev");
+    expect(deploymentFor("development").name).toBe("denrei-gateway-dev");
   });
 
   it("refuse any other mode, naming the valid ones", () => {

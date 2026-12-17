@@ -24,7 +24,7 @@ export interface ApnsPlan {
 /** The largest APNs payload, in bytes of its JSON text. */
 export const MAX_PAYLOAD = 4096;
 
-export const TITLE = "rca";
+export const TITLE = "denrei";
 /** Urgent sealed push to the Mac app. The app never shows notifications, so macOS doesn't. */
 export const TEXT_MAC_CONNECTING = "A device is connecting";
 /** Urgent sealed push to the iOS app; the Notification Service Extension may replace it. */
@@ -63,7 +63,7 @@ export function checkCombination(app: App, purpose: Purpose, req: PushRequest): 
   }
 }
 
-function rca(from: string, sealed: string) {
+function denrei(from: string, sealed: string) {
   return { v: 1, f: from, s: sealed };
 }
 
@@ -77,7 +77,7 @@ export function planPush(app: App, req: PushRequest, topics: Topics): ApnsPlan {
           pushType: "background",
           priority: 5,
           topic,
-          payload: { aps: { "content-available": 1 }, rca: rca(req.from, req.payload) },
+          payload: { aps: { "content-available": 1 }, denrei: denrei(req.from, req.payload) },
         };
       }
       if (app === "mac") {
@@ -87,7 +87,7 @@ export function planPush(app: App, req: PushRequest, topics: Topics): ApnsPlan {
           topic,
           payload: {
             aps: { alert: { title: TITLE, body: TEXT_MAC_CONNECTING }, "content-available": 1 },
-            rca: rca(req.from, req.payload),
+            denrei: denrei(req.from, req.payload),
           },
         };
       }
@@ -98,7 +98,7 @@ export function planPush(app: App, req: PushRequest, topics: Topics): ApnsPlan {
         payload: {
           // content-available so that the app receives it whether or not it may show notifications.
           aps: { alert: { title: TITLE, body: TEXT_MAC_ANSWERED }, "content-available": 1, "mutable-content": 1 },
-          rca: rca(req.from, req.payload),
+          denrei: denrei(req.from, req.payload),
         },
       };
     case "alert":
@@ -113,7 +113,7 @@ export function planPush(app: App, req: PushRequest, topics: Topics): ApnsPlan {
             "thread-id": req.alert.thread,
             "interruption-level": req.alert.level,
           },
-          rca: rca(req.from, req.payload),
+          denrei: denrei(req.from, req.payload),
         },
       };
     case "background":
@@ -148,6 +148,6 @@ export function challengePlan(topic: string, c: Uint8Array, t: number): ApnsPlan
     pushType: "background",
     priority: 5,
     topic,
-    payload: { aps: { "content-available": 1 }, rca: { v: 1, bind: { c: b64url(c), t } } },
+    payload: { aps: { "content-available": 1 }, denrei: { v: 1, bind: { c: b64url(c), t } } },
   };
 }

@@ -104,19 +104,19 @@ export async function tokenKey(
   topic: string,
   token: string,
 ): Promise<string> {
-  const mac = await hmac(limitKey, concat(utf8("rca-limit-token/1"), lp(env), lp(topic), lp(token)));
+  const mac = await hmac(limitKey, concat(utf8("denrei-limit-token/1"), lp(env), lp(topic), lp(token)));
   return hex(mac);
 }
 
 /** The name of a client IP's counters: an HMAC of the address, or of its /64 for IPv6. */
 export async function ipKey(limitKey: CryptoKey, ip: string): Promise<string> {
-  const mac = await hmac(limitKey, concat(utf8("rca-limit-ip/1"), lp(ipPrefix(ip))));
+  const mac = await hmac(limitKey, concat(utf8("denrei-limit-ip/1"), lp(ipPrefix(ip))));
   return hex(mac);
 }
 
 /** The name of one renewal, for refusing it when it comes again. */
 export async function renewalKey(limitKey: CryptoKey, message: Uint8Array): Promise<string> {
-  const mac = await hmac(limitKey, concat(utf8("rca-limit-renewal/1"), message));
+  const mac = await hmac(limitKey, concat(utf8("denrei-limit-renewal/1"), message));
   return hex(mac.subarray(0, 16));
 }
 

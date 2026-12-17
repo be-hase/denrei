@@ -247,11 +247,12 @@ describe("POST /v1/push", () => {
 
     it("an APNs payload over 4096 bytes", async () => {
       const address = await macAddress();
-      // The payload's fixed parts take 141 bytes around the sealed text.
-      const fits = await send(await pushBody(device, address, sealed({ payload: "A".repeat(4096 - 141) })));
+      // The fixed parts of a quiet push's payload take 88 bytes around the sealed text, so a
+      // text of 4008 characters fills it exactly. The next one base64url can have is 2 longer.
+      const fits = await send(await pushBody(device, address, sealed({ urgent: false, payload: "A".repeat(4096 - 88) })));
       expect(fits.res.status).toBe(200);
       expect(fits.apns.calls[0]!.body.length).toBe(4096);
-      const over = await send(await pushBody(device, address, sealed({ payload: "A".repeat(4096 - 140) })));
+      const over = await send(await pushBody(device, address, sealed({ urgent: false, payload: "A".repeat(4096 - 86) })));
       expect(over.res.status).toBe(413);
       expect(over.apns.calls).toHaveLength(0);
     });

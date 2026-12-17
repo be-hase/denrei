@@ -1,4 +1,4 @@
-// rca push gateway. One deployment serves one APNs environment: deploy `--mode sandbox` for
+// denrei push gateway. One deployment serves one APNs environment: deploy `--mode sandbox` for
 // development builds and `--mode production` for release builds. The modes `test` (the
 // tests) and `development` (`cf dev`) get a local Worker on the sandbox. Any other mode is
 // refused, so a typo can't pick a Worker. Always pass `--mode`: without it, `cf build` and
@@ -26,9 +26,9 @@ export default defineConfig(({ mode }) => {
       },
       env: {
         /** The iOS app's bundle ID. */
-        TOPIC_IOS: bindings.text("com.example.rca"),
+        TOPIC_IOS: bindings.text("com.example.denrei"),
         /** The Mac app's bundle ID. */
-        TOPIC_MAC: bindings.text("com.example.rca.mac"),
+        TOPIC_MAC: bindings.text("com.example.denrei.mac"),
         APNS_ENVIRONMENT: bindings.text(d.apnsEnvironment),
         APNS_KEY_P8: bindings.secret(),
         APNS_KEY_ID: bindings.secret(),

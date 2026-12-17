@@ -117,7 +117,7 @@ describe("POST /v1/bind/child", () => {
         event: "start",
         timestamp: NOW,
         "content-state": { v: 1, state: "needs_you" },
-        "attributes-type": "RCAActivityAttributes",
+        "attributes-type": "DenreiActivityAttributes",
         attributes: { host: "h", ref: "r" },
         alert: { title: "Claude", body: "A session needs you" },
         relevance: 100,
