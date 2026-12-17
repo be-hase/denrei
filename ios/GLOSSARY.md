@@ -1,6 +1,6 @@
 # Japanese terms
 
-The iOS app and the Mac app are in English (the source) and Japanese. These are the words their Japanese uses, so that the same thing has the same name everywhere. The translations are in the `.xcstrings` catalogs of each target, of RCAKit and of RCAControl.
+The iOS app and the Mac app are in English (the source) and Japanese. These are the words their Japanese uses, so that the same thing has the same name everywhere. The translations are in the `.xcstrings` catalogs of each target, of DenreiKit and of DenreiControl.
 
 | English | Japanese | Notes |
 | --- | --- | --- |
@@ -44,6 +44,6 @@ The iOS app and the Mac app are in English (the source) and Japanese. These are 
 
 - Sentences end in です or ます. Buttons, titles and states are nouns.
 - No space between Japanese and Latin words or digits, and no space before 。 or ？.
-- "Claude Code", "Claude", "Codex", "Mac", "iPhone", "Face ID", "Dynamic Island", "rca", and what is typed (`rca pair`, `/rca:on`) stay as they are.
+- "Claude Code", "Claude", "Codex", "Mac", "iPhone", "Face ID", "Dynamic Island", "denrei", and what is typed (`denrei pair`, `/denrei:on`) stay as they are.
 - Text from an agent, paths, commands and code are shown as they came. What goes to the log, error codes and the protocol stay English.
 - An error has two texts: `description` for the log, in English, and `userText` for the screen.

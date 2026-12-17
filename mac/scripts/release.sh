@@ -3,20 +3,20 @@
 # Developer ID and the hardened runtime, notarized and stapled, then zipped
 # (docs/spec/09-setup-and-operations.md#releasing).
 #
-#   DEVELOPMENT_TEAM=<team ID> RCA_DEVELOPER_ID='Developer ID Application: <name> (<team ID>)' \
-#   RCA_MAC_PROFILE=<provisioning profile name> NOTARY_PROFILE=<notarytool keychain profile> \
+#   DEVELOPMENT_TEAM=<team ID> DENREI_DEVELOPER_ID='Developer ID Application: <name> (<team ID>)' \
+#   DENREI_MAC_PROFILE=<provisioning profile name> NOTARY_PROFILE=<notarytool keychain profile> \
 #     mac/scripts/release.sh [output directory]
 #   mac/scripts/release.sh --local-check [output directory]
 #
-# RCA_MAC_PROFILE names a Developer ID provisioning profile for the app's bundle ID with Push
+# DENREI_MAC_PROFILE names a Developer ID provisioning profile for the app's bundle ID with Push
 # Notifications. NOTARY_PROFILE is a profile saved with `xcrun notarytool store-credentials`.
-# RCA_BUILD_NUMBER, optional, sets the build number (CFBundleVersion). The bundle ID and the
+# DENREI_BUILD_NUMBER, optional, sets the build number (CFBundleVersion). The bundle ID and the
 # gateways come from mac/Config/Local.xcconfig, as in any build; the script refuses the
 # examples. The output directory (by default mac/build/release) gets the archive, the app and
-# RCA-for-Mac-<version>-<build>.zip.
+# denrei-for-Mac-<version>-<build>.zip.
 #
 # --local-check needs no account: it builds the same Release app unsigned (with the universal
-# daemon if mac/build/daemon/rca is one, otherwise a release daemon for this Mac's
+# daemon if mac/build/daemon/denrei is one, otherwise a release daemon for this Mac's
 # architecture), signs it ad hoc with the hardened runtime and the release entitlements, and
 # runs the checks that don't need Developer ID: the signature verifies, both executables have
 # the hardened runtime, no get-task-allow, the production APNs environment, and a daemon that
@@ -27,7 +27,7 @@ set -euo pipefail
 mac=$(cd "$(dirname "$0")/.." && pwd)
 root=$(cd "$mac/.." && pwd)
 placeholder_team=ABCDE12345
-app_name="RCA for Mac"
+app_name="denrei for Mac"
 
 fail() { echo "error: $*" >&2; exit 1; }
 plist() { /usr/libexec/PlistBuddy -c "Print :$2" "$1" 2>/dev/null; }
@@ -35,21 +35,21 @@ plist() { /usr/libexec/PlistBuddy -c "Print :$2" "$1" 2>/dev/null; }
 # The app's and the daemon's signatures, as `kind` (developer-id or adhoc) needs them.
 verify_app() {
   local app=$1 kind=$2 team=${3:-}
-  local helper="$app/Contents/Helpers/rca" entitlements="${app:?}.entitlements.plist"
-  [[ -x "$helper" ]] || fail "$app has no Contents/Helpers/rca"
+  local helper="$app/Contents/Helpers/denrei" entitlements="${app:?}.entitlements.plist"
+  [[ -x "$helper" ]] || fail "$app has no Contents/Helpers/denrei"
   "$root/scripts/check-release-build.sh" "$helper" >/dev/null ||
     fail "the bundled daemon was built with an end-to-end test feature"
-  [[ "$(plist "$app/Contents/Info.plist" RCAPushEnvironment)" == production ]] ||
-    fail "RCAPushEnvironment isn't production: not a Release build"
+  [[ "$(plist "$app/Contents/Info.plist" DenreiPushEnvironment)" == production ]] ||
+    fail "DenreiPushEnvironment isn't production: not a Release build"
   # Debug builds draw made-up screens when this is in their environment.
-  if LC_ALL=C grep -raq RCA_DEMO_SCREENS "$app/Contents/MacOS"; then
+  if LC_ALL=C grep -raq DENREI_DEMO_SCREENS "$app/Contents/MacOS"; then
     fail "the app has a Debug-only hook: not a Release build"
   fi
   local resources="$app/Contents/Resources" strings icon assets
   icon=$(plist "$app/Contents/Info.plist" CFBundleIconName) || true
   assets=$(xcrun assetutil --info "$resources/Assets.car" 2>/dev/null) || true
   [[ -n "$icon" && "$assets" == *"\"Name\" : \"$icon\""* ]] || fail "the app has no icon"
-  for strings in "$resources" "$resources/RCAControl_RCAControl.bundle/Contents/Resources"; do
+  for strings in "$resources" "$resources/DenreiControl_DenreiControl.bundle/Contents/Resources"; do
     [[ -s "$strings/ja.lproj/Localizable.strings" ]] || fail "$strings has no Japanese"
   done
   [[ -n "$(plist "$resources/ja.lproj/InfoPlist.strings" NSLocalNetworkUsageDescription)" ]] ||
@@ -82,14 +82,14 @@ verify_app() {
 
 if [[ "${1:-}" == --local-check ]]; then
   out=${2:-"$mac/build/local-check"}
-  universal="$mac/build/daemon/rca"
+  universal="$mac/build/daemon/denrei"
   if [[ -x "$universal" ]] && lipo "$universal" -verify_arch arm64 x86_64 2>/dev/null; then
     daemon=$universal
     archs="arm64 x86_64"
   else
     target_dir=${CARGO_TARGET_DIR:-"$root/daemon/target"}
-    cargo build --release -p rca --manifest-path "$root/daemon/Cargo.toml" --target-dir "$target_dir"
-    daemon="$target_dir/release/rca"
+    cargo build --release -p denrei --manifest-path "$root/daemon/Cargo.toml" --target-dir "$target_dir"
+    daemon="$target_dir/release/denrei"
     archs=$(uname -m)
   fi
   mkdir -p "$out"
@@ -98,9 +98,9 @@ if [[ "${1:-}" == --local-check ]]; then
   rm -rf "${out:?}/dd" "${app:?}"
   cd "$mac"
   xcodegen generate --quiet
-  xcodebuild build -project RCAMac.xcodeproj -scheme RCAMac -configuration Release \
+  xcodebuild build -project DenreiMac.xcodeproj -scheme DenreiMac -configuration Release \
     -destination 'generic/platform=macOS' -derivedDataPath "$out/dd" -quiet \
-    CODE_SIGNING_ALLOWED=NO ARCHS="$archs" ONLY_ACTIVE_ARCH=NO RCA_DAEMON_BINARY="$daemon"
+    CODE_SIGNING_ALLOWED=NO ARCHS="$archs" ONLY_ACTIVE_ARCH=NO DENREI_DAEMON_BINARY="$daemon"
   ditto "$out/dd/Build/Products/Release/$app_name.app" "$app"
   cat >"$out/entitlements.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -114,7 +114,7 @@ if [[ "${1:-}" == --local-check ]]; then
 PLIST
   # As the build signs: the daemon first, then the app around it.
   bundle_id=$(plist "$app/Contents/Info.plist" CFBundleIdentifier)
-  codesign --force --options runtime --identifier "$bundle_id.rca" --sign - "$app/Contents/Helpers/rca"
+  codesign --force --options runtime --identifier "$bundle_id.denrei" --sign - "$app/Contents/Helpers/denrei"
   codesign --force --options runtime --entitlements "$out/entitlements.plist" --sign - "$app"
   verify_app "$app" adhoc
   echo "spctl (an ad hoc signature is rejected; a notarized release says 'accepted' and 'source=Notarized Developer ID'):"
@@ -124,22 +124,22 @@ fi
 
 # What a release needs, all given, none an example.
 team=${DEVELOPMENT_TEAM:-}
-identity=${RCA_DEVELOPER_ID:-}
-profile=${RCA_MAC_PROFILE:-}
+identity=${DENREI_DEVELOPER_ID:-}
+profile=${DENREI_MAC_PROFILE:-}
 notary=${NOTARY_PROFILE:-}
 [[ -n "$team" ]] || fail "set DEVELOPMENT_TEAM to your Apple Developer team ID"
 [[ "$team" != "$placeholder_team" ]] || fail "DEVELOPMENT_TEAM is the example team $placeholder_team: use your own"
 [[ "$team" =~ ^[A-Z0-9]{10}$ ]] || fail "DEVELOPMENT_TEAM ($team) isn't a team ID (ten letters and digits)"
-[[ -n "$identity" ]] || fail "set RCA_DEVELOPER_ID to your signing identity, 'Developer ID Application: <name> ($team)'"
-[[ "$identity" == "Developer ID Application"* ]] || fail "RCA_DEVELOPER_ID ($identity) isn't a Developer ID Application identity"
-[[ "$identity" == *"($team)" ]] || fail "RCA_DEVELOPER_ID ($identity) isn't team $team's"
-[[ -n "$profile" ]] || fail "set RCA_MAC_PROFILE to the name of the app's Developer ID provisioning profile (with Push Notifications)"
+[[ -n "$identity" ]] || fail "set DENREI_DEVELOPER_ID to your signing identity, 'Developer ID Application: <name> ($team)'"
+[[ "$identity" == "Developer ID Application"* ]] || fail "DENREI_DEVELOPER_ID ($identity) isn't a Developer ID Application identity"
+[[ "$identity" == *"($team)" ]] || fail "DENREI_DEVELOPER_ID ($identity) isn't team $team's"
+[[ -n "$profile" ]] || fail "set DENREI_MAC_PROFILE to the name of the app's Developer ID provisioning profile (with Push Notifications)"
 [[ -n "$notary" ]] || fail "set NOTARY_PROFILE to a profile saved with xcrun notarytool store-credentials"
 security find-identity -v -p codesigning | grep -qF "\"$identity\"" ||
   fail "no valid signing identity '$identity' in the keychain"
-build_number=${RCA_BUILD_NUMBER:-}
+build_number=${DENREI_BUILD_NUMBER:-}
 [[ -z "$build_number" || "$build_number" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] ||
-  fail "RCA_BUILD_NUMBER ($build_number) must be one to three numbers separated by periods"
+  fail "DENREI_BUILD_NUMBER ($build_number) must be one to three numbers separated by periods"
 
 out=${1:-"$mac/build/release"}
 mkdir -p "$out"
@@ -147,35 +147,35 @@ out=$(cd "$out" && pwd)
 
 cd "$mac"
 xcodegen generate --quiet
-settings=$(xcodebuild -project RCAMac.xcodeproj -target RCAMac -configuration Release -showBuildSettings 2>/dev/null)
+settings=$(xcodebuild -project DenreiMac.xcodeproj -target DenreiMac -configuration Release -showBuildSettings 2>/dev/null)
 setting() { awk -v k="$1" '$1 == k && $2 == "=" { sub(/^[^=]*= /, ""); print; exit }' <<<"$settings"; }
-bundle_id=$(setting RCA_MAC_BUNDLE_ID)
-gateway=$(setting RCA_GATEWAY_URL)
+bundle_id=$(setting DENREI_MAC_BUNDLE_ID)
+gateway=$(setting DENREI_GATEWAY_URL)
 [[ -n "$bundle_id" && "$bundle_id" != com.example.* ]] ||
-  fail "the bundle ID is the example ${bundle_id:-(none)}: set RCA_MAC_BUNDLE_ID in mac/Config/Local.xcconfig"
+  fail "the bundle ID is the example ${bundle_id:-(none)}: set DENREI_MAC_BUNDLE_ID in mac/Config/Local.xcconfig"
 [[ "$gateway" =~ ^https://[^/]+ ]] || fail "the production gateway ($gateway) isn't an https URL"
 gateway_host=${gateway#https://}
 gateway_host=${gateway_host%%/*}
 [[ "$gateway_host" != *.invalid && "$gateway_host" != *example* ]] ||
-  fail "the production gateway is the example $gateway: set RCA_GATEWAY_URL_PRODUCTION in mac/Config/Local.xcconfig"
+  fail "the production gateway is the example $gateway: set DENREI_GATEWAY_URL_PRODUCTION in mac/Config/Local.xcconfig"
 
 # The universal daemon, a release build without test switches (the build phase checks too).
 "$mac/scripts/build-universal-daemon.sh"
-"$root/scripts/check-release-build.sh" "$mac/build/daemon/rca"
+"$root/scripts/check-release-build.sh" "$mac/build/daemon/denrei"
 
-archive="$out/RCAMac.xcarchive"
+archive="$out/DenreiMac.xcarchive"
 app="$out/$app_name.app"
 rm -rf "${archive:?}" "${app:?}"
-xcodebuild archive -project RCAMac.xcodeproj -scheme RCAMac -configuration Release \
+xcodebuild archive -project DenreiMac.xcodeproj -scheme DenreiMac -configuration Release \
   -destination 'generic/platform=macOS' -archivePath "$archive" \
   DEVELOPMENT_TEAM="$team" CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="$identity" \
   PROVISIONING_PROFILE_SPECIFIER="$profile" OTHER_CODE_SIGN_FLAGS=--timestamp \
-  RCA_DAEMON_BINARY="$mac/build/daemon/rca" \
+  DENREI_DAEMON_BINARY="$mac/build/daemon/denrei" \
   ${build_number:+CURRENT_PROJECT_VERSION="$build_number"}
 ditto "$archive/Products/Applications/$app_name.app" "$app"
 verify_app "$app" developer-id "$team"
 # Universal, the app and the daemon it runs.
-for code in "$app/Contents/MacOS/$app_name" "$app/Contents/Helpers/rca"; do
+for code in "$app/Contents/MacOS/$app_name" "$app/Contents/Helpers/denrei"; do
   lipo "$code" -verify_arch arm64 x86_64 || fail "$code isn't universal (it has: $(lipo -archs "$code"))"
 done
 
@@ -198,7 +198,7 @@ grep -q 'source=Notarized Developer ID' <<<"$assessment" || fail "Gatekeeper doe
 
 version=$(plist "$app/Contents/Info.plist" CFBundleShortVersionString)
 build=$(plist "$app/Contents/Info.plist" CFBundleVersion)
-zip="$out/RCA-for-Mac-$version-$build.zip"
+zip="$out/denrei-for-Mac-$version-$build.zip"
 rm -f "$zip"
 ditto -c -k --sequesterRsrc --keepParent "$app" "$zip"
 echo "$zip"

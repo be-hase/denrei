@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# Builds rca-rtc as a static library for iOS devices, the simulator and macOS (arm64), and wraps
-# them in an xcframework with its C header (docs/adr/0012-webrtc-with-str0m.md). RCAKit links it
-# as the binary target RcaRtc (ios/RCAKit/Package.swift): the app takes the iOS slices, and
-# `swift test` and rca-swift-dev on the Mac take the macOS one.
+# Builds denrei-rtc as a static library for iOS devices, the simulator and macOS (arm64), and wraps
+# them in an xcframework with its C header (docs/adr/0012-webrtc-with-str0m.md). DenreiKit links it
+# as the binary target DenreiRtc (ios/DenreiKit/Package.swift): the app takes the iOS slices, and
+# `swift test` and denrei-swift-dev on the Mac take the macOS one.
 #
 #   scripts/build-rtc-xcframework.sh [output.xcframework]
 #
-# The default output is ios/build/RcaRtc.xcframework, where RCAKit looks for it; build it before
-# `swift build`, `swift test`, xcodegen or xcodebuild, and again after rca-rtc changes. The
+# The default output is ios/build/DenreiRtc.xcframework, where DenreiKit looks for it; build it before
+# `swift build`, `swift test`, xcodegen or xcodebuild, and again after denrei-rtc changes. The
 # library is built with `cargo rustc --crate-type staticlib`, so it gets full LTO; it is
-# optimized for size and keeps panic = "unwind", because rca-rtc catches panics at its ABI.
-# RCA_RTC_OPT_LEVEL=s trades about 0.4 MB for speed. RCA_RTC_FEATURES passes Cargo features to
+# optimized for size and keeps panic = "unwind", because denrei-rtc catches panics at its ABI.
+# DENREI_RTC_OPT_LEVEL=s trades about 0.4 MB for speed. DENREI_RTC_FEATURES passes Cargo features to
 # every slice, for test builds only (scripts/internet-e2e.py says which): it needs an output of
 # its own, so the default output, the one the app links, never has them. Cargo builds into
 # CARGO_TARGET_DIR if it is set, daemon/target otherwise; the script passes that directory to
@@ -18,33 +18,33 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-out=${1:-"$root/ios/build/RcaRtc.xcframework"}
+out=${1:-"$root/ios/build/DenreiRtc.xcframework"}
 target_dir=${CARGO_TARGET_DIR:-"$root/daemon/target"}
 work="$target_dir/rtc-xcframework"
 targets=(aarch64-apple-ios aarch64-apple-ios-sim aarch64-apple-darwin)
 features=()
-if [[ -n "${RCA_RTC_FEATURES:-}" ]]; then
+if [[ -n "${DENREI_RTC_FEATURES:-}" ]]; then
   if [[ $# -eq 0 ]]; then
-    echo "error: RCA_RTC_FEATURES is for test builds: give them an output of their own" >&2
+    echo "error: DENREI_RTC_FEATURES is for test builds: give them an output of their own" >&2
     exit 1
   fi
-  features=(--features "$RCA_RTC_FEATURES")
+  features=(--features "$DENREI_RTC_FEATURES")
 fi
 
 export IPHONEOS_DEPLOYMENT_TARGET=${IPHONEOS_DEPLOYMENT_TARGET:-26.0}
 export MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-26.0}
-export CARGO_PROFILE_RELEASE_OPT_LEVEL=${RCA_RTC_OPT_LEVEL:-z}
+export CARGO_PROFILE_RELEASE_OPT_LEVEL=${DENREI_RTC_OPT_LEVEL:-z}
 export CARGO_PROFILE_RELEASE_LTO=true
 export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
 export CARGO_PROFILE_RELEASE_PANIC=unwind
 
-archive() { printf '%s/%s/release/librca_rtc.a' "$target_dir" "$1"; }
+archive() { printf '%s/%s/release/libdenrei_rtc.a' "$target_dir" "$1"; }
 
 for t in "${targets[@]}"; do
   # A stale archive must not survive a failed or redirected build.
   rm -f "$(archive "$t")"
   cargo rustc --manifest-path "$root/daemon/Cargo.toml" --target-dir "$target_dir" \
-    -p rca-rtc --release --lib --crate-type staticlib --target "$t" ${features[@]+"${features[@]}"}
+    -p denrei-rtc --release --lib --crate-type staticlib --target "$t" ${features[@]+"${features[@]}"}
   if [[ ! -s "$(archive "$t")" ]]; then
     echo "error: cargo didn't produce $(archive "$t")" >&2
     exit 1
@@ -53,10 +53,10 @@ done
 
 rm -rf "$work" "$out"
 mkdir -p "$work/include"
-cp "$root/daemon/crates/rca-rtc/include/rca_rtc.h" "$work/include/"
+cp "$root/daemon/crates/denrei-rtc/include/denrei_rtc.h" "$work/include/"
 cat > "$work/include/module.modulemap" <<'MAP'
-module RcaRtc {
-    header "rca_rtc.h"
+module DenreiRtc {
+    header "denrei_rtc.h"
     export *
 }
 MAP

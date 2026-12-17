@@ -2,14 +2,14 @@
 // They are signed with Developer ID (see Local.xcconfig.example); without that setup, build
 // them with CODE_SIGNING_ALLOWED=NO.
 
-RCA_PUSH_ENVIRONMENT = production
-RCA_APS_ENVIRONMENT = production
-RCA_DAEMON_REQUIRED = YES
+DENREI_PUSH_ENVIRONMENT = production
+DENREI_APS_ENVIRONMENT = production
+DENREI_DAEMON_REQUIRED = YES
 // Universal, like the app: made by scripts/build-universal-daemon.sh.
-RCA_DAEMON_BINARY_DEFAULT = $(SRCROOT)/build/daemon/rca
-RCA_DAEMON_HOWTO = mac/scripts/build-universal-daemon.sh
+DENREI_DAEMON_BINARY_DEFAULT = $(SRCROOT)/build/daemon/denrei
+DENREI_DAEMON_HOWTO = mac/scripts/build-universal-daemon.sh
 
 #include "Base.xcconfig"
 
-RCA_GATEWAY_URL = $(RCA_GATEWAY_URL_PRODUCTION)
-CODE_SIGN_ENTITLEMENTS = RCAMac/RCAMac.entitlements
+DENREI_GATEWAY_URL = $(DENREI_GATEWAY_URL_PRODUCTION)
+CODE_SIGN_ENTITLEMENTS = DenreiMac/DenreiMac.entitlements

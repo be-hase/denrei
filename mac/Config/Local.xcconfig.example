@@ -1,7 +1,7 @@
 // Copy to Local.xcconfig (ignored by git) and fill in your own values.
 
 // The Mac app's bundle ID, with Push Notifications enabled for its App ID.
-RCA_MAC_BUNDLE_ID = com.example.rca.mac
+DENREI_MAC_BUNDLE_ID = com.example.denrei.mac
 // Your Apple Developer team ID. Debug builds are signed for development.
 DEVELOPMENT_TEAM = ABCDE12345
 CODE_SIGN_IDENTITY = Apple Development
@@ -9,11 +9,11 @@ CODE_SIGN_IDENTITY = Apple Development
 // includes Push Notifications (its entitlement is the production APNs environment).
 CODE_SIGN_STYLE[config=Release] = Manual
 CODE_SIGN_IDENTITY[config=Release] = Developer ID Application
-PROVISIONING_PROFILE_SPECIFIER[config=Release] = RCA for Mac Developer ID
+PROVISIONING_PROFILE_SPECIFIER[config=Release] = denrei for Mac Developer ID
 // Your gateways ("$()" keeps "//" from starting a comment).
-RCA_GATEWAY_URL_SANDBOX = https:/$()/rca-gateway-sandbox.example.workers.dev
-RCA_GATEWAY_URL_PRODUCTION = https:/$()/rca-gateway.example.workers.dev
+DENREI_GATEWAY_URL_SANDBOX = https:/$()/denrei-gateway-sandbox.example.workers.dev
+DENREI_GATEWAY_URL_PRODUCTION = https:/$()/denrei-gateway.example.workers.dev
 // Receive pushes in Debug builds too (needs the team above).
-RCA_DEBUG_ENTITLEMENTS = RCAMac/RCAMac.entitlements
-// Another rca binary, for example a debug build of the daemon.
-// RCA_DAEMON_BINARY = $(SRCROOT)/../daemon/target/debug/rca
+DENREI_DEBUG_ENTITLEMENTS = DenreiMac/DenreiMac.entitlements
+// Another denrei binary, for example a debug build of the daemon.
+// DENREI_DAEMON_BINARY = $(SRCROOT)/../daemon/target/debug/denrei

@@ -1,7 +1,7 @@
-/RCAMac.xcodeproj
+/DenreiMac.xcodeproj
 /Config/Local.xcconfig
 /build/
 xcuserdata/
-/RCAMac/Info.plist
-/RCAControl/.build/
-/RCAControl/.swiftpm/
+/DenreiMac/Info.plist
+/DenreiControl/.build/
+/DenreiControl/.swiftpm/

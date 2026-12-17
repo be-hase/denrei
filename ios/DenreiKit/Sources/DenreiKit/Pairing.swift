@@ -1,0 +1,478 @@
+import CryptoKit
+import Foundation
+import Network
+import Synchronization
+
+/// A pairing link, from the QR code `denrei pair` shows (docs/spec/06-security.md#pairing):
+///
+///     denrei://pair?v=2&host=<host_id>&hk=<host signing key>&bk=<host box key>&t=<ticket>
+///
+/// Parameters this version doesn't know are ignored. The pairing push address `pa` (for
+/// pairing over the internet path) is read and kept.
+public struct PairingLink: Sendable {
+    public enum ParseError: Error, Equatable, Sendable, CustomStringConvertible {
+        case notAPairingLink
+        case unsupportedVersion
+        case missing(String)
+        case invalid(String)
+        /// `host` is not the id of `hk`.
+        case hostMismatch
+
+        public var description: String {
+            switch self {
+            case .notAPairingLink: "not a denrei pairing link"
+            case .unsupportedVersion: "unsupported pairing link version (update the app)"
+            case .missing(let field): "the link has no \(field)"
+            case .invalid(let field): "the link has an invalid \(field)"
+            case .hostMismatch: "the host id does not match its key"
+            }
+        }
+    }
+
+    public let hostID: KeyID
+    /// The host's signing key, pinned from here on.
+    public let hostKey: P256.Signing.PublicKey
+    /// The key sealed commands are encrypted to. The daemon's answer must name the same one.
+    public let boxKey: P256.KeyAgreement.PublicKey
+    /// The 32-byte ticket secret `T`.
+    public let ticket: Data
+    /// The pairing push address (`pa`): its sender is the pairing push key derived from `T`
+    /// (`PushBytes.pairPushKey`). Absent when the Mac app has no binding. Not used yet.
+    public let pairingAddress: Signed?
+
+    public init(_ text: String) throws(ParseError) {
+        guard let parts = URLComponents(string: text.trimmingCharacters(in: .whitespacesAndNewlines)),
+              parts.scheme?.lowercased() == "denrei", parts.host == "pair"
+        else { throw .notAPairingLink }
+        var query: [String: String] = [:]
+        for item in parts.queryItems ?? [] {
+            guard query[item.name] == nil else { throw .invalid(item.name) }
+            query[item.name] = item.value ?? ""
+        }
+        func field(_ name: String) throws(ParseError) -> String {
+            guard let value = query[name], !value.isEmpty else { throw .missing(name) }
+            return value
+        }
+        guard try field("v") == "2" else { throw .unsupportedVersion }
+        do {
+            hostKey = try P256.Signing.PublicKey(sec1: Base64URL.decode(try field("hk")))
+        } catch {
+            throw error as? ParseError ?? .invalid("hk")
+        }
+        do {
+            hostID = try KeyID(text: try field("host"))
+        } catch {
+            throw error as? ParseError ?? .invalid("host")
+        }
+        guard hostID == KeyID(publicKey: hostKey) else { throw .hostMismatch }
+        do {
+            boxKey = try P256.KeyAgreement.PublicKey(sec1: Base64URL.decode(try field("bk")))
+        } catch {
+            throw error as? ParseError ?? .invalid("bk")
+        }
+        // The host's box key is a key of its own, never its signing key.
+        guard boxKey.x963Representation != hostKey.x963Representation else { throw .invalid("bk") }
+        do {
+            ticket = try Base64URL.decode(try field("t"))
+        } catch {
+            throw error as? ParseError ?? .invalid("t")
+        }
+        guard ticket.count == 32 else { throw .invalid("t") }
+        if let pa = query["pa"] {
+            guard let signed = try? Signed(dotted: pa) else { throw .invalid("pa") }
+            pairingAddress = signed
+        } else {
+            pairingAddress = nil
+        }
+    }
+
+    /// The Bonjour instance name the daemon announces while this link's ticket is open.
+    public var pairingTag: String { LocalTags.pairing(ticket: ticket) }
+}
+
+/// The device's keys, as the client uses them. The signing key may live in the Secure
+/// Enclave and the box key in the Keychain; only the box public key is needed here.
+public struct DeviceKeys: Sendable {
+    public let signer: any MessageSigner
+    /// The public key the host seals pushes to.
+    public let boxKey: P256.KeyAgreement.PublicKey
+
+    public init(signer: any MessageSigner, boxKey: P256.KeyAgreement.PublicKey) {
+        self.signer = signer
+        self.boxKey = boxKey
+    }
+
+    public var id: KeyID { KeyID(publicKey: signer.publicKey) }
+}
+
+/// Device keys held in memory, for tools and tests. Codable as base64url raw private keys,
+/// so whoever stores them must keep the result secret.
+public struct SoftwareDeviceKeys: Codable, Sendable {
+    public let signing: P256.Signing.PrivateKey
+    public let box: P256.KeyAgreement.PrivateKey
+
+    public init(signing: P256.Signing.PrivateKey = .init(), box: P256.KeyAgreement.PrivateKey = .init()) {
+        self.signing = signing
+        self.box = box
+    }
+
+    public var deviceKeys: DeviceKeys { DeviceKeys(signer: signing, boxKey: box.publicKey) }
+
+    private enum CodingKeys: String, CodingKey {
+        case signing = "sign_secret"
+        case box = "box_secret"
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        signing = try .init(rawRepresentation: Base64URL.decode(c.decode(String.self, forKey: .signing)))
+        box = try .init(rawRepresentation: Base64URL.decode(c.decode(String.self, forKey: .box)))
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(Base64URL.encode(signing.rawRepresentation), forKey: .signing)
+        try c.encode(Base64URL.encode(box.rawRepresentation), forKey: .box)
+    }
+}
+
+/// A host this device is paired with: what it needs to find and connect to it again.
+public struct PairedHost: Codable, Sendable {
+    /// The host id, always the id of `key`.
+    public let id: KeyID
+    /// The host's signing key, pinned at pairing.
+    public let key: P256.Signing.PublicKey
+    /// A display name, which the user may change.
+    public var name: String
+    /// The key sealed commands are encrypted to.
+    public let boxKey: P256.KeyAgreement.PublicKey
+    /// The 32-byte secret behind the host's Bonjour tags. The host replaces it when another
+    /// device is revoked; `welcome` and `host` carry the current one. `nil` for a host stored
+    /// without one, which can then be reached only at its last address.
+    public internal(set) var discoveryKey: Data?
+    /// The epoch of `discoveryKey`: only a key of a higher epoch replaces it. 0 for a key
+    /// stored without one.
+    public internal(set) var discoveryEpoch: UInt64
+    /// Where the host was last reached (`ip:port`), tried when no tag answers.
+    public var lastAddress: String?
+    /// The Mac app's push address for this device (sender: the device key), the one with the
+    /// highest `gen` received (`update(hostPush:device:)`).
+    public internal(set) var hostPush: Signed?
+    /// The gateway answered `410` for `hostPush`: it isn't used, and only a newer generation
+    /// replaces it.
+    public internal(set) var hostPushGone = false
+    /// This device's enrollment with the host (its `added_at`, ms), from `paired` and every
+    /// `welcome`: each sealed message to the host carries it. `nil` for a host stored
+    /// without one, to which no sealed message goes until a `welcome` gives it
+    /// (docs/spec/05-protocol.md#sealed-one-shot-messages).
+    public internal(set) var enrollment: Int64?
+
+    public init(
+        key: P256.Signing.PublicKey, name: String, boxKey: P256.KeyAgreement.PublicKey, discoveryKey: DiscoveryKey?,
+        lastAddress: String? = nil, hostPush: Signed? = nil, enrollment: Int64? = nil
+    ) {
+        id = KeyID(publicKey: key)
+        self.key = key
+        self.name = name
+        self.boxKey = boxKey
+        self.discoveryKey = discoveryKey?.key
+        discoveryEpoch = discoveryKey?.epoch ?? 0
+        self.lastAddress = lastAddress
+        self.hostPush = hostPush
+        self.enrollment = enrollment
+    }
+
+    /// Keeps the enrollment a `welcome` names: the daemon's current one for this device, so
+    /// any change replaces it. True if it changed.
+    public mutating func update(enrollment new: Int64?) -> Bool {
+        guard let new, new != enrollment else { return false }
+        enrollment = new
+        return true
+    }
+
+    /// Sets the Mac app's address as stored, without the checks of `update(hostPush:)`: for
+    /// restoring a stored host.
+    public mutating func restore(hostPush: Signed?, gone: Bool) {
+        self.hostPush = hostPush
+        hostPushGone = hostPush != nil && gone
+    }
+
+    /// The tags to look for on the local network now, if the discovery key is known.
+    public var discoveryTags: [String] {
+        discoveryKey.map { LocalTags.discovery(key: $0) } ?? []
+    }
+
+    /// Sets the discovery key as stored, without the epoch check of
+    /// `update(discoveryKey:)`: for restoring a stored host.
+    public mutating func restore(discoveryKey key: Data?, epoch: UInt64) {
+        discoveryKey = key
+        discoveryEpoch = key == nil ? 0 : epoch
+    }
+
+    /// Keeps a discovery key from `welcome`, `host` or a `host.address` push, if its epoch is
+    /// higher than the one held: an equal epoch is the same key, and a lower one a
+    /// key the host has replaced. Never decided by the address that came with it. True if it
+    /// changed, so the caller knows to store the host again.
+    public mutating func update(discoveryKey new: DiscoveryKey?) -> Bool {
+        guard let new, new.key.count == 32, new.epoch > discoveryEpoch else { return false }
+        discoveryKey = new.key
+        discoveryEpoch = new.epoch
+        return true
+    }
+
+    /// This host paired again as `new`, keeping what the stored copy knows unless the
+    /// answer (which may have been delayed) has something newer, by the usual rules: the
+    /// discovery key unless the answer's epoch is higher, the Mac app's address unless the
+    /// answer's `gen` is higher (so one known to be gone stays so), and the last address
+    /// when the answer has none.
+    public func pairedAgain(as new: PairedHost) -> PairedHost {
+        var merged = new
+        if discoveryKey != nil, discoveryEpoch >= new.discoveryEpoch {
+            merged.restore(discoveryKey: discoveryKey, epoch: discoveryEpoch)
+        }
+        if let held = hostPushGen, held >= new.hostPushGen ?? 0 {
+            merged.restore(hostPush: hostPush, gone: hostPushGone)
+        }
+        if new.lastAddress == nil { merged.lastAddress = lastAddress }
+        return merged
+    }
+
+    /// Keeps the address the host was just reached at. True if it changed.
+    public mutating func update(reachedAt address: String?) -> Bool {
+        guard let address, address != lastAddress else { return false }
+        lastAddress = address
+        return true
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, key, name
+        case boxKey = "box_key"
+        case discoveryKey = "discovery_key"
+        case discoveryEpoch = "discovery_epoch"
+        case lastAddress = "last_address"
+        case hostPush = "host_push"
+        case hostPushGone = "host_push_gone"
+        case enrollment
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try KeyID(text: c.decode(String.self, forKey: .id))
+        key = try .init(sec1: Base64URL.decode(c.decode(String.self, forKey: .key)))
+        name = try c.decode(String.self, forKey: .name)
+        boxKey = try .init(sec1: Base64URL.decode(c.decode(String.self, forKey: .boxKey)))
+        discoveryKey = try c.decodeIfPresent(String.self, forKey: .discoveryKey).map { try Base64URL.decode($0) }
+        // A key stored before epochs were kept reads as epoch 0: any key from the host wins.
+        discoveryEpoch = discoveryKey == nil ? 0 : try c.decodeIfPresent(UInt64.self, forKey: .discoveryEpoch) ?? 0
+        lastAddress = try c.decodeIfPresent(String.self, forKey: .lastAddress)
+        hostPush = try c.decodeIfPresent(Signed.self, forKey: .hostPush)
+        let gone = try c.decodeIfPresent(Bool.self, forKey: .hostPushGone) ?? false
+        hostPushGone = hostPush != nil && gone
+        enrollment = try c.decodeIfPresent(Int64.self, forKey: .enrollment)
+        guard KeyID(publicKey: key) == id else {
+            throw DecodingError.dataCorruptedError(forKey: .id, in: c, debugDescription: "id does not match key")
+        }
+        guard discoveryKey == nil || discoveryKey?.count == 32 else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .discoveryKey, in: c, debugDescription: "discovery keys are 32 bytes")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id.text, forKey: .id)
+        try c.encode(Base64URL.encode(key.sec1), forKey: .key)
+        try c.encode(name, forKey: .name)
+        try c.encode(Base64URL.encode(boxKey.x963Representation), forKey: .boxKey)
+        try c.encodeIfPresent(discoveryKey.map { Base64URL.encode($0) }, forKey: .discoveryKey)
+        if discoveryKey != nil { try c.encode(discoveryEpoch, forKey: .discoveryEpoch) }
+        try c.encodeIfPresent(lastAddress, forKey: .lastAddress)
+        try c.encodeIfPresent(hostPush, forKey: .hostPush)
+        if hostPush != nil, hostPushGone { try c.encode(true, forKey: .hostPushGone) }
+        try c.encodeIfPresent(enrollment, forKey: .enrollment)
+    }
+}
+
+/// Pairing a new device from a link:
+///
+///     let pairing = try await Pairing.start(link, keys: keys, name: "My iPhone", model: "iPhone18,1")
+///     show(pairing.words)                  // the user compares them with the Mac's
+///     let host = try await pairing.outcome()
+///
+/// `start` looks for the link's pairing tag on the local network, runs the pairing
+/// handshake (the host key from the link is pinned) and sends the device's keys with a
+/// proof of possession. The daemon answers once the user confirms the words at the Mac (up
+/// to 5 minutes). Dropping the pairing closes its connection.
+public struct Pairing: Sendable {
+    /// How long to look for the Mac on the local network.
+    public static let browseTimeout: Duration = .seconds(10)
+
+    /// The six fingerprint words, the same as those shown at the Mac.
+    public let words: [String]
+    public let link: PairingLink
+    let session: ChannelSession
+    /// This device's signing key: the sender of the Mac app's address in the answer.
+    let device: P256.Signing.PublicKey
+
+    /// How long the local path has to find the pairing tag before the internet path starts
+    /// too (docs/spec/06-security.md#pairing).
+    public static let internetAfter: Duration = .seconds(2)
+
+    /// Pairs with the daemon announcing the link's pairing tag on the local network, and,
+    /// when the link has a pairing address and `internet` is given with `push`'s `ios`
+    /// address (where the Mac's answer goes), over the internet path if the tag doesn't show
+    /// up within `internetAfter` or a local candidate fails. A candidate that fails (another
+    /// service under the same name, a stale announcement) is skipped: only the handshake with
+    /// the pinned host key counts. The ticket goes to the first path whose handshake the
+    /// daemon takes: so a path wins only with the daemon's first authenticated record on its
+    /// channel (the acknowledgement of the pairing request), and only then is the other path
+    /// closed.
+    /// `progress` tells whether the ticket may have gone out, which would make the link useless
+    /// whatever happens next. `push` holds the device's push addresses for the host, by slot
+    /// (`ios`), with the host signing key as sender; empty while the app has no binding.
+    public static func start(
+        _ link: PairingLink, keys: DeviceKeys, name: String, model: String, browsing timeout: Duration = browseTimeout,
+        push: [String: Signed] = [:], progress: Progress? = nil, internet: InternetPath? = nil,
+        internetAfter: Duration = internetAfter
+    ) async throws(ConnectionError) -> Pairing {
+        let internetPath: (@Sendable () async throws(ConnectionError) -> Pairing)? =
+            if let internet, link.pairingAddress != nil, let reply = push[PushRegistration.app] {
+                { () throws(ConnectionError) -> Pairing in
+                    let pairing = try await internet.pair(
+                        link, keys: keys, name: name, model: model, reply: reply, push: push, progress: progress)
+                    try await pairing.confirmed()
+                    return pairing
+                }
+            } else {
+                nil
+            }
+        let (pairing, isLocal) = try await PathChoice.first(
+            internetAfter: internetAfter,
+            local: { search throws(ConnectionError) -> Pairing in
+                try await LocalPath.first(tags: [link.pairingTag], timeout: timeout, held: { search.internetTrying }) {
+                    endpoint throws(ConnectionError) in
+                    if case .service = endpoint { search.found() }
+                    do throws(ConnectionError) {
+                        let pairing = try await start(
+                            link, keys: keys, name: name, model: model, at: endpoint, push: push, progress: progress)
+                        // Only one path wins the ticket: the daemon's first record says it was this one.
+                        if internetPath != nil { try await pairing.confirmed() }
+                        return pairing
+                    } catch {
+                        search.failed()
+                        throw error
+                    }
+                }
+            },
+            internet: internetPath,
+            discard: { await $0.cancel() })
+        // The local path took the ticket: an internet attempt kept for it is of no use.
+        if isLocal { internet?.ticketTaken(link) }
+        return pairing
+    }
+
+    /// Waits for the daemon's first authenticated record on the pairing channel: it shows
+    /// that this channel's handshake won the ticket.
+    public func confirmed() async throws(ConnectionError) {
+        do throws(ConnectionError) {
+            try await withDeadline(Self.confirmWithin, "the Mac to take the pairing request", onTimeout: { [session] reason in
+                Task { await session.end(reason) }
+            }) { () async throws(ConnectionError) in
+                try await session.heardFromDaemon()
+            }
+        } catch {
+            await session.end(error)
+            throw error
+        }
+    }
+
+    /// The daemon acknowledges the pairing request within about 1 s.
+    static let confirmWithin: Duration = .seconds(5)
+
+    /// How far a pairing attempt got.
+    public final class Progress: Sendable {
+        private let sending = Mutex(false)
+
+        public init() {}
+
+        /// The handshake's M3, which carries the single-use ticket, may have been handed to
+        /// the network: then the link may not pair again. Set before the attempt's last
+        /// cancellation check, so false after cancelling means M3 never left.
+        public var ticketMayBeUsed: Bool { sending.withLock { $0 } }
+
+        func markSendingTicket() { sending.withLock { $0 = true } }
+    }
+
+    /// Pairs with the daemon at a known address, such as `127.0.0.1:port` during development.
+    public static func start(
+        _ link: PairingLink, keys: DeviceKeys, name: String, model: String, at endpoint: NWEndpoint,
+        push: [String: Signed] = [:], progress: Progress? = nil
+    ) async throws(ConnectionError) -> Pairing {
+        let transport = try await TCPTransport.connect(to: endpoint)
+        return try await start(
+            link, keys: keys, name: name, model: model, over: transport, push: push, progress: progress)
+    }
+
+    /// Runs the pairing handshake and sends the pairing request. A cancelled task stops
+    /// before M3, which would use up the single-use ticket, and before the request.
+    static func start(
+        _ link: PairingLink, keys: DeviceKeys, name: String, model: String, over transport: any FrameTransport,
+        timers: ChannelTimers = ChannelTimers(), push: [String: Signed] = [:], progress: Progress? = nil
+    ) async throws(ConnectionError) -> Pairing {
+        do throws(ConnectionError) {
+            let session = try await ChannelSession.open(
+                over: transport, mode: .pairing, hostKey: link.hostKey, deviceID: keys.id, auth: .ticket(link.ticket),
+                timers: timers, sendingM3: { progress?.markSendingTicket() })
+            let proof: Data
+            do throws(DenreiError) { proof = try PairingProof.make(signer: keys.signer, th3: session.th3) } catch { throw .channel(error) }
+            try transport.checkCancellation()
+            try await session.send(PairRequest(
+                name: name, model: model, signKey: Base64URL.encode(keys.signer.publicKey.sec1),
+                boxKey: Base64URL.encode(keys.boxKey.x963Representation), proof: Base64URL.encode(proof),
+                push: push))
+            // Written, or this candidate failed: only then is it the one.
+            try await withDeadline(transport, timers.handshake, "the pairing request") { () async throws(ConnectionError) in
+                try await session.flush()
+            }
+            try transport.checkCancellation()
+            return Pairing(words: session.fingerprint, link: link, session: session, device: keys.signer.publicKey)
+        } catch {
+            transport.close(error)
+            throw error
+        }
+    }
+
+    /// Waits for the daemon's answer, then closes the pairing connection.
+    public func outcome() async throws(ConnectionError) -> PairedHost {
+        defer { Task { [session] in await session.close() } }
+        var messages = session.messages.makeAsyncIterator()
+        guard let json = try await messages.next() else { throw .closed }
+        let response: PairResponse
+        do { response = try JSONDecoder().decode(PairResponse.self, from: json) } catch {
+            throw .unexpected("expected paired from the daemon")
+        }
+        guard response.ok, let host = response.host else {
+            throw .pairingRefused(response.message ?? ConnectionError.Reason.refused)
+        }
+        guard host.id == link.hostID.text else { throw .unexpected("the daemon answered with another host id") }
+        guard let boxKey = try? P256.KeyAgreement.PublicKey(sec1: Base64URL.decode(host.boxKey)),
+              boxKey.x963Representation == link.boxKey.x963Representation
+        else { throw .unexpected("the daemon answered with another box key") }
+        // Without it the Mac could be found only at this one address; without its epoch a
+        // later key couldn't be told from an older one.
+        guard let discoveryKey = DiscoveryKey(key: host.discoveryKey, epoch: host.discoveryEpoch)
+        else { throw .unexpected("the daemon's discovery key is missing or invalid") }
+        var paired = PairedHost(
+            key: link.hostKey, name: host.name, boxKey: link.boxKey, discoveryKey: discoveryKey,
+            lastAddress: session.remoteAddress, enrollment: host.enrollment)
+        // Kept if it is the Mac app's own address for this device; acknowledged on the first
+        // channel, whose welcome carries it again until then.
+        _ = paired.update(hostPush: host.push, device: device)
+        return paired
+    }
+
+    /// Gives up: closes the pairing connection.
+    public func cancel() async {
+        await session.close()
+    }
+}

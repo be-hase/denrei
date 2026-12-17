@@ -1,0 +1,118 @@
+import AVFoundation
+import Foundation
+import Testing
+@testable import Denrei
+
+@MainActor
+struct VoiceTests {
+    @Test func repliesAreReadWithoutMarkdownAndWithCodeSummarized() {
+        let markdown = """
+            # Done
+
+            I changed **two** files in `src/`:
+
+            - [the parser](https://example.com/p) and _its tests_
+            > note this
+
+            ```swift
+            let a = 1
+            let b = 2
+            ```
+
+            | File | Lines |
+            | --- | --- |
+            | a.rs | 12 |
+            ---
+            ~~~
+            one
+            """
+        #expect(SpokenText.from(markdown: markdown) == """
+            Done
+            I changed two files in src/:
+            the parser and its tests
+            note this
+            Code block, 2 lines.
+            File, Lines
+            a.rs, 12
+            Code block, 1 line.
+            """)
+        #expect(SpokenText.from(markdown: "```\nx\n```") == "Code block, 1 line.")
+        #expect(SpokenText.from(markdown: "snake_case_name stays") == "snake_case_name stays")
+        #expect(SpokenText.from(markdown: "> Quoted:\n> ```\n> a\n> b\n> ```") == "Quoted:\nCode block, 2 lines.")
+        // Only a like fence closes one.
+        #expect(SpokenText.from(markdown: "````\n> ~~~\n```\nsecret\n````\nAfter") == "Code block, 3 lines.\nAfter")
+        #expect(SpokenText.from(markdown: "```\n> ```\nsecret\n```") == "Code block, 2 lines.")
+        #expect(SpokenText.from(markdown: "> ~~~\n> code\n\nRestart the server.") == "Code block, 1 line.\nRestart the server.")
+    }
+
+    @Test func theVoiceFollowsTheText() {
+        #expect(NLLanguageGuess.language(of: "テストを直しました") == "ja-JP")
+        #expect(NLLanguageGuess.language(of: "Fixed the tests") == nil)
+    }
+
+    @Test func aPauseIsHeardAgainstTheRoom() {
+        let start = ContinuousClock.now
+        var floor: Float?
+        var last: ContinuousClock.Instant?
+        // A steady noisy room is no voice.
+        for i in 0..<20 { VoiceActivity.hear(-35, at: start + .milliseconds(i * 85), in: &floor, last: &last) }
+        #expect(last == nil)
+        // A voice well above it is.
+        let spoke = start + .seconds(2)
+        VoiceActivity.hear(-20, at: spoke, in: &floor, last: &last)
+        #expect(last == spoke)
+        // A quiet room follows at once: a soft voice above it counts.
+        VoiceActivity.hear(-70, at: spoke + .milliseconds(100), in: &floor, last: &last)
+        VoiceActivity.hear(-55, at: spoke + .milliseconds(200), in: &floor, last: &last)
+        #expect(last == spoke + .milliseconds(200))
+    }
+
+    @Test func quietCountsOnlyAudioHeardWithoutAGap() async throws {
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1))
+        func buffer(_ amplitude: Float) throws -> AVAudioPCMBuffer {
+            let b = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4800))
+            b.frameLength = 4800
+            for i in 0..<4800 { b.floatChannelData![0][i] = i % 2 == 0 ? amplitude : -amplitude }
+            return b
+        }
+        let activity = VoiceActivity()
+        for _ in 0..<25 { activity.hear(try buffer(0.001)) }
+        #expect(activity.quiet >= .seconds(2))
+        // A voice starts it again.
+        activity.hear(try buffer(0.5))
+        #expect(activity.quiet == .zero)
+        for _ in 0..<5 { activity.hear(try buffer(0.001)) }
+        #expect(activity.quiet > .zero)
+        // Frames skipped (by sample time) aren't quiet heard either.
+        activity.hear(try buffer(0.001), sampleTime: 0)
+        activity.hear(try buffer(0.001), sampleTime: 4800)
+        #expect(activity.quiet > .milliseconds(150))
+        activity.hear(try buffer(0.001), sampleTime: 14400)
+        #expect(activity.quiet < .milliseconds(150))
+        // What was said around a gap may have been cut: not sent by itself. Any frame
+        // missing counts, as does audio whose continuity can't be checked.
+        let gapped = Latch(), contiguous = VoiceActivity(gapped: gapped)
+        contiguous.hear(try buffer(0.001), sampleTime: 0)
+        contiguous.hear(try buffer(0.001), sampleTime: 4800)
+        #expect(!gapped.isSet)
+        contiguous.hear(try buffer(0.001), sampleTime: 9601)
+        #expect(gapped.isSet)
+        let unknown = Latch()
+        VoiceActivity(gapped: unknown).hear(try buffer(0.001))
+        #expect(unknown.isSet)
+        let lost = Latch()
+        VoiceActivity(gapped: lost).lost()
+        #expect(lost.isSet)
+        // A gap in the audio isn't quiet heard.
+        try await Task.sleep(for: .milliseconds(400))
+        activity.hear(try buffer(0.001))
+        #expect(activity.quiet < .milliseconds(200), "only the buffer after the gap")
+    }
+
+    @Test func dictationIsAddedToTheDraft() {
+        #expect("".appending(dictation: "run the tests") == "run the tests")
+        #expect("Please ".appending(dictation: "run them") == "Please run them")
+        #expect(VoiceInput.locale(for: .japanese).identifier == "ja-JP")
+        #expect(VoiceInput.locale(for: .english).identifier == "en-US")
+    }
+}

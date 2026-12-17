@@ -1,4 +1,4 @@
-name: RCAMac
+name: DenreiMac
 options:
   bundleIdPrefix: com.example
   deploymentTarget:
@@ -8,8 +8,8 @@ configFiles:
   Debug: Config/Debug.xcconfig
   Release: Config/Release.xcconfig
 packages:
-  RCAControl:
-    path: RCAControl
+  DenreiControl:
+    path: DenreiControl
 settings:
   base:
     SWIFT_VERSION: "6.0"
@@ -20,27 +20,28 @@ settings:
     LOCALIZATION_PREFERS_STRING_CATALOGS: YES
     SWIFT_EMIT_LOC_STRINGS: YES
 targets:
-  RCAMac:
+  DenreiMac:
     type: application
     platform: macOS
     sources:
-      - RCAMac/Sources
-      - RCAMac/Resources
+      - DenreiMac/Sources
+      - DenreiMac/Resources
     dependencies:
-      - package: RCAControl
+      - package: DenreiControl
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: $(RCA_MAC_BUNDLE_ID)
-        PRODUCT_NAME: RCA for Mac
+        PRODUCT_BUNDLE_IDENTIFIER: $(DENREI_MAC_BUNDLE_ID)
+        PRODUCT_NAME: denrei for Mac
+        PRODUCT_MODULE_NAME: DenreiMac
         MARKETING_VERSION: "0.1.0"
         CURRENT_PROJECT_VERSION: "1"
         GENERATE_INFOPLIST_FILE: YES
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        INFOPLIST_KEY_CFBundleDisplayName: RCA for Mac
+        INFOPLIST_KEY_CFBundleDisplayName: denrei for Mac
         # A menu bar app: no Dock icon and no main menu.
         INFOPLIST_KEY_LSUIElement: YES
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.developer-tools
-        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "rca announces this Mac on the local network and accepts connections from your paired iPhone and iPad."
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "denrei announces this Mac on the local network and accepts connections from your paired iPhone and iPad."
         # The daemon runs as a child process and keeps its files in the home directory.
         ENABLE_APP_SANDBOX: NO
         ENABLE_HARDENED_RUNTIME: YES
@@ -51,22 +52,22 @@ targets:
           # The made-up data for screenshots.
           EXCLUDED_SOURCE_FILE_NAMES: Demo.swift
     info:
-      path: RCAMac/Info.plist
+      path: DenreiMac/Info.plist
       properties:
         # Read by the app for push_token (see Config/*.xcconfig).
-        RCAPushEnvironment: $(RCA_PUSH_ENVIRONMENT)
-        RCAGatewayURL: $(RCA_GATEWAY_URL)
-        NSBonjourServices: [_rca._tcp]
+        DenreiPushEnvironment: $(DENREI_PUSH_ENVIRONMENT)
+        DenreiGatewayURL: $(DENREI_GATEWAY_URL)
+        NSBonjourServices: [_denrei._tcp]
     postBuildScripts:
-      - name: Bundle the rca daemon
+      - name: Bundle the denrei daemon
         script: exec "${SRCROOT}/scripts/bundle-daemon.sh"
         basedOnDependencyAnalysis: false
         showEnvVars: false
 schemes:
-  RCAMac:
+  DenreiMac:
     build:
       targets:
-        RCAMac: all
+        DenreiMac: all
     run:
       config: Debug
     test:
@@ -75,6 +76,6 @@ schemes:
       language: en
       region: US
       targets:
-        - package: RCAControl/RCAControlTests
+        - package: DenreiControl/DenreiControlTests
     archive:
       config: Release

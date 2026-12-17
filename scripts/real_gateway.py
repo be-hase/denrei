@@ -28,8 +28,8 @@ from e2e_support import unb64
 
 GATEWAY_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "gateway")
 APNS_HOST = "api.sandbox.push.apple.com"  # the development mode serves the sandbox
-TOPICS = {"ios": "com.example.rca", "mac": "com.example.rca.mac"}  # cloudflare.config.ts
-TITLE = "rca"
+TOPICS = {"ios": "com.example.denrei", "mac": "com.example.denrei.mac"}  # cloudflare.config.ts
+TITLE = "denrei"
 MAX_EXPIRY = 600
 STARTUP = 180  # seconds for the build and the Worker to come up
 
@@ -65,21 +65,21 @@ class ApnsCall:
 
 def expected_aps(app, r):
     """The APNs payload the gateway builds for push request `r` to a binding for `app`."""
-    rca = {"v": 1, "f": r.get("from"), "s": r.get("payload")}
+    denrei = {"v": 1, "f": r.get("from"), "s": r.get("payload")}
     kind = r["kind"]
     if kind == "sealed":
         if not r["urgent"]:
-            return "background", 5, {"aps": {"content-available": 1}, "rca": rca}
+            return "background", 5, {"aps": {"content-available": 1}, "denrei": denrei}
         if app == "mac":
             return "alert", 10, {"aps": {"alert": {"title": TITLE, "body": "A device is connecting"},
-                                         "content-available": 1}, "rca": rca}
+                                         "content-available": 1}, "denrei": denrei}
         return "alert", 10, {"aps": {"alert": {"title": TITLE, "body": "Your Mac answered"},
-                                     "content-available": 1, "mutable-content": 1}, "rca": rca}
+                                     "content-available": 1, "mutable-content": 1}, "denrei": denrei}
     if kind == "alert":
         a = r["alert"]
         return "alert", a["priority"], {"aps": {"alert": {"title": TITLE, "body": "New activity"},
                                                 "mutable-content": 1, "thread-id": a["thread"],
-                                                "interruption-level": a["level"]}, "rca": rca}
+                                                "interruption-level": a["level"]}, "denrei": denrei}
     if kind == "background":
         return "background", 5, {"aps": {"content-available": 1}}
     if kind == "liveactivity":
@@ -288,13 +288,13 @@ class LocalWorker:
         if apns_id is None:
             # Only bind challenges go without an apns-id.
             apps = self._binds.get(token)
-            if not apps or "bind" not in payload.get("rca", {}):
+            if not apps or "bind" not in payload.get("denrei", {}):
                 return None, "a push with no apns-id that isn't a bind challenge"
             app = apps.pop(0)
             want = {"apns-push-type": "background", "apns-priority": "5", "apns-topic": topic_of(app),
                     "apns-expiration": "0"}
             got = {k: h.get(k) for k in want}
-            if got != want or set(payload) != {"aps", "rca"} or payload["aps"] != {"content-available": 1}:
+            if got != want or set(payload) != {"aps", "denrei"} or payload["aps"] != {"content-available": 1}:
                 return None, f"bind challenge {got} {payload}"
             return ("bind", app, token), None
         reqs = self._pending.get(apns_id)

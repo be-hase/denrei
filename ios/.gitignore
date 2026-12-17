@@ -1,9 +1,9 @@
-/RCA.xcodeproj
+/Denrei.xcodeproj
 /Config/Local.xcconfig
 /build/
 xcuserdata/
-/RCA/Info.plist
-/RCANotificationService/Info.plist
-/RCANotificationContent/Info.plist
-/RCAWidgets/Info.plist
-/RCAShare/Info.plist
+/Denrei/Info.plist
+/DenreiNotificationService/Info.plist
+/DenreiNotificationContent/Info.plist
+/DenreiWidgets/Info.plist
+/DenreiShare/Info.plist

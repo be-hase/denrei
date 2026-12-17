@@ -7,15 +7,15 @@ new one (no handshake, no event lost or repeated), then revokes the device and c
 its live connection ends and it can't reconnect.
 
     cargo build --manifest-path daemon/Cargo.toml
-    python3 scripts/local-e2e.py daemon/target/debug/rca
+    python3 scripts/local-e2e.py daemon/target/debug/denrei
 
-The device side is `rca dev-client` by default. With `--swift <path>`, it is the Swift
-client of ios/RCAKit instead (built with `swift build --package-path ios/RCAKit`, at
-ios/RCAKit/.build/debug/rca-swift-dev), which also sends a command and checks its result:
+The device side is `denrei dev-client` by default. With `--swift <path>`, it is the Swift
+client of ios/DenreiKit instead (built with `swift build --package-path ios/DenreiKit`, at
+ios/DenreiKit/.build/debug/denrei-swift-dev), which also sends a command and checks its result:
 
-    python3 scripts/local-e2e.py daemon/target/debug/rca --swift ios/RCAKit/.build/debug/rca-swift-dev
+    python3 scripts/local-e2e.py daemon/target/debug/denrei --swift ios/DenreiKit/.build/debug/denrei-swift-dev
 
-Everything lives in a temporary directory; nothing touches your own rca setup.
+Everything lives in a temporary directory; nothing touches your own denrei setup.
 """
 
 import argparse
@@ -34,24 +34,24 @@ sys.dont_write_bytecode = True  # no __pycache__ next to the scripts
 from e2e_support import Daemon, deadline, hook, read_until, spawn
 
 parser = argparse.ArgumentParser(description="End-to-end check of the local path.")
-parser.add_argument("rca", help="the rca binary")
-parser.add_argument("--swift", metavar="PATH", help="use this rca-swift-dev as the device client")
+parser.add_argument("denrei", help="the denrei binary")
+parser.add_argument("--swift", metavar="PATH", help="use this denrei-swift-dev as the device client")
 parser.add_argument("--no-bonjour", action="store_true", help="skip the Bonjour check")
 ARGS = parser.parse_args()
-RCA = os.path.abspath(ARGS.rca)
+DENREI = os.path.abspath(ARGS.denrei)
 
 
 def pairing_tag(link):
     """The Bonjour instance name announced for the link's ticket (docs/spec/04-transport.md)."""
     t = urllib.parse.parse_qs(urllib.parse.urlparse(link).query)["t"][0]
     ticket = base64.urlsafe_b64decode(t + "=" * (-len(t) % 4))
-    mac = hmac.new(ticket, b"rca-local-pair/1", hashlib.sha256).digest()[:10]
+    mac = hmac.new(ticket, b"denrei-local-pair/1", hashlib.sha256).digest()[:10]
     return base64.b32encode(mac).decode().lower()
 
 
 def bonjour_names(seconds=3):
-    """Instance names of _rca._tcp seen by dns-sd within `seconds`."""
-    proc = subprocess.Popen(["dns-sd", "-B", "_rca._tcp", "local."], stdout=subprocess.PIPE,
+    """Instance names of _denrei._tcp seen by dns-sd within `seconds`."""
+    proc = subprocess.Popen(["dns-sd", "-B", "_denrei._tcp", "local."], stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL, text=True)
     time.sleep(seconds)
     proc.kill()
@@ -60,16 +60,16 @@ def bonjour_names(seconds=3):
 
 
 class RustDevice:
-    """`rca dev-client`, with its own RCA_HOME."""
+    """`denrei dev-client`, with its own DENREI_HOME."""
 
     def __init__(self, work, addr, name):
         self.addr = addr
         self.name = name
-        self.env = dict(os.environ, RCA_HOME=os.path.join(work, f"dev-{name}"),
-                        RCA_CONTROL_SOCK=os.path.join(work, f"dev-{name}.sock"))
+        self.env = dict(os.environ, DENREI_HOME=os.path.join(work, f"dev-{name}"),
+                        DENREI_CONTROL_SOCK=os.path.join(work, f"dev-{name}.sock"))
 
     def pair(self, link):
-        return spawn([RCA, "dev-client", "--pair", link, "--addr", self.addr,
+        return spawn([DENREI, "dev-client", "--pair", link, "--addr", self.addr,
                       "--name", self.name], self.env)
 
     @staticmethod
@@ -85,7 +85,7 @@ class RustDevice:
         return line.strip() if line.startswith("    ") else None
 
     def connect_args(self):
-        return [RCA, "dev-client", "--device", "--addr", self.addr, "--history", "0"]
+        return [DENREI, "dev-client", "--device", "--addr", self.addr, "--history", "0"]
 
     @staticmethod
     def connected(line):
@@ -97,7 +97,7 @@ class RustDevice:
 
 
 class SwiftDevice:
-    """rca-swift-dev from ios/RCAKit, keeping its identity in a directory."""
+    """denrei-swift-dev from ios/DenreiKit, keeping its identity in a directory."""
 
     SESSION = "claude:00000000-0000-7000-8000-000000000000"
 
@@ -165,8 +165,8 @@ def resume_mid_stream(daemon, device):
     handshakes = daemon.log_text().count("device connected")
     client = spawn(device.connect_args() + ["--raw"], device.env)
     read_until(client, device.welcomed, "the welcome")
-    hook(daemon, "UserPromptExpansion", {"command_name": "rca:on", "prompt": "/rca:on", "prompt_id": "p0"})
-    hook(daemon, "UserPromptSubmit", {"prompt": "/rca:on", "prompt_id": "p0"})
+    hook(daemon, "UserPromptExpansion", {"command_name": "denrei:on", "prompt": "/denrei:on", "prompt_id": "p0"})
+    hook(daemon, "UserPromptSubmit", {"prompt": "/denrei:on", "prompt_id": "p0"})
     seqs, tools, seen = [], [], {"resumed": False, "last": False}
 
     def session_event(line):
@@ -222,7 +222,7 @@ def resume_mid_stream(daemon, device):
 
 
 def main(work: str) -> None:
-    daemon = Daemon(RCA, work)
+    daemon = Daemon(DENREI, work)
     host_env = daemon.env
     try:
         addr = daemon.addr
@@ -233,8 +233,8 @@ def main(work: str) -> None:
             return RustDevice(work, addr, name)
 
         def pair_device(device, check_bonjour):
-            pair = spawn([RCA, "pair"], host_env)
-            link = read_until(pair, lambda l: l.startswith("rca://pair"), "the link").strip()
+            pair = spawn([DENREI, "pair"], host_env)
+            link = read_until(pair, lambda l: l.startswith("denrei://pair"), "the link").strip()
             if check_bonjour and not ARGS.no_bonjour:
                 tag = pairing_tag(link)
                 names = bonjour_names()
@@ -306,5 +306,5 @@ def main(work: str) -> None:
         daemon.stop()
 
 
-with tempfile.TemporaryDirectory(prefix="rca-e2e-") as work:
+with tempfile.TemporaryDirectory(prefix="denrei-e2e-") as work:
     main(work)

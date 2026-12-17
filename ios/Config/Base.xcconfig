@@ -1,24 +1,24 @@
 // Settings shared by every target. Your own values go in Local.xcconfig (not committed):
 // copy Local.xcconfig.example and fill it in.
 
-RCA_BUNDLE_PREFIX = com.example.rca
+DENREI_BUNDLE_PREFIX = com.example.denrei
 DEVELOPMENT_TEAM =
 CODE_SIGN_STYLE = Automatic
 
 // The push gateway of each APNs environment (docs/spec/04-transport.md#push-gateway). A
 // host under .invalid means none: the app then works on the local network only.
-RCA_GATEWAY_URL_SANDBOX = https:/$()/gateway-sandbox.example.invalid
-RCA_GATEWAY_URL_PRODUCTION = https:/$()/gateway.example.invalid
+DENREI_GATEWAY_URL_SANDBOX = https:/$()/gateway-sandbox.example.invalid
+DENREI_GATEWAY_URL_PRODUCTION = https:/$()/gateway.example.invalid
 
 // Shared by the app and its notification extensions (docs/spec/07-ios-app.md#targets): the
 // App Group (the hosts, the device outbox, the replay guard and the verified alerts) and the
 // keychain access group (the device keys).
-RCA_APP_GROUP = group.$(RCA_BUNDLE_PREFIX)
-RCA_KEYCHAIN_GROUP = $(AppIdentifierPrefix)$(RCA_BUNDLE_PREFIX).shared
+DENREI_APP_GROUP = group.$(DENREI_BUNDLE_PREFIX)
+DENREI_KEYCHAIN_GROUP = $(AppIdentifierPrefix)$(DENREI_BUNDLE_PREFIX).shared
 // The app and its widgets only (what the attention widget shows), and the app and its share
 // extension only (where to share to, and what was shared): neither extension can read the
 // other's files, the device keys or the notification data.
-RCA_WIDGET_GROUP = group.$(RCA_BUNDLE_PREFIX).widget
-RCA_SHARE_GROUP = group.$(RCA_BUNDLE_PREFIX).share
+DENREI_WIDGET_GROUP = group.$(DENREI_BUNDLE_PREFIX).widget
+DENREI_SHARE_GROUP = group.$(DENREI_BUNDLE_PREFIX).share
 
 #include? "Local.xcconfig"

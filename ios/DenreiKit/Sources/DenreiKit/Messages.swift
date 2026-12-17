@@ -1,0 +1,1058 @@
+import Foundation
+
+// Application messages (docs/spec/05-protocol.md#application-messages). Each record carries
+// one UTF-8 JSON object with a type `t`.
+//
+// Decoding is lenient so that a newer daemon doesn't break an older app: unknown fields are
+// ignored, unknown message types and event kinds decode as `.unknown`, and a kind-specific
+// field that is missing or has an unexpected type falls back to a default. Enumerations are
+// open (`OpenEnum`), so unknown values are kept as they are.
+
+/// A string enumeration that keeps values it doesn't know.
+public protocol OpenEnum: RawRepresentable<String>, Codable, Hashable, Sendable, ExpressibleByStringLiteral,
+    CustomStringConvertible
+{
+    init(rawValue: String)
+}
+
+extension OpenEnum {
+    public init(stringLiteral value: String) { self.init(rawValue: value) }
+    public init(from decoder: any Decoder) throws { self.init(rawValue: try String(from: decoder)) }
+    public func encode(to encoder: any Encoder) throws { try rawValue.encode(to: encoder) }
+    public var description: String { rawValue }
+}
+
+public struct Agent: OpenEnum {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+    public static let claude: Self = "claude"
+    public static let codex: Self = "codex"
+}
+
+public struct Surface: OpenEnum {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+    public static let terminal: Self = "terminal"
+    public static let desktop: Self = "desktop"
+    public static let launched: Self = "launched"
+}
+
+/// Where a launch is (docs/spec/05-protocol.md#launching).
+public struct LaunchState: OpenEnum {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+    /// The agent was started; its first prompt hasn't reached the daemon yet.
+    public static let starting: Self = "starting"
+    /// `session` names the new session.
+    public static let bound: Self = "bound"
+    public static let failed: Self = "failed"
+    /// Ended from a device before it was bound.
+    public static let cancelled: Self = "cancelled"
+    /// Ended from a device after it was bound.
+    public static let ended: Self = "ended"
+}
+
+/// A session started from a device: `launch.updated` events and `welcome.launches`.
+public struct Launch: Decodable, Sendable, Equatable, Identifiable {
+    /// The launch id.
+    public var id: String
+    public var agent: Agent
+    public var path: String
+    public var worktree: Bool
+    public var state: LaunchState
+    /// The name of the device that asked for it.
+    public var device: String
+    /// Once bound: the new session.
+    public var session: String?
+    /// Why it failed or was cancelled.
+    public var reason: String?
+    /// The command that continues the session at the PC.
+    public var attachHint: String?
+    /// The `command_id` of the `launch.start` that asked for it.
+    public var commandID: String?
+
+    public init(
+        id: String, agent: Agent, path: String, worktree: Bool = false, state: LaunchState, device: String = "",
+        session: String? = nil, reason: String? = nil, attachHint: String? = nil, commandID: String? = nil
+    ) {
+        self.id = id
+        self.agent = agent
+        self.path = path
+        self.worktree = worktree
+        self.state = state
+        self.device = device
+        self.session = session
+        self.reason = reason
+        self.attachHint = attachHint
+        self.commandID = commandID
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: JSONKey.self)
+        id = try c.req("launch")
+        agent = c.get("agent", "")
+        path = c.get("path", "")
+        worktree = c.get("worktree", false)
+        state = c.get("state", "")
+        device = c.get("device", "")
+        session = c.opt("session")
+        reason = c.opt("reason")
+        attachHint = c.opt("attach_hint")
+        commandID = c.opt("command_id")
+    }
+
+    /// Starting, or bound: it can still be ended.
+    public var active: Bool { state == .starting || state == .bound }
+}
+
+/// A directory a launch can start in: one the agent was already used in.
+public struct LaunchCandidate: Sendable, Equatable, Identifiable, Decodable {
+    public var name: String
+    public var path: String
+    /// ms since the Unix epoch.
+    public var lastUsed: Int64
+    /// In a Git work tree: only then is Worktree offered.
+    public var git: Bool
+
+    public var id: String { path }
+
+    public init(name: String, path: String, lastUsed: Int64, git: Bool) {
+        self.name = name
+        self.path = path
+        self.lastUsed = lastUsed
+        self.git = git
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: JSONKey.self)
+        path = try c.req("path")
+        name = c.get("name", URL(fileURLWithPath: path).lastPathComponent)
+        lastUsed = c.get("last_used", 0)
+        git = c.get("git", false)
+    }
+}
+
+/// A page of `launch.candidates`: newest first, with the cursor of the next page if any.
+public struct LaunchCandidates: Sendable, Equatable {
+    public var candidates: [LaunchCandidate]
+    public var cursor: String?
+
+    /// From a result's `data`; an entry that can't be read is skipped.
+    public init(data: JSONValue?) {
+        guard case .object(let fields)? = data else {
+            candidates = []
+            cursor = nil
+            return
+        }
+        let list = fields["candidates"].flatMap { try? JSONEncoder().encode($0) }
+            .flatMap { try? JSONDecoder().decode([Lenient<LaunchCandidate>].self, from: $0) } ?? []
+        candidates = list.compactMap(\.value)
+        if case .string(let c)? = fields["cursor"] { cursor = c } else { cursor = nil }
+    }
+}
+
+public struct SessionStatus: OpenEnum {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+    public static let active: Self = "active"
+    public static let closed: Self = "closed"
+}
+
+public struct TurnState: OpenEnum {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+    public static let idle: Self = "idle"
+    public static let running: Self = "running"
+    public static let awaitingApproval: Self = "awaiting_approval"
+    public static let stopping: Self = "stopping"
+}
+
+/// Where something came from: the PC or a device.
+public struct Origin: OpenEnum {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+    public static let pc: Self = "pc"
+    public static let device: Self = "device"
+}
+
+/// An answer to an approval request, and how one was resolved.
+public struct Decision: OpenEnum {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+    public static let allow: Self = "allow"
+    public static let allowSession: Self = "allow_session"
+    public static let deny: Self = "deny"
+    // Resolutions only.
+    public static let expired: Self = "expired"
+    public static let pc: Self = "pc"
+    public static let handedBack: Self = "handed_back"
+}
+
+public struct PromptState: OpenEnum {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+    public static let queued: Self = "queued"
+    /// Handed to Codex's Stop hook; `delivered` follows once Codex goes on with it.
+    public static let sent: Self = "sent"
+    public static let delivered: Self = "delivered"
+    public static let discarded: Self = "discarded"
+    public static let rejected: Self = "rejected"
+    public static let unknown: Self = "unknown"
+}
+
+public struct NoticeLevel: OpenEnum {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+    public static let info: Self = "info"
+    public static let warn: Self = "warn"
+    public static let error: Self = "error"
+}
+
+/// Any JSON value, for fields whose shape is open (tool inputs, result data).
+public enum JSONValue: Codable, Hashable, Sendable {
+    case null
+    case bool(Bool)
+    /// A number with an integral value that fits in 64 bits, kept exact (a `Double` would
+    /// round integers above 2^53).
+    case integer(Int64)
+    /// Any other number.
+    case number(Double)
+    case string(String)
+    case array([JSONValue])
+    case object([String: JSONValue])
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        if c.decodeNil() {
+            self = .null
+        } else if let v = try? c.decode(Bool.self) {
+            self = .bool(v)
+        } else if let v = try? c.decode(Int64.self) {
+            self = .integer(v)
+        } else if let v = try? c.decode(Double.self) {
+            self = .number(v)
+        } else if let v = try? c.decode(String.self) {
+            self = .string(v)
+        } else if let v = try? c.decode([JSONValue].self) {
+            self = .array(v)
+        } else {
+            self = .object(try c.decode([String: JSONValue].self))
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.singleValueContainer()
+        switch self {
+        case .null: try c.encodeNil()
+        case .bool(let v): try c.encode(v)
+        case .integer(let v): try c.encode(v)
+        case .number(let v): try c.encode(v)
+        case .string(let v): try c.encode(v)
+        case .array(let v): try c.encode(v)
+        case .object(let v): try c.encode(v)
+        }
+    }
+}
+
+/// Whether JSON text reads back as written, so what is shown from it is what was sent:
+/// every number an integer that fits in 64 bits, or another number a `Double` holds exactly
+/// enough that it shows with the same value (not `18446744073709551616`,
+/// `0.10000000000000000001` or `-0`), and no object with two keys that read as the same
+/// string (Swift compares strings by canonical equivalence, so one would replace the other).
+/// An approval that doesn't read back isn't allowed from a summary of it.
+public enum JSONReadBack {
+    public static func exact(_ json: Data) -> Bool {
+        var inString = false
+        var escaped = false
+        var token: [UInt8] = []
+        /// Per open container: the keys of an object (nil for an array), and whether the next
+        /// string is a key.
+        var containers: [(keys: Set<String>?, expectKey: Bool)] = []
+        var stringBytes: [UInt8] = []
+        var stringIsKey = false
+        func check() -> Bool {
+            defer { token.removeAll(keepingCapacity: true) }
+            return token.isEmpty || exact(token: String(decoding: token, as: UTF8.self))
+        }
+        for byte in json {
+            if inString {
+                if escaped {
+                    escaped = false
+                } else if byte == UInt8(ascii: "\\") {
+                    escaped = true
+                } else if byte == UInt8(ascii: "\"") {
+                    inString = false
+                    if stringIsKey {
+                        // The key as it decodes.
+                        guard let key = try? JSONDecoder().decode(String.self, from: Data([UInt8(ascii: "\"")] + stringBytes + [byte])),
+                              containers[containers.count - 1].keys?.insert(key).inserted == true
+                        else { return false }
+                    }
+                    continue
+                }
+                if stringIsKey { stringBytes.append(byte) }
+                continue
+            }
+            // A number starts with a digit or a minus (not the e of true or false).
+            let starts = (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(byte) || byte == UInt8(ascii: "-")
+            let goesOn = [UInt8(ascii: "+"), UInt8(ascii: "."), UInt8(ascii: "e"), UInt8(ascii: "E")].contains(byte)
+            if starts || (goesOn && !token.isEmpty) {
+                token.append(byte)
+                continue
+            }
+            guard check() else { return false }
+            switch byte {
+            case UInt8(ascii: "\""):
+                inString = true
+                stringIsKey = containers.last.map { $0.keys != nil && $0.expectKey } ?? false
+                stringBytes.removeAll(keepingCapacity: true)
+            case UInt8(ascii: "{"):
+                containers.append((keys: [], expectKey: true))
+            case UInt8(ascii: "["):
+                containers.append((keys: nil, expectKey: false))
+            case UInt8(ascii: "}"), UInt8(ascii: "]"):
+                guard !containers.isEmpty else { return false }
+                containers.removeLast()
+            case UInt8(ascii: ","):
+                if !containers.isEmpty, containers[containers.count - 1].keys != nil {
+                    containers[containers.count - 1].expectKey = true
+                }
+            case UInt8(ascii: ":"):
+                if !containers.isEmpty { containers[containers.count - 1].expectKey = false }
+            default:
+                break
+            }
+        }
+        return check()
+    }
+
+    static func exact(token: String) -> Bool {
+        // A negative zero shows as 0.
+        if token.hasPrefix("-"), let value = Double(token), value == 0 { return false }
+        if !token.contains(where: { $0 == "." || $0 == "e" || $0 == "E" }) { return Int64(token) != nil }
+        guard let value = Double(token), value.isFinite else { return false }
+        // More significant digits than a Double keeps can't all be kept.
+        let mantissa = token.prefix { $0 != "e" && $0 != "E" }.filter(\.isNumber)
+        let significant = mantissa.drop { $0 == "0" }.reversed().drop { $0 == "0" }
+        guard significant.count <= 17 else { return false }
+        guard let written = Decimal(string: token), let shown = Decimal(string: "\(value)") else { return false }
+        return written == shown
+    }
+}
+
+/// A JSON key, for containers whose keys are spelled out where they are read.
+struct JSONKey: CodingKey {
+    let stringValue: String
+    init(_ s: String) { stringValue = s }
+    init(stringValue s: String) { stringValue = s }
+    var intValue: Int? { nil }
+    init?(intValue: Int) { nil }
+}
+
+extension KeyedDecodingContainer where K == JSONKey {
+    /// A required field.
+    func req<T: Decodable>(_ key: String) throws -> T { try decode(T.self, forKey: JSONKey(key)) }
+    /// An optional field: absent, `null` or of an unexpected type reads as `nil`.
+    func opt<T: Decodable>(_ key: String) -> T? { (try? decodeIfPresent(T.self, forKey: JSONKey(key))) ?? nil }
+    /// A field with a default for absent, `null` or unexpected values.
+    func get<T: Decodable>(_ key: String, _ fallback: T) -> T { opt(key) ?? fallback }
+}
+
+extension KeyedEncodingContainer where K == JSONKey {
+    mutating func put(_ value: some Encodable, _ key: String) throws { try encode(value, forKey: JSONKey(key)) }
+    mutating func put(_ value: (some Encodable)?, _ key: String) throws { try encodeIfPresent(value, forKey: JSONKey(key)) }
+}
+
+// MARK: - Device to daemon
+
+/// The first message on every device channel.
+public struct Hello: Encodable, Sendable {
+    public struct App: Codable, Sendable {
+        public var version: String
+        public var build: Int?
+        public init(version: String, build: Int? = nil) {
+            self.version = version
+            self.build = build
+        }
+    }
+
+    /// The last event sequence numbers the device has, so the daemon sends only newer ones.
+    public struct Resume: Codable, Sendable {
+        /// Host-wide events (session id `""`).
+        public var host: Int64?
+        public var sessions: [String: Int64]
+        public init(host: Int64? = nil, sessions: [String: Int64] = [:]) {
+            self.host = host
+            self.sessions = sessions
+        }
+    }
+
+    public var app: App
+    /// Device clock, ms since the Unix epoch.
+    public var clock: Int64
+    public var resume: Resume
+    /// For each session without a cursor: how many of its latest events to replay
+    /// (the daemon caps it at 1000).
+    public var history: Int
+
+    public init(app: App, resume: Resume = Resume(), history: Int = 0, clock: Date = .now) {
+        self.app = app
+        self.resume = resume
+        self.history = history
+        self.clock = clock.unixMilliseconds
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: JSONKey.self)
+        try c.put("hello", "t")
+        try c.put(app, "app")
+        try c.put(clock, "clock")
+        try c.put(resume, "resume")
+        try c.put(["history": history], "want")
+    }
+}
+
+/// A command (docs/spec/05-protocol.md#commands-device--daemon). `commandID` stays the same
+/// when the command is sent again; `id` pairs one attempt with its result.
+public struct Command: Encodable, Sendable {
+    public var id: String?
+    public var commandID: String
+    /// Device clock when the user acted, ms since the Unix epoch.
+    public var sentAt: Int64
+    public var op: Op
+
+    public enum Op: Sendable {
+        /// `epoch` and `afterSeq` bind a reply to what the user saw (required in sealed
+        /// messages).
+        case promptSend(
+            session: String, text: String, attachments: [String] = [], epoch: Int64? = nil, afterSeq: Int64? = nil)
+        /// `digest`, from `approval.requested`, binds the decision to the exact input
+        /// (required in sealed messages).
+        case approvalDecide(session: String, n: Int64, decision: Decision, reason: String? = nil, digest: String? = nil)
+        /// With `gen`, only that turn is stopped (required in sealed messages).
+        case turnStop(session: String, gen: Int64? = nil)
+        case sessionRcOff(session: String)
+        case sessionRename(session: String, label: String)
+        /// The device's current push addresses, by slot. The result's `data.acks`
+        /// acknowledges them (`CommandResult.addressAcks`).
+        case pushAddresses([String: Signed])
+        /// Acknowledges the host's push address of generation `gen` in `slot` (`mac`).
+        case addressAck(slot: String, gen: UInt64)
+        /// The push address of one Live Activity's update token; `ref` is the id of the
+        /// reference of an activity the daemon started. The result's `data` has `activity`
+        /// and `gen`.
+        case liveActivityToken(activity: String, session: String, address: Signed, ref: String? = nil)
+        /// The activity has ended on the device.
+        case liveActivityEnd(activity: String)
+        /// This device's notification preferences (docs/spec/08-notifications.md#quiet-hours-and-preferences).
+        case pushPrefs(NotificationPrefs)
+        /// Whether the app is in the foreground: alerts reach the device only when it isn't.
+        case appState(foreground: Bool)
+        /// Recent directories of `agent` (docs/spec/05-protocol.md#launching): the result's
+        /// `data` reads as `LaunchCandidates`.
+        case launchCandidates(agent: Agent, query: String? = nil, cursor: String? = nil)
+        /// Starts `agent` in `path` (a candidate). The result's `data.launch` names it.
+        case launchStart(agent: Agent, path: String, worktree: Bool = false, prompt: String? = nil, attachments: [String] = [])
+        /// Ends a launched session, or a launch (one still starting is cancelled).
+        case sessionEnd(EndTarget)
+        /// Starts or resumes an upload (docs/spec/05-protocol.md#attachments): the result's
+        /// `data` has `attachment_id` and `received`.
+        case attachBegin(mime: String, bytes: Int, sha256: String)
+        /// `data` (1 to `AttachmentTransfer.chunkSize` bytes) of upload `id`, from `offset`.
+        case attachChunk(id: String, offset: Int, data: Data)
+        /// Ends upload `id`: the result's `data.attachment` is its attachment object.
+        case attachEnd(id: String)
+        /// Frees upload `id` that will not be sent: answered ok when it is unknown or already
+        /// gone too; `bad_attachment` when an instruction already used it.
+        case attachDiscard(id: String)
+        /// Up to `AttachmentTransfer.chunkSize` bytes of attachment `id` from `offset`.
+        case attachGet(id: String, offset: Int = 0)
+        /// Words for speech recognition, for a session or a launch candidate's path.
+        case vocabGet(VocabSource)
+
+        /// What `vocab.get` is for: exactly one of the two.
+        public enum VocabSource: Sendable, Equatable {
+            case session(String)
+            case path(String)
+        }
+
+        /// What `session.end` ends: exactly one of the two.
+        public enum EndTarget: Sendable, Equatable {
+            case session(String)
+            case launch(String)
+        }
+
+        /// Commands that go only over a channel, never in a sealed push: launches, uploads
+        /// and downloads, and an instruction with images.
+        public var channelOnly: Bool {
+            switch self {
+            case .launchCandidates, .launchStart, .sessionEnd, .attachBegin, .attachChunk, .attachEnd, .attachDiscard,
+                 .attachGet, .vocabGet:
+                true
+            case .promptSend(_, _, let attachments, _, _): !attachments.isEmpty
+            default: false
+            }
+        }
+    }
+
+    /// The ops of the commands that go only over a channel (`Op.channelOnly`; a
+    /// `prompt.send` too when it has attachments, `Command.channelOnly(_:)`).
+    public static let channelOnlyOps: Set<String> = [
+        "launch.candidates", "launch.start", "session.end", "attach.begin", "attach.chunk", "attach.end",
+        "attach.discard", "attach.get", "vocab.get",
+    ]
+
+    /// Whether a command, as JSON, goes only over a channel.
+    public static func channelOnly(_ object: [String: JSONValue]) -> Bool {
+        guard case .string(let op)? = object["op"] else { return false }
+        if channelOnlyOps.contains(op) { return true }
+        if case .array(let ids)? = object["attachments"], !ids.isEmpty { return true }
+        return false
+    }
+
+    public init(_ op: Op, id: String? = UUIDv7.make(), commandID: String = UUIDv7.make(), sentAt: Date = .now) {
+        self.op = op
+        self.id = id
+        self.commandID = commandID
+        self.sentAt = sentAt.unixMilliseconds
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: JSONKey.self)
+        try c.put("cmd", "t")
+        try c.put(id, "id")
+        try c.put(commandID, "command_id")
+        try c.put(sentAt, "sent_at")
+        switch op {
+        case .promptSend(let s, let text, let attachments, let epoch, let afterSeq):
+            try c.put("prompt.send", "op")
+            try c.put(s, "s")
+            try c.put(text, "text")
+            if !attachments.isEmpty { try c.put(attachments, "attachments") }
+            try c.put(epoch, "epoch")
+            try c.put(afterSeq, "after_seq")
+        case .approvalDecide(let s, let n, let decision, let reason, let digest):
+            try c.put("approval.decide", "op")
+            try c.put(s, "s")
+            try c.put(n, "n")
+            try c.put(decision, "decision")
+            try c.put(reason, "reason")
+            try c.put(digest, "digest")
+        case .turnStop(let s, let gen):
+            try c.put("turn.stop", "op")
+            try c.put(s, "s")
+            try c.put(gen, "gen")
+        case .sessionRcOff(let s):
+            try c.put("session.rc_off", "op")
+            try c.put(s, "s")
+        case .sessionRename(let s, let label):
+            try c.put("session.rename", "op")
+            try c.put(s, "s")
+            try c.put(label, "label")
+        case .pushAddresses(let addresses):
+            try c.put("push.addresses", "op")
+            try c.put(addresses, "addresses")
+        case .addressAck(let slot, let gen):
+            try c.put("address.ack", "op")
+            try c.put(slot, "slot")
+            try c.put(gen, "gen")
+        case .liveActivityToken(let activity, let s, let address, let ref):
+            try c.put("liveactivity.token", "op")
+            try c.put(activity, "activity")
+            try c.put(s, "s")
+            try c.put(address, "address")
+            if let ref { try c.put(ref, "ref") }
+        case .liveActivityEnd(let activity):
+            try c.put("liveactivity.end", "op")
+            try c.put(activity, "activity")
+        case .pushPrefs(let prefs):
+            try c.put("push.prefs", "op")
+            try c.put(prefs, "prefs")
+        case .appState(let foreground):
+            try c.put("app.state", "op")
+            try c.put(foreground, "foreground")
+        case .launchCandidates(let agent, let query, let cursor):
+            try c.put("launch.candidates", "op")
+            try c.put(agent, "agent")
+            try c.put(query, "query")
+            try c.put(cursor, "cursor")
+        case .launchStart(let agent, let path, let worktree, let prompt, let attachments):
+            try c.put("launch.start", "op")
+            try c.put(agent, "agent")
+            try c.put(path, "path")
+            if worktree { try c.put(true, "worktree") }
+            try c.put(prompt, "prompt")
+            if !attachments.isEmpty { try c.put(attachments, "attachments") }
+        case .attachBegin(let mime, let bytes, let sha256):
+            try c.put("attach.begin", "op")
+            try c.put(mime, "mime")
+            try c.put(bytes, "bytes")
+            try c.put(sha256, "sha256")
+        case .attachChunk(let id, let offset, let data):
+            try c.put("attach.chunk", "op")
+            try c.put(id, "attachment_id")
+            try c.put(offset, "offset")
+            try c.put(data.base64EncodedString(), "data")
+        case .attachEnd(let id):
+            try c.put("attach.end", "op")
+            try c.put(id, "attachment_id")
+        case .attachDiscard(let id):
+            try c.put("attach.discard", "op")
+            try c.put(id, "attachment_id")
+        case .attachGet(let id, let offset):
+            try c.put("attach.get", "op")
+            try c.put(id, "attachment_id")
+            if offset > 0 { try c.put(offset, "offset") }
+        case .vocabGet(let source):
+            try c.put("vocab.get", "op")
+            switch source {
+            case .session(let s): try c.put(s, "s")
+            case .path(let path): try c.put(path, "path")
+            }
+        case .sessionEnd(let target):
+            try c.put("session.end", "op")
+            switch target {
+            case .session(let s): try c.put(s, "s")
+            case .launch(let launch): try c.put(launch, "launch")
+            }
+        }
+    }
+}
+
+// MARK: - Daemon to device
+
+/// A message from the daemon on a device channel.
+public enum ServerMessage: Decodable, Sendable {
+    case welcome(Welcome)
+    /// The replay after `welcome` is complete. Events before it are history: they fill the
+    /// timeline but don't change a session's state, which `welcome` gave. Later ones are live.
+    case caughtUp
+    /// Host details that changed while the channel is open.
+    case host(HostUpdate)
+    case event(Event)
+    case result(CommandResult)
+    /// A message type this version doesn't know.
+    case unknown(type: String)
+
+    public init(json: Data) throws {
+        self = try JSONDecoder().decode(Self.self, from: json)
+        // Whether the request shows as it was sent: only then may it be allowed.
+        if case .event(var event) = self, case .approvalRequested(var request) = event.body {
+            request.exactNumbers = JSONReadBack.exact(json)
+            event.body = .approvalRequested(request)
+            self = .event(event)
+        }
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: JSONKey.self)
+        switch try c.req("t") as String {
+        case "welcome": self = .welcome(try Welcome(from: decoder))
+        case "caught_up": self = .caughtUp
+        case "host": self = .host(try HostUpdate(from: decoder))
+        case "event": self = .event(try Event(from: decoder))
+        case "result": self = .result(try CommandResult(from: decoder))
+        case let t: self = .unknown(type: t)
+        }
+    }
+}
+
+/// Host details that changed; absent fields are unchanged.
+public struct HostUpdate: Decodable, Sendable {
+    /// The host's current discovery key with its epoch. `nil` when either is absent or
+    /// invalid.
+    public var discoveryKey: DiscoveryKey?
+    /// The Mac app's new push address for this device (`PairedHost.update(hostPush:)`
+    /// checks it). `nil` when absent or malformed.
+    public var push: Signed?
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: JSONKey.self)
+        discoveryKey = DiscoveryKey(c)
+        push = c.opt("push")
+    }
+}
+
+/// A discovery key with its epoch, as messages carry them. The host counts its keys from 1,
+/// one more each time it replaces the key; a device keeps the key of the highest epoch it
+/// has seen (`PairedHost.update(discoveryKey:)`), so no message can bring an older key back.
+public struct DiscoveryKey: Sendable, Equatable {
+    /// 32 bytes.
+    public var key: Data
+    /// 1 or more.
+    public var epoch: UInt64
+
+    public init(key: Data, epoch: UInt64) {
+        self.key = key
+        self.epoch = epoch
+    }
+
+    /// From a message's `discovery_key` (base64url) and `discovery_epoch`: `nil` unless the
+    /// key is 32 bytes and the epoch a positive integer.
+    public init?(key text: String?, epoch: UInt64?) {
+        guard let text, let key = try? Base64URL.decode(text), key.count == 32, let epoch, epoch > 0 else { return nil }
+        self.init(key: key, epoch: epoch)
+    }
+
+    /// From the `discovery_key` and `discovery_epoch` fields of a message. One that can't be
+    /// read is ignored: the device keeps the key it has.
+    init?(_ c: KeyedDecodingContainer<JSONKey>) {
+        self.init(key: c.opt("discovery_key"), epoch: c.opt("discovery_epoch"))
+    }
+}
+
+public struct Welcome: Decodable, Sendable {
+    public struct Host: Decodable, Sendable {
+        public var name: String
+        public var version: String
+        /// Agent versions, by agent.
+        public var agents: [String: String]
+        /// The host's current discovery key with its epoch, which the device keeps
+        /// (`PairedHost.update(discoveryKey:)`). `nil` when either is absent or invalid.
+        public var discoveryKey: DiscoveryKey?
+        /// The Mac app's current push address for this device, sent until the device
+        /// acknowledges it. `nil` when absent or malformed.
+        public var push: Signed?
+        /// The device's current enrollment (its `added_at`, ms), which its sealed messages
+        /// carry (`PairedHost.update(enrollment:)`). `nil` when absent or invalid.
+        public var enrollment: Int64?
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: JSONKey.self)
+            name = c.get("name", "")
+            version = c.get("version", "")
+            agents = c.get("agents", [:])
+            discoveryKey = DiscoveryKey(c)
+            push = c.opt("push")
+            enrollment = c.opt("enrollment")
+        }
+    }
+
+    public var host: Host
+    /// Daemon clock, ms since the Unix epoch.
+    public var clock: Int64
+    public var sessions: [SessionSummary]
+    /// Sessions whose resume cursor is older than the retained log: earlier history is gone.
+    public var gaps: [String: String]
+    /// Launches starting, and those bound whose session is still active.
+    public var launches: [Launch]
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: JSONKey.self)
+        host = try c.req("host")
+        clock = c.get("clock", 0)
+        // A summary this version can't read is skipped, not fatal.
+        sessions = (c.opt("sessions") as [Lenient<SessionSummary>]?)?.compactMap(\.value) ?? []
+        gaps = c.get("gaps", [:])
+        launches = (c.opt("launches") as [Lenient<Launch>]?)?.compactMap(\.value) ?? []
+    }
+}
+
+/// Decodes to `nil` instead of failing.
+struct Lenient<T: Decodable>: Decodable {
+    let value: T?
+    init(from decoder: any Decoder) throws { value = try? T(from: decoder) }
+}
+
+/// A session's state, in `welcome` and in `session.updated` events.
+public struct SessionSummary: Decodable, Sendable, Identifiable {
+    public var id: String
+    public var agent: Agent
+    public var cwd: String
+    public var label: String?
+    public var surface: Surface
+    /// Whether the session is connected to devices (remote control on).
+    public var rc: Bool
+    public var status: SessionStatus
+    public var turn: TurnState
+    public var synced: Bool
+    /// Instructions waiting for delivery.
+    public var queue: Int
+    /// Highest event sequence number of this session.
+    public var lastSeq: Int64
+    /// For launched sessions: the command that attaches to it at the PC.
+    public var attachHint: String?
+    /// For launched sessions: the launch id.
+    public var launchID: String?
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: JSONKey.self)
+        id = try c.req("id")
+        agent = c.get("agent", "")
+        cwd = c.get("cwd", "")
+        label = c.opt("label")
+        surface = c.get("surface", "")
+        rc = c.get("rc", false)
+        status = c.get("status", "")
+        turn = c.get("turn", "")
+        synced = c.get("synced", false)
+        queue = c.get("queue", 0)
+        lastSeq = c.get("last_seq", 0)
+        let launch: [String: JSONValue]? = c.opt("launch")
+        if case .string(let hint) = launch?["attach_hint"] { attachHint = hint }
+        if case .string(let id) = launch?["id"] { launchID = id }
+    }
+}
+
+/// An entry of a session's event log (or a host-wide one, with `s == ""`).
+public struct Event: Decodable, Sendable {
+    public var s: String
+    public var seq: Int64
+    /// Daemon time, ms since the Unix epoch.
+    public var at: Int64
+    public var kind: String
+    public var body: Body
+
+    public enum Body: Sendable {
+        case sessionUpdated(SessionSummary)
+        case sessionConnected(by: Origin, reason: String?, lastPrompt: String?, lastReply: String?)
+        case sessionDisconnected(by: Origin, reason: String)
+        /// `attachments`: the images sent with a device's instruction.
+        case messageUser(origin: Origin, device: String?, text: String, attachments: [Attachment] = [])
+        case messageAssistant(final: Bool, markdown: String)
+        case toolStarted(ToolStarted)
+        /// `image`: one the agent read, or a tool returned.
+        case toolFinished(toolUseID: String?, ok: Bool, excerpt: String?, image: Attachment? = nil)
+        case approvalRequested(ApprovalRequest)
+        case approvalResolved(n: Int64, decision: Decision, by: String?)
+        /// Host-wide (`s` is `""`).
+        case launchUpdated(Launch)
+        case turnUpdated(state: TurnState, generation: Int64, origin: Origin)
+        case promptState(commandID: String, state: PromptState, reason: String?, position: Int?)
+        /// `launch`: the launch a `launch.*` notice is about.
+        case notice(level: NoticeLevel, code: String, text: String, launch: String? = nil)
+        /// A kind this version doesn't know, or one whose required fields are missing.
+        case unknown
+    }
+
+    public struct ToolStarted: Sendable {
+        public var toolUseID: String?
+        public var name: String
+        public var summary: String
+        /// The tool input, masked, with large values replaced.
+        public var input: JSONValue
+        /// Unified diff, per file.
+        public var diff: String?
+        public var subagent: Bool
+    }
+
+    public struct ApprovalRequest: Sendable {
+        public var n: Int64
+        public var tool: String
+        public var summary: String
+        public var input: JSONValue
+        /// Claude: the permission rules Allow for this session adds, masked like the input.
+        /// Absent when there are none: then Allow for this session allows once.
+        public var sessionRules: JSONValue?
+        /// Masking changed the session rules: what Allow for this session adds isn't all shown.
+        public var sessionRulesPartial: Bool = false
+        public var diff: String?
+        /// The diff doesn't show the whole change (too large, or not available).
+        public var diffPartial: Bool
+        /// The full command text, for shell tools.
+        public var command: String?
+        /// The directory the tool would run in, when the agent says.
+        public var cwd: String?
+        public var options: [Decision]
+        /// Daemon time after which the request is handed back to the PC.
+        public var waitUntil: Int64
+        /// False if the input couldn't be shown in full: then it must be answered at the PC.
+        public var displayable: Bool
+        /// Binds a decision to what was shown (the input and the session rules), opaque:
+        /// sent back as it is.
+        public var digest: String?
+        /// Every number in the message reads back as written (`JSONReadBack`); set where the
+        /// message's text is at hand. A request that doesn't is answered at the Mac or denied.
+        public var exactNumbers: Bool = true
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: JSONKey.self)
+        s = try c.req("s")
+        seq = try c.req("seq")
+        at = c.get("at", 0)
+        kind = try c.req("kind")
+        body = (try? Self.body(kind, c, decoder)) ?? .unknown
+    }
+
+    private static func body(_ kind: String, _ c: KeyedDecodingContainer<JSONKey>, _ decoder: any Decoder) throws -> Body {
+        switch kind {
+        case "session.updated":
+            return .sessionUpdated(try SessionSummary(from: decoder))
+        case "session.connected":
+            return .sessionConnected(
+                by: c.get("by", ""), reason: c.opt("reason"), lastPrompt: c.opt("last_prompt"),
+                lastReply: c.opt("last_reply"))
+        case "session.disconnected":
+            return .sessionDisconnected(by: c.get("by", ""), reason: c.get("reason", ""))
+        case "message.user":
+            let attachments: [Attachment.Lenient] = c.get("attachments", [])
+            return .messageUser(
+                origin: c.get("origin", ""), device: c.opt("device"), text: try c.req("text"),
+                attachments: attachments.compactMap(\.attachment))
+        case "message.assistant":
+            return .messageAssistant(final: c.get("final", false), markdown: try c.req("markdown"))
+        case "tool.started":
+            return .toolStarted(ToolStarted(
+                toolUseID: c.opt("tool_use_id"), name: c.get("name", ""), summary: c.get("summary", ""),
+                input: c.get("input", .null), diff: c.opt("diff"), subagent: c.get("subagent", false)))
+        case "tool.finished":
+            return .toolFinished(
+                toolUseID: c.opt("tool_use_id"), ok: c.get("ok", false), excerpt: c.opt("excerpt"),
+                image: c.opt("image"))
+        case "approval.requested":
+            return .approvalRequested(ApprovalRequest(
+                n: try c.req("n"), tool: c.get("tool", ""), summary: c.get("summary", ""),
+                input: c.get("input", .null), sessionRules: c.opt("session_rules"),
+                sessionRulesPartial: c.get("session_rules_partial", false), diff: c.opt("diff"),
+                diffPartial: c.get("diff_partial", false), command: c.opt("command"),
+                cwd: c.opt("cwd"), options: c.get("options", []), waitUntil: c.get("wait_until", 0),
+                displayable: c.get("displayable", false), digest: c.opt("digest")))
+        case "launch.updated":
+            return .launchUpdated(try Launch(from: decoder))
+        case "approval.resolved":
+            return .approvalResolved(n: try c.req("n"), decision: c.get("decision", ""), by: c.opt("by"))
+        case "turn.updated":
+            return .turnUpdated(state: c.get("state", ""), generation: c.get("gen", 0), origin: c.get("origin", ""))
+        case "prompt.state":
+            return .promptState(
+                commandID: try c.req("command_id"), state: c.get("state", ""), reason: c.opt("reason"),
+                position: c.opt("position"))
+        case "notice":
+            return .notice(
+                level: c.get("level", ""), code: c.get("code", ""), text: c.get("text", ""), launch: c.opt("launch"))
+        default:
+            return .unknown
+        }
+    }
+}
+
+/// The daemon's answer to a command.
+public struct CommandResult: Decodable, Sendable {
+    public var id: String?
+    public var commandID: String
+    public var ok: Bool
+    public var code: String?
+    public var message: String?
+    public var data: JSONValue?
+
+    /// A result made on this device, for a command that couldn't be sent at all.
+    public init(commandID: String, ok: Bool, code: String?, message: String?) {
+        id = commandID
+        self.commandID = commandID
+        self.ok = ok
+        self.code = code
+        self.message = message
+        data = nil
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: JSONKey.self)
+        id = c.opt("id")
+        commandID = c.get("command_id", "")
+        ok = try c.req("ok")
+        code = c.opt("code")
+        message = c.opt("message")
+        data = c.opt("data")
+    }
+}
+
+// MARK: - Pairing channels
+
+/// The device's request on a pairing channel (docs/spec/05-protocol.md#pair-pairing-channels-only).
+struct PairRequest: Encodable, Sendable {
+    var name: String
+    var model: String
+    /// Uncompressed SEC1 keys, base64url.
+    var signKey: String
+    var boxKey: String
+    /// `Sign(sign_key, "denrei-pair/1" || TH3)`, base64url.
+    var proof: String
+    /// The device's push addresses for the host, by slot (`ios`); left out when empty.
+    var push: [String: Signed] = [:]
+
+    func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: JSONKey.self)
+        try c.put("pair", "t")
+        try c.put(name, "name")
+        try c.put(model, "model")
+        try c.put(signKey, "sign_key")
+        try c.put(boxKey, "box_key")
+        try c.put(proof, "proof")
+        // Absent while the app has no APNs token.
+        if !push.isEmpty { try c.put(push, "push") }
+    }
+}
+
+/// The daemon's answer on a pairing channel.
+struct PairResponse: Decodable, Sendable {
+    struct Host: Decodable, Sendable {
+        var id: String
+        var name: String
+        var boxKey: String
+        var discoveryKey: String?
+        var discoveryEpoch: UInt64?
+        /// The Mac app's push address for the device; one that can't be read is left out.
+        var push: Signed?
+        /// The new enrollment's `added_at` (ms), which the device's sealed messages carry.
+        var enrollment: Int64?
+
+        init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: JSONKey.self)
+            id = try c.req("id")
+            name = try c.req("name")
+            boxKey = try c.req("box_key")
+            // A value of the wrong type fails the answer rather than reading as absent.
+            discoveryKey = try c.decodeIfPresent(String.self, forKey: JSONKey("discovery_key"))
+            discoveryEpoch = try c.decodeIfPresent(UInt64.self, forKey: JSONKey("discovery_epoch"))
+            push = c.opt("push")
+            enrollment = try c.decodeIfPresent(Int64.self, forKey: JSONKey("enrollment"))
+        }
+    }
+
+    var ok: Bool
+    var host: Host?
+    var message: String?
+
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: JSONKey.self)
+        guard try c.req("t") as String == "paired" else {
+            throw DecodingError.dataCorruptedError(forKey: JSONKey("t"), in: c, debugDescription: "expected paired")
+        }
+        ok = try c.req("ok")
+        host = try c.decodeIfPresent(Host.self, forKey: JSONKey("host"))
+        message = c.opt("message")
+    }
+}
+
+extension Event.ApprovalRequest {
+    /// Whether the request runs in a directory outside `projectDir` (the session's), by the
+    /// paths' components: a subdirectory of the project is inside it. Paths are compared as
+    /// written, so a symlink into the project still counts as outside.
+    public func runsOutside(_ projectDir: String?) -> Bool {
+        guard let cwd, let projectDir, !projectDir.isEmpty else { return false }
+        let parts = { (p: String) in URL(fileURLWithPath: p).standardizedFileURL.pathComponents }
+        let dir = parts(projectDir), here = parts(cwd)
+        return !(here.count >= dir.count && Array(here.prefix(dir.count)) == dir)
+    }
+}
+
+// MARK: - Helpers
+
+/// UUID version 7 (RFC 9562): a 48-bit Unix time in ms, then random bits. Used for command ids.
+public enum UUIDv7 {
+    public static func make(at date: Date = .now) -> String {
+        var bytes = (0..<16).map { _ in UInt8.random(in: .min ... .max) }
+        let ms = UInt64(max(0, date.unixMilliseconds))
+        for i in 0..<6 { bytes[i] = UInt8(truncatingIfNeeded: ms >> (8 * (5 - i))) }
+        bytes[6] = 0x70 | bytes[6] & 0x0f
+        bytes[8] = 0x80 | bytes[8] & 0x3f
+        let u = (bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+                 bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15])
+        return UUID(uuid: u).uuidString.lowercased()
+    }
+}
+
+extension Date {
+    public var unixMilliseconds: Int64 { Int64((timeIntervalSince1970 * 1000).rounded(.down)) }
+}

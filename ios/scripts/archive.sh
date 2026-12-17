@@ -2,20 +2,20 @@
 # Archives the iOS app for App Store Connect and exports it
 # (docs/spec/09-setup-and-operations.md#releasing).
 #
-#   DEVELOPMENT_TEAM=<team ID> RCA_EXPORT_OPTIONS=<ExportOptions.plist> ios/scripts/archive.sh [output directory]
-#   ios/scripts/archive.sh --verify <RCA.xcarchive or RCA.ipa>
+#   DEVELOPMENT_TEAM=<team ID> DENREI_EXPORT_OPTIONS=<ExportOptions.plist> ios/scripts/archive.sh [output directory]
+#   ios/scripts/archive.sh --verify <Denrei.xcarchive or Denrei.ipa>
 #
-# DEVELOPMENT_TEAM is your Apple Developer team ID. RCA_EXPORT_OPTIONS is an export options
+# DEVELOPMENT_TEAM is your Apple Developer team ID. DENREI_EXPORT_OPTIONS is an export options
 # plist with the method `app-store-connect`. The script exports an .ipa and checks it; that
 # .ipa, as checked, is what you upload (Transporter, or `xcrun altool --upload-app`), so it
 # never uploads itself, whatever the plist's `destination`. Optional:
-#   RCA_BUILD_NUMBER     the build number (CFBundleVersion) of the app and every extension;
+#   DENREI_BUILD_NUMBER  the build number (CFBundleVersion) of the app and every extension;
 #                        App Store Connect wants a higher one for each upload of a version
-#   RCA_ASC_KEY_PATH, RCA_ASC_KEY_ID, RCA_ASC_ISSUER_ID
+#   DENREI_ASC_KEY_PATH, DENREI_ASC_KEY_ID, DENREI_ASC_ISSUER_ID
 #                        an App Store Connect API key, for signing without an account in Xcode
 # The bundle IDs, App Groups and gateways come from ios/Config/Local.xcconfig, as in any build.
 #
-# Before archiving it refuses the example values (team, bundle IDs, gateway), an rca-rtc built
+# Before archiving it refuses the example values (team, bundle IDs, gateway), a denrei-rtc built
 # for tests, Release settings meant for Debug, and a missing app icon. The archive is signed
 # for development; the export signs it for distribution. Both are checked: every bundle has
 # the same version and a privacy manifest, the app declares its encryption, usage strings and
@@ -23,14 +23,14 @@
 # signatures also verify, by an Apple distribution identity, with the production APNs
 # environment and no get-task-allow. The build number is the one given: the export never
 # changes it. --verify runs the checks on an archive (without the signature checks) or on an
-# exported .ipa. The output directory (by default ios/build/release) gets RCA.xcarchive and
+# exported .ipa. The output directory (by default ios/build/release) gets Denrei.xcarchive and
 # export/.
 set -euo pipefail
 
 ios=$(cd "$(dirname "$0")/.." && pwd)
 root=$(cd "$ios/.." && pwd)
 placeholder_team=ABCDE12345
-extensions=(RCANotificationContent RCANotificationService RCAShare RCAWidgets)
+extensions=(DenreiNotificationContent DenreiNotificationService DenreiShare DenreiWidgets)
 
 fail() { echo "error: $*" >&2; exit 1; }
 plist() { /usr/libexec/PlistBuddy -c "Print :$2" "$1" 2>/dev/null; }
@@ -38,7 +38,7 @@ plist() { /usr/libexec/PlistBuddy -c "Print :$2" "$1" 2>/dev/null; }
 plist_set() { /usr/libexec/PlistBuddy -c "Delete :$2" "$1" >/dev/null 2>&1 || true; /usr/libexec/PlistBuddy -c "Add :$2 $3 $4" "$1"; }
 absolute() { (cd "$(dirname "$1")" && printf '%s/%s\n' "$(pwd)" "$(basename "$1")"); }
 # A scratch directory of this run, removed when it ends.
-scratch=$(mktemp -d "${TMPDIR:-/tmp}/rca-archive.XXXXXX")
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/denrei-archive.XXXXXX")
 trap 'rm -rf "${scratch:?}"' EXIT
 
 # Whether a privacy manifest declares `category` with `reason`.
@@ -57,16 +57,16 @@ declares() {
   return 1
 }
 
-# The checks of an RCA.app; with `signed` yes, also its distribution signature.
+# The checks of a Denrei.app; with `signed` yes, also its distribution signature.
 verify_app() {
   local app=$1 signed=$2 work=$3
   [[ -d "$app" ]] || fail "no app at $app"
   local version build
-  version=$(plist "$app/Info.plist" CFBundleShortVersionString) || fail "RCA.app has no version"
-  build=$(plist "$app/Info.plist" CFBundleVersion) || fail "RCA.app has no build number"
+  version=$(plist "$app/Info.plist" CFBundleShortVersionString) || fail "Denrei.app has no version"
+  build=$(plist "$app/Info.plist" CFBundleVersion) || fail "Denrei.app has no build number"
   local bundles=("$app") name
   for name in "${extensions[@]}"; do
-    [[ -d "$app/PlugIns/$name.appex" ]] || fail "RCA.app lacks $name.appex"
+    [[ -d "$app/PlugIns/$name.appex" ]] || fail "Denrei.app lacks $name.appex"
     bundles+=("$app/PlugIns/$name.appex")
   done
 
@@ -92,7 +92,7 @@ verify_app() {
     exe="$b/$(plist "$b/Info.plist" CFBundleExecutable)"
     [[ -s "$exe" ]] || fail "$name has no executable"
     # Without it the extension stops as it starts, and an expanded approval shows nothing.
-    if [[ "$name" == RCANotificationContent.appex ]]; then
+    if [[ "$name" == DenreiNotificationContent.appex ]]; then
       otool -L "$exe" | grep UserNotificationsUI.framework >/dev/null || fail "$name doesn't link UserNotificationsUI"
     fi
   done
@@ -103,27 +103,27 @@ verify_app() {
     LC_ALL=C file -b "$code" | grep -q '^Mach-O' || continue
     found=$((found + 1))
     [[ -s "$code" && -r "$code" ]] || fail "$code can't be read"
-    # rca-rtc is linked into every executable: none may have the end-to-end switch.
+    # denrei-rtc is linked into every executable: none may have the end-to-end switch.
     "$root/scripts/check-release-build.sh" "$code" >/dev/null || fail "$code: built with an end-to-end test feature"
-    # Debug-only hooks read these from the launch environment (a name of 15 bytes or less may
-    # be in the code's instructions only, where this doesn't see it).
-    if LC_ALL=C grep -aqE 'RCA_PAIR_LINK|RCA_OPEN_SESSION|RCA_DEMO_SCREENS' "$code"; then
+    # Debug-only hooks read these from the launch environment. Each name is longer than 15
+    # bytes: a shorter one may be in the code's instructions only, where this doesn't see it.
+    if LC_ALL=C grep -aqE 'DENREI_PAIR_LINK|DENREI_OPEN_SESSION|DENREI_DEMO_SCREENS' "$code"; then
       fail "$code: has a Debug-only hook: not a Release build"
     fi
   done < <(find "$app" -type f -print0)
-  (( found >= ${#bundles[@]} )) || fail "found $found executables in RCA.app, fewer than its ${#bundles[@]} bundles"
+  (( found >= ${#bundles[@]} )) || fail "found $found executables in Denrei.app, fewer than its ${#bundles[@]} bundles"
 
   local info="$app/Info.plist" key
-  [[ "$(plist "$info" ITSAppUsesNonExemptEncryption)" == true ]] || fail "RCA.app: ITSAppUsesNonExemptEncryption isn't true"
-  [[ "$(plist "$info" RCAPushEnvironment)" == production ]] || fail "RCA.app: RCAPushEnvironment isn't production"
-  plist "$info" NSBonjourServices | grep -q '_rca\._tcp' || fail "RCA.app: NSBonjourServices lacks _rca._tcp"
+  [[ "$(plist "$info" ITSAppUsesNonExemptEncryption)" == true ]] || fail "Denrei.app: ITSAppUsesNonExemptEncryption isn't true"
+  [[ "$(plist "$info" DenreiPushEnvironment)" == production ]] || fail "Denrei.app: DenreiPushEnvironment isn't production"
+  plist "$info" NSBonjourServices | grep -q '_denrei\._tcp' || fail "Denrei.app: NSBonjourServices lacks _denrei._tcp"
   for key in NSCameraUsageDescription NSMicrophoneUsageDescription NSSpeechRecognitionUsageDescription \
     NSLocalNetworkUsageDescription NSFaceIDUsageDescription; do
-    [[ -n "$(plist "$info" "$key")" ]] || fail "RCA.app: no $key"
+    [[ -n "$(plist "$info" "$key")" ]] || fail "Denrei.app: no $key"
   done
 
   if [[ "$signed" == yes ]]; then
-    codesign --verify --deep --strict "$app" || fail "RCA.app: the signature doesn't verify"
+    codesign --verify --deep --strict "$app" || fail "Denrei.app: the signature doesn't verify"
     for b in "${bundles[@]}"; do
       name=$(basename "$b")
       codesign -d --verbose=2 "$b" 2>&1 | grep -qE '^Authority=(Apple Distribution|iPhone Distribution):' ||
@@ -136,16 +136,16 @@ verify_app() {
     done
     codesign -d --entitlements - --xml "$app" >"$work/entitlements.plist" 2>/dev/null
     [[ "$(plist "$work/entitlements.plist" aps-environment)" == production ]] ||
-      fail "RCA.app: aps-environment isn't production"
+      fail "Denrei.app: aps-environment isn't production"
   fi
-  echo "RCA.app $version ($build) and ${#extensions[@]} extensions check out$([[ "$signed" == yes ]] && echo ", signed for distribution")"
+  echo "Denrei.app $version ($build) and ${#extensions[@]} extensions check out$([[ "$signed" == yes ]] && echo ", signed for distribution")"
 }
 
 verify_archive() {
   local archive=$1
-  [[ -d "$archive/Products/Applications/RCA.app" ]] || fail "$archive has no Products/Applications/RCA.app"
+  [[ -d "$archive/Products/Applications/Denrei.app" ]] || fail "$archive has no Products/Applications/Denrei.app"
   echo -n "$archive: "
-  verify_app "$archive/Products/Applications/RCA.app" no "$scratch"
+  verify_app "$archive/Products/Applications/Denrei.app" no "$scratch"
 }
 
 verify_ipa() {
@@ -153,11 +153,11 @@ verify_ipa() {
   work=$(mktemp -d "$scratch/ipa.XXXXXX")
   ditto -x -k "$ipa" "$work/unzipped" || fail "$ipa doesn't unzip"
   echo -n "$ipa: "
-  verify_app "$work/unzipped/Payload/RCA.app" yes "$work"
+  verify_app "$work/unzipped/Payload/Denrei.app" yes "$work"
 }
 
 if [[ "${1:-}" == --verify ]]; then
-  [[ $# -eq 2 ]] || fail "usage: $0 --verify <RCA.xcarchive or RCA.ipa>"
+  [[ $# -eq 2 ]] || fail "usage: $0 --verify <Denrei.xcarchive or Denrei.ipa>"
   case "$2" in
     *.ipa) verify_ipa "$(absolute "$2")" ;;
     *) verify_archive "$(absolute "${2%/}")" ;;
@@ -170,8 +170,8 @@ team=${DEVELOPMENT_TEAM:-}
 [[ -n "$team" ]] || fail "set DEVELOPMENT_TEAM to your Apple Developer team ID"
 [[ "$team" != "$placeholder_team" ]] || fail "DEVELOPMENT_TEAM is the example team $placeholder_team: use your own"
 [[ "$team" =~ ^[A-Z0-9]{10}$ ]] || fail "DEVELOPMENT_TEAM ($team) isn't a team ID (ten letters and digits)"
-options=${RCA_EXPORT_OPTIONS:-}
-[[ -n "$options" ]] || fail "set RCA_EXPORT_OPTIONS to an export options plist (method app-store-connect)"
+options=${DENREI_EXPORT_OPTIONS:-}
+[[ -n "$options" ]] || fail "set DENREI_EXPORT_OPTIONS to an export options plist (method app-store-connect)"
 [[ -f "$options" ]] || fail "no export options plist at $options"
 options=$(absolute "$options")
 plutil -lint -s "$options" || fail "$options doesn't parse"
@@ -186,28 +186,28 @@ export_options="$scratch/ExportOptions.plist"
 cp "$options" "$export_options"
 plist_set "$export_options" destination string export
 plist_set "$export_options" manageAppVersionAndBuildNumber bool false
-build_number=${RCA_BUILD_NUMBER:-}
+build_number=${DENREI_BUILD_NUMBER:-}
 [[ -z "$build_number" || "$build_number" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] ||
-  fail "RCA_BUILD_NUMBER ($build_number) must be one to three numbers separated by periods"
+  fail "DENREI_BUILD_NUMBER ($build_number) must be one to three numbers separated by periods"
 auth=()
-if [[ -n "${RCA_ASC_KEY_PATH:-}${RCA_ASC_KEY_ID:-}${RCA_ASC_ISSUER_ID:-}" ]]; then
-  [[ -f "${RCA_ASC_KEY_PATH:-}" && -n "${RCA_ASC_KEY_ID:-}" && -n "${RCA_ASC_ISSUER_ID:-}" ]] ||
-    fail "an App Store Connect API key needs RCA_ASC_KEY_PATH (an existing file), RCA_ASC_KEY_ID and RCA_ASC_ISSUER_ID"
-  auth=(-authenticationKeyPath "$(absolute "$RCA_ASC_KEY_PATH")" -authenticationKeyID "$RCA_ASC_KEY_ID"
-    -authenticationKeyIssuerID "$RCA_ASC_ISSUER_ID")
+if [[ -n "${DENREI_ASC_KEY_PATH:-}${DENREI_ASC_KEY_ID:-}${DENREI_ASC_ISSUER_ID:-}" ]]; then
+  [[ -f "${DENREI_ASC_KEY_PATH:-}" && -n "${DENREI_ASC_KEY_ID:-}" && -n "${DENREI_ASC_ISSUER_ID:-}" ]] ||
+    fail "an App Store Connect API key needs DENREI_ASC_KEY_PATH (an existing file), DENREI_ASC_KEY_ID and DENREI_ASC_ISSUER_ID"
+  auth=(-authenticationKeyPath "$(absolute "$DENREI_ASC_KEY_PATH")" -authenticationKeyID "$DENREI_ASC_KEY_ID"
+    -authenticationKeyIssuerID "$DENREI_ASC_ISSUER_ID")
 fi
 out=${1:-"$ios/build/release"}
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 
-# The rca-rtc the app links: the default one, without test features.
-[[ -z "${RCA_RTC_XCFRAMEWORK+set}" ]] || fail "RCA_RTC_XCFRAMEWORK is set: release builds link ios/build/RcaRtc.xcframework"
-rtc="$ios/build/RcaRtc.xcframework/ios-arm64/librca_rtc.a"
+# The denrei-rtc the app links: the default one, without test features.
+[[ -z "${DENREI_RTC_XCFRAMEWORK+set}" ]] || fail "DENREI_RTC_XCFRAMEWORK is set: release builds link ios/build/DenreiRtc.xcframework"
+rtc="$ios/build/DenreiRtc.xcframework/ios-arm64/libdenrei_rtc.a"
 [[ -s "$rtc" ]] || fail "no $rtc: run scripts/build-rtc-xcframework.sh"
 "$root/scripts/check-release-build.sh" "$rtc" >/dev/null || fail "$rtc was built with an end-to-end test feature"
 
 # The app icon: a 1024x1024 image.
-icon="$ios/RCA/Resources/Assets.xcassets/AppIcon.appiconset"
+icon="$ios/Denrei/Resources/Assets.xcassets/AppIcon.appiconset"
 icon_file=$(plutil -extract images.0.filename raw -o - "$icon/Contents.json" 2>/dev/null || true)
 [[ -n "$icon_file" && -f "$icon/$icon_file" ]] || fail "the app icon has no image: add a 1024x1024 PNG to $icon"
 [[ "$(sips -g format -g pixelWidth -g pixelHeight "$icon/$icon_file" 2>/dev/null |
@@ -216,24 +216,24 @@ icon_file=$(plutil -extract images.0.filename raw -o - "$icon/Contents.json" 2>/
 
 cd "$ios"
 xcodegen generate --quiet
-settings=$(xcodebuild -project RCA.xcodeproj -target RCA -configuration Release -showBuildSettings \
+settings=$(xcodebuild -project Denrei.xcodeproj -target Denrei -configuration Release -showBuildSettings \
   DEVELOPMENT_TEAM="$team" 2>/dev/null)
 setting() { awk -v k="$1" '$1 == k && $2 == "=" { sub(/^[^=]*= /, ""); print; exit }' <<<"$settings"; }
 [[ " $(setting SWIFT_ACTIVE_COMPILATION_CONDITIONS) " != *" DEBUG "* ]] || fail "the Release configuration sets DEBUG"
 [[ "$(setting ENABLE_TESTABILITY)" != YES ]] || fail "the Release configuration enables testability"
-prefix=$(setting RCA_BUNDLE_PREFIX)
-gateway=$(setting RCA_GATEWAY_URL)
+prefix=$(setting DENREI_BUNDLE_PREFIX)
+gateway=$(setting DENREI_GATEWAY_URL)
 [[ -n "$prefix" && "$prefix" != com.example.* ]] ||
-  fail "the bundle ID is the example ${prefix:-(none)}: set RCA_BUNDLE_PREFIX in ios/Config/Local.xcconfig"
+  fail "the bundle ID is the example ${prefix:-(none)}: set DENREI_BUNDLE_PREFIX in ios/Config/Local.xcconfig"
 [[ "$gateway" =~ ^https://[^/]+ ]] || fail "the production gateway ($gateway) isn't an https URL"
 gateway_host=${gateway#https://}
 gateway_host=${gateway_host%%/*}
 [[ "$gateway_host" != *.invalid && "$gateway_host" != *example* ]] ||
-  fail "the production gateway is the example $gateway: set RCA_GATEWAY_URL_PRODUCTION in ios/Config/Local.xcconfig"
+  fail "the production gateway is the example $gateway: set DENREI_GATEWAY_URL_PRODUCTION in ios/Config/Local.xcconfig"
 
-archive="$out/RCA.xcarchive"
+archive="$out/Denrei.xcarchive"
 rm -rf "${archive:?}" "${out:?}/export"
-xcodebuild archive -project RCA.xcodeproj -scheme RCA -configuration Release \
+xcodebuild archive -project Denrei.xcodeproj -scheme Denrei -configuration Release \
   -destination 'generic/platform=iOS' -archivePath "$archive" \
   -allowProvisioningUpdates ${auth[@]+"${auth[@]}"} \
   DEVELOPMENT_TEAM="$team" ${build_number:+CURRENT_PROJECT_VERSION="$build_number"}

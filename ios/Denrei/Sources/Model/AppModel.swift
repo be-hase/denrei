@@ -1,0 +1,363 @@
+import CryptoKit
+import DenreiKit
+import Foundation
+import Network
+import UIKit
+
+/// The app's state: this device's keys and the paired hosts with their connections.
+@MainActor
+@Observable
+final class AppModel: PushHosts {
+    private(set) var hosts: [HostConnection] = []
+    /// A pairing link opened from outside the app (a URL or a pasted link).
+    var pendingLink: String?
+    /// A host to show, such as one just paired.
+    var openHost: String?
+    /// A session to show, from a notification: its host's sessions open it once it is
+    /// listed, showing until then what the notification's verified record holds.
+    var openSession: OpenTarget?
+    /// APNs, the gateway binding and the push addresses.
+    let push: PushService
+    /// Notifications: the permission, the actions and the device outbox.
+    let notifier: Notifier
+    /// The internet path, when the build has a gateway: offers go out through it.
+    let internet: InternetPath?
+    /// The Live Activities of this device's sessions.
+    let liveActivities = LiveActivities()
+    /// Instructions shared from other apps that won't be sent, until discarded.
+    var failedShares: [SharedInstruction] = []
+
+    private var keys: DeviceKeys?
+    private var active = false
+    /// The app's scene is active: events on screen are seen (`app.state`), unless the
+    /// app's lock screen covers them.
+    private var shown = false
+    private var locked = false
+    private let store: HostStore
+    private let identity: @MainActor () throws -> DeviceKeys
+    /// Watches the network while the app is active.
+    private var monitor: NWPathMonitor?
+    private var network: (satisfied: Bool, interfaces: [String])?
+
+    init(
+        push: PushService = PushService(), store: HostStore = .standard, notifier: Notifier = Notifier(),
+        identity: @escaping @MainActor () throws -> DeviceKeys = DeviceIdentity.load
+    ) {
+        self.push = push
+        self.notifier = notifier
+        self.store = store
+        self.identity = identity
+        internet = push.offers.map { InternetPath(post: $0) }
+        loadKeys()
+        if let keys {
+            hosts = store.load().map { connection(for: $0, keys: keys) }
+        } else {
+            store.excludeFromBackup()
+        }
+        push.model = self
+        liveActivities.model = self
+        push.activityAcked = { [weak self] host, activity, gen in
+            self?.liveActivities.acked(host: host, activity: activity, gen: gen)
+        }
+        push.stepped = { [weak self] in
+            self?.liveActivities.retry()
+            self?.shareSessions()
+        }
+        // Quiet hours go to the Macs as local times with this offset: a new time zone or a
+        // daylight saving change sends them again.
+        for name in [Notification.Name.NSSystemTimeZoneDidChange, UIApplication.significantTimeChangeNotification] {
+            _ = NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.preferencesChanged() }
+            }
+        }
+    }
+
+    #if DEBUG
+    /// Shows `hosts` in place of the paired ones, which stay as stored (Demo.swift).
+    func demo(_ hosts: [HostConnection]) { self.hosts = hosts }
+    #endif
+
+    private func loadKeys() {
+        do {
+            keys = try identity()
+            if let keys, SharedPaths.deviceID != keys.id { SharedPaths.deviceID = keys.id }
+        } catch {
+            Log.shared.add("cannot load the device keys: \(error)")
+        }
+    }
+
+    func deviceKeys() throws -> DeviceKeys {
+        if keys == nil { loadKeys() }
+        guard let keys else { throw ConnectionError.unexpected(ConnectionError.Reason.noKeys) }
+        return keys
+    }
+
+    func boxKey() throws -> P256.KeyAgreement.PrivateKey? {
+        try DeviceIdentity.boxKey()
+    }
+
+    var internetAnswers: InternetAnswers? { internet?.answers }
+
+    func host(_ id: String) -> HostConnection? {
+        hosts.first { $0.id == id }
+    }
+
+    // MARK: Foreground and background
+
+    func becameActive() {
+        active = true
+        shown = true
+        watchNetwork()
+        for h in hosts {
+            h.start()
+            // A channel still open (the app was only briefly away): it shows events again.
+            h.tellForeground()
+        }
+        push.becameActive()
+    }
+
+    /// The scene is covered but the app still runs: each Mac counts it out of the foreground
+    /// until it is active again.
+    func becameInactive() {
+        guard shown else { return }
+        shown = false
+        for h in hosts { h.tellForeground() }
+    }
+
+    /// The app's own lock screen went up or down.
+    func setLocked(_ locked: Bool) {
+        guard locked != self.locked else { return }
+        self.locked = locked
+        for h in hosts { h.tellForeground() }
+    }
+
+    func enteredBackground() {
+        active = false
+        shown = false
+        // The extensions see the sessions as they were last.
+        shareSessions()
+        monitor?.cancel()
+        monitor = nil
+        network = nil
+        // Each Mac is told the app left the foreground, so alerts reach it again, and the
+        // channel lets its transport go, kept to be resumed when the app comes back: in the
+        // time iOS gives a suspending app.
+        let closing = hosts.compactMap { $0.stop(sendOutbox: true, keep: true) }
+        if !closing.isEmpty {
+            let task = BackgroundTask(name: "denrei.close")
+            Task {
+                for c in closing { await c.value }
+                task.end()
+            }
+        }
+        push.enteredBackground()
+    }
+
+    /// Gives the internet path the interfaces in the order `NWPathMonitor` reports them (the
+    /// one in use first), and tells the connections when the network changes.
+    private func watchNetwork() {
+        guard monitor == nil else { return }
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            let satisfied = path.status == .satisfied
+            let interfaces = path.availableInterfaces.map(\.name)
+            Task { @MainActor in self?.networkChanged(satisfied: satisfied, interfaces: interfaces) }
+        }
+        monitor.start(queue: DispatchQueue(label: "denrei.network"))
+        self.monitor = monitor
+    }
+
+    private func networkChanged(satisfied: Bool, interfaces: [String]) {
+        guard active else { return }
+        let before = network
+        network = (satisfied, interfaces)
+        internet?.setInterfaces(interfaces)
+        // The first report is how the network is now; so is a repeat of the last one.
+        guard let before, before.satisfied != satisfied || before.interfaces != interfaces else { return }
+        Log.shared.add("network: \(satisfied ? "up" : "down"), \(interfaces.joined(separator: " "))")
+        guard satisfied else { return }
+        for h in hosts { h.networkChanged(interfaces: before.interfaces != interfaces) }
+    }
+
+    /// The user changed the notification preferences: each connected Mac gets them now,
+    /// the others on their next channel.
+    func preferencesChanged() {
+        for h in hosts { h.sendPreferences() }
+        liveActivities.preferencesChanged()
+    }
+
+    // MARK: Pairing
+
+    struct SaveFailed: LocalizedError {
+        var errorDescription: String? { String(localized: "Couldn't save the paired Mac.") }
+    }
+
+    /// Adds (or replaces) a host after pairing, and connects to it. A host paired again
+    /// keeps what its stored copy knows that is newer than the (possibly delayed) answer.
+    /// Throws if it can't be stored: then nothing changes, and it isn't connected to (its
+    /// first channel would acknowledge an address this device hasn't kept).
+    func add(_ paired: PairedHost) throws {
+        guard let keys else { throw ConnectionError.unexpected(ConnectionError.Reason.noKeys) }
+        var paired = paired
+        let old = host(paired.id.text)
+        if let old { paired = old.host.pairedAgain(as: paired) }
+        let connection = connection(for: paired, keys: keys)
+        let before = hosts
+        hosts = hosts.filter { $0 !== old } + [connection]
+        guard save() else {
+            hosts = before
+            Log.shared.add("cannot store the paired Mac \(paired.id.text.prefix(6))")
+            throw SaveFailed()
+        }
+        old?.stop()
+        // Paired again: the Mac forgot this device's activities, which are given again.
+        if old != nil { liveActivities.pairedAgain(host: connection.id) }
+        openHost = connection.id
+        notifier.paired()
+        if active { connection.start() }
+        // The address sent with the pairing request is acknowledged over the first channel,
+        // or else given again.
+        push.tick()
+    }
+
+    /// Opens a session of a paired host (from a Live Activity or a widget).
+    func open(host: String, session: String) {
+        guard self.host(host) != nil else { return }
+        openSession = OpenTarget(host: host, session: session)
+        openHost = host
+    }
+
+    /// Forgets a host on this device. (The Mac keeps the device until `denrei devices revoke`.)
+    func remove(_ connection: HostConnection) {
+        connection.stop()
+        hosts.removeAll { $0 === connection }
+        save()
+        push.forget(host: connection.host.id)
+        Task { [id = connection.host.id] in await ImageCache.shared.forget(host: id) }
+        liveActivities.forget(host: connection.id)
+        // What it held for a launch goes with it.
+        connection.unansweredLaunch = nil
+        connection.settledLaunch = nil
+        connection.forgetLaunches()
+        // What was shared to it won't go.
+        shareSessions()
+    }
+
+    private func connection(for host: PairedHost, keys: DeviceKeys) -> HostConnection {
+        let connection = HostConnection(host: host, keys: keys)
+        connection.internet = internet
+        // The discovery key changes when the Mac revokes another device: keep the latest.
+        connection.hostChanged = { [weak self] in self?.save() ?? false }
+        connection.pendingAddress = { [weak self, weak connection] in
+            guard let self, let connection else { return nil }
+            return push.pendingAddress(for: connection.host)
+        }
+        connection.pendingStartAddress = { [weak self, weak connection] in
+            guard let self, let connection else { return nil }
+            return push.pendingStartAddress(for: connection.host)
+        }
+        connection.sessionLaunchedHere = { [weak self, weak connection] session in
+            guard let self, let connection else { return }
+            liveActivities.start(session, on: connection)
+        }
+        connection.caughtUpHook = { [weak self] in
+            self?.liveActivities.retry()
+            self?.shareSessions()
+        }
+        connection.lateResult = { [weak self, weak connection] result in
+            guard let self, let connection else { return false }
+            return liveActivities.late(result, host: connection.id)
+        }
+        connection.needsYouChanged = { [weak self] in self?.shareSessions() }
+        connection.promptSentHere = { [weak self, weak connection] session in
+            guard let self, let connection else { return }
+            liveActivities.start(session, on: connection)
+        }
+        connection.sharedNotSent = { [weak self, id = connection.id] session, text in
+            guard let self else { return }
+            failedShares = SharedPaths.shares.entries.filter { $0.failure != nil }
+            Task { await self.notifier.tell(text, opening: OpenTarget(host: id, session: session)) }
+        }
+        connection.addressesAcked = { [weak self, weak connection] acks in
+            guard let self, let connection else { return }
+            push.acknowledged(host: connection.host.id, acks)
+        }
+        connection.outbox = notifier.outbox
+        connection.outboxSettled = { [weak self] entry, result in
+            guard let self else { return }
+            Task { await self.notifier.settled(entry, result) }
+        }
+        connection.approvalResolved = { [weak self, id = connection.id] session, n in
+            self?.notifier.resolved(host: id, session: session, n: n)
+        }
+        connection.foreground = { [weak self] in
+            guard let self else { return false }
+            return shown && !locked
+        }
+        let id = connection.id
+        connection.preferences = { (Settings.shared.prefsToSend(), Settings.shared.prefsSent(to: id)) }
+        connection.preferencesStored = { Settings.shared.setPrefsSent($0, to: id) }
+        return connection
+    }
+
+    @discardableResult
+    private func save() -> Bool {
+        store.save(hosts.map(\.host))
+    }
+
+    /// The device model identifier, such as `iPhone18,1`.
+    static var model: String {
+        var info = utsname()
+        uname(&info)
+        let machine = withUnsafeBytes(of: &info.machine) { raw in
+            String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self)
+        }
+        return machine.isEmpty ? UIDevice.current.model : machine
+    }
+}
+
+/// Time to finish some work after the app moves to the background; ended when the work is
+/// done or iOS runs out of time for it.
+@MainActor
+final class BackgroundTask {
+    private var id: UIBackgroundTaskIdentifier = .invalid
+
+    init(name: String) {
+        id = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
+            MainActor.assumeIsolated { self?.end() }
+        }
+    }
+
+    func end() {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
+    }
+}
+
+/// A session that a notification opens: from the verified record of an alert, or from a
+/// notification this app posted about one.
+struct OpenTarget: Equatable {
+    var host: String
+    var session: String
+    /// What the alert showed, to show until the Mac's own state is in.
+    var record: AlertRecord?
+
+    private static let key = "denrei-open"
+
+    var userInfo: [AnyHashable: Any] { [Self.key: ["host": host, "session": session]] }
+
+    init(host: String, session: String, record: AlertRecord? = nil) {
+        self.host = host
+        self.session = session
+        self.record = record
+    }
+
+    /// From a notification this app posted (local notifications only carry what it set).
+    init?(userInfo: [AnyHashable: Any]) {
+        guard let fields = userInfo[Self.key] as? [String: String], let host = fields["host"],
+              let session = fields["session"]
+        else { return nil }
+        self.init(host: host, session: session)
+    }
+}

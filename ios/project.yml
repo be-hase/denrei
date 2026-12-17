@@ -1,4 +1,4 @@
-name: RCA
+name: Denrei
 options:
   bundleIdPrefix: com.example
   deploymentTarget:
@@ -8,12 +8,12 @@ configFiles:
   Debug: Config/Debug.xcconfig
   Release: Config/Release.xcconfig
 packages:
-  RCAKit:
-    path: RCAKit
+  DenreiKit:
+    path: DenreiKit
 settings:
   base:
     # One version for the app and its extensions, which the App Store requires to match.
-    # ios/scripts/archive.sh sets the build number (RCA_BUILD_NUMBER) for every target at once.
+    # ios/scripts/archive.sh sets the build number (DENREI_BUILD_NUMBER) for every target at once.
     MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "1"
     SWIFT_VERSION: "6.0"
@@ -24,27 +24,27 @@ settings:
     LOCALIZATION_PREFERS_STRING_CATALOGS: YES
     SWIFT_EMIT_LOC_STRINGS: YES
 targets:
-  RCA:
+  Denrei:
     type: application
     platform: iOS
     sources:
-      - RCA/Sources
-      - RCA/Resources
+      - Denrei/Sources
+      - Denrei/Resources
       # The Live Activity's type and the intents its buttons run (the app runs them).
       - Shared
     dependencies:
-      - package: RCAKit
-      - target: RCANotificationService
-      - target: RCANotificationContent
-      - target: RCAWidgets
-      - target: RCAShare
+      - package: DenreiKit
+      - target: DenreiNotificationService
+      - target: DenreiNotificationContent
+      - target: DenreiWidgets
+      - target: DenreiShare
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: $(RCA_BUNDLE_PREFIX)
-        PRODUCT_NAME: RCA
+        PRODUCT_BUNDLE_IDENTIFIER: $(DENREI_BUNDLE_PREFIX)
+        PRODUCT_NAME: Denrei
         TARGETED_DEVICE_FAMILY: "1,2"
         GENERATE_INFOPLIST_FILE: YES
-        INFOPLIST_KEY_CFBundleDisplayName: rca
+        INFOPLIST_KEY_CFBundleDisplayName: denrei
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
@@ -53,139 +53,139 @@ targets:
         INFOPLIST_KEY_NSMicrophoneUsageDescription: "The microphone hears what you dictate. Speech is recognized on this device and never leaves it."
         INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: "Speech is recognized on this device, to write instructions by voice. Audio never leaves it."
         INFOPLIST_KEY_NSFaceIDUsageDescription: "Face ID unlocks the app and confirms approvals when you turn that on."
-        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "rca finds and connects to your Mac on the local network, such as your Wi-Fi or Personal Hotspot."
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "denrei finds and connects to your Mac on the local network, such as your Wi-Fi or Personal Hotspot."
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        CODE_SIGN_ENTITLEMENTS: RCA/RCA.entitlements
+        CODE_SIGN_ENTITLEMENTS: Denrei/Denrei.entitlements
       configs:
         Release:
           # The made-up Macs for screenshots.
           EXCLUDED_SOURCE_FILE_NAMES: Demo.swift
     info:
-      path: RCA/Info.plist
+      path: Denrei/Info.plist
       properties:
         # The service the Mac announces; iOS lets the app browse only for services listed here.
-        NSBonjourServices: [_rca._tcp]
+        NSBonjourServices: [_denrei._tcp]
         CFBundleURLTypes:
-          - CFBundleURLName: rca
-            CFBundleURLSchemes: [rca]
+          - CFBundleURLName: denrei
+            CFBundleURLSchemes: [denrei]
         # Quiet pushes: gateway challenges and sealed messages from the Mac.
         UIBackgroundModes: [remote-notification]
         NSSupportsLiveActivities: true
         # It has encryption of its own, beyond what iOS provides: sealed messages and the
-        # channel's, and the internet path's DTLS in rca-rtc (docs/spec/09-setup-and-operations.md#export-compliance).
+        # channel's, and the internet path's DTLS in denrei-rtc (docs/spec/09-setup-and-operations.md#export-compliance).
         ITSAppUsesNonExemptEncryption: true
         # Set by Config/Debug.xcconfig and Config/Release.xcconfig.
-        RCAPushEnvironment: $(RCA_PUSH_ENVIRONMENT)
-        RCAGatewayURL: $(RCA_GATEWAY_URL)
+        DenreiPushEnvironment: $(DENREI_PUSH_ENVIRONMENT)
+        DenreiGatewayURL: $(DENREI_GATEWAY_URL)
         # Shared with the extensions (Config/Base.xcconfig).
-        RCAAppGroup: $(RCA_APP_GROUP)
-        RCAKeychainGroup: $(RCA_KEYCHAIN_GROUP)
-        RCAWidgetGroup: $(RCA_WIDGET_GROUP)
-        RCAShareGroup: $(RCA_SHARE_GROUP)
+        DenreiAppGroup: $(DENREI_APP_GROUP)
+        DenreiKeychainGroup: $(DENREI_KEYCHAIN_GROUP)
+        DenreiWidgetGroup: $(DENREI_WIDGET_GROUP)
+        DenreiShareGroup: $(DENREI_SHARE_GROUP)
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
   # Opens and checks each alert, and builds the notification (docs/spec/08-notifications.md).
-  RCANotificationService:
+  DenreiNotificationService:
     type: app-extension
     platform: iOS
-    sources: [RCANotificationService]
+    sources: [DenreiNotificationService]
     dependencies:
-      - package: RCAKit
+      - package: DenreiKit
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: $(RCA_BUNDLE_PREFIX).NotificationService
-        PRODUCT_NAME: RCANotificationService
+        PRODUCT_BUNDLE_IDENTIFIER: $(DENREI_BUNDLE_PREFIX).NotificationService
+        PRODUCT_NAME: DenreiNotificationService
         TARGETED_DEVICE_FAMILY: "1,2"
-        CODE_SIGN_ENTITLEMENTS: RCANotificationService/RCANotificationService.entitlements
+        CODE_SIGN_ENTITLEMENTS: DenreiNotificationService/DenreiNotificationService.entitlements
         # Extensions run outside the app: the default isolation stays nonisolated.
         SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
     info:
-      path: RCANotificationService/Info.plist
+      path: DenreiNotificationService/Info.plist
       properties:
-        CFBundleDisplayName: rca
+        CFBundleDisplayName: denrei
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        RCAAppGroup: $(RCA_APP_GROUP)
-        RCAKeychainGroup: $(RCA_KEYCHAIN_GROUP)
+        DenreiAppGroup: $(DENREI_APP_GROUP)
+        DenreiKeychainGroup: $(DENREI_KEYCHAIN_GROUP)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.usernotifications.service
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService
   # The expanded approval: the full command or diff, and the actions it offers.
-  RCANotificationContent:
+  DenreiNotificationContent:
     type: app-extension
     platform: iOS
-    sources: [RCANotificationContent]
+    sources: [DenreiNotificationContent]
     dependencies:
-      - package: RCAKit
+      - package: DenreiKit
       # The code only adopts its protocol, so the linker wouldn't load it by itself, and
       # without it the extension's process stops as it starts.
       - sdk: UserNotificationsUI.framework
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: $(RCA_BUNDLE_PREFIX).NotificationContent
-        PRODUCT_NAME: RCANotificationContent
+        PRODUCT_BUNDLE_IDENTIFIER: $(DENREI_BUNDLE_PREFIX).NotificationContent
+        PRODUCT_NAME: DenreiNotificationContent
         TARGETED_DEVICE_FAMILY: "1,2"
-        CODE_SIGN_ENTITLEMENTS: RCANotificationContent/RCANotificationContent.entitlements
+        CODE_SIGN_ENTITLEMENTS: DenreiNotificationContent/DenreiNotificationContent.entitlements
     info:
-      path: RCANotificationContent/Info.plist
+      path: DenreiNotificationContent/Info.plist
       properties:
-        CFBundleDisplayName: rca
+        CFBundleDisplayName: denrei
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        RCAAppGroup: $(RCA_APP_GROUP)
+        DenreiAppGroup: $(DENREI_APP_GROUP)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.usernotifications.content-extension
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationViewController
           NSExtensionAttributes:
-            UNNotificationExtensionCategory: [RCA_APPROVAL, RCA_APPROVAL_OPEN]
+            UNNotificationExtensionCategory: [DENREI_APPROVAL, DENREI_APPROVAL_OPEN]
             UNNotificationExtensionInitialContentSizeRatio: 0.8
             UNNotificationExtensionDefaultContentHidden: true
             # The view scrolls: a long command or diff can be read in full before Allow.
             UNNotificationExtensionUserInteractionEnabled: true
   # Live Activities and the attention widget (docs/spec/08-notifications.md#live-activities).
-  RCAWidgets:
+  DenreiWidgets:
     type: app-extension
     platform: iOS
-    sources: [RCAWidgets, Shared]
+    sources: [DenreiWidgets, Shared]
     dependencies:
-      - package: RCAKit
+      - package: DenreiKit
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: $(RCA_BUNDLE_PREFIX).Widgets
-        PRODUCT_NAME: RCAWidgets
+        PRODUCT_BUNDLE_IDENTIFIER: $(DENREI_BUNDLE_PREFIX).Widgets
+        PRODUCT_NAME: DenreiWidgets
         TARGETED_DEVICE_FAMILY: "1,2"
-        CODE_SIGN_ENTITLEMENTS: RCAWidgets/RCAWidgets.entitlements
+        CODE_SIGN_ENTITLEMENTS: DenreiWidgets/DenreiWidgets.entitlements
     info:
-      path: RCAWidgets/Info.plist
+      path: DenreiWidgets/Info.plist
       properties:
-        CFBundleDisplayName: rca
+        CFBundleDisplayName: denrei
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         # Its own group only: no keys, hosts or notification data.
-        RCAWidgetGroup: $(RCA_WIDGET_GROUP)
+        DenreiWidgetGroup: $(DENREI_WIDGET_GROUP)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
   # Text, links and images shared to a session from other apps.
-  RCAShare:
+  DenreiShare:
     type: app-extension
     platform: iOS
-    sources: [RCAShare]
+    sources: [DenreiShare]
     dependencies:
-      - package: RCAKit
+      - package: DenreiKit
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: $(RCA_BUNDLE_PREFIX).Share
-        PRODUCT_NAME: RCAShare
+        PRODUCT_BUNDLE_IDENTIFIER: $(DENREI_BUNDLE_PREFIX).Share
+        PRODUCT_NAME: DenreiShare
         TARGETED_DEVICE_FAMILY: "1,2"
-        CODE_SIGN_ENTITLEMENTS: RCAShare/RCAShare.entitlements
+        CODE_SIGN_ENTITLEMENTS: DenreiShare/DenreiShare.entitlements
     info:
-      path: RCAShare/Info.plist
+      path: DenreiShare/Info.plist
       properties:
-        CFBundleDisplayName: rca
+        CFBundleDisplayName: denrei
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         # Its own group only: no keys, hosts or notification data.
-        RCAShareGroup: $(RCA_SHARE_GROUP)
+        DenreiShareGroup: $(DENREI_SHARE_GROUP)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.share-services
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
@@ -194,44 +194,44 @@ targets:
               NSExtensionActivationSupportsText: true
               NSExtensionActivationSupportsWebURLWithMaxCount: 1
               NSExtensionActivationSupportsImageWithMaxCount: 6
-  RCATests:
+  DenreiTests:
     type: bundle.unit-test
     platform: iOS
-    sources: [RCATests]
+    sources: [DenreiTests]
     dependencies:
-      - target: RCA
+      - target: Denrei
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: $(RCA_BUNDLE_PREFIX).tests
+        PRODUCT_BUNDLE_IDENTIFIER: $(DENREI_BUNDLE_PREFIX).tests
         GENERATE_INFOPLIST_FILE: YES
-        TEST_HOST: $(BUILT_PRODUCTS_DIR)/RCA.app/RCA
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/Denrei.app/Denrei
         BUNDLE_LOADER: $(TEST_HOST)
   # Screenshots and accessibility audits with made-up data, in the simulator.
-  RCAScreens:
+  DenreiScreens:
     type: bundle.ui-testing
     platform: iOS
-    sources: [RCAScreens]
+    sources: [DenreiScreens]
     dependencies:
-      - target: RCA
+      - target: Denrei
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: $(RCA_BUNDLE_PREFIX).screens
+        PRODUCT_BUNDLE_IDENTIFIER: $(DENREI_BUNDLE_PREFIX).screens
         GENERATE_INFOPLIST_FILE: YES
-        TEST_TARGET_NAME: RCA
+        TEST_TARGET_NAME: Denrei
         SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
 schemes:
-  RCA:
+  Denrei:
     build:
       targets:
-        RCA: all
+        Denrei: all
     test:
       # The tests read the English texts, whatever the simulator's language.
       language: en
       region: US
-      targets: [RCATests]
-  RCAScreens:
+      targets: [DenreiTests]
+  DenreiScreens:
     build:
       targets:
-        RCA: [test]
+        Denrei: [test]
     test:
-      targets: [RCAScreens]
+      targets: [DenreiScreens]

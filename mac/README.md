@@ -1,12 +1,12 @@
-# RCA for Mac
+# denrei for Mac
 
-The macOS menu bar app of rca ([ADR-0010](../docs/adr/0010-mac-app-runs-the-daemon.md)). It is thin: the Rust daemon does all the work, and the app
+The macOS menu bar app of denrei ([ADR-0010](../docs/adr/0010-mac-app-runs-the-daemon.md)). It is thin: the Rust daemon does all the work, and the app
 
-- bundles the `rca` binary in `Contents/Helpers/rca` and runs `rca daemon` as its child;
+- bundles the `denrei` binary in `Contents/Helpers/denrei` and runs `denrei daemon` as its child;
 - opens at login (`SMAppService`);
 - registers for remote notifications, and hands its APNs token and every push it receives to the daemon, one at a time and in order: after each start of the daemon the token goes first, and pushes that arrive while the daemon is down wait for it (up to 64, for at most 10 minutes; what is dropped is logged);
 - shows the daemon's status, pairing (a QR code and six words) and the paired devices;
-- installs the `rca` command-line tool as a link to the bundled binary. Only an existing link is replaced: a file or folder of the same name is left alone and the install is refused.
+- installs the `denrei` command-line tool as a link to the bundled binary. Only an existing link is replaced: a file or folder of the same name is left alone and the install is refused.
 
 It talks to the daemon over the local control socket, like the CLI ([01-architecture](../docs/spec/01-architecture.md#local-control-socket)), and holds no protocol logic.
 
@@ -14,14 +14,14 @@ It talks to the daemon over the local control socket, like the CLI ([01-architec
 
 | Path | Contents |
 | --- | --- |
-| `project.yml` | The XcodeGen spec of `RCAMac.xcodeproj` (generated, not committed) |
+| `project.yml` | The XcodeGen spec of `DenreiMac.xcodeproj` (generated, not committed) |
 | `Config/` | `Debug.xcconfig`, `Release.xcconfig`, `Base.xcconfig`; your own values go in `Local.xcconfig` |
-| `RCAMac/Sources/` | The app: SwiftUI `MenuBarExtra` and windows, an AppKit delegate for remote notifications |
-| `RCAMac/Resources/` | The app's string catalogs, English and Japanese, and its icon |
-| `design/` | The icon's source: `AppIcon.svg`, drawn at each size into `RCAMac/Resources/Assets.xcassets/AppIcon.appiconset` |
-| `RCAControl/` | A Swift package with the control socket client, its errors' catalog, and its tests |
-| `scripts/bundle-daemon.sh` | The build phase that copies `rca` into the app, checks its architectures and signs it |
-| `scripts/build-universal-daemon.sh` | Builds the universal `rca` that Release builds bundle |
+| `DenreiMac/Sources/` | The app: SwiftUI `MenuBarExtra` and windows, an AppKit delegate for remote notifications |
+| `DenreiMac/Resources/` | The app's string catalogs, English and Japanese, and its icon |
+| `design/` | The icon's source: `AppIcon.svg`, drawn at each size into `DenreiMac/Resources/Assets.xcassets/AppIcon.appiconset` |
+| `DenreiControl/` | A Swift package with the control socket client, its errors' catalog, and its tests |
+| `scripts/bundle-daemon.sh` | The build phase that copies `denrei` into the app, checks its architectures and signs it |
+| `scripts/build-universal-daemon.sh` | Builds the universal `denrei` that Release builds bundle |
 | `scripts/release.sh` | Builds, signs with Developer ID, notarizes and staples a release, or checks one locally without an account ([09-setup-and-operations](../docs/spec/09-setup-and-operations.md#releasing)) |
 
 ## Building
@@ -32,15 +32,15 @@ Xcode 26 and XcodeGen (`mise install` at the repository root provides XcodeGen a
 (cd daemon && cargo build --release)       # the binary the app bundles
 cd mac
 xcodegen generate
-xcodebuild -project RCAMac.xcodeproj -scheme RCAMac -derivedDataPath build/dd build   # Debug, signed to run locally
-open "build/dd/Build/Products/Debug/RCA for Mac.app"
+xcodebuild -project DenreiMac.xcodeproj -scheme DenreiMac -derivedDataPath build/dd build   # Debug, signed to run locally
+open "build/dd/Build/Products/Debug/denrei for Mac.app"
 ```
 
-The build phase copies `RCA_DAEMON_BINARY` into the app: by default `daemon/target/release/rca` in Debug builds, and `mac/build/daemon/rca` in Release builds (below). To bundle another binary, such as a debug build, set it on the command line or in `Config/Local.xcconfig`:
+The build phase copies `DENREI_DAEMON_BINARY` into the app: by default `daemon/target/release/denrei` in Debug builds, and `mac/build/daemon/denrei` in Release builds (below). To bundle another binary, such as a debug build, set it on the command line or in `Config/Local.xcconfig`:
 
 ```sh
-xcodebuild -project RCAMac.xcodeproj -scheme RCAMac -derivedDataPath build/dd build \
-  RCA_DAEMON_BINARY="$PWD/../daemon/target/debug/rca"
+xcodebuild -project DenreiMac.xcodeproj -scheme DenreiMac -derivedDataPath build/dd build \
+  DENREI_DAEMON_BINARY="$PWD/../daemon/target/debug/denrei"
 ```
 
 Without the binary, a Debug build warns and the app says it has no bundled daemon; a Release build fails.
@@ -50,11 +50,11 @@ The binary must contain every architecture the app is built for (`ARCHS`). A Deb
 ```sh
 rustup target add aarch64-apple-darwin x86_64-apple-darwin   # once
 mac/scripts/build-universal-daemon.sh                         # cargo builds both, lipo -create joins them
-xcodebuild -project mac/RCAMac.xcodeproj -scheme RCAMac -configuration Release \
-  -destination 'generic/platform=macOS' build                 # bundles mac/build/daemon/rca
+xcodebuild -project mac/DenreiMac.xcodeproj -scheme DenreiMac -configuration Release \
+  -destination 'generic/platform=macOS' build                 # bundles mac/build/daemon/denrei
 ```
 
-The script runs `cargo build --release -p rca --target <target>` for `aarch64-apple-darwin` and `x86_64-apple-darwin`, then `lipo -create` into `mac/build/daemon/rca`.
+The script runs `cargo build --release -p denrei --target <target>` for `aarch64-apple-darwin` and `x86_64-apple-darwin`, then `lipo -create` into `mac/build/daemon/denrei`.
 
 The app targets macOS 26. It has no Dock icon (`LSUIElement`).
 
@@ -63,29 +63,29 @@ The app targets macOS 26. It has no Dock icon (`LSUIElement`).
 The control socket client is tested against a fake daemon on a Unix socket:
 
 ```sh
-xcodebuild -project RCAMac.xcodeproj -scheme RCAMac -derivedDataPath build/dd -destination 'platform=macOS' test
-(cd RCAControl && swift test)                                       # the same, without Xcode
-(cd RCAControl && RCA_BIN="$PWD/../../daemon/target/debug/rca" swift test)   # also against a real daemon
+xcodebuild -project DenreiMac.xcodeproj -scheme DenreiMac -derivedDataPath build/dd -destination 'platform=macOS' test
+(cd DenreiControl && swift test)                                       # the same, without Xcode
+(cd DenreiControl && DENREI_BIN="$PWD/../../daemon/target/debug/denrei" swift test)   # also against a real daemon
 ```
 
-With `RCA_BIN`, a test starts that daemon in a temporary `RCA_HOME`, pairs `rca dev-client` through the client, and renames and revokes the device.
+With `DENREI_BIN`, a test starts that daemon in a temporary `DENREI_HOME`, pairs `denrei dev-client` through the client, and renames and revokes the device.
 
 ### Text
 
 The app is in English and Japanese, in the words of [GLOSSARY.md](../ios/GLOSSARY.md). Log text is English only. An error has both: its `description` is for the log, its `localizedDescription` for the screen. What the daemon says is shown in the app's language when the app knows it word for word (`DaemonText`), and as it came otherwise.
 
-After changing text, build, bring the catalogs up to date, and fill in the Japanese. The tests of RCAKit check that every string in the catalogs has its Japanese, and `--check` that the catalogs have every string of the build.
+After changing text, build, bring the catalogs up to date, and fill in the Japanese. The tests of DenreiKit check that every string in the catalogs has its Japanese, and `--check` that the catalogs have every string of the build.
 
 ```sh
-xcodebuild -project RCAMac.xcodeproj -scheme RCAMac -derivedDataPath build/dd build
+xcodebuild -project DenreiMac.xcodeproj -scheme DenreiMac -derivedDataPath build/dd build
 ../ios/scripts/sync-strings.sh --mac "$PWD/build/dd"          # --check --mac only compares
-(cd ../ios/RCAKit && swift test --filter LocalizationTests)
+(cd ../ios/DenreiKit && swift test --filter LocalizationTests)
 ```
 
 A Debug build can draw its menu's items (as a list), windows and questions with made-up data into PNG files. It shows nothing on the desktop, starts no daemon and exits when done. Release builds leave this out.
 
 ```sh
-RCA_DEMO_SCREENS="$PWD/build/screens" "build/dd/Build/Products/Debug/RCA for Mac.app/Contents/MacOS/RCA for Mac" \
+DENREI_DEMO_SCREENS="$PWD/build/screens" "build/dd/Build/Products/Debug/denrei for Mac.app/Contents/MacOS/denrei for Mac" \
   -AppleLanguages "(ja)" -AppleLocale ja_JP
 ```
 
@@ -93,26 +93,26 @@ RCA_DEMO_SCREENS="$PWD/build/screens" "build/dd/Build/Products/Debug/RCA for Mac
 
 The Debug configuration has no push entitlement, so it runs without an Apple Developer team, signed to run locally (`CODE_SIGN_IDENTITY = -`) or not signed at all (`CODE_SIGNING_ALLOWED=NO`). Everything works but push: registration fails, the app tells the daemon it has no token, and only the local path works.
 
-The app resolves the daemon's paths like the daemon does: `RCA_HOME` moves everything and `RCA_CONTROL_SOCK` moves the socket. Both reach the daemon it starts, so a build can be tried without touching the real setup (a socket path must be shorter than 104 bytes):
+The app resolves the daemon's paths like the daemon does: `DENREI_HOME` moves everything and `DENREI_CONTROL_SOCK` moves the socket. Both reach the daemon it starts, so a build can be tried without touching the real setup (a socket path must be shorter than 104 bytes):
 
 ```sh
-RCA_HOME="$(mktemp -d)" "build/dd/Build/Products/Debug/RCA for Mac.app/Contents/MacOS/RCA for Mac" \
-  -RCAAskedAboutLoginItem YES
+DENREI_HOME="$(mktemp -d)" "build/dd/Build/Products/Debug/denrei for Mac.app/Contents/MacOS/denrei for Mac" \
+  -DenreiAskedAboutLoginItem YES
 ```
 
-`-RCAAskedAboutLoginItem YES` skips the first start's question about opening at login. The app quits on SIGTERM or Ctrl-C as from its menu, stopping the daemon.
+`-DenreiAskedAboutLoginItem YES` skips the first start's question about opening at login. The app quits on SIGTERM or Ctrl-C as from its menu, stopping the daemon.
 
-If a daemon already answers on the socket, for example `rca daemon` in a terminal, the app uses it and its menu says "Using a daemon started elsewhere". When that daemon goes away, the app starts its own. A daemon the app left running (the app was killed) is stopped and replaced at the next start, even if it no longer answers. The app knows it by the PID and start time it recorded, and checks both again before every signal, so a daemon started through the installed `rca`, or a process that got the same PID, is never signalled.
+If a daemon already answers on the socket, for example `denrei daemon` in a terminal, the app uses it and its menu says "Using a daemon started elsewhere". When that daemon goes away, the app starts its own. A daemon the app left running (the app was killed) is stopped and replaced at the next start, even if it no longer answers. The app knows it by the PID and start time it recorded, and checks both again before every signal, so a daemon started through the installed `denrei`, or a process that got the same PID, is never signalled.
 
 ## Signing for push
 
 APNs delivers only to an app signed with the push entitlement (`com.apple.developer.aps-environment`) and a provisioning profile that grants it.
 
 1. Create an App ID for the Mac app with Push Notifications ([09-setup-and-operations](../docs/spec/09-setup-and-operations.md#apple-developer-setup-once)), and deploy a gateway for each APNs environment.
-2. Copy `Config/Local.xcconfig.example` to `Config/Local.xcconfig`, and set your bundle ID, team, signing identity and gateways. Set `RCA_DEBUG_ENTITLEMENTS = RCAMac/RCAMac.entitlements` to receive pushes in Debug builds too.
-3. Build. Debug builds use the APNs sandbox and `RCA_GATEWAY_URL_SANDBOX`; Release builds use production and `RCA_GATEWAY_URL_PRODUCTION`, and always carry the entitlement. The environment and gateway reach the app as the Info.plist keys `RCAPushEnvironment` and `RCAGatewayURL`, and the daemon in `push_token`.
+2. Copy `Config/Local.xcconfig.example` to `Config/Local.xcconfig`, and set your bundle ID, team, signing identity and gateways. Set `DENREI_DEBUG_ENTITLEMENTS = DenreiMac/DenreiMac.entitlements` to receive pushes in Debug builds too.
+3. Build. Debug builds use the APNs sandbox and `DENREI_GATEWAY_URL_SANDBOX`; Release builds use production and `DENREI_GATEWAY_URL_PRODUCTION`, and always carry the entitlement. The environment and gateway reach the app as the Info.plist keys `DenreiPushEnvironment` and `DenreiGatewayURL`, and the daemon in `push_token`.
 
-Release builds always carry the production entitlement, so they are signed with Developer ID and a Developer ID provisioning profile that includes push: create the profile for the Mac app's App ID, and name it in `Local.xcconfig` (the example shows the settings). Without that setup a Release build fails at signing; build it with `CODE_SIGNING_ALLOWED=NO` to check that it compiles. A release for others is then notarized (`xcrun notarytool submit`, then `xcrun stapler staple`). The build phase signs the bundled `rca` with the app's identity and the hardened runtime, before the app is signed.
+Release builds always carry the production entitlement, so they are signed with Developer ID and a Developer ID provisioning profile that includes push: create the profile for the Mac app's App ID, and name it in `Local.xcconfig` (the example shows the settings). Without that setup a Release build fails at signing; build it with `CODE_SIGNING_ALLOWED=NO` to check that it compiles. A release for others is then notarized (`xcrun notarytool submit`, then `xcrun stapler staple`). The build phase signs the bundled `denrei` with the app's identity and the hardened runtime, before the app is signed.
 
 The app never asks to show notifications: it receives pushes only to hand them to the daemon.
 
@@ -120,6 +120,6 @@ The app never asks to show notifications: it receives pushes only to hand them t
 
 | Path | What |
 | --- | --- |
-| `~/Library/Application Support/rca/control.sock` | The daemon's control socket |
-| `~/Library/Logs/rca/daemon.stderr.log` | The daemon's standard output and error, kept by the app (start-up failures, crashes). **Open Logs** opens this folder |
-| `~/.local/bin/rca` | The command-line tool, once installed: a link into the app |
+| `~/Library/Application Support/denrei/control.sock` | The daemon's control socket |
+| `~/Library/Logs/denrei/daemon.stderr.log` | The daemon's standard output and error, kept by the app (start-up failures, crashes). **Open Logs** opens this folder |
+| `~/.local/bin/denrei` | The command-line tool, once installed: a link into the app |

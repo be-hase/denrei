@@ -58,15 +58,15 @@ def plain(text):
 
 
 class Daemon:
-    """`rca daemon` with its own RCA_HOME and control socket under `work`. `config` is
-    appended to the config file that `rca init` writes. Port mapping is off: no test asks
+    """`denrei daemon` with its own DENREI_HOME and control socket under `work`. `config` is
+    appended to the config file that `denrei init` writes. Port mapping is off: no test asks
     this machine's router for anything."""
 
-    def __init__(self, rca, work, config=""):
-        self.rca = rca
+    def __init__(self, denrei, work, config=""):
+        self.denrei = denrei
         self.socket = os.path.join(work, "host.sock")
-        self.env = dict(os.environ, RCA_HOME=os.path.join(work, "host"), RCA_CONTROL_SOCK=self.socket,
-                        RCA_LOG="info", NO_COLOR="1", NO_PROXY="127.0.0.1,localhost")
+        self.env = dict(os.environ, DENREI_HOME=os.path.join(work, "host"), DENREI_CONTROL_SOCK=self.socket,
+                        DENREI_LOG="info", NO_COLOR="1", NO_PROXY="127.0.0.1,localhost")
         r = self.run(["init"])
         assert r.returncode == 0, r.stderr
         if "[transport]" in config:
@@ -77,7 +77,7 @@ class Daemon:
             f.write("\n" + config)
         self.log_path = os.path.join(work, "daemon.log")
         self.log = open(self.log_path, "w")
-        self.proc = subprocess.Popen([rca, "daemon"], env=self.env, stdout=self.log, stderr=self.log)
+        self.proc = subprocess.Popen([denrei, "daemon"], env=self.env, stdout=self.log, stderr=self.log)
         # Stopped again if anything (a signal included) ends the wait for it to start.
         try:
             self.addr = self._started()
@@ -97,7 +97,7 @@ class Daemon:
 
     def run(self, args, **kw):
         kw.setdefault("timeout", 60)
-        return subprocess.run([self.rca] + args, env=self.env, capture_output=True, text=True, **kw)
+        return subprocess.run([self.denrei] + args, env=self.env, capture_output=True, text=True, **kw)
 
     def log_text(self):
         with open(self.log_path) as f:
@@ -128,13 +128,13 @@ class Daemon:
         self.log.close()
 
 
-def pair_dev_client(rca, daemon, work, name):
-    """Pairs an `rca dev-client` device named `name` with `daemon`; returns its environment."""
-    env = dict(os.environ, RCA_HOME=os.path.join(work, f"dev-{name}"),
-               RCA_CONTROL_SOCK=os.path.join(work, f"dev-{name}.sock"))
-    p = spawn([rca, "pair"], daemon.env)
-    link = read_until(p, lambda l: l.startswith("rca://pair"), "the link").strip()
-    dev = spawn([rca, "dev-client", "--pair", link, "--addr", daemon.addr, "--name", name], env)
+def pair_dev_client(denrei, daemon, work, name):
+    """Pairs a `denrei dev-client` device named `name` with `daemon`; returns its environment."""
+    env = dict(os.environ, DENREI_HOME=os.path.join(work, f"dev-{name}"),
+               DENREI_CONTROL_SOCK=os.path.join(work, f"dev-{name}.sock"))
+    p = spawn([denrei, "pair"], daemon.env)
+    link = read_until(p, lambda l: l.startswith("denrei://pair"), "the link").strip()
+    dev = spawn([denrei, "dev-client", "--pair", link, "--addr", daemon.addr, "--name", name], env)
     read_until(p, lambda l: l.startswith("Words:"), "the words")
     read_until(dev, lambda l: l.startswith("    "), "the device words")
     p.stdin.write("y\n")

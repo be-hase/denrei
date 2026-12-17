@@ -3,14 +3,14 @@
 
 Runs a daemon whose gateway is a fake on this machine, which plays the push gateway and
 APNs: it checks every request as the gateway does and turns it into the APNs request the
-gateway would make, which the script compares in full. The device is `rca dev-client
+gateway would make, which the script compares in full. The device is `denrei dev-client
 --device`, which signs the addresses of made-up Live Activity tokens, as the app does for the
 tokens iOS gives it; their bindings come from the fake's `/v1/bind/child`, signed for with
 the device's key under an `ios` binding the fake issued it. Sessions are driven through
 their hooks, as Claude Code would.
 
     cargo build --manifest-path daemon/Cargo.toml
-    python3 scripts/liveactivity-e2e.py daemon/target/debug/rca
+    python3 scripts/liveactivity-e2e.py daemon/target/debug/denrei
 
 It checks that an activity's token gets the session's state at once, that a state change
 goes at once (needing you at priority 10) while a new tool waits for the 15-second
@@ -28,7 +28,7 @@ real_gateway.py). The device's `ios` binding then comes from a real challenge, a
 bindings and every push go through the Worker; the same comparisons are made on the APNs
 requests the Worker sends. It needs Node.js and `npm ci` in gateway/.
 
-Everything lives in a temporary directory; nothing touches your own rca setup. It takes
+Everything lives in a temporary directory; nothing touches your own denrei setup. It takes
 about a minute, most of it the coalescing wait.
 """
 
@@ -50,10 +50,10 @@ import urllib.request
 from e2e_support import (Daemon, Hook, b64, canonical_b64, hook, p256_public, p256_sign, p256_verify,
                          pair_dev_client, read_until, spawn, unb64)
 
-RCA = None  # the rca binary, set by the command line
+DENREI = None  # the denrei binary, set by the command line
 
 ENV = "sandbox"
-TOPIC = "com.example.rca"
+TOPIC = "com.example.denrei"
 BINDING_LIFETIME = 400 * 86_400
 # How long the daemon gets to push before its silence counts as not pushing.
 QUIET = 3
@@ -75,7 +75,7 @@ def lp(text):
 
 def child_message(parent_sig, app, token, t):
     """What the owner signs for a child binding (gateway/src/canonical.ts)."""
-    return b"rca-bind-child/1" + lp(parent_sig) + lp(app) + lp(token) + t.to_bytes(8, "big")
+    return b"denrei-bind-child/1" + lp(parent_sig) + lp(app) + lp(token) + t.to_bytes(8, "big")
 
 
 def unix_time(o, key, where):
@@ -203,14 +203,14 @@ class FakeGateway:
         if not self.known(binding):
             raise Refused(403, "unknown binding")
         bind = json.loads(unb64(binding["body"]))
-        if not p256_verify(bind["owner"], b"rca-push-address/1" + address["body"].encode(), address["sig"]):
+        if not p256_verify(bind["owner"], b"denrei-push-address/1" + address["body"].encode(), address["sig"]):
             raise Refused(403, "the address's signature does not check out")
         r = json.loads(unb64(request["body"]))
         if canonical_b64(r.get("id"), 16) is None:
             raise Refused(400, "request.id: not 16 bytes")
         if r["address_sig"] != address["sig"]:
             raise Refused(403, "the request names another address")
-        if not p256_verify(a["sender"], b"rca-push-request/1" + request["body"].encode(), request["sig"]):
+        if not p256_verify(a["sender"], b"denrei-push-request/1" + request["body"].encode(), request["sig"]):
             raise Refused(403, "the request's signature does not check out")
         now = int(time.time())
         unix_time(r, "expires", "request")
@@ -329,7 +329,7 @@ class RealGateway:
 
             def accepted(self, call):
                 if call.request[0] == "bind":
-                    fake.challenges[call.token] = call.payload["rca"]["bind"]
+                    fake.challenges[call.token] = call.payload["denrei"]["bind"]
                 else:
                     fake.inbox.append((call.request[1], call.token, apns_request(call)))
 
@@ -370,7 +370,7 @@ class RealGateway:
                 assert left > 0, "no challenge pushed"
                 self.lock.wait(left)
             ch = self.challenges.pop(token)
-        sig = p256_sign(secret, b"rca-bind-confirm/1" + unb64(ch["c"]))
+        sig = p256_sign(secret, b"denrei-bind-confirm/1" + unb64(ch["c"]))
         status, answer = self._post("/v1/bind/confirm", {"token": token, "app": "ios", "owner": owner,
                                                          "t": ch["t"], "c": ch["c"], "sig": sig})
         assert status == 200, answer
@@ -419,10 +419,10 @@ def content(agent="claude", state="idle", since=None, **more):
 
 
 class Client:
-    """`rca dev-client --device`, typed into."""
+    """`denrei dev-client --device`, typed into."""
 
     def __init__(self, daemon, env):
-        self.proc = spawn([RCA, "dev-client", "--device", "--addr", daemon.addr, "--history", "0"], env)
+        self.proc = spawn([DENREI, "dev-client", "--device", "--addr", daemon.addr, "--history", "0"], env)
         read_until(self.proc, lambda l: "/help for commands" in l, "the client")
 
     def say(self, line):
@@ -440,8 +440,8 @@ class Client:
 def rc_on(daemon, session):
     """rc on for a session, through its hooks; its Stop hook is left waiting."""
     ids = {"session_id": session, "prompt_id": "p0"}
-    hook(daemon, "UserPromptExpansion", {**ids, "command_name": "rca:on", "prompt": "/rca:on"})
-    hook(daemon, "UserPromptSubmit", {**ids, "prompt": "/rca:on"})
+    hook(daemon, "UserPromptExpansion", {**ids, "command_name": "denrei:on", "prompt": "/denrei:on"})
+    hook(daemon, "UserPromptSubmit", {**ids, "prompt": "/denrei:on"})
     stop = Hook(daemon, "Stop", {**ids, "last_assistant_message": "Remote control is on."})
     return stop
 
@@ -452,10 +452,10 @@ def main(work, real_gateway=False):
     client = None
     hooks = []
     try:
-        daemon = Daemon(RCA, work, config=f'[push]\ngateway = "{gateway.url}"\n')
+        daemon = Daemon(DENREI, work, config=f'[push]\ngateway = "{gateway.url}"\n')
         print(f"daemon listening on {daemon.addr}, gateway at {gateway.url}")
-        env = pair_dev_client(RCA, daemon, work, "e2e-phone")
-        with open(os.path.join(env["RCA_HOME"], "dev-device.json")) as f:
+        env = pair_dev_client(DENREI, daemon, work, "e2e-phone")
+        with open(os.path.join(env["DENREI_HOME"], "dev-device.json")) as f:
             identity = json.load(f)
         host_id = identity["host_id"]
         client = Client(daemon, env)
@@ -492,7 +492,7 @@ def main(work, real_gateway=False):
         # hook, without a UserPromptSubmit.)
         client.say("build it")
         delivered = stop.reply()
-        assert delivered["type"] == "deliver" and delivered["text"] == "[rca] build it", delivered
+        assert delivered["type"] == "deliver" and delivered["text"] == "[denrei] build it", delivered
         stop.ack(delivered["promptId"])
         out = stop.reply()
         assert out["type"] == "result" and out["output"]["decision"] == "block", out
@@ -588,7 +588,7 @@ def main(work, real_gateway=False):
             "timestamp": t, "event": "start",
             "content-state": content(state="needs_you", since=cs["since"], started=cs["started"], gen=cs["gen"]),
             "stale-date": t + 3600, "relevance-score": 100,
-            "attributes-type": "RCAActivityAttributes", "attributes": {"host": host_id, "ref": reference},
+            "attributes-type": "DenreiActivityAttributes", "attributes": {"host": host_id, "ref": reference},
             "alert": {"title": "Claude", "body": "A session needs you"}, "input-push-token": 1,
         }, apns
         client.say(f"/open {reference}")
@@ -653,10 +653,10 @@ def main(work, real_gateway=False):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="End-to-end check of Live Activity pushes through the gateway.")
-    parser.add_argument("rca", help="the rca binary")
+    parser.add_argument("denrei", help="the denrei binary")
     parser.add_argument("--real-gateway", action="store_true",
                         help="run the gateway Worker itself locally, with only APNs played by the script")
     args = parser.parse_args()
-    RCA = os.path.abspath(args.rca)
-    with tempfile.TemporaryDirectory(prefix="rca-liveactivity-e2e-") as work:
+    DENREI = os.path.abspath(args.denrei)
+    with tempfile.TemporaryDirectory(prefix="denrei-liveactivity-e2e-") as work:
         main(work, args.real_gateway)

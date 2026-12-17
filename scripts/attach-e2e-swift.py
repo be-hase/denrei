@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """End-to-end check of images from the Swift client.
 
-The same setup as attach-e2e.py (a daemon, and a Claude session played through `rca hook`),
-driven by `rca-swift-dev`, the Swift client of ios/RCAKit, instead of `rca dev-client`. The
+The same setup as attach-e2e.py (a daemon, and a Claude session played through `denrei hook`),
+driven by `denrei-swift-dev`, the Swift client of ios/DenreiKit, instead of `denrei dev-client`. The
 device prepares a photo as the app does (its location and other metadata dropped) and
 uploads it; the same photo again resumes the same upload. An upload cut off mid-chunk (the
 connection dropped) goes on from what the Mac has, on the next connection; one discarded
@@ -15,10 +15,10 @@ image the session reads reaches the device in tool.finished, and the device fetc
 Last, the device asks for the session's words for speech recognition.
 
     cargo build --manifest-path daemon/Cargo.toml
-    swift build --package-path ios/RCAKit
-    python3 scripts/attach-e2e-swift.py daemon/target/debug/rca ios/RCAKit/.build/debug/rca-swift-dev
+    swift build --package-path ios/DenreiKit
+    python3 scripts/attach-e2e-swift.py daemon/target/debug/denrei ios/DenreiKit/.build/debug/denrei-swift-dev
 
-No agent runs. Everything lives in a temporary directory; nothing touches your own rca,
+No agent runs. Everything lives in a temporary directory; nothing touches your own denrei,
 Claude or Codex setup.
 """
 
@@ -83,9 +83,9 @@ def noisy_png(path, width, height):
                 + chunk(b"IEND", b""))
 
 
-def pair(rca, daemon, swift, home, env):
-    p = spawn([rca, "pair"], daemon.env)
-    link = read_until(p, lambda l: l.startswith("rca://pair"), "the link").strip()
+def pair(denrei, daemon, swift, home, env):
+    p = spawn([denrei, "pair"], daemon.env)
+    link = read_until(p, lambda l: l.startswith("denrei://pair"), "the link").strip()
     dev = spawn([swift, "pair", link, "--addr", daemon.addr, "--dir", home, "--name", "swift"], env)
     read_until(p, lambda l: l.startswith("Words:"), "the words")
     read_until(dev, lambda l: l.startswith("Words:"), "the device words")
@@ -95,7 +95,7 @@ def pair(rca, daemon, swift, home, env):
 
 
 def main(work, swift):
-    rca = attach.RCA
+    denrei = attach.DENREI
     work = os.path.realpath(work)
     project = os.path.join(work, "project")
     os.makedirs(project)
@@ -117,7 +117,7 @@ def main(work, swift):
     with open(fake, "wb") as f:
         f.write(b"not an image at all")
 
-    daemon = Daemon(rca, work)
+    daemon = Daemon(denrei, work)
     client = None
     stop = None
     cut = None
@@ -125,13 +125,13 @@ def main(work, swift):
         print(f"daemon listening on {daemon.addr}")
         home = os.path.join(work, "swift")
         env = dict(os.environ, NO_PROXY="127.0.0.1,localhost")
-        pair(rca, daemon, swift, home, env)
+        pair(denrei, daemon, swift, home, env)
         print("paired")
 
         s = attach.Session(daemon, SESSION, project)
-        out = s.hook("UserPromptExpansion", command_name="rca:on", prompt="/rca:on", prompt_id="p0")
+        out = s.hook("UserPromptExpansion", command_name="denrei:on", prompt="/denrei:on", prompt_id="p0")
         assert "remote control is now ON" in json.dumps(out), out
-        s.hook("UserPromptSubmit", prompt="/rca:on", prompt_id="p0")
+        s.hook("UserPromptSubmit", prompt="/denrei:on", prompt_id="p0")
         stop = s.waiting("Stop", stop_hook_active=False, last_assistant_message="Remote control is on.")
 
         # The session's id, from a first look.
@@ -227,7 +227,7 @@ def main(work, swift):
         stop = None
         assert out["decision"] == "block", out
         head, block = out["reason"].split("\n\n", 1)
-        assert head == "[rca] what is in this photo?", out
+        assert head == "[denrei] what is in this photo?", out
         path = block.splitlines()[1].removeprefix("- ")
         assert os.path.basename(path).split(".")[0] == upload_id, out
         with open(path, "rb") as f:
@@ -289,9 +289,9 @@ def main(work, swift):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="End-to-end check of images from the Swift client.")
-    parser.add_argument("rca", help="the rca binary")
-    parser.add_argument("swift", help="the rca-swift-dev binary")
+    parser.add_argument("denrei", help="the denrei binary")
+    parser.add_argument("swift", help="the denrei-swift-dev binary")
     args = parser.parse_args()
-    attach.RCA = os.path.abspath(args.rca)
-    with tempfile.TemporaryDirectory(prefix="rca-e2e-") as work:
+    attach.DENREI = os.path.abspath(args.denrei)
+    with tempfile.TemporaryDirectory(prefix="denrei-e2e-") as work:
         main(work, os.path.abspath(args.swift))

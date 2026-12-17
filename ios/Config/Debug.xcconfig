@@ -1,8 +1,8 @@
 // Debug builds: the APNs sandbox and the sandbox gateway.
 
-RCA_PUSH_ENVIRONMENT = sandbox
-RCA_APS_ENVIRONMENT = development
+DENREI_PUSH_ENVIRONMENT = sandbox
+DENREI_APS_ENVIRONMENT = development
 
 #include "Base.xcconfig"
 
-RCA_GATEWAY_URL = $(RCA_GATEWAY_URL_SANDBOX)
+DENREI_GATEWAY_URL = $(DENREI_GATEWAY_URL_SANDBOX)

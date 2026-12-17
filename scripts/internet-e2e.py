@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
 """End-to-end check of the internet path on one machine, through a fake gateway.
 
-Runs a daemon and a device side, `rca dev-client --internet`, both on `rca-rtc` over the
+Runs a daemon and a device side, `denrei dev-client --internet`, both on `denrei-rtc` over the
 loopback interface. Only a build with the `e2e-unsignaled-classes` feature can use loopback
 candidates, so build one apart from the usual target directory:
 
     cargo build --manifest-path daemon/Cargo.toml --features e2e-unsignaled-classes --target-dir daemon/target/e2e
-    python3 scripts/internet-e2e.py daemon/target/e2e/debug/rca
+    python3 scripts/internet-e2e.py daemon/target/e2e/debug/denrei
 
-With `--swift <path>`, the device is `rca-swift-dev`, the Swift client of ios/RCAKit, on its
-own `rca-rtc` (the static library, with the same feature, in an xcframework of its own):
+With `--swift <path>`, the device is `denrei-swift-dev`, the Swift client of ios/DenreiKit, on its
+own `denrei-rtc` (the static library, with the same feature, in an xcframework of its own):
 
-    RCA_RTC_FEATURES=e2e-unsignaled-classes scripts/build-rtc-xcframework.sh ios/build/e2e/RcaRtc.xcframework
-    RCA_RTC_XCFRAMEWORK=../build/e2e/RcaRtc.xcframework swift build --package-path ios/RCAKit --scratch-path ios/RCAKit/.build-e2e
-    python3 scripts/internet-e2e.py daemon/target/e2e/debug/rca --swift ios/RCAKit/.build-e2e/debug/rca-swift-dev
+    DENREI_RTC_FEATURES=e2e-unsignaled-classes scripts/build-rtc-xcframework.sh ios/build/e2e/DenreiRtc.xcframework
+    DENREI_RTC_XCFRAMEWORK=../build/e2e/DenreiRtc.xcframework swift build --package-path ios/DenreiKit --scratch-path ios/DenreiKit/.build-e2e
+    python3 scripts/internet-e2e.py daemon/target/e2e/debug/denrei --swift ios/DenreiKit/.build-e2e/debug/denrei-swift-dev
 
 It binds its own APNs token at the fake gateway, so the daemon's answer reaches it as a push.
 With `--pair-over-internet` as well, it also pairs over the internet path (a `pair.offer` with
@@ -27,13 +27,13 @@ gateway checks).
 
 It pairs the device over the local path, then checks that the device's `rtc.offer`, sent
 through the gateway, gets an `rtc.answer` back the same way, that the data channel opens and
-carries the channel handshake to a `welcome`, and that the daemon's status and `rca doctor`
+carries the channel handshake to a `welcome`, and that the daemon's status and `denrei doctor`
 report the internet path's last attempt. It then moves a channel between the paths while
 events stream: from the internet path to the local one, and after a broken
 connection back to a new data channel, each time without a handshake, and checks that every
 event arrives once, in order.
 
-Everything lives in a temporary directory; nothing touches your own rca setup.
+Everything lives in a temporary directory; nothing touches your own denrei setup.
 """
 
 import argparse
@@ -53,20 +53,20 @@ sys.dont_write_bytecode = True  # no __pycache__ next to the scripts
 from e2e_support import Daemon, deadline, hook, read_until, spawn
 
 parser = argparse.ArgumentParser(description="End-to-end check of the internet path.")
-parser.add_argument("rca", help="an rca binary built with --features e2e-unsignaled-classes")
-parser.add_argument("--swift", metavar="PATH", help="use this rca-swift-dev as the device")
+parser.add_argument("denrei", help="a denrei binary built with --features e2e-unsignaled-classes")
+parser.add_argument("--swift", metavar="PATH", help="use this denrei-swift-dev as the device")
 parser.add_argument("--pair-over-internet", action="store_true",
                     help="with --swift: pair over the internet path too (the daemon must answer pair.offer)")
 ARGS = parser.parse_args()
-RCA = os.path.abspath(ARGS.rca)
+DENREI = os.path.abspath(ARGS.denrei)
 SWIFT = ARGS.swift and os.path.abspath(ARGS.swift)
 if ARGS.pair_over_internet and not SWIFT:
     parser.error("--pair-over-internet needs --swift")
-# rca-rtc on loopback, which only a test build allows.
+# denrei-rtc on loopback, which only a test build allows.
 RTC_CONFIG = json.dumps({"stun": [], "interfaces": ["lo0"], "e2e_allow_unsignaled_classes": True})
 
 ENV = "sandbox"
-TOPICS = {"mac": "com.example.rca.mac", "ios": "com.example.rca"}
+TOPICS = {"mac": "com.example.denrei.mac", "ios": "com.example.denrei"}
 
 
 def b64(data):
@@ -125,7 +125,7 @@ class FakeGateway:
 
     def bind(self, req):
         c, t = secrets.token_bytes(32), int(time.time())
-        payload = {"aps": {"content-available": 1}, "rca": {"v": 1, "bind": {"c": b64(c), "t": t}}}
+        payload = {"aps": {"content-available": 1}, "denrei": {"v": 1, "bind": {"c": b64(c), "t": t}}}
         return 202, {"ok": True}, lambda: self.apns(req["token"], payload)
 
     def confirm(self, req):
@@ -142,11 +142,11 @@ class FakeGateway:
         r = json.loads(unb64(req["request"]["body"]))
         aps = {"content-available": 1}
         if r.get("urgent") and binding["app"] == "mac":
-            aps = {"alert": {"title": "rca", "body": "A device is connecting"}, "content-available": 1}
+            aps = {"alert": {"title": "denrei", "body": "A device is connecting"}, "content-available": 1}
         elif r.get("urgent"):
-            aps = {"alert": {"title": "rca", "body": "Your Mac answered"}, "content-available": 1,
+            aps = {"alert": {"title": "denrei", "body": "Your Mac answered"}, "content-available": 1,
                    "mutable-content": 1}
-        payload = {"aps": aps, "rca": {"v": 1, "f": r["from"], "s": r["payload"]}}
+        payload = {"aps": aps, "denrei": {"v": 1, "f": r["from"], "s": r["payload"]}}
         return 200, {"ok": True}, lambda: self.apns(binding["token"], payload)
 
     def take(self, token, seconds):
@@ -201,7 +201,7 @@ def feed(proc, gateway, token):
 
 
 def confirm_pairing(pair, dev, prefix):
-    """Compares the words at both ends, then confirms at `rca pair`."""
+    """Compares the words at both ends, then confirms at `denrei pair`."""
     words_mac = read_until(pair, lambda l: l.startswith("Words:"), "the words").split(":", 1)[1].strip()
     words_dev = read_until(dev, lambda l: l.startswith(prefix), "the device words", seconds=40)
     words_dev = words_dev.split(":", 1)[1].strip() if prefix.startswith("Words") else words_dev.strip()
@@ -215,16 +215,16 @@ def confirm_pairing(pair, dev, prefix):
 def dev_client(work, daemon, gateway):
     # Paired over the local path while the Mac app has a binding, so the answer carries
     # the Mac app's address for the device.
-    dev_env = dict(os.environ, RCA_HOME=os.path.join(work, "dev"),
-                   RCA_CONTROL_SOCK=os.path.join(work, "dev.sock"), NO_PROXY="127.0.0.1,localhost")
-    pair = spawn([RCA, "pair"], daemon.env)
-    link = read_until(pair, lambda l: l.startswith("rca://pair"), "the link").strip()
-    dev = spawn([RCA, "dev-client", "--pair", link, "--addr", daemon.addr, "--name", "e2e-device"], dev_env)
+    dev_env = dict(os.environ, DENREI_HOME=os.path.join(work, "dev"),
+                   DENREI_CONTROL_SOCK=os.path.join(work, "dev.sock"), NO_PROXY="127.0.0.1,localhost")
+    pair = spawn([DENREI, "pair"], daemon.env)
+    link = read_until(pair, lambda l: l.startswith("denrei://pair"), "the link").strip()
+    dev = spawn([DENREI, "dev-client", "--pair", link, "--addr", daemon.addr, "--name", "e2e-device"], dev_env)
     confirm_pairing(pair, dev, "    ")
     print("paired over the local path")
 
     token = secrets.token_hex(32)
-    client = spawn([RCA, "dev-client", "--internet", "--token", token], dev_env)
+    client = spawn([DENREI, "dev-client", "--internet", "--token", token], dev_env)
     line = read_until(client, lambda l: l.startswith('{"push"'), "the offer")
     post(gateway.url, json.loads(line)["push"])
     print("the device's rtc.offer went through the gateway to the Mac app")
@@ -242,7 +242,7 @@ def switch_paths(daemon, gateway, dev_env, token):
     """A channel made on the internet path moves to the local path and back while events
     stream, without a handshake; every event arrives once, in order."""
     handshakes = daemon.log_text().count("device connected")
-    client = spawn([RCA, "dev-client", "--internet", "--token", token, "--switch", "--addr", daemon.addr],
+    client = spawn([DENREI, "dev-client", "--internet", "--token", token, "--switch", "--addr", daemon.addr],
                    dev_env)
     post(gateway.url, json.loads(read_until(client, lambda l: l.startswith('{"push"'), "the offer"))["push"])
     feed(client, gateway, token)
@@ -254,8 +254,8 @@ def move_mid_stream(daemon, gateway, client, handshakes, posts_offers):
     """Moves the channel of `client`, open on the internet path, to the local path and back
     while events stream. `posts_offers`: the client prints its offers for the script to post
     (the Swift client posts its own)."""
-    hook(daemon, "UserPromptExpansion", {"command_name": "rca:on", "prompt": "/rca:on", "prompt_id": "p0"})
-    hook(daemon, "UserPromptSubmit", {"prompt": "/rca:on", "prompt_id": "p0"})
+    hook(daemon, "UserPromptExpansion", {"command_name": "denrei:on", "prompt": "/denrei:on", "prompt_id": "p0"})
+    hook(daemon, "UserPromptSubmit", {"prompt": "/denrei:on", "prompt_id": "p0"})
     seqs, finished = [], []
 
     def tools(names):
@@ -314,15 +314,15 @@ def swift_device(work, daemon, gateway):
                   "--topic", TOPICS["ios"]], env)
     read_until(bind, lambda l: '"bind.requested"' in l, "the device's bind request")
     challenge = gateway.take(token, 10)
-    assert challenge and "bind" in challenge["rca"], challenge
+    assert challenge and "bind" in challenge["denrei"], challenge
     bind.stdin.write(json.dumps(challenge) + "\n")
     bind.stdin.flush()
     assert json.loads(read_until(bind, lambda l: l.startswith("{"), "the device's binding")).get("ok") is True
     assert bind.wait(timeout=10) == 0
     print("the device's token is bound")
 
-    pair = spawn([RCA, "pair"], daemon.env)
-    link = read_until(pair, lambda l: l.startswith("rca://pair"), "the link").strip()
+    pair = spawn([DENREI, "pair"], daemon.env)
+    link = read_until(pair, lambda l: l.startswith("denrei://pair"), "the link").strip()
     if ARGS.pair_over_internet:
         assert "pa=" in link, f"the link has no pairing address: {link}"
         dev = spawn([SWIFT, "pair", link, "--internet", "--gateway", gateway.url, "--rtc-config", RTC_CONFIG,
@@ -366,7 +366,7 @@ def main(work):
     try:
         config = (f'[push]\ngateway = "{gateway.url}"\n\n'
                   '[transport]\nstun = []\ne2e_allow_unsignaled_classes = true\n')
-        daemon = Daemon(RCA, work, config=config)
+        daemon = Daemon(DENREI, work, config=config)
         print(f"daemon listening on {daemon.addr}, gateway at {gateway.url}")
 
         def to_mac(payload):
@@ -398,7 +398,7 @@ def main(work):
         assert internet["last"]["result"] == "connected" and internet["last"]["mode"] == "device", internet
         doctor = daemon.run(["doctor"]).stdout
         assert "ok    internet path:" in doctor, doctor
-        print("the status and rca doctor report the attempt")
+        print("the status and denrei doctor report the attempt")
         print("internet e2e: ok")
     finally:
         gateway.close()
@@ -406,5 +406,5 @@ def main(work):
             daemon.stop()
 
 
-with tempfile.TemporaryDirectory(prefix="rca-net-") as work:
+with tempfile.TemporaryDirectory(prefix="denrei-net-") as work:
     main(work)

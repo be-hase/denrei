@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Checks that a release build of rca has no end-to-end switch: the `e2e-unsignaled-classes`
+# Checks that a release build of denrei has no end-to-end switch: the `e2e-unsignaled-classes`
 # feature, which lets the internet path use loopback and private candidates, must never be in
 # a binary that ships.
 #
-#   scripts/check-release-build.sh [path/to/rca ...]
+#   scripts/check-release-build.sh [path/to/denrei ...]
 #
-# Without arguments it builds `cargo build --release -p rca` and checks that binary. It also
+# Without arguments it builds `cargo build --release -p denrei` and checks that binary. It also
 # checks that the scripts that build what ships never turn the feature on. With
-# RCA_CHECK_E2E_BINARY set to a binary built with the feature, it first checks that the test
+# DENREI_CHECK_E2E_BINARY set to a binary built with the feature, it first checks that the test
 # would find the switch there, so a passing check means something. Each path must be a
 # readable Mach-O file (thin or universal) or a static library archive: anything else, or a
 # file it can't read through, fails the check.
@@ -54,14 +54,14 @@ has_switch() {
   return 1
 }
 
-if [[ -n "${RCA_CHECK_E2E_BINARY:-}" ]]; then
-  if ! has_switch "$RCA_CHECK_E2E_BINARY"; then
-    echo "the check finds no switch in $RCA_CHECK_E2E_BINARY, an e2e build: it checks nothing" >&2
+if [[ -n "${DENREI_CHECK_E2E_BINARY:-}" ]]; then
+  if ! has_switch "$DENREI_CHECK_E2E_BINARY"; then
+    echo "the check finds no switch in $DENREI_CHECK_E2E_BINARY, an e2e build: it checks nothing" >&2
     exit 1
   fi
 fi
 
-# The release build scripts build plain `-p rca` and rca-rtc, with no features.
+# The release build scripts build plain `-p denrei` and denrei-rtc, with no features.
 scripts=("$root"/mac/scripts/*.sh "$root"/ios/scripts/*.sh "$root"/scripts/build-rtc-xcframework.sh)
 for script in "${scripts[@]}"; do
   [[ -f "$script" && -r "$script" ]] || fail "$script: missing"
@@ -77,8 +77,8 @@ done
 bins=("$@")
 if [[ ${#bins[@]} -eq 0 ]]; then
   target_dir=${CARGO_TARGET_DIR:-"$root/daemon/target"}
-  cargo build --release -p rca --manifest-path "$root/daemon/Cargo.toml" --target-dir "$target_dir"
-  bins=("$target_dir/release/rca")
+  cargo build --release -p denrei --manifest-path "$root/daemon/Cargo.toml" --target-dir "$target_dir"
+  bins=("$target_dir/release/denrei")
 fi
 for bin in "${bins[@]}"; do
   if has_switch "$bin"; then

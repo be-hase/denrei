@@ -2,16 +2,16 @@
 // committed): copy Local.xcconfig.example and fill it in.
 
 // The Mac app's bundle ID. It is also the APNs topic the daemon binds.
-RCA_MAC_BUNDLE_ID = com.example.rca.mac
+DENREI_MAC_BUNDLE_ID = com.example.denrei.mac
 
 // The push gateways, one per APNs environment (docs/spec/09-setup-and-operations.md).
 // ("$()" keeps "//" from starting a comment.)
-RCA_GATEWAY_URL_SANDBOX = https:/$()/gateway-sandbox.example.invalid
-RCA_GATEWAY_URL_PRODUCTION = https:/$()/gateway.example.invalid
+DENREI_GATEWAY_URL_SANDBOX = https:/$()/gateway-sandbox.example.invalid
+DENREI_GATEWAY_URL_PRODUCTION = https:/$()/gateway.example.invalid
 
-// The rca binary bundled into Contents/Helpers; the configurations choose the default
-// (Debug: daemon/target/release/rca, Release: the universal build in build/daemon/rca).
-RCA_DAEMON_BINARY = $(RCA_DAEMON_BINARY_DEFAULT)
+// The denrei binary bundled into Contents/Helpers; the configurations choose the default
+// (Debug: daemon/target/release/denrei, Release: the universal build in build/daemon/denrei).
+DENREI_DAEMON_BINARY = $(DENREI_DAEMON_BINARY_DEFAULT)
 
 // Signing. Without a team the app is signed to run locally, which runs everything but push.
 DEVELOPMENT_TEAM =

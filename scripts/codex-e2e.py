@@ -2,16 +2,16 @@
 """End-to-end check of the Codex plugin against a real `codex exec`.
 
 Installs the plugin from this repository into a temporary CODEX_HOME, trusts its hooks, runs
-a daemon, and starts `codex exec '$rca:on'` in a temporary project with the workspace-write
+a daemon, and starts `codex exec '$denrei:on'` in a temporary project with the workspace-write
 sandbox. A development client on the daemon's control socket then sends an instruction,
 which reaches Codex through the waiting Stop hook, watches the apply_patch it causes, and
 turns rc off, which ends the run.
 
 This calls the model (a few requests, on your Codex account), so it runs only with
-RCA_CODEX_E2E=1:
+DENREI_CODEX_E2E=1:
 
     cargo build --manifest-path daemon/Cargo.toml
-    RCA_CODEX_E2E=1 python3 scripts/codex-e2e.py daemon/target/debug/rca
+    DENREI_CODEX_E2E=1 python3 scripts/codex-e2e.py daemon/target/debug/denrei
 
 Your own Codex setup is untouched: only the login (auth.json) is copied from CODEX_HOME, or
 ~/.codex, into the temporary one, and deleted again as soon as Codex exits. Codex runs with an
@@ -32,10 +32,10 @@ sys.dont_write_bytecode = True  # no __pycache__ next to the scripts
 from e2e_support import Daemon, deadline, read_until, spawn
 
 parser = argparse.ArgumentParser(description="End-to-end check of the Codex plugin.")
-parser.add_argument("rca", help="the rca binary")
+parser.add_argument("denrei", help="the denrei binary")
 parser.add_argument("--codex", default="codex", help="the codex binary")
 ARGS = parser.parse_args()
-RCA = os.path.abspath(ARGS.rca)
+DENREI = os.path.abspath(ARGS.denrei)
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 INSTRUCTION = ("Create a file named hello.txt containing the line hi, using apply_patch. "
                "Then reply with the single word done.")
@@ -76,7 +76,7 @@ def app_server(env, calls):
 
     try:
         with deadline(60, "codex app-server", proc):
-            call(0, "initialize", {"clientInfo": {"name": "rca-e2e", "version": "0"}, "capabilities": None})
+            call(0, "initialize", {"clientInfo": {"name": "denrei-e2e", "version": "0"}, "capabilities": None})
             send({"jsonrpc": "2.0", "method": "initialized"})
             return [call(i, m, p) for i, (m, p) in enumerate(calls, 1)]
     finally:
@@ -95,13 +95,13 @@ def setup_codex(home, project):
     with open(os.path.join(home, "config.toml"), "w") as f:
         f.write('approval_policy = "on-request"\nsandbox_mode = "workspace-write"\n')
     env = codex_env(home)
-    for args in (["plugin", "marketplace", "add", REPO], ["plugin", "add", "rca@rca"]):
+    for args in (["plugin", "marketplace", "add", REPO], ["plugin", "add", "denrei@denrei"]):
         r = subprocess.run([ARGS.codex] + args, env=env, capture_output=True, text=True,
                            stdin=subprocess.DEVNULL, timeout=120)
         assert r.returncode == 0, (args, r.stdout, r.stderr)
     # What a person does with /hooks: trust the plugin's hooks as they are.
     listed = app_server(env, [("hooks/list", {"cwds": [project]})])[0]
-    hooks = [h for h in listed["data"][0]["hooks"] if (h.get("pluginId") or "").startswith("rca@")]
+    hooks = [h for h in listed["data"][0]["hooks"] if (h.get("pluginId") or "").startswith("denrei@")]
     assert hooks, listed
     state = {h["key"]: {"trusted_hash": h["currentHash"]} for h in hooks}
     edit = {"keyPath": "hooks.state", "value": state, "mergeStrategy": "upsert"}
@@ -131,15 +131,15 @@ def main(work):
     daemon = client = codex = None
     try:
         setup_codex(home, project)
-        daemon = Daemon(RCA, work)
-        client = spawn([RCA, "dev-client", "--raw", "--history", "0"], daemon.env)
+        daemon = Daemon(DENREI, work)
+        client = spawn([DENREI, "dev-client", "--raw", "--history", "0"], daemon.env)
         # Connected before Codex starts, so the session's events reach it live.
         read_until(client, lambda l: l.startswith("connected to"), "the client to connect", 30)
-        env = codex_env(home, RCA_BIN=RCA, RCA_HOME=daemon.env["RCA_HOME"],
-                        RCA_CONTROL_SOCK=daemon.socket)
+        env = codex_env(home, DENREI_BIN=DENREI, DENREI_HOME=daemon.env["DENREI_HOME"],
+                        DENREI_CONTROL_SOCK=daemon.socket)
         log = open(os.path.join(work, "codex.log"), "w")
         codex = subprocess.Popen(
-            [ARGS.codex, "exec", "--skip-git-repo-check", "-s", "workspace-write", "-C", project, "$rca:on"],
+            [ARGS.codex, "exec", "--skip-git-repo-check", "-s", "workspace-write", "-C", project, "$denrei:on"],
             env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
 
         ev = events(client, lambda e: e.get("kind") == "session.connected", "rc on")
@@ -193,8 +193,8 @@ def main(work):
 
 
 if __name__ == "__main__":
-    if os.environ.get("RCA_CODEX_E2E") != "1":
-        print("skipped: set RCA_CODEX_E2E=1 to run it (it calls the model)")
+    if os.environ.get("DENREI_CODEX_E2E") != "1":
+        print("skipped: set DENREI_CODEX_E2E=1 to run it (it calls the model)")
         sys.exit(0)
     # A termination unwinds like an error, so the temporary directory (with the login copy)
     # is removed.
@@ -202,6 +202,6 @@ if __name__ == "__main__":
         raise SystemExit(f"stopped by signal {signum}")
     for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(sig, stop)
-    with tempfile.TemporaryDirectory(prefix="rca-codex-e2e-") as work:
+    with tempfile.TemporaryDirectory(prefix="denrei-codex-e2e-") as work:
         main(work)
     print("ok")

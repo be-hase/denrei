@@ -8,9 +8,9 @@
 # after building the app for the simulator (with --mac, the Mac app), Debug, into that
 # directory:
 #
-#   xcodebuild build -project ios/RCA.xcodeproj -scheme RCA -destination 'generic/platform=iOS Simulator' \
+#   xcodebuild build -project ios/Denrei.xcodeproj -scheme Denrei -destination 'generic/platform=iOS Simulator' \
 #     -derivedDataPath <derived data directory>
-#   xcodebuild build -project mac/RCAMac.xcodeproj -scheme RCAMac -derivedDataPath <derived data directory>
+#   xcodebuild build -project mac/DenreiMac.xcodeproj -scheme DenreiMac -derivedDataPath <derived data directory>
 #
 # --check changes nothing, and fails if a catalog is out of date.
 set -euo pipefail
@@ -28,22 +28,22 @@ while [[ "${1:-}" == --* ]]; do
 done
 [[ $# -eq 1 && -d "$1" ]] || { echo "usage: $0 [--check] [--mac] <derived data directory>" >&2; exit 2; }
 products="$1/Build/Intermediates.noindex"
-scratch=$(mktemp -d "${TMPDIR:-/tmp}/rca-strings.XXXXXX")
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/denrei-strings.XXXXXX")
 trap 'rm -rf "${scratch:?}"' EXIT
 
 # Each target's build directory, and its catalog.
 catalogs=(
-  "RCA.build/Debug-iphonesimulator/RCA.build|RCA/Resources/Localizable.xcstrings"
-  "RCA.build/Debug-iphonesimulator/RCAWidgets.build|RCAWidgets/Localizable.xcstrings"
-  "RCA.build/Debug-iphonesimulator/RCAShare.build|RCAShare/Localizable.xcstrings"
-  "RCA.build/Debug-iphonesimulator/RCANotificationContent.build|RCANotificationContent/Localizable.xcstrings"
-  "RCA.build/Debug-iphonesimulator/RCANotificationService.build|RCANotificationService/Localizable.xcstrings"
-  "RCAKit.build/Debug-iphonesimulator/RCAKit.build|RCAKit/Sources/RCAKit/Localizable.xcstrings"
+  "Denrei.build/Debug-iphonesimulator/Denrei.build|Denrei/Resources/Localizable.xcstrings"
+  "Denrei.build/Debug-iphonesimulator/DenreiWidgets.build|DenreiWidgets/Localizable.xcstrings"
+  "Denrei.build/Debug-iphonesimulator/DenreiShare.build|DenreiShare/Localizable.xcstrings"
+  "Denrei.build/Debug-iphonesimulator/DenreiNotificationContent.build|DenreiNotificationContent/Localizable.xcstrings"
+  "Denrei.build/Debug-iphonesimulator/DenreiNotificationService.build|DenreiNotificationService/Localizable.xcstrings"
+  "DenreiKit.build/Debug-iphonesimulator/DenreiKit.build|DenreiKit/Sources/DenreiKit/Localizable.xcstrings"
 )
 if [[ $app == mac ]]; then
   catalogs=(
-    "RCAMac.build/Debug/RCAMac.build|RCAMac/Resources/Localizable.xcstrings"
-    "RCAControl.build/Debug/RCAControl.build|RCAControl/Sources/RCAControl/Localizable.xcstrings"
+    "DenreiMac.build/Debug/DenreiMac.build|DenreiMac/Resources/Localizable.xcstrings"
+    "DenreiControl.build/Debug/DenreiControl.build|DenreiControl/Sources/DenreiControl/Localizable.xcstrings"
   )
 fi
 # This Mac's architecture: a Debug build always has it.

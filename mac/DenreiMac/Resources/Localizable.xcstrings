@@ -1,0 +1,1070 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "%@ (%@)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ (%2$@)"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@（%2$@）"
+          }
+        }
+      }
+    },
+    "%@ isn't on your shell's PATH. To run denrei in a terminal, add this line to your shell profile (for example ~/.zprofile):\n\nexport PATH=\"%@:$PATH\"" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ isn't on your shell's PATH. To run denrei in a terminal, add this line to your shell profile (for example ~/.zprofile):\n\nexport PATH=\"%2$@:$PATH\""
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@はシェルのPATHに含まれていません。ターミナルでdenreiを実行するには、シェルの設定ファイル（~/.zprofileなど）に次の行を追加してください：\n\nexport PATH=\"%2$@:$PATH\""
+          }
+        }
+      }
+    },
+    "%@/denrei links to the denrei inside this app." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@/denreiは、このアプリに含まれるdenreiへのリンクです。"
+          }
+        }
+      }
+    },
+    "%lld" : {
+      "shouldTranslate" : false
+    },
+    "A daemon left over from an earlier run (pid %@) doesn't stop" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "以前に起動したデーモン（pid %@）が停止しません"
+          }
+        }
+      }
+    },
+    "A pairing is open" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ペアリングの待ち受け中"
+          }
+        }
+      }
+    },
+    "Added" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "追加日時"
+          }
+        }
+      }
+    },
+    "Adding the device…" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デバイスを追加中…"
+          }
+        }
+      }
+    },
+    "Allow denrei for Mac in System Settings" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "システム設定でdenrei for Macを許可してください"
+          }
+        }
+      }
+    },
+    "Build the daemon and then the app again; see mac/README.md." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デーモンをビルドしてから、アプリをもう一度ビルドしてください。詳しくはmac/README.mdを参照してください。"
+          }
+        }
+      }
+    },
+    "Cancel" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "キャンセル"
+          }
+        }
+      }
+    },
+    "Cancelling…" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "キャンセル中…"
+          }
+        }
+      }
+    },
+    "Cannot run denrei init" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denrei initを実行できません"
+          }
+        }
+      }
+    },
+    "Cannot start the daemon: %@" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デーモンを起動できません：%@"
+          }
+        }
+      }
+    },
+    "Choose Another Folder…" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "別のフォルダを選択…"
+          }
+        }
+      }
+    },
+    "Choose a folder on your PATH for denrei." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denreiを置く、PATHに含まれるフォルダを選択してください。"
+          }
+        }
+      }
+    },
+    "Compare the words" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "単語の確認"
+          }
+        }
+      }
+    },
+    "Confirm" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "確認"
+          }
+        }
+      }
+    },
+    "Copy" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "コピー"
+          }
+        }
+      }
+    },
+    "Devices" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デバイス"
+          }
+        }
+      }
+    },
+    "Devices…" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デバイス…"
+          }
+        }
+      }
+    },
+    "Do the same six words show on the device? Confirm only if they all match." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デバイスにも同じ6つの単語が表示されていますか？すべて一致している場合だけ「確認」を押してください。"
+          }
+        }
+      }
+    },
+    "Done" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "完了"
+          }
+        }
+      }
+    },
+    "In the app on your iPhone or iPad, choose Pair a Mac and scan the code." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iPhoneまたはiPadのアプリで「Macとペアリング」を選び、コードを読み取ってください。"
+          }
+        }
+      }
+    },
+    "Install" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "インストール"
+          }
+        }
+      }
+    },
+    "Install Command Line Tool…" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "コマンドラインツールをインストール…"
+          }
+        }
+      }
+    },
+    "Install Here" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ここにインストール"
+          }
+        }
+      }
+    },
+    "Install the denrei command-line tool?" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denreiコマンドラインツールをインストールしますか？"
+          }
+        }
+      }
+    },
+    "It is disconnected at once and can't connect again. To use it again, pair it again." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "すぐに接続が解除され、再接続できなくなります。もう一度使うには、ペアリングし直してください。"
+          }
+        }
+      }
+    },
+    "Last Seen" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "最終接続"
+          }
+        }
+      }
+    },
+    "Later" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "あとで"
+          }
+        }
+      }
+    },
+    "Local network: off" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ローカルネットワーク：オフ"
+          }
+        }
+      }
+    },
+    "Local network: on" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ローカルネットワーク：オン"
+          }
+        }
+      }
+    },
+    "Local network: on (port %@)" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ローカルネットワーク：オン（ポート%@）"
+          }
+        }
+      }
+    },
+    "Model" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "機種"
+          }
+        }
+      }
+    },
+    "Name" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "名前"
+          }
+        }
+      }
+    },
+    "Never connected" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "接続履歴なし"
+          }
+        }
+      }
+    },
+    "No Paired Devices" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ペアリング済みのデバイスなし"
+          }
+        }
+      }
+    },
+    "No answer: %@" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "応答なし：%@"
+          }
+        }
+      }
+    },
+    "No paired devices" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ペアリング済みのデバイスなし"
+          }
+        }
+      }
+    },
+    "Not Now" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "今はしない"
+          }
+        }
+      }
+    },
+    "Not paired" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ペアリングできませんでした"
+          }
+        }
+      }
+    },
+    "Open Logs" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ログを開く"
+          }
+        }
+      }
+    },
+    "Open System Settings" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "システム設定を開く"
+          }
+        }
+      }
+    },
+    "Open at Login" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ログイン時に開く"
+          }
+        }
+      }
+    },
+    "Open at Login couldn't be changed" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「ログイン時に開く」を変更できませんでした"
+          }
+        }
+      }
+    },
+    "Open denrei for Mac at login?" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ログイン時にdenrei for Macを開きますか？"
+          }
+        }
+      }
+    },
+    "Opening a pairing…" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ペアリングを準備中…"
+          }
+        }
+      }
+    },
+    "Or open this link on the device:" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "または、デバイスでこのリンクを開いてください："
+          }
+        }
+      }
+    },
+    "Pair Another" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "別のデバイスとペアリング"
+          }
+        }
+      }
+    },
+    "Pair a Device" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デバイスとペアリング"
+          }
+        }
+      }
+    },
+    "Pair a Device…" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デバイスとペアリング…"
+          }
+        }
+      }
+    },
+    "Pair your iPhone or iPad to control your sessions from it." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iPhoneまたはiPadとペアリングすると、そこからセッションを操作できます。"
+          }
+        }
+      }
+    },
+    "Paired" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ペアリングしました"
+          }
+        }
+      }
+    },
+    "Paired devices: %lld" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ペアリング済みのデバイス：%lld台"
+          }
+        }
+      }
+    },
+    "Pairing QR code" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ペアリング用QRコード"
+          }
+        }
+      }
+    },
+    "Push: %@" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "プッシュ通知：%@"
+          }
+        }
+      }
+    },
+    "Push: failed (%@)" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "プッシュ通知：失敗（%@）"
+          }
+        }
+      }
+    },
+    "Push: not set up" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "プッシュ通知：未設定"
+          }
+        }
+      }
+    },
+    "Push: not supported by this daemon yet" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "プッシュ通知：このデーモンは未対応"
+          }
+        }
+      }
+    },
+    "Push: ready" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "プッシュ通知：準備完了"
+          }
+        }
+      }
+    },
+    "Push: ready (until %@)" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "プッシュ通知：準備完了（%@まで）"
+          }
+        }
+      }
+    },
+    "Push: registered" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "プッシュ通知：登録済み"
+          }
+        }
+      }
+    },
+    "Push: registering…" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "プッシュ通知：登録中…"
+          }
+        }
+      }
+    },
+    "Push: setting up…" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "プッシュ通知：設定中…"
+          }
+        }
+      }
+    },
+    "Push: unavailable in this build (local network only)" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "プッシュ通知：このビルドでは利用不可（ローカルネットワークのみ）"
+          }
+        }
+      }
+    },
+    "Quit denrei for Mac" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denrei for Macを終了"
+          }
+        }
+      }
+    },
+    "Refresh" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "更新"
+          }
+        }
+      }
+    },
+    "Rename" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "名前を変更"
+          }
+        }
+      }
+    },
+    "Rename %@" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@の名前を変更"
+          }
+        }
+      }
+    },
+    "Rename…" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "名前を変更…"
+          }
+        }
+      }
+    },
+    "Revoke" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "登録解除"
+          }
+        }
+      }
+    },
+    "Revoke %@?" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@を登録解除しますか？"
+          }
+        }
+      }
+    },
+    "Revoke…" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "登録解除…"
+          }
+        }
+      }
+    },
+    "Scan this with the denrei app" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denreiアプリで読み取ってください"
+          }
+        }
+      }
+    },
+    "Sessions rc on" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リモートコントロールがオンのセッション"
+          }
+        }
+      }
+    },
+    "Starting the daemon…" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デーモンを起動中…"
+          }
+        }
+      }
+    },
+    "The QR code couldn't be made. Use the link below." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "QRコードを作成できませんでした。下のリンクを使ってください。"
+          }
+        }
+      }
+    },
+    "The code expired." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "コードの有効期限が切れました。"
+          }
+        }
+      }
+    },
+    "The daemon (pid %@) didn't answer within 20 seconds, and doesn't stop" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デーモン（pid %@）が20秒以内に応答せず、停止もしません"
+          }
+        }
+      }
+    },
+    "The daemon ended the pairing." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デーモンがペアリングを終了しました。"
+          }
+        }
+      }
+    },
+    "The daemon is stopped" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デーモンは停止しています"
+          }
+        }
+      }
+    },
+    "The daemon keeps stopping: %@" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デーモンが繰り返し停止しています：%@"
+          }
+        }
+      }
+    },
+    "The daemon stopped (%@); restarting…" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デーモンが停止したため再起動中…（%@）"
+          }
+        }
+      }
+    },
+    "The plugins look for denrei on PATH and in the usual install directories, such as ~/.local/bin and /opt/homebrew/bin." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "プラグインは、PATHと、~/.local/binや/opt/homebrew/binなどの一般的なインストール先でdenreiを探します。"
+          }
+        }
+      }
+    },
+    "There is already %@ named denrei in %@, and it isn't a link. denrei for Mac leaves it alone: move or rename it, then try again, or choose another folder." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "There is already %1$@ named denrei in %2$@, and it isn't a link. denrei for Mac leaves it alone: move or rename it, then try again, or choose another folder."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%2$@にはすでにdenreiという名前の%1$@があり、リンクではないため、そのまま残します。移動するか名前を変更してからやり直すか、別のフォルダを選択してください。"
+          }
+        }
+      }
+    },
+    "This build has no bundled daemon" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このビルドにはデーモンが含まれていません"
+          }
+        }
+      }
+    },
+    "This build has no bundled denrei" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このビルドにはdenreiが含まれていません"
+          }
+        }
+      }
+    },
+    "Try Again" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "再試行"
+          }
+        }
+      }
+    },
+    "Using a daemon started elsewhere" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "別に起動されたデーモンを使用中"
+          }
+        }
+      }
+    },
+    "Valid for %@" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "有効期限まで%@"
+          }
+        }
+      }
+    },
+    "and %lld more" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ほか%lld件"
+          }
+        }
+      }
+    },
+    "denrei %@ is running" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denrei %@を実行中"
+          }
+        }
+      }
+    },
+    "denrei couldn't be installed" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denreiをインストールできませんでした"
+          }
+        }
+      }
+    },
+    "denrei for Mac" : {
+      "shouldTranslate" : false
+    },
+    "denrei for Mac links denrei into %@. The agents' plugins and your terminal use it." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@にdenreiへのリンクを作成します。エージェントのプラグインとターミナルから使われます。"
+          }
+        }
+      }
+    },
+    "denrei for Mac runs the denrei daemon. Your iPhone and iPad can reach this Mac only while it runs. You can change this later in its menu." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denrei for Macはdenreiのデーモンを実行します。iPhoneやiPadからこのMacに接続できるのは、実行中の間だけです。この設定は、あとからメニューで変更できます。"
+          }
+        }
+      }
+    },
+    "denrei init (pid %@) doesn't stop" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denrei init（pid %@）が停止しません"
+          }
+        }
+      }
+    },
+    "denrei init didn't finish within 30 seconds" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denrei initが30秒以内に完了しませんでした"
+          }
+        }
+      }
+    },
+    "denrei init failed" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denrei initに失敗しました"
+          }
+        }
+      }
+    },
+    "denrei is installed" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denreiをインストールしました"
+          }
+        }
+      }
+    },
+    "denrei is running" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denreiを実行中"
+          }
+        }
+      }
+    },
+    "exited with status %@" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ステータス%@で終了"
+          }
+        }
+      }
+    },
+    "it didn't answer within 20 seconds" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "20秒以内に応答しませんでした"
+          }
+        }
+      }
+    },
+    "macOS asks you to allow denrei for Mac to open at login, in General > Login Items & Extensions." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ログイン時に開くには、「一般」＞「ログイン項目と機能拡張」でdenrei for Macを許可する必要があります。"
+          }
+        }
+      }
+    },
+    "stopped by signal %@" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "シグナル%@で停止"
+          }
+        }
+      }
+    }
+  },
+  "version" : "1.0"
+}

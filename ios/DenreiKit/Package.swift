@@ -1,0 +1,25 @@
+// swift-tools-version: 6.2
+import Foundation
+import PackageDescription
+
+/// denrei-rtc, the internet path, as a static library: built by scripts/build-rtc-xcframework.sh.
+/// DENREI_RTC_XCFRAMEWORK (relative to this directory) points to a test build of it instead.
+let rtc = ProcessInfo.processInfo.environment["DENREI_RTC_XCFRAMEWORK"] ?? "../build/DenreiRtc.xcframework"
+
+let package = Package(
+    name: "DenreiKit",
+    defaultLocalization: "en",
+    platforms: [.iOS(.v26), .macOS(.v26)],
+    products: [
+        .library(name: "DenreiKit", targets: ["DenreiKit"]),
+        .executable(name: "denrei-swift-dev", targets: ["denrei-swift-dev"]),
+    ],
+    targets: [
+        .binaryTarget(name: "DenreiRtc", path: rtc),
+        // Localizable.xcstrings: the kit's text for the user (UserText.swift), in English and Japanese.
+        .target(name: "DenreiKit", dependencies: ["DenreiRtc"], resources: [.process("Localizable.xcstrings")]),
+        // A terminal device client for checking DenreiKit against the daemon (macOS only).
+        .executableTarget(name: "denrei-swift-dev", dependencies: ["DenreiKit"]),
+        .testTarget(name: "DenreiKitTests", dependencies: ["DenreiKit"]),
+    ]
+)

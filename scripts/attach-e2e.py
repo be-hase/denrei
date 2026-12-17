@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """End-to-end check of images: a device's uploads and the agent's images.
 
-Runs a daemon and plays a Claude session through `rca hook`, as the plugin does. A paired
-device client (`rca dev-client`) uploads a PNG and sends it with an instruction; the
+Runs a daemon and plays a Claude session through `denrei hook`, as the plugin does. A paired
+device client (`denrei dev-client`) uploads a PNG and sends it with an instruction; the
 session's Stop hook gets the instruction with the image's path, the session's Read of that
 path is allowed while another session's is refused, an image the session reads from its
 project reaches the device as a smaller JPEG, and the device fetches it and checks it; an
@@ -10,9 +10,9 @@ image in a tool's result reaches it too. An upload not sent is discarded. Last, 
 asks for the project's words for speech recognition.
 
     cargo build --manifest-path daemon/Cargo.toml
-    python3 scripts/attach-e2e.py daemon/target/debug/rca
+    python3 scripts/attach-e2e.py daemon/target/debug/denrei
 
-No agent runs. Everything lives in a temporary directory; nothing touches your own rca,
+No agent runs. Everything lives in a temporary directory; nothing touches your own denrei,
 Claude or Codex setup.
 """
 
@@ -31,7 +31,7 @@ import zlib
 sys.dont_write_bytecode = True  # no __pycache__ next to the scripts
 from e2e_support import Daemon, deadline, pair_dev_client, read_until, spawn
 
-RCA = None  # the rca binary, set by the command line
+DENREI = None  # the denrei binary, set by the command line
 SESSION = "6f0c2c4e-1f4a-4d65-9a43-7c1d1e0e2b11"
 OTHER = "0b9f5d1a-7d55-4c3e-8a1e-3f6f8f0e4c22"
 
@@ -57,7 +57,7 @@ def git(repo, *args):
 
 
 class Session:
-    """A Claude session in `cwd`, played through `rca hook`."""
+    """A Claude session in `cwd`, played through `denrei hook`."""
 
     def __init__(self, daemon, sid, cwd):
         self.daemon, self.sid, self.cwd = daemon, sid, cwd
@@ -68,7 +68,7 @@ class Session:
 
     def hook(self, event, **fields):
         """A hook answered at once: its output, if any."""
-        r = subprocess.run([RCA, "hook", "--agent", "claude", event], env=self.daemon.env,
+        r = subprocess.run([DENREI, "hook", "--agent", "claude", event], env=self.daemon.env,
                            input=json.dumps(self.input(fields)), capture_output=True, text=True,
                            timeout=30)
         assert r.returncode == 0, r.stderr
@@ -76,7 +76,7 @@ class Session:
 
     def waiting(self, event, **fields):
         """A hook that waits (Stop): the process, its input written."""
-        p = subprocess.Popen([RCA, "hook", "--agent", "claude", event], env=self.daemon.env,
+        p = subprocess.Popen([DENREI, "hook", "--agent", "claude", event], env=self.daemon.env,
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         p.stdin.write(json.dumps(self.input(fields)))
         p.stdin.close()
@@ -101,22 +101,22 @@ def main(work):
     upload = os.path.join(work, "photo.png")
     png(upload, 64, 48)
 
-    daemon = Daemon(RCA, work)
+    daemon = Daemon(DENREI, work)
     client = None
     stop = None
     try:
         print(f"daemon listening on {daemon.addr}")
-        env = pair_dev_client(RCA, daemon, work, "e2e-device")
+        env = pair_dev_client(DENREI, daemon, work, "e2e-device")
         print("paired")
 
         # A session at the PC turns rc on; its Stop waits for the device.
         s = Session(daemon, SESSION, project)
-        out = s.hook("UserPromptExpansion", command_name="rca:on", prompt="/rca:on", prompt_id="p0")
+        out = s.hook("UserPromptExpansion", command_name="denrei:on", prompt="/denrei:on", prompt_id="p0")
         assert "remote control is now ON" in json.dumps(out), out
-        s.hook("UserPromptSubmit", prompt="/rca:on", prompt_id="p0")
+        s.hook("UserPromptSubmit", prompt="/denrei:on", prompt_id="p0")
         stop = s.waiting("Stop", stop_hook_active=False, last_assistant_message="Remote control is on.")
 
-        client = spawn([RCA, "dev-client", "--device", "--addr", daemon.addr, "--history", "0"], env)
+        client = spawn([DENREI, "dev-client", "--device", "--addr", daemon.addr, "--history", "0"], env)
         read_until(client, lambda l: l.startswith("using "), "the session to be selected")
 
         def send(line):
@@ -141,9 +141,9 @@ def main(work):
         assert out["decision"] == "block", out
         reason = out["reason"]
         head, block = reason.split("\n\n", 1)
-        assert head == "[rca] what is in this photo?", reason
+        assert head == "[denrei] what is in this photo?", reason
         lines = block.splitlines()
-        assert lines[0] == "[rca] Attached images (view them before answering):", reason
+        assert lines[0] == "[denrei] Attached images (view them before answering):", reason
         path = lines[1].removeprefix("- ")
         assert len(lines) == 2 and os.path.basename(path) == f"{upload_id}.png", reason
         with open(path, "rb") as f, open(upload, "rb") as g:
@@ -163,7 +163,7 @@ def main(work):
         until(lambda l: f"]   image {upload_id} " in l, "its own image on the tool's result")
         other = Session(daemon, OTHER, project)
         assert other.decision(other.hook("PreToolUse", tool_use_id="o1", **read)) == "deny"
-        # Through another spelling of the directory, of a file rca didn't store.
+        # Through another spelling of the directory, of a file denrei didn't store.
         with open(os.path.join(attachments, "stray.png"), "wb") as f:
             f.write(b"not an image")
         stray = os.path.join(attachments, "..", "attachments", "stray.png")
@@ -250,7 +250,7 @@ def main(work):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="End-to-end check of images.")
-    parser.add_argument("rca", help="the rca binary")
-    RCA = os.path.abspath(parser.parse_args().rca)
-    with tempfile.TemporaryDirectory(prefix="rca-e2e-") as work:
+    parser.add_argument("denrei", help="the denrei binary")
+    DENREI = os.path.abspath(parser.parse_args().denrei)
+    with tempfile.TemporaryDirectory(prefix="denrei-e2e-") as work:
         main(work)

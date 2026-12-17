@@ -3,9 +3,9 @@
 
 The same fake gateway and APNs as liveactivity-e2e.py (`FakeGateway`, which checks every
 push request as the gateway does and keeps the APNs request it would make), with the device
-played by `rca-swift-dev`, the Swift client of ios/RCAKit: its addresses for made-up Live
-Activity tokens are issued by RCAKit, its `liveactivity.token` and `liveactivity.end`
-commands are RCAKit's, and it opens the daemon's push-to-start reference as the app does.
+played by `denrei-swift-dev`, the Swift client of ios/DenreiKit: its addresses for made-up Live
+Activity tokens are issued by DenreiKit, its `liveactivity.token` and `liveactivity.end`
+commands are DenreiKit's, and it opens the daemon's push-to-start reference as the app does.
 
 It checks that an activity's token gets the session's state at once, that an instruction
 from the device makes it running with the turn's generation, that an approval goes at once
@@ -15,10 +15,10 @@ you starts an activity on a device in the background, with a reference only it c
 whose token is then taken with that reference.
 
     cargo build --manifest-path daemon/Cargo.toml
-    swift build --package-path ios/RCAKit
-    python3 scripts/liveactivity-e2e-swift.py daemon/target/debug/rca ios/RCAKit/.build/debug/rca-swift-dev
+    swift build --package-path ios/DenreiKit
+    python3 scripts/liveactivity-e2e-swift.py daemon/target/debug/denrei ios/DenreiKit/.build/debug/denrei-swift-dev
 
-Everything lives in a temporary directory; nothing touches your own rca setup.
+Everything lives in a temporary directory; nothing touches your own denrei setup.
 """
 
 import argparse
@@ -40,7 +40,7 @@ spec.loader.exec_module(la)
 
 
 class Swift:
-    """`rca-swift-dev connect`, typed into; it prints every message from the daemon as a
+    """`denrei-swift-dev connect`, typed into; it prints every message from the daemon as a
     JSON line."""
 
     def __init__(self, swift, home, daemon, session, env):
@@ -92,12 +92,12 @@ def main(work, swift):
     client = None
     hooks = []
     try:
-        daemon = Daemon(la.RCA, work, config=f'[push]\ngateway = "{gateway.url}"\n')
+        daemon = Daemon(la.DENREI, work, config=f'[push]\ngateway = "{gateway.url}"\n')
         print(f"daemon listening on {daemon.addr}, gateway at {gateway.url}")
         home = os.path.join(work, "swift")
         env = dict(os.environ, NO_PROXY="127.0.0.1,localhost")
-        p = spawn([la.RCA, "pair"], daemon.env)
-        link = read_until(p, lambda l: l.startswith("rca://pair"), "the link").strip()
+        p = spawn([la.DENREI, "pair"], daemon.env)
+        link = read_until(p, lambda l: l.startswith("denrei://pair"), "the link").strip()
         dev = spawn([swift, "pair", link, "--addr", daemon.addr, "--dir", home, "--name", "swift"], env)
         read_until(p, lambda l: l.startswith("Words:"), "the words")
         read_until(dev, lambda l: l.startswith("Words:"), "the device words")
@@ -137,7 +137,7 @@ def main(work, swift):
         # An instruction from the device: running, with the turn's generation.
         client.say("build it")
         delivered = stop.reply()
-        assert delivered["type"] == "deliver" and delivered["text"] == "[rca] build it", delivered
+        assert delivered["type"] == "deliver" and delivered["text"] == "[denrei] build it", delivered
         stop.ack(delivered["promptId"])
         out = stop.reply()
         assert out["type"] == "result" and out["output"]["decision"] == "block", out
@@ -185,7 +185,7 @@ def main(work, swift):
         aps = apns["payload"]["aps"]
         t = la.check_times(apns, before, int(time.time()))
         assert apns["priority"] == 10 and aps["event"] == "start", apns
-        assert aps["attributes-type"] == "RCAActivityAttributes" and aps["attributes"]["host"] == host_id, aps
+        assert aps["attributes-type"] == "DenreiActivityAttributes" and aps["attributes"]["host"] == host_id, aps
         assert aps["content-state"]["state"] == "needs_you" and aps["input-push-token"] == 1, aps
         client.say(f"/open {aps['attributes']['ref']}")
         opened = json.loads(client.line(lambda l: l.startswith("opened ") or l.startswith("open failed"),
@@ -225,9 +225,9 @@ def main(work, swift):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="End-to-end check of Live Activities from the Swift client.")
-    parser.add_argument("rca", help="the rca binary")
-    parser.add_argument("swift", help="the rca-swift-dev binary")
+    parser.add_argument("denrei", help="the denrei binary")
+    parser.add_argument("swift", help="the denrei-swift-dev binary")
     args = parser.parse_args()
-    la.RCA = os.path.abspath(args.rca)
-    with tempfile.TemporaryDirectory(prefix="rca-liveactivity-e2e-swift-") as work:
+    la.DENREI = os.path.abspath(args.denrei)
+    with tempfile.TemporaryDirectory(prefix="denrei-liveactivity-e2e-swift-") as work:
         main(work, os.path.abspath(args.swift))

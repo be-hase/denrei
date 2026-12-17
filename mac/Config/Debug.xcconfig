@@ -1,16 +1,16 @@
 // Debug builds: the APNs sandbox, and no push entitlement unless Local.xcconfig asks for
 // one, so a build without a team runs as it is.
 
-RCA_PUSH_ENVIRONMENT = sandbox
-RCA_APS_ENVIRONMENT = development
-RCA_DEBUG_ENTITLEMENTS =
+DENREI_PUSH_ENVIRONMENT = sandbox
+DENREI_APS_ENVIRONMENT = development
+DENREI_DEBUG_ENTITLEMENTS =
 // A missing daemon binary is a warning: the app then says the daemon isn't bundled.
-RCA_DAEMON_REQUIRED = NO
+DENREI_DAEMON_REQUIRED = NO
 // The build machine's architecture is enough: Debug builds only that one.
-RCA_DAEMON_BINARY_DEFAULT = $(SRCROOT)/../daemon/target/release/rca
-RCA_DAEMON_HOWTO = (cd daemon && cargo build --release)
+DENREI_DAEMON_BINARY_DEFAULT = $(SRCROOT)/../daemon/target/release/denrei
+DENREI_DAEMON_HOWTO = (cd daemon && cargo build --release)
 
 #include "Base.xcconfig"
 
-RCA_GATEWAY_URL = $(RCA_GATEWAY_URL_SANDBOX)
-CODE_SIGN_ENTITLEMENTS = $(RCA_DEBUG_ENTITLEMENTS)
+DENREI_GATEWAY_URL = $(DENREI_GATEWAY_URL_SANDBOX)
+CODE_SIGN_ENTITLEMENTS = $(DENREI_DEBUG_ENTITLEMENTS)

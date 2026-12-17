@@ -2,17 +2,17 @@
 """End-to-end check of launching sessions from a device, with fake agents.
 
 Runs a daemon whose `claude` and `codex` commands are fakes written by this script. The fakes
-record how the daemon runs them and play the agents through `rca hook`, as the plugins do:
+record how the daemon runs them and play the agents through `denrei hook`, as the plugins do:
 `claude --bg` prints a short id and runs a background session whose first prompt is the one
 it was given; `claude stop` ends it; `codex exec` runs one turn and exits; `codex queue`
-runs a turn of the thread with the message. A device client (`rca dev-client`) lists the
+runs a turn of the thread with the message. A device client (`denrei dev-client`) lists the
 candidates from a temporary Claude and Codex history, starts a launch in each agent, sees
 it bound, checks the fake got its first instruction, and ends it.
 
     cargo build --manifest-path daemon/Cargo.toml
-    python3 scripts/launch-e2e.py daemon/target/debug/rca
+    python3 scripts/launch-e2e.py daemon/target/debug/denrei
 
-No real agent runs. Everything lives in a temporary directory; nothing touches your own rca,
+No real agent runs. Everything lives in a temporary directory; nothing touches your own denrei,
 Claude or Codex setup.
 """
 
@@ -27,16 +27,16 @@ import time
 sys.dont_write_bytecode = True  # no __pycache__ next to the scripts
 from e2e_support import Daemon, deadline, pair_dev_client, read_until, spawn
 
-RCA = None  # the rca binary, set by the command line
+DENREI = None  # the denrei binary, set by the command line
 ROLLOUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "daemon", "crates",
-                       "rca-daemon", "fixtures", "codex", "rollout.jsonl")
+                       "denrei-daemon", "fixtures", "codex", "rollout.jsonl")
 
 # The fake agents. One script: the mode comes from its name and arguments. It records each
 # run, and the hook outputs it gets, as JSON lines in LOG.
 FAKE = r'''#!PYTHON
 import json, os, shutil, signal, subprocess, sys, uuid
 
-RCA, LOG, STATE, ROLLOUT = RCA_, LOG_, STATE_, ROLLOUT_
+DENREI, LOG, STATE, ROLLOUT = DENREI_, LOG_, STATE_, ROLLOUT_
 AGENT = "codex" if os.path.basename(sys.argv[0]) == "codex" else "claude"
 
 def record(**kw):
@@ -44,7 +44,7 @@ def record(**kw):
         f.write(json.dumps(dict(agent=AGENT, **kw)) + "\n")
 
 def hook(event, data):
-    r = subprocess.run([RCA, "hook", "--agent", AGENT, event], input=json.dumps(data),
+    r = subprocess.run([DENREI, "hook", "--agent", AGENT, event], input=json.dumps(data),
                        capture_output=True, text=True)
     out = json.loads(r.stdout) if r.stdout.strip() else None
     record(hook=event, out=out)
@@ -145,8 +145,8 @@ def write_fakes(work):
     os.makedirs(state)
     log = os.path.join(work, "fake.log")
     text = (FAKE.replace("#!PYTHON", "#!" + sys.executable)
-            .replace("RCA_, LOG_, STATE_, ROLLOUT_",
-                     ", ".join(repr(x) for x in (RCA, log, state, os.path.abspath(ROLLOUT)))))
+            .replace("DENREI_, LOG_, STATE_, ROLLOUT_",
+                     ", ".join(repr(x) for x in (DENREI, log, state, os.path.abspath(ROLLOUT)))))
     for name in ("claude", "codex"):
         path = os.path.join(bin_dir, name)
         with open(path, "w") as f:
@@ -190,7 +190,7 @@ def wait_for(log, pred, what, seconds=30):
 
 def is_marker(prompt, launch_id):
     """Whether prompt starts with a launch marker: a 32-character secret, not the launch id."""
-    m = re.match(r"\[rca ([a-z2-7]{32})\] ", prompt)
+    m = re.match(r"\[denrei ([a-z2-7]{32})\] ", prompt)
     return bool(m) and launch_id not in m.group(1)
 
 
@@ -206,13 +206,13 @@ def main(work):
     os.environ["CODEX_HOME"] = codex_home
     config = (f"[launch]\nclaude = {json.dumps(os.path.join(bin_dir, 'claude'))}\n"
               f"codex = {json.dumps(os.path.join(bin_dir, 'codex'))}\n")
-    daemon = Daemon(RCA, work, config)
+    daemon = Daemon(DENREI, work, config)
     client = None
     try:
         print(f"daemon listening on {daemon.addr}")
-        env = pair_dev_client(RCA, daemon, work, "e2e-device")
+        env = pair_dev_client(DENREI, daemon, work, "e2e-device")
         print("paired")
-        client = spawn([RCA, "dev-client", "--device", "--addr", daemon.addr, "--history", "0"], env)
+        client = spawn([DENREI, "dev-client", "--device", "--addr", daemon.addr, "--history", "0"], env)
         read_until(client, lambda l: "/help for commands" in l, "the welcome")
 
         def send(line):
@@ -246,7 +246,7 @@ def main(work):
                          "the bind prompt")
         assert bound["out"] is None, bound  # it runs
         got = wait_for(log, lambda r: "delivered" in r and r["agent"] == "claude", "the instruction")
-        assert got["delivered"] == "[rca] write the release notes", got
+        assert got["delivered"] == "[denrei] write the release notes", got
         print("a Claude launch bound and got its instruction")
         send(f"/end {claude_id}")
         until(lambda l: f"] launch {claude_id} " in l and " ended:" in l, "the end")
@@ -271,7 +271,7 @@ def main(work):
         queued = wait_for(log, lambda r: r.get("argv", [None])[0] == "queue", "codex queue")
         assert queued["cwd"] == repo and "--resume" in queued["argv"], queued
         got = wait_for(log, lambda r: "delivered" in r and r["agent"] == "codex", "the Codex instruction")
-        assert got["delivered"] == "[rca] add a test", got
+        assert got["delivered"] == "[denrei] add a test", got
         print("a Codex launch bound, was woken, and got its instruction")
         send("/ls")
         send(f"/use {session}")
@@ -307,7 +307,7 @@ def main(work):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="End-to-end check of launching from a device.")
-    parser.add_argument("rca", help="the rca binary")
-    RCA = os.path.abspath(parser.parse_args().rca)
-    with tempfile.TemporaryDirectory(prefix="rca-e2e-") as work:
+    parser.add_argument("denrei", help="the denrei binary")
+    DENREI = os.path.abspath(parser.parse_args().denrei)
+    with tempfile.TemporaryDirectory(prefix="denrei-e2e-") as work:
         main(work)

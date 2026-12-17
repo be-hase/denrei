@@ -2,18 +2,18 @@
 """End-to-end check of launching sessions from the Swift client, with fake agents.
 
 The same setup as launch-e2e.py (its fake `claude` and `codex`, and a temporary Claude and
-Codex history), driven by `rca-swift-dev`, the Swift client of ios/RCAKit, instead of
-`rca dev-client`. The device lists the candidates, is refused a Worktree for a directory
+Codex history), driven by `denrei-swift-dev`, the Swift client of ios/DenreiKit, instead of
+`denrei dev-client`. The device lists the candidates, is refused a Worktree for a directory
 outside Git and a directory that isn't a candidate, launches Claude Code (seeing the
 launch's first update before the answer, then the binding, the session it names and the
 fake getting its first instruction), ends it (and ends it again), is refused an unknown
 launch, then launches Codex in a worktree and ends it.
 
     cargo build --manifest-path daemon/Cargo.toml
-    swift build --package-path ios/RCAKit
-    python3 scripts/launch-e2e-swift.py daemon/target/debug/rca ios/RCAKit/.build/debug/rca-swift-dev
+    swift build --package-path ios/DenreiKit
+    python3 scripts/launch-e2e-swift.py daemon/target/debug/denrei ios/DenreiKit/.build/debug/denrei-swift-dev
 
-No real agent runs. Everything lives in a temporary directory; nothing touches your own rca,
+No real agent runs. Everything lives in a temporary directory; nothing touches your own denrei,
 Claude or Codex setup.
 """
 
@@ -42,13 +42,13 @@ def main(work, swift):
     os.environ["CLAUDE_CONFIG_DIR"], os.environ["CODEX_HOME"] = launch.write_history(work, repo, plain)
     config = (f"[launch]\nclaude = {json.dumps(os.path.join(bin_dir, 'claude'))}\n"
               f"codex = {json.dumps(os.path.join(bin_dir, 'codex'))}\n")
-    daemon = Daemon(launch.RCA, work, config)
+    daemon = Daemon(launch.DENREI, work, config)
     client = None
     try:
         home = os.path.join(work, "swift")
         env = dict(os.environ, NO_PROXY="127.0.0.1,localhost")
-        p = spawn([launch.RCA, "pair"], daemon.env)
-        link = read_until(p, lambda l: l.startswith("rca://pair"), "the link").strip()
+        p = spawn([launch.DENREI, "pair"], daemon.env)
+        link = read_until(p, lambda l: l.startswith("denrei://pair"), "the link").strip()
         dev = spawn([swift, "pair", link, "--addr", daemon.addr, "--dir", home, "--name", "swift"], env)
         read_until(p, lambda l: l.startswith("Words:"), "the words")
         read_until(dev, lambda l: l.startswith("Words:"), "the device words")
@@ -104,7 +104,7 @@ def main(work, swift):
                      "the launched session")
         assert su["surface"] == "launched" and su["launch"]["id"] == lid, su
         got = launch.wait_for(log, lambda r: "delivered" in r and r["agent"] == "claude", "the instruction")
-        assert got["delivered"] == "[rca] write the release notes", got
+        assert got["delivered"] == "[denrei] write the release notes", got
         print("a Claude launch is bound, and its session gets the first instruction")
 
         # End: what it causes comes before its result; again, it answers ok again.
@@ -157,9 +157,9 @@ def main(work, swift):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="End-to-end check of launching from the Swift client.")
-    parser.add_argument("rca", help="the rca binary")
-    parser.add_argument("swift", help="the rca-swift-dev binary")
+    parser.add_argument("denrei", help="the denrei binary")
+    parser.add_argument("swift", help="the denrei-swift-dev binary")
     args = parser.parse_args()
-    launch.RCA = os.path.abspath(args.rca)
-    with tempfile.TemporaryDirectory(prefix="rca-e2e-") as work:
+    launch.DENREI = os.path.abspath(args.denrei)
+    with tempfile.TemporaryDirectory(prefix="denrei-e2e-") as work:
         main(work, os.path.abspath(args.swift))

@@ -4,20 +4,20 @@
 Runs a daemon whose gateway is a fake on this machine, which plays the push gateway and
 APNs. The script plays the Mac app: it hands the daemon an APNs token, and delivers the
 pushes for that token to the daemon over the control socket, as the Mac app does. The
-device is `rca-swift-dev`, the Swift client of ios/RCAKit, which reads the pushes for its
+device is `denrei-swift-dev`, the Swift client of ios/DenreiKit, which reads the pushes for its
 own token from the fake.
 
     cargo build --manifest-path daemon/Cargo.toml
-    swift build --package-path ios/RCAKit
-    python3 scripts/push-e2e.py daemon/target/debug/rca ios/RCAKit/.build/debug/rca-swift-dev
+    swift build --package-path ios/DenreiKit
+    python3 scripts/push-e2e.py daemon/target/debug/denrei ios/DenreiKit/.build/debug/denrei-swift-dev
 
 It checks that both tokens get bound through challenge pushes, that pairing exchanges the
 push addresses, that the daemon opens a sealed push from the device and answers it with a
 sealed push to the device, and that it ignores a tampered push, a replayed one and one from
 a revoked device. Then a session (driven through its hooks, as Claude Code would) asks for
 an approval: the device gets a sealed alert, which it shows as its Notification Service
-Extension does (`rca-swift-dev notify`: the text, thread and actions, from the verified
-alert only once), answers Allow from it as the app does (`rca-swift-dev act`: the command
+Extension does (`denrei-swift-dev notify`: the text, thread and actions, from the verified
+alert only once), answers Allow from it as the app does (`denrei-swift-dev act`: the command
 comes from the verified record, through the device outbox, as a sealed push), the hook gets
 the allow, and the device's notification is replaced by a quiet withdrawal. The fake checks
 every P-256 signature a real gateway checks.
@@ -27,7 +27,7 @@ workerd by gateway/scripts/local-worker.mjs, and only APNs is played by the scri
 request the Worker makes to APNs is checked (its provider token, push type, priority, topic
 and expiration) before the push is delivered. It needs Node.js and `npm ci` in gateway/.
 
-Everything lives in a temporary directory; nothing touches your own rca setup.
+Everything lives in a temporary directory; nothing touches your own denrei setup.
 """
 
 import argparse
@@ -49,16 +49,16 @@ sys.dont_write_bytecode = True  # no __pycache__ next to the scripts
 from e2e_support import Daemon, Hook, b64, canonical_b64, deadline, hook, p256_verify, read_until, spawn, unb64
 
 parser = argparse.ArgumentParser(description="End-to-end check of sealed pushes through the gateway.")
-parser.add_argument("rca", help="the rca binary")
-parser.add_argument("swift", help="the rca-swift-dev binary")
+parser.add_argument("denrei", help="the denrei binary")
+parser.add_argument("swift", help="the denrei-swift-dev binary")
 parser.add_argument("--real-gateway", action="store_true",
                     help="run the gateway Worker itself locally, with only APNs played by the script")
 ARGS = parser.parse_args()
-RCA = os.path.abspath(ARGS.rca)
+DENREI = os.path.abspath(ARGS.denrei)
 SWIFT = os.path.abspath(ARGS.swift)
 
 ENV = "sandbox"
-TOPICS = {"mac": "com.example.rca.mac", "ios": "com.example.rca"}
+TOPICS = {"mac": "com.example.denrei.mac", "ios": "com.example.denrei"}
 BINDING_LIFETIME = 400 * 86_400
 # How long the daemon gets to act on a push before its silence counts as ignoring it.
 QUIET = 3
@@ -141,13 +141,13 @@ class FakeGateway:
         if "renew" in req:
             renew = req["renew"]
             sig = renew["binding"]["sig"]
-            msg = b"rca-bind-renew/1" + len(sig).to_bytes(2, "big") + sig.encode() + renew["t"].to_bytes(8, "big")
+            msg = b"denrei-bind-renew/1" + len(sig).to_bytes(2, "big") + sig.encode() + renew["t"].to_bytes(8, "big")
             if sig not in self.bindings or not p256_verify(owner, msg, renew["sig"]):
                 raise Refused(403, "renewal does not check out")
         c, t = secrets.token_bytes(32), int(time.time())
         with self.lock:
             self.challenges[(token, app, owner)] = (c, t)
-        payload = {"aps": {"content-available": 1}, "rca": {"v": 1, "bind": {"c": b64(c), "t": t}}}
+        payload = {"aps": {"content-available": 1}, "denrei": {"v": 1, "bind": {"c": b64(c), "t": t}}}
         # Answered first: the challenge push comes after the 202, as it can.
         return 202, {"ok": True}, lambda: self.apns(token, payload)
 
@@ -158,7 +158,7 @@ class FakeGateway:
         c = unb64(req["c"])
         if issued != (c, t) or time.time() - t > 600:
             raise Refused(403, "no such challenge")
-        if not p256_verify(owner, b"rca-bind-confirm/1" + c, req["sig"]):
+        if not p256_verify(owner, b"denrei-bind-confirm/1" + c, req["sig"]):
             raise Refused(403, "the owner's signature does not check out")
         body = json.dumps({"v": 1, "token": token, "app": app, "env": ENV, "topic": TOPICS[app],
                            "owner": owner, "issued": t, "expires": t + BINDING_LIFETIME},
@@ -177,21 +177,21 @@ class FakeGateway:
         if not known:
             raise Refused(403, "unknown binding")
         bind = json.loads(unb64(binding["body"]))
-        if not p256_verify(bind["owner"], b"rca-push-address/1" + address["body"].encode(), address["sig"]):
+        if not p256_verify(bind["owner"], b"denrei-push-address/1" + address["body"].encode(), address["sig"]):
             raise Refused(403, "the address's signature does not check out")
         r = json.loads(unb64(request["body"]))
         if canonical_b64(r.get("id"), 16) is None:
             raise Refused(400, "request.id: not 16 bytes")
         if r["address_sig"] != address["sig"]:
             raise Refused(403, "the request names another address")
-        if not p256_verify(a["sender"], b"rca-push-request/1" + request["body"].encode(), request["sig"]):
+        if not p256_verify(a["sender"], b"denrei-push-request/1" + request["body"].encode(), request["sig"]):
             raise Refused(403, "the request's signature does not check out")
         now = time.time()
         if not (now < r["expires"] <= now + 600 + 60) or now >= min(a["expires"], bind["expires"]):
             raise Refused(403, "expired")
         if "collapse" in r and not re.fullmatch(r"[\x20-\x7e]{1,64}", r["collapse"]):
             raise Refused(400, "request.collapse: 1 to 64 printable ASCII bytes")
-        rca = {"v": 1, "f": r["from"], "s": r["payload"]}
+        denrei = {"v": 1, "f": r["from"], "s": r["payload"]}
         if r["kind"] == "alert":
             alert = r["alert"]
             if bind["app"] != "ios":
@@ -199,13 +199,13 @@ class FakeGateway:
             if not 1 <= len(alert["thread"].encode()) <= 64 or alert["level"] not in ("passive", "active", "time-sensitive") \
                     or alert["priority"] not in (5, 10):
                 raise Refused(400, "request.alert: malformed")
-            payload = {"aps": {"alert": {"title": "rca", "body": "New activity"}, "mutable-content": 1,
-                               "thread-id": alert["thread"], "interruption-level": alert["level"]}, "rca": rca}
+            payload = {"aps": {"alert": {"title": "denrei", "body": "New activity"}, "mutable-content": 1,
+                               "thread-id": alert["thread"], "interruption-level": alert["level"]}, "denrei": denrei}
         elif r["kind"] == "sealed" and isinstance(r["urgent"], bool):
             aps = {"content-available": 1}
             if r["urgent"] and bind["app"] == "mac":
-                aps = {"alert": {"title": "rca", "body": "A device is connecting"}, "content-available": 1}
-            payload = {"aps": aps, "rca": rca}
+                aps = {"alert": {"title": "denrei", "body": "A device is connecting"}, "content-available": 1}
+            payload = {"aps": aps, "denrei": denrei}
         else:
             raise Refused(400, "not a sealed or alert push")
         if len(json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode()) > 4096:
@@ -281,7 +281,7 @@ class RealGateway:
 
 
 class Device:
-    """rca-swift-dev, keeping its identity in a directory, with its own APNs token."""
+    """denrei-swift-dev, keeping its identity in a directory, with its own APNs token."""
 
     def __init__(self, work, gateway, name):
         self.name = name
@@ -294,7 +294,7 @@ class Device:
         r = subprocess.run([SWIFT, *args, "--dir", self.dir], env=self.env, capture_output=True,
                            text=True, timeout=60)
         if check and r.returncode != 0:
-            raise SystemExit(f"rca-swift-dev {args[0]} failed: {r.stdout}{r.stderr}")
+            raise SystemExit(f"denrei-swift-dev {args[0]} failed: {r.stdout}{r.stderr}")
         return r
 
     def bind(self):
@@ -302,7 +302,7 @@ class Device:
                       "--token", self.token, "--env", ENV, "--topic", TOPICS["ios"]], self.env)
         read_until(proc, lambda l: '"bind.requested"' in l, f"{self.name}'s bind request")
         challenge = self.gateway.take(self.token, 10)
-        assert challenge and "bind" in challenge["rca"], challenge
+        assert challenge and "bind" in challenge["denrei"], challenge
         proc.stdin.write(json.dumps(challenge) + "\n")
         proc.stdin.flush()
         done = json.loads(read_until(proc, lambda l: l.startswith("{"), f"{self.name}'s binding"))
@@ -310,8 +310,8 @@ class Device:
         assert proc.wait(timeout=10) == 0
 
     def pair(self, daemon):
-        pair = spawn([RCA, "pair"], daemon.env)
-        link = read_until(pair, lambda l: l.startswith("rca://pair"), "the link").strip()
+        pair = spawn([DENREI, "pair"], daemon.env)
+        link = read_until(pair, lambda l: l.startswith("denrei://pair"), "the link").strip()
         dev = spawn([SWIFT, "pair", link, "--addr", daemon.addr, "--dir", self.dir, "--name", self.name],
                     self.env)
         words_mac = read_until(pair, lambda l: l.startswith("Words:"), "the words").split(":", 1)[1].strip()
@@ -396,7 +396,7 @@ class Device:
 def held_addresses(work, slot):
     """The device addresses the daemon holds for `slot`: generation and signature. Read from
     its database, which it keeps open; read-only."""
-    db = sqlite3.connect(f"file:{os.path.join(work, 'host', 'rca.db')}?mode=ro", uri=True)
+    db = sqlite3.connect(f"file:{os.path.join(work, 'host', 'denrei.db')}?mode=ro", uri=True)
     try:
         rows = db.execute("SELECT gen, address FROM device_addresses WHERE slot = ? AND gone = 0", (slot,))
         return [(gen, json.loads(address)["sig"]) for gen, address in rows]
@@ -407,7 +407,7 @@ def held_addresses(work, slot):
 def acked_generation(work, address_sig):
     """The generation the daemon has recorded as acknowledged for its address with this
     signature, from its database (read-only)."""
-    db = sqlite3.connect(f"file:{os.path.join(work, 'host', 'rca.db')}?mode=ro", uri=True)
+    db = sqlite3.connect(f"file:{os.path.join(work, 'host', 'denrei.db')}?mode=ro", uri=True)
     try:
         for acked, address in db.execute("SELECT acked_gen, address FROM host_addresses"):
             if json.loads(address)["sig"] == address_sig:
@@ -419,7 +419,7 @@ def acked_generation(work, address_sig):
 
 def command_result(work, command_id):
     """The result the daemon stored for a command, from its database (read-only)."""
-    db = sqlite3.connect(f"file:{os.path.join(work, 'host', 'rca.db')}?mode=ro", uri=True)
+    db = sqlite3.connect(f"file:{os.path.join(work, 'host', 'denrei.db')}?mode=ro", uri=True)
     try:
         row = db.execute("SELECT result_json FROM commands_seen WHERE command_id = ?", (command_id,)).fetchone()
         return json.loads(row[0]) if row else None
@@ -437,7 +437,7 @@ def main(work):
     gateway = RealGateway() if ARGS.real_gateway else FakeGateway()
     daemon = None
     try:
-        daemon = Daemon(RCA, work, config=f'[push]\ngateway = "{gateway.url}"\n')
+        daemon = Daemon(DENREI, work, config=f'[push]\ngateway = "{gateway.url}"\n')
         print(f"daemon listening on {daemon.addr}, gateway at {gateway.url}")
 
         def log_mark():
@@ -505,7 +505,7 @@ def main(work):
         s = r["payload"]
         flip = "A" if s[100] != "A" else "B"
         mark = log_mark()
-        to_mac({"aps": {"content-available": 1}, "rca": {"v": 1, "f": r["from"], "s": s[:100] + flip + s[101:]}})
+        to_mac({"aps": {"content-available": 1}, "denrei": {"v": 1, "f": r["from"], "s": s[:100] + flip + s[101:]}})
         wait_log(mark, "a sealed push didn't check out", "the tampered push to be refused")
         device.expect_no_ack("a tampered push")
         print("a tampered sealed push is ignored")
@@ -543,9 +543,9 @@ def main(work):
         print("the device still paired got the new discovery key and its epoch by push")
 
         # A session turns rc on; its turn at the PC asks for an approval.
-        out = hook(daemon, "UserPromptExpansion", {"command_name": "rca:on", "prompt": "/rca:on", "prompt_id": "p0"})
+        out = hook(daemon, "UserPromptExpansion", {"command_name": "denrei:on", "prompt": "/denrei:on", "prompt_id": "p0"})
         assert "remote control is now ON" in json.dumps(out), out
-        hook(daemon, "UserPromptSubmit", {"prompt": "/rca:on", "prompt_id": "p0"})
+        hook(daemon, "UserPromptSubmit", {"prompt": "/denrei:on", "prompt_id": "p0"})
         stop = Hook(daemon, "Stop", {"last_assistant_message": "Remote control is on.", "prompt_id": "p0"})
         time.sleep(0.5)
         stop.close()  # Esc at the PC: the Stop hook doesn't wait for a device
@@ -567,7 +567,7 @@ def main(work):
         assert request["alert"]["level"] == "time-sensitive" and request["alert"]["priority"] == 10, request
         assert request["expires"] <= time.time() + 480 + 5, request
         aps = alert_payload["aps"]
-        assert aps["alert"] == {"title": "rca", "body": "New activity"} and "category" not in aps, aps
+        assert aps["alert"] == {"title": "denrei", "body": "New activity"} and "category" not in aps, aps
         alert = device.receive(alert_payload)
         assert alert is not None, "the alert doesn't open on the device"
         event = alert["event"]
@@ -579,7 +579,7 @@ def main(work):
         shown = device.notify(alert_payload)
         assert shown.get("generic") is not True, shown
         assert shown["title"] == alert["title"] and shown["thread"] == thread, (shown, thread)
-        assert shown["category"] == "RCA_APPROVAL" and shown["level"] == "time-sensitive", shown
+        assert shown["category"] == "DENREI_APPROVAL" and shown["level"] == "time-sensitive", shown
         assert shown["approval"]["digest"] == event["digest"] and shown["approval"]["complete"] is True, shown
         assert shown["approval"]["session_rules"] == ["Bash(make dist)"], shown
         assert shown["actions"] == ["allow", "allow_session", "deny"], shown
@@ -639,5 +639,5 @@ def main(work):
             daemon.stop()
 
 
-with tempfile.TemporaryDirectory(prefix="rca-push-e2e-") as work:
+with tempfile.TemporaryDirectory(prefix="denrei-push-e2e-") as work:
     main(work)
