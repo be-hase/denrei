@@ -46,8 +46,9 @@ if [[ $app == mac ]]; then
     "DenreiControl.build/Debug/DenreiControl.build|DenreiControl/Sources/DenreiControl/Localizable.xcstrings"
   )
 fi
-# This Mac's architecture: a Debug build always has it.
-arch=$(uname -m)
+# The iOS app is built for arm64 only; a Debug build of the Mac app has this Mac's architecture.
+arch=arm64
+[[ $app == ios ]] || arch=$(uname -m)
 
 status=0
 for entry in "${catalogs[@]}"; do
