@@ -2,7 +2,7 @@
 
 [Kani](https://model-checking.github.io/kani/) proofs of the code that reads bytes from the network, in `daemon/crates/denrei-proto` and `daemon/crates/denrei-rtc`. Each covers every input up to a stated bound, where the property tests ([06-security](../spec/06-security.md#fuzzing)) sample a wider range.
 
-Every proof shows that the code it runs doesn't panic, overflow an integer, or read outside a slice, along with the properties below. The proofs are the `proofs.rs` next to each module, compiled only under `cfg(kani)`. They are about this code, and not about the protocol's design, for which there are the [other models](README.md).
+Every proof shows that the code it runs doesn't panic, overflow an integer, or read outside a slice, along with the properties below. The proofs are in a `proofs.rs` beside each module (`handshake.rs` has `handshake/proofs.rs`), compiled only under `cfg(kani)`. They are about this code, and not about the protocol's design, for which there are the [other models](README.md).
 
 ## Running it
 
@@ -16,7 +16,7 @@ cargo kani -p denrei-rtc -Z stubbing -Z unstable-options -j 3 --output-format te
 cargo kani -p denrei-proto -Z stubbing --harness handshake::proofs::open_classifies
 ```
 
-All 52 proofs (45 and 7) succeed, each within 5 minutes, and together in about 11 on an Apple silicon Mac with little else to do. On one that is very busy, `any_answer` can take almost 9, and may need a longer limit. A proof that runs into its time limit or an unwinding limit counts as failed, not as proved. Each `kani::cover!` must be reported as satisfied: it shows that the proof reaches that case, so its assertions aren't empty there.
+All 52 proofs succeed (45 in `denrei-proto`, 32 of them in `handshake.rs`, and 7 in `denrei-rtc`), each within 5 minutes, and together in about 11 on an Apple silicon Mac with little else to do. On one that is very busy, `any_answer` can take almost 9, and may need a longer limit. A proof that runs into its time limit or an unwinding limit counts as failed, not as proved. Each `kani::cover!` must be reported as satisfied: it shows that the proof reaches that case, so its assertions aren't empty there.
 
 ## What is proved
 
@@ -52,7 +52,7 @@ Apart from aborts, the messages have fixed lengths, so one byte over is enough: 
 
 Three things are bounds here, and the proofs say nothing beyond them. The kept records are few, and 1 to 3 bytes long where real ones have 33 or more: the code only copies, counts and drops them. Their queue (a `VecDeque`) has room for 3 before it grows, and starts at the first place of its buffer or at the third, from which it wraps around; for `resend_copies_*`, the wrapped cases are 2 of 2, 3 of 3 and 2 of 3 records. Larger buffers and other places are up to the standard library to treat alike. The plaintexts have up to 2 bytes when opening, and 0 or 2 when sealing. The sequence numbers and byte counts have no bound but `holds`.
 
-### Framing, sealed messages, ids and push fields
+### Framing, sealed messages, ids and push fields (`local.rs`, `sealed.rs`, `ids.rs`, `push.rs`)
 
 | Proof | Inputs | Shows |
 | --- | --- | --- |
@@ -66,7 +66,7 @@ Three things are bounds here, and the proofs say nothing beyond them. The kept r
 
 The fingerprint's words have no proof: a unit test checks that the list has 256 different words, and the code takes the word at the place that the whole byte gives.
 
-### Internet path (`rtc.rs`, and `stun.rs` and `portmap.rs` in `denrei-rtc`)
+### Internet path (`rtc.rs` in `denrei-proto`, and `stun.rs` and `portmap.rs` in `denrei-rtc`)
 
 | Proof | Inputs | Shows |
 | --- | --- | --- |

@@ -25,7 +25,7 @@ quint run lifecycle.qnt --invariant=allInvariants --max-steps=40 --max-samples=5
 quint run lifecycle.qnt --invariants launchLimit attachedNotFromDevice --max-steps=40 --max-samples=20000
 ```
 
-A violation prints the trace and a seed (`--seed=0x...`) that reproduces it.
+A violation prints the trace and a seed (`--seed=0x...`) that reproduces it. `quint test` runs the `run` definitions whose names end in `Test`; the others (`restartTestStopped` here, `resumeOn` and `readOldStart` in the record layer's tests) are steps the tests build on.
 
 The checks are random simulation and the scenario tests. `quint verify` (Apalache, which needs Java 21) can't take this model: Quint inlines its helper definitions, and the result is larger than the 20 MB of JSON Apalache accepts. Bounded model checking would need the state split into many variables with fewer helpers.
 
@@ -96,6 +96,9 @@ quint test --max-samples=1 record_test.qnt
 quint test --max-samples=1 record_bugs_test.qnt
 quint run record.qnt --main=record_ok --invariant=allSafety --backend=rust --max-steps=80 --max-samples=50000
 quint run record.qnt --main=record_ok --invariant=recoverable --backend=rust --max-steps=80 --max-samples=20000
+
+# A broken variant (below): the invariant that catches it fails.
+quint run record.qnt --main=record_acceptGap --invariant=recordsInOrder --backend=rust --max-steps=80 --max-samples=2000
 ```
 
 What it models:
@@ -122,7 +125,7 @@ Left out: the handshake that made the channel and the `m1` that may follow an `a
 
 `safety` is the conjunction of all but `noProtocolErrors` and `recoverable`, and `allSafety` adds `noProtocolErrors`. `recoverable` stands in for liveness, and is weaker. From each sampled state where both sides keep the channel it plays one fixed schedule: three rounds in which the device resumes on a fresh transport, the frames of each stream arrive in order, and each side sends what fits its window and acknowledges messages it took. The schedule has transports of its own and no limit on records, so a run that used up its budget isn't a dead end. It then checks delivery, that the channel is live, and the other invariants. It doesn't show that every fair schedule gets there.
 
-`BUG` picks a broken variant, each a module of its own:
+`BUG` picks a broken variant, each a module of its own (`record_ok` is the model as specified):
 
 | Variant | Caught by |
 | --- | --- |

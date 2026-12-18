@@ -2,14 +2,16 @@
 
 [ProVerif](https://bblanche.gitlabpages.inria.fr/proverif/) models of the security-critical parts of `denrei/1`, as specified in [06-security](../../spec/06-security.md) and [05-protocol](../../spec/05-protocol.md): the channel handshake in both modes, pairing, the record layer's keys, channel resumption, sealed messages, and what a revocation must stop. Each property is checked for any number of hosts, devices, sessions and messages, except in revocation.pv, which is one host and three devices around a single revocation. The session lifecycle and the bookkeeping of the record layer have their own models in [the parent directory](../README.md).
 
-| File | Models |
-| --- | --- |
-| [denrei.pvl](denrei.pvl) | The library: primitives, labels, and the host's and device's processes, shared by all models |
-| [handshake.pv](handshake.pv) | `denrei-hs/1` in device and pairing mode, the pair request with its proof of possession, the comparison of the fingerprint words, the `paired` answer, records in both directions |
-| [fs.pv](fs.pv) | Forward secrecy of the same: every long-term key and ticket leaks after the sessions |
-| [resume.pv](resume.pv) | Channel resumption, `r1` to `r4`, of channels made in either mode |
-| [sealed.pv](sealed.pv) | Sealed messages in both directions, and `pair.offer` |
-| [revocation.pv](revocation.pv) | Handshakes, resumptions and sealed commands after a revocation, including work in flight when it happens, with and without a new pairing of the same key |
+| File | Models | Queries |
+| --- | --- | --- |
+| [denrei.pvl](denrei.pvl) | The library: primitives, labels, and the host's and device's processes, shared by all models | — |
+| [handshake.pv](handshake.pv) | `denrei-hs/1` in device and pairing mode, the pair request with its proof of possession, the comparison of the fingerprint words, the `paired` answer, records in both directions | 12 (H1 to H6b, P1 to P3), and 4 `reach:` |
+| [fs.pv](fs.pv) | Forward secrecy of the same: every long-term key and ticket leaks after the sessions | 7 (F1 to F5c) |
+| [resume.pv](resume.pv) | Channel resumption, `r1` to `r4`, of channels made in either mode | 7 (R1 to R5b), and 2 `reach:` |
+| [sealed.pv](sealed.pv) | Sealed messages in both directions, and `pair.offer` | 7 (S1 to S7), and 3 `reach:` |
+| [revocation.pv](revocation.pv) | Handshakes, resumptions and sealed commands after a revocation, including work in flight when it happens, with and without a new pairing of the same key | 4 (V1 to V4), and 9 `reach:` |
+
+[check.sh](check.sh) lists each model's queries in the order the file asks them, with the result expected for each, and the 23 weakened variants ([below](#weakened-variants)).
 
 ## Running it
 
@@ -18,11 +20,12 @@ ProVerif 2.05: `opam install proverif`, or build the source from its site with O
 ```sh
 ./check.sh              # every model, then every weakened variant
 ./check.sh --models     # the models only
-./check.sh handshake    # one model, or one variant by name
+./check.sh --variants   # the weakened variants only
+./check.sh handshake    # one model, or one variant by name (several may be given)
 proverif -lib denrei.pvl handshake.pv    # one model by hand, with ProVerif's full output
 ```
 
-`check.sh` compares every result with the expected one and the whole query formula with the one it is listed for, so a query that is changed, reordered or replaced is caught (it reads the formulas as ProVerif prints them, so a name that means something else than it reads, such as a constant where a variable belongs, is not), and exits non-zero on any difference, missing result, failed run or run of its own that didn't finish. It takes one copy of the models when it starts and runs every job from that, so an edit while it runs can't leave its results covering a mixture. `PROVERIF` names the binary, `JOBS` the number of runs at once, and `OUT` a directory to keep ProVerif's logs in. On a laptop everything takes a few minutes with four runs at a time (3 to 6, depending on what else the machine is doing; the models alone about 2). The slowest single run, the `keep-pairing-channel` variant, takes about 2 minutes and up to about 2 GB of memory, so four at a time want memory to match.
+`check.sh` compares every result with the expected one and the whole query formula with the one it is listed for, so a query that is changed, reordered or replaced is caught (it reads the formulas as ProVerif prints them, so a name that means something else than it reads, such as a constant where a variable belongs, is not), and exits non-zero on any difference, missing result, failed run or run of its own that didn't finish. It takes one copy of the models when it starts and runs every job from that, so an edit while it runs can't leave its results covering a mixture. `PROVERIF` names the binary (default: `proverif` on `PATH`), `JOBS` the number of runs at once (default 4), and `OUT` a directory to keep ProVerif's logs in (default: a new temporary directory, which is left in place when the script ends). On a laptop everything takes a few minutes with four runs at a time (3 to 6, depending on what else the machine is doing; the models alone about 2). The slowest single run, the `keep-pairing-channel` variant, takes about 2 minutes and up to about 2 GB of memory, so four at a time want memory to match.
 
 ## The attacker
 
