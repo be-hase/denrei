@@ -134,6 +134,8 @@ final class AppModel: PushHosts {
     func enteredBackground() {
         active = false
         shown = false
+        // This device's push addresses are renewed in the background too.
+        PushRefresh.schedule(push)
         // The extensions see the sessions as they were last.
         shareSessions()
         monitor?.cancel()

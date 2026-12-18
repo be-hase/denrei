@@ -4778,8 +4778,8 @@ mod notify;
 pub use notify::{AlertDevice, AlertSession, PushPrefs, Quiet, SEEN_AFTER_MS, Seen, TurnPref};
 mod push;
 pub use push::{
-    DEVICE_SLOTS, DiscoveryKey, HOST_ADDRESS_LIFETIME, HOST_SLOT, MAC_APP, MAX_SAFE_INTEGER,
-    PendingAddress, PushToken, StoredBinding, TokenApplied,
+    ADDRESS_WARNING, AddressWarning, DEVICE_SLOTS, DiscoveryKey, HOST_ADDRESS_LIFETIME, HOST_SLOT,
+    MAC_APP, MAX_SAFE_INTEGER, PendingAddress, PushToken, StoredBinding, TokenApplied,
 };
 
 #[cfg(test)]

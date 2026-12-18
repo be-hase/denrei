@@ -85,11 +85,11 @@ final class FakeHosts: PushHosts {
     }
 
     /// The Mac app's address for this device, of generation `gen`.
-    func macAddress(gen: UInt64) throws -> Signed {
+    func macAddress(gen: UInt64, lasting: UInt64 = 86_400) throws -> Signed {
         let binding = Self.binding(token: "ab", app: "mac", topic: "com.example.denrei.mac", owner: hostKey.publicKey,
                                    issued: unixNow())
         return try Address.issue(owner: hostKey, binding: binding, sender: device.signing.publicKey, purpose: .peer,
-                                 gen: gen, expires: unixNow() + 86_400)
+                                 gen: gen, expires: unixNow() + lasting)
     }
 
     /// A sealed `host.address` push from the host, as APNs delivers it: a new address of
@@ -143,7 +143,7 @@ final class FakeHosts: PushHosts {
         }
         let r = try JSONDecoder().decode([String: JSONValue].self, from: Base64URL.decode(body))
         guard case .string(let payload)? = r["payload"] else { throw DenreiError.malformed("payload") }
-        let plain = try Sealed.open(.command, hostID: connection.host.id, deviceID: device.deviceKeys.id,
+        let plain = try Sealed.open(.command, hostID: KeyID(publicKey: hostKey.publicKey), deviceID: device.deviceKeys.id,
                                     sender: device.signing.publicKey, recipient: hostBox, sealed: Base64URL.decode(payload))
         return try JSONDecoder().decode([String: JSONValue].self, from: plain)
     }
@@ -308,6 +308,129 @@ struct PushServiceTests {
         restarted.model = hosts
         #expect(await restarted.received(push) == .noData)
         #expect(fake.paths.count == count)
+    }
+
+    /// Gives the host an address of the Mac app's for this device, as a channel would.
+    func giveMacAddress(_ hosts: FakeHosts, gen: UInt64 = 1, lasting: UInt64 = 86_400) throws {
+        let address = try hosts.macAddress(gen: gen, lasting: lasting)
+        let stored = hosts.connection.updateHost { host in
+            host.update(hostPush: address, device: hosts.device.signing.publicKey) != .ignored
+        }
+        #expect(stored)
+    }
+
+    @Test func aBackgroundRefreshRenewsAndPushesTheAddress() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let hosts = FakeHosts()
+        let (service, fake) = await bound(hosts)
+        // Bound, with a paired host that has no address yet: soon.
+        let start = unixNow()
+        #expect(service.nextRefresh(now: start) == Date(timeIntervalSince1970: TimeInterval(start + 3600)))
+        try giveMacAddress(hosts)
+        let before = fake.paths.count
+        #expect(await service.refresh())
+        let sent = fake.sent.withLock { Array($0[before...]) }
+        #expect(sent.map(\.path) == ["/v1/push"])
+        #expect(sent.allSatisfy { $0.timeout == PushService.backgroundTimeout })
+        let message = try hosts.opened(sent[0])
+        #expect(message["t"] == .string("push.addresses"))
+        let issued = try #require(service.registration.issued[hosts.connection.id])
+        #expect(issued.pending && issued.expires == issued.issuedAt + PushLifetime.address)
+        // Once a day at most, or sooner while an address waits for its acknowledgement.
+        let now = unixNow()
+        #expect(service.nextRefresh(now: now) == Date(timeIntervalSince1970: TimeInterval(now + 3600)))
+        service.acknowledged(host: hosts.connection.host.id, [("ios", issued.gen)])
+        #expect(service.nextRefresh(now: now) == Date(timeIntervalSince1970: TimeInterval(now + 86_400)))
+    }
+
+    @Test func aSealedPushFromTheHostRenewsTheAddressForIt() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let hosts = FakeHosts()
+        let (service, fake) = await bound(hosts)
+        try giveMacAddress(hosts)
+        let before = fake.paths.count
+        let message: [String: JSONValue] = [
+            "t": .string("something.new"), "id": .string(PushBody.randomID()), "expires": .integer(Int64(unixNow() + 300)),
+        ]
+        #expect(await service.received(try hosts.sealedPush(message)) == .noData)
+        let sent = fake.sent.withLock { Array($0[before...]) }
+        #expect(sent.map(\.path) == ["/v1/push"])
+        #expect(try hosts.opened(sent[0])["t"] == .string("push.addresses"))
+        #expect(service.registration.issued[hosts.connection.id]?.pending == true)
+
+        // From a stranger: nothing.
+        let stranger = P256.Signing.PrivateKey()
+        let count = fake.paths.count
+        let other: [String: JSONValue] = [
+            "t": .string("something.new"), "id": .string(PushBody.randomID()), "expires": .integer(Int64(unixNow() + 300)),
+        ]
+        _ = await service.received(try hosts.sealedPush(other, from: stranger))
+        #expect(fake.paths.count == count)
+    }
+
+    @Test func aNewerMacAddressBringsANewDeviceAddressBack() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let hosts = FakeHosts()
+        let (service, fake) = await bound(hosts)
+        try giveMacAddress(hosts, lasting: 20 * 86_400)
+        await service.tick().value
+        let first = try #require(service.registration.issued[hosts.connection.id])
+        service.acknowledged(host: hosts.connection.host.id, [("ios", first.gen)])
+        // Stored as if issued two days ago: it ends 28 days from now.
+        let file = directory.appending(path: "push.json")
+        var json = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        var issued = try #require(json["issued"] as? [String: [String: Any]])
+        let now = unixNow()
+        issued[hosts.connection.id]?["issued_at"] = now - 2 * 86_400
+        issued[hosts.connection.id]?["expires"] = now + 28 * 86_400
+        json["issued"] = issued
+        try JSONSerialization.data(withJSONObject: json).write(to: file)
+        let restarted = PushService(config: config, directory: directory, send: fake.send)
+        restarted.model = hosts
+        #expect(restarted.registration.issued[hosts.connection.id]?.pending == false)
+
+        // The Mac renewed its address, now lasting 30 days: this device's would end first.
+        let before = fake.paths.count
+        let push = try hosts.hostAddressPush(address: try hosts.macAddress(gen: 2, lasting: PushLifetime.address),
+                                             discoveryKey: Self.key(1, 1))
+        #expect(await restarted.received(push) == .newData)
+        let sent = fake.sent.withLock { Array($0[before...]) }
+        #expect(sent.map(\.path) == ["/v1/push", "/v1/push"])
+        #expect(try hosts.opened(sent[0])["t"] == .string("address.ack"))
+        let addresses = try hosts.opened(sent[1])
+        #expect(addresses["t"] == .string("push.addresses"))
+        let renewed = try #require(restarted.registration.issued[hosts.connection.id])
+        #expect(renewed.gen > first.gen && renewed.pending && renewed.expires >= now + PushLifetime.address)
+    }
+
+    @Test func aHostForgottenWhileAPushIsHandledGetsNoAddress() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let hosts = FakeHosts()
+        let (service, fake) = await bound(hosts)
+        let id = hosts.connection.host.id
+        // Forgotten while the acknowledgement of the Mac's new address is on its way.
+        fake.answer.withLock {
+            $0 = { path, body in
+                if path == "/v1/push" {
+                    await MainActor.run {
+                        hosts.hosts = []
+                        service.forget(host: id)
+                    }
+                }
+                return await Self.gatewayAnswers()(path, body)
+            }
+        }
+        let before = fake.paths.count
+        #expect(await service.received(try hosts.hostAddressPush(gen: 1, discoveryKey: Self.key(2, 2))) == .newData)
+        let sent = fake.sent.withLock { Array($0[before...]) }
+        #expect(sent.map(\.path) == ["/v1/push"])
+        #expect(try hosts.opened(sent[0])["t"] == .string("address.ack"))
+        // Nothing issued for it, nor pushed to it, then or later.
+        #expect(service.registration.issued.isEmpty)
+        await service.tick().value
+        #expect(await service.refresh())
+        #expect(fake.paths.count == before + 1)
+        #expect(service.registration.issued.isEmpty && service.registration.generation == 0)
     }
 
     nonisolated static func key(_ byte: UInt8, _ epoch: UInt64) -> DiscoveryKey {

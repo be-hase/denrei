@@ -15,6 +15,8 @@ struct SettingsView: View {
     @State private var sendAfterDictation = Settings.shared.sendAfterDictation
     @State private var readRepliesAloud = Settings.shared.readRepliesAloud
     @State private var handsFree = Settings.shared.handsFree
+    @State private var backgroundRefresh = UIApplication.shared.backgroundRefreshStatus
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         NavigationStack {
@@ -70,7 +72,14 @@ struct SettingsView: View {
                 Section {
                     LabeledContent("Push", value: model.push.summary)
                 } footer: {
-                    Text("Lets your Mac reach this device when it isn't on the same network.")
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Lets your Mac reach this device when it isn't on the same network.")
+                        // Without it, this device renews its push addresses only when the app
+                        // runs (docs/spec/04-transport.md#push-addresses).
+                        if backgroundRefresh != .available, model.push.status != .unconfigured {
+                            Text("Background App Refresh is off for denrei. Notifications from your Mac may stop if you don't open the app for about 20 days.")
+                        }
+                    }
                 }
                 Section {
                     NavigationLink("Debug log") { DebugLogView() }
@@ -88,6 +97,11 @@ struct SettingsView: View {
             .onChange(of: sendAfterDictation) { _, v in Settings.shared.sendAfterDictation = v }
             .onChange(of: readRepliesAloud) { _, v in Settings.shared.readRepliesAloud = v }
             .onChange(of: handsFree) { _, v in Settings.shared.handsFree = v }
+            // It may have changed in the Settings app meanwhile.
+            .onChange(of: scenePhase) { _, _ in backgroundRefresh = UIApplication.shared.backgroundRefreshStatus }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.backgroundRefreshStatusDidChangeNotification)) { _ in
+                backgroundRefresh = UIApplication.shared.backgroundRefreshStatus
+            }
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }

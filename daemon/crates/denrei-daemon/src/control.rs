@@ -1483,11 +1483,16 @@ fn cli(engine: &SharedEngine, services: &Services, cmd: &str, args: &Value) -> L
                 env!("CARGO_PKG_VERSION"),
                 e.clients()
             );
+            let now = crate::util::now_secs();
+            let warnings = e.address_warnings(now);
             // The push service reads the engine itself.
             drop(e);
             let push = services.push.as_ref().map(PushService::status);
             if let Some(p) = &push {
                 text.push_str(&format!("push: {p}\n"));
+            }
+            for w in &warnings {
+                text.push_str(&format!("{}\n", w.describe(now)));
             }
             let internet = internet_status(services);
             text.push_str(&format!("internet path: {internet}\n"));
@@ -1510,7 +1515,10 @@ fn cli(engine: &SharedEngine, services: &Services, cmd: &str, args: &Value) -> L
                 ));
             }
             LocalReply::Result {
-                output: Some(json!({"sessions": sessions, "push": push, "internet": internet})),
+                output: Some(json!({
+                    "sessions": sessions, "push": push, "internet": internet,
+                    "address_warnings": warnings,
+                })),
                 message: Some(text),
             }
         }

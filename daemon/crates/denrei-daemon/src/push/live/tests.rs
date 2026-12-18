@@ -1,7 +1,7 @@
 use super::*;
 use crate::engine::{HookCall, HookReply};
 use crate::push::tests::{Device, Fixture, binding};
-use denrei_proto::push::{Address, BINDING_LIFETIME, Purpose, PushBody, RequestBody};
+use denrei_proto::push::{Address, DEVICE_ADDRESS_LIFETIME, Purpose, PushBody, RequestBody};
 use denrei_proto::{Command, CommandOp, Origin};
 
 const S: &str = "claude:s1";
@@ -578,7 +578,7 @@ fn la_address(fx: &Fixture, d: &Device, app: &str, token: &str, generation: u64)
         fx.keys.sign.verifying_key(),
         Purpose::Peer,
         generation,
-        fx.now() + BINDING_LIFETIME,
+        fx.now() + DEVICE_ADDRESS_LIFETIME,
     )
     .unwrap()
 }

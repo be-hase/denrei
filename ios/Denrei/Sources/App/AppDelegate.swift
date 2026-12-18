@@ -1,3 +1,4 @@
+import BackgroundTasks
 import DenreiKit
 import UIKit
 import UserNotifications
@@ -24,6 +25,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         Demo.fill(model)
         #endif
         model.liveActivities.start()
+        PushRefresh.register(model)
         return true
     }
 
@@ -86,6 +88,69 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             await withDeadline(PushService.backgroundBudget, fallback: ()) {
                 await model.notifier.perform(action, content: content, text: text, model: model)
             }
+        }
+    }
+}
+
+/// The background app refresh that renews this device's push addresses for its hosts when
+/// the app isn't opened (docs/spec/04-transport.md#push-addresses). iOS decides when it runs,
+/// and doesn't while Background App Refresh is off for the app.
+enum PushRefresh {
+    /// Listed in Info.plist (`BGTaskSchedulerPermittedIdentifiers`).
+    static var identifier: String { (Bundle.main.bundleIdentifier ?? "com.example.denrei") + ".push-refresh" }
+
+    /// Registers the handler; before the end of launch, as iOS requires. Runs on the main
+    /// queue.
+    static func register(_ model: AppModel) {
+        let registered = BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: .main) { task in
+            MainActor.assumeIsolated { run(task, model: model) }
+        }
+        if !registered { Log.shared.add("push: cannot register the background refresh") }
+    }
+
+    /// Asks for the next run. A request already made is replaced.
+    static func schedule(_ push: PushService) {
+        let request = BGAppRefreshTaskRequest(identifier: identifier)
+        request.earliestBeginDate = push.nextRefresh()
+        do {
+            try BGTaskScheduler.shared.submit(request)
+        } catch {
+            // The simulator has none, nor has an app whose Background App Refresh is off.
+            Log.shared.add("push: cannot schedule a background refresh: \(error)")
+        }
+    }
+
+    private static func run(_ task: BGTask, model: AppModel) {
+        // The next one first: this one may run out of time.
+        schedule(model.push)
+        let completion = Completion(task)
+        let work = Task {
+            let done = await model.push.refresh()
+            Log.shared.add("push: background refresh \(done ? "done" : "out of time")")
+            // Again, from what this run left: an address it couldn't send is tried sooner.
+            schedule(model.push)
+            completion.finish(success: done)
+        }
+        // iOS ends the time early: the task is completed at once, and the steps go on to no
+        // further host. A request already under way stops when the app is suspended; an
+        // address is stored before it is sent, so none is handed out twice.
+        let push = model.push
+        task.expirationHandler = { @Sendable in
+            work.cancel()
+            completion.finish(success: false)
+            Task { @MainActor in push.stopBackgroundWork() }
+        }
+    }
+
+    /// Completes a task once, from whichever comes first: the work or the expiration.
+    private nonisolated final class Completion: @unchecked Sendable {
+        private let lock = NSLock()
+        private var task: BGTask?
+
+        init(_ task: BGTask) { self.task = task }
+
+        func finish(success: Bool) {
+            lock.withLock { task.take() }?.setTaskCompleted(success: success)
         }
     }
 }

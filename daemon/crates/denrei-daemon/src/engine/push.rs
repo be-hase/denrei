@@ -42,6 +42,48 @@ pub const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 /// Slots and generations to acknowledge.
 pub type Acks = Vec<(String, u64)>;
 
+/// How long before a device's app address ends `status` says so. A device renews it with a
+/// third of its 30 days left, so one that comes this close hasn't been able to.
+pub const ADDRESS_WARNING: u64 = 5 * 86_400;
+
+/// A paired device's app address that has ended, ends within [`ADDRESS_WARNING`], or was
+/// marked unusable (`gone`), with no newer one from the device: the host can't push to that
+/// device without one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AddressWarning {
+    pub device: String,
+    pub name: String,
+    pub expires: u64,
+    /// Marked unusable: the gateway answered `410` for it, or a pairing didn't renew it.
+    pub gone: bool,
+}
+
+impl AddressWarning {
+    /// The line `denrei status` shows at `now`.
+    pub fn describe(&self, now: u64) -> String {
+        let name = crate::util::printable(&self.name);
+        if self.gone {
+            return format!(
+                "push to {name} stopped: its push address can't be used any more (the device gives a new one when the denrei app runs there)"
+            );
+        }
+        let when = if self.expires <= now {
+            match (now - self.expires) / 86_400 {
+                0 => "stopped today".to_owned(),
+                days => format!("stopped {days}d ago"),
+            }
+        } else {
+            match self.expires - now {
+                left if left < 86_400 => format!("stops in {}h", left.div_ceil(3600)),
+                left => format!("stops in {}d", left / 86_400),
+            }
+        };
+        format!(
+            "push to {name} {when}: the device hasn't renewed its push address (it does when the denrei app runs there)"
+        )
+    }
+}
+
 /// What the Mac app said about its APNs registration (`push_token`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PushToken {
@@ -607,6 +649,29 @@ impl Engine {
         }
         self.push_changed();
         self.live_changed();
+    }
+
+    /// For `status`: the paired devices whose app address has ended, ends soon or was
+    /// marked unusable, with no newer one. A device without one (a build without
+    /// push) isn't listed.
+    pub fn address_warnings(&self, now: u64) -> Vec<AddressWarning> {
+        let devices = self.devices().unwrap_or_default();
+        devices
+            .into_iter()
+            .filter(|d| d.revoked_at.is_none() && !self.device_revoked(&d.id))
+            .filter_map(|d| {
+                let held = self.store.device_addresses(&d.id).ok()?;
+                let rec = held.into_iter().find(|a| a.slot == "ios")?;
+                (rec.gone || rec.expires <= now.saturating_add(ADDRESS_WARNING)).then_some(
+                    AddressWarning {
+                        device: d.id,
+                        name: d.name,
+                        expires: rec.expires,
+                        gone: rec.gone,
+                    },
+                )
+            })
+            .collect()
     }
 
     /// For `status`: how many devices have the host's current address.

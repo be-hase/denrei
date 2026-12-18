@@ -85,7 +85,7 @@ impl Identity {
             &host_key,
             denrei_proto::push::Purpose::Peer,
             generation,
-            now + 400 * 86_400,
+            now + denrei_proto::push::DEVICE_ADDRESS_LIFETIME,
         )?)
     }
 

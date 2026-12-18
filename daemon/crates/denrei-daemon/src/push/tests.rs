@@ -4,7 +4,9 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use denrei_proto::ids::{encode_id, id_of, pub_bytes, sha256, verify};
-use denrei_proto::push::{Address, BINDING_LIFETIME, BindingBody, Purpose};
+use denrei_proto::push::{
+    Address, BINDING_LIFETIME, BindingBody, DEVICE_ADDRESS_LIFETIME, Purpose,
+};
 use denrei_proto::{Command, CommandOp};
 use p256::SecretKey;
 use p256::ecdsa::SigningKey;
@@ -13,7 +15,7 @@ use tokio::net::{TcpListener, TcpStream};
 
 use super::*;
 use crate::config::Config;
-use crate::engine::HOST_ADDRESS_LIFETIME;
+use crate::engine::{ADDRESS_WARNING, HOST_ADDRESS_LIFETIME};
 use crate::store::Store;
 
 pub(crate) const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -194,7 +196,7 @@ impl Device {
             host.sign.verifying_key(),
             Purpose::Peer,
             generation,
-            now + BINDING_LIFETIME,
+            now + DEVICE_ADDRESS_LIFETIME,
         )
         .unwrap()
     }
@@ -593,6 +595,82 @@ async fn host_addresses_are_issued_renewed_and_acknowledged() {
     assert_eq!(fx.e().host_address_state(&other.rec.id), None, "dropped");
     fx.push.tick().await;
     assert!(fx.host_address(&d).body.r#gen > before);
+}
+
+#[tokio::test]
+async fn status_warns_of_a_device_address_that_isnt_renewed() {
+    let fx = Fixture::new().await;
+    let phone = fx.pair("phone");
+    let pad = fx.pair("pad");
+    let _without = fx.pair("no push");
+    fx.give_address(&phone, 1);
+    fx.give_address(&pad, 1);
+    let start = fx.now();
+    let ends = start + DEVICE_ADDRESS_LIFETIME;
+    assert!(fx.e().address_warnings(fx.now()).is_empty());
+
+    // The device renews with a third of its 30 days left: nothing to say until 5 days remain.
+    fx.advance(DEVICE_ADDRESS_LIFETIME - ADDRESS_WARNING - 1);
+    assert!(fx.e().address_warnings(fx.now()).is_empty());
+    fx.advance(1);
+    let mut warnings = fx.e().address_warnings(fx.now());
+    warnings.sort_by(|a, b| b.name.cmp(&a.name));
+    let names: Vec<_> = warnings.iter().map(|w| w.name.as_str()).collect();
+    assert_eq!(names, ["phone", "pad"]);
+    assert_eq!(warnings[0].expires, ends);
+    assert_eq!(
+        warnings[0].describe(fx.now()),
+        "push to phone stops in 5d: the device hasn't renewed its push address \
+         (it does when the denrei app runs there)"
+    );
+    assert!(warnings[0].describe(ends - 3600).contains("stops in 1h"));
+
+    // A newer one from the pad ends its warning; a revoked device has none.
+    fx.give_address(&pad, 2);
+    fx.e().revoke_device("phone").unwrap();
+    assert!(fx.e().address_warnings(fx.now()).is_empty());
+    let tablet = fx.pair("tablet");
+    fx.give_address(&tablet, 1);
+
+    // Past its end it can't be used, and status says so.
+    fx.advance(DEVICE_ADDRESS_LIFETIME);
+    let now = fx.now();
+    assert_eq!(fx.e().device_address(&tablet.rec.id, "ios", now), None);
+    let mut warnings = fx.e().address_warnings(now);
+    warnings.sort_by(|a, b| a.name.cmp(&b.name));
+    let names: Vec<_> = warnings.iter().map(|w| w.name.as_str()).collect();
+    assert_eq!(names, ["pad", "tablet"]);
+    assert!(
+        warnings[1]
+            .describe(now)
+            .starts_with("push to tablet stopped today:")
+    );
+    let later = warnings[0].expires + 2 * 86_400;
+    assert!(
+        warnings[0]
+            .describe(later)
+            .starts_with("push to pad stopped 2d ago:")
+    );
+
+    // One marked unusable (here a 410 from the gateway) is named at once, whatever its expiry.
+    let laptop = fx.pair("laptop");
+    let a = fx.give_address(&laptop, 1);
+    fx.e().device_address_gone(&laptop.rec.id, "ios", &a.sig);
+    let warnings = fx.e().address_warnings(fx.now());
+    let refused = warnings.iter().find(|w| w.name == "laptop").unwrap();
+    assert!(refused.gone);
+    assert!(
+        refused
+            .describe(fx.now())
+            .starts_with("push to laptop stopped: its push address can't be used")
+    );
+    fx.give_address(&laptop, 2);
+    assert!(
+        !fx.e()
+            .address_warnings(fx.now())
+            .iter()
+            .any(|w| w.name == "laptop")
+    );
 }
 
 #[tokio::test]

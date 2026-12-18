@@ -584,6 +584,7 @@ The push gateway lets a sender push to an app's APNs token without holding the A
 | Variable | `APNS_ENVIRONMENT` | `sandbox` or `production` |
 | Rate limit | `PUSH_LIMITER` | 30 pushes a minute per token |
 | Rate limit | `BIND_IP_LIMITER` | 5 unauthenticated bind requests a minute per client address |
+| Rate limit | `CLIENT_IP_LIMITER` | 600 requests a minute per client address, on every `POST` endpoint |
 | Durable Object | `BindLimiter` | The bind challenge, renewal and child-binding counters |
 
 The variables are set per deployment mode in `gateway/modes.ts` (`sandbox`, `production`, and the local `test` and `development` modes); a self-built deployment changes them there.
@@ -642,11 +643,18 @@ The address travels as `{"body": "<base64url of the JSON text>", "sig": "<base64
 | Address | Lifetime |
 | --- | --- |
 | The Mac app's addresses for devices | 30 days. This bounds how long a revoked device can still make the Mac app receive pushes |
-| A device's addresses for a host | 400 days |
+| A device's addresses for a host (`ios`, `ios-start`, and a Live Activity's) | 30 days. This bounds how long a Mac the device has forgotten can still push to it |
 
 **Renewal.**
 - An owner issues a new address when its token or binding changes, and when the current one has less than a third of its lifetime left (unless a new one wouldn't last longer, as when the binding ends first).
+- An address that lasts longer than a new one would counts as due: one an earlier version issued for up to 400 days is replaced at the next chance. The 30-day bound holds only once the new one has reached the host, which then keeps only the newest. Until then the host holds the old one, and an address keeps its own expiry: the old one, and any copy of it taken before, stays valid at the gateway until it expires (up to 400 days) or the device's APNs token changes.
 - The Mac app also issues new ones when the discovery key is replaced, so `host.address` carries the new key and its epoch to each device until it is acknowledged.
+- The device also issues a new address for a host when its own expires before the Mac app's address for the device does, at most once a day (clocks may differ). The Mac app renews its address while it can still push it to the device, so the device's address has to outlast the Mac app's; with both at 30 days, a new `host.address` normally brings a new device address back (not within a day of the device's last one, which then still outlasts the Mac app's next renewal by about 10 days).
+- **When the device renews.** The app checks its addresses when it becomes active and every 5 minutes while it is, when it is launched (also in the background), after a verified sealed push from a paired host that wakes it (for that host: a `host.address`, say), and in a background app refresh (`BGAppRefreshTask`), which it asks for when it goes to the background and before and after each run: a day ahead, or an hour while an address waits for its acknowledgement or is due (its binding changed, say, after a challenge confirmed in the background). So a device whose app isn't opened still renews.
+  - iOS decides when a background refresh runs, and runs it less for an app that is rarely used; Low Power Mode, or Background App Refresh turned off for the app, delays or stops it. Quiet pushes that wake the app are rationed the same way, and none reach an app the user has force-quit until it is opened again.
+  - A device whose app doesn't run for 30 days can't renew: its address at the host expires, and the host can't push to it until the app runs again and sends a new one (over a channel, or as a push while it holds a valid address of the Mac app's). The app's Settings warn when Background App Refresh is off ([07-ios-app](07-ios-app.md#settings)), and `denrei status` on the Mac names each paired device whose address has expired, expires within 5 days or was marked unusable (a `410`, or a pairing that didn't renew it), with no newer one.
+  - The Notification Service Extension doesn't renew. It can't wake the app, and issuing addresses there would need the app's registration (with its generation counter, in the app's own container) and the device signing key in a second process at the same time as the app, which could hand out a generation twice. Alerts (`alert` pushes) therefore don't renew; quiet sealed pushes from the host (`host.address`) do.
+- **Forget.** Forgetting a host on the device stops renewal for it at once: the app drops its records of the addresses it issued to that host, and issues and sends nothing more to it, also from a run already under way (a request already handed to the gateway may still arrive). The forgotten Mac keeps the last address it received until that expires: at most 30 days later once a 30-day address has replaced any longer one an earlier version issued; a Mac forgotten before that replacement reached it keeps the older address until its own expiry (up to 400 days). Revoking the device on the Mac stops the Mac's pushes to it at once, whatever address it holds ([06-security](06-security.md#revocation)).
 - **Delivery.** The owner sends the address over a channel (`welcome` for the host, `push.addresses` for the device) or, without a channel, as a quiet sealed push (`host.address`, `push.addresses`).
 - **Acknowledgement.** The receiver acknowledges each new address with the slot and `gen`: the device acknowledges the host's with `address.ack` over a channel; the daemon acknowledges a channel `push.addresses` in its result (`data.acks`); an address received as a push is acknowledged with `address.ack` as a sealed push. It acknowledges again when it receives a generation it already has, so a lost acknowledgement doesn't stall renewal.
 - **Resending.** The owner keeps the latest generation pending and resends it with backoff over any route that still works until it is acknowledged, also after the address it replaces has expired. Over a channel it is offered again every 5 minutes; a push needs a valid address for the receiver.
@@ -697,7 +705,7 @@ A `liveactivity` payload:
 | `attributes-type`, `attributes` | `start` only, required: the activity type's name (an identifier of at most 64 characters) and its attributes (a JSON object) |
 | `input-push-token` | Optional, `start` only: `true` to have iOS hand the started activity's update token to the app |
 
-**Checks.** The gateway checks, in order:
+**Checks.** After the client address limit (below), which comes first for every `POST`, the gateway checks, in order:
 1. the binding's signature (its own key), its validity, and that its environment and topic are this deployment's;
 2. the address signature against the binding's owner, and the address's expiry;
 3. the request signature against the address's `sender`;
@@ -729,13 +737,15 @@ Every alert the gateway builds has the title "denrei". The APNs payload carries 
 | `403` | A signature, an expiry or a combination doesn't check out |
 | `410 {"error": "Unregistered"}` | APNs reports the token as no longer valid (`410`, or `400 BadDeviceToken`). The sender drops the address ([Push addresses](#push-addresses)) |
 | `413` | The body or the APNs payload is too large |
-| `429` with `Retry-After` | The token's push limit, or a bind limit, is reached |
+| `429` with `Retry-After` | The client address's limit, the token's push limit, or a bind limit, is reached |
 | `502 {"error": "APNs", "reason"}` | APNs failed |
 | `500` | The deployment is misconfigured, or an internal error |
 
 Every `POST` endpoint takes a body of at most 8 KiB. Unknown paths get `404`, and wrong methods `405`.
 
 **Rate limit.** 30 pushes per minute per token. Cloudflare's rate-limit binding counts per location, so the limit is approximate; APNs throttles excessive pushes to one device on its own as well.
+
+**Client address limit.** Before it reads the body or checks any signature, the gateway counts every `POST` (`/v1/bind`, `/v1/bind/confirm`, `/v1/bind/child` and `/v1/push`) against its client address with the rate-limit binding `CLIENT_IP_LIMITER`: 600 a minute, per address for IPv4 and per /64 for IPv6, named by an HMAC as the bind counters are. Beyond it the gateway answers `429` with `Retry-After: 60`. Every request counts, also those a later check or limit refuses. A push can otherwise cost an Ed25519 and two P-256 verifications, and a child binding or a renewal an Ed25519 and a P-256 one, so one address can't make the gateway verify signatures at will. The limit leaves wide headroom for one household: behind one address there is typically a Mac and a few phones, whose ordinary use (two pushes per internet connection plus resends, coalesced alerts, Live Activity updates at most every 15 s per activity besides state changes) stays far below 100 a minute. The Mac's pushes to each token also stop at 30 a minute; a Mac sending to 4 phones with 4 tokens each (the app, push-to-start and two Live Activities) stays under 600 even with every token at that limit. Cloudflare's binding counts per location, so this limit is approximate too.
 
 `GET /v1/healthz` answers `ok`.
 
@@ -799,4 +809,4 @@ This section states what the design costs to run and where it stops working.
 - Conversations take only direct paths, so their volume costs nothing beyond the owner's own network.
 - The gateway handles two pushes per internet connection (more when an offer or answer is resent, or an address in an offer is acknowledged), and one per notification or Live Activity update, plus a binding now and then. With the daemon's coalescing and limits ([08-notifications](08-notifications.md#rate-limits)), one active user typically causes a few hundred requests a day; the count follows how often they connect and how many notifications they get.
 - If the gateway or APNs is down, internet connections and notifications don't work. Local connections do.
-- The bind limits stop one client address, not traffic spread over many. Such traffic can make the gateway create a counter, write it and send a silent challenge for each fresh, well-formed token. That costs the deployment's Durable Object and Worker quota (and the challenged apps nothing visible). The answer then is a rate-limiting rule in front of `/v1/bind` at Cloudflare's edge.
+- The client address limit and the bind limits stop one client address, not traffic spread over many. Such traffic still gets its signatures checked, up to about 600 requests a minute from each address (per Cloudflare location), and can make the gateway create a counter, write it and send a silent challenge for each fresh, well-formed token. That costs the deployment's Durable Object and Worker quota (and the challenged apps nothing visible). The answer then is a rate-limiting rule in front of the `POST` endpoints at Cloudflare's edge.

@@ -605,6 +605,16 @@
         }
       }
     },
+    "Background App Refresh is off for denrei. Notifications from your Mac may stop if you don't open the app for about 20 days." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denreiのAppのバックグラウンド更新がオフです。アプリを約20日間開かないと、Macからの通知が届かなくなることがあります。"
+          }
+        }
+      }
+    },
     "Camera" : {
       "localizations" : {
         "ja" : {

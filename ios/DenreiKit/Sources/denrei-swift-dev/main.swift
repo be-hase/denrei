@@ -575,7 +575,7 @@ func liveActivityOp(_ words: [String], host: PairedHost, keys: SoftwareDeviceKey
         do {
             return try Address.issue(
                 owner: keys.signing, binding: binding, sender: host.key, purpose: .peer, gen: gen,
-                expires: unixNow() + PushLifetime.binding)
+                expires: unixNow() + PushLifetime.address)
         } catch {
             warn("cannot issue the address: \(error)")
             return nil

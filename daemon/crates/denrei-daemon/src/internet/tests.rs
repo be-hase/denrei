@@ -7,7 +7,7 @@ use std::sync::atomic::AtomicU64;
 
 use denrei_proto::handshake::{Channel, DeviceAuth, DeviceHandshake, Ephemeral, pairing_proof};
 use denrei_proto::ids::{id_of, pub_bytes};
-use denrei_proto::push::{BINDING_LIFETIME, RequestBody};
+use denrei_proto::push::{DEVICE_ADDRESS_LIFETIME, RequestBody};
 use denrei_proto::{AppInfo, ClientMessage, Hello, Resume, Want};
 use denrei_rtc::Reason;
 use p256::ecdsa::SigningKey;
@@ -759,7 +759,7 @@ impl Pairer {
             h.fx.keys.sign.verifying_key(),
             Purpose::Peer,
             1,
-            now + BINDING_LIFETIME,
+            now + DEVICE_ADDRESS_LIFETIME,
         )
         .unwrap();
         Self { d, reply }

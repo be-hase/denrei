@@ -72,7 +72,7 @@ CLI:
 
 | Command | Purpose |
 | --- | --- |
-| `denrei status` | The daemon's version, the devices connected, the push state, the internet path's state, and its sessions that aren't closed (rc on or off) |
+| `denrei status` | The daemon's version, the devices connected, the push state, each paired device whose push address has expired, expires within 5 days or was marked unusable, with no newer one, the internet path's state, and its sessions that aren't closed (rc on or off) |
 | `denrei off [<session>]` | Turn rc off for one session (its full id, or the id without its `claude:` or `codex:` prefix), or for all connected sessions |
 | `denrei pair` | Pair a new device, in the terminal. Only with a daemon that isn't signed with a team identifier; a signed one answers that pairing is done from the Mac app |
 | `denrei devices [list [--all]]` | List the paired devices; `--all` includes revoked ones |
@@ -215,6 +215,7 @@ Start with `denrei doctor` and the menu bar.
 | No direct connection from this network | The app says so | Personal Hotspot, or the same Wi-Fi |
 | Gateway or APNs down | No internet connections and no notifications. Local connections work | Automatic when it is back |
 | APNs reports a token as invalid | The sender drops that push address. The owner of the token gets a new binding and sends new addresses over a channel, or as a push with the other side's address | Automatic while one side can still reach the other. If both addresses are stale, connect once over the local path (Personal Hotspot), or pair again |
+| A device's app doesn't run for weeks (Background App Refresh off, Low Power Mode, the app force-quit) | Its push address at the Mac expires 30 days after it was last renewed: the Mac can no longer push to it, and `denrei status` names it from 5 days before | Open denrei on the device: it renews its address over a channel, or as a push while it still holds a valid address of the Mac app's. If that has expired too, connect once over the local path (Personal Hotspot), or pair again |
 | Lost phone | — | Revoke it in the Mac app, or `denrei devices revoke <device>` |
 | Moving to a new Mac | — | Install the Mac app on the new Mac and pair again. Forget the old Mac in the app |
 
@@ -281,7 +282,7 @@ Debug builds are signed for development and use the APNs sandbox, so they go wit
 
 ### Deploy your gateway
 
-The gateway is a Cloudflare Worker, deployed with the `cf` CLI that `npm ci` installs. One deployment serves one APNs environment, so `gateway/modes.ts` has a mode for each: `sandbox` for Debug builds and `production` for Release builds. Their `topicIos` and `topicMac` are the bundle IDs the gateway sends to; they hold the official apps' IDs, so put your own there first: `topicIos` is the iOS prefix (`com.example.denrei`), `topicMac` the Mac app's ID (`com.example.denrei.mac`). `pushNamespace` and `bindNamespace` are rate-limit namespace IDs, which must be unique among your account's rate limiters; change them if they collide.
+The gateway is a Cloudflare Worker, deployed with the `cf` CLI that `npm ci` installs. One deployment serves one APNs environment, so `gateway/modes.ts` has a mode for each: `sandbox` for Debug builds and `production` for Release builds. Their `topicIos` and `topicMac` are the bundle IDs the gateway sends to; they hold the official apps' IDs, so put your own there first: `topicIos` is the iOS prefix (`com.example.denrei`), `topicMac` the Mac app's ID (`com.example.denrei.mac`). `pushNamespace`, `bindNamespace` and `clientNamespace` are rate-limit namespace IDs, which must be unique among your account's rate limiters; change them if they collide.
 
 ```sh
 cd gateway

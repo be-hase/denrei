@@ -129,20 +129,21 @@ public struct PushRegistration: Codable, Sendable, Equatable {
 
     // MARK: Addresses
 
-    /// This device's address for a host, issued anew when there is none, its binding changed,
-    /// it expired, or less than a third of its lifetime is left and a new one would last
-    /// longer. `nil` without a binding. `fresh` is true when it was issued now.
+    /// This device's address for a host, issued anew as `needsReissue` says. `hostExpires`
+    /// is when the host's own address for this device expires, if the device holds a usable
+    /// one. `nil` without a binding. `fresh` is true when it was issued now.
     public mutating func address(
-        for hostKey: P256.Signing.PublicKey, signer: some MessageSigner, now: UInt64
+        for hostKey: P256.Signing.PublicKey, signer: some MessageSigner, now: UInt64, hostExpires: UInt64? = nil
     ) throws(DenreiError) -> (issued: Issued, fresh: Bool)? {
         guard let (binding, body) = currentBinding(owner: signer.publicKey, now: now) else { return nil }
         let hostID = KeyID(publicKey: hostKey).text
         let current = issued[hostID]
-        if let rec = current, !Self.needsReissue(rec, bindingSig: binding.sig, bindingExpires: body.expires, now: now) {
+        if let rec = current,
+           !Self.needsReissue(rec, bindingSig: binding.sig, bindingExpires: body.expires, now: now, hostExpires: hostExpires) {
             return (rec, false)
         }
         let gen = generation + 1
-        let expires = min(now + PushLifetime.binding, body.expires)
+        let expires = min(now + PushLifetime.address, body.expires)
         let address = try Address.issue(
             owner: signer, binding: binding, sender: hostKey, purpose: .peer, gen: gen, expires: expires)
         let rec = Issued(
@@ -162,7 +163,7 @@ public struct PushRegistration: Codable, Sendable, Equatable {
         let body = try binding.decode(BindingBody.self)
         guard now < body.expires else { throw .malformed("an expired binding") }
         let gen = generation + 1
-        let expires = min(now + PushLifetime.binding, body.expires)
+        let expires = min(now + PushLifetime.address, body.expires)
         let address = try Address.issue(
             owner: signer, binding: binding, sender: hostKey, purpose: .peer, gen: gen, expires: expires)
         generation = gen
@@ -212,14 +213,15 @@ public struct PushRegistration: Codable, Sendable, Equatable {
     /// This device's push-to-start address for a host, issued anew as `address(for:)` does;
     /// `nil` without a push-to-start binding.
     public mutating func startAddress(
-        for hostKey: P256.Signing.PublicKey, signer: some MessageSigner, now: UInt64
+        for hostKey: P256.Signing.PublicKey, signer: some MessageSigner, now: UInt64, hostExpires: UInt64? = nil
     ) throws(DenreiError) -> (issued: Issued, fresh: Bool)? {
         guard let binding = currentStartBinding(owner: signer.publicKey, now: now),
               let body = try? binding.decode(BindingBody.self)
         else { return nil }
         let hostID = KeyID(publicKey: hostKey).text
         let current = startIssued[hostID]
-        if let rec = current, !Self.needsReissue(rec, bindingSig: binding.sig, bindingExpires: body.expires, now: now) {
+        if let rec = current,
+           !Self.needsReissue(rec, bindingSig: binding.sig, bindingExpires: body.expires, now: now, hostExpires: hostExpires) {
             return (rec, false)
         }
         let (address, gen, expires) = try childAddress(binding: binding, for: hostKey, signer: signer, now: now)
@@ -238,12 +240,48 @@ public struct PushRegistration: Codable, Sendable, Equatable {
         return rec
     }
 
-    static func needsReissue(_ rec: Issued, bindingSig: String, bindingExpires: UInt64, now: UInt64) -> Bool {
+    /// Whether to issue a new address in place of `rec`:
+    /// - its binding changed, or it expired;
+    /// - it lasts longer than a new one may (one issued for longer by an earlier version):
+    ///   replaced at once, so that it stops sooner;
+    /// - less than a third of its lifetime is left, and a new one would last longer;
+    /// - it expires before the host's address for this device (`hostExpires`), and a new one
+    ///   would last longer: the host renews its address while it can still push it to this
+    ///   device, so this device's own must outlast the host's. At most once a day, so that
+    ///   clocks that differ don't make it issue one on every call.
+    static func needsReissue(
+        _ rec: Issued, bindingSig: String, bindingExpires: UInt64, now: UInt64, hostExpires: UInt64? = nil
+    ) -> Bool {
         if rec.bindingSig != bindingSig || now >= rec.expires { return true }
+        if rec.expires > now + PushLifetime.address { return true }
+        let longer = min(now + PushLifetime.address, bindingExpires) > rec.expires
         let life = rec.expires - min(rec.issuedAt, rec.expires)
         let left = rec.expires - now
-        return left * 3 < life && min(now + PushLifetime.binding, bindingExpires) > rec.expires
+        if left * 3 < life && longer { return true }
+        if let hostExpires, rec.expires < hostExpires, now >= rec.issuedAt + Self.reissueGap, longer { return true }
+        return false
     }
+
+    /// Whether an address issued to a host is due to be issued anew at `now` (its binding
+    /// changed, it ended or nears its end), without regard to the host's own address.
+    public func renewalDue(owner: P256.Signing.PublicKey, now: UInt64) -> Bool {
+        if let (binding, body) = currentBinding(owner: owner, now: now),
+           issued.values.contains(where: {
+               Self.needsReissue($0, bindingSig: binding.sig, bindingExpires: body.expires, now: now)
+           }) {
+            return true
+        }
+        if let start = currentStartBinding(owner: owner, now: now), let body = try? start.decode(BindingBody.self),
+           startIssued.values.contains(where: {
+               Self.needsReissue($0, bindingSig: start.sig, bindingExpires: body.expires, now: now)
+           }) {
+            return true
+        }
+        return false
+    }
+
+    /// The shortest time between two addresses issued to follow the host's.
+    static let reissueGap: UInt64 = 86_400
 
     /// The address for a host that it hasn't acknowledged, if it is still current.
     public func pending(for hostID: KeyID, owner: P256.Signing.PublicKey, now: UInt64) -> Issued? {

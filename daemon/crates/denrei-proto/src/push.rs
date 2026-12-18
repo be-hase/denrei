@@ -21,8 +21,11 @@ pub const CTX_BIND_RENEW: &[u8] = b"denrei-bind-renew/1";
 pub const CTX_BIND_CHILD: &[u8] = b"denrei-bind-child/1";
 pub const CTX_PAIR_PUSH: &[u8] = b"denrei-pair-push/1";
 
-/// Longest address lifetime a recipient hands out, and a binding's (400 days).
+/// A binding's lifetime (400 days).
 pub const BINDING_LIFETIME: u64 = 400 * 86_400;
+/// The longest an address a device issues lasts (30 days): how long a host the device has
+/// forgotten can still push to it.
+pub const DEVICE_ADDRESS_LIFETIME: u64 = 30 * 86_400;
 
 /// A signed object as it travels: `body` is base64url of a JSON text, `sig` signs the
 /// ASCII bytes of `body` after a context string.

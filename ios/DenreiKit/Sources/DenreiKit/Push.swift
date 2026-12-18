@@ -17,8 +17,11 @@ public enum PushContext {
 
 /// Lifetimes, in seconds.
 public enum PushLifetime {
-    /// A binding's lifetime, and the longest an address a device issues lasts.
+    /// A binding's lifetime.
     public static let binding: UInt64 = 400 * 86_400
+    /// The longest an address a device issues lasts: how long a host the device has
+    /// forgotten can still push to it.
+    public static let address: UInt64 = 30 * 86_400
     /// Renew a binding once fewer than this many seconds remain.
     public static let renewBefore: UInt64 = 30 * 86_400
     /// How far ahead a push request (and a signaling message) expires: below the gateway's

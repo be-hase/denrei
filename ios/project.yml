@@ -68,8 +68,10 @@ targets:
         CFBundleURLTypes:
           - CFBundleURLName: denrei
             CFBundleURLSchemes: [denrei]
-        # Quiet pushes: gateway challenges and sealed messages from the Mac.
-        UIBackgroundModes: [remote-notification]
+        # Quiet pushes: gateway challenges and sealed messages from the Mac. Background app
+        # refresh: renewing this device's push addresses when the app isn't opened.
+        UIBackgroundModes: [remote-notification, fetch]
+        BGTaskSchedulerPermittedIdentifiers: [$(PRODUCT_BUNDLE_IDENTIFIER).push-refresh]
         NSSupportsLiveActivities: true
         # It has encryption of its own, beyond what iOS provides: sealed messages and the
         # channel's, and the internet path's DTLS in denrei-rtc (docs/spec/09-setup-and-operations.md#export-compliance).

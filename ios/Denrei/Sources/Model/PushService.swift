@@ -138,8 +138,10 @@ extension URL {
 ///
 /// In the foreground, a worker binds and gives each host this device's address. A push that
 /// wakes the app in the background does only what it must, within `backgroundBudget`: it
-/// confirms a challenge, or keeps a new address of the Mac app's and acknowledges it (and
-/// gives that host this device's pending address). The rest waits for the foreground.
+/// confirms a challenge, or keeps a new address of the Mac app's and acknowledges it; after
+/// a sealed push from a host it also renews this device's address for that host where due.
+/// A background app refresh (`refresh()`) runs the worker's steps once, so a device whose
+/// app isn't opened still renews its addresses (docs/spec/04-transport.md#push-addresses).
 @MainActor
 @Observable
 final class PushService {
@@ -188,6 +190,11 @@ final class PushService {
     private var again = false
     private var timer: Task<Void, Never>?
     private var active = false
+    /// A background app refresh is running: the steps use short timeouts.
+    private var refreshing = false
+    /// The time of a background run is up: until the app is active again or another run
+    /// starts, the steps issue and send nothing more.
+    private var backgroundOver = false
 
     /// How often the steps run while the app is active.
     private static let interval: Duration = .seconds(300)
@@ -263,6 +270,7 @@ final class PushService {
 
     func becameActive() {
         active = true
+        backgroundOver = false
         tick()
         timer?.cancel()
         timer = Task { [weak self] in
@@ -302,11 +310,51 @@ final class PushService {
     }
 
     private func step() async {
-        guard let gateway, registration.token != nil, let model, let keys = try? model.deviceKeys() else { return }
+        guard let gateway = refreshing ? quick : gateway, registration.token != nil, let model,
+              let keys = try? model.deviceKeys()
+        else { return }
         await bind(gateway, keys: keys)
         await bindStart(gateway, keys: keys)
         await refreshAddresses(gateway, keys: keys, hosts: model.hosts)
         stepped?()
+    }
+
+    // MARK: Background app refresh
+
+    /// Runs the steps once from a background app refresh, within `backgroundBudget`: renews
+    /// the binding where due, and issues and pushes this device's addresses for its hosts
+    /// where due. False if time ran out.
+    func refresh() async -> Bool {
+        refreshing = true
+        backgroundOver = false
+        defer { refreshing = false }
+        let done = await withDeadline(Self.backgroundBudget, fallback: false) { [weak self] in
+            guard let self else { return true }
+            await tick().value
+            return true
+        }
+        if !done { stopBackgroundWork() }
+        return done
+    }
+
+    /// The background time is up (the run's deadline, or iOS expired the task): a step
+    /// still under way goes on to no further host. Until the app is active again.
+    func stopBackgroundWork() {
+        if !active { backgroundOver = true }
+    }
+
+    /// When the next background app refresh is wanted: a day from now, or in an hour when
+    /// an address waits for its acknowledgement or is due to be issued anew (its binding
+    /// changed, say). iOS decides when it runs.
+    func nextRefresh(now: UInt64 = unixNow()) -> Date {
+        let owner = try? model?.deviceKeys().signer.publicKey
+        let bound = owner.flatMap { registration.currentBinding(owner: $0, now: now) } != nil
+        let soon = registration.issued.values.contains { $0.pending }
+            || registration.startIssued.values.contains { $0.pending }
+            || owner.map { registration.renewalDue(owner: $0, now: now) } ?? false
+            // A paired host that has no address yet (paired before the first binding).
+            || bound && (model?.hosts ?? []).contains { registration.issued[$0.id] == nil }
+        return Date(timeIntervalSince1970: TimeInterval(now + (soon ? 3600 : 86_400)))
     }
 
     // MARK: Live Activities
@@ -533,13 +581,17 @@ final class PushService {
     private func refreshAddresses(_ gateway: GatewayClient, keys: DeviceKeys, hosts: [HostConnection]) async {
         let paired = Set(hosts.map(\.id))
         var forgotten = false
-        for id in registration.issued.keys where !paired.contains(id) {
+        for id in Set(registration.issued.keys).union(registration.startIssued.keys) where !paired.contains(id) {
             if let key = try? KeyID(text: id) { registration.forget(host: key) }
             resends[id] = nil
             forgotten = true
         }
         if forgotten { save() }
         for connection in hosts {
+            // The background time ran out meanwhile: the rest waits for the next run.
+            if backgroundOver, !active { return }
+            // Forgotten meanwhile (the loop waits on the network): nothing more for it.
+            guard stillPaired(connection) else { continue }
             switch connection.state {
             case .online:
                 _ = issue(for: connection, keys: keys)
@@ -555,13 +607,28 @@ final class PushService {
         }
     }
 
+    /// Whether `connection` is still one of the app's hosts: one forgotten gets no new
+    /// address, and none is pushed to it.
+    private func stillPaired(_ connection: HostConnection) -> Bool {
+        model?.host(connection.id) === connection
+    }
+
+    /// When the Mac app's address for this device expires, if the device holds a usable one:
+    /// this device's own address for that host is renewed to outlast it.
+    private func hostExpires(_ connection: HostConnection, keys: DeviceKeys, now: UInt64) -> UInt64? {
+        connection.host.usableHostPush(device: keys.signer.publicKey, now: now)?.expires
+    }
+
     /// This device's current address for a host, issued anew where needed. A new one is
     /// stored before it goes anywhere, so its generation is never handed out twice; one that
     /// can't be stored is taken back and not used.
     private func issue(for connection: HostConnection, keys: DeviceKeys) -> PushRegistration.Issued? {
+        guard stillPaired(connection) else { return nil }
         let before = registration
         do {
-            guard let (rec, fresh) = try registration.address(for: connection.host.key, signer: keys.signer, now: unixNow())
+            let now = unixNow()
+            guard let (rec, fresh) = try registration.address(
+                for: connection.host.key, signer: keys.signer, now: now, hostExpires: hostExpires(connection, keys: keys, now: now))
             else { return nil }
             if fresh {
                 guard save() else {
@@ -580,10 +647,12 @@ final class PushService {
     /// This device's push-to-start address for a host, issued anew where needed (stored
     /// first, as `issue` does).
     private func issueStart(for connection: HostConnection, keys: DeviceKeys) -> PushRegistration.Issued? {
+        guard stillPaired(connection) else { return nil }
         let before = registration
         do {
+            let now = unixNow()
             guard let (rec, fresh) = try registration.startAddress(
-                for: connection.host.key, signer: keys.signer, now: unixNow())
+                for: connection.host.key, signer: keys.signer, now: now, hostExpires: hostExpires(connection, keys: keys, now: now))
             else { return nil }
             if fresh {
                 guard save() else {
@@ -602,6 +671,7 @@ final class PushService {
     /// Pushes this device's addresses to a host that hasn't acknowledged them, when its
     /// backoff allows.
     private func pushPendingAddress(to connection: HostConnection, keys: DeviceKeys, via gateway: GatewayClient) async {
+        guard stillPaired(connection) else { return }
         var addresses: [String: Signed] = [:]
         if let issued = issue(for: connection, keys: keys), issued.pending {
             addresses[PushRegistration.app] = issued.address
@@ -622,7 +692,7 @@ final class PushService {
         case .noAddress:
             break
         }
-        resends[connection.id] = schedule
+        if stillPaired(connection) { resends[connection.id] = schedule }
     }
 
     /// The device's address for a host about to be paired, for the pairing request. A new
@@ -799,8 +869,10 @@ final class PushService {
             guard let quick, let token = registration.token, let keys = try? model?.deviceKeys() else { return .noData }
             challenge = (c, t, token)
             let bound = await confirmChallenge(quick, keys: keys)
-            // The addresses wait for the foreground; when it is now, they go at once.
+            // The addresses wait for the foreground, or the next background refresh, which
+            // is asked for sooner now that they are due; when it is now, they go at once.
             if bound, active { tick() }
+            if bound, !active { PushRefresh.schedule(self) }
             return bound ? .newData : .failed
         case .sealed(let from, let sealed)?:
             return await receivedSealed(from: from, sealed)
@@ -830,6 +902,18 @@ final class PushService {
         case .signal(let s): signal = s
         case .result(let result): return result
         }
+        let result = await handle(signal, from: connection, keys: keys, model: model)
+        // The host could push to this device: renew this device's address for it where due,
+        // so it renews also when the app isn't opened. Not for a replay or an unreadable
+        // message.
+        if signal != nil, let quick { await pushPendingAddress(to: connection, keys: keys, via: quick) }
+        return result
+    }
+
+    /// Acts on a signaling message from a paired host.
+    private func handle(
+        _ signal: Signal?, from connection: HostConnection, keys: DeviceKeys, model: any PushHosts
+    ) async -> UIBackgroundFetchResult {
         switch signal {
         case .rtcAnswer?, .rtcReject?:
             guard let answers = model.internetAnswers else { return .noData }
@@ -852,11 +936,9 @@ final class PushService {
             guard let quick else { return .newData }
             // The acknowledgement goes by push at once: a channel may take too long.
             _ = await send(SignalMessage.addressAck(slot: PairedHost.hostSlot, gen: gen), to: connection, keys: keys, via: quick)
-            if case .new = update {
-                // A new address of the Mac's: this device's own pending one can reach it now.
-                resends[connection.id] = nil
-                await pushPendingAddress(to: connection, keys: keys, via: quick)
-            }
+            // A new address of the Mac's: this device's own pending one can reach it now
+            // (pushed by the caller), and is renewed if it would expire first.
+            if case .new = update { resends[connection.id] = nil }
             return .newData
         case .addressAck(let slot, let gen)?:
             acknowledged(host: connection.host.id, [(slot, gen)])

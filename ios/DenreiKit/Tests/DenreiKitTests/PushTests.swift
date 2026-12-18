@@ -355,7 +355,8 @@ func binding(owner: P256.Signing.PublicKey, token: String = String(repeating: "a
         #expect(first.fresh && first.issued.gen == 1 && first.issued.pending)
         let a = try Address(first.issued.address)
         #expect(a.fits(owner: device.publicKey, sender: host.publicKey, app: "ios", now: t0))
-        #expect(a.body.expires == t0 + PushLifetime.binding, "400 days, capped by the binding")
+        #expect(a.body.expires == t0 + PushLifetime.address, "30 days, well within the binding's 400")
+        #expect(PushLifetime.address == 30 * 86_400)
 
         // The same one while it lasts; a new one when the binding has been renewed.
         let again = try #require(try r.address(for: host.publicKey, signer: device, now: t0 + 86_400))
@@ -379,15 +380,133 @@ func binding(owner: P256.Signing.PublicKey, token: String = String(repeating: "a
 
     @Test func reissuesWhenAThirdOfTheLifetimeIsLeft() throws {
         var r = registered()
-        // A binding that will be renewed: the address lasts as long as it.
         try r.accept(binding: binding(owner: device.publicKey, issued: t0), owner: device.publicKey, now: t0)
         _ = try r.address(for: host.publicKey, signer: device, now: t0)
-        let life = PushLifetime.binding
-        let late = t0 + life - life / 3 + 86_400
-        // The binding ends first: a new one wouldn't last longer.
+        let life = PushLifetime.address
+        let due = t0 + life - life / 3
+        #expect(try r.address(for: host.publicKey, signer: device, now: due)?.fresh == false)
+        let renewed = try #require(try r.address(for: host.publicKey, signer: device, now: due + 1))
+        #expect(renewed.fresh && renewed.issued.gen == 2 && renewed.issued.expires == due + 1 + life)
+    }
+
+    @Test func aBindingThatEndsFirstCapsTheAddress() throws {
+        var r = registered()
+        // A binding with 25 days left: the address ends with it.
+        let ending = t0 + 25 * 86_400
+        try r.accept(binding: binding(owner: device.publicKey, issued: ending - PushLifetime.binding),
+                     owner: device.publicKey, now: t0)
+        let first = try #require(try r.address(for: host.publicKey, signer: device, now: t0))
+        #expect(first.issued.expires == ending)
+        // A third of it left, but a new one wouldn't last longer.
+        let late = t0 + 17 * 86_400 + 1
         #expect(try r.address(for: host.publicKey, signer: device, now: late)?.fresh == false)
         try r.accept(binding: binding(owner: device.publicKey, issued: late), owner: device.publicKey, now: late)
-        #expect(try r.address(for: host.publicKey, signer: device, now: late)?.fresh == true)
+        #expect(try r.address(for: host.publicKey, signer: device, now: late)?.issued.expires == late + PushLifetime.address)
+    }
+
+    @Test func pushToStartAndActivityAddressesLastThirtyDaysToo() throws {
+        var r = registered()
+        try r.accept(binding: binding(owner: device.publicKey, issued: t0), owner: device.publicKey, now: t0)
+        let startToken = String(repeating: "5e", count: 32)
+        _ = r.set(startToken: startToken)
+        try r.accept(startBinding: binding(owner: device.publicKey, token: startToken, app: "ios-start", issued: t0),
+                     owner: device.publicKey, now: t0)
+        let start = try #require(try r.startAddress(for: host.publicKey, signer: device, now: t0))
+        #expect(start.issued.expires == t0 + PushLifetime.address)
+        #expect(try Address(start.issued.address).body.expires == t0 + PushLifetime.address)
+        let activity = binding(owner: device.publicKey, token: "77", app: "ios-liveactivity", issued: t0)
+        let issued = try r.childAddress(binding: activity, for: host.publicKey, signer: device, now: t0)
+        #expect(issued.expires == t0 + PushLifetime.address)
+    }
+
+    /// A registration as an earlier version stored it: an address for the host that lasts
+    /// as long as the binding.
+    func withLongLivedAddress(issuedAt: UInt64) throws -> PushRegistration {
+        var r = registered()
+        let b = binding(owner: device.publicKey, issued: issuedAt)
+        try r.accept(binding: b, owner: device.publicKey, now: issuedAt)
+        _ = try r.address(for: host.publicKey, signer: device, now: issuedAt)
+        let expires = issuedAt + PushLifetime.binding
+        let address = try Address.issue(owner: device, binding: b, sender: host.publicKey, purpose: .peer, gen: 1, expires: expires)
+        var json = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(r)) as? [String: Any])
+        var issued = try #require(json["issued"] as? [String: [String: Any]])
+        let id = KeyID(publicKey: host.publicKey).text
+        issued[id]?["expires"] = expires
+        issued[id]?["address"] = ["body": address.body, "sig": address.sig]
+        issued[id]?["acked"] = 1
+        json["issued"] = issued
+        return try JSONDecoder().decode(PushRegistration.self, from: JSONSerialization.data(withJSONObject: json))
+    }
+
+    @Test func anAddressThatOutlastsANewOneIsReplacedAtOnce() throws {
+        var r = try withLongLivedAddress(issuedAt: t0)
+        let id = KeyID(publicKey: host.publicKey)
+        #expect(r.issued[id.text]?.expires == t0 + PushLifetime.binding)
+        #expect(r.pending(for: id, owner: device.publicKey, now: t0) == nil, "acknowledged")
+        // At the next chance, though most of its 400 days are left.
+        let now = t0 + 86_400
+        let renewed = try #require(try r.address(for: host.publicKey, signer: device, now: now))
+        #expect(renewed.fresh && renewed.issued.gen == 2 && renewed.issued.expires == now + PushLifetime.address)
+        #expect(r.pending(for: id, owner: device.publicKey, now: now)?.gen == 2)
+        // Then it is kept.
+        #expect(try r.address(for: host.publicKey, signer: device, now: now + 3600)?.fresh == false)
+    }
+
+    @Test func renewsToOutlastTheHostsAddress() throws {
+        var r = registered()
+        try r.accept(binding: binding(owner: device.publicKey, issued: t0), owner: device.publicKey, now: t0)
+        let life = PushLifetime.address
+        _ = try r.address(for: host.publicKey, signer: device, now: t0)
+        // The host's address ends first, or about when this device's own does: kept.
+        #expect(try r.address(for: host.publicKey, signer: device, now: t0 + 86_400, hostExpires: t0 + life)?.fresh == false)
+        // Within a day of the last one: kept, whatever the host's says (its clock may be ahead).
+        #expect(try r.address(for: host.publicKey, signer: device, now: t0 + 3600, hostExpires: t0 + 3600 + life)?.fresh == false)
+        // The host renewed its own five days in: this device's would end first, so it renews too.
+        let now = t0 + 5 * 86_400
+        let renewed = try #require(try r.address(for: host.publicKey, signer: device, now: now, hostExpires: now + life))
+        #expect(renewed.fresh && renewed.issued.expires == now + life)
+        // The same host address again: kept, also with the host's clock a little ahead.
+        #expect(try r.address(for: host.publicKey, signer: device, now: now + 60, hostExpires: now + life + 600)?.fresh == false)
+        #expect(try r.address(for: host.publicKey, signer: device, now: now + 86_400, hostExpires: now + life)?.fresh == false)
+    }
+
+    @Test func saysWhenAnAddressIsDue() throws {
+        var r = registered()
+        try r.accept(binding: binding(owner: device.publicKey, issued: t0), owner: device.publicKey, now: t0)
+        #expect(!r.renewalDue(owner: device.publicKey, now: t0), "none issued")
+        _ = try r.address(for: host.publicKey, signer: device, now: t0)
+        let due = t0 + PushLifetime.address - PushLifetime.address / 3
+        #expect(!r.renewalDue(owner: device.publicKey, now: due))
+        #expect(r.renewalDue(owner: device.publicKey, now: due + 1))
+        // A renewed binding makes every address due.
+        let renewed = Signed(body: binding(owner: device.publicKey, issued: t0 + 60).body,
+                             sig: Base64URL.encode(Data(repeating: 1, count: 64)))
+        try r.accept(binding: renewed, owner: device.publicKey, now: t0 + 60)
+        #expect(r.renewalDue(owner: device.publicKey, now: t0 + 60))
+        // And one that outlasts a new one.
+        #expect(try withLongLivedAddress(issuedAt: t0).renewalDue(owner: device.publicKey, now: t0 + 60))
+    }
+
+    @Test func aForgottenHostGetsNoAddressAnyMore() throws {
+        var r = registered()
+        try r.accept(binding: binding(owner: device.publicKey, issued: t0), owner: device.publicKey, now: t0)
+        let startToken = String(repeating: "5e", count: 32)
+        _ = r.set(startToken: startToken)
+        try r.accept(startBinding: binding(owner: device.publicKey, token: startToken, app: "ios-start", issued: t0),
+                     owner: device.publicKey, now: t0)
+        let id = KeyID(publicKey: host.publicKey)
+        _ = try r.address(for: host.publicKey, signer: device, now: t0)
+        _ = try r.startAddress(for: host.publicKey, signer: device, now: t0)
+        #expect(r.pending(for: id, owner: device.publicKey, now: t0) != nil)
+        #expect(r.pendingStart(for: id, owner: device.publicKey, now: t0) != nil)
+        r.forget(host: id)
+        // Nothing is left to send it; what it holds lapses within 30 days.
+        #expect(r.issued.isEmpty && r.startIssued.isEmpty)
+        #expect(r.pending(for: id, owner: device.publicKey, now: t0) == nil)
+        #expect(r.pendingStart(for: id, owner: device.publicKey, now: t0) == nil)
+        // Not even after the time a held address would have been renewed: a pending one
+        // appears only when the app issues one, which it does for paired hosts only.
+        #expect(r.pending(for: id, owner: device.publicKey, now: t0 + 25 * 86_400) == nil)
     }
 
     @Test func readsTheAcknowledgementsOfAResult() throws {
