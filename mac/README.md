@@ -1,6 +1,6 @@
 # denrei for Mac
 
-The macOS menu bar app of denrei ([ADR-0010](../docs/adr/0010-mac-app-runs-the-daemon.md)). It is thin: the Rust daemon does all the work, and the app
+The macOS menu bar app of denrei ([ADR-0010](../docs/adr/0010-mac-app-runs-the-daemon.md)). It is thin: the Rust daemon holds the protocol and the state, and the app
 
 - bundles the `denrei` binary in `Contents/Helpers/denrei` and runs `denrei daemon` as its child;
 - opens at login (`SMAppService`);
@@ -91,7 +91,7 @@ DENREI_DEMO_SCREENS="$PWD/build/screens" "build/dd/Build/Products/Debug/denrei f
 
 ## Running unsigned, for development
 
-The Debug configuration has no push entitlement, so it runs without an Apple Developer team, signed to run locally (`CODE_SIGN_IDENTITY = -`) or not signed at all (`CODE_SIGNING_ALLOWED=NO`). Everything works but push: registration fails, the app tells the daemon it has no token, and only the local path works.
+The Debug configuration has no push entitlement, so it runs without an Apple Developer team, signed to run locally (`CODE_SIGN_IDENTITY = -`) or not signed at all (`CODE_SIGNING_ALLOWED=NO`). Only push is missing: registration fails, the app tells the daemon it has no token, and only the local path works.
 
 The app resolves the daemon's paths like the daemon does: `DENREI_HOME` moves everything and `DENREI_CONTROL_SOCK` moves the socket. Both reach the daemon it starts, so a build can be tried without touching the real setup (a socket path must be shorter than 104 bytes):
 

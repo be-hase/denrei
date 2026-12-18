@@ -56,7 +56,7 @@ A chat timeline, newest at the bottom:
 ### New session
 
 - Pick Claude Code or Codex, then a directory from the recent candidates (searchable, newest first, with a git badge, paged; if the Mac's list changed so that a page's cursor is refused, the list loads again from the start). Optionally turn on Worktree. Write the first prompt with the same composer, images and voice included.
-- When it launches, the app opens the new session. It shows "Starting…" until `launch.updated` says the launch is bound, then the session it names. A failed launch shows its reason, and End cancels one that is still starting. Launches are sent only over a channel.
+- Once the Mac accepts the launch, the app opens it. It shows "Starting…" until `launch.updated` says the launch is bound, then the session it names. A failed launch shows its reason, and End cancels one that is still starting. Launches are sent only over a channel.
 - Candidates without a Git badge offer no Worktree.
 - A refused launch or End says why in plain words (`not_found`: pick another directory, `limit`: end a launched session first, `stale`: try again). A launch that failed because Claude Code doesn't trust the directory yet says to accept the trust prompt on the Mac and launch again.
 - A launch whose answer didn't come (a timeout, a dropped channel) is kept until answered, also across restarts of the app: Launch sends it again with the same `command_id`, so it starts once, unless the user changes the request. A `launch.updated` naming its `command_id` answers it too, and any launch naming one this device sent is this device's (its failure is shown until seen).
@@ -87,13 +87,13 @@ On-device speech recognition with `SpeechAnalyzer` and `SpeechTranscriber` (iOS 
 - **Review first** (default): the draft goes into the composer for editing. **Send directly**: the draft is sent when recording stops, but only when the composer was empty when dictation started, recognition finished cleanly with no audio lost, and, at the moment it is handed to the channel, the app is in front, unlocked, with the session shown. Otherwise it stays in the composer, which says it wasn't sent by itself.
 - An interruption (a call, the input route lost, a microphone connected or disconnected, the audio engine reconfigured) ends dictation: what was heard goes into the composer for review, and the reason is shown.
 - An instruction whose result was lost (the channel dropped after it was handed over) is sent again, unchanged, with the same `command_id` and `sent_at`, so the Mac runs it once.
-- Vocabulary: when a session is opened, the app asks the daemon for `vocab.get` ([05-protocol](05-protocol.md#vocabulary)); in the launch sheet, for the chosen directory (`path`), and dictation goes into the first prompt. The daemon returns up to 500 terms: file and directory names from `git ls-files`, identifiers from recently mirrored diffs, and branch names. The app passes them to the analyzer as contextual strings (`AnalysisContext`), which helps with mixed Japanese and code terms.
+- Vocabulary: when a session is opened, the app asks the daemon for `vocab.get` ([05-protocol](05-protocol.md#vocabulary)); in the launch sheet, for the chosen directory (`path`), and dictation goes into the first prompt. The daemon returns up to 500 terms: file and directory names from `git ls-files`, identifiers from recently mirrored diffs, and branch names. The app passes them to the analyzer as contextual strings (`AnalysisContext`), for prompts that mix Japanese and code terms.
 - The recognition language follows the setting. When it is automatic, the language of the keyboard last used in the app decides, and before one is used, the user's first preferred language.
 - Audio never leaves the device.
 
 ## Reading replies aloud
 
-When it is on, final replies are read with `AVSpeechSynthesizer` while the session is open. Code blocks are summarized ("code block, 12 lines") and Markdown symbols are removed. With **hands-free mode** (headphones connected and the setting on), the app starts listening after the reply has been read, and sends what was said once the speaker pauses for two seconds, so a whole exchange works without touching the phone. It sends by itself under the same conditions as **Send directly**, and the headset must still be the input. Reading and listening stop when the screen locks, the app goes to the background or the session closes. Reading on headphones stops when they are disconnected (it never moves to the speaker), and hands-free doesn't listen again after that.
+When it is on, final replies are read with `AVSpeechSynthesizer` while the session is open. Code blocks are summarized ("code block, 12 lines") and Markdown symbols are removed. With **hands-free mode** (headphones connected and the setting on), the app starts listening after the reply has been read, and sends what was said once the speaker pauses for two seconds. It sends by itself under the same conditions as **Send directly**, and the headset must still be the input. Reading and listening stop when the screen locks, the app goes to the background or the session closes. Reading on headphones stops when they are disconnected (it never moves to the speaker), and hands-free doesn't listen again after that.
 
 ## Live Activities and widgets
 
@@ -117,7 +117,7 @@ The extension leaves the instruction in its own group's queue. The app takes it 
 
 ## Local storage
 
-- (M3 keeps the timeline in memory and asks for recent history with `want.history` on each connection; the cache arrives later.) An event cache per host and session in SQLite, in the App Group container, so the app opens instantly and works offline (read-only). The cache follows the daemon's retention, and is also limited to 200 MB per host.
+- (M3 keeps the timeline in memory and asks for recent history with `want.history` on each connection; the cache arrives later.) An event cache per host and session in SQLite, in the App Group container, so a session shows its last events as soon as it is opened, and the app works offline (read-only). The cache follows the daemon's retention, and is also limited to 200 MB per host.
 - The device outbox (commands not yet sent), in the same database. (Until the cache arrives, a JSON file in the App Group container, changed under a file lock by the app and its extensions.)
 - The Notification Service Extension's verified alerts, one immutable file each in the App Group container, kept for two days, and the ids of the alerts it has seen ([08-notifications](08-notifications.md#actions)).
 - Settings in `UserDefaults` (App Group suite).

@@ -8,7 +8,7 @@
 
 The internet path is signaled through push notifications ([ADR-0009](0009-direct-connections-only.md)). APNs delivers only to apps that are signed with a push entitlement and registered with Apple. A command-line daemon can't receive pushes.
 
-The host side also needs a few things that a command-line tool does poorly: starting at login, showing whether it is running and reachable, showing a QR code for pairing, and listing paired devices. A launchd agent installed by a CLI works, but it is one more step that can go wrong, and it is invisible.
+The host side also needs a few things that a command-line tool does poorly: starting at login, showing whether it is running and reachable, showing a QR code for pairing, and listing paired devices. A launchd agent installed by a CLI works, but it is a separate install step that can fail, and it shows no status.
 
 ## Decision
 

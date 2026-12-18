@@ -5,7 +5,7 @@
 
 ## Context
 
-A PWA would avoid the App Store, Xcode and the Apple Developer Program. But the parts that make remote control pleasant on a phone are native: notifications you can act on, rich approval views, Live Activities and the Dynamic Island, a share extension, the Secure Enclave, on-device speech recognition, the camera and paste, and quick resume after iOS suspends the app.
+A PWA would avoid the App Store, Xcode and the Apple Developer Program. But much of what remote control needs on a phone is native: notifications you can act on, approval views with the command or the diff, Live Activities and the Dynamic Island, a share extension, the Secure Enclave, on-device speech recognition, the camera and paste, and quick resume after iOS suspends the app.
 
 ## Decision
 

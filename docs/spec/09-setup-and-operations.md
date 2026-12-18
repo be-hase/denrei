@@ -9,7 +9,7 @@ Related ADRs: [0003](../adr/0003-rust-host.md), [0009](../adr/0009-direct-connec
 | A Mac | macOS 26 or later, with Claude Code and/or Codex installed and signed in |
 | An iPhone or iPad | iOS / iPadOS 26 or later |
 
-> This describes denrei as designed. There are no official builds yet: until the first release, build the apps and the daemon [yourself](#building-it-yourself), or run the daemon from the terminal (`denrei init`, `denrei daemon`).
+> There are no official builds yet: until the first release, build the apps and the daemon [yourself](#building-it-yourself), or run the daemon from the terminal (`denrei init`, `denrei daemon`).
 
 With the official builds, nothing else is needed: no developer account and no cloud account. Building the apps yourself is described [below](#building-it-yourself).
 
@@ -338,7 +338,7 @@ Before archiving, the script refuses a `DENREI_RTC_XCFRAMEWORK`, even an empty o
 
 The `.ipa` it checked is the one to upload, with Transporter or `xcrun altool --upload-app`. `ios/scripts/archive.sh --verify <archive or .ipa>` runs the same checks: on an archive without the signature checks, on an `.ipa` with them. Release builds strip symbols when archiving and keep them in the archive's dSYMs; bitcode no longer exists.
 
-In App Store Connect, the build goes to TestFlight, then to review. The answers below are the ones the builds are made for.
+In App Store Connect, the build goes to TestFlight, then to review. The privacy and export compliance answers for the builds are below.
 
 ### Privacy
 

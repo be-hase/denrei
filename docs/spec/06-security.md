@@ -177,11 +177,11 @@ Everything that leaves the daemon is masked before it is stored in the event log
 - Token shapes: `xox[abprs]-…`, `ghp_…`, `github_pat_…`, `sk-…`, `AKIA[0-9A-Z]{16}`, `Authorization: Bearer …`
 - `redact.extraPatterns` from the config
 
-Masking reduces exposure on the phone. It is not a guarantee; the channel is encrypted either way. Images (attachments, the agent's images and their previews) can't be masked and are sent as they are; so are the routing fields of attachment objects.
+Masking limits what the phone shows, but it misses secrets the patterns don't match; the channel is encrypted either way. Images (attachments, the agent's images and their previews) can't be masked and are sent as they are; so are the routing fields of attachment objects.
 
 ## Fuzzing
 
-Everything that parses input from outside the daemon has property tests that run under `cargo test` on the stable toolchain ([proptest](https://docs.rs/proptest), with no failure files written). Each test runs a bounded number of generated cases, so it fits in the normal test run. Inputs are arbitrary, and also valid ones with one part changed, so that they get past the first checks. Whatever the input, nothing panics. Where a test checks more, it says so below:
+Everything that parses input from outside the daemon has property tests that run under `cargo test` on the stable toolchain ([proptest](https://docs.rs/proptest), with no failure files written). Each test runs a bounded number of generated cases, so it fits in the normal test run. Inputs are arbitrary, and also valid ones with one part changed, so that they get past the first checks. Every test checks that no generated input makes the code panic; what a test checks besides is given below:
 
 - **Wire formats** (`crates/denrei-proto/tests/fuzz.rs`):
   - frame headers: a length is taken exactly when it is within the limit; frames read back as written;

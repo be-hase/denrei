@@ -10,7 +10,7 @@ Let one person control the Claude Code and Codex sessions on **their own Mac** f
 - Answer the agent's permission requests from the phone
 - Stop the current turn from the phone
 - Start a new session on the Mac from the phone
-- Use what a native app does well: a chat UI with diffs, images, voice input, notifications you can act on, Live Activities and a share extension
+- Native features: a chat UI with diffs, images, voice input, notifications you can act on, Live Activities and a share extension
 
 ## Scope
 
@@ -54,7 +54,7 @@ Let one person control the Claude Code and Codex sessions on **their own Mac** f
 | launch | A session the daemon starts on the host because a device asked for it |
 | event log | The daemon's per-session, append-only record of what happened. Devices resume from it by sequence number |
 
-## Big picture
+## Components and connections
 
 ```
  iPhone / iPad (denrei app + extensions)
@@ -80,7 +80,7 @@ Data flow, briefly:
 2. The hooks report prompts, tool calls, approvals and final replies. The daemon appends them to the session's event log and streams them to connected devices. It also sends a push when something needs attention.
 3. When the agent finishes a turn, its `Stop` hook waits in the daemon. An instruction from the phone is returned to the agent as the hook's result, and the agent continues with it.
 4. A `PermissionRequest` hook waits in the daemon while the phone shows the request. The answer is returned as the hook's decision.
-5. Typing in the terminal ends any wait at once, so the user is back in control.
+5. Typing in the terminal ends any wait at once, and the session continues at the PC.
 
 ## Document map
 

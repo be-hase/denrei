@@ -65,7 +65,7 @@ The Mac app sends `{"type": "app", "cmd": ..., "args": {...}}`, one request per 
 
 Pairing and devices use the same requests as `denrei pair` and `denrei devices`. The app passes every push as received and never decides what it means.
 
-Because the hook client is a native binary, it starts in a few milliseconds. Hooks in sessions that aren't connected stay effectively free.
+Because the hook client is a native binary, it starts in a few milliseconds.
 
 ## Data flows
 

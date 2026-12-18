@@ -204,7 +204,7 @@ Images a device sends with an instruction are uploaded first, then named by id i
 
 ### Vocabulary
 
-`vocab.get` with `s` (a session, rc on or not) or `path` (a launch candidate of either agent) returns `{"terms": [...], "partial"?: true}`: at most 500 terms of 2 to 64 characters, most useful first:
+`vocab.get` with `s` (a session, rc on or not) or `path` (a launch candidate of either agent) returns `{"terms": [...], "partial"?: true}`: at most 500 terms of 2 to 64 characters, in this order:
 
 1. the current Git branch, then up to 50 local branches, most recently committed first;
 2. for `s`, up to 200 identifiers from the changed lines of the session's last 50 diffs (as mirrored, so masked text is never a term): words of letters, digits and `_` not starting with a digit, other than common keywords (`let`, `return`, `self`, …), most frequent first;

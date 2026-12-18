@@ -22,7 +22,7 @@ An official build has one APNs key, owned by the project. Sending a push needs t
 
 - Installing denrei needs no developer account and no cloud account. The host is the owner's Mac; the only service involved is the gateway, which sees no plaintext content except the minimal status of Live Activities.
 - The gateway sees metadata: APNs tokens and public keys in push addresses (which links a host to its devices), the time and size of each push, and the sender's IP address. It can drop or delay pushes, which can delay a connection or a notification, but it can't change or forge their sealed content. Apple sees the same for APNs.
-- Cost grows with the number of users, but each user causes a few short requests per connection and per notification. It is expected to stay within Cloudflare's free or entry plan for a long time.
+- Cost grows with the number of users, but each user causes a few short requests per connection and per notification. It is expected to stay within Cloudflare's free or entry plan.
 - The gateway is a single point of failure for the internet path and for notifications. Local connections don't need it.
 - Knowing an APNs token isn't enough to push to it, and a leaked push address is useless without the sender's key. The gateway can't revoke an address, so addresses expire: a recipient ignores pushes from a peer it no longer trusts (they are sealed and signed by that peer) until the peer's address runs out, and the rate limit bounds the noise.
 - Whoever runs the gateway holds the APNs key, so they could push visible alerts with any text to tokens they have seen. They can't forge sealed content, and the apps act only on verified content.

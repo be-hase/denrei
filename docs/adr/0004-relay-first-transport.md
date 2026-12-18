@@ -5,7 +5,7 @@
 
 ## Context
 
-The phone connects from cellular networks (carrier-grade NAT), Personal Hotspot and office Wi-Fi. A direct WebRTC connection using STUN only fails on some of these: symmetric NATs, or blocked UDP. A design that only connects directly, with no TURN, would sometimes not connect at all. On the other hand, the traffic is small (chat text, diffs, downscaled images), and the content can be end-to-end encrypted no matter which path it takes. iOS suspends apps in the background, so reconnecting quickly matters more than throughput.
+The phone connects from cellular networks (carrier-grade NAT), Personal Hotspot and office Wi-Fi. A direct WebRTC connection using STUN only fails on some of these: symmetric NATs, or blocked UDP. On the other hand, the traffic is small (chat text, diffs, downscaled images), and the content can be end-to-end encrypted no matter which path it takes. iOS suspends apps in the background, so reconnecting quickly matters more than throughput.
 
 ## Decision
 
@@ -19,5 +19,5 @@ The phone connects from cellular networks (carrier-grade NAT), Personal Hotspot 
 - Connections work on any network that allows HTTPS, with no TURN server.
 - Each reconnect costs one round trip to Cloudflare. The channel's state can be resumed.
 - The owner needs a Cloudflare account. The relay sees metadata (ids, timing, sizes).
-- There is no shared relay operated by the project. Every owner deploys their own relay (and builds the app with their own Apple Developer account, since the relay holds the APNs key for that build). The project has no running costs, and nobody's traffic or push keys go through anyone else's account. Usage by one person fits comfortably in Cloudflare's free or entry plan.
+- There is no shared relay operated by the project. Every owner deploys their own relay (and builds the app with their own Apple Developer account, since the relay holds the APNs key for that build). The project has no running costs, and nobody's traffic or push keys go through anyone else's account. Usage by one person fits in Cloudflare's free or entry plan.
 - Direct connections are an optimization, not a requirement, so they can come late.

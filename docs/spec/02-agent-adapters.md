@@ -38,7 +38,7 @@ Details:
 - `continue: false` is never used to stop, because it skips the `Stop` hook and would leave the session unreachable.
 - Hook timeouts in `hooks/hooks.json`: `PermissionRequest` and `Stop` are 691200 s (8 days), longer than the longest configurable wait (7 days). The others are 10–30 s. Each long hook has a `statusMessage` such as "denrei: waiting for your phone (Esc to leave)".
 - After rc on, a `permission_mode` of `bypassPermissions` in any hook input turns rc off and notifies the devices, unless `allowUnsafeModes` is set.
-- Claude Code "channels" (MCP push into a running session) could deliver instructions to an idle session. Organizations can disable them. If they are available they are a better path for idle sessions, so this stays an open question rather than a requirement.
+- Claude Code "channels" (MCP push into a running session) could deliver instructions to an idle session. Organizations can disable them. Where they are available they could also reach a session with no waiting `Stop` hook, so this stays an open question rather than a requirement.
 
 ## Codex
 
