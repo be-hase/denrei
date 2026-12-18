@@ -2,22 +2,24 @@
 
 Related ADRs: [0005](../adr/0005-p256-identities-and-e2e.md), [0009](../adr/0009-direct-connections-only.md)
 
+This document defines what the daemon and its devices say to each other: the record layer of a channel, the application messages a channel carries, and the sealed one-shot messages that travel as pushes. How bytes get between the two ends is in [04-transport](04-transport.md); the handshake, the keys and the sealed-message construction are in [06-security](06-security.md).
+
 ## Layers
 
-```
-application messages (JSON)       hello, events, commands, results, chunks
-records                           encrypted with the channel keys, sequence-numbered, acknowledged
-handshake                         see 06-security
-frames                            length-prefixed on a local TCP connection, or WebRTC data channel messages
-```
+| Layer | What it carries | Defined in |
+| --- | --- | --- |
+| Application messages | One UTF-8 JSON object per record: `hello`, `welcome`, events, commands, results | [Application messages](#application-messages) |
+| Records | Application messages encrypted with the channel keys, sequence-numbered and acknowledged | [Records](#records) |
+| Handshake | `denrei-hs/1`: creates a channel and its keys; resumption moves a channel to another transport | [06-security](06-security.md#channel-handshake) |
+| Frames | On the local path, `u32` length-prefixed frames on a TCP connection; on the internet path, frames split into data channel messages | [04-transport](04-transport.md#framing), [04-transport](04-transport.md#ice) |
 
-The protocol is defined once, in `protocol/`: JSON Schemas for the messages, and test vectors for the handshake, channel resumption, records and sealed messages. The Rust crate `denrei-proto` and the Swift package `DenreiKit` both test against these vectors.
+The message formats are defined here. The Rust types are in `denrei-proto` (`daemon/crates/denrei-proto/src/lib.rs`; the pairing messages are in `denrei-daemon/src/pairing.rs`), and the Swift types in DenreiKit (`Messages.swift`, `PushMessages.swift`). What both sides must agree on byte for byte is in `protocol/`: the test vectors `protocol/vectors/denrei-1.json` ([Test vectors](#test-vectors)) and the 256 fingerprint words `protocol/fingerprint-words.txt`, one per byte value, from which both sides build the fingerprint words shown during pairing ([06-security](06-security.md#pairing)). `denrei-proto`, DenreiKit and the gateway's tests check their code against the vectors.
 
-Protocol version: `denrei/1`. The handshake carries the version. A major mismatch fails the handshake with a message that names the newer side, so the user knows what to update.
+Protocol identifier: `denrei/1`. It labels the record AAD and the key derivation; the handshake transcript is labeled `denrei-hs/1` and resumption `denrei-resume/1`. `m1` and `r1` also carry a version byte, `1`. The daemon refuses any other version with an `abort` whose reason names it: "unsupported handshake version 2; update denrei" for `m1`, "unsupported resumption version 2" for `r1`. After the latter the connection stays open for an `m1` ([06-security](06-security.md#channel-resumption)).
 
 ## Records
 
-After the handshake, each frame payload is one record:
+After the handshake, each frame payload is one record. A record carries one application message, or none (an ack-only record):
 
 ```
 u8   type        0x04
@@ -26,22 +28,90 @@ u64  ack         the next seq expected from the peer: every seq below it was rec
 ...  ciphertext  AES-256-GCM(key_dir, nonce = 4 zero bytes || seq, aad = "denrei/1" || channel_id || seq || ack)
 ```
 
-Integers are big-endian. `ack` is exclusive: `ack = 3` acknowledges seq 0, 1 and 2. A record whose `ack` is above the number of records the receiver has sent is invalid. A record with an empty plaintext carries only its `ack`. A channel carries at most 2^32 records and 64 GiB of plaintext per direction; after that a new handshake is required.
+Integers are big-endian. The 17-byte header (type, `seq`, `ack`) is followed by the ciphertext and its 16-byte tag.
 
-- **Acknowledgements.** `ack` counts what a side received and opened. A message it opens goes, in the same step (nothing else reads or changes the channel's receive count in between), to a queue that belongs to the channel and not to the transport, so a message once acknowledged isn't lost while the channel lasts, whichever transport ends. Each side reads the peer's records off the transport as they arrive, whatever its application is doing, so neither the transport's buffers nor the peer's window wait on the application. A side with nothing to send sends an ack-only record 1 s after receiving application messages, or at once when 32 messages or 1 MiB are unacknowledged. Ack-only records don't call for an acknowledgement themselves: the keepalive ([04-transport](04-transport.md#limits)) carries the `ack` of an idle channel.
-- **Window.** Each side keeps every record it sent, ack-only ones included, until the peer's `ack` covers it. An application message is sent only while the records kept and the new one come to at most 8 MiB, counting whole records (17-byte header, plaintext and 16-byte tag); otherwise the side waits for acknowledgements, reading the peer's records meanwhile. Ack-only records and keepalives go out whatever the window, up to 64 KiB of them beyond it; a side that would go further isn't being acknowledged, and closes the transport (not the channel: a resumption sends the kept records again). A side whose received messages waiting for its application come to more than 8 MiB ends the channel.
-- **Retransmission.** When a channel is resumed on another transport ([06-security](06-security.md#channel-resumption)), each side sends again, in order and byte for byte, the records it still keeps from the peer's next expected sequence number (`next_h` or `next_d` of the resumption) on, then goes on with new ones. That number is also an acknowledgement: the side forgets the records below it, which makes room in its window and in the allowance for ack-only records. If its oldest kept record is above that number, it starts there: the peer acknowledged the ones between on the old transport after it wrote that number, so it has them. A record is never sealed twice: a resent record has its original `seq`, `ack` and ciphertext. A next expected number above the next to be sent can't be served: the resumption is refused, and the channel ends.
-- **Duplicates and gaps.** A record whose `seq` is below the next expected is a duplicate (it came on both transports, or again after a resumption): it is dropped unread. A record whose `seq` is above the next expected is decrypted with that `seq`: if it decrypts, it is a gap (records before it were lost with a transport); if it doesn't, it is a record that can't be authenticated. Either closes the transport but not the channel, which can still be resumed: the resumption sends the missing records again.
-- If the channel can't be resumed (the daemon restarted, the device was away longer than the resumption window of 10 min, or the device's app was terminated), a new handshake creates a new channel. Application-level resume (`hello`) then fills the gap from the event log.
-- Each plaintext is one application message (UTF-8 JSON), at most 256 KiB. Larger content uses chunks. Until chunking covers a message the daemon can't fit, it sends `event.omitted` in place of an event, a failed result with code `too_large` in place of a result, and ends the channel rather than send a partial `welcome`.
+| Rule | Value |
+| --- | --- |
+| `ack` | Exclusive: `ack = 3` acknowledges seq 0, 1 and 2. A record whose `ack` is above the number of records the receiver has sent is invalid |
+| Plaintext | One application message (UTF-8 JSON), at most 256 KiB; empty for an ack-only record |
+| Records per direction | At most 2^32, which keeps the nonce counter far from wrapping |
+| Plaintext per direction | At most 64 GiB (2^32 AES blocks), which keeps AES-GCM's confidentiality bound around 2^-64 per key |
+| After either limit | The channel ends; a new handshake is required |
+
+### Acknowledgements
+
+`ack` counts what a side received and opened.
+
+- **Receive queue.** A message a side opens goes, in the same step, to a queue that belongs to the channel and not to the transport. Nothing else reads or changes the channel's receive count in between. So a message once acknowledged isn't lost while the channel lasts, whichever transport ends.
+- **Reading.** Each side reads the peer's records off the transport as they arrive, whatever its application is doing. Neither the transport's buffers nor the peer's window wait on the application.
+- **Ack-only records.** A side with nothing to send sends an ack-only record 1 s after receiving an application message, or at once when 32 messages or 1 MiB are unacknowledged.
+- **Idle channels.** Ack-only records don't call for an acknowledgement themselves. On an idle channel, the keepalive (an empty record after 20 s without sending, [04-transport](04-transport.md#limits)) carries the `ack`.
+
+### Window
+
+The window bounds what a side keeps for retransmission and what it holds for its application.
+
+- **Kept records.** Each side keeps every record it sent, ack-only ones included, until the peer's `ack` covers it.
+- **Sending.** An application message is sent only while the kept records and the new one come to at most 8 MiB, counting whole records (17-byte header, plaintext and 16-byte tag). Otherwise the side waits for acknowledgements, reading the peer's records meanwhile.
+- **Ack-only allowance.** Ack-only records and keepalives go out whatever the window, up to 64 KiB of them beyond it. A side that would go further isn't being acknowledged: it closes the transport, not the channel, since a resumption sends the kept records again.
+- **Receiving.** A side whose received messages waiting for its application come to more than 8 MiB ends the channel.
+
+### Retransmission
+
+When a channel is resumed on another transport ([06-security](06-security.md#channel-resumption)), each side sends again what the peer doesn't have.
+
+- The starting point is the peer's next expected sequence number from the resumption (`next_h` or `next_d`). Each side sends again, in order and byte for byte, the records it still keeps from that number on, then goes on with new ones.
+- That number is also an acknowledgement. The side forgets the records below it, which makes room in its window and in the ack-only allowance.
+- If its oldest kept record is above that number, the side starts there. The peer acknowledged the records in between on the old transport after it wrote the number, so it has them.
+- A record is never sealed twice: a resent record has its original `seq`, `ack` and ciphertext.
+- A next expected number above the next `seq` to be sent can't be served. The resumption is refused, and the channel ends.
+
+### Duplicates and gaps
+
+| Received record | What it is | Effect |
+| --- | --- | --- |
+| `seq` below the next expected | A duplicate: it came on both transports, or again after a resumption | Dropped unread |
+| `seq` above the next expected, and it decrypts with that `seq` | A gap: records before it were lost with a transport | Closes the transport, not the channel |
+| `seq` above the next expected, and it doesn't decrypt | A record that can't be authenticated | Closes the transport, not the channel |
+
+A closed transport leaves the channel to be resumed, and the resumption sends the missing records again.
+
+If the channel can't be resumed, a new handshake creates a new channel. That happens when the daemon restarted, when the device was away longer than the resumption window of 10 min, or when the device's app was terminated. Application-level resume (`hello`) then fills the gap from the event log.
+
+### Messages too large for a record
+
+No application message is split across records. When the daemon has a message whose JSON exceeds 256 KiB, it sends a stand-in or ends the channel:
+
+| Message | What the daemon does |
+| --- | --- |
+| An event | Sends `event.omitted` in its place, with the same `s` and `seq`, so the device's sequence has no gap |
+| A result | Sends a failed result with code `too_large`, with the same `id` and `command_id` |
+| `welcome`, `caught_up` or `host` | Ends the channel: the device can't go on without it |
+
+A received record longer than a 256 KiB plaintext allows is treated as a record that can't be authenticated: it closes the transport ([Duplicates and gaps](#duplicates-and-gaps)).
 
 ## Application messages
 
-Every message has `t` (type) and optionally `id` (request id, for request–result pairing).
+Every message is a JSON object with `t`, its type. The ones a channel carries:
+
+| `t` | Direction | Purpose |
+| --- | --- | --- |
+| `hello` | device → daemon | First message of a device channel: the app, its clock, and where to resume ([hello](#hello)) |
+| `welcome` | daemon → device | Answer to `hello`: host details, sessions, launches |
+| `caught_up` | daemon → device | The replay after `welcome` is complete |
+| `host` | daemon → device | Host details that changed while the channel is open |
+| `event` | daemon → device | One entry of a session's event log, or of the host-wide log ([Events](#events-daemon--device)) |
+| `cmd` | device → daemon | A command ([Commands](#commands-device--daemon)) |
+| `result` | daemon → device | The answer to a command ([Results](#results)) |
+| `pair`, `paired` | device → daemon, daemon → device | The one exchange on a pairing channel ([Pairing messages](#pairing-messages)) |
+
+Sealed messages, which travel as pushes, are in [Sealed one-shot messages](#sealed-one-shot-messages) and [Signaling messages](#signaling-messages).
+
+Times are ms since the Unix epoch unless a field says otherwise. Binary values are base64url without padding, except attachment data and previews, which are standard base64 with padding.
 
 ### hello
 
-Device → daemon, first message on every channel:
+`hello` is the device's first message on every device channel. It says which events the device already has, so the daemon can send only the rest.
 
 ```json
 {
@@ -53,13 +123,20 @@ Device → daemon, first message on every channel:
 }
 ```
 
+| Field | Meaning |
+| --- | --- |
+| `app` | `version` (string) and `build` (integer, optional) of the app |
+| `clock` | The device's clock when it sent `hello` |
+| `resume` | Cursors: the last `seq` the device has, for the host-wide stream (`host`, optional) and per session (`sessions`). Absent means none |
+| `want.history` | For a session the device has no cursor for (a new one, or a fresh install): how many of its latest events to send. At most 1000; 0, the default, sends none |
+
 Daemon → device:
 
 ```json
 {
   "t": "welcome",
-  "host": {"name": "my-mac", "version": "0.1.0", "agents": {"claude": "2.1.346", "codex": "0.177.4"},
-           "push": {"body": "...", "sig": "..."}, "discovery_key": "<32 bytes, base64url>", "discovery_epoch": 2,
+  "host": {"name": "my-mac", "version": "0.1.0",
+           "push": {"body": "...", "sig": "..."}, "discovery_key": "<32 bytes, base64url>", "discovery_epoch": 1765600000000,
            "enrollment": 1765600000000},
   "clock": 1765700000456,
   "sessions": [ { "...": "session summary, see session.updated" } ],
@@ -68,18 +145,50 @@ Daemon → device:
 }
 ```
 
-- The daemon computes the clock offset between the device and itself from `clock` and the time it receives the `hello` (its clock minus the device's). It uses the offset to correct `sent_at` of later commands on that channel, for the staleness check against the time each command was received (when the daemon takes it up: commands on a channel run one at a time, in order, and events wait while one runs) and for the epoch checks ([03-session-lifecycle](03-session-lifecycle.md)). A `clock` of 0 or less gives no correction.
-- `host.enrollment` identifies the device's current enrollment (its `added_at`, in ms), as in the `paired` answer. The device puts it in every sealed message it sends ([Sealed one-shot messages](#sealed-one-shot-messages)), and keeps the one from the latest `welcome` or `paired`.
-- `host.push` is the Mac app's current push address for this device (absent while the Mac app has no APNs token), renewed well before it expires. `host.discovery_key` is the current discovery key, which changes when a device is revoked ([04-transport](04-transport.md#discovery)), and `host.discovery_epoch` its epoch. The device keeps the address with the highest `gen` and the key with the highest epoch.
-- After `welcome`, the daemon sends the events after each `resume` cursor, then live events. For a session the device has no cursor for (a new one, or a fresh install), `want.history` asks for up to that many of its latest events (at most 1000; 0, the default, sends none). If a cursor is older than the retained log, `gaps` says so, and the app shows "earlier history is no longer available".
-- `launches` lists the launches that count toward `maxLaunched` (`starting`, and `bound` whose session is rc on), in the form of `launch.updated` (without `t`, `s`, `seq` and `at`). Absent when there are none. A bound session's summary carries its `launch`.
-- Then the daemon sends `{"t": "caught_up"}`. Events before it are history: they fill the timeline but don't change a session's state, which `welcome` already gave. Events after it are live.
-- While the channel is open, `{"t": "host", "discovery_key": "...", "discovery_epoch": 2, "push": {...}}` carries host details that changed (absent fields are unchanged). The daemon sends it when the discovery key is replaced and when it issues a new push address for the device. A message with `push` always carries `discovery_key` too, the key the address was issued with.
-- **Discovery epochs.** Each discovery key has an epoch, a positive integer: a key that replaces one (at a revocation) gets `max(previous + 1, now)`, with `now` in ms since the Unix epoch. Epochs and address generations only grow, which is one reason the daemon's state is never restored from a backup ([09-setup-and-operations](09-setup-and-operations.md#backups)). Every message that carries `discovery_key` (`welcome`, `host`, the `paired` answer, `host.address`) carries its `discovery_epoch` beside it. A device keeps a key only if its epoch is higher than the one it holds: an equal epoch is the same key, a lower one a key the host has since replaced. The key is never decided by the address it came with, so neither a delayed message nor a key-only one read after a newer one can bring an older key back. A key without a valid epoch is ignored, as an invalid key is; in the `paired` answer, either missing fails the pairing. A key a device stored without an epoch counts as epoch 0.
+| Field | Meaning |
+| --- | --- |
+| `host.name`, `host.version` | The host's name and the daemon's version |
+| `host.push` | The Mac app's current push address for this device ([04-transport](04-transport.md#push-addresses)). Absent while the daemon has no current binding for the Mac app's APNs token. Renewed well before it expires, and sent until the device acknowledges it (`address.ack`) |
+| `host.discovery_key`, `host.discovery_epoch` | The current discovery key ([04-transport](04-transport.md#discovery)), which changes when a device is revoked, and its epoch ([Discovery epochs](#discovery-epochs)) |
+| `host.enrollment` | The device's current enrollment: its `added_at`, as in the `paired` answer. The device puts it in every sealed message it sends ([Sealed one-shot messages](#sealed-one-shot-messages)), and keeps the one from the latest `welcome` or `paired` |
+| `clock` | The daemon's clock |
+| `sessions` | A summary of every active session, in the form of `session.updated` (without `t`, `s`, `seq`, `at` and `kind`). A closed session named by a `resume` cursor has no summary here, but its events are still replayed |
+| `launches` | The launches that count toward `maxLaunched`: `starting` ones, and `bound` ones whose session is rc on. In the form of `launch.updated` (without `t`, `s`, `seq`, `at` and `kind`). Absent when there are none. A bound session's summary also carries its `launch` |
+| `gaps` | Sessions whose cursor can't be served from the log, with the reason; the key `""` stands for the host-wide stream. Absent when there are none |
+
+`host.push`, `host.discovery_key`, `host.discovery_epoch` and `host.enrollment` are sent to paired devices only.
+
+The values of `gaps`:
+
+| Value | Meaning |
+| --- | --- |
+| `truncated` | The cursor is older than the retained log. The app shows "earlier history is no longer available" |
+| `reset` | The cursor is ahead of the log: it belongs to another history, such as a reset database. The daemon replays the session from its start |
+| `unavailable` | The log couldn't be read |
+
+**Replay.** After `welcome`, the daemon sends the events after each `resume` cursor (and the `want.history` ones), then `{"t": "caught_up"}`, then live events. Events before `caught_up` are history: they fill the timeline, and the app rebuilds from them what the summary doesn't carry, such as the pending approval, the running tools and the current turn's generation. They don't replace the summary `welcome` gave. Events after it are live.
+
+**Clock offset.** The daemon computes the offset between the device's clock and its own from `clock` and the time it receives the `hello` (its clock minus the device's). A `clock` of 0 or less gives no correction. The offset corrects the `sent_at` of later commands on that channel, for two checks:
+
+- the staleness check, against the time each command was received. "Received" means when the daemon takes the command up: commands on a channel run one at a time, in order, and events wait while one runs;
+- the epoch checks ([03-session-lifecycle](03-session-lifecycle.md)).
+
+**Host updates.** While the channel is open, `{"t": "host", "discovery_key": "...", "discovery_epoch": 1765700000000, "push": {...}}` carries host details that changed; absent fields are unchanged. The daemon sends it when the discovery key is replaced and when it issues a new push address for the device. A message with `push` always carries `discovery_key` too: the key the address was issued with. An address the device hasn't acknowledged is offered again every 5 minutes.
+
+The device keeps the address with the highest `gen` and the key with the highest epoch.
+
+#### Discovery epochs
+
+Each discovery key has an epoch, a positive integer, so that a device can tell a newer key from an older one whatever order messages arrive in.
+
+- **Assignment.** A new key (the first, or one that replaces another at a revocation) gets `max(previous + 1, now)`, with `now` in ms since the Unix epoch. Using the clock keeps a key minted after a restore from a backup above any epoch a device has seen. Epochs and address generations only grow, which is one reason the daemon's state is never restored from a backup ([09-setup-and-operations](09-setup-and-operations.md#backups)).
+- **Carried together.** Every message that carries `discovery_key` (`welcome`, `host`, the `paired` answer, `host.address`) carries its `discovery_epoch` beside it.
+- **Keeping.** A device keeps a key only if its epoch is higher than the one it holds: an equal epoch is the same key, a lower one a key the host has since replaced. The key is never decided by the address it came with. So neither a delayed message nor a key-only one read after a newer one can bring an older key back.
+- **Invalid values.** A key without a valid epoch is ignored, as an invalid key is. In the `paired` answer, either one missing fails the pairing. A key a device stored without an epoch counts as epoch 0.
 
 ### Pairing messages
 
-A channel made with the pairing handshake ([06-security](06-security.md#pairing)) carries one exchange instead of `hello`. Device → daemon:
+A channel made with the pairing handshake ([06-security](06-security.md#pairing)) carries one exchange instead of `hello`: the device's keys go to the daemon, and the host's details come back once the user has confirmed the fingerprint words. Device → daemon:
 
 ```json
 {
@@ -93,84 +202,254 @@ A channel made with the pairing handshake ([06-security](06-security.md#pairing)
 }
 ```
 
-`push` holds the device's push addresses ([04-transport](04-transport.md#push-addresses)), with the host signing key as `sender`: one for the app (`ios`), and one for its Live Activity push-to-start token (`ios-start`) when it has one. Addresses for the update tokens of individual Live Activities are sent when an activity starts ([08-notifications](08-notifications.md#live-activities)). It is empty while the app has no APNs token; the addresses then arrive later over a channel (`push.addresses`).
+| Field | Meaning |
+| --- | --- |
+| `name` | The device's name: 1 to 64 characters, without control characters |
+| `model` | The hardware model identifier (optional) |
+| `sign_key` | The device's signing key. Its id must be the `device_id` of the handshake |
+| `box_key` | The device's box key, for sealed messages to it. A valid key other than `sign_key` |
+| `proof` | ECDSA signature by `sign_key` over `"denrei-pair/1" || TH3`, binding the keys to this handshake |
+| `push` | The device's push addresses for this host, by slot, with the host signing key as `sender` ([04-transport](04-transport.md#push-addresses)): `ios` for the app, and `ios-start` for its Live Activity push-to-start token when it has one. Empty or absent while the app has no APNs token; the addresses then arrive later over a channel (`push.addresses`). Addresses for the update tokens of individual Live Activities are sent when an activity starts ([Live Activities](#live-activities)) |
 
-The daemon acknowledges `pair` like any record, within about 1 s ([Records](#records)). Only a channel whose `m3` consumed the ticket gets that far, so during pairing the device takes the daemon's first authenticated record on a channel, this acknowledgement or `paired`, as the sign that this path won the ticket, and only then closes its attempts on the other path ([04-transport](04-transport.md#signaling)).
+`pair` must arrive within 30 s of the pairing channel's creation. The daemon acknowledges it like any record, within about 1 s ([Acknowledgements](#acknowledgements)). Only a channel whose `m3` consumed the ticket gets that far. So during pairing, the device takes the daemon's first authenticated record on a channel (this acknowledgement or `paired`) as the sign that this path won the ticket, and only then closes its attempts on the other path ([04-transport](04-transport.md#signaling)).
 
-The daemon checks that the id of `sign_key` is the `device_id` of the handshake and verifies `proof`, then waits for the user to compare the fingerprint words at the Mac (up to 5 min). Daemon → device:
+The daemon checks that the id of `sign_key` is the `device_id` of the handshake and verifies `proof`. It then waits up to 5 min for the user to compare the fingerprint words at the Mac. Daemon → device:
 
 ```json
 {"t": "paired", "ok": true,
  "host": {"id": "<host_id>", "name": "my-mac", "box_key": "<base64url>",
-          "discovery_key": "<32 bytes, base64url>", "discovery_epoch": 2, "push": {"body": "...", "sig": "..."},
+          "discovery_key": "<32 bytes, base64url>", "discovery_epoch": 1765600000000, "push": {"body": "...", "sig": "..."},
           "enrollment": 1765600000000}}
 ```
 
-or `{"t": "paired", "ok": false, "message": "…"}`. `discovery_key` lets the device recognize the host on the local network ([04-transport](04-transport.md#discovery)); `discovery_epoch` is its epoch (above). `enrollment` is the new enrollment's `added_at` (below); a device stores it and puts it in its sealed messages ([Sealed one-shot messages](#sealed-one-shot-messages)). A device without one sends no sealed message until a `welcome` gives it one. `push` is the Mac app's push address with the device's signing key as `sender`; it is absent when the Mac app isn't running or has no APNs token, and then arrives later over a channel or as a sealed push. The daemon answers `ok` only after the new device is stored, so the device can connect in device mode at once. Either way the daemon then closes the ticket, which ends the pairing connection. If the daemon cannot send the whole `ok` answer in time, it takes the enrollment back (the device's earlier record returns, or the new one is revoked); until the answer is written the new device can't connect and can't be revoked, and an enrollment left unanswered by a crash is taken back when the daemon starts (unless the device has connected since, which shows it got the answer). An enrollment that can't be taken back cuts the device off, and is taken back at the next pairing or start. Each enrollment of a device gets a later `added_at` than the one before, and a channel serves only the enrollment it was opened with. An answer that was sent but never read leaves the device paired at the Mac; pairing it again replaces the record, and `denrei devices revoke` removes it. Enrollments run one at a time. Names are 1 to 64 characters without control characters.
+or `{"t": "paired", "ok": false, "message": "…"}`.
+
+| Field of `host` | Meaning |
+| --- | --- |
+| `id`, `name` | The host id and the host's name |
+| `box_key` | The host's box key, for sealed messages to the host |
+| `discovery_key`, `discovery_epoch` | Lets the device recognize the host on the local network ([04-transport](04-transport.md#discovery)), and the key's epoch ([Discovery epochs](#discovery-epochs)). Either one missing fails the pairing |
+| `push` | The Mac app's push address for the device, with the device's signing key as `sender`. Absent when the daemon has no current binding for the Mac app's APNs token (none stored, or its binding missing or expired); it then arrives later over a channel or as a sealed push (`host.address`) |
+| `enrollment` | The new enrollment's `added_at`. The device stores it and puts it in its sealed messages. A device without one sends no sealed message until a `welcome` gives it one |
+
+**Storing the enrollment.** The daemon answers `ok` only after the new device is stored, so the device can connect in device mode at once. Either way, the daemon then closes the ticket, which ends the pairing connection.
+
+- If the daemon can't write the whole `ok` answer within 20 s, it takes the enrollment back: the device's earlier record returns, or the new one is revoked.
+- Until the answer is written, the new device can't connect and can't be revoked.
+- An enrollment left unanswered by a crash is taken back when the daemon starts, unless the device has connected since, which shows it got the answer.
+- An enrollment that can't be taken back cuts the device off, and is taken back at the next pairing or start.
+- An answer that was written but never read leaves the device paired at the Mac. Pairing it again replaces the record, and `denrei devices revoke` removes it.
+
+Each enrollment of a device gets a later `added_at` than the one before, and a channel serves only the enrollment it was opened with. Enrollments run one at a time.
 
 ### Events (daemon → device)
 
-All events have `t: "event"`, `s` (session id, or `""` for host-wide), `seq`, `at` (daemon time), `kind` and kind-specific fields.
+An event is one entry of an event log: a session's, or the host-wide one. Devices build their timelines and session state from events, and resume by `seq`.
+
+Every event has `t: "event"`, `s` (the session id, or `""` for host-wide events), `seq` (per stream, increasing), `at` (daemon time), `kind` and the fields of its kind. A field marked `?` is optional.
 
 | kind | Fields |
 | --- | --- |
-| `session.updated` | `agent`, `cwd`, `label`, `surface` (terminal, desktop, launched), `rc`, `status`, `turn` (idle, running, awaiting_approval, stopping), `synced`, `queue` (count), `launch?` (launched sessions: `id`, the launch id, and `attach_hint`, the command that continues the session at the PC: `claude attach <short id>` or `codex resume <thread id>`) |
-| `session.connected` / `session.disconnected` | `by` (pc or device), `reason`, `last_prompt?`, `last_reply?` |
-| `message.user` | `origin` (pc or device), `device?`, `text`, `attachments?` (images sent with a device's instruction: a list of [attachment objects](#attachments)) |
+| `session.updated` | `id`, `agent` (claude, codex), `cwd`, `label?`, `surface` (terminal, desktop, launched), `rc` (bool), `status` (active, closed), `turn` (idle, running, awaiting_approval, stopping), `synced` (bool), `queue` (instructions waiting for delivery), `last_seq` (the session's highest event `seq`), `launch?` (launched sessions: `id`, the launch id, and `attach_hint?`, the command that continues the session at the PC: `claude attach <short id>` or `codex resume <thread id>`, once known) |
+| `session.connected` | `by` (pc or device), `last_prompt?`, `last_reply?` |
+| `session.disconnected` | `by` (pc or device), `reason` |
+| `message.user` | `origin` (pc or device), `device?`, `text`, `attachments?` (images sent with a device's instruction: a list of [attachment objects](#attachment-object)) |
 | `message.assistant` | `final` (bool), `markdown` |
-| `tool.started` | `tool_use_id?`, `name`, `summary`, `input` (masked; large values replaced), `diff?` (unified, per file), `subagent?` |
-| `tool.finished` | `tool_use_id?`, `ok`, `excerpt?`, `image?` (an image the tool read or returned, as an [attachment object](#attachments)) |
-| `approval.requested` | `n` (seq), `tool`, `summary`, `input`, `session_rules?` (Claude: the permission rules an `allow_session` decision adds for the session, from the agent's suggestions with `destination: session`, masked like `input`; absent when there are none, and then `allow_session` allows once), `session_rules_partial?` (true when masking changed `session_rules`: what `allow_session` adds is then not all shown), `digest` (SHA-256 of the canonical JSON of the full, masked `input`, or with `session_rules` or for a file edit of `{"input": …, "session_rules": …, "base": …}`, where `base` stands for the state of the files the edit changes as the daemon read them for the diff (their bytes and where they are, links resolved; for a file to be created, the nearest directory above it that exists, with its identity) (kept in the daemon and keyed with a secret of the daemon's run, so it tells nothing about the files), base64url: object keys sorted by their UTF-8 bytes, no whitespace, as `serde_json` writes it. Devices treat it as opaque and send it back as it is), `diff?`, `diff_partial?` (true when `diff` only stands for a diff not shown: too large to show, or not available, such as an edit (`Write` and `NotebookEdit` included) of a file the daemon didn't read, one whose diff it couldn't compute, one that changes a line holding masked text, or a Codex patch that masking changes; what the tool changes is then not all shown), `command?` (full text for Bash), `cwd?` (the directory the tool would run in, when the agent sends it; the app points out one outside the session's `cwd`), `options` (allow, allow_session (Claude only), deny), `wait_until`, `displayable` (false if the input was too large or omitted, in which case it must be answered at the PC) |
-| `approval.resolved` | `n`, `decision` (allow, allow_session, deny, expired, pc, handed_back), `by?`. `handed_back`: devices can no longer answer it (timeout, rc off, lost hook, or a Codex allow withheld by the last sandbox check); the PC decides. A Codex allow is resolved only after that check, so its `approval.decide` result can come before it |
-| `turn.updated` | `state`, `gen`, `origin` (pc or device) |
-| `prompt.state` | `command_id`, `state` (queued, sent, delivered, discarded, rejected, unknown), `reason?`, `position?`. `sent`: handed to Codex's `Stop` hook, waiting for a sign that Codex went on with it ([02](02-agent-adapters.md#codex)). `rejected` with `reason` `attachment_gone`: a queued instruction one of whose attachments is no longer kept when its turn to be delivered comes; it is dropped, never delivered without its images ([Attachments](#attachments)) |
+| `tool.started` | `tool_use_id?`, `name`, `summary`, `input` (masked; large values replaced), `diff?` (unified, per file), `subagent?` (true for a subagent's tool; absent when false) |
+| `tool.finished` | `tool_use_id?`, `ok`, `excerpt?`, `image?` (an image the tool read or returned, as an [attachment object](#attachment-object)) |
+| `approval.requested` | See [approval.requested](#approvalrequested) |
+| `approval.resolved` | `n`, `decision`, `by?`. See [approval.resolved](#approvalresolved) |
+| `turn.updated` | `state` (as `turn` above), `gen`, `origin` (pc or device) |
+| `prompt.state` | `command_id`, `state`, `reason?`, `position?`. See [prompt.state](#promptstate) |
 | `notice` | `level` (info, warn, error), `code`, `text`, `launch?` (the launch id, in `launch.*` notices) |
 | `launch.updated` | Host-wide (`s` is `""`). `launch` (the id), `agent`, `path`, `worktree` (bool), `state`, `device` (the name of the device that asked for it, stored with the launch: the same in every `launch.updated` of it, replays included), `command_id` (of the `launch.start` that asked for it), `session?` (once bound: the session id), `reason?` (failed or cancelled), `attach_hint?` ([Launching](#launching)) |
-| `event.omitted` | `original` (the kind of the event). Stands in for an event too large for one record until chunking covers it, so the sequence has no gap |
+| `event.omitted` | `original` (the kind of the event). Stands in for an event too large for one record, so the sequence has no gap ([Messages too large for a record](#messages-too-large-for-a-record)) |
 
 Text fields are already masked by the daemon ([06-security](06-security.md#masking)).
 
+#### approval.requested
+
+An approval request asks a device to allow or deny one tool call. Its fields:
+
+| Field | Meaning |
+| --- | --- |
+| `n` | The request's number in the session (its seq among approvals). Decisions name it |
+| `tool`, `summary` | The tool's name and a one-line summary |
+| `input` | The tool's input, masked |
+| `command?` | The full command text, for Bash |
+| `cwd?` | The directory the tool would run in, when the agent sends it. The app points out one outside the session's `cwd` |
+| `diff?` | The diff of a file edit |
+| `diff_partial?` | True when `diff` stands for a diff not shown, so what the tool changes is not all shown. That is the case when the diff is too large to show or isn't available: an edit (`Write` and `NotebookEdit` included) of a file the daemon didn't read, one whose diff it couldn't compute, one that changes a line holding masked text, or a Codex patch that masking changes |
+| `session_rules?` | Claude only: the permission rules an `allow_session` decision adds for the session, from the agent's suggestions with `destination: session`, masked like `input`. Absent when there are none; `allow_session` then allows once |
+| `session_rules_partial?` | True when masking changed `session_rules`, so what `allow_session` adds is not all shown |
+| `options` | The decisions a device may send: `allow`, `allow_session` (Claude only), `deny` |
+| `wait_until` | When the daemon stops waiting for a device and hands the request back to the PC |
+| `displayable` | False if the input was too large or omitted; the request must then be answered at the PC |
+| `digest` | Binds a decision to what was shown (below) |
+
+**Digest.** `digest` is the SHA-256, base64url, of the canonical JSON of what the request shows:
+
+- the full masked `input`;
+- or, with `session_rules` or for a file edit, the object `{"input": …, "session_rules": …, "base": …}`, holding only those of `session_rules` and `base` that apply.
+
+`base` stands for the state of the files the edit changes as the daemon read them for the diff: their bytes and where they are, links resolved. For a file to be created, it is the nearest directory above it that exists, with its identity. The daemon keeps that state, keyed with a secret of the daemon's run, so the digest tells nothing about the files. Canonical JSON has object keys sorted by their UTF-8 bytes and no whitespace, as `serde_json` writes it. Devices treat the digest as opaque and send it back as it is.
+
+#### approval.resolved
+
+`decision` says how a request ended:
+
+| `decision` | Meaning |
+| --- | --- |
+| `allow`, `allow_session`, `deny` | Decided from a device; `by` names it |
+| `expired` | The request went away without a decision: the turn ended, the session closed, or the daemon restarted |
+| `pc` | Decided at the PC after it was handed back |
+| `handed_back` | Devices can no longer answer it, and the PC decides: a timeout, rc off, a lost hook, or a Codex allow withheld by the last sandbox check |
+
+A Codex allow is resolved only after that sandbox check, so its `approval.decide` result can come before the `approval.resolved`.
+
+#### prompt.state
+
+`prompt.state` reports what became of an instruction a device sent, under the `command_id` of its `prompt.send` (or `launch.start`). The states are those of [03-session-lifecycle](03-session-lifecycle.md#instruction-device--agent), with two more for delivery that isn't confirmed yet:
+
+| `state` | Meaning |
+| --- | --- |
+| `queued` | Accepted and waiting; `position` is its place in the queue |
+| `sent` | Codex: handed to its `Stop` hook, waiting for a sign that Codex went on with it ([02](02-agent-adapters.md#codex)); `delivered` follows |
+| `delivered` | Handed to the `Stop` hook and acknowledged by the hook process (Codex: and Codex went on with it) |
+| `discarded` | Dropped after acceptance: a stop, rc off, end, a daemon restart, the revocation of the device that sent it, or (for a reply) a turn started at the PC. `reason` says why |
+| `rejected` | Not accepted (the result's code is the reason), or dropped later; `reason` says why. With `reason` `attachment_gone`, an image of a queued instruction is no longer kept when its turn to be delivered comes: the instruction is dropped, never delivered without its images ([Attachments](#attachments)) |
+| `unknown` | Handed to the hook, but there is no sign yet that the agent received it |
+
 ### Commands (device → daemon)
 
-Every command has `t: "cmd"`, `id`, `command_id` (UUIDv7, the same on every retry; at most 64 characters, as is `id`), `sent_at` and `op` (the command name from the table below), for example `{"t":"cmd","id":"7","command_id":"0193…","sent_at":1765700000123,"op":"turn.stop","s":"claude:6f1e…"}`. The daemon replies with `{"t":"result","id":..., "ok":true|false, "code"?:..., "data"?:...}`. A repeated `command_id` returns the stored result without running the command again. A `command_id` belongs to the device (or local client) that first sent it: the same id from another one is refused (`bad_request`), without running the command and without the first one's result. `attach.chunk`, `attach.end`, `attach.discard`, `attach.get` and `vocab.get` aren't stored, and a repeat runs again: they change nothing that a second run would change twice, and their results carry or follow data.
+A command asks the daemon to act or to answer. Each one gets exactly one [result](#results).
+
+```json
+{"t": "cmd", "id": "7", "command_id": "0193…", "sent_at": 1765700000123, "op": "turn.stop", "s": "claude:6f1e…", "gen": 41}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `id` | Optional. Pairs one attempt with its result on a channel, which echoes it. Ignored in sealed messages. At most 64 characters |
+| `command_id` | A UUIDv7, the same on every retry of the command. At most 64 characters |
+| `sent_at` | The device's clock when the user acted |
+| `op` | The command, from the table below; its fields sit beside `op` |
+
+**De-duplication.** A repeated `command_id` returns the stored result without running the command again. Results are stored for 7 days.
+
+- A `command_id` belongs to the device (or local client) that first sent it. The same id from another sender is refused with `bad_request`, without running the command and without the first sender's result.
+- `attach.chunk`, `attach.end`, `attach.discard`, `attach.get` and `vocab.get` aren't stored, and a repeat runs again. They change nothing that a second run would change twice, and their results carry or follow data.
 
 | Command | Fields | Notes |
 | --- | --- | --- |
-| `prompt.send` | `s`, `text`, `attachments?` (ids), `epoch?`, `after_seq?` | Accepted or rejected per 03. `attachments`: up to 6 ([Attachments](#attachments)); with them `text` may be empty. Progress is reported with `prompt.state`. `epoch` and `after_seq` are required in sealed messages (below): with them the reply is refused with `old_epoch` if the session's rc epoch isn't `epoch` any more, and with `newer_turn` if a turn started at the PC after the event `after_seq`. An `after_seq` the session has no event for yet is `bad_request`. A reply still queued when a turn starts at the PC is discarded the same way. Any `prompt.send` whose `sent_at` is earlier than that of a `turn.stop` the daemon already took from the same device for the session is refused with `stopped` ([03](03-session-lifecycle.md#ordering-and-freshness)): a sealed reply can arrive after a stop sent later |
-| `approval.decide` | `s`, `n`, `decision`, `reason?`, `digest?` | Only the latest open approval. `digest` is the one from `approval.requested`; it is required in sealed messages, and the daemon refuses a decision whose digest doesn't match (`changed`). An allow of a file edit (`Write`, `Edit`, `MultiEdit`, `NotebookEdit`, a Codex patch) is refused too (`changed`) when a file it changes is no longer as it was when the request was shown, or wasn't read (in time, or at all: one over 4 MiB, not a regular file, or unreadable), or, for a file to be created, the directory it goes in is no longer the same, or where a file is can't be told (a link that leads nowhere, an unreadable directory); the daemon reads the files again right before it applies the allow, and the request is then handed back to the PC. A file changed after that check, before the tool runs, is not caught. |
-| `turn.stop` | `s`, `gen?` | Two-phase stop. With `gen`, only if that turn is still the current one and running (a stop for a turn that has ended leaves queued input alone); required in sealed messages |
-| `session.rc_off` | `s` | |
-| `session.end` | `s` or `launch` | Launched sessions only ([Launching](#launching)). Refused for other sessions (`not_launched`) |
-| `session.rename` | `s`, `label` | |
+| `prompt.send` | `s`, `text`, `attachments?` (ids), `epoch?`, `after_seq?` | An instruction for the session. Accepted or rejected as [03](03-session-lifecycle.md#ordering-and-freshness) describes; progress follows as `prompt.state`. See [prompt.send](#promptsend) |
+| `approval.decide` | `s`, `n`, `decision` (allow, allow_session, deny), `reason?`, `digest?` | Answers the session's latest open approval. See [approval.decide](#approvaldecide) |
+| `turn.stop` | `s`, `gen?` | Two-phase stop of the current turn. With `gen`: `old_turn` when that isn't the current turn; when it is but nothing is running, the result is ok ("nothing is running") and queued input is left alone. `gen` is required in sealed messages |
+| `session.rc_off` | `s` | Turns rc off for the session |
+| `session.end` | `s` or `launch` | Ends a launched session or a launch ([Launching](#launching)). Refused for other sessions (`not_launched`) |
+| `session.rename` | `s`, `label` | Sets the session's label, trimmed and cut to 64 characters; an empty label clears it |
 | `launch.candidates` | `agent`, `query?`, `cursor?` | Recent directories ([Launching](#launching)) |
 | `launch.start` | `agent`, `path`, `worktree?`, `prompt?`, `attachments?` | `path` must be one of the candidates. Returns `data.launch` ([Launching](#launching)) |
 | `attach.begin` | `mime`, `bytes`, `sha256` | Starts or resumes an upload. Returns `data.attachment_id` and `data.received` ([Attachments](#attachments)) |
 | `attach.chunk` | `attachment_id`, `offset`, `data` (base64 of 1 to 131,072 bytes) | Returns `data.received` |
-| `attach.end` | `attachment_id` | The daemon verifies `sha256` and the image. Returns `data.attachment` (an attachment object) |
+| `attach.end` | `attachment_id` | The daemon verifies `sha256` and the image. Returns `data.attachment` (an [attachment object](#attachment-object)) |
 | `attach.discard` | `attachment_id` | Drops an upload of this device that no instruction or launch has used: its record and file go, and it no longer counts toward the limits. An unknown id (also one already discarded, or another device's) is ok too; a used one is `bad_attachment` |
 | `attach.get` | `attachment_id`, `offset?` | Up to 131,072 bytes of an attachment from `offset` (default 0) |
 | `vocab.get` | `s` or `path` | Words for speech recognition ([Vocabulary](#vocabulary)) |
 | `push.prefs` | `prefs` (an object, [08-notifications](08-notifications.md#quiet-hours-and-preferences)) | Paired devices only. Stored per device; `data.prefs` in the result is what was stored, with defaults filled in |
-| `app.state` | `foreground` (bool) | Paired devices only, channel only. `false` when the app moves to the background but keeps the channel a little longer: alerts reach the device again ([08-notifications](08-notifications.md#push-kinds)). A channel starts in the foreground. Not stored |
-| `push.addresses` | `addresses` (as in `pair`) | The device's current push addresses, sent after `welcome` when they are newer than the ones this host has acknowledged |
-| `address.ack` | `slot`, `gen` | Acknowledges the host's address from `welcome` or `host` ([04-transport](04-transport.md#push-addresses)). The daemon acknowledges `push.addresses` in its result: `data.acks`, a list of `{"slot", "gen"}` |
+| `app.state` | `foreground` (bool) | Paired devices only, channel only. `false` when the app moves to the background but keeps the channel a little longer: alerts then reach the device again ([08-notifications](08-notifications.md#push-kinds)). A channel counts as in the foreground from when it has `caught_up` until `app.state` says otherwise. Not stored |
+| `push.addresses` | `addresses` (by slot, as in `pair`) | Paired devices only. The device's current push addresses (slots `ios` and `ios-start`; at most 8 are read), sent after `welcome` when they are newer than the ones this host has acknowledged. The result acknowledges them: `data.acks`, a list of `{"slot", "gen"}` |
+| `address.ack` | `slot` (`mac`), `gen` | Paired devices only. Acknowledges the host's address from `welcome` or `host` ([04-transport](04-transport.md#push-addresses)). A `gen` the host never issued is `bad_request` |
 | `liveactivity.token` | `activity`, `s`, `address`, `ref?` | Paired devices only. The push address for one Live Activity's update token ([Live Activities](#live-activities)). Returns `data.activity` and `data.gen` |
 | `liveactivity.end` | `activity` | Paired devices only. The activity has ended on the device: the daemon sends it nothing more, and refuses its tokens (`ended`). An unknown activity is ok too |
 
-### Launching
+Commands for paired devices only are refused from a local client with `not_paired` (`app.state`: `not_allowed`).
 
-How launches work on the host is in [02-agent-adapters](02-agent-adapters.md#launching-sessions-from-a-device).
+#### prompt.send
 
-`launch.candidates` answers with `data`:
+- `attachments`: up to 6 ([Attachments](#attachments)). With them, `text` may be empty; without them, an empty `text` is refused (`empty`).
+- `epoch` and `after_seq` bind a reply to what the user saw. They go together (one without the other is `bad_request`), and are required in sealed messages. With them, the reply is refused:
+  - with `old_epoch` if the session's rc epoch isn't `epoch` any more;
+  - with `newer_turn` if a turn started at the PC after the event `after_seq`;
+  - with `bad_request` if `after_seq` names no event of the session yet.
+
+  A reply still queued when a turn starts at the PC is discarded the same way.
+- A `prompt.send` whose `sent_at` is earlier than that of a `turn.stop` the daemon already took from the same sender for the session is refused with `stopped` ([03](03-session-lifecycle.md#ordering-and-freshness)). A sealed reply can arrive after a stop sent later.
+
+#### approval.decide
+
+- Only the session's latest open approval can be decided: an older `n` is `not_latest`, one no longer open `closed`, and one handed back to the PC `handed_back`.
+- `digest` is the one from `approval.requested`. It is required in sealed messages, and the daemon refuses a decision whose digest doesn't match (`changed`).
+- An allow of a file edit (`Write`, `Edit`, `MultiEdit`, `NotebookEdit`, a Codex patch) holds only for the files as they were shown. The daemon reads the files again right before it applies the allow, and refuses it (`changed`) when:
+  - a file it changes is no longer as it was when the request was shown;
+  - a file wasn't read, in time or at all (one over 4 MiB, not a regular file, or unreadable);
+  - for a file to be created, the directory it goes in is no longer the same;
+  - where a file is can't be told (a link that leads nowhere, an unreadable directory).
+
+  The request is then handed back to the PC. A file changed after that check, before the tool runs, is not caught.
+
+### Results
+
+The daemon answers every command with one result:
 
 ```json
-{"candidates": [{"name": "my-repo", "path": "/Users/me/src/my-repo", "last_used": 1765700000123, "git": true}],
+{"t": "result", "id": "7", "command_id": "0193…", "ok": true, "message": "stopping", "data": {}}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `id` | The command's `id`, when it had one |
+| `command_id` | The command's `command_id`. Empty when the command's own ids were invalid (longer than 64 characters) |
+| `ok` | Whether the command was accepted |
+| `code` | When `ok` is false: why, from the table below |
+| `message` | Optional text for the user, in English |
+| `data` | Optional: what the command returns |
+
+Result codes:
+
+| `code` | Meaning |
+| --- | --- |
+| `bad_request` | The command is malformed, breaks a rule of its fields, or reuses another sender's `command_id` |
+| `not_allowed` | Not allowed from this sender or on this path: a command that isn't allowed in a sealed message, a channel-only command sent otherwise, or a launch command from a local client |
+| `not_paired` | A command for paired devices sent by a local client |
+| `storage` | The daemon can't read or write its database or files, or is stopping |
+| `too_large` | The result was too large for one record ([above](#messages-too-large-for-a-record)), or an upload declared empty or over 10 MiB |
+| `stale` | Sent too long ago: `staleThreshold` on a channel; 10 minutes, or more than 1 minute ahead, for a sealed message |
+| `no_session`, `rc_off`, `unsynced` | The session is unknown, not rc on, or not yet synced after a daemon restart ([03](03-session-lifecycle.md)) |
+| `old_epoch`, `newer_turn`, `stopped` | A reply bound to what the user saw no longer applies ([prompt.send](#promptsend)) |
+| `empty`, `queue_full` | An instruction with no text and no images; a session whose queue is full (`queueLimit`) |
+| `not_latest`, `closed`, `handed_back`, `changed` | A decision that can't be applied ([approval.decide](#approvaldecide)) |
+| `old_turn` | A `turn.stop` with a `gen` that is no longer the current turn |
+| `not_launched`, `not_found`, `unavailable`, `limit` | Launch commands ([Launching](#launching)) |
+| `limit`, `bad_offset`, `incomplete`, `checksum`, `bad_image`, `busy`, `bad_attachment`, `not_found` | Attachments ([Attachments](#attachments)) |
+| `bad_ref`, `ended`, `limit` | Live Activities ([Live Activities](#live-activities)) |
+
+### Launching
+
+Devices start agent sessions on the host with these commands. How launches work on the host is in [02-agent-adapters](02-agent-adapters.md#launching-sessions-from-a-device).
+
+**Candidates.** `launch.candidates` answers with `data`:
+
+```json
+{"candidates": [{"name": "my-repo", "path": "/Users/u/src/my-repo", "last_used": 1765700000123, "git": true}],
  "cursor": "50"}
 ```
 
-`name` is the last component of `path`, `last_used` is in ms since the Unix epoch, and the list is newest first. `query` keeps the candidates whose path contains it, ignoring case. A page holds at most 50, and at most 128 KiB encoded (at least one); `cursor` is present when there are more, and is sent back as it is to get the next page. Paths and names are not masked: they are the user's own directories.
+- `name` is the last component of `path`, `last_used` is in ms since the Unix epoch, and `git` says whether the directory is in a Git work tree. The list is newest first.
+- `query` keeps the candidates whose path contains it, ignoring case.
+- A page holds at most 50 candidates, and at most 128 KiB encoded (but at least one). `cursor` is present when there are more, and is sent back as it is to get the next page; another value is `bad_request`.
+- Paths and names are not masked: they are the user's own directories.
+- If reading the agent's history takes too long, `launch.candidates` and `launch.start` answer `unavailable`.
 
-`launch.start` checks, in order: `agent` and `path` (a candidate of that agent: `not_found` otherwise), `worktree` (only for a `git` candidate: `bad_request`), `attachments` ([Attachments](#attachments)), staleness (`stale`) and the limit (`limit`). Then it records the launch as `starting`, starts the agent and answers `{"ok": true, "data": {"launch": "k3v9q2xa"}}`. The answer doesn't wait for the agent: what happens next arrives as `launch.updated` events. On the channel the command came on, the launch's first `launch.updated` (`starting`) comes before the answer (events a command causes are sent before its result). A retry with the same `command_id` returns the same answer and starts nothing.
+**Start.** `launch.start` checks, in order:
+
+1. `agent` and `path`: `path` must be a candidate of that agent, where it leads (`not_found` otherwise);
+2. `worktree`: only for a `git` candidate (`bad_request` otherwise);
+3. `attachments` ([Attachments](#attachments));
+4. staleness (`stale`);
+5. the limit, `maxLaunched` (`limit`).
+
+Then it records the launch as `starting`, starts the agent and answers `{"ok": true, "data": {"launch": "k3v7q2xa"}}`. A launch id is 8 characters of lowercase base32 (`a`–`z`, `2`–`7`). The answer doesn't wait for the agent: what happens next arrives as `launch.updated` events. On the channel the command came on, the launch's first `launch.updated` (`starting`) comes before the answer, as events a command causes always come before its result. A retry with the same `command_id` returns the same answer and starts nothing.
 
 A launch's `state`:
 
@@ -182,110 +461,251 @@ A launch's `state`:
 | `cancelled` | Ended from a device before it was bound |
 | `ended` | Ended from a device after it was bound, or its session was purged |
 
-`session.end` with `s` ends a launched session, and with `launch` a launch: one still `starting` is cancelled and what was started is stopped; one that is bound ends its session. Ending stops the current turn, sets rc off (`session.disconnected` with `by: device`) and stops the agent's process as [02](02-agent-adapters.md#launching-sessions-from-a-device) describes for each agent. The result is ok once that is under way; a launch or session already ended answers ok again, and if stopping what it started failed earlier, the stop is tried again (`launch.stop_failed` notice if it fails again). Once a stop that devices were told failed (or that was still to do at a restart) succeeds, a `launch.stopped` notice says so. A session or launch that wasn't launched, or isn't known, is refused (`not_launched`, `no_session`). Ending a launch bound before it was confirmed as the session it started (Claude Code, before `claude --bg` answered, also when rc was turned on at the PC since) cancels it: the session only leaves it and goes rc off, and its turn isn't stopped.
+**End.** `session.end` with `s` ends a launched session, and with `launch` a launch. A launch still `starting` is cancelled, and what was started is stopped. A bound launch ends its session.
 
-Launch commands are a paired device's: from a local client they are refused (`not_allowed`) unless the daemon's config allows it for development ([02](02-agent-adapters.md#limits)).
+- Ending stops the current turn, sets rc off (`session.disconnected` with `by: device`) and stops the agent's process as [02](02-agent-adapters.md#launching-sessions-from-a-device) describes for each agent.
+- The result is ok once that is under way. A launch or session already ended answers ok again.
+- If stopping what a launch started failed earlier, the stop is tried again, with a `launch.stop_failed` notice if it fails again. Once a stop that devices were told failed (or that was still to do at a restart) succeeds, a `launch.stopped` notice says so.
+- A session or launch that wasn't launched, or isn't known, is refused (`not_launched`, `no_session`).
+- A launch bound before it was confirmed as the session it started is cancelled instead: Claude Code before `claude --bg` answered, also when rc was turned on at the PC since. The session only leaves the launch and goes rc off, and its turn isn't stopped.
+
+Launch commands are a paired device's. From a local client they are refused (`not_allowed`) unless the daemon's config allows it for development (`[launch] dev_local_clients`, [02](02-agent-adapters.md#limits)).
 
 ### Attachments
 
 Images a device sends with an instruction are uploaded first, then named by id in `prompt.send` or `launch.start`. How they reach the agent is in [02-agent-adapters](02-agent-adapters.md#attachments).
 
-**Upload.** `attach.begin` declares the file: `mime` (`image/jpeg` or `image/png`), `bytes` (1 to 10,485,760) and `sha256` (64 lowercase hex digits). The result is `{"attachment_id": "…", "received": 0}`: the id is 16 lowercase letters and digits, and `received` is how many bytes the daemon has. `attach.chunk` sends `data` from `offset`, in order: an `offset` above `received` is refused (`bad_offset`, with `data.received`), bytes the daemon already has are skipped, and data past `bytes` is `bad_request`. `received` counts only bytes written to disk (synced) and recorded; after a crash the daemon takes the smaller of the recorded count and the partial file's size, and forgets an upload whose partial file is gone. `attach.end`, once all bytes are there (`incomplete` otherwise), checks the SHA-256 (`checksum`: the upload is dropped) and that the file is an image of the declared type, at most 8,192 pixels on each side and at most 256 MiB once decoded (8,192 × 8,192 pixels of 8-bit RGBA; a 16-bit image that large is too large) (`bad_image`: dropped too). It returns the attachment object; a repeated `attach.end` returns it again. `busy` (the Mac is checking other images, or the check took longer than 10 seconds; try again shortly) and `storage` (the file couldn't be read: `received` goes back to 0 and the upload is sent again from the start) keep the upload.
+**Upload.**
 
-**Resuming.** After a reconnect the device sends `attach.begin` again, with a new `command_id`. An upload of the same device with the same `mime`, `bytes` and `sha256` that is still in progress, or ended and not yet used, is resumed: the same `attachment_id`, and `received` says where to go on (`bytes` once it has ended; then `attach.end` returns the object without sending anything again). There is no separate status query.
+- `attach.begin` declares the file: `mime` (`image/jpeg` or `image/png`; another type is `bad_request`), `bytes` (1 to 10,485,760; outside that `too_large`) and `sha256` (64 lowercase hex digits).
+- The result is `{"attachment_id": "…", "received": 0}`. The id is 16 characters of lowercase base32 (`a`–`z`, `2`–`7`), and `received` is how many bytes the daemon has.
+- `attach.chunk` sends `data` from `offset`, in order. An `offset` above `received` is refused (`bad_offset`, with `data.received`). Bytes the daemon already has are skipped, and data past `bytes` is `bad_request`. A chunk that arrives while another step of the same upload is under way is `busy`.
+- `received` counts only bytes written to disk (synced) and recorded. After a crash, the daemon takes the smaller of the recorded count and the partial file's size, and forgets an upload whose partial file is gone.
 
-**Limits.** Per device, at most 12 uploads in progress or ended and unused, together at most 64 MiB; beyond that `attach.begin` is refused (`limit`). The host keeps at most 2 GiB of attachments in all (`attach.begin` is `limit` beyond that), and a session at most 256 MiB (uploads and the agent's images together): a `prompt.send` whose new attachments would go past that is `limit`, and agent images past it aren't stored. An upload not used within an hour of its last `attach.begin`, `attach.chunk` or `attach.end` is deleted, and its id is then unknown (`not_found`). A device that won't send an upload after all (the user removed it, or dropped the draft) discards it at once with `attach.discard`.
+**End of upload.** `attach.end` needs all bytes (`incomplete` otherwise). It then checks:
 
-**Use.** `prompt.send` and `launch.start` take up to 6 ids (more, or the same id twice, is `bad_request`). Each must be an ended upload of the same device that isn't used by another session or launch (`bad_attachment` otherwise); one already used by the same session can be used again. From then on it belongs to that session (for `launch.start`, to the launch, and to its session once bound), and is deleted with it ([02](02-agent-adapters.md#attachments)). Attachments are channel only: not in sealed messages.
+- the SHA-256 (`checksum` otherwise: the upload is dropped);
+- that the file is an image of the declared type, at most 8,192 pixels on each side and at most 256 MiB once decoded, that is 8,192 × 8,192 pixels of 8-bit RGBA; a 16-bit image that large is too large (`bad_image` otherwise: dropped too).
 
-**Attachment object.** `{"id", "mime", "bytes", "width", "height", "thumb"?}`: `thumb` is a JPEG preview the daemon made (long edge at most 256 pixels), base64, at most 16 KiB encoded (so six fit in one event); absent when it couldn't be made small enough, and left out of a `message.user` whose text is long (the masked text and the previews together over 192 KiB). A text over 192 KiB once masked is shown shortened in `message.user`; the agent gets all of it. Images and these fields aren't masked ([06-security](06-security.md#masking)). `message.user` lists the attachments of a device's instruction when it is delivered; `tool.finished.image` is an image the agent read or a tool returned, stored by the daemon ([02](02-agent-adapters.md#mirroring)).
+It returns the attachment object; a repeated `attach.end` returns it again. Two failures keep the upload:
 
-**Download.** `attach.get` returns `{"attachment_id", "mime", "bytes", "sha256", "offset", "data"}` with up to 131,072 bytes from `offset` (`bad_offset` at or past `bytes`). A device repeats it with `offset` + the length of `data` until it has `bytes`, and checks `sha256`. Any paired device can get an attachment that a session's events name; a device can also get its own uploads. Others, and deleted ones, are `not_found`.
+- `busy`: the Mac is checking other images, or the check took longer than 10 seconds. Try again shortly.
+- `storage`: the file couldn't be read. `received` goes back to 0, and the upload is sent again from the start.
+
+**Resuming.** After a reconnect, the device sends `attach.begin` again, with a new `command_id`. An upload of the same device with the same `mime`, `bytes` and `sha256` that is still in progress, or ended and not yet used, is resumed. It keeps its `attachment_id`, and `received` says where to go on: `bytes` once it has ended, and then `attach.end` returns the object without sending anything again. There is no separate status query.
+
+**Limits.**
+
+| Limit | Value | Beyond it |
+| --- | --- | --- |
+| Per device, uploads in progress or ended and unused | At most 12, together at most 64 MiB | `attach.begin` is `limit` |
+| All attachments on the host | 2 GiB | `attach.begin` is `limit` |
+| Per session, uploads and the agent's images together | 256 MiB | A `prompt.send` whose new attachments would go past it is `limit`; agent images past it aren't stored |
+| An upload not used | Deleted an hour after its last `attach.begin`, `attach.chunk` or `attach.end` | Its id is then unknown (`not_found`) |
+
+A device that won't send an upload after all (the user removed it, or dropped the draft) discards it at once with `attach.discard`.
+
+**Use.** `prompt.send` and `launch.start` take up to 6 ids; more, or the same id twice, is `bad_request`.
+
+- Each must be an ended upload of the same device that isn't used by another session or launch (`bad_attachment` otherwise). One already used by the same session can be used again.
+- From then on, it belongs to that session (for `launch.start`, to the launch, and to its session once bound), and is deleted with it ([02](02-agent-adapters.md#attachments)).
+- Attachments are channel only: not in sealed messages.
+
+#### Attachment object
+
+`{"id", "mime", "bytes", "width", "height", "thumb"?}`, as in `attach.end`, `message.user` and `tool.finished`.
+
+- `thumb` is a JPEG preview the daemon made (long edge at most 256 pixels), base64, at most 16 KiB encoded, so six fit in one event. It is absent when it couldn't be made small enough.
+- `message.user` leaves the previews out when its text is long: the masked text and the previews together over 192 KiB. A text over 192 KiB once masked is shown shortened in `message.user`; the agent gets all of it.
+- Images and these fields aren't masked ([06-security](06-security.md#masking)).
+- `message.user` lists the attachments of a device's instruction when it is delivered. `tool.finished.image` is an image the agent read or a tool returned, stored by the daemon ([02](02-agent-adapters.md#mirroring)).
+
+**Download.** `attach.get` returns `{"attachment_id", "mime", "bytes", "sha256", "offset", "data"}` with up to 131,072 bytes from `offset` (`bad_offset` at or past `bytes`). A device repeats it with `offset` + the number of bytes `data` decodes to, until it has `bytes`, and checks `sha256`. Any paired device can get an attachment that a session's events name, and a device can get its own uploads. Others, and deleted ones, are `not_found`.
 
 ### Vocabulary
 
-`vocab.get` with `s` (a session, rc on or not) or `path` (a launch candidate of either agent) returns `{"terms": [...], "partial"?: true}`: at most 500 terms of 2 to 64 characters, in this order:
+`vocab.get` gives the app words to bias on-device speech recognition toward the project's own names. With `s` (a session, rc on or not) or `path` (a launch candidate of either agent; another path is `not_found`), it returns `{"terms": [...], "partial"?: true}`: at most 500 terms of 2 to 64 characters, in this order:
 
 1. the current Git branch, then up to 50 local branches, most recently committed first;
-2. for `s`, up to 200 identifiers from the changed lines of the session's last 50 diffs (as mirrored, so masked text is never a term): words of letters, digits and `_` not starting with a digit, other than common keywords (`let`, `return`, `self`, …), most frequent first;
+2. for `s`, up to 200 identifiers from the changed lines of the session's last 50 diffs (at most 2 MiB of them, as mirrored, so masked text is never a term): words of letters, digits and `_` not starting with a digit, other than common keywords (`let`, `return`, `self`, …), most frequent first;
 3. file and directory names from `git ls-files` (names, and file names without their extension), shallow paths first.
 
-Git runs in the session's `cwd` (or `path`) off the engine lock, each command with a 3-second limit and at most 8 MiB of output read, with `core.fsmonitor` off and no optional locks. A directory that isn't a Git work tree gives only identifiers. `partial` is true when a limit cut the list short. Terms aren't masked: they are the user's own names, like candidate paths.
+Git runs in the session's `cwd` (or `path`) off the engine lock. Each command has a 3-second limit and at most 8 MiB of output read, with `core.fsmonitor` off and no optional locks. A directory that isn't a Git work tree gives only identifiers. `partial` is true when a limit cut the list short. Terms aren't masked: they are the user's own names, like candidate paths.
 
 ### Live Activities
 
-What a Live Activity shows and when the daemon updates it is in [08-notifications](08-notifications.md#live-activities).
+These two commands keep the daemon's list of a device's Live Activities and their push addresses. What a Live Activity shows and when the daemon updates it is in [08-notifications](08-notifications.md#live-activities).
 
-`liveactivity.token` gives the daemon the push address of one activity's update token:
+`liveactivity.token` gives the daemon the push address of one activity's update token.
 
-- `activity` is the ActivityKit activity id, 1 to 64 characters of `A-Z`, `a-z`, `0-9` and `-`. `s` is the session the activity shows; it never changes for an activity (another `s` for a known `activity` is `bad_request`).
-- `address` is a push address ([04-transport](04-transport.md#push-addresses)) whose owner is the device's signing key, whose sender is the host signing key, with `purpose` `peer`, a binding with `app` `ios-liveactivity`, and not expired; otherwise `bad_request`. Its slot is `liveactivity:<activity>`. An address with a `gen` lower than the one the daemon holds for the slot changes nothing and is acknowledged like the one it holds; an equal one is acknowledged again.
-- `ref` is given for an activity the daemon started ([08-notifications](08-notifications.md#attributes)): the `id` of the reference in its attributes, which the app opened. The daemon keeps a reference for an hour after it made it. A reference is taken by the first activity whose token comes with it, which may send it again; one the daemon doesn't hold for this device and session, or that another activity took, is `bad_ref`, and the app then ends the activity.
-- Refused, besides: `no_session` (an unknown session) and `rc_off` (the session isn't rc on), both only for an activity the daemon doesn't know yet (a known one takes new tokens whatever its session does, so its `end` can go to them), `ended` (the activity has ended: see `liveactivity.end`; this comes before the other refusals, and whatever the `gen`, a token never brings it back, so the app ends the activity if it still shows), and `limit` (the device has no room for another activity on this host: 16, counting the ones the daemon started for it whose tokens haven't come, but not ended ones).
-- The result's `data` is `{"activity", "gen"}`, the generation the daemon holds for the slot. Sent as a sealed message, it is also acknowledged with `address.ack` for the slot as a quiet push. The app sends it again, with the same `command_id`, until it has an acknowledgement for that activity and generation.
-- Accepting a new address makes the daemon push the activity's current content at once. A second activity of the device for the same session replaces the first: the daemon ends the first.
+| Field | Rule |
+| --- | --- |
+| `activity` | The ActivityKit activity id: 1 to 64 characters of `A-Z`, `a-z`, `0-9` and `-` (`bad_request` otherwise) |
+| `s` | The session the activity shows. It never changes for an activity: another `s` for a known `activity` is `bad_request` |
+| `address` | A push address ([04-transport](04-transport.md#push-addresses)) whose owner is the device's signing key and whose sender is the host signing key, with `purpose` `peer`, a binding with `app` `ios-liveactivity`, and not expired (`bad_request` otherwise). Its slot is `liveactivity:<activity>` |
+| `ref` | For an activity the daemon started ([08-notifications](08-notifications.md#attributes)): the `id` of the reference in its attributes, which the app opened |
 
-`liveactivity.end` tells the daemon an activity has ended on the device (by the user, or because the app ended it), so it sends it nothing more. It is ok for an unknown activity. The daemon keeps an end marker for the activity for 8 hours after it ended (iOS's longest activity), at most 64 per device, the latest ended; it keeps one too for an activity it ended itself, once the gateway took the `end`. A token for an activity with an end marker, a late or retried one and one of a higher `gen` alike, is refused with `ended`. Pairing the device again (or revoking it) drops only the addresses of its activities: its end markers and each activity's highest `gen` stay for as long as they would have.
+**Generations.** An address with a `gen` lower than the one the daemon holds for the slot changes nothing, and is acknowledged like the one it holds. An equal one is acknowledged again. The result's `data` is `{"activity", "gen"}`: the generation the daemon holds for the slot. Sent as a sealed message, the command is also acknowledged with `address.ack` for the slot, as a quiet push. Until it has an acknowledgement for that activity and generation, the app sends it again with the same `command_id` for up to 90 s, and after that with a new generation and a new `command_id`.
+
+**References.** The daemon keeps a reference for an hour after it made it. A reference is taken by the first activity whose token comes with it, which may send it again. A reference the daemon doesn't hold for this device and session, or that another activity took, is `bad_ref`, and the app then ends the activity.
+
+**Refusals**, besides `bad_request` and `bad_ref`:
+
+| Code | When |
+| --- | --- |
+| `ended` | The activity has ended (see `liveactivity.end`). This comes before the other refusals. Whatever the `gen`, a token never brings an ended activity back, so the app ends the activity if it still shows |
+| `no_session`, `rc_off` | The session is unknown, or isn't rc on. Only for an activity the daemon doesn't know yet: a known one takes new tokens whatever its session does, so its `end` can go to them |
+| `limit` | The device has no room for another activity on this host: 16, counting the ones the daemon started for it whose tokens haven't come, but not ended ones |
+
+**Effects.** Accepting a new address makes the daemon push the activity's current content at once. A second activity of the device for the same session replaces the first: the daemon ends the first.
+
+**Ending.** `liveactivity.end` tells the daemon an activity has ended on the device (by the user, or because the app ended it), so it sends it nothing more. It is ok for an unknown activity.
+
+- The daemon keeps an end marker for the activity for 8 hours after it ended (iOS's longest activity), at most 64 per device, the latest ended. It keeps one too for an activity it ended itself, once the gateway took the `end`.
+- A token for an activity with an end marker is refused with `ended`: a late or retried one and one of a higher `gen` alike.
+- Pairing the device again (or revoking it) drops only the addresses of its activities. Its end markers and each activity's highest `gen` stay for as long as they would have.
 
 Both commands are allowed in sealed messages. A revoked device's activities are ended by the daemon ([08-notifications](08-notifications.md#withdrawal)).
 
 ### Sealed one-shot messages
 
-Notification actions and Live Activity buttons often can't wait for a channel. They send one **sealed message** to the Mac app as an urgent `sealed` push ([04-transport](04-transport.md#requests), [06-security](06-security.md#sealed-messages)). Its plaintext is `{"t": "cmd", ...}`: one command, as above, with `command_id` and `sent_at`.
+Notification actions and Live Activity buttons often can't wait for a channel. They send one **sealed message** to the Mac app as an urgent `sealed` push ([04-transport](04-transport.md#requests), [06-security](06-security.md#sealed-messages)). Its plaintext is `{"t": "cmd", ...}`: one command, as above, with `command_id` and `sent_at`. An `id` is ignored. A sealed command without a `command_id` (or with one over 64 characters) is dropped without an answer.
 
-Every sealed message a paired device sends (commands and signaling alike; not `pair.offer`, which comes before the enrollment exists) carries `enrollment`: the integer from `paired` or `welcome`. The daemon drops a sealed message whose `enrollment` is missing or isn't the one it holds for the device, without an answer, so a message sealed for an enrollment that was revoked can't act on a later one made with the same signing key ([06-security](06-security.md#sealed-messages)). The daemon handles it like a channel command: the same `command_id` de-duplication (`commands_seen`) covers both, so a command that arrives once as a push and again from the outbox runs once. The result goes into the event log and to the device's next channel (a `result` right after `caught_up`, sent once), and for approvals the daemon also replaces the notification ([08-notifications](08-notifications.md#actions)). Until the device sees the result, the command stays in its outbox as unconfirmed.
+**Enrollment.** Every sealed message a paired device sends carries `enrollment`: the integer from `paired` or `welcome`. That covers commands and signaling alike, but not `pair.offer`, which comes before the enrollment exists. The daemon drops a sealed message whose `enrollment` is missing or isn't the one it holds for the device, without an answer. So a message sealed for an enrollment that was revoked can't act on a later one made with the same signing key ([06-security](06-security.md#sealed-messages)).
 
-Allowed commands in sealed messages: `prompt.send` (without attachments, with `epoch` and `after_seq`; with them it is `bad_request`), `approval.decide` (with `digest`), `turn.stop` (with `gen`), `liveactivity.token` (with or without `ref`; the daemon also acknowledges it with a quiet push) and `liveactivity.end`. Any other command is refused (`not_allowed`); launch commands (`launch.candidates`, `launch.start`, `session.end`), `attach.*` and `vocab.get` are channel only. The daemon runs `turn.stop` from M5, `prompt.send` and `approval.decide` from M8 and `liveactivity.token` and `liveactivity.end` from M11 ([10-roadmap](10-roadmap.md)); until then it answers them `unsupported`. A command is bound to what the user saw: a reply to the rc epoch and the event it answers (the daemon refuses it after a new rc on, or once the PC has started a newer turn, or once a stop the same device sent later has arrived), a stop to the turn that was running, a decision to the exact input. Pushes keep no order, so a later stop can arrive before an earlier reply; the reply is then refused with `stopped`. A notification has what these need in its sealed content ([08-notifications](08-notifications.md#alert-content)). `sent_at` is the time of the user's action, not of the notification. The result of every command is stored with its `command_id` for 7 days, so a retry returns it. The device checks the size of the final push before sending ([04-transport](04-transport.md#requests)); a reply too long for a push (roughly 1,500 bytes of UTF-8) opens the app instead and is sent over a channel.
+**Handling.** The daemon handles a sealed command like a channel command. The same `command_id` de-duplication (`commands_seen`) covers both, so a command that arrives once as a push and again from the outbox runs once. Its result is stored for the device and sent as a `result` on a channel: right after `caught_up` on a new one, or when a channel whose transport was lost is resumed. The daemon forgets it once the device has acknowledged the record that carried it, or after 7 days; a result a channel loses goes to the next channel. For approvals, the daemon also replaces the notification ([08-notifications](08-notifications.md#actions)). Until the device sees the result, the command stays in its outbox as unconfirmed.
+
+**Allowed commands.**
+
+| Command | Required in a sealed message |
+| --- | --- |
+| `prompt.send` | `epoch` and `after_seq`; no `attachments` |
+| `approval.decide` | `digest` |
+| `turn.stop` | `gen` |
+| `liveactivity.token` | Nothing more (with or without `ref`). The daemon also acknowledges the address with a quiet push |
+| `liveactivity.end` | Nothing more |
+
+One of these commands that is malformed or lacks a required field is `bad_request`. Any other command is refused (`not_allowed`): launch commands (`launch.candidates`, `launch.start`, `session.end`), `attach.*` and `vocab.get` are channel only.
+
+**Freshness.** A sealed command whose `sent_at` is more than 10 minutes before the daemon receives it, or more than 1 minute after, is refused with `stale`. This is on the daemon's own clock: there is no channel to give an offset.
+
+**Binding to what the user saw.** A command is bound to what the notification showed:
+
+- a reply to the rc epoch and to the event it answers. The daemon refuses it after a new rc on, once the PC has started a newer turn, or once a stop the same device sent later has arrived;
+- a stop to the turn that was running;
+- a decision to the digest of what the approval showed ([approval.requested](#approvalrequested)).
+
+Pushes keep no order, so a later stop can arrive before an earlier reply; the reply is then refused with `stopped`. A notification has what these need in its sealed content ([08-notifications](08-notifications.md#alert-content)). `sent_at` is the time of the user's action, not of the notification.
+
+**Size.** The device checks the size of the final push before sending ([04-transport](04-transport.md#requests)). A reply too long for a push (roughly 1,500 bytes of UTF-8) opens the app instead and is sent over a channel.
 
 ### Signaling messages
 
-Sealed messages that set up the internet path or carry push addresses, sent as `sealed` pushes ([04-transport](04-transport.md#signaling)). Every one has `id` (16 random bytes) and `expires` (Unix time, at most 10 minutes ahead); receivers drop expired messages, messages that expire later than that (with a minute's allowance for clocks), and ids they have seen in the last 10 minutes or before the message expires. The daemon keeps each id it has seen in its database until the later of its message's `expires` and 10 minutes after it arrived, so a restart doesn't make a message fresh again. It keeps at most 4096; while that many are kept it drops new signaling messages. A `pair.offer` takes a place only once its ticket and proof check out.
+Signaling messages are sealed messages that set up the internet path or carry push addresses, sent as `sealed` pushes ([04-transport](04-transport.md#signaling)).
 
 | `t` | Direction | Fields |
 | --- | --- | --- |
 | `rtc.offer` | device → host | `attempt` (16 bytes), `ice` (below), `reply?` (the device's push address for answers, when the host may not have the latest; the host keeps and acknowledges it as one in `push.addresses`, once the offer passes its checks and the rate limit, so that a `busy` rejection reaches it too) |
 | `rtc.answer` | host → device | `attempt`, `ice` |
 | `rtc.reject` | host → device | `attempt`, `code`: `busy` (too many attempts), `revoked`, `pairing_closed` |
-| `pair.offer` | device → host, during pairing | `attempt`, `ice`, `reply`, `ticket` (`SHA-256(T)`), `sign_key`, `box_key`, `proof`. Sent with the pairing address from the QR code |
-| `push.addresses` | device → host | The device's new push addresses |
+| `pair.offer` | device → host, during pairing | `attempt`, `ice`, `reply`, `ticket` (`SHA-256(T)`, 32 bytes), `sign_key`, `box_key` (65-byte SEC1 each), `proof` (32 bytes). Sent with the pairing address from the QR code ([pair.offer](#pairoffer)) |
+| `push.addresses` | device → host | `addresses`: the device's new push addresses, by slot |
 | `host.address` | host → device | `push`, the Mac app's new push address for this device, and `discovery_key` and `discovery_epoch`, the discovery key the address was issued with and its epoch (always present) |
 | `address.ack` | both | `slot`, `gen`: acknowledges an address received as a push, one message per slot |
 
-`ice` is compact: `{"u": ufrag, "p": pwd, "fp": SHA-256 certificate fingerprint (32 bytes), "c": candidates}`. Each candidate is a string `"<foundation> <component> <priority> <ip> <port> <type>"`, with `type` `host` or `srflx`, UDP only, at most 8, only of the classes that may be signaled ([04-transport](04-transport.md#ice)), in the order `denrei-rtc` lists them. A `srflx` candidate is sent without its related address (the local address it was mapped from), so a private address never appears in signaling. A receiver ignores a related address if one is present. Each side applies `ice` directly to its WebRTC session, with no SDP ([04-transport](04-transport.md#ice)). Binary values are base64url without padding.
+**Freshness.** Every signaling message has `id` (16 random bytes) and `expires` (Unix time in seconds, at most 10 minutes ahead). The host's own messages expire 8 minutes ahead, except that an answer keeps the `expires` of its offer, and a rejection takes the earlier of that and 60 s from the daemon's clock.
 
-**Limits.** These are checked on offers and answers before anything reaches str0m, and `denrei-rtc` generates values within them. An `ice` that breaks any of them is malformed: the message is dropped, with no answer and no reservation.
-- `u` is 4 to 32 ice-chars and `p` is 22 to 64 ice-chars, where an ice-char is one of `A-Z`, `a-z`, `0-9`, `+` and `/`.
-- `fp` is exactly 32 bytes.
-- `c` has at most 8 strings, each at most 128 bytes, with exactly six space-separated fields:
-  - the foundation, 1 to 32 ice-chars;
-  - the component, `1`;
-  - the priority, a decimal from 1 to 4294967295;
-  - an IPv4 or IPv6 address literal;
-  - the port, 1 to 65535;
-  - the type, `host` or `srflx`.
+- Receivers drop expired messages, and messages that expire later than 10 minutes ahead, with a minute's allowance for clocks.
+- They drop ids they have seen in the last 10 minutes or before the message expires. The daemon keeps each id it has seen in its database until the later of its message's `expires` and 10 minutes after it arrived, so a restart doesn't make a message fresh again.
+- The daemon keeps at most 4096 ids. While that many are kept, it drops new signaling messages.
+- A `pair.offer` takes a place only once its ticket and proof check out.
 
-A candidate that is well formed but of a class that isn't signaled is dropped without making the `ice` malformed.
+**Slots and generations.** Address updates carry addresses with a higher `gen` than the receiver's ([04-transport](04-transport.md#push-addresses)); others are ignored. The `gen` rule applies to the address only: the discovery key in `host.address` follows its epoch, whichever way the address goes ([Discovery epochs](#discovery-epochs)). A slot is named by the binding's `app`:
+
+| Slot | Address |
+| --- | --- |
+| `mac` | The Mac app's address for a device |
+| `ios` | The device's app |
+| `ios-start` | The device's Live Activity push-to-start token |
+| `liveactivity:<activity>` | One Live Activity's update token ([Live Activities](#live-activities)) |
+
+#### The ice object
+
+`ice` is compact: `{"u": ufrag, "p": pwd, "fp": SHA-256 certificate fingerprint (32 bytes), "c": candidates}`. Each side applies it directly to its WebRTC session, with no SDP ([04-transport](04-transport.md#ice)).
+
+- Each candidate is a string `"<foundation> <component> <priority> <ip> <port> <type>"`, UDP only, in the order `denrei-rtc` lists them.
+- Only candidates of the classes that may be signaled are sent ([04-transport](04-transport.md#ice)).
+- A `srflx` candidate is sent without its related address (the local address it was mapped from): the string has no field for it, so a private address never appears in signaling.
+
+**Limits.** These are checked on offers and answers before anything reaches str0m, and `denrei-rtc` generates values within them. An `ice` that breaks any of them is malformed: the message is dropped, with no answer and no reservation. An ice-char is one of `A-Z`, `a-z`, `0-9`, `+` and `/`.
+
+| Field | Rule |
+| --- | --- |
+| `u` | 4 to 32 ice-chars |
+| `p` | 22 to 64 ice-chars |
+| `fp` | Exactly 32 bytes |
+| `c` | At most 8 strings, each at most 128 bytes, with exactly six fields separated by single spaces |
+| foundation | 1 to 32 ice-chars |
+| component | `1` |
+| priority | A decimal from 1 to 4294967295 |
+| ip | An IPv4 address (four decimal octets) or an IPv6 address, as a plain literal: no zone, no brackets |
+| port | A decimal from 1 to 65535 |
+| type | `host` or `srflx` |
+
+Decimals have no sign and no leading zeros. A candidate that is well formed but of a class that isn't signaled is dropped without making the `ice` malformed.
+
+#### Offers and answers
 
 - The daemon answers an `rtc.offer` only from a paired, non-revoked device.
-- The daemon answers a `pair.offer` only for the open ticket, and only if `proof = HMAC-SHA-256(T, "denrei-pair-offer/1" || attempt || sign_key || box_key || SHA-256(reply.body || "." || reply.sig))` is valid, where `attempt` is the 16 raw bytes, the keys are 65-byte SEC1, and `reply.body` and `reply.sig` are the base64url strings as sent. **Reservation.** One rule, applied atomically per ticket: the live ticket has at most one reservation, for one `(attempt, sign_key)`.
-  - An offer that passes every check below but finds the live ticket used up, expired or reserved for another attempt gets `rtc.reject` with `pairing_closed` at its `reply`, and one beyond the limit on open attempts gets `busy`; neither reserves anything.
-  - Before reserving, the daemon checks that the message opens as sealed to the host, that `proof` is valid, and that `reply` is a valid address. A valid `reply` has a valid signature, its owner is `sign_key`, its sender is the host signing key, it hasn't expired, its binding's `app` is `ios` and its `purpose` is `peer`. The daemon also checks that `ice` is well formed (Limits above). Candidates dropped by their class ([04-transport](04-transport.md#ice)) aren't errors, but an `ice` with no usable candidate is. A message that fails any check is dropped without reserving anything.
-  - Only a valid `m3` on the data channel of that same attempt consumes the ticket. After that, a pairing that fails or drops needs a new ticket.
-  - The reservation is released only for that same ticket and attempt, when the attempt closes before that `m3`. An answer the gateway refuses doesn't close it early: it lives until its deadline, so a repeated offer can still get the answer. The ticket is then open again. A late close of an attempt never releases or consumes another reservation or another ticket.
-  - If a local pairing handshake proves `T` first (a valid `m3` on the local path), it consumes the ticket, and the reserved attempt is closed.
-  - The device may send the same attempt again (the same attempt id and `ice`, with a new `id`) while its deadline holds and no answer came. The daemon then resends its cached answer with a fresh `id` and the original `expires`, keeping the same sockets, `ice` and deadline ([04-transport](04-transport.md#signaling)). Once the attempt has failed or its deadline has passed, the device needs a new attempt, and a new ticket.
-  - The message is sealed to the host by the device named by `sign_key` ([06-security](06-security.md#sealed-messages)), and `reply` must be an address whose owner is `sign_key` and whose sender is the host signing key. The pairing handshake that follows on the data channel must use the `device_id` of `sign_key`, and the `pair` message must carry the same keys; otherwise the pairing fails.
-- Address updates carry addresses with a higher `gen` than the receiver's ([04-transport](04-transport.md#push-addresses)); others are ignored. The `gen` rule applies to the address only: the discovery key in `host.address` follows its epoch, whichever way the address goes (above). A slot is named by the binding's `app`: `mac` for the Mac app's address, `ios` and `ios-start` for the device's, and `liveactivity:<activity>` for the address of one Live Activity ([Live Activities](#live-activities)).
-- The sender checks that the final push fits ([04-transport](04-transport.md#requests)): the APNs payload as the gateway builds it, and the request body, including the nested `reply` address of a `pair.offer`. If an offer or answer doesn't fit, it drops candidates from the end of `ice.c`. It keeps at least one candidate for each address family it has, a server-reflexive one if it has one and otherwise a global host one. If even that doesn't fit, the attempt fails locally with `push_too_large`. Address updates that don't fit wait for a channel. Frames never travel in pushes: a frame larger than any push, such as a large `welcome`, travels only on the data channel once it opens.
+- **Size.** The sender checks that the final push fits ([04-transport](04-transport.md#requests)): the APNs payload as the gateway builds it, and the request body, including the nested `reply` address of a `pair.offer`.
+  - If an offer or answer doesn't fit, it drops candidates from the end of `ice.c`. It keeps at least one candidate for each address family it has: a server-reflexive one if it has one, and otherwise a global host one. If even that doesn't fit, the attempt fails locally with `push_too_large`.
+  - Address updates that don't fit wait for a channel.
+  - Frames never travel in pushes: a frame larger than any push, such as a large `welcome`, travels only on the data channel once it opens.
+
+#### pair.offer
+
+A `pair.offer` lets a device that isn't paired yet start an internet attempt to pair. It is sealed to the host by the device named by `sign_key` ([06-security](06-security.md#sealed-messages)). The daemon answers it only for the open ticket, and only if the proof is valid:
+
+```
+proof = HMAC-SHA-256(T, "denrei-pair-offer/1" || attempt || sign_key || box_key || SHA-256(reply.body || "." || reply.sig))
+```
+
+`attempt` is the 16 raw bytes, the keys are 65-byte SEC1, and `reply.body` and `reply.sig` are the base64url strings as sent.
+
+**Checks.** Before reserving anything, the daemon checks:
+
+- that the message opens as sealed to the host, with the signature of `sign_key`;
+- that `ticket` is `SHA-256(T)` of the open ticket;
+- that `box_key` is a valid key other than `sign_key`;
+- that `proof` is valid;
+- that `reply` is a valid address: a valid signature, its owner `sign_key`, its sender the host signing key, not expired, its binding's `app` `ios` and its `purpose` `peer`;
+- that `ice` is well formed ([Limits](#the-ice-object)). Candidates dropped by their class ([04-transport](04-transport.md#ice)) aren't errors, but an `ice` with no usable candidate is.
+
+A message that fails any check is dropped without reserving anything.
+
+**Reservation.** One rule, applied atomically per ticket: the live ticket has at most one reservation, for one `(attempt, sign_key)`.
+
+- An offer that passes every check but finds the live ticket used up, expired or reserved for another attempt gets `rtc.reject` with `pairing_closed` at its `reply`. One beyond the limit on open attempts gets `busy`. Neither reserves anything.
+- Only a valid `m3` on the data channel of that same attempt consumes the ticket. After that, a pairing that fails or drops needs a new ticket.
+- The reservation is released only for that same ticket and attempt, when the attempt closes before that `m3`. The ticket is then open again. An answer the gateway refuses doesn't close the attempt early: it lives until its deadline, so a repeated offer can still get the answer. A late close of an attempt never releases or consumes another reservation or another ticket.
+- If a local pairing handshake proves `T` first (a valid `m3` on the local path), it consumes the ticket, and the reserved attempt is closed.
+
+**Repeats.** The device may send the same attempt again (the same attempt id and `ice`, with a new `id`) while its deadline holds and no answer came. The daemon then resends its cached answer with a fresh `id` and the original `expires`, keeping the same sockets, `ice` and deadline ([04-transport](04-transport.md#signaling)). Once the attempt has failed or its deadline has passed, the device needs a new attempt, and a new ticket.
+
+**Binding to the pairing.** The pairing handshake that follows on the data channel must use the `device_id` of `sign_key`, and the `pair` message must carry the same keys; otherwise the pairing fails.
 
 ## Test vectors
 
-`protocol/vectors/denrei-1.json` is built from fixed keys and nonces (each secret is `SHA-256("denrei-test-vector/" || label)`), by the `denrei-proto` test `vectors`:
+`protocol/vectors/denrei-1.json` lets each implementation check its byte-level work against the others. It is built from fixed keys and nonces by the `denrei-proto` test `vectors`; each secret is `SHA-256("denrei-test-vector/" || label)`. It holds:
 
-- handshake transcripts (device and pairing mode), the derived keys and the fingerprint words
-- record encryption in both directions, with acknowledgements
-- what a device must refuse or accept in place of `m2` (`rejected`): the other `s` of `sigH` (accepted, same TH3), answers to an `m1` changed on the way (mode, device id, nonce), an answer signed by another host key, and an `eH` that isn't a valid uncompressed point; keys every receiver refuses; a record reflected to its sender; and after a resumption, a gap and a forged gap, both of which close only the transport
-- sealed messages (HPKE base mode, P-256), as ciphertexts to open
-- the canonical byte strings that are signed (bindings, push addresses, push requests), the pairing push key derived from `T`, the `pair.offer` proof, the local discovery tags, local frames, the compact `ice` encoding with candidate strings and their parsed fields (for round trips), and data channel fragments
+| Section | Contents |
+| --- | --- |
+| `keys` | The host and device identity keys and their ids |
+| `handshakes` | Handshake transcripts (device and pairing mode), the derived keys and the fingerprint words; record encryption in both directions, with acknowledgements; a channel resumption (`r1` to `r4`, resent records, and after it a gap and a forged gap, both of which close only the transport) |
+| `handshakes[].rejected` | What a device must refuse or accept in place of `m2`: the other `s` of `sigH` (accepted, same TH3), answers to an `m1` changed on the way (mode, device id, nonce), an answer signed by another host key, and an `eH` that isn't a valid uncompressed point; keys every receiver refuses; a record reflected to its sender |
+| `sealed` | Sealed messages (HPKE base mode, P-256), as ciphertexts to open |
+| `push` | The canonical byte strings that are signed (bindings, child bindings, bind challenges and their confirmation, renewals, push addresses, push requests), the pairing push key derived from `T`, and the `pair.offer` proof |
+| `local` | The local discovery tags, local frames, and frame headers a receiver refuses |
+| `rtc` | The compact `ice` encoding with candidate strings and their parsed fields (for round trips), candidate classes, malformed candidates and `ice` objects, and data channel fragments with message sequences a receiver refuses |
 
-ECDSA signatures in the file happen to be deterministic, but implementations may sign with a random nonce: check signatures by verifying them, not by comparing bytes. HPKE encapsulation is randomized, so sealed vectors are opened, not recreated. `DENREI_UPDATE_VECTORS=1 cargo test -p denrei-proto --test vectors` rewrites the file after a deliberate change.
+ECDSA signatures in the file happen to be deterministic (RFC 6979), but implementations may sign with a random nonce: check signatures by verifying them, not by comparing bytes. HPKE encapsulation is randomized, so sealed vectors are opened, not recreated. `DENREI_UPDATE_VECTORS=1 cargo test -p denrei-proto --test vectors` rewrites the file after a deliberate change.
