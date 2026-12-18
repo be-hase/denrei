@@ -16,7 +16,7 @@ With the official builds, nothing else is needed: no developer account and no cl
 ## 1. Install the Mac app
 
 1. Download denrei for Mac from the GitHub releases (a ZIP with the notarized app), open the ZIP, and move the app to Applications.
-2. Open it. On its first start it asks whether to open at login (macOS may then ask you to allow it in System Settings, under General > Login Items & Extensions). It creates the host keys (with `denrei init`) and `~/.config/denrei/config.toml`, starts the daemon, and shows its state in the menu bar. The config file has every item commented out at its default; `denrei init` and `denrei daemon` also create it when it is missing, and never replace one.
+2. Open it. On its first start it asks whether to open at login (macOS may then ask you to allow it in System Settings, under General > Login Items & Extensions). It creates the host keys in the login keychain (with `denrei init`) and `~/.config/denrei/config.toml`, starts the daemon, and shows its state in the menu bar. The config file has every item commented out at its default; `denrei init` and `denrei daemon` also create it when it is missing, and never replace one.
 3. Choose **Install Command Line Tool…** in its menu. This links `denrei` into `~/.local/bin`, or into another directory you choose, for the terminal. The plugins find the app's copy without it ([2](#2-install-the-plugins)).
 4. Allow what macOS asks for: access to the local network (to announce itself with Bonjour and accept devices), and incoming connections if the firewall is on. The local path needs both.
 
@@ -43,11 +43,11 @@ The hooks run `denrei hook <event>` through a small launcher, because hooks may 
 ## 3. Install the iOS app and pair
 
 1. Install denrei from the App Store (or TestFlight) on the iPhone or iPad. Allow notifications and local network access when it asks.
-2. On the Mac, choose **Pair a Device…** in the menu (or run `denrei pair` in a terminal). It shows a QR code, valid for 5 minutes, and below it a link with the same content, for a device that can't scan the screen.
+2. On the Mac, choose **Pair a Device…** in the menu. It shows a QR code, valid for 5 minutes, and below it a link with the same content, for a device that can't scan the screen. `denrei pair` does the same in a terminal, but only with a daemon that isn't signed with a team identifier, such as one built with `cargo`: a signed daemon takes pairing only from its app ([06-security](06-security.md#control-socket)).
 3. In the app, choose **Pair a Mac** and scan the QR code (or paste the link). Pairing works on the same network, and also over the internet when the networks allow it ([06-security](06-security.md#pairing)).
-4. Compare the six words shown on the Mac and on the device, then confirm on the Mac.
+4. Compare the six words shown on the Mac and on the device. If they are the same, tap **Words match** on the device and confirm on the Mac. A link opened from outside the app, such as with the iPhone's Camera, first asks whether to pair: tap **Continue** only if you have just started pairing on your own Mac.
 
-The Mac app's **Devices…** window (or `denrei devices`) lists the paired devices, and renames or revokes them. A revoked device is disconnected at once and can't connect again. In the app, **Forget** removes a Mac.
+The Mac app's **Devices…** window (or `denrei devices`) lists the paired devices, and renames or revokes them. A revoked device is disconnected at once and can't connect again. In the app, **Forget** removes a Mac from that device only: the Mac keeps the device until it is revoked there.
 
 ## Connecting
 
@@ -74,15 +74,15 @@ CLI:
 | --- | --- |
 | `denrei status` | The daemon's version, the devices connected, the push state, the internet path's state, and its sessions that aren't closed (rc on or off) |
 | `denrei off [<session>]` | Turn rc off for one session (its full id, or the id without its `claude:` or `codex:` prefix), or for all connected sessions |
-| `denrei pair` | Pair a new device, in the terminal |
+| `denrei pair` | Pair a new device, in the terminal. Only with a daemon that isn't signed with a team identifier; a signed one answers that pairing is done from the Mac app |
 | `denrei devices [list [--all]]` | List the paired devices; `--all` includes revoked ones |
 | `denrei devices revoke <device>` | Revoke a device, by its id or its name |
 | `denrei devices rename <device> <name>` | Rename a device |
 | `denrei doctor` | Check the installation ([below](#denrei-doctor)) |
 | `denrei config check` | Validate the config file |
-| `denrei init` | Create the host keys, and the config file if there is none. The Mac app runs it on its first start |
+| `denrei init` | Create the host keys (in the login keychain in a signed build, as files in the data directory otherwise), and the config file if there is none. When keys exist it says so ("host keys already exist in …") and exits successfully, leaving them as they are and without reading them. Before the Mac app starts its own daemon, it runs `denrei init` when the data directory has no `host_sign.pem`, which in a signed build is every time |
 | `denrei daemon` | Run the daemon in the foreground. The Mac app runs it; on its own it offers the local path only |
-| `denrei dev-client` | A development client that stands in for a device ([Trying it without the app](#trying-it-without-the-app)) |
+| `denrei dev-client` | A development client that stands in for a device ([Trying it without the app](#trying-it-without-the-app)). Only in builds with the Cargo feature `dev-client`, for development; the release checks refuse a binary that has it |
 
 The daemon's logs are files ([Logs](#logs)); there is no log command.
 
@@ -148,14 +148,14 @@ Durations are written like `"30s"`, `"10m"` or `"7d"`. The other specification d
 | `limits.stale_threshold` | 10 s to 7 days | How old a device command may be when it arrives | `staleThreshold`, [03 Ordering and freshness](03-session-lifecycle.md#ordering-and-freshness) |
 | `limits.max_launched` | 1 to 50 | Launches from devices that may count at once | `maxLaunched`, [02 Limits](02-agent-adapters.md#limits) |
 | `launch.claude`, `launch.codex` | An absolute path | The agent command a launch runs | [02 Launching sessions from a device](02-agent-adapters.md#launching-sessions-from-a-device) |
-| `launch.dev_local_clients` | | Development only: lets local clients (`denrei dev-client` without `--device`) launch | |
+| `launch.dev_local_clients` | | Development only: lets local clients (`denrei dev-client` without `--device`, in builds with the `dev-client` feature) launch | |
 | `events.retain_per_session` | 100 or more (a smaller value counts as 100) | Events kept per session. Older ones are deleted once they are also older than 30 days | [01 Persistence](01-architecture.md#persistence-daemon-sqlite) |
 | `events.retain_days` | | Accepted, but not used by this version: the 30 days above are fixed | |
 | `redact.extra_patterns` | Regular expressions | Extra patterns to mask | `extraPatterns`, [06 Masking](06-security.md#masking) |
 | `host.name` | | The name devices show for this Mac. By default the Mac's computer name | |
 | `log.level` | | Accepted, but not used by this version: the `DENREI_LOG` environment variable sets the level ([Logs](#logs)) | |
 
-Builds with the `e2e-unsignaled-classes` Cargo feature, for end-to-end tests on one machine, also take `e2e_allow_unsignaled_classes = true` in `[transport]`: the internet path then uses loopback and private candidates. Other builds refuse the key as unknown, and `scripts/check-release-build.sh` checks that a release build has no such switch.
+Builds with the `e2e-unsignaled-classes` Cargo feature, for end-to-end tests on one machine, also take `e2e_allow_unsignaled_classes = true` in `[transport]`: the internet path then uses loopback and private candidates. Other builds refuse the key as unknown, and `scripts/check-release-build.sh` checks that a release build has no such switch, nor the `dev-client` feature.
 
 ## `denrei doctor`
 
@@ -165,13 +165,17 @@ Prints one line per check: `ok`, `WARN`, `FAIL`, or `-` for a check that doesn't
 | --- | --- |
 | `config` | FAIL when the config file can't be read or is invalid |
 | `daemon` | FAIL when the control socket doesn't answer (it waits up to 10 s), or is served by another user |
+| `data directory`, `config directory`, `config file`, `log directory`, `database`, `database WAL`, `database shared memory` | One line for each that exists, with its path and mode. FAIL when it belongs to another user, when it can't be looked at, or when group or others have any access ("chmod go-rwx it (the daemon does at start)"). A symbolic link of the user's is `ok`, with a note that its target's mode isn't checked. The config directory has a line of its own only when it is denrei's own (not one `DENREI_CONFIG` points into) and isn't the data directory |
+| `host signing key`, `host box key` | In a build that isn't signed with a team identifier, the key files, checked like the items above |
+| `host keys` | In a signed build, WARN when key files are still in the data directory: the daemon moves them into the keychain at its next start |
+| `control socket` | Shown when the daemon answers. Who may pair and make the Mac app's requests, as the running daemon reports it. `ok` when only its app may; FAIL when the daemon is signed but can't tell which app it belongs to, so it refuses them all; WARN when the daemon isn't signed with a team identifier and checks no peer ([06-security](06-security.md#control-socket)) |
 | `local path` | FAIL when the local path is on but the daemon reports no TCP port. Skipped when `transport.local` is `false` |
 | `internet path` | WARN when it is off, with the reason (the Mac app has no push binding, or the daemon has no host keys: only the local path works), or when its last attempt failed or was rejected, with the reason |
 | `claude`, `codex` | The version of each agent found on `PATH`, or `-` when it isn't there |
 | `Codex plugin` | Only when `codex` is found: WARN when the plugin isn't installed or any of its hooks isn't trusted, for the current directory (a project can add hooks of its own) |
 | `denrei binary` | Which binary the plugins' launchers run ([2](#2-install-the-plugins)); WARN when they find none |
 
-The design also has `denrei doctor` check the key files' permissions, the Mac app and its APNs token, the gateway's `/v1/healthz`, whether any device is paired, the Claude Code plugin, a `stop_wait` shorter than 3 days, `allow_unsafe_modes`, other hook bridges' plugins, and a refused local network permission. This version doesn't check them yet. The Mac app doesn't run these checks; its menu shows the daemon's state.
+The design also has `denrei doctor` check the Mac app and its APNs token, the gateway's `/v1/healthz`, whether any device is paired, the Claude Code plugin, a `stop_wait` shorter than 3 days, `allow_unsafe_modes`, other hook bridges' plugins, and a refused local network permission. This version doesn't check them yet. The Mac app doesn't run these checks; its menu shows the daemon's state.
 
 ## Logs
 
@@ -189,6 +193,8 @@ Start with `denrei doctor` and the menu bar.
 
 | Symptom | Cause and fix |
 | --- | --- |
+| `denrei pair` says "pairing is done from the denrei for Mac menu bar app in signed builds" | The daemon is signed with a team identifier, and takes pairing only from its app. Choose **Pair a Device…** in the menu |
+| The daemon doesn't start, saying it "cannot read the host keys in the login keychain" | The login keychain is locked, or denrei was denied access to its items. Unlock it (or allow access), then quit and reopen the Mac app. The daemon never makes new keys in that case |
 | `/denrei:on` does nothing, or Codex shows no reply from denrei | The launcher finds no `denrei`, or (Codex) the hooks aren't trusted. `denrei doctor` shows both. Install the command-line tool from the Mac app's menu, or move a self-built app to `/Applications`; trust Codex's hooks with `/hooks` |
 | "no answer from the denrei daemon" | The daemon isn't running: open the Mac app, or run `denrei daemon` |
 | The menu says "This build has no bundled daemon" | A self-built app was built before the daemon: build the daemon, then the app again ([Build and install denrei for Mac](#build-and-install-denrei-for-mac)) |
@@ -214,8 +220,9 @@ Start with `denrei doctor` and the menu bar.
 
 ## Backups
 
-- The daemon leaves its state directory (`~/Library/Application Support/denrei`: the database and the host keys) out of Time Machine backups at every start, as `tmutil addexclusion` does. If that fails, it logs a warning and starts anyway, and the directory is backed up. The configuration file and the logs are backed up as usual.
-- Restoring the Mac from a backup, or moving to a new Mac, means pairing the devices again: the restored Mac is a new host to them.
+- The daemon leaves its state directory (`~/Library/Application Support/denrei`: the database, and the host key files of a build that isn't signed with a team identifier) out of Time Machine backups at every start, as `tmutil addexclusion` does. If that fails, it logs a warning and starts anyway, and the directory is backed up. The configuration file and the logs are backed up as usual.
+- A signed build keeps the host keys in the login keychain, which is backed up, and moved by Migration Assistant, with the rest of the account ([06-security](06-security.md#keys)).
+- Restoring the Mac from a backup, or moving to a new Mac, means pairing the devices again: without its database, the restored Mac has no paired devices. It is a new host to them, or, when the login keychain came along, the same host that no longer knows them. A Mac migrated that way while the old one still runs shares its identity; remove the keys on one of them (the keychain items `denrei host_sign` and `denrei host_box`) and pair its devices again.
 - Copying a state directory back in (from another backup tool, or another Mac) is unsupported. Devices only ever move forward with the host's discovery key epochs and address generations ([05-protocol](05-protocol.md#hello)), so an older copy would leave them unable to find the host or take its pushes. The daemon doesn't try to detect such a copy: anything it could check would be copied along with it.
 
 ## Upgrades
@@ -224,6 +231,8 @@ Start with `denrei doctor` and the menu bar.
 - The protocol is versioned ([05-protocol](05-protocol.md)). The app works with daemons of the same major version.
 - Until the first release, the protocol may change without a version change or negotiation: update the Mac app and the iOS app together. Devices paired before the direct paths (M4 to M6) lack the discovery key and push addresses, and pair again.
 - Event log schema migrations run on daemon start.
+- A signed daemon that finds host key files in the data directory (from a build that kept them there) moves them into the login keychain at its start: it stores them, reads them back and compares them, and only then overwrites the files with zeros and removes them. If the keychain is locked or refuses access, the daemon doesn't start, and says so; it never makes new keys in that case. A key file that differs from the keychain's key stops it too, naming the file ([06-security](06-security.md#host-key-storage)).
+- At every start the daemon takes group and other access away from its data, config and log directories, the config file and the database ([01-architecture](01-architecture.md#files)).
 
 ## Building it yourself
 
@@ -330,7 +339,7 @@ open "/Applications/denrei for Mac.app"
 cd ..
 ```
 
-In `/Applications` the plugins find its daemon. It then starts as in [1](#1-install-the-mac-app), from step 2. Once the gateway has bound its token, the menu says "Push: ready", with the date the binding expires.
+In `/Applications` the plugins find its daemon. It then starts as in [1](#1-install-the-mac-app), from step 2. A Debug build signed by your team has a team identifier, so its daemon works as a release's does: it keeps the host keys in the login keychain, and takes pairing only from the app ([06-security](06-security.md#control-socket)). Unlike a release, a Debug build of the app carries `get-task-allow`, so a debugger running as you can attach to it. Once the gateway has bound its token, the menu says "Push: ready", with the date the binding expires.
 
 [mac/README.md](../../mac/README.md) describes the build in detail: Debug builds without a team (which run everything but push), the bundled daemon's architectures, Release builds and the tests.
 
@@ -362,15 +371,18 @@ cd ios
 xcodebuild -project Denrei.xcodeproj -scheme Denrei -destination 'generic/platform=iOS Simulator' \
   -derivedDataPath build/dd build ARCHS=arm64 CODE_SIGN_IDENTITY=-
 xcrun simctl install booted build/dd/Build/Products/Debug-iphonesimulator/Denrei.app
-SIMCTL_CHILD_DENREI_PAIR_LINK='<link from denrei pair>' xcrun simctl launch booted com.example.denrei   # your DENREI_BUNDLE_PREFIX
+SIMCTL_CHILD_DENREI_PAIR_LINK='<pairing link>' xcrun simctl launch booted com.example.denrei   # your DENREI_BUNDLE_PREFIX
 cd ..
 ```
 
+The link is the one shown below the QR code (by the Mac app's **Pair a Device…**, or by `denrei pair` with an unsigned daemon). The app takes it as a link opened from outside: it stops at the step that asks whether to pair, and goes on only after **Continue**.
+
 ### Trying it without the app
 
-The development client pairs and connects like a device, over the local path. With the built `denrei` on `PATH`:
+The development client pairs and connects like a device, over the local path. It exists only in builds with the Cargo feature `dev-client`, which the release checks refuse, and `denrei pair` needs a daemon that isn't signed with a team identifier, as a `cargo` build is. Only one daemon runs per data directory, and a `cargo` build refuses to make key files where denrei for Mac keeps keys in the login keychain for the same directory; on a Mac where denrei for Mac runs, give these terminals a directory of their own with `DENREI_HOME`. Build it, and put `daemon/target/debug` on `PATH`:
 
 ```sh
+cargo build --manifest-path daemon/Cargo.toml --features dev-client   # daemon/target/debug/denrei
 denrei init                                    # once: the host keys and the config file
 denrei daemon                                  # terminal 1
 denrei pair                                    # terminal 2: prints a link below the QR code
@@ -382,7 +394,7 @@ Without `--device`, `denrei dev-client` talks to the daemon over the local contr
 
 ### End-to-end checks
 
-The scripts in `scripts/` run a daemon in a temporary directory, and never touch your own denrei, Claude Code or Codex setup. Each one's header says how to build what it needs.
+The scripts in `scripts/` run a daemon in a temporary directory, and never touch your own denrei, Claude Code or Codex setup. Each one's header says how to build what it needs. Those that play the device with `denrei dev-client` (`local-e2e.py` without `--swift`, `attach-e2e.py`, `launch-e2e.py`, `liveactivity-e2e.py`, `codex-e2e.py`) need a build with `--features dev-client`, and stop with that advice when the binary lacks it; the `e2e-unsignaled-classes` build of `internet-e2e.py` includes the feature.
 
 | Script | Checks |
 | --- | --- |
@@ -393,7 +405,7 @@ The scripts in `scripts/` run a daemon in a temporary directory, and never touch
 | `liveactivity-e2e.py`, `liveactivity-e2e-swift.py` | Live Activity pushes through a fake gateway |
 | `internet-e2e.py` | The internet path on one machine |
 | `codex-e2e.py` | The Codex plugin against a real `codex exec`. It calls the model, so it runs only with `DENREI_CODEX_E2E=1` |
-| `check-release-build.sh` | That a `denrei` binary has no end-to-end switch |
+| `check-release-build.sh` | That a `denrei` binary has no test switch: neither the `e2e-unsignaled-classes` nor the `dev-client` feature |
 
 The `-swift` variants, and the scripts given `--swift <path>`, play the device with `denrei-swift-dev`, a terminal client built on the app's Swift package, so the client code of the iOS app is checked against the daemon as well. `scripts/local-e2e.py` runs the steps of [Trying it without the app](#trying-it-without-the-app) this way, and also checks that revoking the device ends its live connection.
 
@@ -554,7 +566,7 @@ DENREI_MAC_PROFILE='<profile name>' NOTARY_PROFILE=<profile name> DENREI_BUILD_N
 
 The script:
 
-1. Builds the universal daemon (`mac/scripts/build-universal-daemon.sh`, which needs the Rust targets `aarch64-apple-darwin` and `x86_64-apple-darwin`), and checks that it is a release build without the end-to-end switch (`scripts/check-release-build.sh`; the build phase also fails a Release build with one).
+1. Builds the universal daemon (`mac/scripts/build-universal-daemon.sh`, which needs the Rust targets `aarch64-apple-darwin` and `x86_64-apple-darwin`), with `--release`, and checks that it has no test switch, neither `e2e-unsignaled-classes` nor `dev-client` (`scripts/check-release-build.sh`; the build phase also fails a Release build with one).
 2. Archives the Release configuration, signed with the Developer ID identity, the profile, the hardened runtime and a secure timestamp: the daemon in `Contents/Helpers/denrei` first, then the app.
 3. Checks that the signature verifies; that both executables have the hardened runtime, a Developer ID signature of the team and a timestamp; that neither has `get-task-allow`; that the app's `aps-environment` is `production`; and that the profile is embedded.
 4. Submits a zip of the app with `xcrun notarytool submit --keychain-profile "$NOTARY_PROFILE" --wait`, staples the ticket to the app (`xcrun stapler staple`, then `validate`), and checks that Gatekeeper accepts it.
@@ -568,4 +580,4 @@ Gatekeeper's verdicts, with `spctl -a -t exec -vv "denrei for Mac.app"`:
 | Developer ID, not notarized | `rejected`, `source=Unnotarized Developer ID` |
 | Ad hoc, or unsigned | `rejected` |
 
-`mac/scripts/release.sh --local-check` needs no account. It builds the same Release app unsigned, with the universal daemon if `mac/build/daemon/denrei` is one and otherwise a release daemon for this Mac, and signs it ad hoc with the hardened runtime and the release entitlements. Then it runs the checks that don't need Developer ID: the signature verifies with `codesign --verify --deep --strict`; both executables have the hardened runtime and neither has `get-task-allow`; the APNs environment is production; the app has its icon (drawn from `mac/design/AppIcon.svg`) and its Japanese, and no demo code; and the daemon has no end-to-end switch. It shows what `spctl` says, which for an ad hoc signature is `rejected`.
+`mac/scripts/release.sh --local-check` needs no account. It builds the same Release app unsigned, with the universal daemon if `mac/build/daemon/denrei` is one and otherwise a release daemon for this Mac, and signs it ad hoc with the hardened runtime and the release entitlements. Then it runs the checks that don't need Developer ID: the signature verifies with `codesign --verify --deep --strict`; both executables have the hardened runtime and neither has `get-task-allow`; the APNs environment is production; the app has its icon (drawn from `mac/design/AppIcon.svg`) and its Japanese, and no demo code; and the daemon has no test switch. It shows what `spctl` says, which for an ad hoc signature is `rejected`.

@@ -69,10 +69,11 @@ The control socket client is tested against a fake daemon on a Unix socket:
 ```sh
 xcodebuild -project DenreiMac.xcodeproj -scheme DenreiMac -derivedDataPath build/dd -destination 'platform=macOS' test
 (cd DenreiControl && swift test)                                       # the same, without Xcode
+(cd ../daemon && cargo build --features dev-client)                   # the daemon for the next line
 (cd DenreiControl && DENREI_BIN="$PWD/../../daemon/target/debug/denrei" swift test)   # also against a real daemon
 ```
 
-With `DENREI_BIN`, a test starts that daemon in a temporary `DENREI_HOME`, pairs `denrei dev-client` through the client, and renames and revokes the device.
+With `DENREI_BIN`, a test starts that daemon in a temporary `DENREI_HOME`, pairs `denrei dev-client` through the client, and renames and revokes the device. `denrei dev-client` exists only in a build with the `dev-client` feature, and the daemon must be one that checks no code signature (a `cargo` build is), since the test pairs from a process that isn't the app.
 
 ### Text
 
@@ -96,6 +97,8 @@ DENREI_DEMO_SCREENS="$PWD/build/screens" "build/dd/Build/Products/Debug/denrei f
 ## Running unsigned, for development
 
 The Debug configuration has no push entitlement, so it runs without an Apple Developer team, signed to run locally (`CODE_SIGN_IDENTITY = -`) or not signed at all (`CODE_SIGNING_ALLOWED=NO`). Only push is missing: registration fails, the app tells the daemon it has no token, and only the local path works.
+
+Such a build has no team identifier, so its daemon works as a `cargo` build does: it keeps the host keys as files in the data directory, and checks no code signature on the control socket, so `denrei pair` and any other process of the user can pair. A build signed by a team (below) keeps the keys in the login keychain and takes pairing and its own requests only from the app ([06-security](../docs/spec/06-security.md#control-socket)). A Debug build that Xcode signs carries `get-task-allow`, so a debugger running as the same user can attach to the app; Release builds don't.
 
 The app resolves the daemon's paths like the daemon does: `DENREI_HOME` moves everything and `DENREI_CONTROL_SOCK` moves the socket. Both reach the daemon it starts, so a build can be tried without touching the real setup (a socket path must be shorter than 104 bytes):
 
@@ -151,5 +154,6 @@ Release builds use APNs production and `DENREI_GATEWAY_URL_PRODUCTION`, and alwa
 | `~/Library/Application Support/denrei/control.sock` | The daemon's control socket |
 | `~/Library/Logs/denrei/daemon.stderr.log` | The daemon's standard output and error, kept by the app (start-up failures, crashes). Over 5 MB it becomes `daemon.stderr.log.1` at the next start of the daemon. **Open Logs** opens this folder |
 | `~/.local/bin/denrei` | The command-line tool, once installed: a link into the app |
+| The login keychain, items `denrei host_sign` and `denrei host_box` | The host keys of a build signed by a team. Unsigned and ad hoc builds keep them as `host_sign.pem` and `host_box.pem` in `~/Library/Application Support/denrei/` ([06-security](../docs/spec/06-security.md#host-key-storage)) |
 
 With `DENREI_HOME` set, the socket is `$DENREI_HOME/control.sock` and the logs are in `$DENREI_HOME/logs/`.

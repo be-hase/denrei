@@ -238,6 +238,7 @@ or `{"t": "paired", "ok": false, "message": "…"}`.
 - Until the answer is written, the new device can't connect and can't be revoked.
 - An enrollment left unanswered by a crash is taken back when the daemon starts, unless the device has connected since, which shows it got the answer.
 - An enrollment that can't be taken back cuts the device off, and is taken back at the next pairing or start.
+- The device stores the host from `paired` only once its user has also said that the words match ([06-security](06-security.md#pairing)). One that never does leaves the Mac with an enrollment it doesn't use, until the device is revoked there or pairs again.
 - An answer that was written but never read leaves the device paired at the Mac. Pairing it again replaces the record, and `denrei devices revoke` removes it.
 
 Each enrollment of a device gets a later `added_at` than the one before, and a channel serves only the enrollment it was opened with. Enrollments run one at a time.

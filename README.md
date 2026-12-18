@@ -41,7 +41,7 @@ There is no relay. The conversation never goes through the gateway, and notifica
 Requires Rust (see `mise.toml`) and Claude Code. `denrei dev-client` stands in for the phone, so no Apple or Cloudflare account is needed.
 
 ```sh
-(cd daemon && cargo build --release)
+(cd daemon && cargo build --release --features dev-client)
 
 # Then, each in its own terminal at the repository root:
 daemon/target/release/denrei daemon                    # terminal 1
@@ -49,7 +49,7 @@ daemon/target/release/denrei dev-client                # terminal 2: stands in f
 DENREI_BIN="$PWD/daemon/target/release/denrei" claude --plugin-dir plugins/claude   # terminal 3, then type /denrei:on
 ```
 
-`DENREI_BIN` makes the plugin's hooks use this build, even when another `denrei` is installed ([02-agent-adapters](docs/spec/02-agent-adapters.md#plugins-and-the-hook-launcher)).
+The `dev-client` feature adds `denrei dev-client`; it is for development only, and the checks of the Mac app's release builds refuse a binary that has it. `DENREI_BIN` makes the plugin's hooks use this build, even when another `denrei` is installed ([02-agent-adapters](docs/spec/02-agent-adapters.md#plugins-and-the-hook-launcher)).
 
 After `/denrei:on`, the session waits for instructions from `denrei dev-client`. Type an instruction there, answer approvals with `/allow` or `/deny`, stop a turn with `/stop`, and disconnect with `/off`; `/help` lists the rest. At the PC, press Esc to leave the wait and type as usual. `daemon/target/release/denrei status` shows the daemon's state and its sessions; `daemon/target/release/denrei doctor` checks the installation.
 

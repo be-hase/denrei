@@ -23,6 +23,7 @@ Discovery lets a device find the daemon on the local network without the network
 
 **Listener.**
 - The daemon listens on TCP on all interfaces (one dual-stack socket). `[transport] local = false` turns the local path off ([09-setup-and-operations](09-setup-and-operations.md#configuration)).
+- **Local peers only.** At accept, before reading anything and before the connection counts toward the [limits](#limits), the daemon closes a connection whose peer isn't on the local network. The decision is by the connection's source address: a peer is local when it is loopback, link-local, or inside the prefix of one of the Mac's own addresses on an interface that is up and isn't point-to-point (as tunnels and many VPN interfaces are). An IPv4-mapped IPv6 address counts as its IPv4 address. IPv4 prefixes keep their netmask. An IPv6 prefix other than a link-local one counts as a /64 at the longest, so an address given alone (a /128 from DHCPv6) still takes in its /64. The prefixes are read again at an accept once they are 250 ms old. Connections closed this way are logged at `debug`, at most one line every 10 s.
 - `[transport] listen_port` sets the port. The default, 0, lets the system choose one. The daemon then remembers the port and listens on it again after a restart when it is free; otherwise it takes a new one.
 - A fixed `listen_port` that can't be bound leaves the daemon without a local path. It logs the error and keeps running.
 - The daemon registers the Bonjour service `_denrei._tcp` with the system's mDNS responder.
@@ -140,7 +141,7 @@ These rules limit which addresses a signaling message can make either side send 
 
 **Not global unicast** means any of these: private (10/8, 172.16/12, 192.168/16), unique local (fc00::/7), loopback, link-local, shared address space (100.64/10, as carriers use for their NAT), multicast, broadcast, unspecified, or any other block of IANA's IPv4 and IPv6 Special-Purpose Address Registries, whatever the registry's "Globally Reachable" column says. The reachable blocks hold anycast service addresses (PCP, TURN, AS112, AMT), never a host's own address, so a candidate there is never a real peer.
 
-**Destinations outside the signaled classes.** `denrei-rtc` sends str0m's datagrams to such an address (for example on the same LAN) only if that address has sent this attempt an authenticated Binding request, that is, only to a peer-reflexive address. Other datagrams from str0m to such addresses are dropped. The daemon's own port-mapping requests go to the default gateway, which is a private address ([Port mapping](#port-mapping)).
+**Destinations outside the signaled classes.** `denrei-rtc` sends str0m's datagrams to such an address (for example on the same LAN) only if that address has sent this attempt an authenticated Binding request, that is, only to a peer-reflexive address. Other datagrams from str0m to such addresses are dropped. The request's integrity proves that the sender knows the attempt's ICE password, not that the source address is its own: a peer that forges a private source address, where the networks between let such a datagram through, can make the other side send STUN to that address, within the [budget](#bounds) ([06-security](06-security.md#threats-and-mitigations), T16). The daemon's own port-mapping requests go to the default gateway, which is a private address ([Port mapping](#port-mapping)).
 
 #### Bounds
 
@@ -192,7 +193,7 @@ A Mac behind a home router's NAT is reachable from the internet only through a m
 
 **Requests.** They go from that socket to the gateway's port 5351, so the answers come back on it, and the mapping is for that socket's own address and port.
 - PCP: a `MAP` request for UDP from the socket's address and port, suggesting the same external port and any external address, for 7200 s, with a 12-byte nonce from the operating system's random source.
-- **NAT-PMP fallback.** A router that answers the first request with PCP's `UNSUPP_VERSION`, or with NAT-PMP's "unsupported version" (result 1, with opcode 0 or 128, or 129 as some routers send), is asked again at once with NAT-PMP: the external address request and the UDP mapping request. The mapping holds once both are answered.
+- **NAT-PMP fallback.** A router that answers the PCP request, while the first mapping is still being asked for, with PCP's `UNSUPP_VERSION`, or with NAT-PMP's "unsupported version" (at least 8 bytes, result 1, with opcode 0 or 128, or 129 as some routers send), is asked again at once with NAT-PMP: the external address request and the UDP mapping request. The mapping holds once both are answered. PCP's `UNSUPP_VERSION` counts only in a whole answer to the request, like any PCP answer (below), and with a version other than PCP's 2. NAT-PMP's form has no nonce, so only its source, the gateway's address and port, vouches for it, as for every NAT-PMP answer.
 - **Retransmits.** A request is sent again after 250 ms and 500 ms. With no answer 1 s after the third, the router counts as not mapping.
 - **Budget.** Each request but the final delete counts against the [outbound budget](#bounds). A request that can't be sent counts as lost. It says nothing about the socket, whose health ICE's own sends judge.
 
@@ -200,7 +201,7 @@ A Mac behind a home router's NAT is reachable from the internet only through a m
 
 | Protocol | An answer must |
 | --- | --- |
-| PCP | Be a whole MAP response (a multiple of 4 bytes, at most 1100), with the request's nonce, protocol and internal port |
+| PCP | Be a whole MAP response, whatever its result: 60 to 1100 bytes in whole 4-byte words, with the response opcode of `MAP`, and the request's nonce, protocol and internal port. Anything else, a header alone included, is ignored as if it never came |
 | NAT-PMP | Carry the request's internal port |
 
 A refusal, a zero port or lifetime, an unspecified external address, or a PCP address that isn't IPv4 means no mapping. Other datagrams from the gateway go on as any other datagram would.
