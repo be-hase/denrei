@@ -54,7 +54,7 @@ enum Cmd {
     },
     /// Show the daemon and its sessions.
     Status,
-    /// Turn rc off for a session (by id or id suffix), or for all connected sessions.
+    /// Turn rc off for a session (by its id, with or without the agent prefix), or for all connected sessions.
     Off { session: Option<String> },
     /// Development builds with the dev-client feature only: a client that stands in for the
     /// phone, over the local socket.
@@ -333,7 +333,8 @@ fn init(paths: &Paths) -> anyhow::Result<ExitCode> {
     };
     println!(
         "created host keys in {location}\nhost id: {}\n\nRestart the daemon if it is running, then \
-         pair a device with denrei pair.",
+         pair a device: from the denrei for Mac menu, or with denrei pair if this build is not \
+         signed.",
         keys.id_text()
     );
     Ok(ExitCode::SUCCESS)

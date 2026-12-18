@@ -371,7 +371,7 @@ impl Internet {
         let push = self.0.push.status();
         let reason = match push {
             crate::push::PushStatus::Bound { .. } => None,
-            other => Some(format!("the Mac app has no push binding (push: {other})")),
+            _ => Some("the Mac app has no push binding".to_owned()),
         };
         let st = self.state();
         InternetStatus {
