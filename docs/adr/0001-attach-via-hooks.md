@@ -22,6 +22,7 @@ denrei connects through plugin hooks for both agents and never runs an agent its
 
 - PC sessions can be continued on the phone and taken back by typing at the PC.
 - The user's permission settings, sandbox and organization policies apply unchanged.
-- Instructions can be delivered only when the agent is waiting in its `Stop` hook. An idle session whose wait has ended can't be reached until the next turn (Q2 in open-questions).
-- The design depends on hook behavior that isn't a formal contract. Each milestone checks it against the current versions.
+- Instructions can be delivered only when the agent is waiting in its `Stop` hook. An idle session whose wait has ended can't be reached until its next turn, so rc on is turned on only at the PC ([Q2](../open-questions.md#q2-turning-on-rc-from-a-device)). The exception is a Codex session launched from a device, which the daemon can wake through Codex's local app-server, also after a daemon restart ([02-agent-adapters](../spec/02-agent-adapters.md#launching-sessions-from-a-device)).
+- Sessions started from a device are ordinary agent processes too: the daemon starts them and binds them when their `UserPromptSubmit` hook carries the launch's marker ([02-agent-adapters](../spec/02-agent-adapters.md#launching-sessions-from-a-device)).
+- The design depends on hook behavior that isn't a formal contract. Each milestone checks it against the current versions ([Checked behavior](../open-questions.md#checked-behavior)).
 - The phone UI is built from hook inputs and transcripts rather than from an SDK stream.

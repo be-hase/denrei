@@ -1,35 +1,226 @@
 # Open questions
 
-When a question is resolved, put the conclusion into the spec (and an ADR when it is a decision), and set the status to Resolved with the date and the versions that were checked.
+When a question is resolved, put the conclusion into the spec (and an ADR when it is a decision), and set its status to Resolved with the date and the versions that were checked. Where things stand is as of 2026-12-18: milestones M1 to M11 are built, and M12 is in progress ([10-roadmap](spec/10-roadmap.md)).
 
-| # | Question | Impact | How to check | Status |
-| --- | --- | --- | --- | --- |
-| Q1 | Should sessions be mirrored (read-only) to devices even without rc on, so that "rc on" only controls whether the `Stop` hook waits? | Convenience vs. how much leaves the Mac by default | Decide after M3 from actual use. **2026-12-14 (resolved)**: No. Only sessions that are rc on (or launched from a device) appear on devices, like the official remote control. Nothing leaves the Mac for other sessions | Resolved |
-| Q2 | Can a device turn on rc for a PC session at all? An idle session has no waiting hook, so an instruction can't be delivered until the next turn ends. Claude Code channels would solve this | Scope of "continue on the phone" | Check whether Claude Code channels are available in the target environments; check what `codex queue` can do for idle Codex threads. **2026-12-14 (resolved)**: Not supported. rc on is done only at the PC. Starting *new* sessions from a device stays in scope ([02-agent-adapters](spec/02-agent-adapters.md#launching-sessions-from-a-device)) | Resolved |
-| Q3 | Codex delivery path: `Stop` hook feedback (models may treat it as data, not as a user turn), or `codex queue --thread … --resume` with the real text while the thread is idle on the resident app-server. Can `localImage` / `--image` be used for attachments on that path? | Whether instructions from the phone are acted on reliably by Codex | Real models, M7. **2026-12-14**: both paths are acceptable for the owner's environment; choose by reliability (does the model act on the instruction, does it show as a user turn in the TUI and the desktop app) **2026-12-15 (resolved, Codex 0.177.4)**: `Stop` hook feedback for sessions whose `Stop` hook waits. The model acted on an instruction delivered that way (an `apply_patch`, then a shell command, then the requested reply), continuing the same `turn_id`. `codex queue … --resume` also works, as a real user turn (`UserPromptSubmit` and `Stop` fire), but needs a resident app-server holding the thread (without one it only queues, with a warning); it is kept for waking idle threads of device-launched sessions (M9). Attachments are file paths for `view_image` on every path, a launch's first instruction included, since the prompt of `codex exec` is the launch check ([02-agent-adapters](spec/02-agent-adapters.md#attachments)) | Resolved |
-| Q4 | Does Claude Code ask for permission when `Read` reads a file outside the project, and does a `PreToolUse` `allow` for exactly that path skip the prompt in all permission modes? Does Codex `view_image` need approval outside the workspace? | Attachments without prompts | Real builds, M10 | Open |
-| Q5 | Is reading the transcript (Claude JSONL, Codex rollout) incrementally for intermediate assistant text reliable enough? Are there hooks that carry this text directly? | Quality of the live timeline | Real builds, M1 / M7 | Open |
-| Q6 | Behavior of very long `Stop` waits (days) across Mac sleep, for both agents | Weekend use | Observe in daily use | Open |
-| Q7 | WebRTC libraries: `webrtc-rs` vs `str0m` on the host; the Google WebRTC framework vs a hidden `WKWebView` running `RTCPeerConnection` on iOS | M6 effort, binary size, reliability | Prototype both on the host; measure app size. **2026-12-15 (resolved)**: str0m 0.26 on both sides, through its direct API with no SDP, in one crate `denrei-rtc` that the iOS app links as a static library ([ADR-0012](adr/0012-webrtc-with-str0m.md)). The `rust-crypto` backend, patched to generate certificates without aws-lc. It adds about 1.5 MB to the app; the Google WebRTC framework is about 12.5 MB | Resolved |
-| Q8 | Linux host support: which macOS-specific parts (launchd, paths, `getpeereid`, Keychain) need alternatives | Future scope | — | Open |
-| Q9 | Markdown rendering library on iOS (a third-party renderer vs a small in-house one) | M3 | Prototype with real replies (tables, long code blocks) | **2026-12-14 (resolved)**: in-house. A small block parser (headings, lists, tasks, quotes, code, tables, rules) with inline styles from `AttributedString`; no dependency. Revisit if real replies render badly | Resolved |
-| Q10 | How much do contextual strings improve `SpeechTranscriber` on mixed Japanese and code terms? Is `DictationTranscriber` better for short commands? | Voice input quality | Small benchmark with recorded prompts, M10 | Open |
-| Q11 | Review of the handshake, the record layer, resumption and sealed messages. Could the channel use a standard protocol instead (Noise with P-256 is non-standard; TLS 1.3 with raw public keys is heavy)? | Security of 1.0 | External or self review with test vectors, M12. **2026-12-16 (resolved)**: self review of denrei/1 (handshake, records, resumption, sealed messages, push objects) with the vectors. It changed the protocol before 1.0: TH3 hashes the low-S `sigH`, a gap closes only the transport, keys are 65-byte uncompressed everywhere, signing and box keys must differ, sealed messages name the device's enrollment, and signaling ids survive a restart ([06-security](spec/06-security.md)). For 1.0 the channel stays `denrei-hs/1`: it fits Secure Enclave P-256 identities and record-preserving resumption. TLS 1.3 with mutually authenticated raw public keys (RFC 7250) is the standard alternative for a later version; Noise XK would need new X25519 static keys | Resolved |
-| Q12 | Live Activity update budget: how many priority-5 and priority-10 updates per hour are delivered in practice, and does push-to-start work reliably for this use | Live Activity design | Measure, M11 | Open |
-| Q13 | Can the Notification Service Extension use a key stored in the Secure Enclave for HPKE, so the device box key can also live there? | Key protection | Test on a device, M8 | Open |
-| Q14 | How fast and how reliably do pushes arrive for signaling: priority-10 alert pushes to the iOS app in the foreground (answers); alert pushes to a Developer ID menu bar app that never asked to show notifications and isn't frontmost (offers), including after the Mac wakes from sleep; and background pushes (binding challenges, address updates)? | Connection time and reliability of the internet path | Measure, M5 and M6 | Open |
-| Q15 | How often does the internet path connect with STUN only, from cellular networks (carrier-grade NAT) and office Wi-Fi to a Mac at home or at the office? How much does port mapping on the Mac's router (NAT-PMP, PCP, UPnP) add? | Whether remote access works for most owners without Personal Hotspot | Measure on real networks, M6. Port mapping with PCP and NAT-PMP, on by default ([04 Port mapping](spec/04-transport.md#port-mapping)); UPnP IGD isn't used. How often a mapping is granted, and how much it adds, is still to measure | Open |
-| Q16 | Does Bonjour discovery work on Personal Hotspot and on typical home Wi-Fi from the iOS app, and how quickly (the 1 s budget before the internet path starts)? | Local path reliability | Test on devices, M4 | Open |
+| # | Question | Status |
+| --- | --- | --- |
+| [Q1](#q1-mirroring-sessions-that-arent-rc-on) | Mirror sessions that aren't rc on? | Resolved 2026-12-14: no |
+| [Q2](#q2-turning-on-rc-from-a-device) | Turn on rc for a PC session from a device? | Resolved 2026-12-14: not supported |
+| [Q3](#q3-codex-delivery-path) | Codex delivery path | Resolved 2026-12-15: `Stop` hook feedback |
+| [Q4](#q4-reading-attachments-without-a-prompt) | Reading attachments without a permission prompt | Open |
+| [Q5](#q5-reading-transcripts-for-intermediate-text) | Reading transcripts for intermediate text | Open |
+| [Q6](#q6-stop-waits-of-several-days-across-sleep) | `Stop` waits of several days across sleep | Open |
+| [Q7](#q7-webrtc-libraries) | WebRTC libraries | Resolved 2026-12-15: str0m on both sides |
+| [Q8](#q8-linux-hosts) | Linux hosts | Open |
+| [Q9](#q9-markdown-rendering-on-ios) | Markdown rendering on iOS | Resolved 2026-12-14: in-house |
+| [Q10](#q10-speech-recognition-of-code-terms) | Speech recognition of code terms | Open |
+| [Q11](#q11-review-of-the-channel-protocol) | Review of the channel protocol | Resolved 2026-12-16: self review, `denrei-hs/1` kept for 1.0 |
+| [Q12](#q12-live-activity-update-budget) | Live Activity update budget | Open |
+| [Q13](#q13-the-box-key-in-the-secure-enclave) | The device box key in the Secure Enclave | Open |
+| [Q14](#q14-push-delivery-for-signaling) | Push delivery for signaling | Open |
+| [Q15](#q15-how-often-the-internet-path-connects) | How often the internet path connects | Open |
+| [Q16](#q16-bonjour-on-personal-hotspot-and-home-wi-fi) | Bonjour on Personal Hotspot and home Wi-Fi | Open |
+
+## Questions
+
+### Q1. Mirroring sessions that aren't rc on
+
+Should sessions be mirrored (read-only) to devices even without rc on, so that "rc on" only controls whether the `Stop` hook waits?
+
+- **Impact:** convenience, against how much leaves the Mac by default.
+- **How to check:** decide after M3, from actual use.
+- **Status: Resolved, 2026-12-14.** No. Only sessions that have been rc on (sessions launched from a device included) appear on devices. One turned off stays listed with the history mirrored while it was on, until it is purged, but its later turns aren't mirrored. Nothing about sessions never turned on leaves the Mac.
+
+### Q2. Turning on rc from a device
+
+Can a device turn on rc for a PC session at all? An idle session has no waiting hook, so an instruction can't be delivered until the next turn ends. Claude Code channels would solve this.
+
+- **Impact:** the scope of "continue on the phone".
+- **How to check:** whether Claude Code channels are available in the target environments; what `codex queue` can do for idle Codex threads.
+- **Status: Resolved, 2026-12-14.** Not supported: rc on is done only at the PC. Starting *new* sessions from a device stays in scope ([02-agent-adapters](spec/02-agent-adapters.md#launching-sessions-from-a-device)).
+
+### Q3. Codex delivery path
+
+How should instructions reach Codex: as `Stop` hook feedback (models may treat it as data, not as a user turn), or with `codex queue --thread … --resume` and the real text while the thread is idle on the resident app-server? Can `localImage` / `--image` be used for attachments on that path?
+
+- **Impact:** whether Codex reliably acts on instructions from the phone.
+- **How to check:** real models, M7. On 2026-12-14 both paths were found acceptable for the owner's environment, to be chosen by reliability: does the model act on the instruction, and does it show as a user turn in the TUI and the desktop app.
+- **Status: Resolved, 2026-12-15 (Codex 0.177.4).** `Stop` hook feedback, for sessions whose `Stop` hook waits. The model acted on an instruction delivered that way (an `apply_patch`, then a shell command, then the requested reply), continuing the same `turn_id`.
+  - `codex queue … --resume` also works, as a real user turn (`UserPromptSubmit` and `Stop` fire), but needs a resident app-server holding the thread; without one it only queues, with a warning. It is kept for waking idle threads of sessions launched from a device (M9).
+  - Attachments are file paths for `view_image` on every path, a launch's first instruction included, since the prompt of `codex exec` is the launch check ([02-agent-adapters](spec/02-agent-adapters.md#attachments)).
+
+### Q4. Reading attachments without a prompt
+
+Does Claude Code ask for permission when `Read` reads a file outside the project, and does a `PreToolUse` `allow` for exactly that path skip the prompt in all permission modes? Does Codex's `view_image` need approval outside the workspace?
+
+- **Impact:** attachments without prompts ([ADR-0006](adr/0006-attachments-as-files.md)).
+- **How to check:** real builds, M10.
+- **Status: Open.** M10 is built: denrei's `PreToolUse` hook allows `Read` of the session's own attachment files, which `scripts/attach-e2e.py` checks with hooks played by the script. Not yet checked against real Claude Code and Codex builds in every permission mode. If Claude Code still asks, the request reaches devices as an approval ([02-agent-adapters](spec/02-agent-adapters.md#attachments)).
+
+### Q5. Reading transcripts for intermediate text
+
+Is reading the transcript (Claude's JSONL, Codex's rollout) incrementally reliable enough for the assistant text between tool calls? Are there hooks that carry this text directly?
+
+- **Impact:** the quality of the live timeline.
+- **How to check:** real builds, M1 and M7.
+- **Status: Open.** Built in M1 and M7: the transcript's tail is read at each hook ([02-agent-adapters](spec/02-agent-adapters.md#mirroring)). The formats are not stable contracts; when parsing fails, the intermediate text is skipped and the final reply from `Stop` is still shown. Its reliability across agent versions is still to observe.
+
+### Q6. Stop waits of several days across sleep
+
+How do very long `Stop` waits (days) behave across Mac sleep, for both agents?
+
+- **Impact:** weekend use.
+- **How to check:** observe in daily use.
+- **Status: Open.**
+
+### Q7. WebRTC libraries
+
+Which WebRTC library: `webrtc-rs` or `str0m` on the host; Google's WebRTC framework or a hidden `WKWebView` running `RTCPeerConnection` on iOS?
+
+- **Impact:** M6 effort, binary size, reliability.
+- **How to check:** prototype both on the host; measure the app's size.
+- **Status: Resolved, 2026-12-15.** str0m 0.26 on both sides, through its direct API with no SDP, in one crate, `denrei-rtc`, that the iOS app links as a static library ([ADR-0012](adr/0012-webrtc-with-str0m.md)). It uses the `rust-crypto` backend, patched to generate certificates without aws-lc. It adds about 1.8 MB to the installed app ([09](spec/09-setup-and-operations.md#build-and-install-the-ios-app)); Google's WebRTC framework is about 12.5 MB.
+
+### Q8. Linux hosts
+
+Which macOS-specific parts (launchd, paths, `getpeereid`, Keychain) need alternatives for Linux hosts?
+
+- **Impact:** future scope.
+- **How to check:** —
+- **Status: Open.** Not started. The daemon's paths already have defaults off macOS (`~/.local/share/denrei` and `~/.local/state/denrei`).
+
+### Q9. Markdown rendering on iOS
+
+A third-party Markdown renderer on iOS, or a small in-house one?
+
+- **Impact:** M3.
+- **How to check:** prototype with real replies (tables, long code blocks).
+- **Status: Resolved, 2026-12-14.** In-house: a small block parser (headings, lists, tasks, quotes, code, tables, rules) with inline styles from `AttributedString`, and no dependency ([07-ios-app](spec/07-ios-app.md#rendering)). To be revisited if real replies render badly.
+
+### Q10. Speech recognition of code terms
+
+How much do contextual strings improve `SpeechTranscriber` on prompts that mix Japanese and code terms? Is `DictationTranscriber` better for short commands?
+
+- **Impact:** voice input quality ([ADR-0007](adr/0007-on-device-speech.md)).
+- **How to check:** a small benchmark with recorded prompts, M10.
+- **Status: Open.** Voice input with the project's vocabulary is built (M10, [07-ios-app](spec/07-ios-app.md#voice-input)); the benchmark hasn't been run.
+
+### Q11. Review of the channel protocol
+
+Review the handshake, the record layer, resumption and sealed messages. Could the channel use a standard protocol instead? Noise with P-256 is non-standard; TLS 1.3 with raw public keys is heavy.
+
+- **Impact:** the security of 1.0.
+- **How to check:** an external or self review with the test vectors, M12.
+- **Status: Resolved, 2026-12-16.** A self review of denrei/1 (handshake, records, resumption, sealed messages, push objects) with the vectors. It changed the protocol before 1.0 ([06-security](spec/06-security.md)):
+  - TH3 hashes the low-S `sigH`;
+  - a gap closes only the transport;
+  - keys are 65-byte uncompressed everywhere;
+  - signing and box keys must differ;
+  - sealed messages name the device's enrollment;
+  - signaling ids survive a restart.
+
+  For 1.0 the channel stays `denrei-hs/1`: it fits Secure Enclave P-256 identities and record-preserving resumption. TLS 1.3 with mutually authenticated raw public keys (RFC 7250) is the standard alternative for a later version; Noise XK would need new X25519 static keys. The protocol is also modeled in ProVerif ([docs/model](model/README.md)).
+
+### Q12. Live Activity update budget
+
+How many priority-5 and priority-10 Live Activity updates per hour are delivered in practice, and does push-to-start work reliably for this use?
+
+- **Impact:** the Live Activity design ([08-notifications](spec/08-notifications.md#live-activities)).
+- **How to check:** measure, M11.
+- **Status: Open.** Live Activities with push updates and push-to-start are built (M11), and `scripts/liveactivity-e2e.py` checks the requests through a fake gateway. Delivery on a real device hasn't been measured.
+
+### Q13. The box key in the Secure Enclave
+
+Can the Notification Service Extension use a key stored in the Secure Enclave for HPKE, so that the device box key can live there too?
+
+- **Impact:** key protection.
+- **How to check:** test on a device, M8.
+- **Status: Open.** The box key is in the Keychain, shared with the extension; the signing key is in the Secure Enclave ([06-security](spec/06-security.md#keys)). Not tested on a device.
+
+### Q14. Push delivery for signaling
+
+How fast and how reliably do pushes arrive for signaling? There are three kinds: priority-10 alert pushes to the iOS app in the foreground (answers); alert pushes to a Developer ID menu bar app that never asked to show notifications and isn't frontmost (offers), including after the Mac wakes from sleep; and background pushes (binding challenges, address updates).
+
+- **Impact:** the connection time and reliability of the internet path.
+- **How to check:** measure, M5 and M6.
+- **Status: Open.** With development builds, a real iPhone paired with a Mac over the internet path through a deployed sandbox gateway, so these pushes are delivered. Speed and reliability haven't been measured, and Developer ID builds haven't been tried. AppKit delivers remote notifications to the Mac app only while its main run loop is in the default mode, so the app asks its questions without a modal run loop (`mac/DenreiMac/Sources/Model/Alerts.swift`).
+
+### Q15. How often the internet path connects
+
+How often does the internet path connect with STUN only, from cellular networks (carrier-grade NAT) and office Wi-Fi to a Mac at home or at the office? How much does port mapping on the Mac's router (NAT-PMP, PCP, UPnP) add?
+
+- **Impact:** whether remote access works for most owners without Personal Hotspot.
+- **How to check:** measure on real networks, M6.
+- **Status: Open.** Port mapping with PCP and NAT-PMP is built and on by default ([04-transport](spec/04-transport.md#port-mapping)); UPnP IGD isn't used. One real iPhone has connected to a Mac this way. How often each kind of network connects, how often a mapping is granted, and how much it adds, are still to measure.
+
+### Q16. Bonjour on Personal Hotspot and home Wi-Fi
+
+Does Bonjour discovery from the iOS app work on Personal Hotspot and on typical home Wi-Fi, and how quickly, within the 1 s budget before the internet path starts?
+
+- **Impact:** the reliability of the local path.
+- **How to check:** test on devices, M4.
+- **Status: Open.** The local path is built (M4). `scripts/local-e2e.py` checks the daemon's Bonjour announcement and the connection on one Mac; discovery from an iPhone on these networks hasn't been tested.
 
 ## Checked behavior
 
 Hook behavior the implementation relies on, checked against real builds.
 
-| Date | Version | Checked |
-| --- | --- | --- |
-| 2026-12-14 | Claude Code 2.1.346 | Hook inputs carry `session_id`, `transcript_path`, `cwd`, `prompt_id`, `permission_mode` and `hook_event_name`. `PreToolUse` has `tool_use_id`; `PermissionRequest` has none, but has `permission_suggestions`. `Stop` has `stop_hook_active` and `last_assistant_message`. With `claude -p`, `UserPromptSubmit` for a plugin command arrives before `UserPromptExpansion`, with the same `prompt_id`. A `Stop` hook returning `decision: "block"` with a `reason` continues the conversation with that text, and the next `Stop` has `stop_hook_active: true`. A `PermissionRequest` answer with `behavior: "allow"` runs the tool. A `PreToolUse` deny with the stop message makes Claude report and end the turn |
-| 2026-12-14 | Claude Code 2.1.346 | End to end with the M1 daemon and plugin (`claude -p "/denrei:on"`): rc on, the `Stop` wait, delivering an instruction, mirroring tool calls and the final reply, an approval allowed from the client (linked to its `tool_use_id`), a stop from the client, and rc off releasing the wait |
-| 2026-12-15 | Codex CLI 0.177.4 | Plugins (`.codex-plugin/plugin.json` with `skills` and `hooks`) install from a marketplace with `codex plugin marketplace add` and `codex plugin add`; `.agents/plugins/marketplace.json` is preferred to `.claude-plugin/marketplace.json`. Plugin hooks start untrusted and run only once trusted; `hooks/list` on `codex app-server` reports each hook's `trustStatus`. Hook commands get `PLUGIN_ROOT` and the parent's environment. Hook events: `UserPromptSubmit`, `PreToolUse`, `PermissionRequest`, `PostToolUse`, `Stop`, `Interrupt`, `SessionStart`, `SessionEnd` and others; no `Notification`. Inputs carry `session_id`, `turn_id`, `transcript_path` (the rollout), `cwd`, `model` and `permission_mode`. `UserPromptSubmit` has the raw `$plugin:skill` text. `PreToolUse` for `apply_patch` has the patch in `tool_input.command`; `PostToolUse` has `tool_response` as text. `PermissionRequest` (a rerun outside the sandbox) has no `tool_use_id`, no `permission_suggestions`, and adds `description` to the rerun's `tool_input`. `Stop` has `stop_hook_active` and `last_assistant_message`; `decision: "block"` continues the same turn with `reason`. `Interrupt` fires when a turn is interrupted. `Interrupt` and `SessionEnd` timeouts are clamped to 3 s; 691200 s is accepted for `Stop` and `PermissionRequest`. The rollout's `turn_context` has `sandbox_policy`, `permission_profile` and `file_system_sandbox_policy`. `codex exec` waits on stdin unless it is closed |
-| 2026-12-15 | Codex CLI 0.177.4 | End to end with the plugin installed from this repository and `codex exec '$denrei:on'` in the workspace-write sandbox (`scripts/codex-e2e.py`): rc on, the `Stop` wait, an instruction delivered from the client, its `apply_patch` mirrored with the patch as diff, the final reply mirrored, and rc off releasing the wait so that `exec` ends. Not checked: the desktop app (its skill link format and hook review), and a session with `approval_policy = "never"` or `danger-full-access` |
-| 2026-12-15 | Claude Code 2.1.346 | Launching, with a temporary `CLAUDE_CONFIG_DIR` and a hook that blocks the first prompt (no model call). `claude --bg "<prompt>"` prints `backgrounded · <short id>` and the `claude attach`, `logs` and `stop` lines on stdout and exits 0; the short id is the first 8 characters of the `session_id` that the hooks report. In a directory whose workspace trust wasn't accepted it prints "Workspace not trusted. Run `claude` in <dir> once and accept the trust prompt, then retry." and exits 1. `--session-id` is ignored with `--bg` (with a warning). The session's hooks run under the background service, with the environment it started with, not the environment of a later `claude --bg`. `SessionStart`, then `UserPromptSubmit` with the prompt as given, `permission_mode` `auto`; a `decision: "block"` keeps the prompt from the model and the session stays idle. `--worktree` runs the session in `<dir>/.claude/worktrees/<name>` (the hooks' `cwd`); in a directory outside Git it still prints an id, and the session fails before its first hook ("Can only use --worktree in a git repository"). `claude stop <short id>` prints `stopped <short id>`, fires `SessionEnd` (`reason: "other"`) and keeps the worktree; stopping it again exits 0; an unknown id exits 1. `claude agents --json --all` lists `id`, `sessionId`, `cwd` and `state` |
-| 2026-12-15 | Codex CLI 0.177.4 | Launching, with a temporary `CODEX_HOME`, a placeholder API key and a hook that blocks the first prompt (no model call). `codex exec` runs the hooks as its own children, its command line (the prompt included) visible to `ps`; when `UserPromptSubmit` blocks, `exec` fires `SessionEnd` and exits 0. Without a login it exits 1 with "Not logged in" before any hook. `--worktree` runs the session in `$CODEX_HOME/worktrees/<id>/<dir name>`, a detached Git worktree of the directory. `codex queue --thread <id> --message <text> --resume` without a running local app-server queues the message, warns "could not resume thread … start a local daemon or specify a server with --remote" and exits 0; the message stays in Codex's queue and runs when the thread is next resumed. `codex app-server daemon start` starts the local app-server (under `$CODEX_HOME`) when it isn't running; with it running, `codex queue … --resume` resumes a thread that `exec` started and ended, and runs the message as a user turn whose hooks (`SessionStart`, `UserPromptSubmit` with the message as `prompt`, the thread's id as `session_id`) are children of that app-server. Hooks that aren't trusted don't run there (`--dangerously-bypass-hook-trust` applies only to the `exec` it is given to) |
+### 2026-12-14, Claude Code 2.1.346: hook inputs and outputs
+
+- Hook inputs carry `session_id`, `transcript_path`, `cwd`, `prompt_id`, `permission_mode` and `hook_event_name`.
+- `PreToolUse` has `tool_use_id`. `PermissionRequest` has none, but has `permission_suggestions`.
+- `Stop` has `stop_hook_active` and `last_assistant_message`.
+- With `claude -p`, `UserPromptSubmit` for a plugin command arrives before `UserPromptExpansion`, with the same `prompt_id`.
+- A `Stop` hook returning `decision: "block"` with a `reason` continues the conversation with that text, and the next `Stop` has `stop_hook_active: true`.
+- A `PermissionRequest` answer with `behavior: "allow"` runs the tool.
+- A `PreToolUse` deny with the stop message makes Claude report and end the turn.
+
+### 2026-12-14, Claude Code 2.1.346: end to end with the M1 daemon
+
+With the M1 daemon and plugin (`claude -p "/denrei:on"`): rc on, the `Stop` wait, delivering an instruction, mirroring tool calls and the final reply, an approval allowed from the client (linked to its `tool_use_id`), a stop from the client, and rc off releasing the wait.
+
+### 2026-12-15, Codex CLI 0.177.4: plugins and hooks
+
+- Plugins (`.codex-plugin/plugin.json` with `skills` and `hooks`) install from a marketplace with `codex plugin marketplace add` and `codex plugin add`. `.agents/plugins/marketplace.json` is preferred to `.claude-plugin/marketplace.json`.
+- Plugin hooks start untrusted and run only once trusted; `hooks/list` on `codex app-server` reports each hook's `trustStatus`.
+- Hook commands get `PLUGIN_ROOT` and the parent's environment.
+- Hook events: `UserPromptSubmit`, `PreToolUse`, `PermissionRequest`, `PostToolUse`, `Stop`, `Interrupt`, `SessionStart`, `SessionEnd` and others; no `Notification`.
+- Inputs carry `session_id`, `turn_id`, `transcript_path` (the rollout), `cwd`, `model` and `permission_mode`.
+- `UserPromptSubmit` has the raw `$plugin:skill` text.
+- `PreToolUse` for `apply_patch` has the patch in `tool_input.command`; `PostToolUse` has `tool_response` as text.
+- `PermissionRequest` (a rerun outside the sandbox) has no `tool_use_id` and no `permission_suggestions`, and adds `description` to the rerun's `tool_input`.
+- `Stop` has `stop_hook_active` and `last_assistant_message`; `decision: "block"` continues the same turn with `reason`.
+- `Interrupt` fires when a turn is interrupted.
+- `Interrupt` and `SessionEnd` timeouts are clamped to 3 s; 691200 s is accepted for `Stop` and `PermissionRequest`.
+- The rollout's `turn_context` has `sandbox_policy`, `permission_profile` and `file_system_sandbox_policy`.
+- `codex exec` waits on stdin unless it is closed.
+
+### 2026-12-15, Codex CLI 0.177.4: end to end with the plugin
+
+With the plugin installed from this repository and `codex exec '$denrei:on'` in the workspace-write sandbox (`scripts/codex-e2e.py`): rc on, the `Stop` wait, an instruction delivered from the client, its `apply_patch` mirrored with the patch as diff, the final reply mirrored, and rc off releasing the wait so that `exec` ends.
+
+Not checked: the desktop app (its skill link format and hook review), and a session with `approval_policy = "never"` or `danger-full-access`.
+
+### 2026-12-15, Claude Code 2.1.346: launching
+
+With a temporary `CLAUDE_CONFIG_DIR` and a hook that blocks the first prompt (no model call):
+
+- `claude --bg "<prompt>"` prints `backgrounded · <short id>` and the `claude attach`, `logs` and `stop` lines on stdout, and exits 0. The short id is the first 8 characters of the `session_id` that the hooks report.
+- In a directory whose workspace trust wasn't accepted, it prints "Workspace not trusted. Run `claude` in <dir> once and accept the trust prompt, then retry." and exits 1.
+- `--session-id` is ignored with `--bg` (with a warning).
+- The session's hooks run under the background service, with the environment it started with, not the environment of a later `claude --bg`.
+- The hooks are `SessionStart`, then `UserPromptSubmit` with the prompt as given and `permission_mode` `auto`. A `decision: "block"` keeps the prompt from the model, and the session stays idle.
+- `--worktree` runs the session in `<dir>/.claude/worktrees/<name>` (the hooks' `cwd`). In a directory outside Git it still prints an id, and the session fails before its first hook ("Can only use --worktree in a git repository").
+- `claude stop <short id>` prints `stopped <short id>`, fires `SessionEnd` (`reason: "other"`) and keeps the worktree. Stopping it again exits 0; an unknown id exits 1.
+- `claude agents --json --all` lists `id`, `sessionId`, `cwd` and `state`.
+
+### 2026-12-15, Codex CLI 0.177.4: launching
+
+With a temporary `CODEX_HOME`, a placeholder API key and a hook that blocks the first prompt (no model call):
+
+- `codex exec` runs the hooks as its own children, its command line (the prompt included) visible to `ps`. When `UserPromptSubmit` blocks, `exec` fires `SessionEnd` and exits 0.
+- Without a login it exits 1 with "Not logged in" before any hook.
+- `--worktree` runs the session in `$CODEX_HOME/worktrees/<id>/<dir name>`, a detached Git worktree of the directory.
+- `codex queue --thread <id> --message <text> --resume` without a running local app-server queues the message, warns "could not resume thread … start a local daemon or specify a server with --remote" and exits 0. The message stays in Codex's queue and runs when the thread is next resumed.
+- `codex app-server daemon start` starts the local app-server (under `$CODEX_HOME`) when it isn't running. With it running, `codex queue … --resume` resumes a thread that `exec` started and ended, and runs the message as a user turn whose hooks (`SessionStart`, `UserPromptSubmit` with the message as `prompt`, the thread's id as `session_id`) are children of that app-server.
+- Hooks that aren't trusted don't run there (`--dangerously-bypass-hook-trust` applies only to the `exec` it is given to).

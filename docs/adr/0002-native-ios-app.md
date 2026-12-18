@@ -9,7 +9,7 @@ A PWA would avoid the App Store, Xcode and the Apple Developer Program. But much
 
 ## Decision
 
-Build a SwiftUI app for iOS and iPadOS 26 or later, with Notification Service and Content extensions, a Share extension and a Widget extension for Live Activities. It is distributed as an official build; owners may also build and sign it themselves ([ADR-0011](0011-official-builds-and-push-gateway.md)).
+Build a SwiftUI app for iOS and iPadOS 26 or later, with Notification Service and Content extensions, a Share extension, and a Widget extension for Live Activities and a widget ([07-ios-app](../spec/07-ios-app.md#targets)). It is distributed as an official build; owners may also build and sign it themselves ([ADR-0011](0011-official-builds-and-push-gateway.md)).
 
 ## Consequences
 

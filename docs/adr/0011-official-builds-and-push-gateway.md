@@ -3,6 +3,7 @@
 - Status: Accepted
 - Date: 2026-12-15
 - Supersedes: [ADR-0004](0004-relay-first-transport.md) (who runs which service)
+- Amends: [ADR-0002](0002-native-ios-app.md) (who needs a developer account)
 
 ## Context
 
@@ -25,4 +26,4 @@ An official build has one APNs key, owned by the project. Sending a push needs t
 - Cost grows with the number of users, but each user causes a few short requests per connection and per notification. It is expected to stay within Cloudflare's free or entry plan.
 - The gateway is a single point of failure for the internet path and for notifications. Local connections don't need it.
 - Knowing an APNs token isn't enough to push to it, and a leaked push address is useless without the sender's key. The gateway can't revoke an address, so addresses expire: a recipient ignores pushes from a peer it no longer trusts (they are sealed and signed by that peer) until the peer's address runs out, and the rate limit bounds the noise.
-- Whoever runs the gateway holds the APNs key, so they could push visible alerts with any text to tokens they have seen. They can't forge sealed content, and the apps act only on verified content.
+- Whoever runs the gateway holds the APNs key, so they could push visible alerts with any text to tokens they have seen. They can't forge sealed content, and the apps act only on verified content, with one exception: the Live Activity's Stop button sends the turn number (`gen`) from the plaintext Live Activity content, which the gateway could change. A forged one can at most make the daemon refuse the stop, or stop the turn now running in that session rather than the one shown ([08-notifications](../spec/08-notifications.md#buttons)).

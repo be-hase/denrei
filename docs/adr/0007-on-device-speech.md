@@ -14,5 +14,5 @@ Use `SpeechAnalyzer` on the device. Feed it vocabulary from the session's projec
 ## Consequences
 
 - No audio leaves the device, and no extra service is needed.
-- Recognition quality for code terms depends on the vocabulary hints. To be measured (Q10).
+- Recognition quality for code terms depends on the vocabulary hints. To be measured ([Q10](../open-questions.md#q10-speech-recognition-of-code-terms)).
 - The system keyboard's dictation stays available as an alternative.

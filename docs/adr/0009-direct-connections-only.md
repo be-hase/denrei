@@ -26,8 +26,8 @@ The phone and the Mac meet in three kinds of places:
 ## Consequences
 
 - The channel never passes through a server. The gateway and APNs carry only pushes: sealed signaling; notifications and the actions taken on them, which hold short end-to-end encrypted excerpts (a command to approve, a reply); and the minimal plaintext of Live Activities ([ADR-0008](0008-minimal-live-activity-content.md)).
-- From some networks (symmetric NAT on both sides, blocked UDP), the Mac can't be reached over the internet. Personal Hotspot usually works, because it puts the phone and the Mac on the same network ([Q16](../open-questions.md)).
-- Connecting over the internet costs two pushes and ICE, usually a few seconds; a local connection is immediate. Push delivery is best effort, so an attempt can time out, and is then retried ([Q14](../open-questions.md)).
+- From some networks (symmetric NAT on both sides, blocked UDP), the Mac can't be reached over the internet. Personal Hotspot usually works, because it puts the phone and the Mac on the same network ([Q16](../open-questions.md#q16-bonjour-on-personal-hotspot-and-home-wi-fi)).
+- Connecting over the internet costs two pushes and ICE, usually a few seconds; a local connection is immediate. Push delivery is best effort, so an attempt can time out, and is then retried ([Q14](../open-questions.md#q14-push-delivery-for-signaling)).
 - The internet path needs the Mac app, which receives the pushes ([ADR-0010](0010-mac-app-runs-the-daemon.md)). The daemon alone offers only the local path.
 - STUN reveals each side's public IP address and the time of the request to the STUN server. It doesn't learn who talks to whom or anything of the content.
-- Port mapping on the Mac's router (NAT-PMP, PCP, UPnP) can raise the success rate of the internet path later. It is not needed for the first version.
+- Port mapping on the Mac's router (NAT-PMP, PCP, UPnP) can raise the success rate of the internet path later. It is not needed for the first version. (It came in M12, with PCP and NAT-PMP and without UPnP: [04-transport](../spec/04-transport.md#port-mapping), [Q15](../open-questions.md#q15-how-often-the-internet-path-connects).)

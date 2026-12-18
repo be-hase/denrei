@@ -2,25 +2,29 @@
 
 Related ADRs: [0003](../adr/0003-rust-host.md), [0009](../adr/0009-direct-connections-only.md), [0010](../adr/0010-mac-app-runs-the-daemon.md), [0011](../adr/0011-official-builds-and-push-gateway.md)
 
+There are no official builds yet. Until the first release, the only way to run denrei on your own devices is to build it yourself: [Building it yourself](#building-it-yourself) walks through it, from the Apple Developer setup to pairing. Sections 1 to 3 describe installing the official builds, once they exist. Everything from [Connecting](#connecting) on applies to both.
+
 ## What you need
 
 | Item | Notes |
 | --- | --- |
-| A Mac | macOS 26 or later, with Claude Code and/or Codex installed and signed in |
+| A Mac | macOS 26 or later, Apple silicon or Intel, with Claude Code and/or Codex installed and signed in |
 | An iPhone or iPad | iOS / iPadOS 26 or later |
 
-> There are no official builds yet: until the first release, build the apps and the daemon [yourself](#building-it-yourself), or run the daemon from the terminal (`denrei init`, `denrei daemon`).
-
-With the official builds, nothing else is needed: no developer account and no cloud account. Building the apps yourself is described [below](#building-it-yourself).
+With the official builds, nothing else is needed: no developer account and no cloud account. Building it yourself needs more ([What building needs](#what-building-needs)).
 
 ## 1. Install the Mac app
 
 1. Download denrei for Mac from the GitHub releases (a ZIP with the notarized app), open the ZIP, and move the app to Applications.
-2. Open it. It asks to open at login, starts the daemon, and shows its state in the menu bar. On first start it creates the host keys and `~/.config/denrei/config.toml`, with every item commented out at its default (`denrei init` and `denrei daemon` create the file too when it is missing, and never replace one).
-3. Choose **Install Command Line Tool** in its menu. This links `denrei` into `~/.local/bin` (or another directory on `PATH` you choose), for the plugins and the terminal.
+2. Open it. On its first start it asks whether to open at login (macOS may then ask you to allow it in System Settings, under General > Login Items & Extensions). It creates the host keys (with `denrei init`) and `~/.config/denrei/config.toml`, starts the daemon, and shows its state in the menu bar. The config file has every item commented out at its default; `denrei init` and `denrei daemon` also create it when it is missing, and never replace one.
+3. Choose **Install Command Line Tool…** in its menu. This links `denrei` into `~/.local/bin`, or into another directory you choose, for the terminal. The plugins find the app's copy without it ([2](#2-install-the-plugins)).
 4. Allow what macOS asks for: access to the local network (to announce itself with Bonjour and accept devices), and incoming connections if the firewall is on. The local path needs both.
 
+The app's questions open as ordinary windows, not as modal dialogs: a modal run loop would hold back the pushes the app receives for the daemon while a question is open.
+
 ## 2. Install the plugins
+
+From this repository's marketplace:
 
 ```sh
 claude plugin marketplace add be-hase/denrei
@@ -30,21 +34,25 @@ codex plugin marketplace add be-hase/denrei
 codex plugin add denrei@denrei                    # then trust the hooks: at the next TUI start, or with /hooks
 ```
 
-The plugins look for `denrei` inside the Mac app and in the usual install directories first, then on `PATH` (absolute entries only).
+From a clone of the repository, give its path instead of `be-hase/denrei` (for example `claude plugin marketplace add ~/src/denrei`). For one Claude Code session only, `claude --plugin-dir <clone>/plugins/claude` loads the plugin without installing it.
+
+Codex runs a plugin's hooks only once they are trusted, and asks again when an update changes them ([02-agent-adapters](02-agent-adapters.md#codex)).
+
+The hooks run `denrei hook <event>` through a small launcher, because hooks may run without the terminal's environment. It takes the first executable it finds, in this order: `DENREI_BIN`; the copy inside denrei for Mac, in `/Applications` or `~/Applications`; `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin` and `~/.cargo/bin`; then the absolute entries of `PATH`. When it finds none, the hook does nothing, and the agent behaves as if the plugin weren't installed. `denrei doctor` shows which binary the launchers run.
 
 ## 3. Install the iOS app and pair
 
 1. Install denrei from the App Store (or TestFlight) on the iPhone or iPad. Allow notifications and local network access when it asks.
-2. On the Mac, choose **Pair a Device…** in the menu (or run `denrei pair` in a terminal). It shows a QR code.
-3. In the app, choose **Pair a Mac** and scan the QR code. Pairing works on the same network, and also over the internet when the networks allow it ([06-security](06-security.md#pairing)).
-4. Compare the six words shown on the Mac and on the phone, then confirm on the Mac.
+2. On the Mac, choose **Pair a Device…** in the menu (or run `denrei pair` in a terminal). It shows a QR code, valid for 5 minutes, and below it a link with the same content, for a device that can't scan the screen.
+3. In the app, choose **Pair a Mac** and scan the QR code (or paste the link). Pairing works on the same network, and also over the internet when the networks allow it ([06-security](06-security.md#pairing)).
+4. Compare the six words shown on the Mac and on the device, then confirm on the Mac.
 
-The Mac app's **Devices** window (or `denrei devices`) lists the paired devices, and renames or revokes them. A revoked device is disconnected at once and can't connect again.
+The Mac app's **Devices…** window (or `denrei devices`) lists the paired devices, and renames or revokes them. A revoked device is disconnected at once and can't connect again. In the app, **Forget** removes a Mac.
 
 ## Connecting
 
 - **Same network.** When the Mac is on the iPhone's Personal Hotspot, or both are on the same Wi-Fi, the app usually connects directly within a second. This works on networks that don't isolate their clients, and needs no internet access.
-- **Over the internet.** Otherwise the app asks the Mac to connect through a push, and the two sides connect with WebRTC. This usually takes a few seconds; it depends on push delivery, so it is best effort. It doesn't work when both networks block direct connections (some office and public networks, some mobile carriers). The app then says so; join the Mac to the iPhone's Personal Hotspot instead.
+- **Over the internet.** Otherwise the app asks the Mac to connect through a push, and the two sides connect with WebRTC. This usually takes a few seconds. It depends on push delivery, so it is best effort. It doesn't work when both networks block direct connections (some office and public networks, some mobile carriers). The app then says so; join the Mac to the iPhone's Personal Hotspot instead.
 - The Mac must be awake, with the Mac app running.
 
 ## Daily use
@@ -56,7 +64,7 @@ At the PC:
 > $denrei:on       (Codex)
 ```
 
-The session appears on the phone. When you are back, type in the terminal as usual. To disconnect, press Esc to leave the wait first, then `/denrei:off` or `$denrei:off`.
+The session appears on the phone. When you are back, press Esc to leave the wait, and type as usual. To disconnect, leave the wait first, then `/denrei:off` or `$denrei:off`. `/denrei:status` and `$denrei:status` say whether the session is connected.
 
 The menu bar shows whether the daemon runs, whether the local path is up, the number of paired devices, the push state, and the sessions that are rc on.
 
@@ -64,28 +72,34 @@ CLI:
 
 | Command | Purpose |
 | --- | --- |
-| `denrei status [--all]` | Connected sessions (and disconnected ones with `--all`), the push state and the internet path's state |
-| `denrei off` | Disconnect all sessions |
+| `denrei status` | The daemon's version, the devices connected, the push state, the internet path's state, and its sessions that aren't closed (rc on or off) |
+| `denrei off [<session>]` | Turn rc off for one session (its full id, or the id without its `claude:` or `codex:` prefix), or for all connected sessions |
 | `denrei pair` | Pair a new device, in the terminal |
-| `denrei devices [list\|revoke <name>\|rename]` | Manage paired devices |
-| `denrei doctor` | Check the installation (below) |
-| `denrei config check` | Validate the config |
-| `denrei logs [-f]` | Show daemon logs |
+| `denrei devices [list [--all]]` | List the paired devices; `--all` includes revoked ones |
+| `denrei devices revoke <device>` | Revoke a device, by its id or its name |
+| `denrei devices rename <device> <name>` | Rename a device |
+| `denrei doctor` | Check the installation ([below](#denrei-doctor)) |
+| `denrei config check` | Validate the config file |
+| `denrei init` | Create the host keys, and the config file if there is none. The Mac app runs it on its first start |
+| `denrei daemon` | Run the daemon in the foreground. The Mac app runs it; on its own it offers the local path only |
+| `denrei dev-client` | A development client that stands in for a device ([Trying it without the app](#trying-it-without-the-app)) |
+
+The daemon's logs are files ([Logs](#logs)); there is no log command.
 
 ## Configuration
 
-`~/.config/denrei/config.toml` (override with `DENREI_CONFIG`). Every item has a default.
+`~/.config/denrei/config.toml` (override with `DENREI_CONFIG`). Every item has a default, so a missing file is valid. An unknown section or key, or a value out of range, is an error (except where the table below says a value is adjusted): the daemon doesn't start, and `denrei config check` says which item is wrong. The file the daemon writes on its first start shows these items, each commented out at its default (`host.name` isn't in it):
 
 ```toml
 [transport]
 local = true                    # the local path (Bonjour and TCP)
 listen_port = 0                 # 0: a port the system chooses
-stun = ["stun:stun.cloudflare.com:3478"]   # an empty list leaves only host candidates
-port_mapping = true             # ask the router for a mapping (PCP, then NAT-PMP) on the internet path
+stun = ["stun:stun.cloudflare.com:3478"]   # an empty list: no STUN lookups
+port_mapping = true             # ask the router for a port mapping (PCP or NAT-PMP)
 
 [push]
 alerts_per_hour = 60
-# gateway = "https://..."       # set by the Mac app; only self-built apps change it (any URL, http to this Mac included)
+# gateway = "https://..."       # overrides the gateway the Mac app was built with
 
 [attach]
 approval_wait = "10m"           # PC-started turns: how long devices can answer an approval (max 7d)
@@ -115,36 +129,75 @@ extra_patterns = []
 level = "info"
 ```
 
+Durations are written like `"30s"`, `"10m"` or `"7d"`. The other specification documents use the camelCase names in the last column.
+
+| Item | Range | What it sets | In the spec |
+| --- | --- | --- | --- |
+| `transport.local` | | Whether the daemon listens on TCP and announces itself with Bonjour | [04 Local path](04-transport.md#local-path) |
+| `transport.listen_port` | 0 to 65535 | The TCP port of the local path; 0 lets the system choose | [04 Local path](04-transport.md#local-path) |
+| `transport.stun` | `stun:host[:port]`, without credentials | The STUN servers of the internet path. An empty list turns STUN lookups off; host candidates, and the router's mapping when `port_mapping` gets one, remain | [04 ICE](04-transport.md#ice) |
+| `transport.port_mapping` | | Whether the daemon asks the router for a mapping, with PCP or NAT-PMP | [04 Port mapping](04-transport.md#port-mapping) |
+| `push.alerts_per_hour` | 1 to 3600 | Alerts per hour to each device; more are dropped | [08 Rate limits](08-notifications.md#rate-limits) |
+| `push.gateway` | `https` without credentials, query or fragment; `http` only to this Mac's loopback address | Unset, the daemon uses the gateway the Mac app hands it with its APNs token. Set, it overrides that one, for example with a local gateway during development | [04 Push gateway](04-transport.md#push-gateway) |
+| `attach.approval_wait` | 10 s to 7 days | How long devices can answer an approval in a turn started at the PC | `approvalWait`, [02 Claude Code](02-agent-adapters.md#claude-code) |
+| `attach.stop_wait` | 10 s to 7 days | How long a `Stop` hook waits for an instruction; also how long devices can answer an approval in a turn started from a device | `stopWait`, [02 Claude Code](02-agent-adapters.md#claude-code) |
+| `attach.off_session_close_after` | 1 hour to 365 days | How long a session stays rc off and idle before the daemon closes it | `offSessionCloseAfter`, [03 Transitions](03-session-lifecycle.md#transitions) |
+| `attach.closed_session_retention` | 1 hour to 365 days | How long a closed session, its events and its attachments are kept | `closedSessionRetention`, [03 Transitions](03-session-lifecycle.md#transitions) |
+| `attach.allow_unsafe_modes` | | Lets rc on through for sessions without a sandbox or with permission checks off | `allowUnsafeModes`, [06 Unsafe modes](06-security.md#unsafe-modes) |
+| `limits.queue_limit` | 1 to 50 (a value outside is clamped) | Instructions that can wait in one session's queue | `queueLimit`, [03 Transitions](03-session-lifecycle.md#transitions) |
+| `limits.stale_threshold` | 10 s to 7 days | How old a device command may be when it arrives | `staleThreshold`, [03 Ordering and freshness](03-session-lifecycle.md#ordering-and-freshness) |
+| `limits.max_launched` | 1 to 50 | Launches from devices that may count at once | `maxLaunched`, [02 Limits](02-agent-adapters.md#limits) |
+| `launch.claude`, `launch.codex` | An absolute path | The agent command a launch runs | [02 Launching sessions from a device](02-agent-adapters.md#launching-sessions-from-a-device) |
+| `launch.dev_local_clients` | | Development only: lets local clients (`denrei dev-client` without `--device`) launch | |
+| `events.retain_per_session` | 100 or more (a smaller value counts as 100) | Events kept per session. Older ones are deleted once they are also older than 30 days | [01 Persistence](01-architecture.md#persistence-daemon-sqlite) |
+| `events.retain_days` | | Accepted, but not used by this version: the 30 days above are fixed | |
+| `redact.extra_patterns` | Regular expressions | Extra patterns to mask | `extraPatterns`, [06 Masking](06-security.md#masking) |
+| `host.name` | | The name devices show for this Mac. By default the Mac's computer name | |
+| `log.level` | | Accepted, but not used by this version: the `DENREI_LOG` environment variable sets the level ([Logs](#logs)) | |
+
 Builds with the `e2e-unsignaled-classes` Cargo feature, for end-to-end tests on one machine, also take `e2e_allow_unsignaled_classes = true` in `[transport]`: the internet path then uses loopback and private candidates. Other builds refuse the key as unknown, and `scripts/check-release-build.sh` checks that a release build has no such switch.
 
 ## `denrei doctor`
 
-Checks the following and prints OK, WARN or FAIL with a fix for each. It never changes anything. The Mac app shows the same checks.
+Prints one line per check: `ok`, `WARN`, `FAIL`, or `-` for a check that doesn't apply. It never changes anything, and exits with an error when a check fails.
 
-| Check | FAIL / WARN when |
+| Check | Result |
 | --- | --- |
-| Binary | `denrei` isn't on `PATH`, or isn't where the plugins look for it |
-| Keys | missing, or permissions aren't `0600` / `0700` |
-| Config | missing or invalid |
-| Daemon | the control socket doesn't answer within 5 s |
-| Mac app | not running, or without an APNs token: only the local path works (WARN) |
-| Local path | the listener or the Bonjour registration failed |
-| Internet path | off, because the Mac app has no push binding (WARN: only the local path works), or its last attempt failed or was rejected (WARN), with the reason |
-| Gateway | `/v1/healthz` fails (WARN: only the local path works) |
-| Devices | none paired (WARN) |
-| Claude plugin | not installed, or older than this binary (WARN) |
-| Codex plugin | not installed, or hooks not trusted (WARN) |
-| Waits | `stop_wait` shorter than 3 days (WARN) |
-| Unsafe modes | `allow_unsafe_modes = true` (WARN) |
-| Other bridges | another hook bridge's plugin is installed (WARN) |
+| `config` | FAIL when the config file can't be read or is invalid |
+| `daemon` | FAIL when the control socket doesn't answer (it waits up to 10 s), or is served by another user |
+| `local path` | FAIL when the local path is on but the daemon reports no TCP port. Skipped when `transport.local` is `false` |
+| `internet path` | WARN when it is off, with the reason (the Mac app has no push binding, or the daemon has no host keys: only the local path works), or when its last attempt failed or was rejected, with the reason |
+| `claude`, `codex` | The version of each agent found on `PATH`, or `-` when it isn't there |
+| `Codex plugin` | Only when `codex` is found: WARN when the plugin isn't installed or any of its hooks isn't trusted, for the current directory (a project can add hooks of its own) |
+| `denrei binary` | Which binary the plugins' launchers run ([2](#2-install-the-plugins)); WARN when they find none |
+
+The design also has `denrei doctor` check the key files' permissions, the Mac app and its APNs token, the gateway's `/v1/healthz`, whether any device is paired, the Claude Code plugin, a `stop_wait` shorter than 3 days, `allow_unsafe_modes`, other hook bridges' plugins, and a refused local network permission. This version doesn't check them yet. The Mac app doesn't run these checks; its menu shows the daemon's state.
 
 ## Logs
 
 | File | Contents |
 | --- | --- |
 | `~/Library/Logs/denrei/daemon.jsonl` | Operational log (no content), one JSON object per line: `ts`, `level`, `target`, `msg` and `fields`. Written by the daemon alongside its readable output on standard error. At 10 MiB it moves to `daemon.jsonl.1`, replacing the one there |
-| `~/Library/Logs/denrei/audit.jsonl` | Audit log ([06-security](06-security.md#audit-log)) |
-| `~/Library/Logs/denrei/daemon.stderr.log` | The daemon's standard output and error, kept by the Mac app: start-up failures and crashes. **Open Logs** in its menu opens this folder |
+| `~/Library/Logs/denrei/daemon.stderr.log` | The daemon's standard output and error, kept by the Mac app: start-up failures and crashes. When the app starts the daemon and the file is over 5 MB, it moves to `daemon.stderr.log.1`. **Open Logs** in the menu opens this folder |
+| `~/Library/Logs/denrei/audit.jsonl` | The audit log ([06-security](06-security.md#audit-log)). This version doesn't write it yet |
+
+The level comes from `DENREI_LOG`, a `tracing` filter such as `debug` or `denrei_daemon=debug` (default `info`). `DENREI_HOME` moves the state, the config file and the logs under one directory, and `DENREI_CONTROL_SOCK` moves only the control socket; the Mac app passes both on to the daemon it starts ([mac/README.md](../../mac/README.md#running-unsigned-for-development)).
+
+## Troubleshooting
+
+Start with `denrei doctor` and the menu bar.
+
+| Symptom | Cause and fix |
+| --- | --- |
+| `/denrei:on` does nothing, or Codex shows no reply from denrei | The launcher finds no `denrei`, or (Codex) the hooks aren't trusted. `denrei doctor` shows both. Install the command-line tool from the Mac app's menu, or move a self-built app to `/Applications`; trust Codex's hooks with `/hooks` |
+| "no answer from the denrei daemon" | The daemon isn't running: open the Mac app, or run `denrei daemon` |
+| The menu says "This build has no bundled daemon" | A self-built app was built before the daemon: build the daemon, then the app again ([Build and install denrei for Mac](#build-and-install-denrei-for-mac)) |
+| The menu says "Push: unavailable in this build" | The app couldn't register for remote notifications. A Debug build without `DENREI_DEBUG_ENTITLEMENTS`, or without a team, has no push entitlement. Only the local path works |
+| The menu stays at "Push: setting up…", or says "Push: failed" | The gateway didn't bind the app's APNs token. Check that `curl <gateway>/v1/healthz` answers `ok`, that `topicIos` and `topicMac` of the gateway's mode in `gateway/modes.ts` are your bundle IDs, and that the gateway's APNs key, Key ID and Team ID belong to the team that signed the apps. The gateway answers a bind with `202` even when APNs refuses the token, so the reason is only in the gateway's log ([Deploy your gateway](#deploy-your-gateway)) |
+| `curl` to a new gateway fails with a TLS error | A new workers.dev subdomain can take a few minutes before its TLS certificate works. Wait and try again |
+| The app can't reach the Mac over the internet | Both networks block direct connections, or the Mac didn't answer (asleep, offline, its app not running, or a delayed push). The app tells a failed direct connection apart from a missing answer. Join the Mac to the iPhone's Personal Hotspot |
+| The app in the simulator never connects over the internet and gets no notifications | The simulator gets no APNs token (its push service refuses to connect), so it has no push binding. Push delivery needs a real device |
+| `xcodebuild` fails at signing: no account, no profile, or a device that isn't registered | Sign in to Xcode with an account of the team (Xcode > Settings > Accounts), and pass `-allowProvisioningUpdates`, plus `-allowProvisioningDeviceRegistration` the first time you build for a new Mac or iPhone ([Signing](#signing)) |
 
 ## Failure behavior
 
@@ -152,105 +205,197 @@ Checks the following and prints OK, WARN or FAIL with a fix for each. It never c
 | --- | --- | --- |
 | Mac asleep or offline | Devices show the host as unreachable. Commands wait in the device outbox | Automatic on wake. Stale commands are refused and reported |
 | Mac app not running | The daemon isn't running either: no connections and no notifications. Hooks return immediately | Open the Mac app |
-| Daemon crash | The agents keep running. Hooks return immediately | The Mac app restarts the daemon. Sessions re-sync on their next hook. Waiting `Stop` hooks are gone, so a session needs one input at the PC before the phone can talk to it again |
+| Daemon crash | The agents keep running. Hooks return immediately | The Mac app restarts the daemon. Sessions re-sync on their next hook. Waiting `Stop` hooks are gone, so a session needs one input at the PC before the phone can talk to it again, except a Codex session launched from a device, which the daemon wakes ([02-agent-adapters](02-agent-adapters.md#launching-sessions-from-a-device)) |
 | No direct connection from this network | The app says so | Personal Hotspot, or the same Wi-Fi |
 | Gateway or APNs down | No internet connections and no notifications. Local connections work | Automatic when it is back |
 | APNs reports a token as invalid | The sender drops that push address. The owner of the token gets a new binding and sends new addresses over a channel, or as a push with the other side's address | Automatic while one side can still reach the other. If both addresses are stale, connect once over the local path (Personal Hotspot), or pair again |
-| Lost phone | — | Revoke it in the Mac app, or `denrei devices revoke <name>` |
-| Moving to a new Mac | — | Install the Mac app on the new Mac and pair again. The old host can be removed from the app |
+| Lost phone | — | Revoke it in the Mac app, or `denrei devices revoke <device>` |
+| Moving to a new Mac | — | Install the Mac app on the new Mac and pair again. Forget the old Mac in the app |
 
 ## Backups
 
-- The daemon leaves its state directory (`~/Library/Application Support/denrei`: the database and the host keys) out of Time Machine backups at every start, as `tmutil addexclusion` does. The configuration file and the logs are backed up as usual.
-- Restoring the Mac from a backup, or moving to a new Mac, means pairing the devices again: the restored Mac is a new host to them. Copying a state directory back in (from another backup tool, or another Mac) is unsupported. Devices only ever move forward with the host's discovery key epochs and address generations ([05-protocol](05-protocol.md#hello)), so an older copy would leave them unable to find the host or take its pushes. The daemon doesn't try to detect such a copy: anything it could check would be copied along with it.
+- The daemon leaves its state directory (`~/Library/Application Support/denrei`: the database and the host keys) out of Time Machine backups at every start, as `tmutil addexclusion` does. If that fails, it logs a warning and starts anyway, and the directory is backed up. The configuration file and the logs are backed up as usual.
+- Restoring the Mac from a backup, or moving to a new Mac, means pairing the devices again: the restored Mac is a new host to them.
+- Copying a state directory back in (from another backup tool, or another Mac) is unsupported. Devices only ever move forward with the host's discovery key epochs and address generations ([05-protocol](05-protocol.md#hello)), so an older copy would leave them unable to find the host or take its pushes. The daemon doesn't try to detect such a copy: anything it could check would be copied along with it.
 
 ## Upgrades
 
 - The Mac app contains the daemon and the CLI, so they always match. Updating the app restarts the daemon. Update the plugins together with it; running sessions keep the old hooks until they are restarted.
-- The protocol is versioned ([05-protocol](05-protocol.md)). The app works with daemons of the same major version. Devices paired before the direct paths (M4 to M6) lack the discovery key and push addresses, and pair again.
-- Until the first release, the protocol may change without a version change or negotiation: update the Mac app and the iOS app together.
+- The protocol is versioned ([05-protocol](05-protocol.md)). The app works with daemons of the same major version.
+- Until the first release, the protocol may change without a version change or negotiation: update the Mac app and the iOS app together. Devices paired before the direct paths (M4 to M6) lack the discovery key and push addresses, and pair again.
 - Event log schema migrations run on daemon start.
 
 ## Building it yourself
 
-Everything can be built from this repository. A self-built iOS app is a different app from the official one, with its own bundle ID and APNs key, so it also needs its own push gateway.
+Everything can be built from this repository. A self-built iOS app is a different app from the official one, with its own bundle ID and APNs key, so it also needs its own push gateway. Each command block below starts at the repository root and ends there. The steps, in order:
+
+1. [Apple Developer setup](#apple-developer-setup-once): bundle IDs, App Groups and the APNs key.
+2. [Deploy your gateway](#deploy-your-gateway), with your bundle IDs and the key.
+3. Put your values in `ios/Config/Local.xcconfig` and `mac/Config/Local.xcconfig` ([Local settings](#local-settings)).
+4. [Build and install denrei for Mac](#build-and-install-denrei-for-mac), then [the iOS app](#build-and-install-the-ios-app).
+5. [Install the plugins](#2-install-the-plugins), and pair as in [3](#3-install-the-ios-app-and-pair), from its step 2.
+
+### What building needs
 
 | Item | Notes |
 | --- | --- |
-| An Apple Developer Program membership | For push notifications, App Groups, extensions and Live Activities, and for signing the Mac app with Developer ID and a provisioning profile that includes push. Free accounts can't receive pushes, and their builds expire after 7 days |
-| Xcode 26, Rust, Node.js | Versions are in `mise.toml`; `mise install` provides them and XcodeGen |
+| An Apple Developer Program membership | For push notifications, App Groups, extensions and Live Activities. Free accounts can't receive pushes, and their builds expire after 7 days |
+| Xcode 26, signed in with an account of your team | Xcode > Settings > Accounts. Automatic signing uses it to create the App IDs, profiles and certificates |
+| Rust, Node.js and XcodeGen | Versions are in `mise.toml`; `mise install` provides them. The iOS library also needs the Rust targets `aarch64-apple-ios`, `aarch64-apple-ios-sim` and `aarch64-apple-darwin` (`rustup target add`) |
 | A Cloudflare account | For your gateway. The free plan is enough for one person |
+| An iPhone or iPad with Developer Mode on | Settings > Privacy & Security > Developer Mode, after it has been connected to the Mac once. Push delivery can't be tried in the simulator |
 
 ### Apple Developer setup (once)
 
-1. Create App IDs for the iOS app (for example `com.example.denrei`) with Push Notifications, App Groups (`group.com.example.denrei`, `group.com.example.denrei.widget` and `group.com.example.denrei.share`) and Keychain Sharing, and for its extensions: `.NotificationService` and `.NotificationContent` (the first App Group and Keychain Sharing), `.Widgets` (the `.widget` group only) and `.Share` (the `.share` group only). Create an App ID for the Mac app (for example `com.example.denrei.mac`) with Push Notifications.
-2. Create an APNs authentication key (`.p8`). Note its Key ID and your Team ID.
-3. Put your bundle ID prefix, team, App Group and gateway URL in `ios/Config/Local.xcconfig` and `mac/Config/Local.xcconfig`. The files are in `.gitignore`; copy them from the `.example` files.
+1. Choose your bundle IDs: a prefix for the iOS app (for example `com.example.denrei`), which its extensions extend, and one for the Mac app (for example `com.example.denrei.mac`). Each target needs these capabilities, which its entitlements file names:
+
+   | Target | Bundle ID | Capabilities |
+   | --- | --- | --- |
+   | `Denrei` (the iOS app) | `com.example.denrei` | Push Notifications, Time Sensitive Notifications, App Groups (`group.com.example.denrei`, `group.com.example.denrei.widget`, `group.com.example.denrei.share`), Keychain Sharing (`com.example.denrei.shared`) |
+   | `DenreiNotificationService` | `com.example.denrei.NotificationService` | App Groups (`group.com.example.denrei`), Keychain Sharing |
+   | `DenreiNotificationContent` | `com.example.denrei.NotificationContent` | App Groups (`group.com.example.denrei`) |
+   | `DenreiWidgets` | `com.example.denrei.Widgets` | App Groups (`group.com.example.denrei.widget`) |
+   | `DenreiShare` | `com.example.denrei.Share` | App Groups (`group.com.example.denrei.share`) |
+   | `DenreiMac` (denrei for Mac) | `com.example.denrei.mac` | Push Notifications |
+
+   The App Group and keychain group names follow from the prefix (`ios/Config/Base.xcconfig`). With automatic signing, the projects' default, the first build with `-allowProvisioningUpdates` (or from Xcode's UI) registers the App IDs, turns on their capabilities and registers the App Groups. You can also create them by hand in the developer portal (Certificates, Identifiers & Profiles).
+2. Create an APNs authentication key (`.p8`) under Keys, with Apple Push Notifications service enabled. The portal lets you download it only once. Note its Key ID and your Team ID. One key can serve both apps and both APNs environments; if you restrict it, it must cover the environment of each gateway you put it in and both bundle IDs.
+
+### Signing
+
+The projects sign automatically, with the team in `Local.xcconfig`:
+
+- From the command line, `xcodebuild` changes nothing in your account unless it is told to: pass `-allowProvisioningUpdates` so that it may create or update App IDs, certificates and profiles, and `-allowProvisioningDeviceRegistration` so that it may register the Mac or iPhone you build for. A development profile lists the devices it runs on, so each new Mac or iPhone needs the second flag once.
+- In Xcode's UI, open the generated project, choose the scheme and the device, and Run. Xcode does the same, and asks before it registers a device.
+
+Debug builds are signed for development and use the APNs sandbox, so they go with a sandbox gateway: these are the builds to install on your own devices. Release builds use production APNs, which a development profile doesn't allow. The iOS app gets its distribution signature when an archive is exported ([The iOS app](#the-ios-app)), and the Mac app needs Developer ID ([The Mac app](#the-mac-app)).
 
 ### Deploy your gateway
+
+The gateway is a Cloudflare Worker, deployed with the `cf` CLI that `npm ci` installs. One deployment serves one APNs environment, so `gateway/modes.ts` has a mode for each: `sandbox` for Debug builds and `production` for Release builds. Their `topicIos` and `topicMac` are the bundle IDs the gateway sends to; they hold the official apps' IDs, so put your own there first: `topicIos` is the iOS prefix (`com.example.denrei`), `topicMac` the Mac app's ID (`com.example.denrei.mac`). `pushNamespace` and `bindNamespace` are rate-limit namespace IDs, which must be unique among your account's rate limiters; change them if they collide.
 
 ```sh
 cd gateway
 npm ci
 npx cf auth login --mode sandbox   # every cf command here needs a mode
-# Your bundle IDs go in modes.ts, topicIos and topicMac of the mode you deploy.
-# Deploy one gateway per APNs environment: --mode sandbox for development builds, --mode production for release builds.
-npm run secrets -- sandbox --p8 ~/secure/AuthKey_XXXXXXXXXX.p8 --key-id XXXXXXXXXX --team-id XXXXXXXXXX --new-gateway-key
+npm run secrets -- sandbox --p8 ~/secure/AuthKey_XXXXXXXXXX.p8 --key-id XXXXXXXXXX --team-id ABCDE12345 --new-gateway-key
 #   writes secrets.sandbox.json (ignored by git, mode 0600), with a new GATEWAY_KEY: an Ed25519 private key for bindings
+#   back the file up now
 npx cf deploy --mode sandbox --secrets-file secrets.sandbox.json
-curl https://<your-gateway>/v1/healthz        # ok
+curl https://denrei-gateway-sandbox.<your-subdomain>.workers.dev/v1/healthz   # ok
+cd ..
 ```
 
-Always pass `--mode` to `cf build` and `cf deploy`. Without it they use the mode `production`, and the configuration refuses any mode other than `sandbox`, `production`, `test` and `development`.
+The Worker is served under your account's workers.dev subdomain, with the mode's Worker name (`denrei-gateway-sandbox`). A new subdomain can take a few minutes before its TLS certificate works; until then `curl` fails with a TLS error.
 
-**The `GATEWAY_KEY` is long-lived.** It signs every binding the gateway issues, so changing it makes all of them invalid, and every app has to bind again. Pass `--new-gateway-key` only for a new gateway. To change the APNs values later, run `npm run secrets` again without it: the script keeps the file's key, and without a file it stops instead of making a new key. Keep `secrets.<mode>.json` and back it up: Cloudflare doesn't show a secret's value again, so the file is the only copy of the key.
+Every `cf` command run in `gateway/` evaluates `cloudflare.config.ts`, so each one needs `--mode`, `cf auth login` included. The configuration refuses a mode other than `sandbox`, `production`, `test` and `development`. `cf build` and `cf deploy` without `--mode` use Vite's default mode, `production`, which the configuration can't tell from an explicit one: always pass it. The package scripts (`npm run deploy:sandbox`, `npm run deploy:production`) do.
 
-[gateway/README.md](../../gateway/README.md) describes the configuration and the rate limits. APNs needs HTTP/2, which `cf dev` can't provide locally: check real delivery against a deployed sandbox gateway.
+**The `GATEWAY_KEY` is long-lived.** It signs every binding the gateway issues, so changing it makes all of them invalid, and every app has to bind again. Pass `--new-gateway-key` only for a new gateway. To change the APNs values later, run `npm run secrets` again without it: the script keeps the file's key, and without a file it stops instead of making a new key. Keep `secrets.<mode>.json` and back it up: Cloudflare doesn't show a secret's value again, so the file is the only copy of the key. Later deploys (`npm run deploy:sandbox`) keep the secrets; pass `--secrets-file` again only when they change.
 
-### Build the host side
+The sandbox gateway keeps Workers Logs: `npx cf observability tail --mode sandbox --worker denrei-gateway-sandbox` follows them, one line per request with the reason of a refusal and APNs's answer. [gateway/README.md](../../gateway/README.md) describes the endpoints, the configuration and the rate limits. APNs needs HTTP/2, which `cf dev` can't provide locally: check real delivery against a deployed sandbox gateway.
+
+### Local settings
+
+Each project reads your values from `Config/Local.xcconfig`, which git ignores. Copy it from the example next to it:
 
 ```sh
-mac/scripts/build-universal-daemon.sh   # denrei for arm64 and x86_64, in mac/build/daemon/denrei
-cd mac && xcodegen && xcodebuild -scheme DenreiMac -configuration Release   # bundles it
+cp ios/Config/Local.xcconfig.example ios/Config/Local.xcconfig
+cp mac/Config/Local.xcconfig.example mac/Config/Local.xcconfig
 ```
 
-[mac/README.md](../../mac/README.md) describes Debug builds, which run without a team or the push entitlement, and signing for push.
+| File | Setting | Value |
+| --- | --- | --- |
+| both | `DEVELOPMENT_TEAM` | Your Team ID |
+| both | `DENREI_GATEWAY_URL_SANDBOX`, `DENREI_GATEWAY_URL_PRODUCTION` | Your gateways, written `https:/$()/host` (`$()` keeps `//` from starting a comment). Debug builds use the sandbox one, Release builds the production one. A host under `.invalid` (the default) means none: the app then works on the local network only. The Mac app's gateway must be `https` to a public host name, which workers.dev is |
+| `ios/` | `DENREI_BUNDLE_PREFIX` | The iOS app's bundle ID; the extensions, App Groups and keychain group follow from it |
+| `mac/` | `DENREI_MAC_BUNDLE_ID` | The Mac app's bundle ID |
+| `mac/` | `CODE_SIGN_IDENTITY` | `Apple Development` for Debug builds signed by your team |
+| `mac/` | `DENREI_DEBUG_ENTITLEMENTS` | `DenreiMac/DenreiMac.entitlements`, so that Debug builds carry the push entitlement and receive pushes |
+| `mac/` | `CODE_SIGN_STYLE[config=Release]`, `CODE_SIGN_IDENTITY[config=Release]`, `PROVISIONING_PROFILE_SPECIFIER[config=Release]` | Developer ID signing for Release builds ([Before the first release](#before-the-first-release-once)) |
+| `mac/` | `DENREI_DAEMON_BINARY` | Optional: another `denrei` to bundle, such as a debug build |
 
-`denrei daemon` also runs on its own, without the Mac app, for development. It then offers the local path only. When one is already running, the Mac app uses it instead of starting its own, and its menu says so.
+The gateway's `topicIos` and `topicMac` must be the same IDs as `DENREI_BUNDLE_PREFIX` and `DENREI_MAC_BUNDLE_ID`. Xcode reads `Local.xcconfig` at every build, so a change to it needs no new `xcodegen generate`.
 
-### Build the iOS app
+### Build and install denrei for Mac
+
+```sh
+(cd daemon && cargo build --release)          # the daemon a Debug build bundles
+cd mac
+xcodegen generate
+xcodebuild -project DenreiMac.xcodeproj -scheme DenreiMac -configuration Debug \
+  -destination 'platform=macOS' -derivedDataPath build/dd \
+  -allowProvisioningUpdates -allowProvisioningDeviceRegistration build
+ditto "build/dd/Build/Products/Debug/denrei for Mac.app" "/Applications/denrei for Mac.app"
+open "/Applications/denrei for Mac.app"
+cd ..
+```
+
+In `/Applications` the plugins find its daemon. It then starts as in [1](#1-install-the-mac-app), from step 2. Once the gateway has bound its token, the menu says "Push: ready", with the date the binding expires.
+
+[mac/README.md](../../mac/README.md) describes the build in detail: Debug builds without a team (which run everything but push), the bundled daemon's architectures, Release builds and the tests.
+
+`denrei daemon` also runs on its own, without the Mac app, for development. It then offers the local path only. When one is already running, the Mac app uses it instead of starting its own, and its menu says "Using a daemon started elsewhere".
+
+### Build and install the iOS app
 
 ```sh
 scripts/build-rtc-xcframework.sh           # denrei-rtc for the app, in ios/build/DenreiRtc.xcframework
-cp ios/Config/Local.xcconfig.example ios/Config/Local.xcconfig   # your bundle ID, team and gateway
 cd ios
-xcodegen
-open Denrei.xcodeproj                       # run on your device
+xcodegen generate
+xcodebuild -project Denrei.xcodeproj -scheme Denrei -configuration Debug \
+  -destination 'platform=iOS,name=<device name>' -derivedDataPath build/dd \
+  -allowProvisioningUpdates -allowProvisioningDeviceRegistration build
+xcrun devicectl device install app --device '<device name>' build/dd/Build/Products/Debug-iphoneos/Denrei.app
+cd ..
 ```
 
-DenreiKit links the internet path's library, `denrei-rtc`, as the binary target `DenreiRtc`, an xcframework with a slice for iOS devices, one for the simulator and one for macOS (arm64), which `swift test` and `denrei-swift-dev` use. Build it before `swift build`, `swift test`, `xcodegen` or `xcodebuild`, and again after `denrei-rtc` changes; it needs the Rust targets `aarch64-apple-ios`, `aarch64-apple-ios-sim` and `aarch64-apple-darwin` (`rustup target add`). The library is built for size with full LTO, and adds about 1.8 MB to the app's executable as installed (stripped, as an archive build does; a plain `xcodebuild build` keeps the symbols, which about doubles the difference). `DENREI_RTC_XCFRAMEWORK` points DenreiKit at another xcframework, relative to `ios/DenreiKit` (the end-to-end test build below uses it).
+The device must be connected (by cable, or on the same network after the first connection) and unlocked. `xcrun devicectl list devices` lists the devices and their names. Instead of the last two commands, you can run the `Denrei` scheme on the device from Xcode.
 
-Without a device, the app runs in the simulator (no Secure Enclave there: it uses a software key in the Keychain). The simulator shares the Mac's network, so it finds a daemon on the same Mac over the local path. A debug build takes a pairing link from the launch environment, because the simulator can't scan a QR code:
+DenreiKit links the internet path's library, `denrei-rtc`, as the binary target `DenreiRtc`: an xcframework with a slice for iOS devices, one for the simulator and one for macOS (arm64), which `swift test` and `denrei-swift-dev` use. Build it before `swift build`, `swift test`, `xcodegen` or `xcodebuild`, and again after `denrei-rtc` changes. The library is built for size with full LTO, and adds about 1.8 MB to the app's executable as installed (stripped, as an archive build does; a plain `xcodebuild build` keeps the symbols, which about doubles the difference). `DENREI_RTC_XCFRAMEWORK` points DenreiKit at another xcframework, relative to `ios/DenreiKit` (the end-to-end test build below uses it).
+
+### Running the iOS app in the simulator
+
+Without a device, the app runs in the simulator, with two limits. There is no Secure Enclave, so it uses a software key in the Keychain. And the simulator gets no APNs token, so it has no internet path and no notifications. The simulator shares the Mac's network, so it finds a daemon on the same Mac over the local path. A Debug build takes a pairing link from the launch environment, because the simulator can't scan a QR code:
 
 ```sh
+cd ios
 xcodebuild -project Denrei.xcodeproj -scheme Denrei -destination 'generic/platform=iOS Simulator' \
   -derivedDataPath build/dd build ARCHS=arm64 CODE_SIGN_IDENTITY=-
 xcrun simctl install booted build/dd/Build/Products/Debug-iphonesimulator/Denrei.app
-SIMCTL_CHILD_DENREI_PAIR_LINK='<link from denrei pair>' xcrun simctl launch booted com.example.denrei
+SIMCTL_CHILD_DENREI_PAIR_LINK='<link from denrei pair>' xcrun simctl launch booted com.example.denrei   # your DENREI_BUNDLE_PREFIX
+cd ..
 ```
 
 ### Trying it without the app
 
-The development client pairs and connects like a device over the local path:
+The development client pairs and connects like a device, over the local path. With the built `denrei` on `PATH`:
 
 ```sh
+denrei init                                    # once: the host keys and the config file
 denrei daemon                                  # terminal 1
 denrei pair                                    # terminal 2: prints a link below the QR code
-denrei dev-client --pair '<link>' --name test  # terminal 3: compare the words, press y at denrei pair
-denrei dev-client --local                      # the session list and commands, over the local path
+denrei dev-client --pair '<link>' --name test  # terminal 3: compare the words, answer y at denrei pair
+denrei dev-client --device                     # the session list and commands, over the local path
 ```
 
-`scripts/local-e2e.py` runs the same steps in a temporary directory, and also checks that revoking the device ends its live connection. With `--swift <path>`, the script plays the device with `denrei-swift-dev`, a terminal client built on the app's Swift package, so the client code of the iOS app is checked against the daemon as well.
+Without `--device`, `denrei dev-client` talks to the daemon over the local control socket instead, with no pairing ([README](../../README.md#the-host-side-in-a-terminal)). `/help` lists its commands.
+
+### End-to-end checks
+
+The scripts in `scripts/` run a daemon in a temporary directory, and never touch your own denrei, Claude Code or Codex setup. Each one's header says how to build what it needs.
+
+| Script | Checks |
+| --- | --- |
+| `local-e2e.py` | Pairing and connecting over the local path, resuming a channel after a broken connection, and revoking a device |
+| `attach-e2e.py`, `attach-e2e-swift.py` | Images: uploads, their paths in instructions, reads allowed and refused, and the agent's images |
+| `launch-e2e.py`, `launch-e2e-swift.py` | Launching sessions from a device, with fake `claude` and `codex` commands |
+| `push-e2e.py` | Sealed pushes through a fake gateway, and alerts answered as the Notification Service Extension does |
+| `liveactivity-e2e.py`, `liveactivity-e2e-swift.py` | Live Activity pushes through a fake gateway |
+| `internet-e2e.py` | The internet path on one machine |
+| `codex-e2e.py` | The Codex plugin against a real `codex exec`. It calls the model, so it runs only with `DENREI_CODEX_E2E=1` |
+| `check-release-build.sh` | That a `denrei` binary has no end-to-end switch |
+
+The `-swift` variants, and the scripts given `--swift <path>`, play the device with `denrei-swift-dev`, a terminal client built on the app's Swift package, so the client code of the iOS app is checked against the daemon as well. `scripts/local-e2e.py` runs the steps of [Trying it without the app](#trying-it-without-the-app) this way, and also checks that revoking the device ends its live connection.
 
 `scripts/push-e2e.py` checks sealed pushes through the gateway without a phone or the Mac app:
 
@@ -258,7 +403,7 @@ denrei dev-client --local                      # the session list and commands, 
 python3 scripts/push-e2e.py daemon/target/debug/denrei ios/DenreiKit/.build/debug/denrei-swift-dev
 ```
 
-It runs the daemon with `[push] gateway` set to a fake on this machine, which plays the gateway and APNs and checks the signatures a real gateway checks. The script plays the Mac app (it hands the daemon an APNs token and delivers its pushes over the control socket), and `denrei-swift-dev` plays the device with a token of its own. Both tokens are bound through challenge pushes; the device pairs, then, with no channel open, sends `push.addresses` as a sealed push, which the daemon opens and acknowledges with a sealed push back. It also checks that a tampered push, a replayed one and one from a revoked device are ignored, and that the device still paired gets the discovery key that replaced the revoked device's, with a higher epoch, as a `host.address` push (about a minute after the revocation).
+It runs the daemon with `[push] gateway` set to a fake on this machine, which plays the gateway and APNs and checks the signatures a real gateway checks. The script plays the Mac app (it hands the daemon an APNs token and delivers its pushes over the control socket), and `denrei-swift-dev` plays the device with a token of its own. Both tokens are bound through challenge pushes. The device pairs, then, with no channel open, sends `push.addresses` as a sealed push, which the daemon opens and acknowledges with a sealed push back. It also checks that a tampered push, a replayed one and one from a revoked device are ignored, and that the device still paired gets the discovery key that replaced the revoked device's, with a higher epoch, as a `host.address` push (about a minute after the revocation).
 
 `scripts/liveactivity-e2e.py` checks Live Activity pushes the same way, with `denrei dev-client --device` as the device:
 
@@ -266,7 +411,16 @@ It runs the daemon with `[push] gateway` set to a fake on this machine, which pl
 python3 scripts/liveactivity-e2e.py daemon/target/debug/denrei
 ```
 
-The fake issues bindings for made-up Live Activity tokens to the device's key, and the dev client signs their addresses (`/la`, `/address`) as the app does for the tokens iOS gives it. The fake checks each `liveactivity` request as the gateway does and turns it into the APNs request the gateway would make, which the script compares in full: a new token gets the session's state at once, a change of state goes at once (into "needs you" at priority 10) while a new tool waits for the coalescing, rc off ends the activity and dismisses it, a session that needs you starts an activity on a device in the background that wants it, with a reference only that device can open, an activity ended on the device stays ended, and revoking the device ends its activities. It takes about a minute. Its fake gateway can be imported by another script that plays the device differently.
+The fake issues bindings for made-up Live Activity tokens to the device's key, and the dev client signs their addresses (`/la`, `/address`) as the app does for the tokens iOS gives it. The fake checks each `liveactivity` request as the gateway does and turns it into the APNs request the gateway would make, which the script compares in full:
+
+- a new token gets the session's state at once;
+- a change of state goes at once (into "needs you" at priority 10), while a new tool waits for the coalescing;
+- rc off ends the activity and dismisses it;
+- a session that needs you starts an activity on a device in the background that wants it, with a reference only that device can open;
+- an activity ended on the device stays ended;
+- revoking the device ends its activities.
+
+It takes about a minute. Its fake gateway can be imported by another script that plays the device differently. With `--real-gateway`, `push-e2e.py` and `liveactivity-e2e.py` run the gateway Worker itself in workerd (it needs `npm ci` in `gateway/`), and play only APNs.
 
 `scripts/internet-e2e.py` checks the internet path on one machine, through a fake gateway: the device's `rtc.offer` goes out as a sealed push, the daemon's `rtc.answer` comes back the same way, and the data channel opens over loopback and carries the channel handshake. Loopback candidates are refused outside test builds, so the daemon and the device's library are built with the `e2e-unsignaled-classes` feature, apart from the usual outputs:
 
@@ -297,21 +451,22 @@ The official builds ([ADR-0011](../adr/0011-official-builds-and-push-gateway.md)
 
 1. The [Apple Developer setup](#apple-developer-setup-once), with the release values in `ios/Config/Local.xcconfig` and `mac/Config/Local.xcconfig`: your bundle IDs, your team, and `DENREI_GATEWAY_URL_PRODUCTION`.
 2. An app record in App Store Connect for the iOS bundle ID.
-3. For the Mac app: a Developer ID Application certificate (with its private key) in the login keychain; a Developer ID provisioning profile for the Mac app's App ID with Push Notifications, installed (double-click it); and notarization credentials in the keychain: `xcrun notarytool store-credentials <profile name>`, with an App Store Connect API key or an app-specific password.
+3. For the Mac app: a Developer ID Application certificate (with its private key) in the login keychain; a Developer ID provisioning profile for the Mac app's App ID with Push Notifications, installed (double-click it) and named in `PROVISIONING_PROFILE_SPECIFIER[config=Release]`; and notarization credentials in the keychain: `xcrun notarytool store-credentials <profile name>`, with an App Store Connect API key or an app-specific password.
 4. The app icon: `ios/Denrei/Resources/Assets.xcassets/AppIcon.appiconset` has a 1024×1024 PNG for the light, dark and tinted appearances, named in its `Contents.json` and drawn from the SVGs in `ios/design/`. Replace all three to change it. App Store Connect refuses an app without one, and `archive.sh` stops before archiving.
 5. The production gateway, deployed as in [Deploy your gateway](#deploy-your-gateway), with `production` for `sandbox`:
 
    ```sh
    cd gateway
    # topicIos and topicMac of production in modes.ts: the release bundle IDs.
-   npm run secrets -- production --p8 ~/secure/AuthKey_XXXXXXXXXX.p8 --key-id XXXXXXXXXX --team-id XXXXXXXXXX --new-gateway-key
+   npm run secrets -- production --p8 ~/secure/AuthKey_XXXXXXXXXX.p8 --key-id XXXXXXXXXX --team-id ABCDE12345 --new-gateway-key
    npx cf deploy --mode production --secrets-file secrets.production.json
-   curl https://<your-production-gateway>/v1/healthz        # ok
+   curl https://denrei-gateway-production.<your-subdomain>.workers.dev/v1/healthz        # ok
+   cd ..
    ```
 
    The production gateway keeps no request logs, for the App Privacy answer [below](#privacy): `cloudflare.config.ts` turns its Workers Logs, traces and Logpush off on every deploy (`logs` in `gateway/modes.ts`). After the first deploy, check in the Cloudflare dashboard that the Worker's Workers Logs are off and that no Logpush job takes its requests. The dashboard's live view shows live logs without keeping them; `npx cf observability tail` needs Workers Logs, so it works only for the sandbox gateway.
 
-   The APNs key is a Cloudflare secret (`APNS_KEY_P8`), with its Key ID, the Team ID and the `GATEWAY_KEY`. It is in no other place: not in the repository (`secrets*.json` and `.env*` are ignored by git), not in an `.xcconfig`, and never in the apps. `secrets.production.json` (mode `0600`) is the only copy of the `GATEWAY_KEY`: back it up, and keep it off shared machines. Later deploys of the same gateway (`npm run deploy:production`) keep the secrets; pass `--secrets-file` again only when they change.
+   The APNs key is a Cloudflare secret (`APNS_KEY_P8`), with its Key ID (`APNS_KEY_ID`), the Team ID (`APNS_TEAM_ID`) and the `GATEWAY_KEY`. Besides the `.p8` you downloaded, `npm run secrets` writes a copy of it into `secrets.production.json`. It is in no other place: not in the repository (`secrets*.json` and `.env*` are ignored by git), not in an `.xcconfig`, and never in the apps. `secrets.production.json` (mode `0600`) is the only copy of the `GATEWAY_KEY`: back it up, and keep it off shared machines. Later deploys of the same gateway (`npm run deploy:production`) keep the secrets; pass `--secrets-file` again only when they change.
 
 ### The iOS app
 
@@ -321,14 +476,21 @@ DEVELOPMENT_TEAM=<team ID> DENREI_EXPORT_OPTIONS=<path>/ExportOptions.plist DENR
   ios/scripts/archive.sh                  # ios/build/release/Denrei.xcarchive and export/
 ```
 
-| Variable | |
+| Variable | Meaning |
 | --- | --- |
 | `DEVELOPMENT_TEAM` | Required. Your team ID |
 | `DENREI_EXPORT_OPTIONS` | Required. An export options plist: `method` `app-store-connect`, and optionally `teamID` (which must match). The script exports with a copy whose `destination` is `export` and whose `manageAppVersionAndBuildNumber` is `false`, so it never uploads, and the build number is the one given |
 | `DENREI_BUILD_NUMBER` | The build number of the app and of every extension, which App Store Connect wants higher for each upload of a version. Without it, the project's `CURRENT_PROJECT_VERSION` |
 | `DENREI_ASC_KEY_PATH`, `DENREI_ASC_KEY_ID`, `DENREI_ASC_ISSUER_ID` | An App Store Connect API key, for signing without an account signed in to Xcode |
 
-Before archiving, the script refuses a `DENREI_RTC_XCFRAMEWORK`, even an empty one (release builds link `ios/build/DenreiRtc.xcframework`), a denrei-rtc with the end-to-end switch, a Release configuration with `DEBUG` or testability, and a missing app icon. It archives the Release configuration with automatic signing; the archive is signed for development, and the export signs it for distribution. It checks the archive, exports it to `export/`, and checks the `.ipa`:
+Before archiving, the script refuses:
+
+- a `DENREI_RTC_XCFRAMEWORK`, even an empty one (release builds link `ios/build/DenreiRtc.xcframework`);
+- a denrei-rtc with the end-to-end switch;
+- a Release configuration with `DEBUG` or testability;
+- a missing app icon.
+
+It archives the Release configuration with automatic signing (`-allowProvisioningUpdates`); the archive is signed for development, and the export signs it for distribution. It checks the archive, exports it to `export/`, and checks the `.ipa`:
 
 - the app and its four extensions have the same version and build number, and each has its privacy manifest with both API categories;
 - the app declares its encryption, its usage strings and its Bonjour service, and targets the production APNs environment;
@@ -345,8 +507,12 @@ In App Store Connect, the build goes to TestFlight, then to review. The privacy 
 Each bundle (the app, the notification service and content extensions, the widgets and the share extension) has a `PrivacyInfo.xcprivacy`:
 
 - No tracking, no tracking domains, and no collected data types.
-- APIs that need a reason: file timestamps, `C617.1` (the sizes and modification dates of files in the app's container and its App Groups: caches, queues and lock files, read to age and bound them); user defaults, `CA92.1` (the app's own settings) and `1C8F.1` (the App Group suites the app shares with its own extensions). Every target links DenreiKit and denrei-rtc, so each one declares the same. In denrei-rtc, `fstat` comes from Rust's standard library: denrei-rtc reads no file's metadata, and the standard library's backtrace printer, which reads the loaded images, runs only on a panic while another panic unwinds, or with `RUST_BACKTRACE` set, which the apps never set.
-- The automatic recognition language follows the keyboard last used in the app (the notification iOS posts when it changes) and doesn't read the list of active keyboards, an API that needs a reason.
+- APIs that need a reason:
+  - file timestamps, `C617.1`: the sizes and modification dates of files in the app's container and its App Groups (caches, queues and lock files), read to age and bound them;
+  - user defaults, `CA92.1` (the app's own settings) and `1C8F.1` (the App Group suites the app shares with its own extensions).
+
+  Every target links DenreiKit and denrei-rtc, so each one declares the same. In denrei-rtc, `fstat` comes from Rust's standard library: denrei-rtc reads no file's metadata, and the standard library's backtrace printer, which reads the loaded images, runs only on a panic while another panic unwinds, or with `RUST_BACKTRACE` set, which the apps never set.
+- The automatic recognition language follows the keyboard last used in the app (the notification iOS posts when it changes). It doesn't read the list of active keyboards, an API that needs a reason.
 
 The App Privacy answer, and the manifests' `NSPrivacyCollectedDataTypes` that must match it, are the publisher's to decide, from what the gateway they run keeps. The manifests declare no collected data. The facts:
 
@@ -378,15 +544,21 @@ DENREI_MAC_PROFILE='<profile name>' NOTARY_PROFILE=<profile name> DENREI_BUILD_N
   mac/scripts/release.sh                  # mac/build/release/denrei-for-Mac-<version>-<build>.zip
 ```
 
-| Variable | |
+| Variable | Meaning |
 | --- | --- |
 | `DEVELOPMENT_TEAM` | Required. Your team ID |
 | `DENREI_DEVELOPER_ID` | Required. The signing identity, as `security find-identity -v -p codesigning` lists it; it must be a Developer ID Application identity of that team, in the keychain |
 | `DENREI_MAC_PROFILE` | Required. The name of the Developer ID provisioning profile with Push Notifications |
 | `NOTARY_PROFILE` | Required. The `notarytool` keychain profile |
-| `DENREI_BUILD_NUMBER` | The build number (`CFBundleVersion`) |
+| `DENREI_BUILD_NUMBER` | The build number (`CFBundleVersion`): one to three numbers separated by periods |
 
-The script builds the universal daemon (`mac/scripts/build-universal-daemon.sh`, which needs the Rust targets `aarch64-apple-darwin` and `x86_64-apple-darwin`) and checks that it is a release build without the end-to-end switch (`scripts/check-release-build.sh`; the build phase also fails a Release build with one). It archives the Release configuration, signed with the Developer ID identity, the profile, the hardened runtime and a secure timestamp: the daemon in `Contents/Helpers/denrei` first, then the app. It checks that the signature verifies, that both executables have the hardened runtime, a Developer ID signature of the team and a timestamp, that neither has `get-task-allow`, that the app's `aps-environment` is `production` and that the profile is embedded. Then it submits a zip of the app with `xcrun notarytool submit --keychain-profile "$NOTARY_PROFILE" --wait`, staples the ticket to the app (`xcrun stapler staple`, then `validate`), checks that Gatekeeper accepts it, and zips the stapled app with its SHA-256.
+The script:
+
+1. Builds the universal daemon (`mac/scripts/build-universal-daemon.sh`, which needs the Rust targets `aarch64-apple-darwin` and `x86_64-apple-darwin`), and checks that it is a release build without the end-to-end switch (`scripts/check-release-build.sh`; the build phase also fails a Release build with one).
+2. Archives the Release configuration, signed with the Developer ID identity, the profile, the hardened runtime and a secure timestamp: the daemon in `Contents/Helpers/denrei` first, then the app.
+3. Checks that the signature verifies; that both executables have the hardened runtime, a Developer ID signature of the team and a timestamp; that neither has `get-task-allow`; that the app's `aps-environment` is `production`; and that the profile is embedded.
+4. Submits a zip of the app with `xcrun notarytool submit --keychain-profile "$NOTARY_PROFILE" --wait`, staples the ticket to the app (`xcrun stapler staple`, then `validate`), and checks that Gatekeeper accepts it.
+5. Zips the stapled app, and prints the zip's SHA-256.
 
 Gatekeeper's verdicts, with `spctl -a -t exec -vv "denrei for Mac.app"`:
 
@@ -396,4 +568,4 @@ Gatekeeper's verdicts, with `spctl -a -t exec -vv "denrei for Mac.app"`:
 | Developer ID, not notarized | `rejected`, `source=Unnotarized Developer ID` |
 | Ad hoc, or unsigned | `rejected` |
 
-`mac/scripts/release.sh --local-check` needs no account. It builds the same Release app unsigned, with the universal daemon if `mac/build/daemon/denrei` is one and otherwise a release daemon for this Mac, signs it ad hoc with the hardened runtime and the release entitlements, and runs the checks that don't need Developer ID: the signature verifies with `codesign --verify --deep --strict`, both executables have the hardened runtime, neither has `get-task-allow`, the APNs environment is production, the app has its icon (drawn from `mac/design/AppIcon.svg`) and its Japanese and no demo code, and the daemon has no end-to-end switch. It shows what `spctl` says, which for an ad hoc signature is `rejected`.
+`mac/scripts/release.sh --local-check` needs no account. It builds the same Release app unsigned, with the universal daemon if `mac/build/daemon/denrei` is one and otherwise a release daemon for this Mac, and signs it ad hoc with the hardened runtime and the release entitlements. Then it runs the checks that don't need Developer ID: the signature verifies with `codesign --verify --deep --strict`; both executables have the hardened runtime and neither has `get-task-allow`; the APNs environment is production; the app has its icon (drawn from `mac/design/AppIcon.svg`) and its Japanese, and no demo code; and the daemon has no end-to-end switch. It shows what `spctl` says, which for an ad hoc signature is `rejected`.

@@ -18,5 +18,6 @@ Write the daemon, the hook client and the CLI in Rust, as one binary `denrei`, i
 - The hook client starts in milliseconds, and the plugins only need to find one binary.
 - The peer uid is checked with `getpeereid`, so no token file is needed.
 - Strong typing for the state machine and the protocol. Established crates for crypto (`p256`, `aes-gcm`, `hkdf`, `hpke`), SQLite (`rusqlite`) and async (`tokio`).
+- The workspace also holds the daemon's library (`denrei-daemon`) and the internet path (`denrei-rtc`) ([01-architecture](../spec/01-architecture.md#repository-layout)).
 - WebRTC is str0m, in a crate (`denrei-rtc`) that the iOS app links too ([ADR-0012](0012-webrtc-with-str0m.md)).
 - The binary ships inside the Mac app ([ADR-0010](0010-mac-app-runs-the-daemon.md)), which is signed and notarized.

@@ -2,7 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-12-15
-- Resolves: [Q7](../open-questions.md)
+- Resolves: [Q7](../open-questions.md#q7-webrtc-libraries)
+- Amends: [ADR-0003](0003-rust-host.md) (the host's WebRTC library)
 
 ## Context
 
@@ -25,18 +26,18 @@ str0m is a WebRTC implementation in Rust that does no I/O itself: the caller fee
 
   Credentials and candidate strings have fixed limits that are checked before str0m sees them. A device and a Mac on the same network use the local path. This keeps a signaled candidate from directing traffic at the other side's own network, and bounds what it can direct at anyone else ([06-security](../spec/06-security.md#threats-and-mitigations), T16).
 - **The daemon links `denrei-rtc` as a crate.** RtcLinks bridges its events to tokio and hands each open data channel to the same peer task as a local connection.
-- **The iOS app links `denrei-rtc` as a static library** (an xcframework with device and simulator slices) behind a small C ABI. DenreiKit wraps it as a `FrameTransport`, so the existing channel code runs on it unchanged. Swift does no ICE, no gathering and no fragmentation. It passes the `ice` JSON through into the sealed signaling messages, and it tells `denrei-rtc` which interfaces the system prefers.
+- **The iOS app links `denrei-rtc` as a static library** (an xcframework with device and simulator slices, and a macOS slice for DenreiKit's tests) behind a small C ABI. DenreiKit wraps it as a `FrameTransport`, so the existing channel code runs on it unchanged. Swift does no ICE, no gathering and no fragmentation. It passes the `ice` JSON through into the sealed signaling messages, and it tells `denrei-rtc` which interfaces the system prefers.
 
 ## Alternatives
 
-- **webrtc-rs on the host and Google's WebRTC framework on iOS.** Two different stacks, each with an SDP template, a parser for its local description, and test vectors that must pass on both. They have different threading models and data channel APIs, and every upgrade of either one can change SDP details. The framework adds about 12.5 MB to the app, against about 1.7 MB for `denrei-rtc`. Trimming it to data channels would mean maintaining our own build of it.
+- **webrtc-rs on the host and Google's WebRTC framework on iOS.** Two different stacks, each with an SDP template, a parser for its local description, and test vectors that must pass on both. They have different threading models and data channel APIs, and every upgrade of either one can change SDP details. The framework adds about 12.5 MB to the app, against about 1.8 MB for `denrei-rtc` ([09](../spec/09-setup-and-operations.md#build-and-install-the-ios-app)). Trimming it to data channels would mean maintaining our own build of it.
 - **A hidden `WKWebView` running `RTCPeerConnection` on iOS.** It adds no binary size, but it brings back SDP, adds a JavaScript bridge for every frame, and depends on a web view that the system may suspend or tear down. It also leaves the host's stack as a separate implementation.
 - **str0m on both sides, with the sockets and timers in each app.** That is a thinner library, but then ICE gathering, the STUN client, the socket rules, fragmentation and the timers would exist twice, in Rust and in Swift, and be tested twice. With `denrei-rtc` owning them, both ends run the same code, and tests that connect two instances cover both sides at once.
 
 ## Consequences
 
 - One implementation of the internet path, tested end to end in-process (two instances over real UDP sockets on loopback). In that test, the channel opens a few milliseconds after the remote `ice` is applied, and 1 MiB goes each way in about 60 ms.
-- The iOS build gains a Rust step: a script builds the xcframework for `aarch64-apple-ios` and `aarch64-apple-ios-sim` with the toolchain the repository pins, plus a C header. The library adds about 1.7 MB to the app (built for size, with full LTO) and links only the system library.
+- The iOS build gains a Rust step: `scripts/build-rtc-xcframework.sh` builds the xcframework for `aarch64-apple-ios`, `aarch64-apple-ios-sim` and `aarch64-apple-darwin` with the toolchain the repository pins, plus a C header. The library adds about 1.8 MB to the installed app (built for size, with full LTO) and links only the system library.
 - str0m changes quickly and makes breaking changes between minor versions. `denrei-rtc` pins exact versions of str0m and its crypto crates, keeps the vendored patches in step with them, and upgrades deliberately, running the two-instance tests.
 - str0m's direct API can panic when the session is configured inconsistently. `denrei-rtc` is its only user and configures it in one fixed order. The static library is built with `panic = "unwind"`, and panics are caught at every C ABI entry and in the worker loop. A worker panic closes every attempt with the reason `internal` and poisons the instance, so later calls return an error. Nothing unwinds into Swift. The daemon uses a new instance for later offers.
 - The C ABI has an explicit ownership contract ([04-transport](../spec/04-transport.md#denrei-rtc)):
