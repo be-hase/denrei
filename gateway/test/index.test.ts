@@ -29,6 +29,7 @@ describe("worker", () => {
     expect(workerEnv.TOPIC_MAC).toBe("com.example.denrei.mac");
     expect(workerEnv.APNS_ENVIRONMENT).toBe("sandbox");
     expect(typeof workerEnv.BIND_IP_LIMITER.limit).toBe("function");
+    expect(typeof workerEnv.CLIENT_IP_LIMITER.limit).toBe("function");
     expect(typeof exports.BindLimiter.idFromName).toBe("function");
   });
 });

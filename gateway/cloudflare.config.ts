@@ -47,6 +47,14 @@ export default defineConfig(({ mode }) => {
           namespace: d.bindNamespace,
           simple: { limit: 5, period: 60 },
         }),
+        /**
+         * 600 POSTs per minute per client IP (/64 for IPv6), across the POST endpoints, before the
+         * body is read or any signature is checked. Counted per Cloudflare location.
+         */
+        CLIENT_IP_LIMITER: bindings.rateLimit({
+          namespace: d.clientNamespace,
+          simple: { limit: 600, period: 60 },
+        }),
       },
       exports: {
         /** Bind challenge and renewal counters, reached through `ctx.exports`. */

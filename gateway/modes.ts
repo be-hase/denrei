@@ -13,6 +13,7 @@ export interface Deployment {
   /** Rate-limit namespace IDs: any integers unique among your account's rate limiters. */
   pushNamespace: string;
   bindNamespace: string;
+  clientNamespace: string;
   /**
    * Whether Workers Logs take the Worker's logs, kept by Cloudflare and streamed by
    * `cf observability tail`. Off for production, which keeps no request logs
@@ -29,6 +30,7 @@ export const deployments: Record<string, Deployment> = {
     topicMac: "io.github.be-hase.denrei.mac",
     pushNamespace: "4701",
     bindNamespace: "4711",
+    clientNamespace: "4721",
     logs: true,
   },
   production: {
@@ -38,6 +40,7 @@ export const deployments: Record<string, Deployment> = {
     topicMac: "io.github.be-hase.denrei.mac",
     pushNamespace: "4702",
     bindNamespace: "4712",
+    clientNamespace: "4722",
     logs: false,
   },
 };
@@ -50,6 +53,7 @@ const local: Deployment = {
   topicMac: "com.example.denrei.mac",
   pushNamespace: "4700",
   bindNamespace: "4710",
+  clientNamespace: "4720",
   logs: false,
 };
 

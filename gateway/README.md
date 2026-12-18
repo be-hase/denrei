@@ -38,7 +38,7 @@ A challenge goes out with `apns-expiration: 0`: APNs delivers it now or never, a
 
 ### Checks
 
-`/v1/push` checks, in this order: the binding's signature and that it is valid for this deployment (environment, topic, not expired); the address's signature against the binding's owner, and its expiry; the request's signature against the address's `sender`; the request's `address_sig`; the request's expiry (after the gateway's current time, and at most 600 s ahead, with the clock tolerance below); and that the binding's `app`, the address's `purpose` and the request's `kind` fit together:
+Every `POST` to the four endpoints above first counts against its client IP's limit ([below](#rate-limits)); a request over it gets `429` before its body is read or any signature checked. Then `/v1/push` checks, in this order: the binding's signature and that it is valid for this deployment (environment, topic, not expired); the address's signature against the binding's owner, and its expiry; the request's signature against the address's `sender`; the request's `address_sig`; the request's expiry (after the gateway's current time, and at most 600 s ahead, with the clock tolerance below); and that the binding's `app`, the address's `purpose` and the request's `kind` fit together:
 
 | Binding `app` | Kinds |
 | --- | --- |
@@ -86,15 +86,18 @@ The gateway signs a provider token (an ES256 JWT with the Key ID and the Team ID
 
 | What | Limit | Where |
 | --- | --- | --- |
+| Every `POST` to an endpoint, first | 600 per minute per client IP (`CF-Connecting-IP`; for IPv6, its /64) | The rate-limit binding `CLIENT_IP_LIMITER`, before the body is read or any signature checked. It counts per Cloudflare location. `Retry-After` is 60 |
 | Pushes | 30 per minute per token | The Workers rate-limit binding `PUSH_LIMITER`. It counts per Cloudflare location, so the limit is approximate. `Retry-After` is 60 |
 | Unauthenticated binds, first | 5 per minute per client IP (`CF-Connecting-IP`; for IPv6, its /64) | The rate-limit binding `BIND_IP_LIMITER`, before any Durable Object is reached |
 | Unauthenticated challenges | 20 per client IP and 3 per token per hour | The Durable Object `BindLimiter`, in one call from the Worker: the IP's object counts its budget and, if it has some left, asks the token's |
 | Renewals signed by the binding's owner | 6 per token per hour, separate from the above | The Durable Object `BindLimiter` |
 | Child bindings | 60 per parent token per hour | The Durable Object `BindLimiter`, on the parent token's object |
 
-The Durable Object limits are sliding windows; their `Retry-After` is the time until the oldest hit in the window passes. The counters are named by an HMAC of the environment, topic and token, or of the client address, under a key derived from `GATEWAY_KEY`, so they hold no tokens or addresses. An object stores only the times of its recent hits (and, for renewals, a short hash of each one), writes nothing when its own bucket refuses a hit (an unauthenticated bind is counted on the IP's object before the token's, so one the token's refuses has still used IP budget), schedules a cleanup alarm only when none is pending, and deletes everything once its window has passed. A request counts only after its checks pass.
+The Durable Object limits are sliding windows; their `Retry-After` is the time until the oldest hit in the window passes. The counters are named by an HMAC of the environment, topic and token, or of the client address, under a key derived from `GATEWAY_KEY`, so they hold no tokens or addresses. An object stores only the times of its recent hits (and, for renewals, a short hash of each one), writes nothing when its own bucket refuses a hit (an unauthenticated bind is counted on the IP's object before the token's, so one the token's refuses has still used IP budget), schedules a cleanup alarm only when none is pending, and deletes everything once its window has passed. A request counts against them only after its checks pass.
 
-**What remains.** These limits stop one client, or one /64. Traffic spread over many addresses still reaches the counters: each fresh, well-formed token costs a Durable Object write and an APNs request, and pushes a silent challenge to that token. That costs the deployment's quota and the challenged apps nothing visible. If it happens, Cloudflare's WAF rate-limiting rules in front of `/v1/bind` are the next step.
+**The client IP limit.** A request to `/v1/push` can cost the Worker an Ed25519 verification and two P-256 ones before it is refused, and one to `/v1/bind/child` or a renewal an Ed25519 and a P-256 one, so the first thing the Worker does with a `POST` to one of them (after loading its configuration) is count it against its client address, named by the same HMAC as the bind counters. Every request counts, also those a later check or limit refuses. 600 a minute leaves wide headroom for one household. Behind one address there is typically a Mac and a few phones, and ordinary use stays far below 100 a minute: two pushes per internet connection plus resends, at most 4 offers a minute per device, alerts coalesced to at most one per session every 10 s, and Live Activity updates at most every 15 s per activity besides its state changes. The Mac's pushes to each token also stop at 30 a minute (`PUSH_LIMITER`), after which the daemon holds them until `Retry-After`; a Mac sending to 4 phones with 4 tokens each (the app, push-to-start and two Live Activities) stays under 600 even with every token at that limit. The binding counts per Cloudflare location, so the limit is approximate. One client address is held to about 600 requests a minute in each Cloudflare location (a burst can use the minute's budget at once), so it can no longer make the Worker verify signatures at will. A phone on a carrier network that shares one IPv4 address among many subscribers (CGNAT) shares this budget with every denrei user behind it; with IPv6, which those networks usually also give, each phone has its own /64.
+
+**What remains.** These limits stop one client, or one /64. Traffic spread over many addresses still reaches the signature checks, up to about 600 requests a minute from each, and the bind counters: each fresh, well-formed token costs a Durable Object write and an APNs request, and pushes a silent challenge to that token. That costs the deployment's quota and the challenged apps nothing visible. If it happens, Cloudflare's WAF rate-limiting rules in front of the `POST` endpoints are the next step.
 
 ### Logs
 
@@ -113,6 +116,7 @@ One JSON line per request to a `POST` endpoint (health checks and unknown paths 
 | `APNS_ENVIRONMENT` | Variable | `sandbox` or `production` |
 | `PUSH_LIMITER` | Binding | Rate limit, 30 per 60 s |
 | `BIND_IP_LIMITER` | Binding | Rate limit, 5 per 60 s |
+| `CLIENT_IP_LIMITER` | Binding | Rate limit, 600 per 60 s |
 | `BindLimiter` | Export | Durable Object with SQLite storage (so it works on the free plan), reached through `ctx.exports` |
 
 All of them are declared in [cloudflare.config.ts](cloudflare.config.ts), the configuration of the `cf` CLI. [src/config.ts](src/config.ts) has the `Env` the Worker reads, and the type check fails if it differs from what the config declares ([test/config-types.ts](test/config-types.ts)). A missing secret or variable makes every request but `/v1/healthz` fail with `500 misconfigured`, and the log names what is missing.
@@ -131,7 +135,7 @@ One deployment serves one APNs environment, so each mode of the config is a Work
 For each mode, modes.ts holds:
 
 - `topicIos` and `topicMac`, the bundle IDs of the iOS app and the Mac app, which are the APNs topics. For `sandbox` and `production` they are the official apps' (`io.github.be-hase.denrei` and `io.github.be-hase.denrei.mac`); a self-built app puts its own there. The local modes use `com.example.denrei` and send nothing to APNs.
-- `pushNamespace` and `bindNamespace`, the IDs of the two rate limiters: any integers unique among your account's rate limiters.
+- `pushNamespace`, `bindNamespace` and `clientNamespace`, the IDs of the three rate limiters: any integers unique among your account's rate limiters.
 - `logs`: whether Workers Logs keep the Worker's logs. On for `sandbox`; off for `production`, which keeps no request logs ([09-setup-and-operations](../docs/spec/09-setup-and-operations.md#privacy)).
 
 The config refuses any other mode, so a misspelled one fails instead of picking a Worker. Always pass `--mode`, to every `cf` command here, `cf auth login` included: the CLI loads the config, which needs a mode. `cf build` and `cf deploy` without one would use Vite's default mode, `production`, which the config can't tell from an explicit one. The package scripts always pass it.

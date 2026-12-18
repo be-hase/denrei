@@ -25,6 +25,8 @@ export interface Env {
   PUSH_LIMITER: RateLimit;
   /** Unauthenticated binds per client IP, in front of the bind counters. */
   BIND_IP_LIMITER: RateLimit;
+  /** Every POST per client IP, before its body is read. */
+  CLIENT_IP_LIMITER: RateLimit;
 }
 
 export interface Config {

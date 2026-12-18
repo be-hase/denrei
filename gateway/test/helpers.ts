@@ -7,7 +7,7 @@ import { CTX_ADDRESS, CTX_BINDING, CTX_REQUEST, signedBytes } from "../src/canon
 import type { Env } from "../src/config";
 import { type GatewayKey, ed25519Pkcs8, gatewayKeyFromSeed, p256Sign } from "../src/crypto";
 import type { Deps } from "../src/handlers";
-import { type BindLimits, type PushLimits, bindLimits } from "../src/limits";
+import { type BindLimits, type ClientLimits, type PushLimits, bindLimits } from "../src/limits";
 import type { Signed } from "../src/objects";
 
 export { vectors };
@@ -96,6 +96,7 @@ export async function testEnv(overrides: Partial<Env> = {}): Promise<Env> {
     APNS_ENVIRONMENT: "sandbox",
     PUSH_LIMITER: workerEnv.PUSH_LIMITER,
     BIND_IP_LIMITER: workerEnv.BIND_IP_LIMITER,
+    CLIENT_IP_LIMITER: workerEnv.CLIENT_IP_LIMITER,
     ...overrides,
   };
 }
@@ -138,6 +139,22 @@ export function memoryPushLimits(limit = 30): PushLimits & { counts: Map<string,
   };
 }
 
+/** In-memory client limits: `limit` requests per client IP key. */
+export function memoryClientLimits(limit: number): ClientLimits & { counts: Map<string, number> } {
+  const counts = new Map<string, number>();
+  return {
+    counts,
+    async take(key) {
+      const n = (counts.get(key) ?? 0) + 1;
+      counts.set(key, n);
+      return n > limit ? { ok: false, retryAfter: 60 } : { ok: true, retryAfter: 0 };
+    },
+  };
+}
+
+/** Client limits that let everything through, so tests can send many requests from one IP. */
+export const openClientLimits: ClientLimits = { take: async () => ({ ok: true, retryAfter: 0 }) };
+
 /** A pre-filter that lets everything through, so tests reach the Durable Object counters. */
 export const openPrefilter: RateLimit = { limit: async () => ({ success: true }) };
 
@@ -151,6 +168,7 @@ export function testDeps(
     fetch: fakeApns().fetch,
     bindLimits: limits,
     pushLimits: memoryPushLimits(),
+    clientLimits: openClientLimits,
     log: (e) => logs.push(e),
     ...over,
     logs,

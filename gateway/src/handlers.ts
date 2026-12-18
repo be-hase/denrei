@@ -19,8 +19,10 @@ import { Refusal, forbidden, malformed, tooLarge } from "./errors";
 import {
   type BindLimiter,
   type BindLimits,
+  type ClientLimits,
   type PushLimits,
   bindLimits,
+  clientLimits,
   ipKey,
   pushLimits,
   renewalKey,
@@ -64,6 +66,8 @@ export interface Deps {
   fetch: typeof fetch;
   bindLimits: BindLimits;
   pushLimits: PushLimits;
+  /** Every POST per client IP, before its body is read. */
+  clientLimits: ClientLimits;
   log(entry: Record<string, unknown>): void;
 }
 
@@ -73,6 +77,7 @@ export function defaultDeps(env: Env, counters: DurableObjectNamespace<BindLimit
     fetch: (input, init) => fetch(input, init),
     bindLimits: bindLimits(counters, env.BIND_IP_LIMITER),
     pushLimits: pushLimits(env.PUSH_LIMITER),
+    clientLimits: clientLimits(env.CLIENT_IP_LIMITER),
     log: (entry) => console.log(JSON.stringify(entry)),
   };
 }
@@ -121,8 +126,8 @@ type Facts = Record<string, unknown>;
 export async function handle(req: Request, env: Env, deps: Deps): Promise<Response> {
   const path = new URL(req.url).pathname;
   const facts: Facts = { path };
-  const routes: Record<string, (cfg: Config) => Promise<Response>> = {
-    "/v1/bind": async (cfg) => bind(await readBody(req), req, cfg, deps, facts),
+  const routes: Record<string, (cfg: Config, ip: string) => Promise<Response>> = {
+    "/v1/bind": async (cfg, ip) => bind(await readBody(req), ip, cfg, deps, facts),
     "/v1/bind/confirm": async (cfg) => confirm(await readBody(req), cfg, deps),
     "/v1/bind/child": async (cfg) => child(await readBody(req), cfg, deps),
     "/v1/push": async (cfg) => push(await readBody(req), cfg, deps, facts),
@@ -145,7 +150,12 @@ export async function handle(req: Request, env: Env, deps: Deps): Promise<Respon
       facts.config = e instanceof Error ? e.message : String(e);
       throw new Refusal(500, "misconfigured");
     }
-    res = await route(cfg);
+    // Every POST counts against its client IP's limit first, so a request beyond it is
+    // refused before its body is read or any signature is checked.
+    const ip = await ipKey(cfg.gateway.limitKey, req.headers.get("cf-connecting-ip") ?? "unknown");
+    const verdict = await deps.clientLimits.take(ip);
+    if (!verdict.ok) throw new Refusal(429, "rate limited", verdict.retryAfter);
+    res = await route(cfg, ip);
   } catch (e) {
     if (e instanceof Refusal) {
       facts.reason = e.reason;
@@ -296,8 +306,8 @@ async function checkRenewal(
   return { message, t };
 }
 
-/** `POST /v1/bind`: pushes a challenge to the token. */
-async function bind(text: string, req: Request, cfg: Config, deps: Deps, facts: Facts): Promise<Response> {
+/** `POST /v1/bind`: pushes a challenge to the token. `ip` names the client IP's counters. */
+async function bind(text: string, ip: string, cfg: Config, deps: Deps, facts: Facts): Promise<Response> {
   const o = parseJson(text, "bind");
   const f = await bindFields(o, cfg, "bind");
   const now = deps.now();
@@ -314,8 +324,7 @@ async function bind(text: string, req: Request, cfg: Config, deps: Deps, facts: 
     if (verdict.replay) throw forbidden("renewal already used");
     if (!verdict.ok) throw new Refusal(429, "rate limited", verdict.retryAfter);
   } else {
-    const ip = req.headers.get("cf-connecting-ip") ?? "unknown";
-    const verdict = await deps.bindLimits.challenge(tk, await ipKey(cfg.gateway.limitKey, ip), now);
+    const verdict = await deps.bindLimits.challenge(tk, ip, now);
     if (!verdict.ok) throw new Refusal(429, "rate limited", verdict.retryAfter);
   }
 
