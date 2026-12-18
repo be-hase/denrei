@@ -32,14 +32,55 @@ The checks are random simulation and the scenario tests. `quint verify` (Apalach
 ## What it models
 
 - **Sessions** (`NoSession`, `Active` with `rc`, `Closed`), each with its epoch, sync state, turn (`Idle`, `Running`, `AwaitingApproval`, `Stopping`), turn generation, queue, whether its `Stop` hook waits, `stop_requested`, and its launch. A purge (`purge`) deletes a closed session but keeps its counters, so a session made again with its id starts above them.
-- **Hooks**, as actions that may come at any time the spec allows: `rcOn`, `rcOffPc`, `localTurnStart` (input at the PC, which also shows a denial at the PC), `preToolUse` (which re-syncs an unsynced session as running, and applies a stop that waited for the PC's allow), `postToolUse` (a tool a device allowed ran), `permissionRequest` (open on devices, or answerable only at the PC), `approvalDeviceClose`, `terminalAllow`, `finishTurn` (`Stop`, which then waits for a device, or Codex's `Interrupt`, which doesn't), `resyncIdle`, `stopConfirmed`, `codexNewerTurn` (a Codex hook naming a newer turn, which ends the current turn and its stop), `deliver` (an instruction handed to the waiting `Stop` hook: `localTurnStart(device=true)`), `stopWaitEnds`, `localSessionEnd`, `idleClose`. Re-syncing hooks may show the same turn (Codex's `turn_id`) or a new one; `preToolUse` stands for any hook that shows a turn running. A `Stop` that shows a delivered instruction's turn marks it as arrived; an `Interrupt` doesn't.
-- **Device commands** with `command_id`, `sent_at` (both the daemon's corrected time, for staleness and epochs, and the reading of the device's own clock, which moves forward, stays put or is set back between two commands) and the fields 05 binds them with (`epoch` and `after_seq` for replies, `gen` for stops, `digest` for decisions): `prompt.send` (`handle(Prompt)`), `turn.stop` (`handle(Stop)`), `approval.decide` (`handle(Decide)`), `session.rc_off`, `session.end` (`handle(End)`) and `launch.start`. Each device keeps an outbox of unconfirmed commands. Over its channel, commands arrive in order, and a reconnect resends the outbox in order; as sealed pushes they arrive in any order. Commands are de-duplicated by `command_id` (results are forgotten after `RESULT_TTL`, longer than `staleThreshold`), refused from unpaired or revoked devices, and rejected when stale (`staleThreshold`) or from before the epoch. Instructions, stops and decisions are also rejected while the session is unsynced (rc off is not), and so are instructions over `queueLimit` or with an `after_seq` before the latest PC turn or naming an event the device couldn't have seen. A stop with `gen` applies only to that turn while it runs; one without discards what is queued even while idle. Every stop that gets that far, one that changes nothing included, is recorded with its sender's `sent_at` for the session, and while its window is open an instruction from that sender with an earlier `sent_at` is refused (`stopped`), however it arrived, after the other reasons to refuse it. Each stop's window (the longer of `staleThreshold` and 11 minutes after it was received) is abstracted as a step, `stopWindowEnds`, that may come at any time and ends the windows that began first (windows are equally long). The daemon stores each sender's latest stop for the session; after a restart that one is compared again, for a window from the restart, which covers every earlier stop of the sender. A purge drops them. `session.end` names a launch or a session.
+- **Hooks**, as actions that may come at any time the spec allows:
+  - `rcOn`, `rcOffPc`;
+  - `localTurnStart` (input at the PC, which also shows a denial at the PC);
+  - `preToolUse` (which re-syncs an unsynced session as running, and applies a stop that waited for the PC's allow);
+  - `postToolUse` (a tool a device allowed ran);
+  - `permissionRequest` (open on devices, or answerable only at the PC);
+  - `approvalDeviceClose`, `terminalAllow`;
+  - `finishTurn` (`Stop`, which then waits for a device, or Codex's `Interrupt`, which doesn't);
+  - `resyncIdle`, `stopConfirmed`;
+  - `codexNewerTurn` (a Codex hook naming a newer turn, which ends the current turn and its stop);
+  - `deliver` (an instruction handed to the waiting `Stop` hook: `localTurnStart(device=true)`);
+  - `stopWaitEnds`, `localSessionEnd`, `idleClose`.
+
+  Re-syncing hooks may show the same turn (Codex's `turn_id`) or a new one; `preToolUse` stands for any hook that shows a turn running. A `Stop` that shows a delivered instruction's turn marks it as arrived; an `Interrupt` doesn't.
+- **Device commands**: `prompt.send` (`handle(Prompt)`), `turn.stop` (`handle(Stop)`), `approval.decide` (`handle(Decide)`), `session.rc_off`, `session.end` (`handle(End)`) and `launch.start`. `session.end` names a launch or a session.
+  - **Fields.** Commands carry `command_id`, `sent_at` and the fields 05 binds them with (`epoch` and `after_seq` for replies, `gen` for stops, `digest` for decisions). `sent_at` is both the daemon's corrected time, for staleness and epochs, and the reading of the device's own clock, which moves forward, stays put or is set back between two commands.
+  - **Arrival.** Each device keeps an outbox of unconfirmed commands. Over its channel, commands arrive in order, and a reconnect resends the outbox in order; as sealed pushes they arrive in any order.
+  - **Checks.** Commands are de-duplicated by `command_id` (results are forgotten after `RESULT_TTL`, longer than `staleThreshold`), refused from unpaired or revoked devices, and rejected when stale (`staleThreshold`) or from before the epoch. Instructions, stops and decisions are also rejected while the session is unsynced (rc off is not), and so are instructions over `queueLimit` or with an `after_seq` before the latest PC turn or naming an event the device couldn't have seen.
+  - **Stops.** A stop with `gen` applies only to that turn while it runs; one without discards what is queued even while idle. Every stop that gets that far, one that changes nothing included, is recorded with its sender's `sent_at` for the session. While its window is open an instruction from that sender with an earlier `sent_at` is refused (`stopped`), however it arrived, after the other reasons to refuse it.
+    - Each stop's window (the longer of `staleThreshold` and 11 minutes after it was received) is abstracted as a step, `stopWindowEnds`, that may come at any time and ends the windows that began first (windows are equally long).
+    - The daemon stores each sender's latest stop for the session; after a restart that one is compared again, for a window from the restart, which covers every earlier stop of the sender. A purge drops them.
 - **Approvals**: one open at a time per session, decided by a device (latest, pending, open on devices, matching digest), at the PC (`terminalAllow`, or a denial seen at the next prompt), by a stop, or expired. A device's allow is applied only if the daemon's last check right before it passes; otherwise the request is handed back to the PC. The tool runs as a separate step after the hook's answer (`postToolUse`, or the `PostToolUse` that shows a PC allow).
 - **Launches**: `launchStart` (paired devices, fewer than `maxLaunched` counting), `launchBind` (the marked first prompt, for a session the daemon doesn't know: the session is created rc on, its check turn runs, and the launch's prompt is queued), `launchFail`, End (cancelled or ended). A Claude launch can bind before `claude --bg` printed its short id: the prompt stays held and devices are refused for the session until `launchConfirm` (queued, if still in the epoch it was bound in) or `launchMismatch` (rc off, launch failed). End of a bind not yet confirmed cancels the launch; its session only goes rc off.
 - **Revocation** (`revoke`), one step: the device's channel closes and its commands are ignored from then on; its queued instructions are discarded in every session, its starting launches cancelled, and a bound launch of its whose first prompt isn't queued yet (a Claude launch not yet confirmed) loses that prompt; bound sessions it launched stay.
 - **Daemon restart** (`restart`): sessions unsynced, approvals expired, queues discarded, unknown deliveries reported, stops kept, starting launches and unconfirmed binds failed, channels dropped. Sealed pushes in flight and stored command results survive.
 
-Left out: whether a session's mode is safe (the model has no unsafe modes: the checks at `on`, at binding and before a delivery are not modeled); the candidate-directory check of `launch.start`; the deadlines (`stopWait`, the 2 minutes to bind, `offSessionCloseAfter`), which are actions that may happen at any time; Codex's `sent` delivery state, its `exec` and wake phases and how its turns are identified (a re-syncing hook just shows the same turn or a new one); the checks the daemon makes before applying a device's allow (one nondeterministic outcome stands for them); worktrees, attachments and cleanup outcomes; parallel approvals held behind the open one and the limit of 32 requests waiting on devices; launches without a prompt; local (non-device) clients; and ids bound to their owner (the model has one owner). Time is a logical clock; timeouts are actions that may happen at any time. A run has at most 12 commands, 2 restarts and a clock of 20 ticks; there are 2 sessions (`s1` first turned on at the PC, `s2` first made by a launch), 3 launches (`maxLaunched` = 2), a queue limit of 2 and 3 devices (`d1` and `d2` paired, `d2` revocable, `dx` a stranger who can only try sealed pushes). So that random runs reach deeper states, a device sends commands up to date with what it saw half the time (otherwise with fields out of date, left out or wrong), and names a session with rc on and a launch in progress when there is one; the hooks that end or interrupt a turn are a group of their own.
+Left out:
+
+- whether a session's mode is safe (the model has no unsafe modes: the checks at `on`, at binding and before a delivery are not modeled);
+- the candidate-directory check of `launch.start`;
+- the deadlines (`stopWait`, the 2 minutes to bind, `offSessionCloseAfter`), which are actions that may happen at any time;
+- Codex's `sent` delivery state, its `exec` and wake phases and how its turns are identified (a re-syncing hook just shows the same turn or a new one);
+- the checks the daemon makes before applying a device's allow (one nondeterministic outcome stands for them);
+- worktrees, attachments and cleanup outcomes;
+- parallel approvals held behind the open one and the limit of 32 requests waiting on devices;
+- launches without a prompt;
+- local (non-device) clients;
+- ids bound to their owner (the model has one owner).
+
+Time is a logical clock; timeouts are actions that may happen at any time.
+
+**Bounds.** A run has at most 12 commands, 2 restarts and a clock of 20 ticks. There are:
+
+- 2 sessions (`s1` first turned on at the PC, `s2` first made by a launch);
+- 3 launches (`maxLaunched` = 2);
+- a queue limit of 2;
+- 3 devices (`d1` and `d2` paired, `d2` revocable, `dx` a stranger who can only try sealed pushes).
+
+**Random runs.** So that random runs reach deeper states, a device sends commands up to date with what it saw half the time (otherwise with fields out of date, left out or wrong), and names a session with rc on and a launch in progress when there is one; the hooks that end or interrupt a turn are a group of their own.
 
 ## Invariants
 
@@ -63,7 +104,11 @@ Each invariant 03 lists is a `val` of the same name; `allInvariants` is their co
 | `launchedPromptOnlyWhenBound` | A launch's prompt is held while the launch is starting (or bound but not confirmed), and queued or delivered only in the session it was bound to, once confirmed |
 | `attachedNotFromDevice` | An active session with rc on was turned on at the PC or bound by the launch, asked for by a paired device, that it is bound to |
 
-`onlyPairedDevices` and `toolsRequireAuthorizedApproval` take a paired device to be one the user paired, and hooks to come from the agent. The first holds against the user's own programs only in a daemon signed with a team identifier, which takes pairing only from the Mac app ([06-security](../spec/06-security.md#control-socket)). In a build without that check any process of the user can pair a device, which then counts as paired here; a build with the `dev-client` feature also takes commands, approval decisions included, from local clients, which the model leaves out. Hooks are open to any process of the user in every build: the model's hooks stand for the agent's, and a process that sends made-up ones isn't modeled. Nor is a process of the user that writes a device into the data directory's database itself, which no build's check stops.
+`onlyPairedDevices` and `toolsRequireAuthorizedApproval` take a paired device to be one the user paired, and hooks to come from the agent.
+
+- **Pairing.** The first holds against the user's own programs only in a daemon signed with a team identifier, which takes pairing only from the Mac app ([06-security](../spec/06-security.md#control-socket)). In a build without that check any process of the user can pair a device, which then counts as paired here.
+- **Local clients.** A build with the `dev-client` feature also takes commands, approval decisions included, from local clients, which the model leaves out.
+- **Hooks** are open to any process of the user in every build: the model's hooks stand for the agent's, and a process that sends made-up ones isn't modeled. Nor is a process of the user that writes a device into the data directory's database itself, which no build's check stops.
 
 Some of 03's invariants hold by construction in the model as much as by the transitions, and the checks say less about them: `atMostOnceEffect` (results are looked up before anything else), `onlyPairedDevices` (the check comes first in `process`), and `launchLimit` (the count is taken where the launch starts). They are still checked, so a later change to the model that breaks them shows.
 
@@ -106,11 +151,26 @@ quint run record.qnt --main=record_acceptGap --invariant=recordsInOrder --backen
 What it models:
 
 - **Records**: a sequence number per direction; an exclusive `ack`; every record kept until the peer acknowledges it; the window, for which a message waits, and the allowance beyond it for ack-only records, past which a side closes its transport; duplicates dropped unread; a gap or a record that doesn't open closing only the transport; an `ack` above what was sent ending the channel; and a message going to the channel's queue in the step that counts it received. Sizes are scaled down: the window holds two messages or eight ack-only records, and the allowance two ack-only records.
-- **Resumption**: `r1` to `r4` and `abort`, one attempt at a time. The device uses the old transport until it sends `r3`, may resume on purpose while that one still works, and sends records on the new one only after `r4`. The host switches at a verified `r3`: it closes the old transport, then sends `r4`, then the records the device hasn't got. It refuses an `r3` that is late or whose channel has ended. `next_h` and `next_d` acknowledge what is below them. The device gives the channel up only after an `abort` answering `r1` or an authenticated error. A transport stands for either path, local or internet.
+- **Resumption**: `r1` to `r4` and `abort`, one attempt at a time. A transport stands for either path, local or internet.
+  - **The device** uses the old transport until it sends `r3`, may resume on purpose while that one still works, and sends records on the new one only after `r4`. It gives the channel up only after an `abort` answering `r1` or an authenticated error.
+  - **The host** switches at a verified `r3`: it closes the old transport, then sends `r4`, then the records the device hasn't got. It refuses an `r3` that is late or whose channel has ended.
+  - `next_h` and `next_d` acknowledge what is below them.
 - **The attacker** can put frames on any transport (while fewer than five wait there one way): a copy of any frame sent so far (so also a record sent back to its sender, or a message of another attempt), a forged record or resumption message, or a cleartext `r1` or `abort`. Frames it makes up never authenticate.
 - **The host ending the channel** (the daemon stopped, the device was revoked, the 10 minutes passed) is one action; `r1` is then answered with an `abort`.
 
-Left out: the handshake that made the channel and the `m1` that may follow an `abort`; the checks on `r1` other than whether the host keeps the channel (version, ids, enrollment, signaling); keys, lengths, and the record and byte limits; messages that authenticate but aren't valid; when a side sends an ack-only record or a keepalive (it may at any time); the host's own 5 s deadline, and its taking a verified `r3` too late; a silent connection noticed by one side first (only a break of both ends, or one side closing first, is modeled); connections an attacker opens to the host, and the limits on connections and kept channels; and an application that falls behind by more than 8 MiB. A random run has at most 3 messages and 8 records each way and 5 transports. Loss and reordering on a connection that stays open go beyond what the real transports do, except with an attacker on the path.
+Left out:
+
+- the handshake that made the channel and the `m1` that may follow an `abort`;
+- the checks on `r1` other than whether the host keeps the channel (version, ids, enrollment, signaling);
+- keys, lengths, and the record and byte limits;
+- messages that authenticate but aren't valid;
+- when a side sends an ack-only record or a keepalive (it may at any time);
+- the host's own 5 s deadline, and its taking a verified `r3` too late;
+- a silent connection noticed by one side first (only a break of both ends, or one side closing first, is modeled);
+- connections an attacker opens to the host, and the limits on connections and kept channels;
+- an application that falls behind by more than 8 MiB.
+
+A random run has at most 3 messages and 8 records each way and 5 transports. Loss and reordering on a connection that stays open go beyond what the real transports do, except with an attacker on the path.
 
 | Invariant | What it says |
 | --- | --- |
@@ -125,7 +185,14 @@ Left out: the handshake that made the channel and the `m1` that may follow an `a
 | `r4First` | On a resumed transport the host sends records only after `r4`, the device only after it took `r4` |
 | `recoverable` | Where both sides still keep the channel, a calm network from there on brings the device back live on the host's transport with every message of both sides delivered |
 
-`safety` is the conjunction of all but `noProtocolErrors` and `recoverable`, and `allSafety` adds `noProtocolErrors`. `recoverable` stands in for liveness, and is weaker. From each sampled state where both sides keep the channel it plays one fixed schedule: three rounds in which the device resumes on a fresh transport, the frames of each stream arrive in order, and each side sends what fits its window and acknowledges messages it took. The schedule has transports of its own and no limit on records, so a run that used up its budget isn't a dead end. It then checks delivery, that the channel is live, and the other invariants. It doesn't show that every fair schedule gets there.
+`safety` is the conjunction of all but `noProtocolErrors` and `recoverable`, and `allSafety` adds `noProtocolErrors`.
+
+`recoverable` stands in for liveness, and is weaker:
+
+1. From each sampled state where both sides keep the channel it plays one fixed schedule: three rounds in which the device resumes on a fresh transport, the frames of each stream arrive in order, and each side sends what fits its window and acknowledges messages it took. The schedule has transports of its own and no limit on records, so a run that used up its budget isn't a dead end.
+2. It then checks delivery, that the channel is live, and the other invariants.
+
+It doesn't show that every fair schedule gets there.
 
 `BUG` picks a broken variant, each a module of its own (`record_ok` is the model as specified):
 

@@ -16,7 +16,9 @@ With the official builds, nothing else is needed: no developer account and no cl
 ## 1. Install the Mac app
 
 1. Download denrei for Mac from the GitHub releases (a ZIP with the notarized app), open the ZIP, and move the app to Applications.
-2. Open it. On its first start it asks whether to open at login (macOS may then ask you to allow it in System Settings, under General > Login Items & Extensions). It creates the host keys in the login keychain (with `denrei init`) and `~/.config/denrei/config.toml`, starts the daemon, and shows its state in the menu bar. The config file has every item commented out at its default; `denrei init` and `denrei daemon` also create it when it is missing, and never replace one.
+2. Open it. On its first start it asks whether to open at login (macOS may then ask you to allow it in System Settings, under General > Login Items & Extensions). It creates the host keys in the login keychain (with `denrei init`) and `~/.config/denrei/config.toml`, starts the daemon, and shows its state in the menu bar.
+
+   The config file has every item commented out at its default; `denrei init` and `denrei daemon` also create it when it is missing, and never replace one.
 3. Choose **Install Command Line Tool…** in its menu. This links `denrei` into `~/.local/bin`, or into another directory you choose, for the terminal. The plugins find the app's copy without it ([2](#2-install-the-plugins)).
 4. Allow what macOS asks for: access to the local network (to announce itself with Bonjour and accept devices), and incoming connections if the firewall is on. The local path needs both.
 
@@ -282,7 +284,10 @@ Debug builds are signed for development and use the APNs sandbox, so they go wit
 
 ### Deploy your gateway
 
-The gateway is a Cloudflare Worker, deployed with the `cf` CLI that `npm ci` installs. One deployment serves one APNs environment, so `gateway/modes.ts` has a mode for each: `sandbox` for Debug builds and `production` for Release builds. Their `topicIos` and `topicMac` are the bundle IDs the gateway sends to; they hold the official apps' IDs, so put your own there first: `topicIos` is the iOS prefix (`com.example.denrei`), `topicMac` the Mac app's ID (`com.example.denrei.mac`). `pushNamespace`, `bindNamespace` and `clientNamespace` are rate-limit namespace IDs, which must be unique among your account's rate limiters; change them if they collide.
+The gateway is a Cloudflare Worker, deployed with the `cf` CLI that `npm ci` installs. One deployment serves one APNs environment, so `gateway/modes.ts` has a mode for each: `sandbox` for Debug builds and `production` for Release builds. Each mode has:
+
+- **`topicIos` and `topicMac`**: the bundle IDs the gateway sends to. They hold the official apps' IDs, so put your own there first: `topicIos` is the iOS prefix (`com.example.denrei`), `topicMac` the Mac app's ID (`com.example.denrei.mac`).
+- **`pushNamespace`, `bindNamespace` and `clientNamespace`**: rate-limit namespace IDs, which must be unique among your account's rate limiters; change them if they collide.
 
 ```sh
 cd gateway
@@ -300,7 +305,12 @@ The Worker is served under your account's workers.dev subdomain, with the mode's
 
 Every `cf` command run in `gateway/` evaluates `cloudflare.config.ts`, so each one needs `--mode`, `cf auth login` included. The configuration refuses a mode other than `sandbox`, `production`, `test` and `development`. `cf build` and `cf deploy` without `--mode` use Vite's default mode, `production`, which the configuration can't tell from an explicit one: always pass it. The package scripts (`npm run deploy:sandbox`, `npm run deploy:production`) do.
 
-**The `GATEWAY_KEY` is long-lived.** It signs every binding the gateway issues, so changing it makes all of them invalid, and every app has to bind again. Pass `--new-gateway-key` only for a new gateway. To change the APNs values later, run `npm run secrets` again without it: the script keeps the file's key, and without a file it stops instead of making a new key. Keep `secrets.<mode>.json` and back it up: Cloudflare doesn't show a secret's value again, so the file is the only copy of the key. Later deploys (`npm run deploy:sandbox`) keep the secrets; pass `--secrets-file` again only when they change.
+**The `GATEWAY_KEY` is long-lived.** It signs every binding the gateway issues, so changing it makes all of them invalid, and every app has to bind again.
+
+- Pass `--new-gateway-key` only for a new gateway.
+- To change the APNs values later, run `npm run secrets` again without it: the script keeps the file's key, and without a file it stops instead of making a new key.
+- Keep `secrets.<mode>.json` and back it up: Cloudflare doesn't show a secret's value again, so the file is the only copy of the key.
+- Later deploys (`npm run deploy:sandbox`) keep the secrets; pass `--secrets-file` again only when they change.
 
 The sandbox gateway keeps Workers Logs: `npx cf observability tail --mode sandbox --worker denrei-gateway-sandbox` follows them, one line per request with the reason of a refusal and APNs's answer. [gateway/README.md](../../gateway/README.md) describes the endpoints, the configuration and the rate limits. APNs needs HTTP/2, which `cf dev` can't provide locally: check real delivery against a deployed sandbox gateway.
 
@@ -340,7 +350,11 @@ open "/Applications/denrei for Mac.app"
 cd ..
 ```
 
-In `/Applications` the plugins find its daemon. It then starts as in [1](#1-install-the-mac-app), from step 2. A Debug build signed by your team has a team identifier, so its daemon works as a release's does: it keeps the host keys in the login keychain, and takes pairing only from the app ([06-security](06-security.md#control-socket)). Unlike a release, a Debug build of the app carries `get-task-allow`, so a debugger running as you can attach to it. Once the gateway has bound its token, the menu says "Push: ready", with the date the binding expires.
+In `/Applications` the plugins find its daemon. It then starts as in [1](#1-install-the-mac-app), from step 2.
+
+- **Keys and pairing.** A Debug build signed by your team has a team identifier, so its daemon works as a release's does: it keeps the host keys in the login keychain, and takes pairing only from the app ([06-security](06-security.md#control-socket)).
+- **Debugger.** Unlike a release, a Debug build of the app carries `get-task-allow`, so a debugger running as you can attach to it.
+- **Push.** Once the gateway has bound its token, the menu says "Push: ready", with the date the binding expires.
 
 [mac/README.md](../../mac/README.md) describes the build in detail: Debug builds without a team (which run everything but push), the bundled daemon's architectures, Release builds and the tests.
 
@@ -361,7 +375,11 @@ cd ..
 
 The device must be connected (by cable, or on the same network after the first connection) and unlocked. `xcrun devicectl list devices` lists the devices and their names. Instead of the last two commands, you can run the `Denrei` scheme on the device from Xcode.
 
-DenreiKit links the internet path's library, `denrei-rtc`, as the binary target `DenreiRtc`: an xcframework with a slice for iOS devices, one for the simulator and one for macOS (arm64), which `swift test` and `denrei-swift-dev` use. Build it before `swift build`, `swift test`, `xcodegen` or `xcodebuild`, and again after `denrei-rtc` changes. The library is built for size with full LTO, and adds about 1.8 MB to the app's executable as installed (stripped, as an archive build does; a plain `xcodebuild build` keeps the symbols, which about doubles the difference). `DENREI_RTC_XCFRAMEWORK` points DenreiKit at another xcframework, relative to `ios/DenreiKit` (the end-to-end test build below uses it).
+DenreiKit links the internet path's library, `denrei-rtc`, as the binary target `DenreiRtc`: an xcframework with a slice for iOS devices, one for the simulator and one for macOS (arm64), which `swift test` and `denrei-swift-dev` use.
+
+- **When to build it.** Before `swift build`, `swift test`, `xcodegen` or `xcodebuild`, and again after `denrei-rtc` changes.
+- **Size.** The library is built for size with full LTO, and adds about 1.8 MB to the app's executable as installed (stripped, as an archive build does; a plain `xcodebuild build` keeps the symbols, which about doubles the difference).
+- **Another build.** `DENREI_RTC_XCFRAMEWORK` points DenreiKit at another xcframework, relative to `ios/DenreiKit` (the end-to-end test build below uses it).
 
 ### Running the iOS app in the simulator
 
@@ -380,7 +398,12 @@ The link is the one shown below the QR code (by the Mac app's **Pair a Device…
 
 ### Trying it without the app
 
-The development client pairs and connects like a device, over the local path. It exists only in builds with the Cargo feature `dev-client`, which the release checks refuse, and `denrei pair` needs a daemon that isn't signed with a team identifier, as a `cargo` build is. Only one daemon runs per data directory, and a `cargo` build refuses to make key files where denrei for Mac keeps keys in the login keychain for the same directory; on a Mac where denrei for Mac runs, give these terminals a directory of their own with `DENREI_HOME`. Build it, and put `daemon/target/debug` on `PATH`:
+The development client pairs and connects like a device, over the local path.
+
+- **Builds.** It exists only in builds with the Cargo feature `dev-client`, which the release checks refuse, and `denrei pair` needs a daemon that isn't signed with a team identifier, as a `cargo` build is.
+- **Next to denrei for Mac.** Only one daemon runs per data directory, and a `cargo` build refuses to make key files where denrei for Mac keeps keys in the login keychain for the same directory. On a Mac where denrei for Mac runs, give these terminals a directory of their own with `DENREI_HOME`.
+
+Build it, and put `daemon/target/debug` on `PATH`:
 
 ```sh
 cargo build --manifest-path daemon/Cargo.toml --features dev-client   # daemon/target/debug/denrei
@@ -416,7 +439,11 @@ The `-swift` variants, and the scripts given `--swift <path>`, play the device w
 python3 scripts/push-e2e.py daemon/target/debug/denrei ios/DenreiKit/.build/debug/denrei-swift-dev
 ```
 
-It runs the daemon with `[push] gateway` set to a fake on this machine, which plays the gateway and APNs and checks the signatures a real gateway checks. The script plays the Mac app (it hands the daemon an APNs token and delivers its pushes over the control socket), and `denrei-swift-dev` plays the device with a token of its own. Both tokens are bound through challenge pushes. The device pairs, then, with no channel open, sends `push.addresses` as a sealed push, which the daemon opens and acknowledges with a sealed push back. It also checks that a tampered push, a replayed one and one from a revoked device are ignored, and that the device still paired gets the discovery key that replaced the revoked device's, with a higher epoch, as a `host.address` push (about a minute after the revocation).
+It runs the daemon with `[push] gateway` set to a fake on this machine, which plays the gateway and APNs and checks the signatures a real gateway checks.
+
+- **Roles.** The script plays the Mac app (it hands the daemon an APNs token and delivers its pushes over the control socket), and `denrei-swift-dev` plays the device with a token of its own. Both tokens are bound through challenge pushes.
+- **Sealed push.** The device pairs, then, with no channel open, sends `push.addresses` as a sealed push, which the daemon opens and acknowledges with a sealed push back.
+- **Refusals and revocation.** The script also checks that a tampered push, a replayed one and one from a revoked device are ignored, and that the device still paired gets the discovery key that replaced the revoked device's, with a higher epoch, as a `host.address` push (about a minute after the revocation).
 
 `scripts/liveactivity-e2e.py` checks Live Activity pushes the same way, with `denrei dev-client --device` as the device:
 
@@ -479,7 +506,11 @@ The official builds ([ADR-0011](../adr/0011-official-builds-and-push-gateway.md)
 
    The production gateway keeps no request logs, for the App Privacy answer [below](#privacy): `cloudflare.config.ts` turns its Workers Logs, traces and Logpush off on every deploy (`logs` in `gateway/modes.ts`). After the first deploy, check in the Cloudflare dashboard that the Worker's Workers Logs are off and that no Logpush job takes its requests. The dashboard's live view shows live logs without keeping them; `npx cf observability tail` needs Workers Logs, so it works only for the sandbox gateway.
 
-   The APNs key is a Cloudflare secret (`APNS_KEY_P8`), with its Key ID (`APNS_KEY_ID`), the Team ID (`APNS_TEAM_ID`) and the `GATEWAY_KEY`. Besides the `.p8` you downloaded, `npm run secrets` writes a copy of it into `secrets.production.json`. It is in no other place: not in the repository (`secrets*.json` and `.env*` are ignored by git), not in an `.xcconfig`, and never in the apps. `secrets.production.json` (mode `0600`) is the only copy of the `GATEWAY_KEY`: back it up, and keep it off shared machines. Later deploys of the same gateway (`npm run deploy:production`) keep the secrets; pass `--secrets-file` again only when they change.
+   The APNs key is a Cloudflare secret (`APNS_KEY_P8`), with its Key ID (`APNS_KEY_ID`), the Team ID (`APNS_TEAM_ID`) and the `GATEWAY_KEY`.
+
+   - **Where the key is.** Besides the `.p8` you downloaded, `npm run secrets` writes a copy of the APNs key into `secrets.production.json`. It is in no other place: not in the repository (`secrets*.json` and `.env*` are ignored by git), not in an `.xcconfig`, and never in the apps.
+   - **The `GATEWAY_KEY`.** `secrets.production.json` (mode `0600`) is its only copy: back it up, and keep it off shared machines.
+   - **Later deploys** of the same gateway (`npm run deploy:production`) keep the secrets; pass `--secrets-file` again only when they change.
 
 ### The iOS app
 
@@ -583,7 +614,17 @@ Gatekeeper's verdicts, with `spctl -a -t exec -vv "denrei for Mac.app"`:
 | Developer ID, not notarized | `rejected`, `source=Unnotarized Developer ID` |
 | Ad hoc, or unsigned | `rejected` |
 
-`mac/scripts/release.sh --local-check` needs no account. It builds the same Release app unsigned, with the universal daemon if `mac/build/daemon/denrei` is one built from the checkout's `Cargo.lock` and manifests, and otherwise a release daemon for this Mac, and signs it ad hoc with the hardened runtime and the release entitlements. Then it runs the checks that don't need Developer ID: the signature verifies with `codesign --verify --deep --strict`; both executables have the hardened runtime and neither has `get-task-allow`; the APNs environment is production; the app has its icon (drawn from `mac/design/AppIcon.svg`), its Japanese and the checkout's `ThirdPartyNotices.txt`, and no demo code; and the daemon has no test switch. Like a release, it first checks that the third-party notices are up to date. It shows what `spctl` says, which for an ad hoc signature is `rejected`.
+`mac/scripts/release.sh --local-check` needs no account.
+
+1. Like a release, it first checks that the third-party notices are up to date.
+2. It builds the same Release app unsigned, with the universal daemon if `mac/build/daemon/denrei` is one built from the checkout's `Cargo.lock` and manifests, and otherwise a release daemon for this Mac, and signs it ad hoc with the hardened runtime and the release entitlements.
+3. It runs the checks that don't need Developer ID:
+   - the signature verifies with `codesign --verify --deep --strict`;
+   - both executables have the hardened runtime and neither has `get-task-allow`;
+   - the APNs environment is production;
+   - the app has its icon (drawn from `mac/design/AppIcon.svg`), its Japanese and the checkout's `ThirdPartyNotices.txt`, and no demo code;
+   - the daemon has no test switch.
+4. It shows what `spctl` says, which for an ad hoc signature is `rejected`.
 
 ### Third-party notices
 
@@ -594,12 +635,34 @@ Each app carries the licenses of the code it is built from, in a text file it sh
 | `mac/DenreiMac/Resources/ThirdPartyNotices.txt` | The `denrei` binary the Mac app bundles, for `aarch64-apple-darwin` and `x86_64-apple-darwin` |
 | `ios/Denrei/Resources/ThirdPartyNotices.txt` | denrei-rtc, which the iOS app and its extensions link, for `aarch64-apple-ios` |
 
-`scripts/third-party-notices.py` writes both from `daemon/Cargo.lock`. Each file starts with denrei's own license (MIT or Apache-2.0), then lists every crate that `cargo tree -e normal` gives for the package on those targets (dependencies of tests and build scripts are left out; procedural macros are kept) with its version, its declared license and its license files (`LICENSE*`, `COPYING*`, `COPYRIGHT*`, `NOTICE*`, `UNLICENSE*`, also in subfolders), with the copyright lines at the head of each file or in an Apache License's appendix. The text of each license file is given once, numbered, for all the crates whose file has the same text; a file with a section for each source keeps its copyright lines in its text.
+`scripts/third-party-notices.py` writes both from `daemon/Cargo.lock`. Each file has, in this order:
 
-The Rust standard library, which is part of every Rust program, has an entry of its own: its in-tree licenses and copyrights from the Rust toolchain's `share/doc/rust/COPYRIGHT-library.html`, with the license texts in `share/doc/rust/licenses`, and the crates from outside the Rust project it is built from (addr2line, gimli, hashbrown, libc, memchr, object and others: `STD_CRATES` in the script, with their licenses; denrei uses them under Apache-2.0, and memchr under the Unlicense), and the parts of LLVM's compiler-rt in `compiler_builtins` (Apache-2.0 WITH LLVM-exception). The script fails if the standard library of the toolchain has a crate it doesn't list. So the notices depend on the toolchain too: `mise.toml` pins it. The copies of str0m crates in `daemon/vendor/` are marked as changed for denrei. `cargo` runs with `--locked --offline`, and again with network access, saying so, when the registry lacks a crate's sources.
+1. denrei's own license (MIT or Apache-2.0);
+2. every crate that `cargo tree -e normal` gives for the package on those targets (dependencies of tests and build scripts are left out; procedural macros are kept), with:
+   - its version;
+   - its declared license;
+   - its license files (`LICENSE*`, `COPYING*`, `COPYRIGHT*`, `NOTICE*`, `UNLICENSE*`, also in subfolders), with the copyright lines at the head of each file or in an Apache License's appendix.
+
+The text of each license file is given once, numbered, for all the crates whose file has the same text; a file with a section for each source keeps its copyright lines in its text.
+
+The Rust standard library, which is part of every Rust program, has an entry of its own:
+
+- its in-tree licenses and copyrights from the Rust toolchain's `share/doc/rust/COPYRIGHT-library.html`, with the license texts in `share/doc/rust/licenses`;
+- the crates from outside the Rust project it is built from (addr2line, gimli, hashbrown, libc, memchr, object and others: `STD_CRATES` in the script, with their licenses; denrei uses them under Apache-2.0, and memchr under the Unlicense);
+- the parts of LLVM's compiler-rt in `compiler_builtins` (Apache-2.0 WITH LLVM-exception).
+
+The script fails if the standard library of the toolchain has a crate it doesn't list. So the notices depend on the toolchain too: `mise.toml` pins it.
+
+The copies of str0m crates in `daemon/vendor/` are marked as changed for denrei. `cargo` runs with `--locked --offline`, and again with network access, saying so, when the registry lacks a crate's sources.
 
 A crate whose package has no license file (a `NOTICE` or `COPYRIGHT` file alone isn't one, nor an empty file) fails the script, unless the script's `ALLOWLIST` names it, by name and version, with the license it declares, the one of them whose standard text (`scripts/licenses/<SPDX id>.txt`) stands in for the file, and the copyright line with its source. An entry fails the script once the crate's version or declared license changes or the package gains a license file, so each one is looked at again.
 
-After a change to the Rust dependencies, run `scripts/third-party-notices.py` and commit the two files. `scripts/third-party-notices.py --check` changes nothing and fails when a file is out of date (`--app mac` or `--app ios` checks one app's file, which needs only that app's Rust targets); `ios/scripts/archive.sh` and `mac/scripts/release.sh` (also with `--local-check`) run it for their app first, and check that the app they build carries the checkout's file. The iOS script also checks that the denrei-rtc it links was built from the checkout's `Cargo.lock` and manifests (above); a Mac release builds its daemon itself, and `--local-check` uses `mac/build/daemon/denrei` only if `mac/scripts/build-universal-daemon.sh` built it from them (it writes their digest to `mac/build/daemon/denrei.inputs.sha256`). The build scripts run Cargo with `--locked`, so a build never changes `Cargo.lock` after the check. `ios/scripts/archive.sh --verify` also runs `--check` first.
+After a change to the Rust dependencies, run `scripts/third-party-notices.py` and commit the two files.
+
+- **`--check`.** `scripts/third-party-notices.py --check` changes nothing and fails when a file is out of date (`--app mac` or `--app ios` checks one app's file, which needs only that app's Rust targets).
+- **Release scripts.** `ios/scripts/archive.sh` and `mac/scripts/release.sh` (also with `--local-check`) run `scripts/third-party-notices.py --check` for their app first, and check that the app they build carries the checkout's file.
+- **Inputs.** The iOS script also checks that the denrei-rtc it links was built from the checkout's `Cargo.lock` and manifests (above). A Mac release builds its daemon itself, and `--local-check` uses `mac/build/daemon/denrei` only if `mac/scripts/build-universal-daemon.sh` built it from them (it writes their digest to `mac/build/daemon/denrei.inputs.sha256`).
+- **Lockfile.** The build scripts run Cargo with `--locked`, so a build never changes `Cargo.lock` after the check.
+- `ios/scripts/archive.sh --verify` also runs `--check` first.
 
 No third-party Swift code ships: the apps' Swift packages are DenreiKit and DenreiControl, both in this repository. The script fails if a `Package.swift` or `project.yml` under `ios/` or `mac/` names a package from elsewhere, so its notices get added before it ships.

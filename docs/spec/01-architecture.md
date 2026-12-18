@@ -52,13 +52,27 @@ The daemon runs as a child of the Mac app. It also runs on its own (`denrei daem
 
 `DENREI_HOME` puts all of these under one directory (used by tests). `DENREI_CONTROL_SOCK` moves only the control socket.
 
-**Modes.** The daemon, `denrei init` and `denrei dev-client` run with the umask `077`, so what they create is the user's alone; the agent commands the daemon runs for launches get the user's own umask back, so what they make in a project has its usual modes. At every start the daemon sets the data directory to `0700`, and then takes group and other access away from the data directory, the config file and its directory (when that is denrei's own, not one `DENREI_CONFIG` points into), the log directory, the database files and any host key files, as earlier setups may have made them. It changes each one through a descriptor opened without following links, and only a directory, or a regular file with a single name, that belongs to the user; anything else is left alone, as is the config file when its directory is a link. A change it can't make is logged. `denrei doctor` reports the modes ([09-setup-and-operations](09-setup-and-operations.md#denrei-doctor)).
+**Modes.**
+
+- **Umask.** The daemon, `denrei init` and `denrei dev-client` run with the umask `077`, so what they create is the user's alone. The agent commands the daemon runs for launches get the user's own umask back, so what they make in a project has its usual modes.
+- **Repair at start.** At every start the daemon sets the data directory to `0700`. It then takes group and other access away from these, as earlier setups may have made them:
+  - the data directory;
+  - the config file and its directory (when that is denrei's own, not one `DENREI_CONFIG` points into);
+  - the log directory;
+  - the database files;
+  - any host key files.
+- **What it changes.** It changes each one through a descriptor opened without following links, and only a directory, or a regular file with a single name, that belongs to the user. Anything else is left alone, as is the config file when its directory is a link. A change it can't make is logged.
+- **Checking.** `denrei doctor` reports the modes ([09-setup-and-operations](09-setup-and-operations.md#denrei-doctor)).
 
 ### Local control socket
 
 - **Path**: `~/Library/Application Support/denrei/control.sock`. The directory is `0700` and the socket is `0600`. `DENREI_CONTROL_SOCK` changes the path, but agent processes started by Codex's app-server and by `claude --bg` don't inherit the terminal's environment. Launches therefore require the default path ([02-agent-adapters](02-agent-adapters.md#launching-sessions-from-a-device)).
 - **Peer check**: the daemon reads the peer's uid (`getpeereid(2)`) and drops connections from another uid. The hook client checks the daemon's uid the same way and refuses a socket served by another user. No token file is needed.
-- **Signature check**: a daemon signed with a team identifier takes `pair`, every `app` request, `client` and the CLI commands other than `ping`, `status`, `local`, `internet`, `off`, `devices.list`, `devices.revoke` and `devices.rename` only from code that meets its app's signature requirement (the Mac app it is bundled in), checked through the connection's audit token. Hooks and those CLI commands are open to any process of the user. An unsigned build checks no signature ([06-security](06-security.md#control-socket)).
+- **Signature check**: a daemon signed with a team identifier takes some requests only from code that meets its app's signature requirement (the Mac app it is bundled in), checked through the connection's audit token.
+  - **Checked**: `pair`, every `app` request, `client` and the CLI commands other than those below.
+  - **Open to any process of the user**: hooks and the CLI commands `ping`, `status`, `local`, `internet`, `off`, `devices.list`, `devices.revoke` and `devices.rename`.
+
+  An unsigned build checks no signature ([06-security](06-security.md#control-socket)).
 - **Framing**: newline-delimited JSON, one request per connection. The first line says what the connection is:
 
   | First line | From | What follows |
@@ -70,10 +84,25 @@ The daemon runs as a child of the Mac app. It also runs on its own (`denrei daem
   | `{"type":"client","device":"..."}` | `denrei dev-client`, in builds with the `dev-client` feature only (others refuse it as a bad request) | Application messages ([05-protocol](05-protocol.md)) as JSON lines in both directions, without the encryption layers. `device` is the name shown in events (default `dev-client`) |
 
 - **Result**: `{"type":"result","output":{...}?,"message":"..."?}`. The hook client prints `output` as the hook's JSON result, and prints nothing when there is no `output`. The CLI prints `message`. A request that fails has `output` `{"error":"..."}`.
-- **Delivery to a waiting `Stop` hook** is two-phase. The daemon sends `{"type":"deliver","promptId":"<command_id>","text":"..."}`. The hook client answers `{"type":"ack","promptId":"..."}`. Only after the ack does the daemon remove the instruction from the queue and send the final `result` (`decision: "block"`). If no ack arrives within 10 seconds, or the connection drops before it (the user pressed Esc and the hook was killed), the instruction stays queued. If the `result` can't be written after the ack, delivery is *unknown*, and the user is told it may not have arrived ([03-session-lifecycle](03-session-lifecycle.md#unknown-deliveries)).
-- **Size limits**: the hook client reads at most 64 MiB of hook input. For `PostToolUse` it keeps only the output excerpt it needs of `tool_response` ([02-agent-adapters](02-agent-adapters.md#mirroring)), masking the output before it cuts it down, so a cut never splits a secret; if the masking patterns can't be loaded it drops the output and keeps only the result's flags. It replaces any string over 64 KiB with `null`, never truncating it, so it never cuts through a secret the daemon's masker must recognize. If the input is still near 1 MiB, it drops `tool_response`, `tool_input` and then `last_assistant_message` until it fits. It reports what it omitted as JSON pointers in `input.denrei_omitted`, and approvals whose input was omitted are not shown on devices. It doesn't check the final size: input made of many smaller fields can still be larger, up to the daemon's limit. The first image block of a `PostToolUse` result (base64, at most 6 MiB) goes whole as `input.denrei_image` ([02-agent-adapters](02-agent-adapters.md#mirroring)). The daemon reads at most 8 MiB per request, and closes a connection whose first line doesn't arrive within 5 seconds.
+- **Delivery to a waiting `Stop` hook** is two-phase:
+  1. The daemon sends `{"type":"deliver","promptId":"<command_id>","text":"..."}`.
+  2. The hook client answers `{"type":"ack","promptId":"..."}`.
+  3. Only after the ack does the daemon remove the instruction from the queue and send the final `result` (`decision: "block"`).
+
+  If no ack arrives within 10 seconds, or the connection drops before it (the user pressed Esc and the hook was killed), the instruction stays queued. If the `result` can't be written after the ack, delivery is *unknown*, and the user is told it may not have arrived ([03-session-lifecycle](03-session-lifecycle.md#unknown-deliveries)).
+- **Size limits**:
+  - The hook client reads at most 64 MiB of hook input.
+  - For `PostToolUse` it keeps only the output excerpt it needs of `tool_response` ([02-agent-adapters](02-agent-adapters.md#mirroring)). It masks the output before it cuts it down, so a cut never splits a secret. If the masking patterns can't be loaded it drops the output and keeps only the result's flags.
+  - It replaces any string over 64 KiB with `null`, never truncating it, so it never cuts through a secret the daemon's masker must recognize.
+  - If the input is still near 1 MiB, it drops `tool_response`, `tool_input` and then `last_assistant_message` until it fits.
+  - It reports what it omitted as JSON pointers in `input.denrei_omitted`. Approvals whose input was omitted are not shown on devices.
+  - It doesn't check the final size: input made of many smaller fields can still be larger, up to the daemon's limit.
+  - The first image block of a `PostToolUse` result (base64, at most 6 MiB) goes whole as `input.denrei_image` ([02-agent-adapters](02-agent-adapters.md#mirroring)).
+  - The daemon reads at most 8 MiB per request, and closes a connection whose first line doesn't arrive within 5 seconds.
 - **Timeouts in the hook client**: it waits at most 25 seconds for the answer to any hook but `Stop` and `PermissionRequest`, whose waits are bounded by the daemon's own deadlines ([03-session-lifecycle](03-session-lifecycle.md#settings)), and at most 5 seconds for each write.
-- **Daemon unreachable**: when the daemon isn't running, the socket is missing or the daemon doesn't answer, the hook client exits 0 and prints nothing, so the agent behaves as if denrei weren't installed. Two inputs are blocked instead (`decision: "block"`, so nothing reaches the model): denrei's own commands (`/denrei:on` and friends), whose block reason says the daemon isn't running or didn't answer, and marked prompts of launches ([02-agent-adapters](02-agent-adapters.md#launch-ids-and-markers)), which never run unconfirmed. A `UserPromptSubmit` input too large to read whole (64 MiB) is blocked for the same reason.
+- **Daemon unreachable**: when the daemon isn't running, the socket is missing or the daemon doesn't answer, the hook client exits 0 and prints nothing, so the agent behaves as if denrei weren't installed. Two inputs are blocked instead (`decision: "block"`, so nothing reaches the model):
+  - denrei's own commands (`/denrei:on` and friends), whose block reason says the daemon isn't running or didn't answer;
+  - marked prompts of launches ([02-agent-adapters](02-agent-adapters.md#launch-ids-and-markers)), which never run unconfirmed. A `UserPromptSubmit` input too large to read whole (64 MiB) is blocked for the same reason.
 - **One daemon**: the daemon takes `daemon.lock` first and refuses to start when another daemon holds it or answers on the socket. It removes a stale socket, never another kind of file, and on exit it removes only a socket it created.
 
 Because the hook client is a native binary, it starts in a few milliseconds, so hooks of sessions that are not connected cost little.

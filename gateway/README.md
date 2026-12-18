@@ -93,9 +93,27 @@ The gateway signs a provider token (an ES256 JWT with the Key ID and the Team ID
 | Renewals signed by the binding's owner | 6 per token per hour, separate from the above | The Durable Object `BindLimiter` |
 | Child bindings | 60 per parent token per hour | The Durable Object `BindLimiter`, on the parent token's object |
 
-The Durable Object limits are sliding windows; their `Retry-After` is the time until the oldest hit in the window passes. The counters are named by an HMAC of the environment, topic and token, or of the client address, under a key derived from `GATEWAY_KEY`, so they hold no tokens or addresses. An object stores only the times of its recent hits (and, for renewals, a short hash of each one), writes nothing when its own bucket refuses a hit (an unauthenticated bind is counted on the IP's object before the token's, so one the token's refuses has still used IP budget), schedules a cleanup alarm only when none is pending, and deletes everything once its window has passed. A request counts against them only after its checks pass.
+The Durable Object limits are sliding windows; their `Retry-After` is the time until the oldest hit in the window passes.
 
-**The client IP limit.** A request to `/v1/push` can cost the Worker an Ed25519 verification and two P-256 ones before it is refused, and one to `/v1/bind/child` or a renewal an Ed25519 and a P-256 one, so the first thing the Worker does with a `POST` to one of them (after loading its configuration) is count it against its client address, named by the same HMAC as the bind counters. Every request counts, also those a later check or limit refuses. 600 a minute leaves wide headroom for one household. Behind one address there is typically a Mac and a few phones, and ordinary use stays far below 100 a minute: two pushes per internet connection plus resends, at most 4 offers a minute per device, alerts coalesced to at most one per session every 10 s, and Live Activity updates at most every 15 s per activity besides its state changes. The Mac's pushes to each token also stop at 30 a minute (`PUSH_LIMITER`), after which the daemon holds them until `Retry-After`; a Mac sending to 4 phones with 4 tokens each (the app, push-to-start and two Live Activities) stays under 600 even with every token at that limit. The binding counts per Cloudflare location, so the limit is approximate. One client address is held to about 600 requests a minute in each Cloudflare location (a burst can use the minute's budget at once), so it can no longer make the Worker verify signatures at will. A phone on a carrier network that shares one IPv4 address among many subscribers (CGNAT) shares this budget with every denrei user behind it; with IPv6, which those networks usually also give, each phone has its own /64.
+- **Names.** The counters are named by an HMAC of the environment, topic and token, or of the client address, under a key derived from `GATEWAY_KEY`, so they hold no tokens or addresses.
+- **Storage.** An object:
+  - stores only the times of its recent hits (and, for renewals, a short hash of each one);
+  - writes nothing when its own bucket refuses a hit (an unauthenticated bind is counted on the IP's object before the token's, so one the token's refuses has still used IP budget);
+  - schedules a cleanup alarm only when none is pending;
+  - deletes everything once its window has passed.
+- **When a request counts.** A request counts against the Durable Object limits only after its checks pass.
+
+**The client IP limit.** A request to `/v1/push` can cost the Worker an Ed25519 verification and two P-256 ones before it is refused, and one to `/v1/bind/child` or a renewal an Ed25519 and a P-256 one, so the first thing the Worker does with a `POST` to one of them (after loading its configuration) is count it against its client address, named by the same HMAC as the bind counters.
+
+- **What counts.** Every request counts, also those a later check or limit refuses.
+- **Headroom.** 600 a minute leaves wide headroom for one household. Behind one address there is typically a Mac and a few phones, and ordinary use stays far below 100 a minute:
+  - two pushes per internet connection plus resends;
+  - at most 4 offers a minute per device;
+  - alerts coalesced to at most one per session every 10 s;
+  - Live Activity updates at most every 15 s per activity besides its state changes.
+- **Per-token cap.** The Mac's pushes to each token also stop at 30 a minute (`PUSH_LIMITER`), after which the daemon holds them until `Retry-After`. A Mac sending to 4 phones with 4 tokens each (the app, push-to-start and two Live Activities) stays under 600 even with every token at that limit.
+- **Precision.** The binding counts per Cloudflare location, so the limit is approximate. One client address is held to about 600 requests a minute in each Cloudflare location (a burst can use the minute's budget at once), so it can no longer make the Worker verify signatures at will.
+- **Shared addresses.** A phone on a carrier network that shares one IPv4 address among many subscribers (CGNAT) shares this budget with every denrei user behind it. With IPv6, which those networks usually also give, each phone has its own /64.
 
 **What remains.** These limits stop one client, or one /64. Traffic spread over many addresses still reaches the signature checks, up to about 600 requests a minute from each, and the bind counters: each fresh, well-formed token costs a Durable Object write and an APNs request, and pushes a silent challenge to that token. That costs the deployment's quota and the challenged apps nothing visible. If it happens, Cloudflare's WAF rate-limiting rules in front of the `POST` endpoints are the next step.
 

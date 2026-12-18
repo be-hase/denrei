@@ -13,7 +13,10 @@ It talks to the daemon over the local control socket, like the CLI ([01-architec
 
 ## Questions without a modal run loop
 
-The app's questions and messages (opening at login on the first start, installing the command-line tool, choosing where to install it, errors) are ordinary windows whose buttons answer, not `NSAlert.runModal()` ([DenreiMac/Sources/Model/Alerts.swift](DenreiMac/Sources/Model/Alerts.swift)). A modal run loop runs the main run loop in its modal mode until the user answers, and AppKit delivers remote notifications only in the default mode: an open question would hold back the APNs token on the first start, and an internet attempt's offer until after its deadline. Code that shows a question awaits `Alerts.present(_:)`, which returns the button chosen as `runModal()` would; `Alerts.show` shows a message and returns at once.
+The app's questions and messages (opening at login on the first start, installing the command-line tool, choosing where to install it, errors) are ordinary windows whose buttons answer, not `NSAlert.runModal()` ([DenreiMac/Sources/Model/Alerts.swift](DenreiMac/Sources/Model/Alerts.swift)).
+
+- **Why.** A modal run loop runs the main run loop in its modal mode until the user answers, and AppKit delivers remote notifications only in the default mode. An open question would hold back the APNs token on the first start, and an internet attempt's offer until after its deadline.
+- **How.** Code that shows a question awaits `Alerts.present(_:)`, which returns the button chosen as `runModal()` would. `Alerts.show` shows a message and returns at once.
 
 ## Layout
 
@@ -99,7 +102,9 @@ DENREI_DEMO_SCREENS="$PWD/build/screens" "build/dd/Build/Products/Debug/denrei f
 
 The Debug configuration has no push entitlement, so it runs without an Apple Developer team, signed to run locally (`CODE_SIGN_IDENTITY = -`) or not signed at all (`CODE_SIGNING_ALLOWED=NO`). Only push is missing: registration fails, the app tells the daemon it has no token, and only the local path works.
 
-Such a build has no team identifier, so its daemon works as a `cargo` build does: it keeps the host keys as files in the data directory, and checks no code signature on the control socket, so `denrei pair` and any other process of the user can pair. A build signed by a team (below) keeps the keys in the login keychain and takes pairing and its own requests only from the app ([06-security](../docs/spec/06-security.md#control-socket)). A Debug build that Xcode signs carries `get-task-allow`, so a debugger running as the same user can attach to the app; Release builds don't.
+- **No team identifier.** Such a build's daemon works as a `cargo` build does: it keeps the host keys as files in the data directory, and checks no code signature on the control socket, so `denrei pair` and any other process of the user can pair.
+- **Signed by a team** (below). The build keeps the keys in the login keychain and takes pairing and its own requests only from the app ([06-security](../docs/spec/06-security.md#control-socket)).
+- **Debugger.** A Debug build that Xcode signs carries `get-task-allow`, so a debugger running as the same user can attach to the app; Release builds don't.
 
 The app resolves the daemon's paths like the daemon does: `DENREI_HOME` moves everything and `DENREI_CONTROL_SOCK` moves the socket. Both reach the daemon it starts, so a build can be tried without touching the real setup (a socket path must be shorter than 104 bytes):
 
@@ -110,7 +115,8 @@ DENREI_HOME="$(mktemp -d)" "build/dd/Build/Products/Debug/denrei for Mac.app/Con
 
 `-DenreiAskedAboutLoginItem YES` skips the first start's question about opening at login. The app quits on SIGTERM, SIGINT (Ctrl-C) or SIGHUP as from its menu, stopping the daemon.
 
-If a daemon already answers on the socket, for example `denrei daemon` in a terminal, the app uses it and its menu says "Using a daemon started elsewhere". When that daemon goes away, the app starts its own. A daemon the app left running (the app was killed) is stopped and replaced at the next start, even if it no longer answers. The app knows it by the PID and start time it recorded, and checks both again before every signal, so a daemon started through the installed `denrei`, or a process that got the same PID, is never signalled.
+- **A daemon started elsewhere.** If a daemon already answers on the socket, for example `denrei daemon` in a terminal, the app uses it and its menu says "Using a daemon started elsewhere". When that daemon goes away, the app starts its own.
+- **A daemon the app left running** (the app was killed) is stopped and replaced at the next start, even if it no longer answers. The app knows it by the PID and start time it recorded, and checks both again before every signal, so a daemon started through the installed `denrei`, or a process that got the same PID, is never signalled.
 
 ## Signing for push
 
@@ -146,7 +152,12 @@ Once the daemon has bound the APNs token at the gateway, the menu shows "Push: r
 
 ### Release builds
 
-Release builds use APNs production and `DENREI_GATEWAY_URL_PRODUCTION`, and always carry the push entitlement (production). They are signed with Developer ID and a Developer ID provisioning profile that includes push: create the profile for the Mac app's App ID, and name it in `Local.xcconfig` (`PROVISIONING_PROFILE_SPECIFIER[config=Release]`; the example shows the settings). Without that setup a Release build fails at signing; build it with `CODE_SIGNING_ALLOWED=NO` to check that it compiles. A release for others is then notarized (`xcrun notarytool submit`, then `xcrun stapler staple`); `scripts/release.sh` does all of it ([09-setup-and-operations](../docs/spec/09-setup-and-operations.md#releasing)). The build phase signs the bundled `denrei` with the app's identity and the hardened runtime, before the app is signed.
+Release builds use APNs production and `DENREI_GATEWAY_URL_PRODUCTION`, and always carry the push entitlement (production).
+
+- **Signing.** They are signed with Developer ID and a Developer ID provisioning profile that includes push: create the profile for the Mac app's App ID, and name it in `Local.xcconfig` (`PROVISIONING_PROFILE_SPECIFIER[config=Release]`; the example shows the settings).
+- **Without that setup** a Release build fails at signing; build it with `CODE_SIGNING_ALLOWED=NO` to check that it compiles.
+- **Notarization.** A release for others is then notarized (`xcrun notarytool submit`, then `xcrun stapler staple`); `scripts/release.sh` does all of it ([09-setup-and-operations](../docs/spec/09-setup-and-operations.md#releasing)).
+- **The bundled `denrei`.** The build phase signs it with the app's identity and the hardened runtime, before the app is signed.
 
 ## Files
 

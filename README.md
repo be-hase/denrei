@@ -2,7 +2,13 @@
 
 Remote control for Claude Code and Codex from your iPhone. Your iPhone talks to your Mac directly; no server carries your conversations, and notifications are end-to-end encrypted.
 
-> **Status: pre-release. There are no official builds yet.** Everything described here is built: the daemon, the plugins for Claude Code and Codex, the iOS app, denrei for Mac and the push gateway (milestones M1 to M11). Their end-to-end tests run on one machine. Development builds of the apps, signed with a real Apple Developer team, run on a real iPhone and Mac, which pair and connect over the internet through a deployed sandbox gateway with real APNs. Hardening and release (M12) is in progress: the production gateway, the App Store and notarized builds, and wider testing on real devices and networks are still to do ([roadmap](docs/spec/10-roadmap.md)). To use denrei today, build it yourself.
+> **Status: pre-release. There are no official builds yet.**
+>
+> - **Built:** everything described here: the daemon, the plugins for Claude Code and Codex, the iOS app, denrei for Mac and the push gateway (milestones M1 to M11).
+> - **Tested:** their end-to-end tests run on one machine. Development builds of the apps, signed with a real Apple Developer team, run on a real iPhone and Mac, which pair and connect over the internet through a deployed sandbox gateway with real APNs.
+> - **In progress:** hardening and release (M12). The production gateway, the App Store and notarized builds, and wider testing on real devices and networks are still to do ([roadmap](docs/spec/10-roadmap.md)).
+>
+> To use denrei today, build it yourself.
 
 ## What it does
 

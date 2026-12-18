@@ -50,7 +50,13 @@ Apart from aborts, the messages have fixed lengths, so one byte over is enough: 
 | `resend_refuses` | Any channel with up to 3 kept records, any `next` above what was sent | Refused, changing nothing |
 | `resend_copies_*` (13) | Any channel with up to 3 kept records, any `next` up to what was sent: a proof for each number of records and of those below `next`, and three of these again with the queue wrapped around its buffer | It releases once, up to `next`, gives a copy of each record from `next` on, in order, and keeps those |
 
-Three things are bounds here, and the proofs say nothing beyond them. The kept records are few, and 1 to 3 bytes long where real ones have 33 or more: the code only copies, counts and drops them. Their queue (a `VecDeque`) has room for 3 before it grows, and starts at the first place of its buffer or at the third, from which it wraps around; for `resend_copies_*`, the wrapped cases are 2 of 2, 3 of 3 and 2 of 3 records. Larger buffers and other places are up to the standard library to treat alike. The plaintexts have up to 2 bytes when opening, and 0 or 2 when sealing. The sequence numbers and byte counts have no bound but `holds`.
+Three things are bounds here, and the proofs say nothing beyond them.
+
+- **The kept records** are few, and 1 to 3 bytes long where real ones have 33 or more: the code only copies, counts and drops them.
+- **Their queue** (a `VecDeque`) has room for 3 before it grows, and starts at the first place of its buffer or at the third, from which it wraps around; for `resend_copies_*`, the wrapped cases are 2 of 2, 3 of 3 and 2 of 3 records. Larger buffers and other places are up to the standard library to treat alike.
+- **The plaintexts** have up to 2 bytes when opening, and 0 or 2 when sealing.
+
+The sequence numbers and byte counts have no bound but `holds`.
 
 ### Framing, sealed messages, ids and push fields (`local.rs`, `sealed.rs`, `ids.rs`, `push.rs`)
 

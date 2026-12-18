@@ -15,7 +15,10 @@ This document defines what the daemon and its devices say to each other: the rec
 
 The message formats are defined here. The Rust types are in `denrei-proto` (`daemon/crates/denrei-proto/src/lib.rs`; the pairing messages are in `denrei-daemon/src/pairing.rs`), and the Swift types in DenreiKit (`Messages.swift`, `PushMessages.swift`). What both sides must agree on byte for byte is in `protocol/`: the test vectors `protocol/vectors/denrei-1.json` ([Test vectors](#test-vectors)) and the 256 fingerprint words `protocol/fingerprint-words.txt`, one per byte value, from which both sides build the fingerprint words shown during pairing ([06-security](06-security.md#pairing)). `denrei-proto`, DenreiKit and the gateway's tests check their code against the vectors.
 
-Protocol identifier: `denrei/1`. It labels the record AAD and the key derivation; the handshake transcript is labeled `denrei-hs/1` and resumption `denrei-resume/1`. `m1` and `r1` also carry a version byte, `1`. The daemon refuses any other version with an `abort` whose reason names it: "unsupported handshake version 2; update denrei" for `m1`, "unsupported resumption version 2" for `r1`. After the latter the connection stays open for an `m1` ([06-security](06-security.md#channel-resumption)).
+Protocol identifier: `denrei/1`.
+
+- **Labels.** It labels the record AAD and the key derivation; the handshake transcript is labeled `denrei-hs/1` and resumption `denrei-resume/1`.
+- **Version byte.** `m1` and `r1` also carry a version byte, `1`. The daemon refuses any other version with an `abort` whose reason names it: "unsupported handshake version 2; update denrei" for `m1`, "unsupported resumption version 2" for `r1`. After the latter the connection stays open for an `m1` ([06-security](06-security.md#channel-resumption)).
 
 ## Records
 
@@ -293,7 +296,9 @@ An approval request asks a device to allow or deny one tool call. Its fields:
 - the full masked `input`;
 - or, with `session_rules` or for a file edit, the object `{"input": …, "session_rules": …, "base": …}`, holding only those of `session_rules` and `base` that apply.
 
-`base` stands for the state of the files the edit changes as the daemon read them for the diff: their bytes and where they are, links resolved. For a file to be created, it is the nearest directory above it that exists, with its identity. The daemon keeps that state, keyed with a secret of the daemon's run, so the digest tells nothing about the files. Canonical JSON has object keys sorted by their UTF-8 bytes and no whitespace, as `serde_json` writes it. Devices treat the digest as opaque and send it back as it is.
+`base` stands for the state of the files the edit changes as the daemon read them for the diff: their bytes and where they are, links resolved. For a file to be created, it is the nearest directory above it that exists, with its identity. The daemon keeps that state, keyed with a secret of the daemon's run, so the digest tells nothing about the files.
+
+Canonical JSON has object keys sorted by their UTF-8 bytes and no whitespace, as `serde_json` writes it. Devices treat the digest as opaque and send it back as it is.
 
 #### approval.resolved
 
@@ -450,7 +455,11 @@ Devices start agent sessions on the host with these commands. How launches work 
 4. staleness (`stale`);
 5. the limit, `maxLaunched` (`limit`).
 
-Then it records the launch as `starting`, starts the agent and answers `{"ok": true, "data": {"launch": "k3v7q2xa"}}`. A launch id is 8 characters of lowercase base32 (`a`–`z`, `2`–`7`). The answer doesn't wait for the agent: what happens next arrives as `launch.updated` events. On the channel the command came on, the launch's first `launch.updated` (`starting`) comes before the answer, as events a command causes always come before its result. A retry with the same `command_id` returns the same answer and starts nothing.
+Then it records the launch as `starting`, starts the agent and answers `{"ok": true, "data": {"launch": "k3v7q2xa"}}`. A launch id is 8 characters of lowercase base32 (`a`–`z`, `2`–`7`).
+
+- The answer doesn't wait for the agent: what happens next arrives as `launch.updated` events.
+- On the channel the command came on, the launch's first `launch.updated` (`starting`) comes before the answer, as events a command causes always come before its result.
+- A retry with the same `command_id` returns the same answer and starts nothing.
 
 A launch's `state`:
 
@@ -546,7 +555,12 @@ These two commands keep the daemon's list of a device's Live Activities and thei
 | `address` | A push address ([04-transport](04-transport.md#push-addresses)) whose owner is the device's signing key and whose sender is the host signing key, with `purpose` `peer`, a binding with `app` `ios-liveactivity`, and not expired (`bad_request` otherwise). Its slot is `liveactivity:<activity>` |
 | `ref` | For an activity the daemon started ([08-notifications](08-notifications.md#attributes)): the `id` of the reference in its attributes, which the app opened |
 
-**Generations.** An address with a `gen` lower than the one the daemon holds for the slot changes nothing, and is acknowledged like the one it holds. An equal one is acknowledged again. The result's `data` is `{"activity", "gen"}`: the generation the daemon holds for the slot. Sent as a sealed message, the command is also acknowledged with `address.ack` for the slot, as a quiet push. Until it has an acknowledgement for that activity and generation, the app sends it again with the same `command_id` for up to 90 s, and after that with a new generation and a new `command_id`.
+**Generations.**
+
+- An address with a `gen` lower than the one the daemon holds for the slot changes nothing, and is acknowledged like the one it holds. An equal one is acknowledged again.
+- The result's `data` is `{"activity", "gen"}`: the generation the daemon holds for the slot.
+- Sent as a sealed message, the command is also acknowledged with `address.ack` for the slot, as a quiet push.
+- Until it has an acknowledgement for that activity and generation, the app sends it again with the same `command_id` for up to 90 s, and after that with a new generation and a new `command_id`.
 
 **References.** The daemon keeps a reference for an hour after it made it. A reference is taken by the first activity whose token comes with it, which may send it again. A reference the daemon doesn't hold for this device and session, or that another activity took, is `bad_ref`, and the app then ends the activity.
 
@@ -574,7 +588,12 @@ Notification actions and Live Activity buttons often can't wait for a channel. T
 
 **Enrollment.** Every sealed message a paired device sends carries `enrollment`: the integer from `paired` or `welcome`. That covers commands and signaling alike, but not `pair.offer`, which comes before the enrollment exists. The daemon drops a sealed message whose `enrollment` is missing or isn't the one it holds for the device, without an answer. So a message sealed for an enrollment that was revoked can't act on a later one made with the same signing key ([06-security](06-security.md#sealed-messages)).
 
-**Handling.** The daemon handles a sealed command like a channel command. The same `command_id` de-duplication (`commands_seen`) covers both, so a command that arrives once as a push and again from the outbox runs once. Its result is stored for the device and sent as a `result` on a channel: right after `caught_up` on a new one, or when a channel whose transport was lost is resumed. The daemon forgets it once the device has acknowledged the record that carried it, or after 7 days; a result a channel loses goes to the next channel. For approvals, the daemon also replaces the notification ([08-notifications](08-notifications.md#actions)). Until the device sees the result, the command stays in its outbox as unconfirmed.
+**Handling.** The daemon handles a sealed command like a channel command.
+
+- **De-duplication.** The same `command_id` de-duplication (`commands_seen`) covers both, so a command that arrives once as a push and again from the outbox runs once.
+- **Result.** Its result is stored for the device and sent as a `result` on a channel: right after `caught_up` on a new one, or when a channel whose transport was lost is resumed. The daemon forgets it once the device has acknowledged the record that carried it, or after 7 days; a result a channel loses goes to the next channel.
+- **Notification.** For approvals, the daemon also replaces the notification ([08-notifications](08-notifications.md#actions)).
+- **Outbox.** Until the device sees the result, the command stays in its outbox as unconfirmed.
 
 **Allowed commands.**
 

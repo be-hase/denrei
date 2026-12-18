@@ -39,7 +39,12 @@ func handle(_ json: Data) throws {
 }
 ```
 
-This is the local path alone. Both calls look for the Mac on the local network (the pairing tag, or the host's discovery tags) and try each candidate in turn: discovery is only a hint, and the pinned host key decides. A device connection counts once an authenticated welcome arrives; when no tag answers, the host's last address is tried (the daemon keeps its port). Both also take an explicit address (`at: NWEndpoint(hostPort: "127.0.0.1:7400")`). `Pairing.start` takes an `InternetPath` as well. It turns to it only when the link has a pairing address and `push` holds the device's `ios` address (where the Mac's answer goes), once a local candidate fails or the pairing tag hasn't shown up within `internetAfter` (2 seconds by default).
+This is the local path alone.
+
+- **Finding the Mac.** Both calls look for the Mac on the local network (the pairing tag, or the host's discovery tags) and try each candidate in turn: discovery is only a hint, and the pinned host key decides. When no tag answers, the host's last address is tried (the daemon keeps its port).
+- **Connecting.** A device connection counts once an authenticated welcome arrives.
+- **An explicit address.** Both also take an explicit address (`at: NWEndpoint(hostPort: "127.0.0.1:7400")`).
+- **The internet path.** `Pairing.start` takes an `InternetPath` as well. It turns to it only when the link has a pairing address and `push` holds the device's `ios` address (where the Mac's answer goes), once a local candidate fails or the pairing tag hasn't shown up within `internetAfter` (2 seconds by default).
 
 ## denrei-swift-dev
 
