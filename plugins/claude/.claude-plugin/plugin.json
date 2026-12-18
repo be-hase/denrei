@@ -6,5 +6,6 @@
     "name": "be-hase"
   },
   "homepage": "https://github.com/be-hase/denrei",
-  "repository": "https://github.com/be-hase/denrei"
+  "repository": "https://github.com/be-hase/denrei",
+  "license": "MIT OR Apache-2.0"
 }

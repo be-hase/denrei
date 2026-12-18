@@ -4,6 +4,7 @@ description = "denrei: remote control for Claude Code and Codex sessions from yo
 version.workspace = true
 edition.workspace = true
 repository.workspace = true
+license.workspace = true
 rust-version.workspace = true
 
 [[bin]]

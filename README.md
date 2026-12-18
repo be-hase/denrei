@@ -60,3 +60,9 @@ The plugin can also be installed from this repository's marketplace: `claude plu
 | [ios/](ios/) | iOS app (`Denrei`) with its extensions, and the protocol package `DenreiKit` |
 | [protocol/](protocol/) | Cross-language test vectors and the fingerprint word list |
 | [docs/model/](docs/model/) | Formal models: the session lifecycle and the record layer (Quint), the cryptographic protocol (ProVerif) |
+
+## License
+
+denrei is licensed under either of the [Apache License, Version 2.0](LICENSE-APACHE) or the [MIT License](LICENSE-MIT), at your option. The code in `daemon/vendor/` keeps the license of its own project, given in its directory.
+
+Unless you explicitly state otherwise, any contribution you intentionally submit for inclusion in denrei, as defined in the Apache-2.0 license, is dual licensed as above, without any additional terms or conditions.
