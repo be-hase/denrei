@@ -9,14 +9,28 @@ The official builds use the project's gateway. A self-built app has its own bund
 | Endpoint | Does |
 | --- | --- |
 | `POST /v1/bind` | `{"token", "app", "owner"}`, optionally with `renew`. Pushes a challenge to the token as a quiet background push with `apns-expiration: 0` and answers `202 {"ok": true}`. Only `ios` and `mac` tokens can receive a challenge |
-| `POST /v1/bind/confirm` | `{"token", "app", "owner", "t", "c", "sig"}`. Checks the challenge and the owner's signature and answers `200 {"binding": {...}}`, signed with `GATEWAY_KEY` |
+| `POST /v1/bind/confirm` | `{"token", "app", "owner", "t", "c", "sig"}`. Checks the challenge and the owner's signature and answers `200 {"binding": {...}}`, signed with `GATEWAY_KEY` and valid for 400 days |
 | `POST /v1/bind/child` | `{"token", "app", "parent", "t", "sig"}`. A binding for a Live Activity token (`ios-liveactivity`, `ios-start`), which can't receive a challenge: `parent` is the app's own `ios` binding, and `sig` its owner's signature. Answers `200 {"binding": {...}}` for the same owner, expiring no later than the parent. Nothing is sent to the token |
 | `POST /v1/push` | `{"address", "request"}`. Checks the binding, the address and the request, builds the APNs request for the kind and sends it |
-| `GET /v1/healthz` | Answers `ok` |
+| `GET /v1/healthz` | Answers `ok` (also to `HEAD`) |
 
-Responses: `200`/`202` with `{"ok": true}`; `400` malformed; `403` a signature, an expiry or a combination doesn't check out, or a renewal was already used; `410 {"error": "Unregistered"}` when APNs reports the token as gone (a `410`, or a `400` with `BadDeviceToken`); `413` a request body over 8 KiB or an APNs payload over 4096 bytes; `429` with `Retry-After`; `502` when APNs fails otherwise. Error bodies are `{"error": "<reason>"}`.
+The request bodies and the signed objects are defined in [04-transport](../docs/spec/04-transport.md#bindings) ([requests](../docs/spec/04-transport.md#requests), [canonical forms](../docs/spec/04-transport.md#canonical-forms)).
 
-An unauthenticated `/v1/bind` answers `202` whatever APNs says about the token (`Unregistered`, `BadDeviceToken`, `DeviceTokenNotForTopic`), so it can't be used to learn whether a token is valid; the reason goes to the logs. Any other answer is about the gateway, not the token, and gives `502`: no answer, a `5xx`, a `403` refusing the gateway's authentication, or a `429` `TooManyProviderTokenUpdates`. A renewal, which only the binding's owner can send, gets APNs's real answer.
+| Status | When |
+| --- | --- |
+| `200`, `202` | Done, with the bodies above |
+| `400` | Malformed: not JSON, a field missing or of the wrong type, a `collapse` that isn't 1 to 64 printable ASCII bytes |
+| `403` | A signature, an expiry or a combination doesn't check out, or a renewal was already used |
+| `404`, `405` | Another path, or another method than `POST` (`GET` or `HEAD` for `/v1/healthz`) |
+| `410 {"error": "Unregistered"}` | APNs reports the token as gone: a `410`, or a `400` with `BadDeviceToken` |
+| `413` | A request body over 8 KiB, or an APNs payload over 4096 bytes |
+| `429` | A rate limit ([below](#rate-limits)), with `Retry-After` in seconds |
+| `500` | `misconfigured` (a secret or variable missing, or `APNS_ENVIRONMENT` neither `sandbox` nor `production`), or `internal` |
+| `502` | APNs failed otherwise. For `/v1/push` and renewals the body also has APNs's `reason`; for an unauthenticated bind it doesn't (below) |
+
+Error bodies are `{"error": "<reason>"}`.
+
+An unauthenticated `/v1/bind` answers `202` whatever APNs says about the token (`410 Unregistered`, `400 BadDeviceToken` or `DeviceTokenNotForTopic`, `429 TooManyRequests`), so it can't be used to learn whether a token is valid; the reason goes to the logs. Any other answer is about the gateway, not the token, and gives `502`: no answer, a `5xx`, a `403` refusing the gateway's authentication, or a `429` `TooManyProviderTokenUpdates`. A renewal, which only the binding's owner can send, gets APNs's real answer.
 
 ### Bind challenges
 
@@ -24,7 +38,7 @@ A challenge goes out with `apns-expiration: 0`: APNs delivers it now or never, a
 
 ### Checks
 
-`/v1/push` checks, in this order: the binding's signature and that it is valid for this deployment (environment, topic, not expired); the address's signature against the binding's owner, and its expiry; the request's signature against the address's `sender`; the request's `address_sig`; the request's expiry (not past, at most 600 s ahead); and that the binding's `app`, the address's `purpose` and the request's `kind` fit together:
+`/v1/push` checks, in this order: the binding's signature and that it is valid for this deployment (environment, topic, not expired); the address's signature against the binding's owner, and its expiry; the request's signature against the address's `sender`; the request's `address_sig`; the request's expiry (after the gateway's current time, and at most 600 s ahead, with the clock tolerance below); and that the binding's `app`, the address's `purpose` and the request's `kind` fit together:
 
 | Binding `app` | Kinds |
 | --- | --- |
@@ -45,7 +59,7 @@ Times that should have just passed (a challenge's `t`, a renewal's or a child bi
 
 ### APNs requests
 
-The payload builders are pure functions in [src/payloads.ts](src/payloads.ts); [test/payloads.test.ts](test/payloads.test.ts) fixes the exact payload of each kind. `sealed` and `alert` carry `"denrei": {"v": 1, "f": from, "s": payload}`, and their visible texts are fixed by the gateway.
+The APNs request of each kind (push type, priority, fixed texts) is specified in [04-transport](../docs/spec/04-transport.md#requests). The payload builders are pure functions in [src/payloads.ts](src/payloads.ts); [test/payloads.test.ts](test/payloads.test.ts) fixes the exact payload of each kind. `sealed` and `alert` carry `"denrei": {"v": 1, "f": from, "s": payload}`, and their visible texts are fixed by the gateway: the title "denrei", and "A device is connecting" (urgent `sealed` to the Mac app), "Your Mac answered" (urgent `sealed` to the iOS app) or "New activity" (`alert`). A bind challenge is a `background` push, priority 5, with `"denrei": {"v": 1, "bind": {"c", "t"}}`. The request's `id` becomes the `apns-id` (as a UUID) and its `collapse` the `apns-collapse-id`.
 
 For `liveactivity`, the request's `payload` is an object whose fields the gateway copies into `aps`:
 
@@ -72,19 +86,19 @@ The gateway signs a provider token (an ES256 JWT with the Key ID and the Team ID
 
 | What | Limit | Where |
 | --- | --- | --- |
-| Pushes | 30 per minute per token | The Workers rate-limit binding `PUSH_LIMITER`. It counts per Cloudflare location, so the limit is approximate |
+| Pushes | 30 per minute per token | The Workers rate-limit binding `PUSH_LIMITER`. It counts per Cloudflare location, so the limit is approximate. `Retry-After` is 60 |
 | Unauthenticated binds, first | 5 per minute per client IP (`CF-Connecting-IP`; for IPv6, its /64) | The rate-limit binding `BIND_IP_LIMITER`, before any Durable Object is reached |
 | Unauthenticated challenges | 20 per client IP and 3 per token per hour | The Durable Object `BindLimiter`, in one call from the Worker: the IP's object counts its budget and, if it has some left, asks the token's |
 | Renewals signed by the binding's owner | 6 per token per hour, separate from the above | The Durable Object `BindLimiter` |
 | Child bindings | 60 per parent token per hour | The Durable Object `BindLimiter`, on the parent token's object |
 
-The counters are named by an HMAC of the environment, topic and token, or of the client address, under a key derived from `GATEWAY_KEY`, so they hold no tokens or addresses. An object stores only the times of its recent hits (and, for renewals, a short hash of each one), writes nothing for a refused request, schedules a cleanup alarm only when none is pending, and deletes everything once its window has passed. A request counts only after its checks pass.
+The Durable Object limits are sliding windows; their `Retry-After` is the time until the oldest hit in the window passes. The counters are named by an HMAC of the environment, topic and token, or of the client address, under a key derived from `GATEWAY_KEY`, so they hold no tokens or addresses. An object stores only the times of its recent hits (and, for renewals, a short hash of each one), writes nothing when its own bucket refuses a hit (an unauthenticated bind is counted on the IP's object before the token's, so one the token's refuses has still used IP budget), schedules a cleanup alarm only when none is pending, and deletes everything once its window has passed. A request counts only after its checks pass.
 
 **What remains.** These limits stop one client, or one /64. Traffic spread over many addresses still reaches the counters: each fresh, well-formed token costs a Durable Object write and an APNs request, and pushes a silent challenge to that token. That costs the deployment's quota and the challenged apps nothing visible. If it happens, Cloudflare's WAF rate-limiting rules in front of `/v1/bind` are the next step.
 
 ### Logs
 
-One JSON line per request, with the path, the status, the reason of a refusal, and for pushes the request `id` and `kind` and the APNs status and reason. Never tokens, keys or payloads.
+One JSON line per request to a `POST` endpoint (health checks and unknown paths or methods aren't logged), with the path, the status, the reason of a refusal, whether a bind is a renewal, for pushes the request `id` and `kind`, and, when APNs refused, its status and reason. Never tokens, keys or payloads. Whether Cloudflare keeps these lines depends on the mode ([below](#modes)).
 
 ## Configuration
 
@@ -101,7 +115,26 @@ One JSON line per request, with the path, the status, the reason of a refusal, a
 | `BIND_IP_LIMITER` | Binding | Rate limit, 5 per 60 s |
 | `BindLimiter` | Export | Durable Object with SQLite storage (so it works on the free plan), reached through `ctx.exports` |
 
-All of them are declared in [cloudflare.config.ts](cloudflare.config.ts), the configuration of the `cf` CLI. Each mode's values are in [modes.ts](modes.ts): the bundle IDs (`topicIos`, `topicMac`), which for `sandbox` and `production` are the official apps' (a self-built app puts its own there), and the rate-limit `namespace` IDs, any integers unique among your account's rate limiters. One deployment serves one APNs environment, so the file has two modes, each a Worker of its own: `sandbox` (`denrei-gateway-sandbox`), for development builds, and `production` (`denrei-gateway-production`), for release builds. The modes `test` (the tests) and `development` (`cf dev`) get a local Worker on the sandbox. The modes are listed in [modes.ts](modes.ts), and the config refuses any other mode, so a misspelled one fails instead of picking a Worker. Always pass `--mode`: `cf build` and `cf deploy` without it use Vite's default mode, `production`, which the config can't tell from an explicit one. The package scripts always pass it. [src/config.ts](src/config.ts) has the `Env` the Worker reads, and the type check fails if it differs from what the config declares ([test/config-types.ts](test/config-types.ts)).
+All of them are declared in [cloudflare.config.ts](cloudflare.config.ts), the configuration of the `cf` CLI. [src/config.ts](src/config.ts) has the `Env` the Worker reads, and the type check fails if it differs from what the config declares ([test/config-types.ts](test/config-types.ts)). A missing secret or variable makes every request but `/v1/healthz` fail with `500 misconfigured`, and the log names what is missing.
+
+### Modes
+
+One deployment serves one APNs environment, so each mode of the config is a Worker of its own. The values of each mode are in [modes.ts](modes.ts):
+
+| Mode | Worker | APNs | Used for |
+| --- | --- | --- | --- |
+| `sandbox` | `denrei-gateway-sandbox` | sandbox | Development builds (Debug) |
+| `production` | `denrei-gateway-production` | production | Release builds |
+| `test` | `denrei-gateway-dev`, local | sandbox | `npm test` |
+| `development` | `denrei-gateway-dev`, local | sandbox | `npm run dev` (`cf dev`) and [scripts/local-worker.mjs](scripts/local-worker.mjs) |
+
+For each mode, modes.ts holds:
+
+- `topicIos` and `topicMac`, the bundle IDs of the iOS app and the Mac app, which are the APNs topics. For `sandbox` and `production` they are the official apps' (`io.github.be-hase.denrei` and `io.github.be-hase.denrei.mac`); a self-built app puts its own there. The local modes use `com.example.denrei` and send nothing to APNs.
+- `pushNamespace` and `bindNamespace`, the IDs of the two rate limiters: any integers unique among your account's rate limiters.
+- `logs`: whether Workers Logs keep the Worker's logs. On for `sandbox`; off for `production`, which keeps no request logs ([09-setup-and-operations](../docs/spec/09-setup-and-operations.md#privacy)).
+
+The config refuses any other mode, so a misspelled one fails instead of picking a Worker. Always pass `--mode`, to every `cf` command here, `cf auth login` included: the CLI loads the config, which needs a mode. `cf build` and `cf deploy` without one would use Vite's default mode, `production`, which the config can't tell from an explicit one. The package scripts always pass it.
 
 Each mode needs its own secrets.
 
@@ -109,7 +142,7 @@ Each mode needs its own secrets.
 
 ## Deploy
 
-Requires Node.js (the `cf` CLI needs 22.23, 24.22 or 26.12 or later) and a Cloudflare account. Everything runs through the project's own `cf`, from `npm ci`.
+Requires a Cloudflare account and Node.js 22.23 or a later 22.x, 24.22 or a later 24.x, or 26.12 or a later 26.x (the `cf` CLI's requirement; `mise install` at the repository root provides Node.js 26). Everything runs through the project's own `cf`, from `npm ci`.
 
 ```sh
 cd gateway
@@ -118,15 +151,24 @@ npm test
 npx cf auth login --mode sandbox   # every cf command here needs a mode
 # Your bundle IDs, if not the official apps', are topicIos and topicMac in modes.ts.
 # The secrets, as a file that git ignores. --new-gateway-key makes the GATEWAY_KEY, for a new gateway only.
-npm run secrets -- sandbox --p8 ~/secure/AuthKey_XXXXXXXXXX.p8 --key-id XXXXXXXXXX --team-id XXXXXXXXXX --new-gateway-key
+npm run secrets -- sandbox --p8 ~/secure/AuthKey_ABCDE12345.p8 --key-id ABCDE12345 --team-id ABCDE12345 --new-gateway-key
 # Back up secrets.sandbox.json now.
 npx cf deploy --mode sandbox --secrets-file secrets.sandbox.json
 curl https://denrei-gateway-sandbox.<your-subdomain>.workers.dev/v1/healthz   # ok
 ```
 
-`npm run secrets` writes `secrets.<mode>.json` with mode `0600` (through a temporary file, renamed over the old one). To change the APNs values later, run it again without `--new-gateway-key`: it keeps the file's `GATEWAY_KEY`. It never makes a key on its own. Without a secrets file, or with one that has no `GATEWAY_KEY`, it stops unless you pass `--new-gateway-key`, because a new key would make every app bind again. If you've lost the file of a running gateway, restore it from your backup; there's no way to read the key back from Cloudflare. With `--new-gateway-key` it refuses to replace a key that is already in the file. It never prints the file's contents.
+A Worker on a `workers.dev` subdomain that is new can take a few minutes before its TLS certificate works: until then, `curl` and the apps fail with a TLS error. Wait, and try again.
 
-For release builds, repeat with `production` for `sandbox`. Pass `--secrets-file` on the first deploy and whenever the secrets change; later deploys keep them (`npm run deploy:sandbox`, `npm run deploy:production`). Then put the gateway's URL in your builds' `Local.xcconfig` files. `npx cf observability tail --worker denrei-gateway-sandbox` follows its logs. The production gateway has no Workers Logs (`logs` in `modes.ts`): use the dashboard's live view, which keeps nothing.
+`npm run secrets -- <sandbox|production> --p8 <file> --key-id <id> --team-id <id> [--new-gateway-key]` writes `secrets.<mode>.json` (JSON with `APNS_KEY_P8`, `APNS_KEY_ID`, `APNS_TEAM_ID` and `GATEWAY_KEY`) with mode `0600`, through a temporary file renamed over the old one. It never prints the file's contents. For `GATEWAY_KEY`:
+
+- To change the APNs values later, run it again without `--new-gateway-key`: it keeps the file's `GATEWAY_KEY`.
+- It never makes a key on its own. Without a secrets file, or with one that has no `GATEWAY_KEY`, it stops unless you pass `--new-gateway-key`, because a new key would make every app bind again.
+- With `--new-gateway-key`, it refuses to replace a key that is already in the file.
+- If you've lost the file of a running gateway, restore it from your backup; there's no way to read the key back from Cloudflare.
+
+For release builds, repeat with `production` for `sandbox`. Pass `--secrets-file` on the first deploy and whenever the secrets change; later deploys keep them (`npm run deploy:sandbox`, `npm run deploy:production`). Then put the gateway's URL in your builds' `Local.xcconfig` files (`DENREI_GATEWAY_URL_SANDBOX` and `DENREI_GATEWAY_URL_PRODUCTION`; see [mac/README.md](../mac/README.md#signing-for-push) and [09-setup-and-operations](../docs/spec/09-setup-and-operations.md#building-it-yourself)).
+
+`npx cf observability tail --worker denrei-gateway-sandbox --mode sandbox` follows the sandbox gateway's logs. The production gateway has no Workers Logs: use the dashboard's live view, which keeps nothing.
 
 `npm run --silent gen-key` prints a new `GATEWAY_KEY` on its own, for a secrets file you write yourself (JSON or `.env` format, with only these four keys).
 

@@ -1,6 +1,6 @@
 # Japanese terms
 
-The iOS app and the Mac app are in English (the source) and Japanese. These are the words their Japanese uses, so that the same thing has the same name everywhere. The translations are in the `.xcstrings` catalogs of each target, of DenreiKit and of DenreiControl.
+The iOS app and the Mac app are in English (the source) and Japanese. These are the words their Japanese uses, so that the same thing has the same name everywhere. The translations are in the `.xcstrings` catalogs of each target (`Localizable.xcstrings`, and `InfoPlist.xcstrings` for the apps' Info.plist texts), of DenreiKit and of DenreiControl. `LocalizationTests` in DenreiKit checks that one English text has one Japanese text across all of them ([07-ios-app](../docs/spec/07-ios-app.md#accessibility-and-localization)).
 
 | English | Japanese | Notes |
 | --- | --- | --- |
@@ -12,14 +12,14 @@ The iOS app and the Mac app are in English (the source) and Japanese. These are 
 | Allow for this session | このセッションで許可 | |
 | Host | Mac | The app never says "host" |
 | Pair, pairing | ペアリング | Button: ペアリング |
-| Forget (a Mac), revoke (a device) | 登録解除 | |
+| Forget (a Mac), revoke (a device) | 登録解除 | Forget on the iPhone, Revoke on the Mac |
 | Remove (an image) | 削除 | |
 | Discard | 破棄 | |
 | Queue | キューに追加 | A button. Queued: キューで待機中 |
 | Stop, interrupt (a turn) | 停止 | |
-| End (a session) | 終了 | Its agent stops too |
+| End (a session) | 終了 | Its agent stops too. The state Closed: 終了済み |
 | Launch | 起動 | |
-| Connect, disconnect (a session) | 接続、接続解除 | |
+| Connect, disconnect (a session) | 接続、接続解除 | The state Disconnected: 接続解除済み |
 | Remote control | リモートコントロール | |
 | Instruction | 指示 | What the user sends to an agent |
 | Prompt | 指示 | The first instruction of a launched session |
@@ -27,6 +27,7 @@ The iOS app and the Mac app are in English (the source) and Japanese. These are 
 | Dictation | 音声入力 | |
 | Directory | ディレクトリ | Not フォルダ, but in the Mac's file dialogs, which say フォルダ |
 | Model (of a device) | 機種 | |
+| This device | このデバイス | Where an instruction came from: any paired device, not only the one showing it |
 | Daemon | デーモン | |
 | rc on | rc on | As typed; its sentence form is リモートコントロール |
 | Push (its state on the Mac) | プッシュ通知 | |

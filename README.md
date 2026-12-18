@@ -2,7 +2,7 @@
 
 Remote control for Claude Code and Codex from your iPhone. Your iPhone talks to your Mac directly; no server carries your conversations, and notifications are end-to-end encrypted.
 
-> **Status: pre-release.** Milestones M1 to M11 are built and tested end to end on one machine: the daemon, the hook clients and plugins for Claude Code and Codex, the iOS app, denrei for Mac and the push gateway. The app pairs and connects over the local path (Bonjour and TCP) and over the internet (WebRTC with STUN), and moves between them without losing its channel. It answers approvals from the lock screen, launches new sessions, sends images and voice, and shows Live Activities. M12 (hardening and release) has its model, crypto review, fuzzing, channel resumption and port mapping in place. Development builds are signed and run on a real iPhone, which pairs with the Mac over the internet through a deployed sandbox gateway. There are no official builds yet: the release still needs the production gateway, the App Store and notarized builds, and wider testing on real devices and networks. The design is in [docs/spec/](docs/spec/), the plan in [docs/spec/10-roadmap.md](docs/spec/10-roadmap.md).
+> **Status: pre-release. There are no official builds yet.** Everything described here is built: the daemon, the plugins for Claude Code and Codex, the iOS app, denrei for Mac and the push gateway (milestones M1 to M11). Their end-to-end tests run on one machine. Development builds of the apps, signed with a real Apple Developer team, run on a real iPhone and Mac, which pair and connect over the internet through a deployed sandbox gateway with real APNs. Hardening and release (M12) is in progress: the production gateway, the App Store and notarized builds, and wider testing on real devices and networks are still to do ([roadmap](docs/spec/10-roadmap.md)). To use denrei today, build it yourself.
 
 ## What it does
 
@@ -16,50 +16,81 @@ You start a Claude Code or Codex session in your terminal or desktop app as usua
 
 Back at your desk, press Esc in the terminal to leave the wait and type as usual; the session continues there.
 
-## Background
+## Why
 
-Claude Code and Codex both have official remote control features. Some environments can't use them: an organization may turn them off, or they may not be offered for the way you sign in. denrei keeps the conversation between your own devices:
+Claude Code and Codex both have official remote control features. Some environments can't use them: an organization may turn them off, or they may not be offered for the way you sign in. denrei keeps the conversation between your own devices, and needs no account of its own.
 
-- denrei for Mac, a menu bar app that runs a small daemon (Rust)
-- The denrei iOS app
-- A direct connection between them: on the same network (your iPhone's Personal Hotspot or a shared Wi-Fi), or over the internet with WebRTC when the networks allow it
+## How it fits together
 
-There is no relay. The only server involved is a small push gateway that sends notifications and helps the two sides find each other over the internet. It sees no content: notifications are end-to-end encrypted (Live Activities show only a minimal status), and the conversation itself never goes through it. When a network blocks direct connections, denrei doesn't fall back to a server; join your Mac to your iPhone's Personal Hotspot instead.
+| Piece | What it does |
+| --- | --- |
+| Plugins for Claude Code and Codex | Register hooks that call the local daemon. `/denrei:on` (Claude Code) or `$denrei:on` (Codex) turns remote control on for a session |
+| The daemon (`denrei`, Rust) | Holds the agent's `Stop` hook while it waits for your phone, and returns your next instruction as the hook's result. Holds the permission hooks, and returns your answer to an approval. Keeps each session's event log for the phone |
+| denrei for Mac | A menu bar app that runs the daemon, receives its pushes, and shows pairing and status |
+| The denrei iOS app | Pairs with the Mac by QR code, and shows the sessions, approvals and notifications |
+| The push gateway | A small Cloudflare Worker that holds the APNs key. It forwards notifications and the pushes that let the two sides find each other over the internet |
 
-## How it works
+The daemon and the app talk over an end-to-end encrypted channel, directly: over TCP on the same network (your iPhone's Personal Hotspot or a shared Wi-Fi), or over a WebRTC data channel across the internet when the networks allow it, set up through push notifications. denrei doesn't run the agents itself; it hooks into the sessions you already run.
 
-denrei doesn't run the agents itself. It hooks into the sessions you already run, through Claude Code and Codex plugins that register hooks. The hooks call the local daemon. While the daemon waits for your phone, it holds the agent's `Stop` hook, to return an instruction from the phone as the hook's result, and its permission hooks, to return your answer to an approval. The daemon and the app talk over an end-to-end encrypted channel, directly: over TCP on the same network, or over a WebRTC data channel set up through push notifications. See [docs/spec/00-overview.md](docs/spec/00-overview.md).
+There is no relay. The conversation never goes through the gateway, and notifications and connection setup are end-to-end encrypted. Live Activity updates are the exception: they are plaintext, so the gateway can read their short status (the session's state and label, and at the Standard detail level its directory name and the tool running). When a network blocks direct connections, denrei doesn't fall back to a server; join your Mac to your iPhone's Personal Hotspot instead. The design is in [docs/spec/](docs/spec/00-overview.md).
 
-## Trying the host core
+## Trying it
 
-Requires Rust (see `mise.toml`) and Claude Code.
+### The host side, in a terminal
+
+Requires Rust (see `mise.toml`) and Claude Code. `denrei dev-client` stands in for the phone, so no Apple or Cloudflare account is needed.
 
 ```sh
-cd daemon && cargo build --release && cd ..
-export PATH="$PWD/daemon/target/release:$PATH"
+(cd daemon && cargo build --release)
 
-denrei daemon                                # terminal 1
-denrei dev-client                            # terminal 2: stands in for the phone
-claude --plugin-dir plugins/claude           # terminal 3, then type /denrei:on
+# Then, each in its own terminal at the repository root:
+daemon/target/release/denrei daemon                    # terminal 1
+daemon/target/release/denrei dev-client                # terminal 2: stands in for the phone
+DENREI_BIN="$PWD/daemon/target/release/denrei" claude --plugin-dir plugins/claude   # terminal 3, then type /denrei:on
 ```
 
-After `/denrei:on`, the session waits for instructions from `denrei dev-client`. Type an instruction there, answer approvals with `/allow` or `/deny`, stop a turn with `/stop`, and disconnect with `/off`. At the PC, press Esc to leave the wait and type as usual. `denrei status` shows the daemon's state and its sessions; `denrei doctor` checks the installation.
+`DENREI_BIN` makes the plugin's hooks use this build, even when another `denrei` is installed ([02-agent-adapters](docs/spec/02-agent-adapters.md#plugins-and-the-hook-launcher)).
 
-The plugin can also be installed from this repository's marketplace: `claude plugin marketplace add be-hase/denrei`, then `claude plugin install denrei@denrei`.
+After `/denrei:on`, the session waits for instructions from `denrei dev-client`. Type an instruction there, answer approvals with `/allow` or `/deny`, stop a turn with `/stop`, and disconnect with `/off`; `/help` lists the rest. At the PC, press Esc to leave the wait and type as usual. `daemon/target/release/denrei status` shows the daemon's state and its sessions; `daemon/target/release/denrei doctor` checks the installation.
+
+### On your own iPhone and Mac
+
+You need an Apple Developer Program membership and a Cloudflare account. [docs/spec/09-setup-and-operations.md](docs/spec/09-setup-and-operations.md#building-it-yourself) walks through it:
+
+1. Choose bundle IDs and create an APNs key.
+2. Deploy your own push gateway with Cloudflare's `cf` CLI.
+3. Put your team, bundle IDs and gateway URLs in `ios/Config/Local.xcconfig` and `mac/Config/Local.xcconfig`.
+4. Build and install denrei for Mac and the iOS app with `xcodebuild` and automatic signing.
+5. Install the plugins, and pair the iPhone with the Mac.
+
+### Installing the plugins
+
+From this repository's marketplace:
+
+```sh
+claude plugin marketplace add be-hase/denrei
+claude plugin install denrei@denrei
+
+codex plugin marketplace add be-hase/denrei
+codex plugin add denrei@denrei        # then trust its hooks: at the next TUI start, or with /hooks
+```
+
+From a clone, give its path instead (`claude plugin marketplace add ~/src/denrei`, `codex plugin marketplace add ~/src/denrei`), or load the Claude Code plugin for one session with `claude --plugin-dir plugins/claude`. The plugins run the `denrei` binary inside denrei for Mac, or one in `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, `~/.cargo/bin` or on `PATH`.
 
 ## Repository map
 
 | Path | Contents |
 | --- | --- |
-| [docs/spec/](docs/spec/) | Design specification |
-| [docs/adr/](docs/adr/) | Architecture decision records |
-| [daemon/](daemon/) | Rust workspace: the `denrei` binary (daemon, hook client, CLI) and the protocol crate |
-| [plugins/claude/](plugins/claude/), [plugins/codex/](plugins/codex/) | Claude Code and Codex plugins (hooks, `/denrei:on`, `$denrei:on`) |
-| [gateway/](gateway/) | Push gateway (Cloudflare Worker, deployed with the `cf` CLI) |
-| [mac/](mac/) | denrei for Mac: the menu bar app that bundles and runs the daemon |
-| [ios/](ios/) | iOS app (`Denrei`) with its extensions, and the protocol package `DenreiKit` |
+| [docs/spec/](docs/spec/00-overview.md) | Design specification |
+| [docs/adr/](docs/adr/README.md) | Architecture decision records |
+| [docs/model/](docs/model/README.md) | Formal models: the session lifecycle and the record layer (Quint), the cryptographic protocol (ProVerif), and bounded proofs of the parsers (Kani) |
+| [daemon/](daemon/) | Rust workspace: the `denrei` binary (daemon, hook client, CLI), the daemon library `denrei-daemon`, the protocol crate `denrei-proto`, and `denrei-rtc`, the internet path that the iOS app links too |
+| [plugins/claude/](plugins/claude/), [plugins/codex/](plugins/codex/) | Claude Code and Codex plugins (hooks, `/denrei:on`, `$denrei:on`), listed by `.claude-plugin/marketplace.json` and `.agents/plugins/marketplace.json` |
+| [mac/](mac/README.md) | denrei for Mac: the menu bar app that bundles and runs the daemon |
+| [ios/](ios/) | iOS app (`Denrei`) with its extensions, and the protocol package [`DenreiKit`](ios/DenreiKit/README.md) |
+| [gateway/](gateway/README.md) | Push gateway (Cloudflare Worker, deployed with the `cf` CLI) |
 | [protocol/](protocol/) | Cross-language test vectors and the fingerprint word list |
-| [docs/model/](docs/model/) | Formal models: the session lifecycle and the record layer (Quint), the cryptographic protocol (ProVerif) |
+| [scripts/](scripts/) | End-to-end checks, the build of `denrei-rtc` for the iOS app, and the release build check |
 
 ## License
 
