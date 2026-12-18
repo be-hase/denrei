@@ -809,12 +809,12 @@
         }
       }
     },
-    "no pairing is waiting; run denrei pair" : {
+    "no pairing is waiting" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ペアリングの待ち受けがありません。denrei pairを実行してください"
+            "value" : "ペアリングの待ち受けがありません"
           }
         }
       }
@@ -839,12 +839,12 @@
         }
       }
     },
-    "pairing was interrupted; run denrei pair again and scan the new code" : {
+    "pairing was interrupted; start pairing again on the Mac and scan the new code" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ペアリングが中断されました。もう一度denrei pairを実行し、新しいコードを読み取ってください"
+            "value" : "ペアリングが中断されました。Macでもう一度ペアリングを始め、新しいコードを読み取ってください"
           }
         }
       }
@@ -959,12 +959,12 @@
         }
       }
     },
-    "this pairing code was already sent to the Mac; run denrei pair again and scan the new code" : {
+    "this pairing code was already sent to the Mac; start pairing again on the Mac and scan the new code" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このペアリング用コードはすでにMacに送信されています。もう一度denrei pairを実行し、新しいコードを読み取ってください"
+            "value" : "このペアリング用コードはすでにMacに送信されています。Macでもう一度ペアリングを始め、新しいコードを読み取ってください"
           }
         }
       }

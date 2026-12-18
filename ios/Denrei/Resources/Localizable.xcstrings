@@ -665,6 +665,26 @@
         }
       }
     },
+    "Choose Pair a Device in the denrei menu on your Mac, then copy the link below its QR code." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macのdenreiメニューで「デバイスとペアリング」を選び、QRコードの下のリンクをコピーしてください。"
+          }
+        }
+      }
+    },
+    "Choose Pair a Device in the denrei menu on your Mac, then scan its QR code." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macのdenreiメニューで「デバイスとペアリング」を選び、表示されたQRコードを読み取ってください。"
+          }
+        }
+      }
+    },
     "Close" : {
       "localizations" : {
         "ja" : {
@@ -2679,16 +2699,6 @@
         }
       }
     },
-    "Run denrei pair on your Mac, then scan its QR code." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Macでdenrei pairを実行し、表示されたQRコードを読み取ってください。"
-          }
-        }
-      }
-    },
     "Run this in a terminal on the Mac to continue this session there:" : {
       "localizations" : {
         "ja" : {
@@ -2719,12 +2729,12 @@
         }
       }
     },
-    "Scan the QR code from denrei pair" : {
+    "Scan the QR code from your Mac" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denrei pairのQRコードを読み取る"
+            "value" : "MacのQRコードを読み取る"
           }
         }
       }
@@ -3157,12 +3167,12 @@
         }
       }
     },
-    "The Mac didn't answer over the internet. Is denrei pair still running there? Its app may not be running, or the push was delayed." : {
+    "The Mac didn't answer over the internet. Is it still showing the QR code? Its app may not be running, or the push was delayed." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "インターネット経由でMacから応答がありませんでした。Macでdenrei pairを実行したままにしているか確認してください。Macのアプリが起動していないか、プッシュ通知が遅れている可能性があります。"
+            "value" : "インターネット経由でMacから応答がありませんでした。MacにQRコードが表示されたままになっているか確認してください。Macのアプリが起動していないか、プッシュ通知が遅れている可能性があります。"
           }
         }
       }
@@ -3317,12 +3327,12 @@
         }
       }
     },
-    "The Mac refused (%@). The link may have expired: run denrei pair again." : {
+    "The Mac refused (%@). The link may have expired: start pairing again on the Mac." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Macに拒否されました（%@）。リンクの期限が切れた可能性があります。もう一度denrei pairを実行してください。"
+            "value" : "Macに拒否されました（%@）。リンクの期限が切れた可能性があります。Macでもう一度ペアリングを始めてください。"
           }
         }
       }
@@ -3387,22 +3397,22 @@
         }
       }
     },
-    "The Mac wasn't found on this network. Is denrei pair still running there, on the same Wi-Fi or Personal Hotspot as this device?" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このネットワークでMacが見つかりませんでした。Macでdenrei pairを実行したままにしていること、このデバイスと同じWi-Fiまたはインターネット共有に接続していることを確認してください。"
-          }
-        }
-      }
-    },
     "The Mac wasn't found on this network. Is it awake, with denrei running, on the same Wi-Fi or Personal Hotspot?" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "このネットワークでMacが見つかりませんでした。Macがスリープしていないこと、denreiが実行中であること、同じWi-Fiまたはインターネット共有に接続していることを確認してください。"
+          }
+        }
+      }
+    },
+    "The Mac wasn't found on this network. Is it still showing the QR code, on the same Wi-Fi or Personal Hotspot as this device?" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このネットワークでMacが見つかりませんでした。MacにQRコードが表示されたままになっていること、このデバイスと同じWi-Fiまたはインターネット共有に接続していることを確認してください。"
           }
         }
       }
@@ -3457,12 +3467,12 @@
         }
       }
     },
-    "The connection was refused. The link may have expired: run denrei pair again." : {
+    "The connection was refused. The link may have expired: start pairing again on the Mac." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "接続が拒否されました。リンクの期限が切れた可能性があります。もう一度denrei pairを実行してください。"
+            "value" : "接続が拒否されました。リンクの期限が切れた可能性があります。Macでもう一度ペアリングを始めてください。"
           }
         }
       }

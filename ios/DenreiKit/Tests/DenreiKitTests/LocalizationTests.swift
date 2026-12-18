@@ -240,7 +240,7 @@ struct UserTextTests {
             #expect(ConnectionError.channel(.notResumed(text)).userText == "The Mac didn't take the connection up again.")
             #expect(ConnectionError.refusalReason(text) == nil)
         }
-        #expect(ConnectionError.refusalReason("no pairing is waiting; run denrei pair") == "no pairing is waiting; run denrei pair")
+        #expect(ConnectionError.refusalReason("no pairing is waiting; run denrei pair") == "no pairing is waiting")
         // The log keeps what came, quoted, as the peer's unauthenticated words.
         #expect(ConnectionError.channel(.aborted("odd\nline")).description
             == #"the handshake was aborted, unauthenticated reason "odd\nline""#)

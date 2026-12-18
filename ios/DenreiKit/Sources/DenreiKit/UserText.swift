@@ -55,9 +55,9 @@ extension ConnectionError: LocalizedError {
         case Reason.codeClosed:
             String(localized: "the pairing code has been used or has expired; show a new one", bundle: .module)
         case Reason.codeSent:
-            String(localized: "this pairing code was already sent to the Mac; run denrei pair again and scan the new code", bundle: .module)
+            String(localized: "this pairing code was already sent to the Mac; start pairing again on the Mac and scan the new code", bundle: .module)
         case Reason.interrupted:
-            String(localized: "pairing was interrupted; run denrei pair again and scan the new code", bundle: .module)
+            String(localized: "pairing was interrupted; start pairing again on the Mac and scan the new code", bundle: .module)
         case Reason.refused: String(localized: "the Mac said no", bundle: .module)
         case Reason.pairAgain:
             String(localized: "this Mac can't be found on the local network until it is paired again", bundle: .module)
@@ -68,8 +68,9 @@ extension ConnectionError: LocalizedError {
         case Reason.unstored: String(localized: "this device couldn't store the Mac's details", bundle: .module)
         // The Mac's own, as denrei on the Mac words them; any other is shown as it came.
         case "this device is not paired": String(localized: "this device is not paired", bundle: .module)
+        // Its words as the daemon sends them; the screen says where to start pairing.
         case "no pairing is waiting; run denrei pair":
-            String(localized: "no pairing is waiting; run denrei pair", bundle: .module)
+            String(localized: "no pairing is waiting", bundle: .module)
         case "another device is pairing": String(localized: "another device is pairing", bundle: .module)
         case "not confirmed at the Mac": String(localized: "not confirmed at the Mac", bundle: .module)
         default: why
@@ -94,8 +95,8 @@ extension ConnectionError: LocalizedError {
         static let busy = "the Mac is busy with other connections"
         static let revoked = "this device was removed at the Mac"
         static let codeClosed = "the pairing code has been used or has expired; show a new one"
-        static let codeSent = "this pairing code was already sent to the Mac; run denrei pair again and scan the new code"
-        static let interrupted = "pairing was interrupted; run denrei pair again and scan the new code"
+        static let codeSent = "this pairing code was already sent to the Mac; start pairing again on the Mac and scan the new code"
+        static let interrupted = "pairing was interrupted; start pairing again on the Mac and scan the new code"
         static let refused = "the daemon refused"
         static let pairAgain = "this Mac can't be found on the local network until it is paired again"
         public static let networkChanged = "the network changed"

@@ -19,7 +19,7 @@ struct HostsView: View {
                     ContentUnavailableView {
                         Label("No Macs yet", systemImage: "laptopcomputer")
                     } description: {
-                        Text("Run denrei pair on your Mac, then scan its QR code.")
+                        Text("Choose Pair a Device in the denrei menu on your Mac, then scan its QR code.")
                     } actions: {
                         Button("Pair a Mac") { pairing = true }
                             .buttonStyle(.borderedProminent)

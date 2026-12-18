@@ -106,13 +106,17 @@ struct PairView: View {
                     .textInputAutocapitalization(.words)
             }
             if DataScannerViewController.isSupported {
-                Section("Scan the QR code from denrei pair") {
+                Section {
                     QRScanner { start($0) }
                         .frame(height: 280)
                         .listRowInsets(EdgeInsets())
+                } header: {
+                    Text("Scan the QR code from your Mac")
+                } footer: {
+                    Text("Choose Pair a Device in the denrei menu on your Mac, then scan its QR code.")
                 }
             }
-            Section("Or paste the link") {
+            Section {
                 TextField("denrei://pair?…", text: $linkText, axis: .vertical)
                     .font(.footnote.monospaced())
                     .autocorrectionDisabled()
@@ -122,6 +126,12 @@ struct PairView: View {
                 }
                 Button("Pair") { start(linkText) }
                     .disabled(linkText.isEmpty)
+            } header: {
+                Text("Or paste the link")
+            } footer: {
+                if !DataScannerViewController.isSupported {
+                    Text("Choose Pair a Device in the denrei menu on your Mac, then copy the link below its QR code.")
+                }
             }
         case .ask(let link):
             Section {
@@ -319,18 +329,18 @@ struct PairView: View {
     private static func explain(_ error: ConnectionError) -> String {
         switch error {
         case .notFound:
-            String(localized: "The Mac wasn't found on this network. Is denrei pair still running there, on the same Wi-Fi or Personal Hotspot as this device?")
+            String(localized: "The Mac wasn't found on this network. Is it still showing the QR code, on the same Wi-Fi or Personal Hotspot as this device?")
         case _ where error.refusal != nil:
             // Cleartext: only a reason the Mac gives is shown.
             if let known = error.refusal.flatMap(ConnectionError.refusalReason) {
-                String(localized: "The Mac refused (\(known)). The link may have expired: run denrei pair again.")
+                String(localized: "The Mac refused (\(known)). The link may have expired: start pairing again on the Mac.")
             } else {
-                String(localized: "The connection was refused. The link may have expired: run denrei pair again.")
+                String(localized: "The connection was refused. The link may have expired: start pairing again on the Mac.")
             }
         case .network(let why):
             String(localized: "Can't reach the Mac: \(ConnectionError.reason(why)). If local network access is off for denrei, turn it on in Settings.")
         case .noAnswer:
-            String(localized: "The Mac didn't answer over the internet. Is denrei pair still running there? Its app may not be running, or the push was delayed.")
+            String(localized: "The Mac didn't answer over the internet. Is it still showing the QR code? Its app may not be running, or the push was delayed.")
         case .noDirectPath:
             String(localized: "This network can't connect directly to the Mac. Try the iPhone's Personal Hotspot, or the same Wi-Fi as the Mac.")
         default:
