@@ -113,12 +113,23 @@ fn reply(
     let (mut ip, mut port) = (m.pmp_ip, m.pmp_port);
     let reply = match (m.proto, d.first()) {
         (Proto::Pcp, Some(1..)) => {
-            let mine = d.len() >= 60 && d[24..36] == m.nonce && d[36] == 17;
-            if d.len() < 24 || d.len() % 4 != 0 || d[1] < 0x80 {
+            // A whole MAP answer to this request, whatever its result.
+            let mine = (60..=1100).contains(&d.len())
+                && d.len() % 4 == 0
+                && d[1] == 0x81
+                && d[24..36] == m.nonce
+                && d[36] == 17
+                && half(40) == m.internal.port();
+            if !mine {
                 Reply::Nothing
             } else if d[3] == 1 {
-                Reply::Unsupported
-            } else if d[0] != 2 || d[1] != 0x81 || !mine || half(40) != m.internal.port() {
+                // "Version not supported", with the server's version, not ours.
+                if d[0] == 2 {
+                    Reply::Nothing
+                } else {
+                    Reply::Unsupported
+                }
+            } else if d[0] != 2 {
                 Reply::Nothing
             } else {
                 let v4 = word(44) == 0 && word(48) == 0 && word(52) == 0xffff;
@@ -209,8 +220,7 @@ fn any_answer() {
             if matches!(state, State::Asking { .. }) {
                 proto = Proto::NatPmp;
                 state = State::Asking { sent: 0, next: now };
-                kani::cover!(d[0] == 1);
-                kani::cover!(d[0] == 2);
+                kani::cover!(d[0] == 1 && len == 60);
                 kani::cover!(d[0] == 0);
             }
             Outcome::Partial

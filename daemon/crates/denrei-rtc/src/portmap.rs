@@ -31,8 +31,7 @@ const PCP_VERSION: u8 = 2;
 const PCP_MAP: u8 = 1;
 const PCP_RESPONSE: u8 = 0x80;
 const PCP_UNSUPP_VERSION: u8 = 1;
-/// The header of every PCP message, and the length of a MAP request or response.
-const PCP_HEADER: usize = 24;
+/// The length of a MAP request or response (a 24-byte header and 36 of MAP).
 const PCP_LEN: usize = 60;
 const PMP_EXTERNAL: u8 = 0;
 const PMP_MAP_UDP: u8 = 1;
@@ -300,23 +299,30 @@ impl Mapping {
     }
 
     fn pcp_answer(&self, d: &[u8], now: Instant) -> Answer {
-        // A whole header, as RFC 6887 (8.3) wants of any response. Options aren't read.
-        let shaped = (PCP_HEADER..=PCP_MAX).contains(&d.len()) && d.len().is_multiple_of(4);
-        if !shaped || d[1] & PCP_RESPONSE == 0 {
-            return Answer::Ignored;
-        }
-        // Whatever the opcode it echoes, and whichever version it has instead of ours.
-        if d[3] == PCP_UNSUPP_VERSION {
-            return Answer::UseNatPmp;
-        }
-        if d[0] != PCP_VERSION || d[1] != PCP_RESPONSE | PCP_MAP {
+        // The whole answer is checked before its result counts, "version not supported"
+        // included: a MAP response (RFC 6887, 7.3 and 11.4) at least as long as one, in whole
+        // words, that echoes this mapping's nonce, protocol and internal port. Anything else,
+        // such as a header alone, is ignored as if it never came. Options aren't read.
+        let shaped = (PCP_LEN..=PCP_MAX).contains(&d.len()) && d.len().is_multiple_of(4);
+        if !shaped
+            || d[1] != PCP_RESPONSE | PCP_MAP
+            || d[24..36] != self.nonce
+            || d[36] != UDP
+            || u16::from_be_bytes([d[40], d[41]]) != self.internal.port()
+        {
             return Answer::Ignored;
         }
         let result = d[3];
-        if d.len() < PCP_LEN || d[24..36] != self.nonce || d[36] != UDP {
-            return Answer::Ignored;
+        // "Version not supported" has the server's version instead of ours; anything else
+        // has ours.
+        if result == PCP_UNSUPP_VERSION {
+            return if d[0] == PCP_VERSION {
+                Answer::Ignored
+            } else {
+                Answer::UseNatPmp
+            };
         }
-        if u16::from_be_bytes([d[40], d[41]]) != self.internal.port() {
+        if d[0] != PCP_VERSION {
             return Answer::Ignored;
         }
         if result != 0 {
@@ -341,7 +347,8 @@ impl Mapping {
         match d[1] {
             // A NAT-PMP router's answer to a PCP request: version not supported, with the
             // opcode 0 or 128 (RFC 6886, erratum 3618), or 129 (the MAP request's answer, as
-            // some routers send).
+            // some routers send). NAT-PMP has no nonce, so only the source address (the
+            // gateway's) vouches for this answer, as for every NAT-PMP answer.
             op if self.proto == Proto::Pcp => {
                 let unsupported = [0, PMP_RESPONSE, PMP_RESPONSE + PMP_MAP_UDP];
                 if unsupported.contains(&op) && result == PMP_UNSUPP_VERSION && d.len() >= 8 {
@@ -909,6 +916,62 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_forged_version_not_supported_doesnt_turn_to_nat_pmp() {
+        let t0 = Instant::now();
+        let ext = SocketAddrV4::new(Ipv4Addr::new(198, 51, 100, 7), 61000);
+        let mut m = Mapping::new(0, INTERNAL, gateway(), t0);
+        let req = m.poll(t0).remove(0);
+        let mut genuine = pcp_answer(&req, PCP_UNSUPP_VERSION, ext, 0);
+        genuine[0] = 1;
+        // Every field that ties it to this request, wrong in turn; and our own version, which
+        // a server that doesn't support it can't have.
+        let mut forged = Vec::new();
+        for (at, flip) in [
+            (24, 1),
+            (35, 0x80),
+            (36, 1),
+            (40, 1),
+            (41, 1),
+            (1, 1),
+            (0, 3),
+        ] {
+            let mut f = genuine.clone();
+            f[at] ^= flip;
+            forged.push(f);
+        }
+        forged.push(genuine[..PCP_LEN - 4].to_vec());
+        let mut padded = genuine.clone();
+        padded.push(0);
+        forged.push(padded);
+        // As from no gateway, or to another socket.
+        let elsewhere: SocketAddr = "192.168.1.2:5351".parse().unwrap();
+        assert_eq!(m.input(0, elsewhere, &genuine, t0), Outcome::Ignored);
+        assert_eq!(m.input(1, gateway(), &genuine, t0), Outcome::Ignored);
+        for f in &forged {
+            assert_eq!(m.input(0, gateway(), f, t0), Outcome::Ignored, "{f:?}");
+            assert_eq!(m.proto, Proto::Pcp);
+            assert!(m.pending());
+        }
+        // So the router's real grant still maps it in PCP.
+        assert_eq!(
+            m.input(0, gateway(), &pcp_answer(&req, 0, ext, 600), t0),
+            Outcome::Mapped(ext)
+        );
+        // A refusal with another nonce is ignored alike, and the genuine "version not
+        // supported" turns to NAT-PMP.
+        let mut m = Mapping::new(0, INTERNAL, gateway(), t0);
+        let req = m.poll(t0).remove(0);
+        let mut refusal = pcp_answer(&req, 2, ext, 0);
+        refusal[24] ^= 1;
+        assert_eq!(m.input(0, gateway(), &refusal, t0), Outcome::Ignored);
+        assert!(m.pending());
+        let mut genuine = pcp_answer(&req, PCP_UNSUPP_VERSION, ext, 0);
+        genuine[0] = 1;
+        assert_eq!(m.input(0, gateway(), &genuine, t0), Outcome::Partial);
+        assert_eq!((m.proto, m.poll(t0).len()), (Proto::NatPmp, 2));
+    }
+
+    #[test]
     fn nat_pmp_renewals_need_only_the_mapping_answer() {
         let t0 = Instant::now();
         let at = |ms: u64| t0 + Duration::from_millis(ms);
@@ -1013,16 +1076,18 @@ pub(crate) mod tests {
         let mut long = pcp_answer(&req, 0, ext, 600);
         long.push(0);
         assert_eq!(m.input(0, gateway(), &long, t0), Outcome::Ignored);
-        // "Version not supported" counts only with a whole header.
-        let other = pcp_answer(&req, PCP_UNSUPP_VERSION, ext, 0);
+        // "Version not supported" counts only in a whole answer to this request.
+        let mut other = pcp_answer(&req, PCP_UNSUPP_VERSION, ext, 0);
+        other[0] = 1;
         assert_eq!(m.input(0, gateway(), &other[..4], t0), Outcome::Ignored);
+        assert_eq!(m.input(0, gateway(), &other[..24], t0), Outcome::Ignored);
         assert_eq!(m.proto, Proto::Pcp);
         // It may have the router's version instead of ours, which nothing else may.
         let mut v1 = pcp_answer(&req, 0, ext, 600);
         v1[0] = 1;
         assert_eq!(m.input(0, gateway(), &v1, t0), Outcome::Ignored);
         v1[3] = PCP_UNSUPP_VERSION;
-        assert_eq!(m.input(0, gateway(), &v1[..24], t0), Outcome::Partial);
+        assert_eq!(m.input(0, gateway(), &v1, t0), Outcome::Partial);
         assert_eq!((m.proto, m.poll(t0).len()), (Proto::NatPmp, 2));
         for (ip, port) in [
             (Ipv4Addr::UNSPECIFIED, 0),

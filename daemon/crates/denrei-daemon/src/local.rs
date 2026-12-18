@@ -1,5 +1,7 @@
 //! The local path: a TCP listener announced with Bonjour (docs/spec/04-transport.md#local-path).
 
+mod lan;
+
 use std::collections::{BTreeMap, HashMap};
 use std::net::{Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -140,7 +142,8 @@ pub fn start(ctx: Arc<LinkCtx>, port: u16) -> anyhow::Result<LocalHandle> {
     Ok(LocalHandle { inner })
 }
 
-/// All interfaces, IPv6 and IPv4 on one socket.
+/// All interfaces, IPv6 and IPv4 on one socket. Peers from beyond the local network are
+/// turned away at accept ([`lan`]).
 fn bind(port: u16) -> std::io::Result<TcpListener> {
     let socket = TcpSocket::new_v6()?;
     dual_stack(&socket)?;
@@ -172,6 +175,7 @@ fn dual_stack(socket: &TcpSocket) -> std::io::Result<()> {
 
 async fn accept_loop(listener: TcpListener, ctx: Arc<LinkCtx>, inner: Arc<Inner>) {
     let unauthenticated = Arc::new(Semaphore::new(MAX_UNAUTHENTICATED));
+    let mut gate = lan::Gate::new();
     loop {
         let (stream, addr) = match listener.accept().await {
             Ok(v) => v,
@@ -181,6 +185,11 @@ async fn accept_loop(listener: TcpListener, ctx: Arc<LinkCtx>, inner: Arc<Inner>
                 continue;
             }
         };
+        // Closed without reading anything, and before it takes a place in the handshake.
+        if !gate.admits(addr.ip(), Instant::now()) {
+            drop(stream);
+            continue;
+        }
         // The handshake deadline counts from here.
         let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
         let Ok(permit) = unauthenticated.clone().try_acquire_owned() else {
