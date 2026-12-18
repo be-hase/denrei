@@ -19,9 +19,19 @@ extension ConnectionError: LocalizedError {
         case .disconnected: String(localized: "The Mac closed the connection.", bundle: .module)
         case .timeout: String(localized: "The Mac didn't answer in time.", bundle: .module)
         case .network(let why): String(localized: "Network error: \(Self.reason(why))", bundle: .module)
-        case .channel(.aborted(let why)): String(localized: "The Mac refused: \(Self.reason(why))", bundle: .module)
+        // An abort is cleartext: only a reason the Mac gives is shown, never the text itself.
+        case .channel(.aborted(let why)):
+            if let known = Self.refusalReason(why) {
+                String(localized: "The Mac refused: \(known)", bundle: .module)
+            } else {
+                String(localized: "The connection was refused.", bundle: .module)
+            }
         case .channel(.notResumed(let why)):
-            String(localized: "The Mac didn't take the connection up again: \(Self.reason(why))", bundle: .module)
+            if let known = Self.refusalReason(why) {
+                String(localized: "The Mac didn't take the connection up again: \(known)", bundle: .module)
+            } else {
+                String(localized: "The Mac didn't take the connection up again.", bundle: .module)
+            }
         case .channel(.tooLarge): String(localized: "Too large to send.", bundle: .module)
         case .channel: String(localized: "The secure connection to the Mac failed.", bundle: .module)
         case .unexpected(let what): String(localized: "Something went wrong: \(Self.reason(what))", bundle: .module)
@@ -63,6 +73,19 @@ extension ConnectionError: LocalizedError {
         case "another device is pairing": String(localized: "another device is pairing", bundle: .module)
         case "not confirmed at the Mac": String(localized: "not confirmed at the Mac", bundle: .module)
         default: why
+        }
+    }
+
+    /// The reason of a handshake or resumption abort, in the app's language, if it is one
+    /// that denrei on the Mac gives (or this package, for a revoked device); `nil` for any
+    /// other. An abort is cleartext and unauthenticated, so anyone on the network could have
+    /// sent it: its text is never shown as it came.
+    public static func refusalReason(_ why: String) -> String? {
+        switch why {
+        case Reason.revoked, "this device is not paired", "no pairing is waiting; run denrei pair",
+             "another device is pairing":
+            reason(why)
+        default: nil
         }
     }
 

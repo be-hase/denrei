@@ -463,6 +463,16 @@
         }
       }
     },
+    "The Mac didn't take the connection up again." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macとの接続を再開できませんでした。"
+          }
+        }
+      }
+    },
     "The Mac didn't take the connection up again: %@" : {
       "localizations" : {
         "ja" : {
@@ -519,6 +529,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "接続が閉じられました。"
+          }
+        }
+      }
+    },
+    "The connection was refused." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "接続が拒否されました。"
           }
         }
       }

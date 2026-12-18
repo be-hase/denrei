@@ -1,3 +1,4 @@
+import AppIntents
 import DenreiKit
 import Foundation
 import Testing
@@ -5,6 +6,11 @@ import Testing
 
 @MainActor
 struct LiveActivityAppTests {
+    /// Stop acts on the Mac: on a locked device, iOS asks for Face ID or the passcode first.
+    @Test func stopNeedsTheDeviceUnlocked() {
+        #expect(StopTurnIntent.authenticationPolicy == .requiresAuthentication)
+    }
+
     @Test func aNewActivityShowsTheSessionAsTheChannelHasIt() throws {
         let t = SessionModelTests()
         let model = SessionModel(summary: try t.summary(turn: "running", lastSeq: 0))

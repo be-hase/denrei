@@ -2,6 +2,7 @@ import CryptoKit
 import DenreiKit
 import Foundation
 import Testing
+import UserNotifications
 @testable import Denrei
 
 /// The app's side of notifications: the device outbox goes out over the next channel, and
@@ -23,6 +24,27 @@ struct NotificationModelTests {
             .approvalDecide(session: "claude:1", n: n, decision: .deny, digest: "ZGlnZXN0"), id: id, commandID: id,
             sentAt: Date(timeIntervalSince1970: TimeInterval(createdMS) / 1000))
         return try OutboxEntry(command: command, host: host, session: "claude:1", summary: "Deny Bash", approval: n)
+    }
+
+    /// Only a notification this app posted opens the session its `userInfo` names: a remote
+    /// one could name any.
+    @Test func onlyThisAppsOwnNotificationsNameTheSessionToOpen() throws {
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let notifier = Notifier(
+            outbox: Outbox(url: dir.appending(path: "outbox.json")), records: AlertRecords(directory: dir.appending(path: "alerts")),
+            center: nil)
+        let target = OpenTarget(host: "h", session: "claude:1")
+        func request(_ id: String) -> UNNotificationRequest {
+            let content = UNMutableNotificationContent()
+            content.body = "x"
+            content.userInfo = target.userInfo
+            return UNNotificationRequest(identifier: id, content: content, trigger: nil)
+        }
+        #expect(notifier.target(of: request("\(Notifier.outboxID)c1")) == target)
+        #expect(notifier.target(of: request("\(Notifier.liveID)0190")) == target)
+        for id in ["9B3A7C1E-0000-4000-8000-000000000000", "denrei.other.1", "x.denrei.outbox.1"] {
+            #expect(notifier.target(of: request(id)) == nil, "\(id)")
+        }
     }
 
     @Test func theOutboxGoesOutAfterCaughtUpAndLeavesWithItsResult() async throws {

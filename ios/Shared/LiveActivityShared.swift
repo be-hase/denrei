@@ -23,11 +23,13 @@ enum LiveActivityActions {
 }
 
 /// Stop, on a Live Activity: a sealed `turn.stop` for the turn it shows, to the host and
-/// session the app recorded for the activity. The app doesn't open.
+/// session the app recorded for the activity. The app doesn't open. On a locked device, iOS
+/// asks for Face ID or the passcode before it runs.
 struct StopTurnIntent: LiveActivityIntent {
     static let title: LocalizedStringResource = "Stop"
     static let description = IntentDescription("Stops the turn the Live Activity shows.")
     static let isDiscoverable = false
+    static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
 
     @Parameter(title: "Activity") var activity: String
     @Parameter(title: "Turn") var gen: Int

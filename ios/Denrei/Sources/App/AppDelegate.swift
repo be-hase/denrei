@@ -73,7 +73,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         case UNNotificationDefaultActionIdentifier, AlertAction.open.rawValue:
             // The session of the verified alert (or the one this app's notification names);
             // otherwise only the Mac the push came from.
-            if let target = model.notifier.target(of: content), model.host(target.host) != nil {
+            if let target = model.notifier.target(of: response.notification.request), model.host(target.host) != nil {
                 model.openSession = target
                 model.openHost = target.host
             } else if case .sealed(let from, _)? = PushPayload(userInfo), model.host(from) != nil {

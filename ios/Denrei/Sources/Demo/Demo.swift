@@ -314,6 +314,10 @@ struct DemoPairing: View {
             NavigationStack {
                 Form {
                     PairingWords(words: ["orbit", "velvet", "maple", "canyon", "lantern", "thimble"])
+                    Section {
+                        Button("Words match") {}
+                        Button("Cancel", role: .cancel) {}
+                    }
                 }
                 .navigationTitle("Pair a Mac")
                 .navigationBarTitleDisplayMode(.inline)

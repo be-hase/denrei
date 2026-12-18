@@ -236,6 +236,28 @@ struct PairingStorageTests {
         #expect(HostStore(url: url, secrets: MemorySecrets()).load().first?.id == host.id)
     }
 
+    /// A Mac's name is its own to choose: one that reads as another paired Mac's is told,
+    /// and the same Mac paired again isn't its own namesake.
+    @Test func aNewMacNamedLikeAPairedOneIsTold() throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let model = model(store: directory.appending(path: "hosts.json"))
+        let mine = PairedHost(
+            key: P256.Signing.PrivateKey().publicKey, name: "Studio Mac", boxKey: P256.KeyAgreement.PrivateKey().publicKey,
+            discoveryKey: DiscoveryKey(key: Data(repeating: 1, count: 32), epoch: 1), enrollment: 1_765_600_000_000)
+        try model.add(mine)
+        func named(_ name: String) -> PairedHost {
+            PairedHost(key: P256.Signing.PrivateKey().publicKey, name: name, boxKey: P256.KeyAgreement.PrivateKey().publicKey,
+                       discoveryKey: DiscoveryKey(key: Data(repeating: 2, count: 32), epoch: 1), enrollment: 1)
+        }
+        for name in ["Studio Mac", " studio mac ", "Studio  Mac", "StudioMac", "Ｓｔｕｄｉｏ Mac", "Stúdio Mac"] {
+            #expect(model.namesake(of: named(name))?.id == mine.id.text, "\(name)")
+        }
+        #expect(model.namesake(of: named("Studio Mac 2")) == nil)
+        var again = mine
+        again.name = "Studio Mac"
+        #expect(model.namesake(of: again) == nil)
+    }
+
     @Test func sharesAreTakenIntoTheOutboxOrKeptAsFailures() throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let model = model(store: directory.appending(path: "hosts.json"))

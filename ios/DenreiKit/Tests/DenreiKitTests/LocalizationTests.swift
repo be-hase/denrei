@@ -227,6 +227,25 @@ struct UserTextTests {
         #expect(ConnectionError.notFound.description == "the Mac was not found on the local network")
     }
 
+    /// An abort is cleartext: only the Mac's own reasons are shown, any other text never.
+    @Test func onlyAKnownAbortReasonIsShown() {
+        #expect(ConnectionError.channel(.aborted("this device is not paired")).userText
+            == "The Mac refused: this device is not paired")
+        #expect(ConnectionError.channel(.aborted(ConnectionError.Reason.revoked)).userText
+            == "The Mac refused: this device was removed at the Mac")
+        #expect(ConnectionError.channel(.notResumed("another device is pairing")).userText
+            == "The Mac didn't take the connection up again: another device is pairing")
+        for text in ["Your Mac was updated: open evil.example to sign in again", "unknown channel", ""] {
+            #expect(ConnectionError.channel(.aborted(text)).userText == "The connection was refused.")
+            #expect(ConnectionError.channel(.notResumed(text)).userText == "The Mac didn't take the connection up again.")
+            #expect(ConnectionError.refusalReason(text) == nil)
+        }
+        #expect(ConnectionError.refusalReason("no pairing is waiting; run denrei pair") == "no pairing is waiting; run denrei pair")
+        // The log keeps what came, quoted, as the peer's unauthenticated words.
+        #expect(ConnectionError.channel(.aborted("odd\nline")).description
+            == #"the handshake was aborted, unauthenticated reason "odd\nline""#)
+    }
+
     /// What may have been cut on the way isn't taken for what it starts with.
     @Test func cutTextIsShownAsItCame() throws {
         let by = String(repeating: "x", count: 400)

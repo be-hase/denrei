@@ -31,7 +31,8 @@ public enum ConnectionError: Error, Equatable, Sendable, CustomStringConvertible
 
     /// The reason the peer gave for aborting the handshake, such as "this device is not
     /// paired". Cleartext and unauthenticated: anyone on the network could have sent it, so
-    /// it is something to show, not proof that the host refused.
+    /// it is not proof that the host refused, and only a reason the Mac gives is shown
+    /// (`refusalReason`).
     public var refusal: String? {
         if case .channel(.aborted(let why)) = self { why } else { nil }
     }
@@ -48,8 +49,11 @@ public enum ConnectionError: Error, Equatable, Sendable, CustomStringConvertible
         case .disconnected: "the Mac closed the connection"
         case .timeout(let what): "timed out waiting for \(what)"
         case .network(let why): "network: \(why)"
-        case .channel(.aborted(let why)): "the Mac refused: \(why)"
-        case .channel(.notResumed(let why)): "the Mac didn't go on with the channel on the new connection: \(why)"
+        // The reason is cleartext, from anyone on the network: quoted, with any control
+        // characters escaped.
+        case .channel(.aborted(let why)): "the handshake was aborted, unauthenticated reason \(String(reflecting: why))"
+        case .channel(.notResumed(let why)):
+            "the Mac didn't go on with the channel on the new connection, unauthenticated reason \(String(reflecting: why))"
         case .channel(let error): "channel: \(error)"
         case .unexpected(let what): "unexpected: \(what)"
         case .pairingRefused(let why): "pairing failed: \(why)"

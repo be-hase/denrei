@@ -513,7 +513,12 @@ final class HostConnection: Identifiable {
         case .gateway(.unregistered):
             String(localized: "The Mac can't be reached over the internet until its app gives this device a new address. Connect on the same Wi-Fi once.")
         case _ where error.refusal != nil:
-            String(localized: "The Mac refused this device (\(ConnectionError.reason(error.refusal ?? ""))). If it was removed there, pair again.")
+            // Cleartext: only a reason the Mac gives is shown.
+            if let known = error.refusal.flatMap(ConnectionError.refusalReason) {
+                String(localized: "The Mac refused this device (\(known)). If it was removed there, pair again.")
+            } else {
+                String(localized: "The connection was refused. If this device was removed at the Mac, pair again.")
+            }
         default:
             error.userText
         }

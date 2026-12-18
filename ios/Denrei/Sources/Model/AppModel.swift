@@ -220,6 +220,19 @@ final class AppModel: PushHosts {
         push.tick()
     }
 
+    /// Another paired Mac whose name reads the same as `paired`'s (ignoring case, accents,
+    /// width and spaces). The name is the Mac's to choose, so a stranger's Mac
+    /// may take one already in the list: pairing warns before adding it.
+    func namesake(of paired: PairedHost) -> HostConnection? {
+        let name = Self.comparable(paired.name)
+        return hosts.first { $0.id != paired.id.text && Self.comparable($0.hostName) == name }
+    }
+
+    private static func comparable(_ name: String) -> String {
+        name.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+            .filter { !$0.isWhitespace }
+    }
+
     /// Opens a session of a paired host (from a Live Activity or a widget).
     func open(host: String, session: String) {
         guard self.host(host) != nil else { return }
@@ -353,7 +366,7 @@ struct OpenTarget: Equatable {
         self.record = record
     }
 
-    /// From a notification this app posted (local notifications only carry what it set).
+    /// From a notification this app posted (`Notifier.postedHere`): never from a remote one.
     init?(userInfo: [AnyHashable: Any]) {
         guard let fields = userInfo[Self.key] as? [String: String], let host = fields["host"],
               let session = fields["session"]

@@ -17,6 +17,16 @@
         }
       }
     },
+    "%@ accepted this device. Tap Words match only if the Mac showed these six words." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@がこのデバイスを受け入れました。Macに表示された単語がこの6つと同じ場合にのみ、「単語が一致」をタップしてください。"
+          }
+        }
+      }
+    },
     "%@ hasn't been used in any directory on this Mac yet." : {
       "localizations" : {
         "ja" : {
@@ -279,6 +289,16 @@
         }
       }
     },
+    "A Mac named %@ is already paired. Unless you have just started pairing on another Mac of that name, tap Cancel." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@という名前のMacは、すでにペアリングされています。同じ名前の別のMacでペアリングを始めたところでなければ、「キャンセル」をタップしてください。"
+          }
+        }
+      }
+    },
     "A newer approval request has taken this one's place." : {
       "localizations" : {
         "ja" : {
@@ -305,6 +325,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "このリクエストには正確に表示できない数値が含まれています。Macで応答するか、拒否してください。"
+          }
+        }
+      }
+    },
+    "A pairing link was opened. Pair this device with the Mac that shows it?" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ペアリングのリンクが開かれました。このデバイスを、このリンクを表示しているMacとペアリングしますか？"
           }
         }
       }
@@ -769,6 +799,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "接続中… %@"
+          }
+        }
+      }
+    },
+    "Continue" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "続行"
+          }
+        }
+      }
+    },
+    "Continue only if you have just started pairing on your own Mac. Nothing is sent before you do." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自分のMacでペアリングを始めたところである場合にのみ、続けてください。続けるまで、何も送信されません。"
           }
         }
       }
@@ -3317,12 +3367,12 @@
         }
       }
     },
-    "The Mac shows six words. If they are the same, press y there. If not, press n: someone else may be pairing." : {
+    "The Mac shows six words. If they are the same, tap Words match and confirm at the Mac. If not, tap Cancel: someone else may be pairing." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Macに6つの単語が表示されています。同じであればMacでyを、違う場合はnを押してください。違う場合は、ほかの人がペアリングしようとしている可能性があります。"
+            "value" : "Macに6つの単語が表示されています。同じであれば「単語が一致」をタップし、Macでも確認してください。違う場合は「キャンセル」をタップしてください。ほかの人がペアリングしようとしている可能性があります。"
           }
         }
       }
@@ -3393,6 +3443,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "承認リクエストの期限が切れました"
+          }
+        }
+      }
+    },
+    "The connection was refused. If this device was removed at the Mac, pair again." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "接続が拒否されました。Macでこのデバイスを登録解除した場合は、もう一度ペアリングしてください。"
+          }
+        }
+      }
+    },
+    "The connection was refused. The link may have expired: run denrei pair again." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "接続が拒否されました。リンクの期限が切れた可能性があります。もう一度denrei pairを実行してください。"
           }
         }
       }
@@ -3843,6 +3913,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "何をしますか？"
+          }
+        }
+      }
+    },
+    "Words match" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "単語が一致"
           }
         }
       }

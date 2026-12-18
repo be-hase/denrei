@@ -3,7 +3,8 @@ import SwiftUI
 import VisionKit
 
 /// Pairing: scan (or paste) the link from `denrei pair`, compare the six words with the Mac,
-/// then wait for the confirmation there.
+/// then wait for the confirmation there. A link opened from outside the app is only started
+/// once the user says to, and the Mac is added only once the user says the words match.
 struct PairView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -13,8 +14,14 @@ struct PairView: View {
 
     private enum Step {
         case scan
+        /// A link opened from outside the app (another app, a web page, the camera): nothing
+        /// goes out until the user continues.
+        case ask(String)
         case connecting
         case compare(words: [String], pairing: Pairing)
+        /// The Mac accepted this device, before the user said the words match (or when its
+        /// name reads as another paired Mac's): added only once they do.
+        case accepted(words: [String], host: PairedHost)
         case done(String)
         case failed(String)
     }
@@ -30,6 +37,8 @@ struct PairView: View {
     /// The link of the latest attempt, and how far that attempt got.
     @State private var current: String?
     @State private var progress: Pairing.Progress?
+    /// The user said the words match before the Mac answered: its answer is then added.
+    @State private var wordsMatch = false
 
     var body: some View {
         NavigationStack {
@@ -46,7 +55,7 @@ struct PairView: View {
         }
         .onAppear {
             if name.isEmpty { name = String(localized: "My iPhone") }
-            if let initialLink { start(initialLink) }
+            if let initialLink { offer(initialLink) }
         }
         .interactiveDismissDisabled(isBusy)
         .onDisappear {
@@ -56,6 +65,9 @@ struct PairView: View {
             switch step {
             case .compare(_, let pairing):
                 Task { await pairing.cancel() }
+            case .ask(let link):
+                // Not closed by the user: asked again when the list opens the sheet again.
+                if !leaving, model.pendingLink == nil { model.pendingLink = link }
             case .connecting:
                 // Not closed by the user, and stopped before its ticket went out: the link
                 // goes back, for the list to open the sheet again with it, unless another
@@ -74,13 +86,13 @@ struct PairView: View {
         .onChange(of: model.pendingLink) { _, link in
             // Busy with another link: this one waits until that attempt is over. A sheet
             // that is closing leaves it to the list, which opens the sheet again.
-            if let link, !leaving, !lock.locked { start(link) }
+            if let link, !leaving, !lock.locked { offer(link) }
         }
     }
 
     private var isBusy: Bool {
         switch step {
-        case .connecting, .compare: true
+        case .ask, .connecting, .compare, .accepted: true
         default: false
         }
     }
@@ -111,6 +123,20 @@ struct PairView: View {
                 Button("Pair") { start(linkText) }
                     .disabled(linkText.isEmpty)
             }
+        case .ask(let link):
+            Section {
+                Text("A pairing link was opened. Pair this device with the Mac that shows it?")
+            } footer: {
+                Text("Continue only if you have just started pairing on your own Mac. Nothing is sent before you do.")
+            }
+            Section("Device name") {
+                TextField("Name shown at the Mac", text: $name)
+                    .textInputAutocapitalization(.words)
+            }
+            Section {
+                Button("Continue") { start(link) }
+                Button("Cancel", role: .cancel) { close() }
+            }
         case .connecting:
             HStack {
                 ProgressView()
@@ -118,6 +144,31 @@ struct PairView: View {
             }
         case let .compare(words, _):
             PairingWords(words: words)
+            if wordsMatch {
+                HStack {
+                    ProgressView()
+                    Text("Waiting for the Mac…")
+                }
+            } else {
+                Section {
+                    Button("Words match") { wordsMatched() }
+                    Button("Cancel", role: .cancel) { close() }
+                }
+            }
+        case let .accepted(words, host):
+            PairingWords(words: words, accepted: host.name)
+            // As the list has it now: a paired Mac may be renamed meanwhile.
+            if let namesake = model.namesake(of: host)?.hostName {
+                Section {
+                    Label("A Mac named \(namesake) is already paired. Unless you have just started pairing on another Mac of that name, tap Cancel.",
+                          systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(Color.badText)
+                }
+            }
+            Section {
+                Button("Words match") { add(host) }
+                Button("Cancel", role: .cancel) { close() }
+            }
         case .done(let host):
             Label("Paired with \(host)", systemImage: "checkmark.circle.fill")
                 .foregroundStyle(Color.goodText)
@@ -128,13 +179,30 @@ struct PairView: View {
         }
     }
 
-    /// Starts pairing with `text`. False if an attempt is under way: the link then stays
-    /// pending, and is taken when that attempt is over.
+    /// Asks whether to pair with a link opened from outside the app. False if an attempt is
+    /// under way: the link then stays pending, and is taken when that attempt is over. A link
+    /// still being asked about gives way to the newer one.
+    @discardableResult
+    private func offer(_ text: String) -> Bool {
+        switch step {
+        case .scan, .ask, .failed, .done: break
+        case .connecting, .compare, .accepted: return false  // one attempt at a time
+        }
+        // An earlier attempt still on its success screen doesn't close the sheet under it.
+        attempt += 1
+        // Taken now that it is asked about; it starts only if the user continues.
+        if model.pendingLink == text { model.pendingLink = nil }
+        step = .ask(text)
+        return true
+    }
+
+    /// Starts pairing with `text`: a link the user scanned or pasted here, or one they chose
+    /// to continue with. False if an attempt is under way.
     @discardableResult
     private func start(_ text: String) -> Bool {
         switch step {
-        case .scan, .failed, .done: break
-        case .connecting, .compare: return false  // one attempt at a time
+        case .scan, .ask, .failed, .done: break
+        case .connecting, .compare, .accepted: return false  // one attempt at a time
         }
         attempt += 1
         let mine = attempt
@@ -153,6 +221,7 @@ struct PairView: View {
         }
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         Settings.shared.deviceName = name
+        wordsMatch = false
         step = .connecting
         task = Task {
             do {
@@ -165,12 +234,14 @@ struct PairView: View {
                 let host = try await pairing.outcome()
                 // The sheet closed meanwhile (for example, the app locked): not added.
                 try Task.checkCancellation()
-                try model.add(host)
-                step = .done(host.name)
-                try? await Task.sleep(for: .seconds(1.5))
-                // Another link may have started meanwhile: then this sheet is its.
-                guard attempt == mine else { return }
-                if !startPendingLink() { leave() }
+                // Added only once the user says the words match, and asked again when the
+                // name is that of another paired Mac. Until then the Mac has this device, but
+                // this device doesn't have the Mac.
+                guard wordsMatch, model.namesake(of: host) == nil else {
+                    step = .accepted(words: pairing.words, host: host)
+                    return
+                }
+                if store(host) { await moveOn(from: mine) }
             } catch let error as ConnectionError {
                 step = .failed(Self.explain(error))
                 startPendingLink()
@@ -182,13 +253,54 @@ struct PairView: View {
         return true
     }
 
-    /// Starts a link that arrived while the last attempt ran. False if none was taken.
+    /// Words match, tapped while comparing. The Mac's answer may have come just before:
+    /// then it is the one confirmed.
+    private func wordsMatched() {
+        if case let .accepted(_, host) = step, model.namesake(of: host) == nil {
+            add(host)
+        } else if case .compare = step {
+            wordsMatch = true
+        }
+    }
+
+    /// The user said the words match, after the Mac accepted this device (and saw any
+    /// namesake warning, which the step shows as the list stands).
+    private func add(_ host: PairedHost) {
+        guard case .accepted = step, store(host) else { return }
+        let mine = attempt
+        task = Task { await moveOn(from: mine) }
+    }
+
+    /// Adds the Mac the user confirmed. False if it wasn't: the sheet is closing (the app
+    /// locked), or it couldn't be stored, and then a link that arrived meanwhile is offered.
+    private func store(_ host: PairedHost) -> Bool {
+        guard !leaving, !lock.locked, !Task.isCancelled else { return false }
+        do {
+            try model.add(host)
+        } catch {
+            step = .failed(error.userText)
+            startPendingLink()
+            return false
+        }
+        step = .done(host.name)
+        return true
+    }
+
+    /// After a Mac was added: a link that arrived meanwhile, or else the sheet closes.
+    private func moveOn(from mine: Int) async {
+        try? await Task.sleep(for: .seconds(1.5))
+        // Another link may have started meanwhile: then this sheet is its.
+        guard attempt == mine else { return }
+        if !startPendingLink() { leave() }
+    }
+
+    /// Offers a link that arrived while the last attempt ran. False if none was taken.
     @discardableResult
     private func startPendingLink() -> Bool {
         guard !Task.isCancelled, !leaving, !lock.locked, let link = model.pendingLink else {
             return false
         }
-        return start(link)
+        return offer(link)
     }
 
     private func close() {
@@ -209,7 +321,12 @@ struct PairView: View {
         case .notFound:
             String(localized: "The Mac wasn't found on this network. Is denrei pair still running there, on the same Wi-Fi or Personal Hotspot as this device?")
         case _ where error.refusal != nil:
-            String(localized: "The Mac refused (\(ConnectionError.reason(error.refusal ?? ""))). The link may have expired: run denrei pair again.")
+            // Cleartext: only a reason the Mac gives is shown.
+            if let known = error.refusal.flatMap(ConnectionError.refusalReason) {
+                String(localized: "The Mac refused (\(known)). The link may have expired: run denrei pair again.")
+            } else {
+                String(localized: "The connection was refused. The link may have expired: run denrei pair again.")
+            }
         case .network(let why):
             String(localized: "Can't reach the Mac: \(ConnectionError.reason(why)). If local network access is off for denrei, turn it on in Settings.")
         case .noAnswer:
@@ -222,9 +339,11 @@ struct PairView: View {
     }
 }
 
-/// The six words to compare with the Mac's, in their order: in rows, as many as fit.
+/// The six words to compare with the Mac's, in their order: in rows, as many as fit. With
+/// `accepted`, the name of the Mac that has accepted this device.
 struct PairingWords: View {
     let words: [String]
+    var accepted: String?
 
     var body: some View {
         Section {
@@ -239,11 +358,11 @@ struct PairingWords: View {
         } header: {
             Text("Check the words")
         } footer: {
-            Text("The Mac shows six words. If they are the same, press y there. If not, press n: someone else may be pairing.")
-        }
-        HStack {
-            ProgressView()
-            Text("Waiting for the Mac…")
+            if let accepted {
+                Text("\(accepted) accepted this device. Tap Words match only if the Mac showed these six words.")
+            } else {
+                Text("The Mac shows six words. If they are the same, tap Words match and confirm at the Mac. If not, tap Cancel: someone else may be pairing.")
+            }
         }
     }
 

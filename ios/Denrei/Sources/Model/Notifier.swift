@@ -155,7 +155,7 @@ final class Notifier {
         content.body = text
         if let target { content.userInfo = target.userInfo }
         do {
-            try await center.add(UNNotificationRequest(identifier: "denrei.live.\(UUIDv7.make())", content: content, trigger: nil))
+            try await center.add(UNNotificationRequest(identifier: "\(Self.liveID)\(UUIDv7.make())", content: content, trigger: nil))
         } catch {
             Log.shared.add("notifications: cannot tell the user: \(error)")
         }
@@ -173,7 +173,7 @@ final class Notifier {
         content.body = text
         if let target { content.userInfo = target.userInfo }
         do {
-            try await center.add(UNNotificationRequest(identifier: "denrei.outbox.\(id)", content: content, trigger: nil))
+            try await center.add(UNNotificationRequest(identifier: "\(Self.outboxID)\(id)", content: content, trigger: nil))
         } catch {
             Log.shared.add("notifications: cannot tell the user: \(error)")
         }
@@ -186,11 +186,26 @@ final class Notifier {
         records.markResolved(host: host, session: session, n: n)
     }
 
+    /// The identifiers of the local notifications this app posts start with these.
+    static let liveID = "denrei.live."
+    static let outboxID = "denrei.outbox."
+
+    /// Whether this app posted `request` itself: a local notification, with one of its own
+    /// identifiers. A remote one may carry any `userInfo`, and its identifier is the
+    /// sender's to choose.
+    static func postedHere(_ request: UNNotificationRequest) -> Bool {
+        !(request.trigger is UNPushNotificationTrigger)
+            && [liveID, outboxID].contains { request.identifier.hasPrefix($0) }
+    }
+
     /// The session a tapped notification opens: the verified record's, when the
-    /// notification shows it; one this app posted names its own.
-    func target(of content: UNNotificationContent) -> OpenTarget? {
-        if PushPayload(content.userInfo) == nil { return OpenTarget(userInfo: content.userInfo) }
-        guard let record = AlertRecords.key(userInfo: content.userInfo).flatMap(records.get),
+    /// notification shows it; one this app posted names its own. What a remote
+    /// notification's `userInfo` names is never taken.
+    func target(of request: UNNotificationRequest) -> OpenTarget? {
+        let content = request.content
+        if Self.postedHere(request) { return OpenTarget(userInfo: content.userInfo) }
+        guard PushPayload(content.userInfo) != nil,
+              let record = AlertRecords.key(userInfo: content.userInfo).flatMap(records.get),
               record.isShown(title: content.title, subtitle: content.subtitle, body: content.body)
         else { return nil }
         return OpenTarget(host: record.host, session: record.session, record: record)
