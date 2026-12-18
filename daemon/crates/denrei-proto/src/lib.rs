@@ -152,8 +152,8 @@ pub struct HostInfo {
     /// The current discovery key, base64url; for paired devices only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discovery_key: Option<String>,
-    /// The epoch of `discovery_key`, present with it: 1 for the first key, one more for each
-    /// that replaced it.
+    /// The epoch of `discovery_key`, present with it: each key that replaces one has a
+    /// higher epoch (taken from the clock, so it also rises after a restore from a backup).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discovery_epoch: Option<u64>,
     /// The device's enrollment: when it was paired (ms since the Unix epoch). Every sealed
@@ -167,7 +167,7 @@ pub struct Welcome {
     pub host: HostInfo,
     pub clock: i64,
     pub sessions: Vec<SessionSummary>,
-    /// Launches starting, and bound ones whose session is still active.
+    /// Launches starting, and bound ones whose session has remote control on.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub launches: Vec<LaunchInfo>,
     /// Sessions whose resume cursor is older than the retained log.

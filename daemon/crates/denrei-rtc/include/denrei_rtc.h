@@ -74,7 +74,7 @@ typedef struct denrei_rtc_event {
 typedef void (*denrei_rtc_callback)(void *context, const denrei_rtc_event *event);
 
 /* Starts an instance. config is JSON: {"stun": ["stun:host:port", ...], "interfaces":
- * ["en0", ...]}, both optional (an empty buffer is {}). Returns the instance id, or 0 if the
+ * ["en0", ...], "port_mapping": true}, all optional (an empty buffer is {}). Returns the instance id, or 0 if the
  * configuration is invalid, the callback is null or the thread can't start. */
 uint64_t denrei_rtc_new(const uint8_t *config, size_t config_len, denrei_rtc_callback callback, void *context);
 

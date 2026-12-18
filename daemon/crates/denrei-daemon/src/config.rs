@@ -21,7 +21,7 @@ pub const DEFAULT_FILE: &str = r##"# denrei configuration (docs/spec/09-setup-an
 
 # [push]
 # alerts_per_hour = 60
-# gateway = "https://..."         # set by the Mac app; only self-built apps change it (any URL, http to this Mac included)
+# gateway = "https://..."         # set by the Mac app; only self-built apps change it (https, or http to localhost)
 
 # [attach]
 # approval_wait = "10m"           # PC-started turns: how long devices can answer an approval (max 7d)

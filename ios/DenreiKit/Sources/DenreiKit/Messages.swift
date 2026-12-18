@@ -734,7 +734,7 @@ public struct Welcome: Decodable, Sendable {
     public var sessions: [SessionSummary]
     /// Sessions whose resume cursor is older than the retained log: earlier history is gone.
     public var gaps: [String: String]
-    /// Launches starting, and those bound whose session is still active.
+    /// Launches starting, and those bound whose session has remote control on.
     public var launches: [Launch]
 
     public init(from decoder: any Decoder) throws {

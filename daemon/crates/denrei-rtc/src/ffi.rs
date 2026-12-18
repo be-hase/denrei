@@ -164,8 +164,8 @@ fn start(config: Config, cb: DenreiRtcCallback, context: *mut c_void) -> Option<
     Some(id)
 }
 
-/// Starts an instance. `config` is JSON (`{"stun": [...], "interfaces": [...]}`, both
-/// optional). Returns the instance id, or 0 if the configuration is invalid, the callback is
+/// Starts an instance. `config` is JSON (`{"stun": [...], "interfaces": [...],
+/// "port_mapping": true}`, all optional). Returns the instance id, or 0 if the configuration is invalid, the callback is
 /// missing or the thread can't start.
 ///
 /// # Safety

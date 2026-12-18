@@ -14,7 +14,8 @@ use crate::stun::{self, BINDING_ERROR, BINDING_REQUEST, BINDING_SUCCESS, TxId};
 
 /// Distinct (local socket, remote address) tuples per attempt.
 pub const MAX_PAIRS: usize = 16;
-/// Outgoing datagrams per destination address per rolling minute, before a channel opens.
+/// Outgoing datagrams per destination address per rolling minute. Once the channel is open,
+/// DTLS records are outside it; STUN always counts.
 pub const BUDGET_PER_MINUTE: u32 = 1280;
 const BUDGET_WINDOW: Duration = Duration::from_secs(60);
 /// Transactions remembered for the tuple check and for peer-reflexive answers.
