@@ -235,6 +235,29 @@ fn wrong_fingerprint_fails() {
     assert_eq!(reason, Reason::Fingerprint, "{detail}");
 }
 
+/// The host checks the device's certificate too: an offer whose fingerprint isn't the
+/// device's own closes the host's attempt rather than open it.
+#[test]
+fn wrong_device_fingerprint_fails_at_the_host() {
+    let (mut dev, mut host) = pair(test_config(), test_config());
+    let d = dev.rtc.begin(Role::Device, WAIT).unwrap();
+    let mut offer = dev.gathered(d);
+    offer.fingerprint[0] ^= 1;
+    let h = host.rtc.begin(Role::Host, WAIT).unwrap();
+    host.rtc.apply_remote(h, &offer, WAIT).unwrap();
+    let answer = host.gathered(h);
+    dev.rtc.apply_remote(d, &answer, WAIT).unwrap();
+    let (reason, detail) = host.closed(h);
+    assert_eq!(reason, Reason::Fingerprint, "{detail}");
+    // Nor was it open before.
+    assert!(
+        !host
+            .held
+            .iter()
+            .any(|e| e.attempt == h && matches!(e.kind, EventKind::Open(_)))
+    );
+}
+
 #[test]
 fn datagrams_from_unvalidated_sources_never_reach_dtls() {
     let (mut dev, mut host) = pair(test_config(), test_config());
