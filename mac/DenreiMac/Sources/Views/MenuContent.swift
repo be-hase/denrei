@@ -34,6 +34,7 @@ struct MenuContent: View {
                 get: { model.loginItem.isEnabled },
                 set: { model.loginItem.set($0) }))
         Button("Open Logs") { model.openLogs() }
+        Button("Acknowledgements…") { open(WindowID.acknowledgements) }
         Divider()
         Button("Quit denrei for Mac") { AppDelegate.quit() }
             .keyboardShortcut("q")

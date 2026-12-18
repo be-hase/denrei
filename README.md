@@ -96,4 +96,6 @@ From a clone, give its path instead (`claude plugin marketplace add ~/src/denrei
 
 denrei is licensed under either of the [Apache License, Version 2.0](LICENSE-APACHE) or the [MIT License](LICENSE-MIT), at your option. The code in `daemon/vendor/` keeps the license of its own project, given in its directory.
 
+The apps carry the licenses of the third-party crates they are built from, and show them under Acknowledgements. `scripts/third-party-notices.py` writes those files from `daemon/Cargo.lock` ([09-setup-and-operations](docs/spec/09-setup-and-operations.md#third-party-notices)).
+
 Unless you explicitly state otherwise, any contribution you intentionally submit for inclusion in denrei, as defined in the Apache-2.0 license, is dual licensed as above, without any additional terms or conditions.

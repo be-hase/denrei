@@ -42,6 +42,7 @@ The iOS app and the Mac app are in English (the source) and Japanese. These are 
 | Local network | ローカルネットワーク | |
 | Personal Hotspot | インターネット共有 | Apple's name for it |
 | Settings | 設定 | |
+| Acknowledgements | 謝辞 | The licenses of the code the apps are built from |
 
 - Sentences end in です or ます. Buttons, titles and states are nouns.
 - No space between Japanese and Latin words or digits, and no space before 。 or ？.

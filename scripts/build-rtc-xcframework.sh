@@ -14,13 +14,16 @@
 # every slice, for test builds only (scripts/internet-e2e.py says which): it needs an output of
 # its own, so the default output, the one the app links, never has them. Cargo builds into
 # CARGO_TARGET_DIR if it is set, daemon/target otherwise; the script passes that directory to
-# Cargo explicitly and packages only archives that this run built.
+# Cargo explicitly and packages only archives that this run built. Next to the output it writes
+# <name>.inputs.sha256, the digest of the toolchain, daemon/Cargo.lock and the manifests it was
+# built from (scripts/third-party-notices.py --inputs-digest), which ios/scripts/archive.sh checks.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 out=${1:-"$root/ios/build/DenreiRtc.xcframework"}
 target_dir=${CARGO_TARGET_DIR:-"$root/daemon/target"}
 work="$target_dir/rtc-xcframework"
+stamp="${out%.xcframework}.inputs.sha256"
 targets=(aarch64-apple-ios aarch64-apple-ios-sim aarch64-apple-darwin)
 features=()
 if [[ -n "${DENREI_RTC_FEATURES:-}" ]]; then
@@ -40,10 +43,13 @@ export CARGO_PROFILE_RELEASE_PANIC=unwind
 
 archive() { printf '%s/%s/release/libdenrei_rtc.a' "$target_dir" "$1"; }
 
+# Taken before the build, so a manifest that changes meanwhile makes the stamp stale.
+rm -f "$stamp"
+inputs=$("$root/scripts/third-party-notices.py" --inputs-digest)
 for t in "${targets[@]}"; do
   # A stale archive must not survive a failed or redirected build.
   rm -f "$(archive "$t")"
-  cargo rustc --manifest-path "$root/daemon/Cargo.toml" --target-dir "$target_dir" \
+  cargo rustc --manifest-path "$root/daemon/Cargo.toml" --target-dir "$target_dir" --locked \
     -p denrei-rtc --release --lib --crate-type staticlib --target "$t" ${features[@]+"${features[@]}"}
   if [[ ! -s "$(archive "$t")" ]]; then
     echo "error: cargo didn't produce $(archive "$t")" >&2
@@ -67,6 +73,7 @@ for t in "${targets[@]}"; do
 done
 mkdir -p "$(dirname "$out")"
 xcodebuild -create-xcframework "${args[@]}" -output "$out"
+printf '%s\n' "$inputs" > "$stamp"
 
 for t in "${targets[@]}"; do
   printf '%s: %s bytes\n' "$t" "$(stat -f %z "$(archive "$t")")"

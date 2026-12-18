@@ -458,7 +458,7 @@ The official builds ([ADR-0011](../adr/0011-official-builds-and-push-gateway.md)
 | Deploy the production gateway | A Cloudflare account, and the APNs key (`.p8`) from the Apple Developer account |
 | Archive and export the iOS app (`ios/scripts/archive.sh`), and upload it | The Apple Developer Program: the team, the App IDs and App Groups, distribution signing; an app record in App Store Connect |
 | Sign, notarize and staple the Mac app (`mac/scripts/release.sh`) | The Apple Developer Program: a Developer ID Application certificate, a Developer ID provisioning profile with Push Notifications, and notarization credentials |
-| The checks that need no account | `ios/scripts/archive.sh --verify <archive>`, `mac/scripts/release.sh --local-check`, `scripts/check-release-build.sh` |
+| The checks that need no account | `ios/scripts/archive.sh --verify <archive>`, `mac/scripts/release.sh --local-check`, `scripts/check-release-build.sh`, `scripts/third-party-notices.py --check` |
 
 ### Before the first release (once)
 
@@ -500,13 +500,15 @@ Before archiving, the script refuses:
 
 - a `DENREI_RTC_XCFRAMEWORK`, even an empty one (release builds link `ios/build/DenreiRtc.xcframework`);
 - a denrei-rtc with the end-to-end switch;
+- a denrei-rtc built from another `daemon/Cargo.lock` or other manifests than the checkout's: `scripts/build-rtc-xcframework.sh` writes their digest, with the Rust toolchain's version, next to the XCFramework (`ios/build/DenreiRtc.inputs.sha256`), so the library has the crates the [third-party notices](#third-party-notices) list;
 - a Release configuration with `DEBUG` or testability;
-- a missing app icon.
+- a missing app icon;
+- [third-party notices](#third-party-notices) out of date.
 
 It archives the Release configuration with automatic signing (`-allowProvisioningUpdates`); the archive is signed for development, and the export signs it for distribution. It checks the archive, exports it to `export/`, and checks the `.ipa`:
 
 - the app and its four extensions have the same version and build number, and each has its privacy manifest with both API categories;
-- the app declares its encryption, its usage strings and its Bonjour service, and targets the production APNs environment;
+- the app declares its encryption, its usage strings and its Bonjour service, targets the production APNs environment, and carries the checkout's `ThirdPartyNotices.txt`;
 - no executable or dylib has the end-to-end switch or a Debug-only hook (Debug builds read a pairing link, a session to open and the demo screens from the launch environment; Release builds don't contain that code), and there is no debug dylib;
 - the notification content extension links `UserNotificationsUI`;
 - in the `.ipa` only: the signatures verify, every bundle is signed by an Apple distribution identity and has no `get-task-allow`, and the app's `aps-environment` is `production`.
@@ -567,7 +569,7 @@ DENREI_MAC_PROFILE='<profile name>' NOTARY_PROFILE=<profile name> DENREI_BUILD_N
 
 The script:
 
-1. Builds the universal daemon (`mac/scripts/build-universal-daemon.sh`, which needs the Rust targets `aarch64-apple-darwin` and `x86_64-apple-darwin`), with `--release`, and checks that it has no test switch, neither `e2e-unsignaled-classes` nor `dev-client` (`scripts/check-release-build.sh`; the build phase also fails a Release build with one).
+1. Checks that the [third-party notices](#third-party-notices) are up to date, then builds the universal daemon (`mac/scripts/build-universal-daemon.sh`, which needs the Rust targets `aarch64-apple-darwin` and `x86_64-apple-darwin`), with `--release`, and checks that it has no test switch, neither `e2e-unsignaled-classes` nor `dev-client` (`scripts/check-release-build.sh`; the build phase also fails a Release build with one).
 2. Archives the Release configuration, signed with the Developer ID identity, the profile, the hardened runtime and a secure timestamp: the daemon in `Contents/Helpers/denrei` first, then the app.
 3. Checks that the signature verifies; that both executables have the hardened runtime, a Developer ID signature of the team and a timestamp; that neither has `get-task-allow`; that the app's `aps-environment` is `production`; and that the profile is embedded.
 4. Submits a zip of the app with `xcrun notarytool submit --keychain-profile "$NOTARY_PROFILE" --wait`, staples the ticket to the app (`xcrun stapler staple`, then `validate`), and checks that Gatekeeper accepts it.
@@ -581,4 +583,23 @@ Gatekeeper's verdicts, with `spctl -a -t exec -vv "denrei for Mac.app"`:
 | Developer ID, not notarized | `rejected`, `source=Unnotarized Developer ID` |
 | Ad hoc, or unsigned | `rejected` |
 
-`mac/scripts/release.sh --local-check` needs no account. It builds the same Release app unsigned, with the universal daemon if `mac/build/daemon/denrei` is one and otherwise a release daemon for this Mac, and signs it ad hoc with the hardened runtime and the release entitlements. Then it runs the checks that don't need Developer ID: the signature verifies with `codesign --verify --deep --strict`; both executables have the hardened runtime and neither has `get-task-allow`; the APNs environment is production; the app has its icon (drawn from `mac/design/AppIcon.svg`) and its Japanese, and no demo code; and the daemon has no test switch. It shows what `spctl` says, which for an ad hoc signature is `rejected`.
+`mac/scripts/release.sh --local-check` needs no account. It builds the same Release app unsigned, with the universal daemon if `mac/build/daemon/denrei` is one built from the checkout's `Cargo.lock` and manifests, and otherwise a release daemon for this Mac, and signs it ad hoc with the hardened runtime and the release entitlements. Then it runs the checks that don't need Developer ID: the signature verifies with `codesign --verify --deep --strict`; both executables have the hardened runtime and neither has `get-task-allow`; the APNs environment is production; the app has its icon (drawn from `mac/design/AppIcon.svg`), its Japanese and the checkout's `ThirdPartyNotices.txt`, and no demo code; and the daemon has no test switch. Like a release, it first checks that the third-party notices are up to date. It shows what `spctl` says, which for an ad hoc signature is `rejected`.
+
+### Third-party notices
+
+Each app carries the licenses of the code it is built from, in a text file it shows: denrei for Mac in its menu's **Acknowledgements…** window, the iOS app in **Settings > Acknowledgements**.
+
+| File | What it covers |
+| --- | --- |
+| `mac/DenreiMac/Resources/ThirdPartyNotices.txt` | The `denrei` binary the Mac app bundles, for `aarch64-apple-darwin` and `x86_64-apple-darwin` |
+| `ios/Denrei/Resources/ThirdPartyNotices.txt` | denrei-rtc, which the iOS app and its extensions link, for `aarch64-apple-ios` |
+
+`scripts/third-party-notices.py` writes both from `daemon/Cargo.lock`. Each file starts with denrei's own license (MIT or Apache-2.0), then lists every crate that `cargo tree -e normal` gives for the package on those targets (dependencies of tests and build scripts are left out; procedural macros are kept) with its version, its declared license and its license files (`LICENSE*`, `COPYING*`, `COPYRIGHT*`, `NOTICE*`, `UNLICENSE*`, also in subfolders), with the copyright lines at the head of each file or in an Apache License's appendix. The text of each license file is given once, numbered, for all the crates whose file has the same text; a file with a section for each source keeps its copyright lines in its text.
+
+The Rust standard library, which is part of every Rust program, has an entry of its own: its in-tree licenses and copyrights from the Rust toolchain's `share/doc/rust/COPYRIGHT-library.html`, with the license texts in `share/doc/rust/licenses`, and the crates from outside the Rust project it is built from (addr2line, gimli, hashbrown, libc, memchr, object and others: `STD_CRATES` in the script, with their licenses; denrei uses them under Apache-2.0, and memchr under the Unlicense), and the parts of LLVM's compiler-rt in `compiler_builtins` (Apache-2.0 WITH LLVM-exception). The script fails if the standard library of the toolchain has a crate it doesn't list. So the notices depend on the toolchain too: `mise.toml` pins it. The copies of str0m crates in `daemon/vendor/` are marked as changed for denrei. `cargo` runs with `--locked --offline`, and again with network access, saying so, when the registry lacks a crate's sources.
+
+A crate whose package has no license file (a `NOTICE` or `COPYRIGHT` file alone isn't one, nor an empty file) fails the script, unless the script's `ALLOWLIST` names it, by name and version, with the license it declares, the one of them whose standard text (`scripts/licenses/<SPDX id>.txt`) stands in for the file, and the copyright line with its source. An entry fails the script once the crate's version or declared license changes or the package gains a license file, so each one is looked at again.
+
+After a change to the Rust dependencies, run `scripts/third-party-notices.py` and commit the two files. `scripts/third-party-notices.py --check` changes nothing and fails when a file is out of date (`--app mac` or `--app ios` checks one app's file, which needs only that app's Rust targets); `ios/scripts/archive.sh` and `mac/scripts/release.sh` (also with `--local-check`) run it for their app first, and check that the app they build carries the checkout's file. The iOS script also checks that the denrei-rtc it links was built from the checkout's `Cargo.lock` and manifests (above); a Mac release builds its daemon itself, and `--local-check` uses `mac/build/daemon/denrei` only if `mac/scripts/build-universal-daemon.sh` built it from them (it writes their digest to `mac/build/daemon/denrei.inputs.sha256`). The build scripts run Cargo with `--locked`, so a build never changes `Cargo.lock` after the check. `ios/scripts/archive.sh --verify` also runs `--check` first.
+
+No third-party Swift code ships: the apps' Swift packages are DenreiKit and DenreiControl, both in this repository. The script fails if a `Package.swift` or `project.yml` under `ios/` or `mac/` names a package from elsewhere, so its notices get added before it ships.

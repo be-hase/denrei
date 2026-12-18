@@ -16,12 +16,13 @@
 # The bundle IDs, App Groups and gateways come from ios/Config/Local.xcconfig, as in any build.
 #
 # Before archiving it refuses the example values (team, bundle IDs, gateway), a denrei-rtc built
-# for tests, Release settings meant for Debug, and a missing app icon. The archive is signed
-# for development; the export signs it for distribution. Both are checked: every bundle has
-# the same version and a privacy manifest, the app declares its encryption, usage strings and
-# Bonjour service, and no code has a test switch or a Debug-only hook; the export's
-# signatures also verify, by an Apple distribution identity, with the production APNs
-# environment and no get-task-allow. The build number is the one given: the export never
+# for tests or from other dependencies, Release settings meant for Debug, a missing app icon,
+# and third-party notices out of date (scripts/third-party-notices.py --check). The archive is
+# signed for development; the export signs it for distribution. Both are checked: every bundle
+# has the same version and a privacy manifest, the app declares its encryption, usage strings
+# and Bonjour service and carries this checkout's third-party notices, and no code has a test
+# switch or a Debug-only hook; the export's signatures also verify, by an Apple distribution
+# identity, with the production APNs environment and no get-task-allow. The build number is the one given: the export never
 # changes it. --verify runs the checks on an archive (without the signature checks) or on an
 # exported .ipa. The output directory (by default ios/build/release) gets Denrei.xcarchive and
 # export/.
@@ -113,6 +114,9 @@ verify_app() {
   done < <(find "$app" -type f -print0)
   (( found >= ${#bundles[@]} )) || fail "found $found executables in Denrei.app, fewer than its ${#bundles[@]} bundles"
 
+  [[ -f "$app/ThirdPartyNotices.txt" ]] && cmp -s "$app/ThirdPartyNotices.txt" "$ios/Denrei/Resources/ThirdPartyNotices.txt" ||
+    fail "Denrei.app's ThirdPartyNotices.txt is missing or not this checkout's"
+
   local info="$app/Info.plist" key
   [[ "$(plist "$info" ITSAppUsesNonExemptEncryption)" == true ]] || fail "Denrei.app: ITSAppUsesNonExemptEncryption isn't true"
   [[ "$(plist "$info" DenreiPushEnvironment)" == production ]] || fail "Denrei.app: DenreiPushEnvironment isn't production"
@@ -158,6 +162,8 @@ verify_ipa() {
 
 if [[ "${1:-}" == --verify ]]; then
   [[ $# -eq 2 ]] || fail "usage: $0 --verify <Denrei.xcarchive or Denrei.ipa>"
+  # The app's notices are compared with the checkout's, which must be up to date.
+  "$root/scripts/third-party-notices.py" --check --app ios || fail "the third-party notices are out of date"
   case "$2" in
     *.ipa) verify_ipa "$(absolute "$2")" ;;
     *) verify_archive "$(absolute "${2%/}")" ;;
@@ -205,6 +211,14 @@ out=$(cd "$out" && pwd)
 rtc="$ios/build/DenreiRtc.xcframework/ios-arm64/libdenrei_rtc.a"
 [[ -s "$rtc" ]] || fail "no $rtc: run scripts/build-rtc-xcframework.sh"
 "$root/scripts/check-release-build.sh" "$rtc" >/dev/null || fail "$rtc was built with an end-to-end test feature"
+
+# The licenses the app shows (Settings, Acknowledgements) match the crates of denrei-rtc: the
+# notices are up to date, and the library was built from the same Cargo.lock and manifests.
+"$root/scripts/third-party-notices.py" --check --app ios || fail "the third-party notices are out of date"
+stamp="$ios/build/DenreiRtc.inputs.sha256"
+inputs=$("$root/scripts/third-party-notices.py" --inputs-digest)
+[[ -f "$stamp" && "$(<"$stamp")" == "$inputs" ]] ||
+  fail "ios/build/DenreiRtc.xcframework wasn't built from this checkout's Cargo.lock and manifests: run scripts/build-rtc-xcframework.sh"
 
 # The app icon: a 1024x1024 image.
 icon="$ios/Denrei/Resources/Assets.xcassets/AppIcon.appiconset"

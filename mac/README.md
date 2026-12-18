@@ -6,7 +6,8 @@ The macOS menu bar app of denrei ([ADR-0010](../docs/adr/0010-mac-app-runs-the-d
 - offers on its first start to open at login (`SMAppService`), which its menu can change later;
 - registers for remote notifications, and hands its APNs token and every push it receives to the daemon, one at a time and in order: after each start of the daemon the token goes first, and pushes that arrive while the daemon is down wait for it (up to 64, for at most 10 minutes; what is dropped is logged);
 - shows the daemon's status, pairing (a QR code and six words) and the paired devices;
-- installs the `denrei` command-line tool as a link to the bundled binary. Only an existing link is replaced: a file or folder of the same name is left alone and the install is refused.
+- installs the `denrei` command-line tool as a link to the bundled binary. Only an existing link is replaced: a file or folder of the same name is left alone and the install is refused;
+- shows the licenses of denrei and of the crates the bundled binary is built from (Acknowledgements…).
 
 It talks to the daemon over the local control socket, like the CLI ([01-architecture](../docs/spec/01-architecture.md#local-control-socket)), and holds no protocol logic.
 
@@ -21,7 +22,7 @@ The app's questions and messages (opening at login on the first start, installin
 | `project.yml` | The XcodeGen spec of `DenreiMac.xcodeproj` (generated, not committed) |
 | `Config/` | `Debug.xcconfig`, `Release.xcconfig`, `Base.xcconfig`; your own values go in `Local.xcconfig` |
 | `DenreiMac/Sources/` | The app: SwiftUI `MenuBarExtra` and windows (`App/`, `Views/`), an AppKit delegate for remote notifications, the daemon's supervisor and the questions (`Model/`), and the made-up data for screenshots (`Demo/`, left out of Release builds) |
-| `DenreiMac/Resources/` | The app's string catalogs, English and Japanese, and its icon |
+| `DenreiMac/Resources/` | The app's string catalogs, English and Japanese, its icon, and `ThirdPartyNotices.txt`, the licenses its Acknowledgements… window shows (written by `scripts/third-party-notices.py`, [09-setup-and-operations](../docs/spec/09-setup-and-operations.md#third-party-notices)) |
 | `design/` | The icon's source: `AppIcon.svg`, drawn at each size into `DenreiMac/Resources/Assets.xcassets/AppIcon.appiconset` |
 | `DenreiControl/` | A Swift package with the control socket client, its errors' catalog, and its tests |
 | `scripts/bundle-daemon.sh` | The build phase that copies `denrei` into the app, checks its architectures and signs it |

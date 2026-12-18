@@ -68,6 +68,9 @@ enum Demo {
 
         draw(LoginItem.question(), "10-login-question", in: directory)
         draw(CommandLineTool.question(), "11-command-line-tool", in: directory)
+        draw(
+            AcknowledgementsView(), "12-acknowledgements", title: String(localized: "Acknowledgements"),
+            size: CGSize(width: 640, height: 560), in: directory)
         return true
     }
 

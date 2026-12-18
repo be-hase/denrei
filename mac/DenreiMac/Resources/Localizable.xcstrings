@@ -66,6 +66,26 @@
         }
       }
     },
+    "Acknowledgements" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "謝辞"
+          }
+        }
+      }
+    },
+    "Acknowledgements…" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "謝辞…"
+          }
+        }
+      }
+    },
     "Added" : {
       "localizations" : {
         "ja" : {
@@ -842,6 +862,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "デーモンが停止したため再起動中…（%@）"
+          }
+        }
+      }
+    },
+    "The licenses are missing from this build." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このビルドにはライセンスが含まれていません。"
           }
         }
       }

@@ -349,6 +349,16 @@
         }
       }
     },
+    "Acknowledgements" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "謝辞"
+          }
+        }
+      }
+    },
     "Activity" : {
       "localizations" : {
         "ja" : {
@@ -3503,6 +3513,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "画像が正しく届きませんでした。もう一度送信してください。"
+          }
+        }
+      }
+    },
+    "The licenses are missing from this build." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このビルドにはライセンスが含まれていません。"
           }
         }
       }

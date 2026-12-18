@@ -16,12 +16,13 @@
 # denrei-for-Mac-<version>-<build>.zip.
 #
 # --local-check needs no account: it builds the same Release app unsigned (with the universal
-# daemon if mac/build/daemon/denrei is one, otherwise a release daemon for this Mac's
-# architecture), signs it ad hoc with the hardened runtime and the release entitlements, and
+# daemon if mac/build/daemon/denrei is one, built from this checkout's Cargo.lock and manifests,
+# otherwise a release daemon for this Mac's architecture), signs it ad hoc with the hardened runtime and the release entitlements, and
 # runs the checks that don't need Developer ID: the signature verifies, both executables have
-# the hardened runtime, no get-task-allow, the production APNs environment, and a daemon that
-# is a release build without test switches. Gatekeeper rejects an ad hoc signature,
-# so it only shows what spctl says.
+# the hardened runtime, no get-task-allow, the production APNs environment, a daemon that
+# is a release build without test switches, and the third-party notices. Gatekeeper rejects an
+# ad hoc signature, so it only shows what spctl says. Both first check that the third-party
+# notices are up to date (scripts/third-party-notices.py --check).
 set -euo pipefail
 
 mac=$(cd "$(dirname "$0")/.." && pwd)
@@ -49,6 +50,8 @@ verify_app() {
   icon=$(plist "$app/Contents/Info.plist" CFBundleIconName) || true
   assets=$(xcrun assetutil --info "$resources/Assets.car" 2>/dev/null) || true
   [[ -n "$icon" && "$assets" == *"\"Name\" : \"$icon\""* ]] || fail "the app has no icon"
+  [[ -f "$resources/ThirdPartyNotices.txt" ]] && cmp -s "$resources/ThirdPartyNotices.txt" "$mac/DenreiMac/Resources/ThirdPartyNotices.txt" ||
+    fail "the app's ThirdPartyNotices.txt is missing or not this checkout's"
   for strings in "$resources" "$resources/DenreiControl_DenreiControl.bundle/Contents/Resources"; do
     [[ -s "$strings/ja.lproj/Localizable.strings" ]] || fail "$strings has no Japanese"
   done
@@ -80,15 +83,21 @@ verify_app() {
   echo "$app: $kind signature, hardened runtime, production APNs, daemon ($(lipo -archs "$helper")) without test switches"
 }
 
+# The licenses the app shows (Acknowledgements) match the crates the daemon is built from.
+"$root/scripts/third-party-notices.py" --check --app mac || fail "the third-party notices are out of date"
+
 if [[ "${1:-}" == --local-check ]]; then
   out=${2:-"$mac/build/local-check"}
   universal="$mac/build/daemon/denrei"
-  if [[ -x "$universal" ]] && lipo "$universal" -verify_arch arm64 x86_64 2>/dev/null; then
+  inputs=$("$root/scripts/third-party-notices.py" --inputs-digest)
+  # The universal daemon only if it was built from this checkout's Cargo.lock and manifests.
+  if [[ -x "$universal" ]] && lipo "$universal" -verify_arch arm64 x86_64 2>/dev/null &&
+    [[ "$(cat "$mac/build/daemon/denrei.inputs.sha256" 2>/dev/null)" == "$inputs" ]]; then
     daemon=$universal
     archs="arm64 x86_64"
   else
     target_dir=${CARGO_TARGET_DIR:-"$root/daemon/target"}
-    cargo build --release -p denrei --manifest-path "$root/daemon/Cargo.toml" --target-dir "$target_dir"
+    cargo build --release --locked -p denrei --manifest-path "$root/daemon/Cargo.toml" --target-dir "$target_dir"
     daemon="$target_dir/release/denrei"
     archs=$(uname -m)
   fi
@@ -135,7 +144,7 @@ notary=${NOTARY_PROFILE:-}
 [[ "$identity" == *"($team)" ]] || fail "DENREI_DEVELOPER_ID ($identity) isn't team $team's"
 [[ -n "$profile" ]] || fail "set DENREI_MAC_PROFILE to the name of the app's Developer ID provisioning profile (with Push Notifications)"
 [[ -n "$notary" ]] || fail "set NOTARY_PROFILE to a profile saved with xcrun notarytool store-credentials"
-security find-identity -v -p codesigning | grep -qF "\"$identity\"" ||
+security find-identity -v -p codesigning | grep -F "\"$identity\"" >/dev/null ||
   fail "no valid signing identity '$identity' in the keychain"
 build_number=${DENREI_BUILD_NUMBER:-}
 [[ -z "$build_number" || "$build_number" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] ||
