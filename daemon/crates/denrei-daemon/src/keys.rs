@@ -253,29 +253,41 @@ impl HostKeys {
         }
     }
 
-    /// Whether `dir` has keys, without reading them (so without any keychain prompt).
-    pub fn exist(dir: &Path) -> anyhow::Result<bool> {
-        let (sign_path, _) = files(dir);
+    /// Where the keys of `dir` are, for messages ("in ..."), or `None` if it has none. Looks
+    /// without reading them (so without any keychain prompt).
+    pub fn existing(dir: &Path) -> anyhow::Result<Option<String>> {
         match this_builds_keychain(dir)? {
-            Some(kc) => {
-                if present(&sign_path) {
-                    return Ok(true);
-                }
-                let has = |name| kc.exists(name).map_err(|e| keychain_error("look for", e));
-                if !has(SIGN)? {
-                    return Ok(false);
-                }
-                // The daemon can't start with half a pair, so it isn't reported as keys.
-                if !has(BOX)? {
-                    bail!(
-                        "the login keychain has the host signing key of {} but not its box key",
-                        dir.display()
-                    );
-                }
-                Ok(true)
-            }
-            None => Ok(present(&sign_path)),
+            Some(kc) => Self::existing_for_keychain(dir, kc.as_ref()),
+            None => Ok(present(&files(dir).0).then(|| format!("in {}", dir.display()))),
         }
+    }
+
+    /// `existing` for a build that keeps its keys in `kc`. Files an earlier build left are
+    /// the keys until the daemon's next start moves them in, unless the keychain has them
+    /// already (a move that stopped before removing the files).
+    fn existing_for_keychain(dir: &Path, kc: &dyn Secrets) -> anyhow::Result<Option<String>> {
+        let has = |name| kc.exists(name).map_err(|e| keychain_error("look for", e));
+        if present(&files(dir).0) {
+            // Files are keys whatever the keychain says: a search that fails isn't an error.
+            if matches!((kc.exists(SIGN), kc.exists(BOX)), (Ok(true), Ok(true))) {
+                return Ok(Some("in the login keychain".into()));
+            }
+            return Ok(Some(format!(
+                "as key files in {}, moved into the login keychain when the daemon starts",
+                dir.display()
+            )));
+        }
+        if !has(SIGN)? {
+            return Ok(None);
+        }
+        // The daemon can't start with half a pair, so it isn't reported as keys.
+        if !has(BOX)? {
+            bail!(
+                "the login keychain has the host signing key of {} but not its box key",
+                dir.display()
+            );
+        }
+        Ok(Some("in the login keychain".into()))
     }
 
     /// Where `load` and `create` keep the keys of `dir`, for messages.
@@ -572,6 +584,72 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "key");
         wipe(&elsewhere).unwrap();
         assert!(!present(&elsewhere));
+    }
+
+    #[test]
+    fn init_says_where_the_keys_are() {
+        let dir = tempfile::tempdir().unwrap();
+        let kc = Memory::default();
+        assert_eq!(
+            HostKeys::existing_for_keychain(dir.path(), &kc).unwrap(),
+            None
+        );
+        // Files a signed build hasn't moved yet are not said to be in the keychain.
+        HostKeys::create_files(dir.path()).unwrap();
+        let found = HostKeys::existing_for_keychain(dir.path(), &kc)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            found,
+            format!(
+                "as key files in {}, moved into the login keychain when the daemon starts",
+                dir.path().display()
+            )
+        );
+        let k = HostKeys::load_from_keychain(dir.path(), &kc)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            HostKeys::existing_for_keychain(dir.path(), &kc)
+                .unwrap()
+                .unwrap(),
+            "in the login keychain"
+        );
+        // A move that stopped before removing the files: the keychain's are the keys.
+        write_atomic(
+            &files(dir.path()).0,
+            &pem(&SecretKey::from(&k.sign)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            HostKeys::existing_for_keychain(dir.path(), &kc)
+                .unwrap()
+                .unwrap(),
+            "in the login keychain"
+        );
+        // Files beside a keychain that can't be searched are still keys.
+        let locked = Memory {
+            fail: Some("locked".into()),
+            ..Memory::default()
+        };
+        assert!(
+            HostKeys::existing_for_keychain(dir.path(), &locked)
+                .unwrap()
+                .unwrap()
+                .starts_with("as key files in ")
+        );
+        // Half a pair isn't keys.
+        let lone = Memory::default();
+        lone.add(SIGN, b"x").unwrap();
+        let empty = tempfile::tempdir().unwrap();
+        assert!(HostKeys::existing_for_keychain(empty.path(), &lone).is_err());
+        // A cargo build is unsigned: files in the data directory.
+        assert_eq!(HostKeys::existing(empty.path()).unwrap(), None);
+        HostKeys::create_files(empty.path()).unwrap();
+        assert_eq!(
+            HostKeys::existing(empty.path()).unwrap().unwrap(),
+            format!("in {}", empty.path().display())
+        );
     }
 
     #[test]

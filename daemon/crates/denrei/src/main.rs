@@ -311,22 +311,30 @@ fn write_default_config(paths: &Paths) {
 /// `denrei init`: the host keys, and the config file if there is none.
 fn init(paths: &Paths) -> anyhow::Result<ExitCode> {
     denrei_daemon::control::ensure_private_dir(&paths.data)?;
-    if Config::write_default(&paths.config_file)? {
-        println!("created {}", paths.config_file.display());
+    // As for the daemon, a config file that can't be written is not a failure: the Mac app
+    // runs init before each start, and the daemon decides whether it can go on without one.
+    match Config::write_default(&paths.config_file) {
+        Ok(true) => println!("created {}", paths.config_file.display()),
+        Ok(false) => {}
+        Err(e) => eprintln!("cannot create {}: {e:#}", paths.config_file.display()),
     }
     use denrei_daemon::keys::HostKeys;
     let location = HostKeys::location(&paths.data);
     // Keys that exist aren't read: in the keychain, reading them is the daemon's alone, and
     // `init` runs at every start of the Mac app.
-    if HostKeys::exist(&paths.data)? {
-        println!("host keys already exist in {location}");
+    if let Some(found) = HostKeys::existing(&paths.data)? {
+        println!("host keys already exist {found}");
         return Ok(ExitCode::SUCCESS);
     }
     let keys = match HostKeys::create(&paths.data) {
         Ok(k) => k,
         // Another init made them meanwhile.
         Err(e) if e.downcast_ref::<denrei_daemon::keys::KeysExist>().is_some() => {
-            println!("host keys already exist in {location}");
+            let found = HostKeys::existing(&paths.data)
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| format!("in {location}"));
+            println!("host keys already exist {found}");
             return Ok(ExitCode::SUCCESS);
         }
         Err(e) => return Err(e),

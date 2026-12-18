@@ -80,7 +80,7 @@ CLI:
 | `denrei devices rename <device> <name>` | Rename a device |
 | `denrei doctor` | Check the installation ([below](#denrei-doctor)) |
 | `denrei config check` | Validate the config file |
-| `denrei init` | Create the host keys (in the login keychain in a signed build, as files in the data directory otherwise), and the config file if there is none. When keys exist it says so ("host keys already exist in …") and exits successfully, leaving them as they are and without reading them. Before the Mac app starts its own daemon, it runs `denrei init` when the data directory has no `host_sign.pem`, which in a signed build is every time |
+| `denrei init` | Create the host keys (in the login keychain in a signed build, as files in the data directory otherwise), and the config file if there is none (one it can't write is reported, not a failure). When keys exist it says where ("host keys already exist in …", or in a signed build that hasn't moved them yet, "as key files in …, moved into the login keychain when the daemon starts") and exits successfully, leaving them as they are and without reading them. The Mac app runs `denrei init` before each start of its own daemon |
 | `denrei daemon` | Run the daemon in the foreground. The Mac app runs it; on its own it offers the local path only |
 | `denrei dev-client` | A development client that stands in for a device ([Trying it without the app](#trying-it-without-the-app)). Only in builds with the Cargo feature `dev-client`, for development; the release checks refuse a binary that has it |
 

@@ -161,7 +161,7 @@ import os
             setState(.notBundled)
             return
         }
-        let initFailure = await createKeysIfNeeded()
+        let initFailure = await runInit()
         guard gen == generation, !stopping else { return }
         if let initFailure {
             setState(.failed(reason: initFailure))
@@ -182,13 +182,12 @@ import os
         }
     }
 
-    /// `denrei init` on the first start: the host keys. Returns why it failed, if it did. One
-    /// that doesn't finish in time is ended (SIGTERM, then SIGKILL), and the start gives up
-    /// on it after that even if it never exits (stuck in the kernel), so a stalled one can't
-    /// hold the start up.
-    private func createKeysIfNeeded() async -> String? {
-        let keys = paths.data.appending(path: "host_sign.pem")
-        guard !FileManager.default.fileExists(atPath: keys.path) else { return nil }
+    /// `denrei init` before each start of the daemon: it makes the host keys when there are
+    /// none, and otherwise only looks for them (in the keychain or in files) without reading
+    /// them. Returns why it failed, if it did. One that doesn't finish in time is ended
+    /// (SIGTERM, then SIGKILL), and the start gives up on it after that even if it never exits
+    /// (stuck in the kernel), so a stalled one can't hold the start up.
+    private func runInit() async -> String? {
         let p = Process()
         p.executableURL = helper
         p.arguments = ["init"]
@@ -240,7 +239,7 @@ import os
             return String(localized: "Cannot run denrei init")
         case .exited:
             initProcess = nil
-            if p.terminationStatus != 0, !FileManager.default.fileExists(atPath: keys.path) {
+            if p.terminationStatus != 0 {
                 return lastErrorLine().map(DaemonText.shown) ?? String(localized: "denrei init failed")
             }
             return nil
