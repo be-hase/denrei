@@ -101,7 +101,7 @@ One JSON line per request, with the path, the status, the reason of a refusal, a
 | `BIND_IP_LIMITER` | Binding | Rate limit, 5 per 60 s |
 | `BindLimiter` | Export | Durable Object with SQLite storage (so it works on the free plan), reached through `ctx.exports` |
 
-All of them are declared in [cloudflare.config.ts](cloudflare.config.ts), the configuration of the `cf` CLI. Its bundle IDs (`com.example.denrei`, `com.example.denrei.mac`) are examples: put in your own. The rate-limit `namespace` IDs are any integers unique among your account's rate limiters. One deployment serves one APNs environment, so the file has two modes, each a Worker of its own: `sandbox` (`denrei-gateway-sandbox`), for development builds, and `production` (`denrei-gateway-production`), for release builds. The modes `test` (the tests) and `development` (`cf dev`) get a local Worker on the sandbox. The modes are listed in [modes.ts](modes.ts), and the config refuses any other mode, so a misspelled one fails instead of picking a Worker. Always pass `--mode`: `cf build` and `cf deploy` without it use Vite's default mode, `production`, which the config can't tell from an explicit one. The package scripts always pass it. [src/config.ts](src/config.ts) has the `Env` the Worker reads, and the type check fails if it differs from what the config declares ([test/config-types.ts](test/config-types.ts)).
+All of them are declared in [cloudflare.config.ts](cloudflare.config.ts), the configuration of the `cf` CLI. Each mode's values are in [modes.ts](modes.ts): the bundle IDs (`topicIos`, `topicMac`), which for `sandbox` and `production` are the official apps' (a self-built app puts its own there), and the rate-limit `namespace` IDs, any integers unique among your account's rate limiters. One deployment serves one APNs environment, so the file has two modes, each a Worker of its own: `sandbox` (`denrei-gateway-sandbox`), for development builds, and `production` (`denrei-gateway-production`), for release builds. The modes `test` (the tests) and `development` (`cf dev`) get a local Worker on the sandbox. The modes are listed in [modes.ts](modes.ts), and the config refuses any other mode, so a misspelled one fails instead of picking a Worker. Always pass `--mode`: `cf build` and `cf deploy` without it use Vite's default mode, `production`, which the config can't tell from an explicit one. The package scripts always pass it. [src/config.ts](src/config.ts) has the `Env` the Worker reads, and the type check fails if it differs from what the config declares ([test/config-types.ts](test/config-types.ts)).
 
 Each mode needs its own secrets.
 
@@ -116,7 +116,7 @@ cd gateway
 npm ci
 npm test
 npx cf auth login --mode sandbox   # every cf command here needs a mode
-# Set TOPIC_IOS and TOPIC_MAC in cloudflare.config.ts.
+# Your bundle IDs, if not the official apps', are topicIos and topicMac in modes.ts.
 # The secrets, as a file that git ignores. --new-gateway-key makes the GATEWAY_KEY, for a new gateway only.
 npm run secrets -- sandbox --p8 ~/secure/AuthKey_XXXXXXXXXX.p8 --key-id XXXXXXXXXX --team-id XXXXXXXXXX --new-gateway-key
 # Back up secrets.sandbox.json now.

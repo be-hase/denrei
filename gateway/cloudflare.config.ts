@@ -3,7 +3,7 @@
 // tests) and `development` (`cf dev`) get a local Worker on the sandbox. Any other mode is
 // refused, so a typo can't pick a Worker. Always pass `--mode`: without it, `cf build` and
 // `cf deploy` use Vite's default, `production`.
-// The bundle IDs are examples: replace them with your own (docs/spec/09-setup-and-operations.md).
+// The bundle IDs and the rate-limit namespaces of each mode are in modes.ts.
 
 import { bindings, defineConfig, exports } from "cf/config";
 import { deploymentFor } from "./modes.ts";
@@ -26,9 +26,9 @@ export default defineConfig(({ mode }) => {
       },
       env: {
         /** The iOS app's bundle ID. */
-        TOPIC_IOS: bindings.text("com.example.denrei"),
+        TOPIC_IOS: bindings.text(d.topicIos),
         /** The Mac app's bundle ID. */
-        TOPIC_MAC: bindings.text("com.example.denrei.mac"),
+        TOPIC_MAC: bindings.text(d.topicMac),
         APNS_ENVIRONMENT: bindings.text(d.apnsEnvironment),
         APNS_KEY_P8: bindings.secret(),
         APNS_KEY_ID: bindings.secret(),

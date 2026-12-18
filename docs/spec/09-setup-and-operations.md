@@ -193,7 +193,7 @@ Everything can be built from this repository. A self-built iOS app is a differen
 cd gateway
 npm ci
 npx cf auth login --mode sandbox   # every cf command here needs a mode
-# TOPIC_IOS and TOPIC_MAC are in cloudflare.config.ts: put your bundle IDs there.
+# Your bundle IDs go in modes.ts, topicIos and topicMac of the mode you deploy.
 # Deploy one gateway per APNs environment: --mode sandbox for development builds, --mode production for release builds.
 npm run secrets -- sandbox --p8 ~/secure/AuthKey_XXXXXXXXXX.p8 --key-id XXXXXXXXXX --team-id XXXXXXXXXX --new-gateway-key
 #   writes secrets.sandbox.json (ignored by git, mode 0600), with a new GATEWAY_KEY: an Ed25519 private key for bindings
@@ -303,7 +303,7 @@ The official builds ([ADR-0011](../adr/0011-official-builds-and-push-gateway.md)
 
    ```sh
    cd gateway
-   # TOPIC_IOS and TOPIC_MAC in cloudflare.config.ts: the release bundle IDs.
+   # topicIos and topicMac of production in modes.ts: the release bundle IDs.
    npm run secrets -- production --p8 ~/secure/AuthKey_XXXXXXXXXX.p8 --key-id XXXXXXXXXX --team-id XXXXXXXXXX --new-gateway-key
    npx cf deploy --mode production --secrets-file secrets.production.json
    curl https://<your-production-gateway>/v1/healthz        # ok
