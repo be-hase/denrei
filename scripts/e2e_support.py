@@ -128,8 +128,18 @@ class Daemon:
         self.log.close()
 
 
+def require_dev_client(denrei):
+    """Exits with how to build it unless `denrei` has `denrei dev-client` (the dev-client
+    feature, off in release builds)."""
+    r = subprocess.run([denrei, "dev-client", "--help"], capture_output=True, text=True)
+    if r.returncode != 0:
+        raise SystemExit(f"{denrei} has no dev-client command: build it with "
+                         "cargo build --manifest-path daemon/Cargo.toml --features dev-client")
+
+
 def pair_dev_client(denrei, daemon, work, name):
     """Pairs a `denrei dev-client` device named `name` with `daemon`; returns its environment."""
+    require_dev_client(denrei)
     env = dict(os.environ, DENREI_HOME=os.path.join(work, f"dev-{name}"),
                DENREI_CONTROL_SOCK=os.path.join(work, f"dev-{name}.sock"))
     p = spawn([denrei, "pair"], daemon.env)

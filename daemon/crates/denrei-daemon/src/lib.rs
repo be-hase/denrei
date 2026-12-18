@@ -5,12 +5,14 @@
 pub mod attach;
 pub mod bonjour;
 pub mod channels;
+pub mod codesign;
 pub mod codex;
 pub mod config;
 pub mod control;
 pub mod diff;
 pub mod engine;
 pub mod internet;
+pub mod keychain;
 pub mod keys;
 pub mod launch;
 pub mod link;
@@ -43,6 +45,8 @@ pub async fn run(
     // Bind first: if another daemon is running, its state must not be touched.
     let bound = control::bind(paths)?;
     control::ensure_private_dir(&paths.data)?;
+    // Directories and files earlier versions made readable by others.
+    paths.fix_modes();
     // The state (database, host keys) isn't to be restored from a backup: devices would
     // see discovery keys and address generations they have moved past.
     if let Err(e) = paths::exclude_from_backup(&paths.data) {
@@ -77,6 +81,14 @@ pub async fn run(
         .unwrap_or_else(|e| e.into_inner())
         .set_launcher(launch_tx);
     tracing::info!(socket = %paths.socket.display(), "denrei daemon started");
+    let peers = Arc::new(codesign::PeerCheck::detect());
+    match &*peers {
+        codesign::PeerCheck::Required { .. } => tracing::info!("{}", peers.describe()),
+        codesign::PeerCheck::Off => tracing::warn!("{}", peers.describe()),
+        codesign::PeerCheck::Unavailable(_) => tracing::error!("{}", peers.describe()),
+    }
+    #[cfg(feature = "dev-client")]
+    tracing::warn!("control socket: development clients accepted (dev-client feature)");
 
     let keys = keys::HostKeys::load(&paths.data)?.map(Arc::new);
     if let Some(k) = &keys {
@@ -139,6 +151,7 @@ pub async fn run(
         push,
         internet,
         channels: channels.clone(),
+        peers,
     };
 
     let maint = engine.clone();

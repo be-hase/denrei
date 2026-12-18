@@ -32,7 +32,17 @@ uuid.workspace = true
 denrei-proto.workspace = true
 denrei-rtc.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework.workspace = true
+security-framework-sys.workspace = true
+core-foundation.workspace = true
+core-foundation-sys.workspace = true
+
 [features]
+# Development only: the control socket's `client` request, a stand-in for a device that
+# `denrei dev-client` and the end-to-end tests use. Never enabled by a release build
+# (scripts/check-release-build.sh).
+dev-client = []
 # End-to-end tests only: `[transport] e2e_allow_unsignaled_classes` lets the internet path use
 # loopback and private candidates, so two processes on one machine can connect. Never enabled
 # by a release build (scripts/check-release-build.sh).

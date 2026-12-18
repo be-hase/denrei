@@ -42,6 +42,11 @@ uuid = { version = "1", features = ["v4", "v7"] }
 # Property tests of the parsers under `cargo test` (docs/spec/06-security.md#fuzzing).
 proptest = { version = "1", default-features = false, features = ["std"] }
 getrandom = "0.3"
+# macOS code signatures and the keychain (the control socket's peer check, the host keys).
+security-framework = { version = "3", default-features = false }
+security-framework-sys = { version = "2.17", default-features = false }
+core-foundation = "0.10"
+core-foundation-sys = "0.8"
 mio = { version = "1", features = ["os-poll", "net", "os-ext"] }
 socket2 = { version = "0.6", features = ["all"] }
 # Exact pins: the vendored patches below are made against these versions (ADR-0012).

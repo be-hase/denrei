@@ -1,10 +1,14 @@
-//! End to end over the real control socket: `denrei daemon`, `denrei hook` processes and a client.
+//! End to end over the real control socket: `denrei daemon`, `denrei hook` processes and a
+//! client. The tests with a development client need the `dev-client` feature
+//! (`cargo test -p denrei --features dev-client`).
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
+#[cfg(feature = "dev-client")]
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
@@ -75,11 +79,13 @@ fn run_hook(home: &Path, event: &str, extra: Value) -> Option<Value> {
     output(spawn_hook(home, event, extra))
 }
 
+#[cfg(feature = "dev-client")]
 struct Client {
     reader: BufReader<UnixStream>,
     writer: UnixStream,
 }
 
+#[cfg(feature = "dev-client")]
 fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -87,6 +93,7 @@ fn now() -> i64 {
         .as_millis() as i64
 }
 
+#[cfg(feature = "dev-client")]
 impl Client {
     fn connect(home: &Path) -> Self {
         let s = UnixStream::connect(home.join("control.sock")).unwrap();
@@ -133,6 +140,7 @@ impl Client {
     }
 }
 
+#[cfg(feature = "dev-client")]
 fn rand() -> u128 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -140,10 +148,12 @@ fn rand() -> u128 {
         .as_nanos()
 }
 
+#[cfg(feature = "dev-client")]
 fn kind(k: &'static str) -> impl Fn(&Value) -> bool {
     move |m| m["t"] == "event" && m["kind"] == k
 }
 
+#[cfg(feature = "dev-client")]
 #[test]
 fn rc_on_instruct_approve_stop() {
     let home = tempfile::tempdir().unwrap();
@@ -228,6 +238,7 @@ fn rc_on_instruct_approve_stop() {
     assert!(String::from_utf8_lossy(&st.stdout).contains("claude:e2e"));
 }
 
+#[cfg(feature = "dev-client")]
 #[test]
 fn esc_during_wait_keeps_the_instruction() {
     let home = tempfile::tempdir().unwrap();
@@ -278,4 +289,64 @@ fn second_daemon_refuses_to_start() {
         .unwrap();
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("already running"));
+}
+
+/// One request on the control socket, and the first line of its answer (`None` when the
+/// daemon closes the connection without one).
+fn request(home: &Path, req: Value) -> Option<Value> {
+    let s = UnixStream::connect(home.join("control.sock")).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    (&s).write_all(format!("{req}\n").as_bytes()).unwrap();
+    let mut line = String::new();
+    BufReader::new(&s).read_line(&mut line).unwrap();
+    (!line.trim().is_empty()).then(|| serde_json::from_str(line.trim()).unwrap())
+}
+
+/// Without the `dev-client` feature, no process can stand in for a device over the control
+/// socket: the request is refused, and no device events reach it.
+#[cfg(not(feature = "dev-client"))]
+#[test]
+fn a_client_request_is_refused_without_the_feature() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let _d = start(home);
+    let reply = request(home, json!({"type": "client", "device": "attacker"})).unwrap();
+    assert_eq!(reply["type"], "result");
+    assert!(
+        reply["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("bad request"),
+        "{reply}"
+    );
+    // The command is not there either.
+    let out = Command::new(BIN)
+        .args(["dev-client", "--history", "0"])
+        .env("DENREI_HOME", home)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+}
+
+/// An unsigned daemon (any cargo build) checks no peer: the CLI pairs and the app's requests
+/// pass, and `denrei doctor` says that peers are not checked.
+#[test]
+fn an_unsigned_daemon_says_it_checks_no_peer() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let _d = start(home);
+    let ping = request(home, json!({"type": "cli", "cmd": "ping"})).unwrap();
+    assert_eq!(ping["output"]["peers"]["check"], "off", "{ping}");
+    let status = request(home, json!({"type": "app", "cmd": "status"})).unwrap();
+    assert!(status["output"]["version"].is_string(), "{status}");
+    let out = Command::new(BIN)
+        .arg("doctor")
+        .env("DENREI_HOME", home)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        text.contains("WARN  control socket: control socket peers are not checked"),
+        "{text}"
+    );
 }

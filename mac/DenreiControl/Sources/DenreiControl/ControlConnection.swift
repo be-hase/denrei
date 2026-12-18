@@ -92,6 +92,13 @@ public final class ControlConnection: Sendable {
 
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { throw .system(errno) }
+        // Not inherited by programs the app starts: the daemon trusts this connection as
+        // the app's own.
+        guard fcntl(fd, F_SETFD, FD_CLOEXEC) == 0 else {
+            let e = errno
+            close(fd)
+            throw .system(e)
+        }
         var one: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
         let rc = withUnsafePointer(to: &addr) {

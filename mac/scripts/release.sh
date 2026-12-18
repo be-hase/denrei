@@ -20,7 +20,7 @@
 # architecture), signs it ad hoc with the hardened runtime and the release entitlements, and
 # runs the checks that don't need Developer ID: the signature verifies, both executables have
 # the hardened runtime, no get-task-allow, the production APNs environment, and a daemon that
-# is a release build without the end-to-end switch. Gatekeeper rejects an ad hoc signature,
+# is a release build without test switches. Gatekeeper rejects an ad hoc signature,
 # so it only shows what spctl says.
 set -euo pipefail
 
@@ -38,7 +38,7 @@ verify_app() {
   local helper="$app/Contents/Helpers/denrei" entitlements="${app:?}.entitlements.plist"
   [[ -x "$helper" ]] || fail "$app has no Contents/Helpers/denrei"
   "$root/scripts/check-release-build.sh" "$helper" >/dev/null ||
-    fail "the bundled daemon was built with an end-to-end test feature"
+    fail "the bundled daemon was built with a test feature"
   [[ "$(plist "$app/Contents/Info.plist" DenreiPushEnvironment)" == production ]] ||
     fail "DenreiPushEnvironment isn't production: not a Release build"
   # Debug builds draw made-up screens when this is in their environment.

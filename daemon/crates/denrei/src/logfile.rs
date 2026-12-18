@@ -78,7 +78,13 @@ impl JsonLog {
     }
 
     fn with_limit(dir: &Path, max: u64) -> std::io::Result<Self> {
-        std::fs::create_dir_all(dir)?;
+        use std::os::unix::fs::DirBuilderExt;
+        // The log directory is private; an existing one is made so at the daemon's start
+        // (`Paths::fix_modes`).
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)?;
         Ok(Self {
             sink: Mutex::new(Sink::open(dir.join(FILE_NAME), max)?),
         })

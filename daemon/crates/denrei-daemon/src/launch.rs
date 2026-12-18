@@ -718,6 +718,7 @@ async fn run_unthrottled(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    crate::paths::user_umask(&mut cmd);
     let mut child = cmd.spawn()?;
     let (out, err) = (child.stdout.take(), child.stderr.take());
     let run = async {
@@ -1092,6 +1093,7 @@ impl Runner {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
+        crate::paths::user_umask(&mut cmd);
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => {

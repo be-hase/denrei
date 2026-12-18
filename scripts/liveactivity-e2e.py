@@ -9,7 +9,7 @@ tokens iOS gives it; their bindings come from the fake's `/v1/bind/child`, signe
 the device's key under an `ios` binding the fake issued it. Sessions are driven through
 their hooks, as Claude Code would.
 
-    cargo build --manifest-path daemon/Cargo.toml
+    cargo build --manifest-path daemon/Cargo.toml --features dev-client
     python3 scripts/liveactivity-e2e.py daemon/target/debug/denrei
 
 It checks that an activity's token gets the session's state at once, that a state change

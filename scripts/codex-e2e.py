@@ -10,7 +10,7 @@ turns rc off, which ends the run.
 This calls the model (a few requests, on your Codex account), so it runs only with
 DENREI_CODEX_E2E=1:
 
-    cargo build --manifest-path daemon/Cargo.toml
+    cargo build --manifest-path daemon/Cargo.toml --features dev-client
     DENREI_CODEX_E2E=1 python3 scripts/codex-e2e.py daemon/target/debug/denrei
 
 Your own Codex setup is untouched: only the login (auth.json) is copied from CODEX_HOME, or
@@ -29,13 +29,14 @@ import sys
 import tempfile
 
 sys.dont_write_bytecode = True  # no __pycache__ next to the scripts
-from e2e_support import Daemon, deadline, read_until, spawn
+from e2e_support import Daemon, deadline, read_until, require_dev_client, spawn
 
 parser = argparse.ArgumentParser(description="End-to-end check of the Codex plugin.")
 parser.add_argument("denrei", help="the denrei binary")
 parser.add_argument("--codex", default="codex", help="the codex binary")
 ARGS = parser.parse_args()
 DENREI = os.path.abspath(ARGS.denrei)
+require_dev_client(DENREI)
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 INSTRUCTION = ("Create a file named hello.txt containing the line hi, using apply_patch. "
                "Then reply with the single word done.")

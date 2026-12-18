@@ -7,8 +7,13 @@
 //! - `{"type":"cli","cmd":..,"args":{..}}`: one CLI request, answered by one `result`.
 //! - `{"type":"app","cmd":..,"args":{..}}`: one request from the Mac app (its APNs token,
 //!   a received push, its menu's status), answered by one `result`.
-//! - `{"type":"client","device":..}`: a development client. After it, the connection carries
-//!   application messages (docs/spec/05-protocol.md) as JSON lines in both directions.
+//! - `{"type":"client","device":..}`: a development client, in builds with the `dev-client`
+//!   feature only. After it, the connection carries application messages
+//!   (docs/spec/05-protocol.md) as JSON lines in both directions.
+//!
+//! Hooks and some CLI requests are open to any process of the user. The rest (pairing, the
+//! Mac app's requests, development clients) need the peer the daemon's signature names
+//! (`codesign::PeerCheck`): in a signed build, denrei for Mac itself.
 
 use std::collections::BTreeMap;
 use std::os::fd::AsRawFd;
@@ -27,6 +32,7 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 use tokio::time::{sleep_until, timeout};
 
+use crate::codesign::{AuditToken, PeerCheck};
 use crate::engine::{
     AllowCheck, BaseCheck, CloseReason, Delivery, DiffToken, DiscoveryKey, Engine, HookCall,
     HookReply, PermOutcome, PermWait, SandboxReading, StopPoll, StopWait, WaitSignal,
@@ -79,6 +85,7 @@ pub enum LocalRequest {
         #[serde(default)]
         args: Value,
     },
+    #[cfg(feature = "dev-client")]
     Client {
         #[serde(default)]
         device: Option<String>,
@@ -132,6 +139,92 @@ pub struct Services {
     pub internet: Option<crate::internet::Internet>,
     /// Device channels kept for resumption.
     pub channels: crate::channels::Channels,
+    /// Who may make the privileged requests.
+    pub peers: Arc<PeerCheck>,
+}
+
+/// In every binary that accepts development clients, for scripts/check-release-build.sh to
+/// find whatever the log level and the command line's features.
+#[cfg(feature = "dev-client")]
+#[used]
+pub static DEV_CLIENT_BUILD: &str = "denrei build with the dev-client feature: not for release";
+
+/// What a request needs from the process that sent it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+    /// Any process of the user.
+    Any,
+    /// The process the daemon's signature names (any process in an unsigned build).
+    App,
+}
+
+/// CLI commands any process of the user may run: they read state, take access away (rc off,
+/// revoking a device) or rename a device. None adds a device or grants access, and the
+/// command line of a signed build still needs them.
+const OPEN_CLI: &[&str] = &[
+    "ping",
+    "status",
+    "local",
+    "internet",
+    "off",
+    "devices.list",
+    "devices.revoke",
+    "devices.rename",
+];
+
+impl LocalRequest {
+    pub fn access(&self) -> Access {
+        match self {
+            // Agents run the hook client: hooks can't be tied to a signature.
+            Self::Hook { .. } | Self::Ack { .. } => Access::Any,
+            Self::Cli { cmd, .. } if OPEN_CLI.contains(&cmd.as_str()) => Access::Any,
+            Self::Cli { .. } | Self::App { .. } | Self::Pair | Self::PairConfirm { .. } => {
+                Access::App
+            }
+            #[cfg(feature = "dev-client")]
+            Self::Client { .. } => Access::App,
+        }
+    }
+
+    /// The one-line answer to this request when its peer is refused.
+    fn refusal(&self, why: String) -> LocalReply {
+        match self {
+            Self::Pair => LocalReply::PairDone {
+                ok: false,
+                message: why,
+            },
+            _ => failed(why),
+        }
+    }
+}
+
+/// Whether a request with `access` is let through under `check`. `peer` checks the
+/// connection's peer against a code requirement.
+pub fn admit(
+    check: &PeerCheck,
+    access: Access,
+    pairing: bool,
+    peer: impl FnOnce(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    match (access, check) {
+        (Access::Any, _) | (Access::App, PeerCheck::Off) => Ok(()),
+        (Access::App, PeerCheck::Required { requirement, .. }) => match peer(requirement) {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                tracing::warn!(error = %e, "refused a control request from another program");
+                Err(if pairing {
+                    "pairing is done from the denrei for Mac menu bar app in signed builds"
+                } else {
+                    "this request is accepted only from denrei for Mac in signed builds"
+                }
+                .into())
+            }
+        },
+        (Access::App, PeerCheck::Unavailable(reason)) => Err(format!(
+            "this signed denrei can't tell which app it belongs to, so it refuses this \
+             request: {reason}"
+        )),
+    }
 }
 
 pub type SharedEngine = Arc<Mutex<Engine>>;
@@ -245,10 +338,12 @@ pub async fn serve(
                 continue;
             }
         }
+        // Taken now, while the connection is fresh; checked only for requests that need it.
+        let token = crate::codesign::peer_token(&stream);
         let engine = engine.clone();
         let services = services.clone();
         tokio::spawn(async move {
-            if let Err(e) = handle(stream, engine, services).await {
+            if let Err(e) = handle(stream, token, engine, services).await {
                 tracing::debug!(error = %e, "control connection ended");
             }
         });
@@ -663,6 +758,7 @@ async fn read_transcript(
 
 async fn handle(
     stream: UnixStream,
+    token: Option<AuditToken>,
     engine: SharedEngine,
     services: Services,
 ) -> anyhow::Result<()> {
@@ -675,7 +771,34 @@ async fn handle(
         return Ok(());
     };
     let read = crate::push::ReadOrder::next();
-    let request: LocalRequest = serde_json::from_str(&first).context("bad request")?;
+    let request: LocalRequest = match serde_json::from_str(&first) {
+        Ok(r) => r,
+        Err(e) => {
+            let _ = write_json(&mut wr, &failed(format!("bad request: {e}"))).await;
+            return Err(e).context("bad request");
+        }
+    };
+    let access = request.access();
+    if access == Access::App {
+        let check = services.peers.clone();
+        let pairing = matches!(
+            request,
+            LocalRequest::Pair | LocalRequest::PairConfirm { .. }
+        );
+        // The code signature lookups may read the peer's files.
+        let verdict = tokio::task::spawn_blocking(move || {
+            admit(&check, access, pairing, |requirement| match &token {
+                Some(t) => crate::codesign::satisfies(t, requirement),
+                None => Err("the peer's audit token can't be read".into()),
+            })
+        })
+        .await
+        .unwrap_or_else(|e| Err(format!("the peer check failed: {e}")));
+        if let Err(why) = verdict {
+            write_json(&mut wr, &request.refusal(why)).await?;
+            return Ok(());
+        }
+    }
     match request {
         LocalRequest::Hook {
             agent,
@@ -800,7 +923,9 @@ async fn handle(
         }
         LocalRequest::Pair => pair(&services, &mut lines, &mut wr).await,
         LocalRequest::PairConfirm { .. } => Ok(()),
+        #[cfg(feature = "dev-client")]
         LocalRequest::Client { device } => {
+            std::hint::black_box(DEV_CLIENT_BUILD);
             let device = device.unwrap_or_else(|| "dev-client".to_owned());
             client(engine, device, lines, wr).await
         }
@@ -1338,7 +1463,17 @@ fn cli(engine: &SharedEngine, services: &Services, cmd: &str, args: &Value) -> L
     let mut e = lock(engine);
     match cmd {
         "ping" => LocalReply::Result {
-            output: Some(json!({"version": env!("CARGO_PKG_VERSION")})),
+            output: Some(json!({
+                "version": env!("CARGO_PKG_VERSION"),
+                "peers": {
+                    "check": match *services.peers {
+                        PeerCheck::Off => "off",
+                        PeerCheck::Required { .. } => "app",
+                        PeerCheck::Unavailable(_) => "unavailable",
+                    },
+                    "detail": services.peers.describe(),
+                },
+            })),
             message: None,
         },
         "status" => {
@@ -1431,11 +1566,13 @@ pub trait ClientIo: Send {
     ) -> impl std::future::Future<Output = anyhow::Result<()>> + Send;
 }
 
+#[cfg(any(test, feature = "dev-client"))]
 struct LocalIo {
     lines: Lines,
     wr: OwnedWriteHalf,
 }
 
+#[cfg(any(test, feature = "dev-client"))]
 impl ClientIo for LocalIo {
     async fn recv(&mut self) -> anyhow::Result<Option<String>> {
         Ok(self.lines.next().await?)
@@ -1503,6 +1640,7 @@ impl Drop for ClientGuard {
     }
 }
 
+#[cfg(any(test, feature = "dev-client"))]
 async fn client(
     engine: SharedEngine,
     device: String,
@@ -1534,6 +1672,7 @@ pub(crate) const ADDRESS_OFFER_AGAIN: Duration = Duration::from_secs(300);
 const MAX_COMMAND_ID: usize = 64;
 
 impl Client {
+    #[cfg(any(test, feature = "dev-client"))]
     pub fn local(name: String) -> Self {
         Self {
             name,
@@ -2259,6 +2398,139 @@ mod tests {
             }
             let _ = task.await.unwrap();
             assert_eq!(resolved(&fx, &session).unwrap()["decision"], "allow");
+        }
+    }
+
+    #[test]
+    fn requests_that_enroll_or_act_for_devices_need_the_app() {
+        let req = |v: Value| serde_json::from_value::<LocalRequest>(v).unwrap().access();
+        let hook = json!({"type": "hook", "agent": "claude", "event": "Stop", "input": {}});
+        assert_eq!(req(hook), Access::Any);
+        assert_eq!(req(json!({"type": "ack", "promptId": "p"})), Access::Any);
+        for cmd in OPEN_CLI {
+            assert_eq!(
+                req(json!({"type": "cli", "cmd": cmd})),
+                Access::Any,
+                "{cmd}"
+            );
+        }
+        // A command the daemon doesn't know (a later one, say) isn't open by default.
+        assert_eq!(
+            req(json!({"type": "cli", "cmd": "devices.add"})),
+            Access::App
+        );
+        for cmd in ["status", "push_token", "push"] {
+            assert_eq!(req(json!({"type": "app", "cmd": cmd})), Access::App);
+        }
+        assert_eq!(req(json!({"type": "pair"})), Access::App);
+        assert_eq!(
+            req(json!({"type": "pair_confirm", "ok": true})),
+            Access::App
+        );
+        #[cfg(feature = "dev-client")]
+        assert_eq!(req(json!({"type": "client"})), Access::App);
+        #[cfg(not(feature = "dev-client"))]
+        assert!(serde_json::from_value::<LocalRequest>(json!({"type": "client"})).is_err());
+    }
+
+    #[test]
+    fn the_peer_is_checked_only_for_the_apps_requests_of_a_signed_daemon() {
+        let required = PeerCheck::Required {
+            requirement: "req".into(),
+            app: "com.example.denrei".into(),
+        };
+        let never = |_: &str| -> Result<(), String> { panic!("no peer check expected") };
+        // Unsigned: nothing is checked.
+        for access in [Access::Any, Access::App] {
+            assert_eq!(admit(&PeerCheck::Off, access, false, never), Ok(()));
+        }
+        // Signed: open requests pass unchecked; the others need the app.
+        assert_eq!(admit(&required, Access::Any, false, never), Ok(()));
+        let app = |r: &str| {
+            assert_eq!(r, "req");
+            Ok(())
+        };
+        assert_eq!(admit(&required, Access::App, false, app), Ok(()));
+        let other = |_: &str| Err("not the app".to_owned());
+        let err = admit(&required, Access::App, true, other).unwrap_err();
+        assert!(
+            err.starts_with("pairing is done from the denrei for Mac"),
+            "{err}"
+        );
+        let err = admit(&required, Access::App, false, other).unwrap_err();
+        assert!(err.starts_with("this request is accepted only from denrei for Mac"));
+        // Signed without an app: refused, with the reason.
+        let broken = PeerCheck::Unavailable("not in an app".into());
+        assert_eq!(admit(&broken, Access::Any, false, never), Ok(()));
+        let err = admit(&broken, Access::App, true, never).unwrap_err();
+        assert!(err.ends_with("not in an app"), "{err}");
+    }
+
+    /// Over a real connection, with the peer looked up by its audit token: this test process
+    /// is not an Apple-signed app, so a signed daemon refuses its pairing and app requests,
+    /// and still answers its hooks and open commands.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_signed_daemon_refuses_other_programs() {
+        async fn ask(fx: &Fixture, peers: PeerCheck, req: Value) -> Value {
+            let services = Services {
+                peers: Arc::new(peers),
+                ..Services::default()
+            };
+            let (near, far) = UnixStream::pair().unwrap();
+            let token = crate::codesign::peer_token(&near);
+            let task = tokio::spawn(handle(near, token, fx.engine.clone(), services));
+            let (rd, mut wr) = far.into_split();
+            write_json(&mut wr, &req).await.unwrap();
+            let line = Lines::new(rd).next().await.unwrap().unwrap();
+            drop(wr);
+            let _ = task.await;
+            serde_json::from_str(&line).unwrap()
+        }
+        let fx = Fixture::new().await;
+        let app = PeerCheck::Required {
+            requirement: crate::codesign::requirement("ABCDE12345", "com.example.denrei").unwrap(),
+            app: "com.example.denrei".into(),
+        };
+        let r = ask(&fx, app.clone(), json!({"type": "pair"})).await;
+        assert_eq!(r["type"], "pair_done");
+        assert_eq!(r["ok"], false);
+        assert_eq!(
+            r["message"],
+            "pairing is done from the denrei for Mac menu bar app in signed builds"
+        );
+        for req in [
+            json!({"type": "app", "cmd": "status"}),
+            json!({"type": "app", "cmd": "push_token", "args": {}}),
+            json!({"type": "cli", "cmd": "devices.add"}),
+        ] {
+            let r = ask(&fx, app.clone(), req).await;
+            assert!(
+                r["output"]["error"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("this request is accepted only from denrei for Mac"),
+                "{r}"
+            );
+        }
+        let r = ask(&fx, app.clone(), json!({"type": "cli", "cmd": "ping"})).await;
+        assert_eq!(r["output"]["peers"]["check"], "app");
+        let r = ask(
+            &fx,
+            app.clone(),
+            json!({"type": "cli", "cmd": "devices.list"}),
+        )
+        .await;
+        assert!(r["output"]["devices"].is_array(), "{r}");
+        // A requirement this process does meet lets its requests through.
+        #[cfg(target_os = "macos")]
+        let any = PeerCheck::Required {
+            requirement: "always".into(),
+            app: "test".into(),
+        };
+        #[cfg(target_os = "macos")]
+        {
+            let r = ask(&fx, any, json!({"type": "app", "cmd": "status"})).await;
+            assert!(r["output"]["version"].is_string(), "{r}");
         }
     }
 

@@ -135,7 +135,9 @@ enum Failed {
 
 /// Runs Git in `dir`: its output, and whether it was cut at `GIT_OUTPUT`.
 async fn git(dir: &Path, args: &[&str]) -> Result<(String, bool), Failed> {
-    let mut child = tokio::process::Command::new("git")
+    let mut cmd = tokio::process::Command::new("git");
+    crate::paths::user_umask(&mut cmd);
+    let mut child = cmd
         .args([
             "-c",
             "core.fsmonitor=false",

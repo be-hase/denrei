@@ -30,9 +30,13 @@ denrei-proto.workspace = true
 denrei-rtc.workspace = true
 
 [features]
+# Development and end-to-end tests only: `denrei dev-client`, a stand-in for a device, and the
+# control socket's `client` request it uses. Never enabled by a release build
+# (scripts/check-release-build.sh).
+dev-client = ["denrei-daemon/dev-client"]
 # End-to-end tests of the internet path on one machine (see denrei-daemon's feature of the same
 # name), and the device side for them (`denrei dev-client --internet`).
-e2e-unsignaled-classes = ["denrei-daemon/e2e-unsignaled-classes", "denrei-rtc/e2e-unsignaled-classes"]
+e2e-unsignaled-classes = ["dev-client", "denrei-daemon/e2e-unsignaled-classes", "denrei-rtc/e2e-unsignaled-classes"]
 
 [dev-dependencies]
 proptest.workspace = true

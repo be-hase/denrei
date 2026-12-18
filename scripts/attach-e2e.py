@@ -9,7 +9,7 @@ project reaches the device as a smaller JPEG, and the device fetches it and chec
 image in a tool's result reaches it too. An upload not sent is discarded. Last, the device
 asks for the project's words for speech recognition.
 
-    cargo build --manifest-path daemon/Cargo.toml
+    cargo build --manifest-path daemon/Cargo.toml --features dev-client
     python3 scripts/attach-e2e.py daemon/target/debug/denrei
 
 No agent runs. Everything lives in a temporary directory; nothing touches your own denrei,

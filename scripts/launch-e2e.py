@@ -9,7 +9,7 @@ runs a turn of the thread with the message. A device client (`denrei dev-client`
 candidates from a temporary Claude and Codex history, starts a launch in each agent, sees
 it bound, checks the fake got its first instruction, and ends it.
 
-    cargo build --manifest-path daemon/Cargo.toml
+    cargo build --manifest-path daemon/Cargo.toml --features dev-client
     python3 scripts/launch-e2e.py daemon/target/debug/denrei
 
 No real agent runs. Everything lives in a temporary directory; nothing touches your own denrei,

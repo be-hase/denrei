@@ -16,7 +16,7 @@ pub const DEFAULT_FILE: &str = r##"# denrei configuration (docs/spec/09-setup-an
 # [transport]
 # local = true                    # the local path (Bonjour and TCP)
 # listen_port = 0                 # 0: a port the system chooses
-# stun = ["stun:stun.cloudflare.com:3478"]   # an empty list leaves only host candidates
+# stun = ["stun:stun.cloudflare.com:3478"]   # an empty list turns STUN lookups off; host candidates and any router mapping remain
 # port_mapping = true             # ask the router for a port mapping (PCP or NAT-PMP)
 
 # [push]
@@ -120,8 +120,8 @@ impl Default for Config {
 pub struct Transport {
     pub local: bool,
     pub listen_port: u16,
-    /// The internet path's STUN servers (`stun:host[:port]`); empty leaves only host
-    /// candidates.
+    /// The internet path's STUN servers (`stun:host[:port]`); empty turns STUN lookups off
+    /// (host candidates and any router mapping remain).
     pub stun: Vec<String>,
     /// The internet path asks the router for a port mapping (PCP, else NAT-PMP).
     pub port_mapping: bool,
@@ -330,13 +330,26 @@ impl Config {
     /// Returns whether it wrote the file.
     pub fn write_default(path: &Path) -> anyhow::Result<bool> {
         use std::io::Write;
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-            std::fs::create_dir_all(dir)
-                .with_context(|| format!("cannot create {}", dir.display()))?;
+            // Only the directory itself is private: its parents (`~/.config`) are made as
+            // the umask says.
+            if let Some(parent) = dir.parent().filter(|d| !d.as_os_str().is_empty()) {
+                std::fs::create_dir_all(parent)
+                    .with_context(|| format!("cannot create {}", parent.display()))?;
+            }
+            match std::fs::DirBuilder::new().mode(0o700).create(dir) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => {
+                    return Err(e).with_context(|| format!("cannot create {}", dir.display()));
+                }
+            }
         }
         let file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
+            .mode(0o600)
             .open(path);
         let mut file = match file {
             Ok(f) => f,
@@ -617,6 +630,11 @@ mod tests {
         let path = dir.path().join("sub/config.toml");
         assert!(Config::write_default(&path).unwrap());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), DEFAULT_FILE);
+        // Private, whatever the umask: the file, and the directory made for it.
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&path), 0o600);
+        assert_eq!(mode(&dir.path().join("sub")), 0o700);
         std::fs::write(&path, "[limits]\nqueue_limit = 3\n").unwrap();
         assert!(!Config::write_default(&path).unwrap());
         assert_eq!(Config::load(&path).unwrap().queue_limit, 3);

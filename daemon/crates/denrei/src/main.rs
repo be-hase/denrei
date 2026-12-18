@@ -1,7 +1,9 @@
 //! The `denrei` binary: daemon, hook client and CLI.
 
 mod codexcheck;
+#[cfg(feature = "dev-client")]
 mod devclient;
+#[cfg(feature = "dev-client")]
 mod devdevice;
 #[cfg(feature = "e2e-unsignaled-classes")]
 mod devinternet;
@@ -54,7 +56,9 @@ enum Cmd {
     Status,
     /// Turn rc off for a session (by id or id suffix), or for all connected sessions.
     Off { session: Option<String> },
-    /// Development client that stands in for the phone, over the local socket.
+    /// Development builds with the dev-client feature only: a client that stands in for the
+    /// phone, over the local socket.
+    #[cfg(feature = "dev-client")]
     DevClient {
         /// Show this many recent events of each session at start.
         #[arg(long, default_value_t = 20)]
@@ -157,6 +161,17 @@ fn runtime() -> anyhow::Result<tokio::runtime::Runtime> {
 
 fn run(cmd: Cmd) -> anyhow::Result<ExitCode> {
     let paths = Paths::from_env();
+    // Commands that make denrei's files make them private. Programs the daemon starts get the
+    // user's own umask back (`paths::user_umask`).
+    let makes_files = match &cmd {
+        Cmd::Daemon | Cmd::Init => true,
+        #[cfg(feature = "dev-client")]
+        Cmd::DevClient { .. } => true,
+        _ => false,
+    };
+    if makes_files {
+        denrei_daemon::paths::private_umask();
+    }
     match cmd {
         Cmd::Daemon => {
             init_daemon_log(&paths);
@@ -176,6 +191,7 @@ fn run(cmd: Cmd) -> anyhow::Result<ExitCode> {
             println!("{}", message.unwrap_or_default());
             Ok(ExitCode::SUCCESS)
         }
+        #[cfg(feature = "dev-client")]
         Cmd::DevClient {
             history,
             raw,
@@ -298,19 +314,26 @@ fn init(paths: &Paths) -> anyhow::Result<ExitCode> {
     if Config::write_default(&paths.config_file)? {
         println!("created {}", paths.config_file.display());
     }
-    let keys = match denrei_daemon::keys::HostKeys::load(&paths.data)? {
-        Some(k) => {
-            println!("host keys already exist in {}", paths.data.display());
-            k
+    use denrei_daemon::keys::HostKeys;
+    let location = HostKeys::location(&paths.data);
+    // Keys that exist aren't read: in the keychain, reading them is the daemon's alone, and
+    // `init` runs at every start of the Mac app.
+    if HostKeys::exist(&paths.data)? {
+        println!("host keys already exist in {location}");
+        return Ok(ExitCode::SUCCESS);
+    }
+    let keys = match HostKeys::create(&paths.data) {
+        Ok(k) => k,
+        // Another init made them meanwhile.
+        Err(e) if e.downcast_ref::<denrei_daemon::keys::KeysExist>().is_some() => {
+            println!("host keys already exist in {location}");
+            return Ok(ExitCode::SUCCESS);
         }
-        None => {
-            let k = denrei_daemon::keys::HostKeys::create(&paths.data)?;
-            println!("created host keys in {}", paths.data.display());
-            k
-        }
+        Err(e) => return Err(e),
     };
     println!(
-        "host id: {}\n\nRestart the daemon if it is running, then pair a device with denrei pair.",
+        "created host keys in {location}\nhost id: {}\n\nRestart the daemon if it is running, then \
+         pair a device with denrei pair.",
         keys.id_text()
     );
     Ok(ExitCode::SUCCESS)
@@ -481,17 +504,49 @@ fn doctor(paths: &Paths) -> ExitCode {
             .map(|_| paths.config_file.display().to_string())
             .map_err(|e| format!("{e:#}")),
     );
+    let ping = cli_request(paths, "ping", json!({}));
     check(
         "daemon",
-        cli_request(paths, "ping", json!({}))
+        ping.as_ref()
             .map(|(out, _)| {
                 let v = out
-                    .and_then(|o| o.get("version").and_then(Value::as_str).map(str::to_owned))
+                    .as_ref()
+                    .and_then(|o| o.get("version").and_then(Value::as_str))
                     .unwrap_or_default();
                 format!("running {v} at {}", paths.socket.display())
             })
             .map_err(|e| format!("{e:#}; start it with `denrei daemon`")),
     );
+    // Only the user may use denrei's directories and files. A signed build keeps the host
+    // keys in the keychain: files left there are moved in at the daemon's next start.
+    let signed = matches!(
+        denrei_daemon::codesign::own(),
+        denrei_daemon::codesign::Signature::Team { .. }
+    );
+    for (name, result) in paths.mode_report(!signed) {
+        check(&name, result);
+    }
+    if signed
+        && ["host_sign.pem", "host_box.pem"]
+            .iter()
+            .any(|f| std::fs::symlink_metadata(paths.data.join(f)).is_ok())
+    {
+        println!(
+            "WARN  host keys: still in files in {}; the daemon moves them into the keychain at its start",
+            paths.data.display()
+        );
+    }
+    // Who may pair and make the app's requests. An unsigned build (cargo) has no app to
+    // check peers against: a warning, not a failure.
+    if let Ok((Some(out), _)) = &ping
+        && let Some(detail) = out.pointer("/peers/detail").and_then(Value::as_str)
+    {
+        match out.pointer("/peers/check").and_then(Value::as_str) {
+            Some("app") => check("control socket", Ok(detail.to_owned())),
+            Some("unavailable") => check("control socket", Err(detail.to_owned())),
+            _ => println!("WARN  control socket: {detail}"),
+        }
+    }
     if Config::load(&paths.config_file).is_ok_and(|c| c.transport.local) {
         check(
             "local path",

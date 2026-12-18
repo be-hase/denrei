@@ -6,7 +6,7 @@ over TCP, connects, breaks the connection while events stream and resumes the ch
 new one (no handshake, no event lost or repeated), then revokes the device and checks that
 its live connection ends and it can't reconnect.
 
-    cargo build --manifest-path daemon/Cargo.toml
+    cargo build --manifest-path daemon/Cargo.toml --features dev-client
     python3 scripts/local-e2e.py daemon/target/debug/denrei
 
 The device side is `denrei dev-client` by default. With `--swift <path>`, it is the Swift
@@ -31,7 +31,7 @@ import time
 import urllib.parse
 
 sys.dont_write_bytecode = True  # no __pycache__ next to the scripts
-from e2e_support import Daemon, deadline, hook, read_until, spawn
+from e2e_support import Daemon, deadline, hook, read_until, require_dev_client, spawn
 
 parser = argparse.ArgumentParser(description="End-to-end check of the local path.")
 parser.add_argument("denrei", help="the denrei binary")
@@ -39,6 +39,8 @@ parser.add_argument("--swift", metavar="PATH", help="use this denrei-swift-dev a
 parser.add_argument("--no-bonjour", action="store_true", help="skip the Bonjour check")
 ARGS = parser.parse_args()
 DENREI = os.path.abspath(ARGS.denrei)
+if not ARGS.swift:
+    require_dev_client(DENREI)
 
 
 def pairing_tag(link):

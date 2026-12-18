@@ -1253,6 +1253,7 @@ async fn push_token_needs_a_not_after_a_few_seconds_ahead() {
         push: Some(fx.push.clone()),
         internet: None,
         channels: Default::default(),
+        peers: Default::default(),
     };
     let ask = |not_after: Option<i64>| {
         let mut args = json!({"token": TOKEN, "env": "sandbox", "topic": TOPIC});
@@ -1329,6 +1330,7 @@ async fn a_superseded_push_token_is_reported() {
         push: Some(fx.push.clone()),
         internet: None,
         channels: Default::default(),
+        peers: Default::default(),
     };
     let args =
         json!({"token": TOKEN, "env": "sandbox", "topic": TOPIC, "not_after": now_ms() + 5_000});
@@ -1616,6 +1618,7 @@ async fn the_push_request_is_bounded() {
         push: Some(fx.push.clone()),
         internet: None,
         channels: Default::default(),
+        peers: Default::default(),
     };
     let ask = |payload: Value| {
         let reply = crate::control::app(
