@@ -1,0 +1,14 @@
+# Signing material and credentials: keep them outside the repository.
+*.p8
+*.p12
+*.pem
+*.key
+*.cer
+*.mobileprovision
+*.provisionprofile
+ExportOptions*.plist
+.env
+.env.*
+
+# macOS
+.DS_Store
