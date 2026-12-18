@@ -15,6 +15,9 @@ import ServiceManagement
 
     static let askedKey = "DenreiAskedAboutLoginItem"
 
+    /// Whether the question about approving it in System Settings is open.
+    @ObservationIgnored private var askingApproval = false
+
     var isEnabled: Bool { status == .enabled || status == .requiresApproval }
 
     func refresh() {
@@ -36,29 +39,33 @@ import ServiceManagement
             return
         }
         refresh()
-        if status == .requiresApproval {
+        if status == .requiresApproval, !askingApproval {
+            askingApproval = true
             let alert = NSAlert()
             alert.messageText = String(localized: "Allow denrei for Mac in System Settings")
             alert.informativeText = String(
                 localized: "macOS asks you to allow denrei for Mac to open at login, in General > Login Items & Extensions.")
             alert.addButton(withTitle: String(localized: "Open System Settings"))
             alert.addButton(withTitle: String(localized: "Later"))
-            NSApp.activate()
-            if alert.runModal() == .alertFirstButtonReturn {
-                SMAppService.openSystemSettingsLoginItems()
+            Task {
+                let answer = await Alerts.present(alert)
+                askingApproval = false
+                // The setting may have changed while the question was open.
+                refresh()
+                if answer == .alertFirstButtonReturn, status == .requiresApproval {
+                    SMAppService.openSystemSettingsLoginItems()
+                }
             }
         }
     }
 
-    /// On the first start, asks whether to open at login.
-    func askOnce() {
+    /// On the first start, asks whether to open at login. Returns when it is answered.
+    func askOnce() async {
         let defaults = UserDefaults.standard
         guard !defaults.bool(forKey: Self.askedKey) else { return }
         defaults.set(true, forKey: Self.askedKey)
         guard status != .enabled else { return }
-        let alert = Self.question()
-        NSApp.activate()
-        if alert.runModal() == .alertFirstButtonReturn {
+        if await Alerts.present(Self.question()) == .alertFirstButtonReturn {
             set(true)
         }
     }
@@ -72,16 +79,5 @@ import ServiceManagement
         alert.addButton(withTitle: String(localized: "Open at Login"))
         alert.addButton(withTitle: String(localized: "Not Now"))
         return alert
-    }
-}
-
-enum Alerts {
-    static func show(_ title: String, _ detail: String, style: NSAlert.Style = .warning) {
-        let alert = NSAlert()
-        alert.alertStyle = style
-        alert.messageText = title
-        alert.informativeText = detail
-        NSApp.activate()
-        alert.runModal()
     }
 }

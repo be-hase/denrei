@@ -11,17 +11,21 @@ enum CommandLineTool {
             path: ".local/bin", directoryHint: .isDirectory)
     }
 
-    static func install(helper: URL) {
+    /// Whether the question is open, so a second choice of the menu item doesn't ask twice.
+    private static var asking = false
+
+    static func install(helper: URL) async {
+        guard !asking else { return }
+        asking = true
+        defer { asking = false }
         guard FileManager.default.isExecutableFile(atPath: helper.path) else {
             Alerts.show(
                 String(localized: "This build has no bundled denrei"),
                 String(localized: "Build the daemon and then the app again; see mac/README.md."))
             return
         }
-        let alert = question()
-        NSApp.activate()
         let directory: URL
-        switch alert.runModal() {
+        switch await Alerts.present(question()) {
         case .alertFirstButtonReturn:
             directory = defaultDirectory
         case .alertThirdButtonReturn:
@@ -33,7 +37,7 @@ enum CommandLineTool {
             panel.prompt = String(localized: "Install Here")
             panel.message = String(localized: "Choose a folder on your PATH for denrei.")
             panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser
-            guard panel.runModal() == .OK, let url = panel.url else { return }
+            guard let url = await Alerts.choose(panel) else { return }
             directory = url
         default:
             return

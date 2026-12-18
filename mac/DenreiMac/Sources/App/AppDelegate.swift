@@ -16,7 +16,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task {
             // After the menu bar item is up.
             try? await Task.sleep(for: .milliseconds(500))
-            model.loginItem.askOnce()
+            await model.loginItem.askOnce()
         }
     }
 

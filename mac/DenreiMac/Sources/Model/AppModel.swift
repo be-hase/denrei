@@ -360,6 +360,6 @@ import os
     }
 
     func installCommandLineTool() {
-        CommandLineTool.install(helper: BuildInfo.helper)
+        Task { await CommandLineTool.install(helper: BuildInfo.helper) }
     }
 }
