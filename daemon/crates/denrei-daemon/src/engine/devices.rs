@@ -148,6 +148,7 @@ impl Engine {
     ) {
         // Remembered here too, in case the record below can't be cleared.
         self.answered_enrollment = Some((added.id.clone(), added.added_at));
+        tracing::info!(device = %added.name, id = %added.id, "paired a device");
         if let Err(e) = self.keep_pairing_addresses(&added.id, push, now, PENDING_ENROLLMENT) {
             // The device sends its addresses again until they are acknowledged.
             tracing::warn!(error = %e, "cannot keep the push addresses of a pairing");
@@ -316,6 +317,7 @@ impl Engine {
             !self.store_failed,
             "cannot revoke the device: the database failed"
         );
+        tracing::info!(device = %d.name, id = %d.id, "revoked a device");
         self.revoked_devices.insert(d.id.clone());
         self.give_up_uploads(&d.id);
         self.forget_foreground(&d.id);
