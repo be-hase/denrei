@@ -71,7 +71,7 @@ You need an Apple Developer Program membership and a Cloudflare account. [docs/s
 
 ### Installing denrei for Mac
 
-Once there are official builds, install the notarized app with Homebrew, or download the zip from [GitHub Releases](https://github.com/be-hase/denrei/releases) and move the app to Applications:
+Install the notarized app with Homebrew, or download the zip from [GitHub Releases](https://github.com/be-hase/denrei/releases) and move the app to Applications:
 
 ```sh
 brew install --cask be-hase/tap/denrei

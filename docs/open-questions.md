@@ -1,6 +1,6 @@
 # Open questions
 
-When a question is resolved, put the conclusion into the spec (and an ADR when it is a decision), and set its status to Resolved with the date and the versions that were checked. Where things stand is as of 2026-12-18: milestones M1 to M11 are built, and M12 is in progress ([10-roadmap](spec/10-roadmap.md)).
+When a question is resolved, put the conclusion into the spec (and an ADR when it is a decision), and set its status to Resolved with the date and the versions that were checked. Where things stand is as of 2026-12-20: milestones M1 to M11 are built, and M12 is in progress ([10-roadmap](spec/10-roadmap.md)).
 
 | # | Question | Status |
 | --- | --- | --- |

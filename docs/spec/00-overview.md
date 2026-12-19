@@ -22,7 +22,7 @@ Let one person control the Claude Code and Codex sessions on **their own Mac** f
 - One owner per host. The owner may pair several devices (iPhone and iPad), and one device may pair with several hosts
 - Direct connections only: on the same network (Personal Hotspot or Wi-Fi), or over the internet with a WebRTC data channel when the networks allow it. No relay, no TURN ([ADR-0009](../adr/0009-direct-connections-only.md))
 - denrei for Mac, a menu bar app that runs the daemon and receives pushes ([ADR-0010](../adr/0010-mac-app-runs-the-daemon.md))
-- Official builds of the iOS app and the Mac app, and a push gateway run by the project that carries pushes but no content. Building the apps and running the gateway yourself stays possible ([ADR-0011](../adr/0011-official-builds-and-push-gateway.md)). Until the first release, building them yourself is the only way ([09](09-setup-and-operations.md#building-it-yourself))
+- Official builds of the iOS app and the Mac app, and a push gateway run by the project that carries pushes sealed for the receiving device, so it can't read them (Live Activities are the exception: they carry a minimal plaintext status). Building the apps and running the gateway yourself stays possible ([ADR-0011](../adr/0011-official-builds-and-push-gateway.md)). denrei for Mac is released; the iOS app isn't on the App Store, so it is built yourself ([09](09-setup-and-operations.md#building-it-yourself))
 
 ### Out of scope (v1)
 

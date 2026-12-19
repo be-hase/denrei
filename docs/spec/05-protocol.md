@@ -1089,7 +1089,7 @@ A message that fails any check is dropped without reserving anything.
 
 ## Versions and compatibility
 
-The iOS app and denrei for Mac are updated apart: the app from the App Store, often by itself, and the Mac app by hand. So either one may be newer for a while. This section says what may change without breaking the other side, how each side says what it speaks, and what the user sees when the two don't fit.
+The iOS app and denrei for Mac are updated apart: the app from the App Store, often by itself, and the Mac app when the user installs an update it offers. So either one may be newer for a while. This section says what may change without breaking the other side, how each side says what it speaks, and what the user sees when the two don't fit.
 
 ### Revisions
 
