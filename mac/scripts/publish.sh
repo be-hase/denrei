@@ -33,6 +33,9 @@
 # The EdDSA private key, in this order:
 #   DENREI_SPARKLE_KEY_FILE     a file with the key, as `generate_keys -x` exports it
 #   DENREI_SPARKLE_PRIVATE_KEY  the key itself (for CI), handed to sign_update on its input
+#   DENREI_SPARKLE_KEY_COMMAND  a command that prints the key, such as a password manager's CLI
+#                               reading the exported file; run with bash, its output handed to
+#                               sign_update on its input and kept in no file
 #   otherwise the login keychain, the item generate_keys made for the account
 #   DENREI_SPARKLE_ACCOUNT      (denrei by default)
 # Sparkle's tools (sign_update) come from the Sparkle package the build resolved,
@@ -174,6 +177,10 @@ if [[ -n "$key_file" ]]; then
 elif [[ -n "${DENREI_SPARKLE_PRIVATE_KEY:-}" ]]; then
   key_args=(--ed-key-file -)
   key_input=$DENREI_SPARKLE_PRIVATE_KEY
+elif [[ -n "${DENREI_SPARKLE_KEY_COMMAND:-}" ]]; then
+  key_args=(--ed-key-file -)
+  key_input=$(bash -c "$DENREI_SPARKLE_KEY_COMMAND") || fail "DENREI_SPARKLE_KEY_COMMAND failed"
+  [[ -n "$key_input" ]] || fail "DENREI_SPARKLE_KEY_COMMAND printed no key"
 fi
 signature=$(printf '%s\n' "$key_input" | "$sign_update" "${key_args[@]}" -p "$zip") || fail "sign_update couldn't sign the zip"
 check_signature() { xcrun swift "$mac/scripts/check-ed-signature.swift" "$@" >/dev/null 2>&1; }

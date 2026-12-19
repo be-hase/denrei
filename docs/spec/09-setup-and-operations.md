@@ -724,6 +724,7 @@ The appcast goes live when `site/` reaches `main`, and the cask when the tap is 
 | --- | --- |
 | `DENREI_SPARKLE_KEY_FILE` | A file with the EdDSA private key, as `generate_keys -x` exports it |
 | `DENREI_SPARKLE_PRIVATE_KEY` | The key itself, for CI; handed to `sign_update` on its standard input |
+| `DENREI_SPARKLE_KEY_COMMAND` | A command that prints the key, such as a password manager's command-line tool reading the exported file. `publish.sh` runs it with `bash` and hands its output to `sign_update` on its standard input, without writing it to a file |
 | `DENREI_SPARKLE_ACCOUNT` | Without either: the keychain item `generate_keys` made for this account, `denrei` by default (another one for a new key, [The update signing key](#the-update-signing-key)) |
 | `DENREI_SPARKLE_BIN` | Sparkle's tools; by default those of the package `release.sh` resolved, `mac/build/spm/artifacts/sparkle/Sparkle/bin` |
 | `DENREI_TAP_DIR` | A clone of `be-hase/homebrew-tap`, which gets `Casks/denrei.rb` |
@@ -746,7 +747,7 @@ Sparkle compares build numbers (`CFBundleVersion`), not versions: the app offers
 
 The EdDSA (Ed25519) key that signs every update. The app holds its public key (`SUPublicEDKey`). Sparkle's tools are in `mac/build/spm/artifacts/sparkle/Sparkle/bin` once `release.sh` has resolved the package.
 
-- **Where it is.** In the login keychain of the Mac that publishes releases, made there by `generate_keys` ([Before the first release](#before-the-first-release-once)). It is never in the repository, in an `.xcconfig` or in the apps. `publish.sh` reads it from the keychain, which asks the user first.
+- **Where it is.** Made in the login keychain of the Mac that publishes releases by `generate_keys` ([Before the first release](#before-the-first-release-once)). It is never in the repository, in an `.xcconfig` or in the apps. `publish.sh` reads it from the keychain, which asks the user first. It can live in a password manager alone instead: export it (below), store the file there, delete the keychain item (`Private key for signing Sparkle updates`, account `denrei`), and give `publish.sh` a `DENREI_SPARKLE_KEY_COMMAND` that prints it.
 - **The backup.** `generate_keys --account denrei -x <file>` exports it to a file. Keep that copy off this Mac, for example in a password manager, and delete the file. On another Mac, `generate_keys --account denrei -f <file>` imports it into the login keychain.
 - **The other key is the team.** An installed app accepts an update signed with its key, or one whose app is signed with Developer ID by the same team, with the same bundle ID ([06-security](06-security.md#updates-of-denrei-for-mac)). So never change the Developer ID team and the key in the same update: the installed apps would refuse it, and could only be updated by hand. A renewed Developer ID certificate of the same team changes neither.
 - **Losing it, or a leak.** Replace the key with a release that carries the new one:

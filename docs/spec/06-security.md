@@ -52,7 +52,7 @@ Every host and device is identified by a P-256 signing key. Each side also has a
 | Channel keys | AES-256-GCM | Memory only | Records |
 | APNs key | P-256 (`.p8`, ES256 tokens) | Gateway secret `APNS_KEY_P8` | Sending pushes to APNs ([04-transport](04-transport.md#push-gateway)) |
 | Gateway key | Ed25519 | Gateway secret `GATEWAY_KEY` | Signing bindings. The bind-challenge key `K_bind` and the key of the rate-limit counters are derived from it ([04-transport](04-transport.md#bindings)) |
-| Update signing key | Ed25519 (Sparkle's EdDSA) | The login keychain of the Mac that publishes releases, and one exported copy kept off that Mac; the official Mac app holds its public key (`SUPublicEDKey`) | Signing the Mac app's updates ([Updates of denrei for Mac](#updates-of-denrei-for-mac)) |
+| Update signing key | Ed25519 (Sparkle's EdDSA) | The login keychain of the Mac that publishes releases, or a password manager instead, and one exported copy kept off that Mac; the official Mac app holds its public key (`SUPublicEDKey`) | Signing the Mac app's updates ([Updates of denrei for Mac](#updates-of-denrei-for-mac)) |
 
 - **Ids.** `host_id` and `device_id` are the first 16 bytes of SHA-256 over the compressed public signing key, written in lowercase base32 without padding (26 characters). They identify themselves: anyone can check that an id belongs to a key.
 - **One curve.** Hosts and devices use P-256 for all their keys, so the device signing key can live in the Secure Enclave ([ADR-0005](../adr/0005-p256-identities-and-e2e.md)). Only the gateway key, which signs bindings, and the update signing key, which is Sparkle's, are Ed25519.
