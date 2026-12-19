@@ -6,8 +6,8 @@
 #   ios/scripts/app-store-screenshots.sh [output directory]   # default: ios/build/app-store/screenshots
 #
 # Each device and language gets a folder, <output>/<device>/<en|ja>/, with every screen the
-# tests take. ios/AppStore/README.md says which of them go to App Store Connect, in which
-# order. It exits 1 when a screen failed, after taking the rest. Needs ios/build/DenreiRtc.xcframework (scripts/build-rtc-xcframework.sh) and the
+# tests take, and <output>/upload/<device>/<en|ja>/ the ones that go to App Store Connect,
+# numbered in their order (ios/AppStore/README.md). It exits 1 when a screen failed, after taking the rest. Needs ios/build/DenreiRtc.xcframework (scripts/build-rtc-xcframework.sh) and the
 # simulators below (Xcode > Settings > Components); DENREI_SCREENSHOT_IPHONE and
 # DENREI_SCREENSHOT_IPAD name others, or skip that device when empty. It changes the
 # simulators' language and appearance. Look at the screenshots before uploading them: a
@@ -70,5 +70,23 @@ for device in "$iphone" "$ipad"; do
   done
   xcrun simctl shutdown "$id"
 done
-echo "screenshots in $out"
+# The ones to upload, in order (ios/AppStore/README.md). On iPad only the app's own screens:
+# the system keeps its own notifications there between runs.
+pick() {
+  local device=$1; shift
+  [[ -n $device ]] || return 0
+  for lang in en ja; do
+    local from=$out/${device// /-}/$lang to=$out/upload/${device// /-}/$lang i=1
+    rm -rf "$to"; mkdir -p "$to"
+    for name in "$@"; do
+      cp "$from/$lang-light-$name.png" "$to/$i-$name.png" || failed=1
+      i=$((i + 1))
+    done
+  done
+}
+rm -rf "$out/upload"
+pick "$iphone" 04-session-markdown 06-approval-command 17-notification-expanded 05-session-tools-diff \
+  15-live-activity-lock-screen 10-launch 02-pairing-words
+pick "$ipad" 04-session-markdown 06-approval-command 05-session-tools-diff 10-launch 02-pairing-words
+echo "screenshots in $out, the ones to upload in $out/upload"
 exit $failed

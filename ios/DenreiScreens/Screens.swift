@@ -240,6 +240,8 @@ final class Screens: XCTestCase {
 
     /// The same one, pulled down from its banner: the content extension's view, and the actions.
     @MainActor func test17NotificationExpanded() throws {
+        // On iPad, pressing the banner doesn't bring up the content extension in the simulator.
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad, "the expanded notification is taken on iPhone")
         notify()
         XCUIDevice.shared.press(.home)
         XCTAssert(notification.waitForExistence(timeout: 30))
