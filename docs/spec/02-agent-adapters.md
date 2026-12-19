@@ -270,7 +270,7 @@ The session id goes on the command line only in the form of a UUID; any other fa
 A restart can fail:
 
 - **Before the stop.** If `claude stop` fails (after the same retries as for End), the session keeps running with its previous settings. Devices get a `launch.settings_failed` notice, and what was queued goes to its waiting `Stop` hook.
-- **After the stop.** If `--bg` fails, the directory changed, a copy was started, the resumed session is refused, or it isn't bound back within 2 minutes, the session is set rc off. Devices get a `launch.settings_failed` notice with the `claude attach <short id>` hint, and whatever was resumed is stopped. The conversation stays, and `claude attach <short id>` opens it again at the Mac, as after End.
+- **After the stop.** If `--bg` fails, the directory changed, a copy was started, the resumed session is refused, or it isn't bound back within 2 minutes, the session is set rc off. The 2 minutes count from the start of the restart, before `claude stop`, so they can also run out while that stop is still running. Devices get a `launch.settings_failed` notice with the `claude attach <short id>` hint, and whatever was resumed is stopped. The conversation stays, and `claude attach <short id>` opens it again at the Mac, as after End.
 - **Restart of the daemon.** If the daemon restarts during a restart, the session is set rc off and stopped ("the denrei daemon restarted").
 
 End, rc off and the session's end withdraw a restart. What it resumed is stopped: at once if `--bg --resume` had answered, or else once it does. The stop to do is stored, so a restart of the daemon runs it too. Permission rules the user allowed for the session at the PC ("allow for this session") may not survive the restart.
@@ -282,7 +282,7 @@ End, rc off and the session's end withdraw a restart. What it resumed is stopped
 3. That turn is started by a **settings wake** rather than `codex queue`, which takes no model or effort. After `codex app-server daemon start`, the daemon runs `codex exec resume --remote unix:// --skip-git-repo-check <settings> <thread id> "[denrei-wake <wake id>] denrei resume check. Do not use tools; reply only 'ready'."` from the session's directory. Its explicit model and effort update the thread on the local app-server, for this turn and later ones.
 4. Its turn is a check turn whose `Stop` returns at once, so `exec` exits (as in the exec phase). The queued instructions are then delivered by an ordinary wake.
 
-If the settings wake fails (`exec` exits before its turn starts, or the wake times out or is withdrawn), the launch goes back to the settings Codex had (stored with the launch). Devices get a `launch.settings_failed` notice, and an ordinary wake delivers what is queued.
+If the settings wake fails (`exec` exits before its turn starts, or the wake times out), the launch goes back to the settings Codex had (stored with the launch). Devices get a `launch.settings_failed` notice, and an ordinary wake delivers what is queued. A settings wake withdrawn by rc off, a new rc on or the session's end is not a failure: the new settings stay to apply, and the next wake carries them.
 
 - **Its `exec`.** The `exec` ending settles only the turn its marker started, not one started at the Mac meanwhile. An `exec` still there 2 minutes after the wake is stopped, and its end sends the ordinary wake.
 - **Thread ids.** The thread id goes on the command line only in the form of a UUID; any other fails the settings wake.
