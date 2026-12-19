@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>denrei: Claude CodeとCodexをiPhoneからリモートコントロール</title>
+<meta name="description" content="denreiは、自分のMacで動くClaude CodeとCodexのセッションを、自分のiPhoneから見守り、操作するためのアプリです。直接つながり、エンドツーエンドで暗号化され、アカウントは不要です。">
+<link rel="canonical" href="https://be-hase.com/denrei/ja/">
+<link rel="alternate" hreflang="en" href="https://be-hase.com/denrei/">
+<link rel="alternate" hreflang="ja" href="https://be-hase.com/denrei/ja/">
+<link rel="alternate" hreflang="x-default" href="https://be-hase.com/denrei/">
+<link rel="icon" href="../assets/icon.svg" type="image/svg+xml">
+<link rel="icon" href="../assets/favicon-32.png" type="image/png" sizes="32x32">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<a class="skip" href="#main">本文へ移動</a>
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="./" aria-current="page"><img src="../assets/icon.svg" alt="" width="28" height="28">denrei</a>
+    <nav class="site-nav" aria-label="サイト">
+      <a href="privacy/">プライバシー</a>
+      <a href="support/">サポート</a>
+      <a href="https://github.com/be-hase/denrei">GitHub</a>
+      <a class="lang" href="../" hreflang="en" lang="en">English</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main" class="wrap">
+  <section class="hero">
+    <img src="../assets/icon.svg" alt="" width="112" height="112">
+    <h1>denrei</h1>
+    <p class="lead">Claude CodeとCodexを、iPhoneからリモートコントロール。iPhoneは自分のMacと直接つながります。会話がサーバーを通ることはなく、アカウント登録もいりません。</p>
+  </section>
+
+  <div class="note">
+    <p><strong>denreiは現在リリース前です。</strong>iOSアプリはApp Storeで近日公開予定で、denrei for MacはGitHub Releasesで公開する予定です。それまでは<a href="https://github.com/be-hase/denrei/blob/main/docs/spec/09-setup-and-operations.md#building-it-yourself">自分でビルド</a>して使えます。</p>
+  </div>
+
+  <h2 id="what">できること</h2>
+  <p>いつもどおりMacのターミナルやデスクトップアプリでClaude CodeやCodexのセッションを始め、席を離れるときにそのセッションのリモートコントロールをオンにします。あとはdenreiアプリから次のことができます。</p>
+  <ul class="cards">
+    <li><strong>進み具合を見る</strong><span>エージェントの返答、実行しているツール、加えた差分をその場で確認できます。</span></li>
+    <li><strong>承認・拒否する</strong><span>ツールの実行許可に、アプリから、または通知から直接答えられます。ロック画面でも、Face IDかパスコードで確認すれば答えられます。リクエストの全体が載っている通知では、許可もできます。</span></li>
+    <li><strong>指示を送る</strong><span>次の指示を入力したり、音声入力（iPhone上で認識）で話したり、画像やスクリーンショットを添えたり、ほかのアプリから共有したりできます。</span></li>
+    <li><strong>ロック画面で確認する</strong><span>ライブアクティビティが、セッションの状態をロック画面と、Dynamic IslandのあるiPhoneではDynamic Islandに表示します。実行中のターンを停止するボタンもあります。</span></li>
+    <li><strong>ターンを停止する</strong><span>エージェントの今のターンを、アプリやライブアクティビティから停止できます。</span></li>
+    <li><strong>新しいセッションを起動する</strong><span>最近使ったプロジェクトのディレクトリで、Claude CodeやCodexを起動できます。モデル、エフォート、権限モード（Claude Codeのみ）も選べます。</span></li>
+  </ul>
+  <p>席に戻ったら、ターミナルでEscを押していつもどおり入力するだけです。セッションはそのままMacで続きます。</p>
+
+  <h2 id="how">しくみ</h2>
+  <ol class="steps">
+    <li>最初に一度だけ、iPhoneとMacをペアリングします。denrei for Macが表示するQRコードを読み取り、両方に同じ6つの単語が出ていることを確かめて確定します。</li>
+    <li>セッションで<code>/denrei:on</code>（Claude Code）または<code>$denrei:on</code>（Codex）と入力すると、そのセッションがiPhoneに表示されます。</li>
+    <li>エージェントはターンを終えると、iPhoneからの次の指示を待ちます。実行の許可を求めたときは、その承認リクエストがあなたの答えを待ちます。denreiは今動かしているセッションにフックでつながるだけで、エージェント自身の権限の仕組みはそのまま働きます。</li>
+  </ol>
+
+  <h3>直接、エンドツーエンドで暗号化</h3>
+  <ul>
+    <li><strong>同じネットワーク</strong>（iPhoneのインターネット共有や同じWi-Fi）では、アプリがBonjourでMacを見つけて直接つながります。インターネット接続は必要ありません。</li>
+    <li><strong>インターネット越し</strong>では、プッシュ通知で準備をしたうえで、WebRTCのデータチャネルで直接の接続を試みます。中継サーバーはありません。両方のネットワークが直接の接続を通さない場合は、MacをiPhoneのインターネット共有につないでください。</li>
+    <li>会話は、両方の端末だけが持つ鍵でエンドツーエンドに暗号化された通信路を通って、iPhoneとMacの間を直接行き来します。プッシュゲートウェイやほかのサーバーを通ることはありません。</li>
+    <li>通知と接続の準備は、プッシュゲートウェイとAppleのプッシュサービスを通りますが、受け取る端末に向けてエンドツーエンドで暗号化され、その端末の中でだけ復号されます。これらのサービスにわかるのは、プッシュトークン、日時、IPアドレスなどの配送に関する情報です。例外はライブアクティビティです。iOSが更新を復号できないため、載せるのは最小限の状態（初期設定ではエージェント、セッションのラベル、状態と経過時間。「標準」ではディレクトリ名とツール名も）だけにしています。<a href="privacy/">プライバシーポリシー</a></li>
+  </ul>
+
+  <h3>構成</h3>
+  <ul>
+    <li><strong>denrei iOSアプリ</strong>：通知、ウィジェット、共有の各機能拡張を含みます。</li>
+    <li><strong>denrei for Mac</strong>：denreiデーモンを動かし、端末のペアリングと状態の表示を受け持つメニューバーアプリです。</li>
+    <li><strong>Claude CodeとCodexのプラグイン</strong>：セッションをデーモンにつなぎます。</li>
+    <li><strong>プッシュゲートウェイ</strong>：プッシュ通知をAppleのプッシュサービスへ転送するだけの、小さなCloudflare Workerです。アカウントもメッセージも保存しません。</li>
+  </ul>
+
+  <h2 id="requirements">必要なもの</h2>
+  <ul>
+    <li>iOSまたはiPadOS 26以降のiPhoneまたはiPad</li>
+    <li>macOS 26以降のMac（Appleシリコン、Intelのどちらでも）と、denrei for Mac</li>
+    <li>Mac上のClaude CodeまたはCodex（インストールとサインインを済ませたもの）</li>
+  </ul>
+  <p>公式ビルドなら、ほかに必要なものはありません。開発者アカウントも、クラウドのアカウントも、denreiのアカウントもいりません。</p>
+
+  <h2 id="get">入手方法</h2>
+  <div class="get">
+    <div>
+      <span class="badge">近日公開</span>
+      <h3>iPhone・iPad</h3>
+      <p>denreiアプリはApp Storeで近日公開予定です。</p>
+    </div>
+    <div>
+      <span class="badge">近日公開</span>
+      <h3>denrei for Mac</h3>
+      <p>公証済みのアプリを<a href="https://github.com/be-hase/denrei/releases">GitHub Releases</a>で配布します。</p>
+    </div>
+    <div>
+      <h3>自分でビルドする</h3>
+      <p>すべてリポジトリからビルドできます。Apple Developer Programのメンバーシップと、Cloudflareのアカウントが必要です。手順は<a href="https://github.com/be-hase/denrei/blob/main/docs/spec/09-setup-and-operations.md#building-it-yourself">こちら</a>（英語）。</p>
+    </div>
+  </div>
+
+  <h3>プラグイン</h3>
+  <p>リポジトリのマーケットプレイスからインストールします。</p>
+<pre><code>claude plugin marketplace add be-hase/denrei
+claude plugin install denrei@denrei
+
+codex plugin marketplace add be-hase/denrei
+codex plugin add denrei@denrei</code></pre>
+  <p>Codexは、信頼したプラグインのフックしか実行しません。次にTUIを起動したとき、または<code>/hooks</code>で信頼してください。</p>
+
+  <p>ソースコード、設計仕様、Issueは<a href="https://github.com/be-hase/denrei">GitHub</a>にあります。denreiはオープンソースで、MITまたはApache 2.0ライセンスで提供しています。</p>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <span>denrei, by be-hase</span>
+    <nav aria-label="フッター">
+      <a href="privacy/">プライバシーポリシー</a>
+      <a href="support/">サポート</a>
+      <a href="https://github.com/be-hase/denrei">GitHub</a>
+      <a href="../" hreflang="en" lang="en">English</a>
+    </nav>
+  </div>
+</footer>
+</body>
+</html>

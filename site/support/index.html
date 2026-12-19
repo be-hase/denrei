@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Support · denrei</title>
+<meta name="description" content="Get help with denrei: reporting a problem, common questions and troubleshooting, and reporting a security issue privately.">
+<link rel="canonical" href="https://be-hase.com/denrei/support/">
+<link rel="alternate" hreflang="en" href="https://be-hase.com/denrei/support/">
+<link rel="alternate" hreflang="ja" href="https://be-hase.com/denrei/ja/support/">
+<link rel="alternate" hreflang="x-default" href="https://be-hase.com/denrei/support/">
+<link rel="icon" href="../assets/icon.svg" type="image/svg+xml">
+<link rel="icon" href="../assets/favicon-32.png" type="image/png" sizes="32x32">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="../"><img src="../assets/icon.svg" alt="" width="28" height="28">denrei</a>
+    <nav class="site-nav" aria-label="Site">
+      <a href="../privacy/">Privacy</a>
+      <a href="./" aria-current="page">Support</a>
+      <a href="https://github.com/be-hase/denrei">GitHub</a>
+      <a class="lang" href="../ja/support/" hreflang="ja" lang="ja">日本語</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main" class="wrap">
+  <h1>Support</h1>
+  <p class="lead">Help with the denrei app, denrei for Mac and the plugins.</p>
+
+  <ol class="toc">
+    <li><a href="#help">Getting help</a></li>
+    <li><a href="#faq">Questions and troubleshooting</a></li>
+    <li><a href="#security">Reporting a security issue</a></li>
+  </ol>
+
+  <h2 id="help">Getting help</h2>
+  <p>Questions, problems and ideas go to <a href="https://github.com/be-hase/denrei/issues">GitHub Issues</a>. Search there first: someone may have asked already. You can write in English or Japanese. A good report says:</p>
+  <ul>
+    <li>The versions: the iOS app (in its Settings), denrei for Mac, iOS or iPadOS, macOS, and Claude Code or Codex.</li>
+    <li>The output of <code>denrei doctor</code> in a terminal on the Mac, and what the menu bar says.</li>
+    <li>How the iPhone and the Mac were connected: on the same network, or over the internet.</li>
+    <li>What you did, what you expected, and what happened instead, with the exact text of any error.</li>
+  </ul>
+  <div class="note">
+    <p><strong>Issues are public.</strong> Don't paste secrets, tokens, keys, pairing QR codes or links, or the content of your sessions. Look over <code>denrei doctor</code> output and logs before you post them, and remove anything private, such as names in file paths.</p>
+  </div>
+  <p>The design and the full operating guide are in the <a href="https://github.com/be-hase/denrei/tree/main/docs/spec">specification</a>, including <a href="https://github.com/be-hase/denrei/blob/main/docs/spec/09-setup-and-operations.md#troubleshooting">troubleshooting</a> in more detail.</p>
+
+  <h2 id="faq">Questions and troubleshooting</h2>
+  <p>Start with <code>denrei doctor</code> on the Mac, and the menu bar.</p>
+  <dl class="faq">
+    <dt>The app can't reach my Mac.</dt>
+    <dd>
+      <p>The Mac must be awake, with denrei for Mac running. On the same network (your iPhone's Personal Hotspot, or a shared Wi-Fi), the app usually connects within a second, if the network doesn't isolate its clients. Otherwise the app asks the Mac to connect over the internet, which usually takes a few seconds.</p>
+      <p>Over the internet, a connection fails when both networks block direct connections (some office and public networks, and some mobile carriers), or when the Mac didn't answer (asleep, offline, its app not running, or a delayed push). The app tells you which. denrei never falls back to a relay server: join the Mac to your iPhone's Personal Hotspot instead.</p>
+    </dd>
+
+    <dt><code>/denrei:on</code> does nothing, or Codex shows no reply from denrei.</dt>
+    <dd>
+      <p>The plugin can't find the <code>denrei</code> command, or (for Codex) its hooks aren't trusted yet. <code>denrei doctor</code> shows both. Keep denrei for Mac in Applications, or choose <strong>Install Command Line Tool…</strong> in its menu; in Codex, trust the hooks with <code>/hooks</code>.</p>
+    </dd>
+
+    <dt>A command says “no answer from the denrei daemon”.</dt>
+    <dd><p>The daemon isn't running, or didn't answer. Open denrei for Mac, which runs the daemon. If it keeps happening, run <code>denrei doctor</code>.</p></dd>
+
+    <dt>Pairing ended with “Cancelled” or “The pairing timed out”.</dt>
+    <dd><p>The other side cancelled, or the six words weren't confirmed on both the iPhone and the Mac within 5 minutes. Nothing was stored on either side: start pairing again from the Mac's menu (<strong>Pair a Device…</strong>).</p></dd>
+
+    <dt>The daemon doesn't start, and says it “cannot read the host keys in the login keychain”.</dt>
+    <dd><p>The login keychain is locked, or denrei was denied access to its items. Unlock it, or allow access, then quit and reopen denrei for Mac. denrei never makes new keys in that case.</p></dd>
+
+    <dt>Notifications stopped after I hadn't opened the app for a while.</dt>
+    <dd><p>The app renews its push addresses when it runs. With Background App Refresh off, notifications from your Mac may stop if you don't open the app for about 20 days. Open the app to renew them; if that isn't enough, connect once on the same network, or pair again.</p></dd>
+
+    <dt>Can I approve from a Live Activity?</dt>
+    <dd><p>No. A Live Activity shows only a minimal status, so approving there would mean approving without seeing the command. It offers Stop, and opens the session when you tap it. Approve in the app, or from the notification.</p></dd>
+
+    <dt>How do I leave remote control at my desk?</dt>
+    <dd><p>Press Esc in the terminal to leave the wait, and type as usual. To disconnect the session, leave the wait first, then type <code>/denrei:off</code> (Claude Code) or <code>$denrei:off</code> (Codex).</p></dd>
+
+    <dt>I forgot a Mac in the app, but the Mac still lists my iPhone.</dt>
+    <dd><p>The app tells the Mac at once when they are connected, or else by push, and on the local network when it finds the Mac there. If the Mac never hears of it, remove the device in denrei for Mac (<strong>Devices…</strong>).</p></dd>
+
+    <dt>I lost my iPhone.</dt>
+    <dd><p>Remove it in denrei for Mac (<strong>Devices…</strong>), or with <code>denrei devices revoke &lt;device&gt;</code>. A removed device is disconnected at once, and can't connect again unless it is paired again.</p></dd>
+
+    <dt>I moved to a new Mac.</dt>
+    <dd><p>Install denrei for Mac on the new Mac and pair your devices again. Then forget the old Mac in the app.</p></dd>
+
+    <dt>Does denrei work with Linux, Windows or Android?</dt>
+    <dd><p>Not today. The host is a Mac with macOS 26 or later, and the app runs on iPhone and iPad with iOS or iPadOS 26 or later.</p></dd>
+  </dl>
+
+  <h2 id="security">Reporting a security issue</h2>
+  <p>Please don't report security vulnerabilities in public issues. Report them privately through GitHub's private vulnerability reporting:</p>
+  <p><a href="https://github.com/be-hase/denrei/security/advisories/new">Report a vulnerability</a></p>
+  <p>Include what is affected (the iOS app, denrei for Mac, the daemon, the plugins, the push gateway or the protocol), the version or commit, the steps to reproduce it, and what an attacker could do. You'll get an answer there, and a fix is coordinated with you before details are published.</p>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <span>denrei, by be-hase</span>
+    <nav aria-label="Footer">
+      <a href="../privacy/">Privacy Policy</a>
+      <a href="./">Support</a>
+      <a href="https://github.com/be-hase/denrei">GitHub</a>
+      <a href="../ja/support/" hreflang="ja" lang="ja">日本語</a>
+    </nav>
+  </div>
+</footer>
+</body>
+</html>

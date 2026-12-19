@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>サポート · denrei</title>
+<meta name="description" content="denreiのサポート。問題の報告のしかた、よくある質問とトラブルシューティング、セキュリティ上の問題の非公開での報告。">
+<link rel="canonical" href="https://be-hase.com/denrei/ja/support/">
+<link rel="alternate" hreflang="en" href="https://be-hase.com/denrei/support/">
+<link rel="alternate" hreflang="ja" href="https://be-hase.com/denrei/ja/support/">
+<link rel="alternate" hreflang="x-default" href="https://be-hase.com/denrei/support/">
+<link rel="icon" href="../../assets/icon.svg" type="image/svg+xml">
+<link rel="icon" href="../../assets/favicon-32.png" type="image/png" sizes="32x32">
+<link rel="apple-touch-icon" href="../../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../../style.css">
+</head>
+<body>
+<a class="skip" href="#main">本文へ移動</a>
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="../"><img src="../../assets/icon.svg" alt="" width="28" height="28">denrei</a>
+    <nav class="site-nav" aria-label="サイト">
+      <a href="../privacy/">プライバシー</a>
+      <a href="./" aria-current="page">サポート</a>
+      <a href="https://github.com/be-hase/denrei">GitHub</a>
+      <a class="lang" href="../../support/" hreflang="en" lang="en">English</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main" class="wrap">
+  <h1>サポート</h1>
+  <p class="lead">denreiアプリ、denrei for Mac、プラグインについてのサポートです。</p>
+
+  <ol class="toc">
+    <li><a href="#help">問い合わせ方法</a></li>
+    <li><a href="#faq">よくある質問とトラブルシューティング</a></li>
+    <li><a href="#security">セキュリティ上の問題の報告</a></li>
+  </ol>
+
+  <h2 id="help">問い合わせ方法</h2>
+  <p>質問、不具合、要望は<a href="https://github.com/be-hase/denrei/issues">GitHub Issues</a>で受け付けています。同じ内容がすでにないか、先に検索してみてください。日本語でも英語でもかまいません。報告には次の内容を書いてもらえると助かります。</p>
+  <ul>
+    <li>バージョン：iOSアプリ（アプリの設定に表示されます）、denrei for Mac、iOSまたはiPadOS、macOS、Claude CodeまたはCodex</li>
+    <li>Macのターミナルで実行した<code>denrei doctor</code>の出力と、メニューバーの表示</li>
+    <li>iPhoneとMacのつながり方（同じネットワークか、インターネット越しか）</li>
+    <li>何をしたか、どうなるはずだったか、実際にどうなったか（エラーがあればその文言どおりに）</li>
+  </ul>
+  <div class="note">
+    <p><strong>Issueは公開されます。</strong>秘密情報、トークン、鍵、ペアリング用のQRコードやリンク、セッションの内容は貼り付けないでください。<code>denrei doctor</code>の出力やログを貼る前に目を通し、ファイルのパスに含まれる名前など、知られたくない情報は取り除いてください。</p>
+  </div>
+  <p>設計と運用の詳しい説明は<a href="https://github.com/be-hase/denrei/tree/main/docs/spec">仕様書</a>（英語）にあります。<a href="https://github.com/be-hase/denrei/blob/main/docs/spec/09-setup-and-operations.md#troubleshooting">トラブルシューティング</a>も詳しく載っています。</p>
+
+  <h2 id="faq">よくある質問とトラブルシューティング</h2>
+  <p>まずはMacで<code>denrei doctor</code>を実行し、メニューバーの表示を確かめてください。</p>
+  <dl class="faq">
+    <dt>アプリがMacにつながりません。</dt>
+    <dd>
+      <p>Macがスリープしておらず、denrei for Macが起動している必要があります。同じネットワーク（iPhoneのインターネット共有や同じWi-Fi）なら、端末どうしの通信を遮断しないネットワークであれば、ふつうは1秒ほどでつながります。そうでなければ、アプリはインターネット越しにつなぐようMacに頼みます。こちらはふつう数秒かかります。</p>
+      <p>インターネット越しの接続は、両方のネットワークが直接の接続を通さない場合（一部の会社や公共のネットワーク、一部の携帯回線）や、Macが応答しなかった場合（スリープ中、オフライン、アプリが起動していない、プッシュの遅れ）に失敗します。どちらなのかはアプリに表示されます。denreiは中継サーバーを使わないので、MacをiPhoneのインターネット共有につないでください。</p>
+    </dd>
+
+    <dt><code>/denrei:on</code>を入力しても何も起きない、またはCodexにdenreiからの応答が出ません。</dt>
+    <dd>
+      <p>プラグインが<code>denrei</code>コマンドを見つけられていないか、（Codexの場合）フックがまだ信頼されていません。どちらも<code>denrei doctor</code>で確かめられます。denrei for Macを「アプリケーション」フォルダに置くか、メニューの<strong>コマンドラインツールをインストール…</strong>を選んでください。Codexでは<code>/hooks</code>でフックを信頼してください。</p>
+    </dd>
+
+    <dt>コマンドが「no answer from the denrei daemon」と表示します。</dt>
+    <dd><p>デーモンが動いていないか、応答しませんでした。デーモンを動かしているdenrei for Macを開いてください。何度も起きる場合は<code>denrei doctor</code>を実行してください。</p></dd>
+
+    <dt>ペアリングが「キャンセル」や「タイムアウト」で終わりました。</dt>
+    <dd><p>相手側でキャンセルされたか、5分以内にiPhoneとMacの両方で6つの単語が確定されませんでした。どちらにも何も保存されていないので、Macのメニューの<strong>デバイスとペアリング…</strong>からやり直してください。</p></dd>
+
+    <dt>デーモンが起動せず、「cannot read the host keys in the login keychain」と表示されます。</dt>
+    <dd><p>ログインキーチェーンがロックされているか、denreiによる項目へのアクセスが拒否されています。キーチェーンのロックを解除するかアクセスを許可してから、denrei for Macを終了して開き直してください。この場合にdenreiが新しい鍵を作ることはありません。</p></dd>
+
+    <dt>しばらくアプリを開かずにいたら、通知が届かなくなりました。</dt>
+    <dd><p>アプリは、動いているときにプッシュアドレスを更新します。Appのバックグラウンド更新がオフだと、20日ほどアプリを開かずにいるとMacからの通知が止まることがあります。アプリを開けば更新されます。それでも直らなければ、一度同じネットワークでつなぐか、ペアリングし直してください。</p></dd>
+
+    <dt>ライブアクティビティから承認できますか？</dt>
+    <dd><p>できません。ライブアクティビティには最小限の状態しか表示されないため、そこで承認するとコマンドを見ないまま承認することになるからです。ライブアクティビティでは停止ができ、タップするとそのセッションが開きます。承認はアプリか通知から行ってください。</p></dd>
+
+    <dt>席に戻ったら、どうすればいいですか？</dt>
+    <dd><p>ターミナルでEscを押して待機を抜け、いつもどおり入力してください。セッションの接続を解除するには、待機を抜けてから<code>/denrei:off</code>（Claude Code）または<code>$denrei:off</code>（Codex）と入力します。</p></dd>
+
+    <dt>アプリでMacを登録解除したのに、そのMacの一覧にiPhoneが残っています。</dt>
+    <dd><p>アプリは、Macとつながっていればすぐに、そうでなければプッシュで、またローカルネットワークでMacを見つけたときにも、そのことをMacに伝えます。それでもMacに伝わらない場合は、denrei for Macの<strong>デバイス…</strong>から端末を削除してください。</p></dd>
+
+    <dt>iPhoneをなくしました。</dt>
+    <dd><p>denrei for Macの<strong>デバイス…</strong>か、<code>denrei devices revoke &lt;端末&gt;</code>でその端末を削除してください。削除した端末はすぐに切断され、ペアリングし直さない限りつながれません。</p></dd>
+
+    <dt>新しいMacに移行しました。</dt>
+    <dd><p>新しいMacにdenrei for Macをインストールし、端末をペアリングし直してください。そのあと、アプリで古いMacを登録解除してください。</p></dd>
+
+    <dt>Linux、Windows、Androidで使えますか？</dt>
+    <dd><p>今のところ使えません。ホストはmacOS 26以降のMac、アプリはiOSまたはiPadOS 26以降のiPhoneとiPadが対象です。</p></dd>
+  </dl>
+
+  <h2 id="security">セキュリティ上の問題の報告</h2>
+  <p>セキュリティの脆弱性は、公開のIssueには書かないでください。GitHubの非公開の脆弱性報告から報告してください。</p>
+  <p><a href="https://github.com/be-hase/denrei/security/advisories/new">脆弱性を報告する</a></p>
+  <p>影響する部分（iOSアプリ、denrei for Mac、デーモン、プラグイン、プッシュゲートウェイ、プロトコル）、バージョンまたはコミット、再現の手順、攻撃者に何ができるかを書いてください。返信はそこで行い、詳細を公開する前に、修正の進め方をあなたと調整します。</p>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <span>denrei, by be-hase</span>
+    <nav aria-label="フッター">
+      <a href="../privacy/">プライバシーポリシー</a>
+      <a href="./">サポート</a>
+      <a href="https://github.com/be-hase/denrei">GitHub</a>
+      <a href="../../support/" hreflang="en" lang="en">English</a>
+    </nav>
+  </div>
+</footer>
+</body>
+</html>

@@ -1,0 +1,429 @@
+/* denrei website. One stylesheet, no external fonts or scripts. */
+
+:root {
+  color-scheme: light dark;
+  --bg: #ffffff;
+  --bg-soft: #f4f6fb;
+  --text: #1b1e27;
+  --muted: #5a6072;
+  --line: #e1e5ef;
+  --accent: #2554e0;
+  --accent-strong: #1a2fb8;
+  --code-bg: #eef1f8;
+  --note-bg: #eef4ff;
+  --note-line: #c9d8ff;
+  --radius: 14px;
+  --max: 46rem;
+  --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "Hiragino Sans", "Hiragino Kaku Gothic ProN",
+    "Noto Sans JP", "Yu Gothic UI", Meiryo, Roboto, "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0f1117;
+    --bg-soft: #171a23;
+    --text: #e7e9f0;
+    --muted: #a1a7b8;
+    --line: #2a2f3c;
+    --accent: #8fb0ff;
+    --accent-strong: #b5ccff;
+    --code-bg: #1d212c;
+    --note-bg: #161d30;
+    --note-line: #2c3b66;
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: 1.0625rem;
+  line-height: 1.65;
+  overflow-wrap: break-word;
+}
+
+:lang(ja) body,
+body:lang(ja) {
+  line-height: 1.8;
+}
+
+a {
+  color: var(--accent);
+  text-underline-offset: 0.15em;
+}
+
+a:hover {
+  color: var(--accent-strong);
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.skip {
+  position: absolute;
+  left: -999px;
+  top: 0;
+}
+
+.skip:focus {
+  left: 1rem;
+  top: 0.5rem;
+  background: var(--bg);
+  padding: 0.25rem 0.5rem;
+  z-index: 1;
+}
+
+.wrap {
+  max-width: var(--max);
+  margin: 0 auto;
+  padding: 0 1.25rem;
+}
+
+/* Header */
+
+.site-header {
+  border-bottom: 1px solid var(--line);
+}
+
+.site-header .wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  padding-top: 0.75rem;
+  padding-bottom: 0.75rem;
+}
+
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  color: var(--text);
+  font-weight: 700;
+  font-size: 1.15rem;
+  text-decoration: none;
+}
+
+.brand img {
+  width: 28px;
+  height: 28px;
+  border-radius: 22.5%;
+}
+
+.site-nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 1.1rem;
+  font-size: 0.95rem;
+}
+
+.site-nav a {
+  color: var(--muted);
+  text-decoration: none;
+}
+
+.site-nav a:hover,
+.site-nav a[aria-current="page"] {
+  color: var(--text);
+}
+
+.site-nav a[aria-current="page"] {
+  font-weight: 600;
+}
+
+.site-nav .lang {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 0.05rem 0.7rem;
+}
+
+/* Main */
+
+main {
+  padding: 1.5rem 0 3rem;
+}
+
+h1,
+h2,
+h3 {
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+}
+
+:lang(ja) h1,
+:lang(ja) h2,
+:lang(ja) h3 {
+  letter-spacing: 0;
+}
+
+h1 {
+  font-size: 2rem;
+  margin: 1.5rem 0 0.75rem;
+}
+
+h2 {
+  font-size: 1.4rem;
+  margin: 2.75rem 0 0.75rem;
+  padding-top: 0.25rem;
+}
+
+h3 {
+  font-size: 1.1rem;
+  margin: 1.75rem 0 0.5rem;
+}
+
+p,
+ul,
+ol {
+  margin: 0 0 1rem;
+}
+
+ul,
+ol {
+  padding-left: 1.4rem;
+}
+
+li {
+  margin: 0.3rem 0;
+}
+
+code,
+pre {
+  font-family: var(--mono);
+  font-size: 0.9em;
+}
+
+code {
+  background: var(--code-bg);
+  border-radius: 5px;
+  padding: 0.08em 0.35em;
+}
+
+pre {
+  background: var(--code-bg);
+  border-radius: 10px;
+  padding: 0.9rem 1rem;
+  overflow-x: auto;
+  line-height: 1.5;
+  margin: 0 0 1rem;
+}
+
+pre code {
+  background: none;
+  padding: 0;
+  font-size: 0.86rem;
+}
+
+.lead {
+  font-size: 1.2rem;
+  color: var(--muted);
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.updated {
+  color: var(--muted);
+  font-size: 0.95rem;
+  margin-top: -0.25rem;
+}
+
+.note {
+  background: var(--note-bg);
+  border: 1px solid var(--note-line);
+  border-radius: var(--radius);
+  padding: 0.9rem 1.1rem;
+  margin: 1.5rem 0;
+}
+
+.note p:last-child,
+.note ul:last-child {
+  margin-bottom: 0;
+}
+
+/* Top page */
+
+.hero {
+  text-align: center;
+  padding: 2rem 0 0.5rem;
+}
+
+.hero img {
+  width: 112px;
+  height: 112px;
+  border-radius: 22.5%;
+  box-shadow: 0 10px 30px rgba(26, 47, 184, 0.25);
+}
+
+.hero h1 {
+  font-size: 2.6rem;
+  margin: 1.1rem 0 0.35rem;
+}
+
+.hero .lead {
+  max-width: 34rem;
+  margin: 0 auto 1rem;
+}
+
+.cards {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(13.5rem, 1fr));
+  gap: 0.85rem;
+  margin: 1rem 0 1.5rem;
+}
+
+.cards li {
+  margin: 0;
+  background: var(--bg-soft);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 0.9rem 1rem;
+}
+
+.cards strong {
+  display: block;
+  margin-bottom: 0.2rem;
+}
+
+.cards span {
+  color: var(--muted);
+  font-size: 0.97rem;
+}
+
+.steps {
+  padding-left: 1.6rem;
+}
+
+.get {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(13.5rem, 1fr));
+  gap: 0.85rem;
+  margin: 1rem 0 1.5rem;
+}
+
+.get > div {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 0.9rem 1rem;
+}
+
+.get h3 {
+  margin-top: 0;
+}
+
+.get p:last-child {
+  margin-bottom: 0;
+}
+
+.badge {
+  display: inline-block;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--accent-strong);
+  background: var(--note-bg);
+  border: 1px solid var(--note-line);
+  border-radius: 999px;
+  padding: 0.05rem 0.6rem;
+  margin-bottom: 0.4rem;
+}
+
+/* Policy and support pages */
+
+.toc {
+  background: var(--bg-soft);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 0.8rem 1.1rem 0.8rem 2.3rem;
+  font-size: 0.97rem;
+}
+
+.toc li {
+  margin: 0.15rem 0;
+}
+
+dl.faq dt {
+  font-weight: 600;
+  margin-top: 1.2rem;
+}
+
+dl.faq dd {
+  margin: 0.3rem 0 0;
+}
+
+dl.faq dd p {
+  margin-bottom: 0.5rem;
+}
+
+/* Footer */
+
+.site-footer {
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 0.92rem;
+}
+
+.site-footer .wrap {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.5rem 1.5rem;
+  padding-top: 1.25rem;
+  padding-bottom: 2rem;
+}
+
+.site-footer nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.1rem;
+}
+
+.site-footer a {
+  color: var(--muted);
+}
+
+@media (max-width: 30rem) {
+  body {
+    font-size: 1rem;
+  }
+
+  h1 {
+    font-size: 1.7rem;
+  }
+
+  .hero h1 {
+    font-size: 2.2rem;
+  }
+
+  .lead {
+    font-size: 1.08rem;
+  }
+
+  .site-nav {
+    gap: 0.25rem 0.9rem;
+  }
+
+  pre code {
+    font-size: 0.78rem;
+  }
+}

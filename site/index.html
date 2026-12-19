@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>denrei: remote control for Claude Code and Codex from your iPhone</title>
+<meta name="description" content="denrei lets you follow and steer the Claude Code and Codex sessions on your own Mac from your own iPhone. Direct, end-to-end encrypted, no account.">
+<link rel="canonical" href="https://be-hase.com/denrei/">
+<link rel="alternate" hreflang="en" href="https://be-hase.com/denrei/">
+<link rel="alternate" hreflang="ja" href="https://be-hase.com/denrei/ja/">
+<link rel="alternate" hreflang="x-default" href="https://be-hase.com/denrei/">
+<link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+<link rel="icon" href="assets/favicon-32.png" type="image/png" sizes="32x32">
+<link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="./" aria-current="page"><img src="assets/icon.svg" alt="" width="28" height="28">denrei</a>
+    <nav class="site-nav" aria-label="Site">
+      <a href="privacy/">Privacy</a>
+      <a href="support/">Support</a>
+      <a href="https://github.com/be-hase/denrei">GitHub</a>
+      <a class="lang" href="ja/" hreflang="ja" lang="ja">日本語</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main" class="wrap">
+  <section class="hero">
+    <img src="assets/icon.svg" alt="" width="112" height="112">
+    <h1>denrei</h1>
+    <p class="lead">Remote control for Claude Code and Codex, from your iPhone. Your iPhone talks to your own Mac directly: no server carries your conversations, and there is no account to create.</p>
+  </section>
+
+  <div class="note">
+    <p><strong>denrei is in pre-release.</strong> The iOS app is coming soon on the App Store, and denrei for Mac will be published on GitHub Releases. Until then, you can <a href="https://github.com/be-hase/denrei/blob/main/docs/spec/09-setup-and-operations.md#building-it-yourself">build it yourself</a>.</p>
+  </div>
+
+  <h2 id="what">What it does</h2>
+  <p>Start a Claude Code or Codex session on your Mac as usual, in the terminal or the desktop app. When you leave your desk, turn on remote control for that session. From the denrei app you can then:</p>
+  <ul class="cards">
+    <li><strong>Follow along</strong><span>See the agent's replies, the tools it runs and the diffs it makes, as they happen.</span></li>
+    <li><strong>Approve or deny</strong><span>Answer tool calls in the app, or straight from a notification, also on the lock screen after Face ID or your passcode. A notification offers Allow when it carries the whole request.</span></li>
+    <li><strong>Send instructions</strong><span>Type the next instruction, dictate it (recognized on the iPhone), add images and screenshots, or share from other apps.</span></li>
+    <li><strong>Stay in the loop</strong><span>Live Activities show a session's state on the lock screen and, on iPhones that have it, in the Dynamic Island, with a button to stop a running turn.</span></li>
+    <li><strong>Stop a turn</strong><span>Stop the agent's current turn from the app or from its Live Activity.</span></li>
+    <li><strong>Start new sessions</strong><span>Launch Claude Code or Codex in one of your recent project directories, with the model, effort and (for Claude Code) permission mode you choose.</span></li>
+  </ul>
+  <p>Back at your desk, press Esc in the terminal and type as usual: the session simply continues there.</p>
+
+  <h2 id="how">How it works</h2>
+  <ol class="steps">
+    <li>Pair your iPhone with your Mac once: scan the QR code that denrei for Mac shows, check that the same six words appear on both, and confirm.</li>
+    <li>In a session, type <code>/denrei:on</code> (Claude Code) or <code>$denrei:on</code> (Codex). The session appears on your iPhone.</li>
+    <li>When the agent finishes a turn, it waits for your next instruction from the phone. When it asks for permission, the request waits for your answer. denrei hooks into the sessions you already run; the agents' own permission systems stay in force.</li>
+  </ol>
+
+  <h3>Direct and end-to-end encrypted</h3>
+  <ul>
+    <li><strong>On the same network</strong> (your iPhone's Personal Hotspot, or a shared Wi-Fi), the app finds the Mac with Bonjour and connects to it directly. No internet access is needed.</li>
+    <li><strong>Across the internet</strong>, the two sides try to connect directly with a WebRTC data channel, set up through push notifications. There is no relay: when both networks block direct connections, join the Mac to your iPhone's Personal Hotspot instead.</li>
+    <li>The conversation goes directly between your iPhone and your Mac, over a channel that is end-to-end encrypted with keys only your devices hold. It never goes through the push gateway or any other server.</li>
+    <li>Notifications and connection setup go through the push gateway and Apple's push service, encrypted end to end for the receiving device and decrypted only there. Those services see delivery details, such as push tokens, times and IP addresses. Live Activities are the exception: iOS can't decrypt them, so they carry only a minimal status (by default the agent, the session's label, its state and timers; at the Standard level, also the directory and tool names). <a href="privacy/">Privacy Policy</a></li>
+  </ul>
+
+  <h3>The pieces</h3>
+  <ul>
+    <li><strong>The denrei iOS app</strong>, with its notification, widget and share extensions.</li>
+    <li><strong>denrei for Mac</strong>, a menu bar app that runs the denrei daemon, pairs your devices and shows the status.</li>
+    <li><strong>Plugins for Claude Code and Codex</strong>, which connect a session to the daemon.</li>
+    <li><strong>A push gateway</strong>, a small Cloudflare Worker that forwards push notifications to Apple's push service. It holds no accounts and stores no messages.</li>
+  </ul>
+
+  <h2 id="requirements">What you need</h2>
+  <ul>
+    <li>An iPhone or iPad with iOS or iPadOS 26 or later.</li>
+    <li>A Mac with macOS 26 or later (Apple silicon or Intel), running denrei for Mac.</li>
+    <li>Claude Code and/or Codex on the Mac, installed and signed in.</li>
+  </ul>
+  <p>With the official builds, nothing else is needed: no developer account, no cloud account, and no denrei account.</p>
+
+  <h2 id="get">Get it</h2>
+  <div class="get">
+    <div>
+      <span class="badge">Coming soon</span>
+      <h3>iPhone and iPad</h3>
+      <p>The denrei app is coming soon on the App Store.</p>
+    </div>
+    <div>
+      <span class="badge">Coming soon</span>
+      <h3>denrei for Mac</h3>
+      <p>A notarized app, from <a href="https://github.com/be-hase/denrei/releases">GitHub Releases</a>.</p>
+    </div>
+    <div>
+      <h3>Build it yourself</h3>
+      <p>Everything builds from the repository. You need an Apple Developer Program membership and a Cloudflare account: <a href="https://github.com/be-hase/denrei/blob/main/docs/spec/09-setup-and-operations.md#building-it-yourself">the guide</a>.</p>
+    </div>
+  </div>
+
+  <h3>The plugins</h3>
+  <p>Install them from the repository's marketplace:</p>
+<pre><code>claude plugin marketplace add be-hase/denrei
+claude plugin install denrei@denrei
+
+codex plugin marketplace add be-hase/denrei
+codex plugin add denrei@denrei</code></pre>
+  <p>Codex runs a plugin's hooks only once you trust them: at the next start of its TUI, or with <code>/hooks</code>.</p>
+
+  <p>The source, the design specification and the issue tracker are on <a href="https://github.com/be-hase/denrei">GitHub</a>. denrei is open source, under the MIT or Apache 2.0 license.</p>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <span>denrei, by be-hase</span>
+    <nav aria-label="Footer">
+      <a href="privacy/">Privacy Policy</a>
+      <a href="support/">Support</a>
+      <a href="https://github.com/be-hase/denrei">GitHub</a>
+      <a href="ja/" hreflang="ja" lang="ja">日本語</a>
+    </nav>
+  </div>
+</footer>
+</body>
+</html>
