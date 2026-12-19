@@ -296,52 +296,87 @@ public struct PairedHost: Codable, Sendable {
 /// Pairing a new device from a link:
 ///
 ///     let pairing = try await Pairing.start(link, keys: keys, name: "My iPhone", model: "iPhone18,1")
-///     show(pairing.words)                  // the user compares them with the Mac's
+///     show(pairing.words, pairing.hostName) // the user compares them with the Mac's
+///     try await pairing.confirm()           // they match
 ///     let host = try await pairing.outcome()
 ///
 /// `start` looks for the link's pairing tag on the local network, runs the pairing
 /// handshake (the host key from the link is pinned) and sends the device's keys with a
-/// proof of possession. The daemon answers once the user confirms the words at the Mac (up
-/// to 5 minutes). Dropping the pairing closes its connection.
+/// proof of possession; it returns once the Mac shows the words too (`pair.host`). The
+/// daemon answers once the words are confirmed on both sides, in either order (up to
+/// 5 minutes). Dropping the pairing closes its connection, which cancels it.
 public struct Pairing: Sendable {
     /// How long to look for the Mac on the local network.
     public static let browseTimeout: Duration = .seconds(10)
 
     /// The six fingerprint words, the same as those shown at the Mac.
     public let words: [String]
+    /// The Mac's name, as it gives it with the words (`pair.host`).
+    public let hostName: String
     public let link: PairingLink
     let session: ChannelSession
     /// This device's signing key: the sender of the Mac app's address in the answer.
     let device: P256.Signing.PublicKey
+    private let answer: Answer
+
+    /// The daemon's answer, read from the start: so a `paired` that crosses a cancel is
+    /// still seen. Its end closes the connection, and so does dropping it.
+    private final class Answer: Sendable {
+        let reader: Task<Result<PairedHost, ConnectionError>, Never>
+        let confirmed: Confirmed
+
+        init(_ reader: Task<Result<PairedHost, ConnectionError>, Never>, confirmed: Confirmed) {
+            self.reader = reader
+            self.confirmed = confirmed
+        }
+
+        deinit { reader.cancel() }
+    }
+
+    /// The decision on this device: Words match (only then may the daemon say `paired`,
+    /// and then it may even after a cancel), and whether it was given up since (then Words
+    /// match no longer goes out).
+    private final class Confirmed: Sendable {
+        let value = Mutex((confirmed: false, cancelled: false))
+    }
+
+    init(words: [String], hostName: String, link: PairingLink, session: ChannelSession, device: P256.Signing.PublicKey) {
+        self.words = words
+        self.hostName = hostName
+        self.link = link
+        self.session = session
+        self.device = device
+        let confirmed = Confirmed()
+        answer = Answer(
+            Task { [session] in await Self.read(session, link: link, device: device, confirmed: confirmed) },
+            confirmed: confirmed)
+    }
 
     /// How long the local path has to find the pairing tag before the internet path starts
     /// too (docs/spec/06-security.md#pairing).
     public static let internetAfter: Duration = .seconds(2)
 
     /// Pairs with the daemon announcing the link's pairing tag on the local network, and,
-    /// when the link has a pairing address and `internet` is given with `push`'s `ios`
-    /// address (where the Mac's answer goes), over the internet path if the tag doesn't show
-    /// up within `internetAfter` or a local candidate fails. A candidate that fails (another
+    /// when the link has a pairing address and `internet` is given with `reply` (this
+    /// device's short-lived `ios` address for the host, where the Mac's answer goes:
+    /// `PushRegistration.replyAddress`), over the internet path if the tag doesn't show up
+    /// within `internetAfter` or a local candidate fails. A candidate that fails (another
     /// service under the same name, a stale announcement) is skipped: only the handshake with
     /// the pinned host key counts. The ticket goes to the first path whose handshake the
-    /// daemon takes: so a path wins only with the daemon's first authenticated record on its
-    /// channel (the acknowledgement of the pairing request), and only then is the other path
-    /// closed.
+    /// daemon takes: so a path wins only with the daemon's `pair.host` on its channel, and
+    /// only then is the other path closed.
     /// `progress` tells whether the ticket may have gone out, which would make the link useless
-    /// whatever happens next. `push` holds the device's push addresses for the host, by slot
-    /// (`ios`), with the host signing key as sender; empty while the app has no binding.
+    /// whatever happens next. The device's push addresses go to the host only once it is
+    /// paired, as for any host.
     public static func start(
         _ link: PairingLink, keys: DeviceKeys, name: String, model: String, browsing timeout: Duration = browseTimeout,
-        push: [String: Signed] = [:], progress: Progress? = nil, internet: InternetPath? = nil,
+        reply: Signed? = nil, progress: Progress? = nil, internet: InternetPath? = nil,
         internetAfter: Duration = internetAfter
     ) async throws(ConnectionError) -> Pairing {
         let internetPath: (@Sendable () async throws(ConnectionError) -> Pairing)? =
-            if let internet, link.pairingAddress != nil, let reply = push[PushRegistration.app] {
+            if let internet, link.pairingAddress != nil, let reply {
                 { () throws(ConnectionError) -> Pairing in
-                    let pairing = try await internet.pair(
-                        link, keys: keys, name: name, model: model, reply: reply, push: push, progress: progress)
-                    try await pairing.confirmed()
-                    return pairing
+                    try await internet.pair(link, keys: keys, name: name, model: model, reply: reply, progress: progress)
                 }
             } else {
                 nil
@@ -353,11 +388,8 @@ public struct Pairing: Sendable {
                     endpoint throws(ConnectionError) in
                     if case .service = endpoint { search.found() }
                     do throws(ConnectionError) {
-                        let pairing = try await start(
-                            link, keys: keys, name: name, model: model, at: endpoint, push: push, progress: progress)
-                        // Only one path wins the ticket: the daemon's first record says it was this one.
-                        if internetPath != nil { try await pairing.confirmed() }
-                        return pairing
+                        // Only one path wins the ticket: the daemon's `pair.host` says it was this one.
+                        return try await start(link, keys: keys, name: name, model: model, at: endpoint, progress: progress)
                     } catch {
                         search.failed()
                         throw error
@@ -371,23 +403,14 @@ public struct Pairing: Sendable {
         return pairing
     }
 
-    /// Waits for the daemon's first authenticated record on the pairing channel: it shows
-    /// that this channel's handshake won the ticket.
-    public func confirmed() async throws(ConnectionError) {
-        do throws(ConnectionError) {
-            try await withDeadline(Self.confirmWithin, "the Mac to take the pairing request", onTimeout: { [session] reason in
-                Task { await session.end(reason) }
-            }) { () async throws(ConnectionError) in
-                try await session.heardFromDaemon()
-            }
-        } catch {
-            await session.end(error)
-            throw error
-        }
-    }
-
-    /// The daemon acknowledges the pairing request within about 1 s.
-    static let confirmWithin: Duration = .seconds(5)
+    /// The daemon takes the pairing request, and names its Mac, within about 1 s.
+    static let hostWithin: Duration = .seconds(5)
+    /// How long a decision (Words match, or a cancel) has to be written.
+    static let sendWithin: Duration = .seconds(5)
+    /// How long a cancel after Words match waits for a `paired` that may have crossed it:
+    /// as long as the daemon may take to write its answer. One that took the cancel answers
+    /// at once, or closes the channel, which ends the wait.
+    static let crossingWithin: Duration = .seconds(20)
 
     /// How far a pairing attempt got.
     public final class Progress: Sendable {
@@ -406,18 +429,18 @@ public struct Pairing: Sendable {
     /// Pairs with the daemon at a known address, such as `127.0.0.1:port` during development.
     public static func start(
         _ link: PairingLink, keys: DeviceKeys, name: String, model: String, at endpoint: NWEndpoint,
-        push: [String: Signed] = [:], progress: Progress? = nil
+        progress: Progress? = nil
     ) async throws(ConnectionError) -> Pairing {
         let transport = try await TCPTransport.connect(to: endpoint)
-        return try await start(
-            link, keys: keys, name: name, model: model, over: transport, push: push, progress: progress)
+        return try await start(link, keys: keys, name: name, model: model, over: transport, progress: progress)
     }
 
-    /// Runs the pairing handshake and sends the pairing request. A cancelled task stops
-    /// before M3, which would use up the single-use ticket, and before the request.
+    /// Runs the pairing handshake, sends the pairing request and waits for `pair.host`. A
+    /// cancelled task stops before M3, which would use up the single-use ticket, and before
+    /// the request.
     static func start(
         _ link: PairingLink, keys: DeviceKeys, name: String, model: String, over transport: any FrameTransport,
-        timers: ChannelTimers = ChannelTimers(), push: [String: Signed] = [:], progress: Progress? = nil
+        timers: ChannelTimers = ChannelTimers(), progress: Progress? = nil
     ) async throws(ConnectionError) -> Pairing {
         do throws(ConnectionError) {
             let session = try await ChannelSession.open(
@@ -428,32 +451,124 @@ public struct Pairing: Sendable {
             try transport.checkCancellation()
             try await session.send(PairRequest(
                 name: name, model: model, signKey: Base64URL.encode(keys.signer.publicKey.sec1),
-                boxKey: Base64URL.encode(keys.boxKey.x963Representation), proof: Base64URL.encode(proof),
-                push: push))
-            // Written, or this candidate failed: only then is it the one.
+                boxKey: Base64URL.encode(keys.boxKey.x963Representation), proof: Base64URL.encode(proof)))
+            // Written, or this candidate failed.
             try await withDeadline(transport, timers.handshake, "the pairing request") { () async throws(ConnectionError) in
                 try await session.flush()
             }
+            // The Mac shows the words now: only then is it the one.
+            let json = try await withDeadline(transport, hostWithin, "the Mac to take the pairing request") {
+                () async throws(ConnectionError) -> Data in
+                try await session.nextMessage()
+            }
+            let host: PairHost
+            do { host = try JSONDecoder().decode(PairHost.self, from: json) } catch {
+                if let response = try? JSONDecoder().decode(PairResponse.self, from: json), !response.ok {
+                    throw Self.refusal(response)
+                }
+                throw .unexpected("expected pair.host from the daemon")
+            }
             try transport.checkCancellation()
-            return Pairing(words: session.fingerprint, link: link, session: session, device: keys.signer.publicKey)
+            return Pairing(
+                words: session.fingerprint, hostName: host.name, link: link, session: session,
+                device: keys.signer.publicKey)
         } catch {
             transport.close(error)
             throw error
         }
     }
 
-    /// Waits for the daemon's answer, then closes the pairing connection.
+    /// The user tapped Words match: tells the daemon. The answer then comes once the Mac
+    /// has confirmed too (`outcome()`).
+    public func confirm() async throws(ConnectionError) {
+        // Set first: once it may have gone out, a `paired` may come even after a cancel. Not
+        // after a cancel, which then stays the decision.
+        let taken = answer.confirmed.value.withLock { state -> Bool in
+            guard !state.cancelled else { return false }
+            state.confirmed = true
+            return true
+        }
+        guard taken else { throw .closed }
+        try await withDeadline(Self.sendWithin, "the confirmation to go out", onTimeout: { [session] reason in
+            Task { await session.end(reason) }
+        }) { () async throws(ConnectionError) in
+            try await session.send(PairConfirm(ok: true))
+            try await session.flush()
+        }
+    }
+
+    /// Waits for the daemon's answer, then closes the pairing connection. Cancelling the task
+    /// that waits closes it too, without telling the daemon (`cancel()` does).
     public func outcome() async throws(ConnectionError) -> PairedHost {
-        defer { Task { [session] in await session.close() } }
-        var messages = session.messages.makeAsyncIterator()
-        guard let json = try await messages.next() else { throw .closed }
+        let reader = answer.reader
+        let result = await withTaskCancellationHandler { await reader.value } onCancel: { reader.cancel() }
+        return try result.get()
+    }
+
+    /// Gives up: tells the daemon (best effort), then closes the pairing connection. After
+    /// Words match the Mac's confirmation may have crossed the cancel: the host it paired,
+    /// if its `paired` comes within a moment, which the caller unpairs again (the Mac has
+    /// stored it).
+    @discardableResult
+    public func cancel() async -> PairedHost? {
+        let confirmed = answer.confirmed.value.withLock { state -> Bool in
+            state.cancelled = true
+            return state.confirmed
+        }
+        let reader = answer.reader
+        try? await withDeadline(Self.sendWithin, "the cancel to go out", onTimeout: { [session] reason in
+            Task { await session.end(reason) }
+        }) { () async throws(ConnectionError) in
+            try await session.send(PairConfirm(ok: false))
+            try await session.flush()
+        }
+        var crossed: PairedHost?
+        if confirmed {
+            crossed = await withTaskGroup(of: PairedHost?.self) { group in
+                group.addTask { try? await reader.value.get() }
+                group.addTask {
+                    try? await Task.sleep(for: Self.crossingWithin)
+                    return nil
+                }
+                let first = await group.next() ?? nil
+                // Ends the wait for the answer, if it is still on.
+                reader.cancel()
+                group.cancelAll()
+                return first
+            }
+        }
+        reader.cancel()
+        await session.close()
+        return crossed
+    }
+
+    /// Reads the daemon's answer, then closes the connection.
+    private static func read(
+        _ session: ChannelSession, link: PairingLink, device: P256.Signing.PublicKey, confirmed: Confirmed
+    ) async -> Result<PairedHost, ConnectionError> {
+        defer { Task { await session.close() } }
+        do throws(ConnectionError) {
+            var messages = session.messages.makeAsyncIterator()
+            guard let json = try await messages.next() else { throw .closed }
+            let host = try paired(json, link: link, device: device, remoteAddress: session.remoteAddress)
+            // Both sides confirm: a host paired before the user said the words match is not taken.
+            guard confirmed.value.withLock({ $0.confirmed }) else {
+                throw .unexpected("the daemon paired before the words were confirmed on this device")
+            }
+            return .success(host)
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    static func paired(
+        _ json: Data, link: PairingLink, device: P256.Signing.PublicKey, remoteAddress: String?
+    ) throws(ConnectionError) -> PairedHost {
         let response: PairResponse
         do { response = try JSONDecoder().decode(PairResponse.self, from: json) } catch {
             throw .unexpected("expected paired from the daemon")
         }
-        guard response.ok, let host = response.host else {
-            throw .pairingRefused(response.message ?? ConnectionError.Reason.refused)
-        }
+        guard response.ok, let host = response.host else { throw refusal(response) }
         guard host.id == link.hostID.text else { throw .unexpected("the daemon answered with another host id") }
         guard let boxKey = try? P256.KeyAgreement.PublicKey(sec1: Base64URL.decode(host.boxKey)),
               boxKey.x963Representation == link.boxKey.x963Representation
@@ -464,15 +579,19 @@ public struct Pairing: Sendable {
         else { throw .unexpected("the daemon's discovery key is missing or invalid") }
         var paired = PairedHost(
             key: link.hostKey, name: host.name, boxKey: link.boxKey, discoveryKey: discoveryKey,
-            lastAddress: session.remoteAddress, enrollment: host.enrollment)
+            lastAddress: remoteAddress, enrollment: host.enrollment)
         // Kept if it is the Mac app's own address for this device; acknowledged on the first
         // channel, whose welcome carries it again until then.
         _ = paired.update(hostPush: host.push, device: device)
         return paired
     }
 
-    /// Gives up: closes the pairing connection.
-    public func cancel() async {
-        await session.close()
+    /// What a `paired` with `ok: false` says.
+    static func refusal(_ response: PairResponse) -> ConnectionError {
+        switch response.code {
+        case "cancelled": .pairingCancelled
+        case "expired": .pairingRefused(ConnectionError.Reason.expired)
+        default: .pairingRefused(response.message ?? ConnectionError.Reason.refused)
+        }
     }
 }

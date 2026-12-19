@@ -73,6 +73,9 @@ pub fn next_arrival() -> u64 {
 /// A denrei command's place: the turn it was typed in, and when its hook arrived.
 type CmdStamp = (Option<String>, u64);
 
+/// Ends what a revoked device has open (its connections, channels and internet attempts).
+pub type CutOff = std::sync::Arc<dyn Fn(&str) + Send + Sync>;
+
 /// Whether denrei command `b` was typed after `a`: by Codex turn ids where both are known and
 /// differ, else in the order their hooks arrived.
 fn typed_after(a: &CmdStamp, b: &CmdStamp) -> bool {
@@ -434,6 +437,9 @@ pub struct Engine {
     device_epoch: u64,
     /// The last pairing whose answer was written (device id, `added_at`).
     answered_enrollment: Option<(String, i64)>,
+    /// Ends what a revoked device still has open (connections, channels, internet
+    /// attempts), with the engine locked: set by the daemon (`set_cut_off`).
+    cut_off: Option<CutOff>,
     redactor: Redactor,
     sessions: HashMap<String, Session>,
     host_seq: i64,
@@ -768,6 +774,7 @@ impl Engine {
             revoked_devices: HashSet::new(),
             device_epoch: 0,
             answered_enrollment: None,
+            cut_off: None,
             ops: Vec::new(),
             dirty: HashSet::new(),
             next_id: 1,

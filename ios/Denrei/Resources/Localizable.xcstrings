@@ -18,6 +18,7 @@
       }
     },
     "%@ accepted this device. Tap Words match only if the Mac showed these six words." : {
+      "extractionState" : "stale",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -65,6 +66,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%1$@：%2$@（新しいワークツリー）"
+          }
+        }
+      }
+    },
+    "%@ removed this device. To use it from here again, pair it again." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@がこのデバイスを登録解除しました。ここから再び使うには、もう一度ペアリングしてください。"
+          }
+        }
+      }
+    },
+    "%@ shows six words. If they are the same, tap Words match, and confirm them on the Mac too. If not, tap Cancel: someone else may be pairing." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@に6つの単語が表示されています。同じであれば「単語が一致」をタップし、Macでも確認してください。違う場合は「キャンセル」をタップしてください。ほかの人がペアリングしようとしている可能性があります。"
           }
         }
       }
@@ -783,6 +804,16 @@
         }
       }
     },
+    "Confirm the same words on %@ too." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@でも同じ単語を確認してください。"
+          }
+        }
+      }
+    },
     "Connected and disconnected" : {
       "localizations" : {
         "ja" : {
@@ -1347,6 +1378,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "登録解除"
+          }
+        }
+      }
+    },
+    "Forget %@" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@の登録解除"
           }
         }
       }

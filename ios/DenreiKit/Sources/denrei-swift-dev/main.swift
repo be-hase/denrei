@@ -9,15 +9,19 @@
 //       payload (userInfo) as a JSON line each, from stdin, and confirms the first bind
 //       challenge. Prints {"ok": true, "expires": ...} once bound, or at once if the
 //       binding needs no renewal. Defaults: sandbox, com.example.denrei.
-//   denrei-swift-dev pair <link> --dir <dir> [--addr <host:port>] [--name <name>]
+//   denrei-swift-dev pair <link> --dir <dir> [--addr <host:port>] [--name <name>] [--decline]
 //                    [--internet --gateway <url> [--rtc-config <json>]]
 //       Pairs the device (with the keys of an earlier bind, or new ones). Prints the
-//       fingerprint words as "Words: ...", then the outcome, and keeps the identity in
-//       <dir>/device.json (mode 0600). With a binding, the pairing request carries the
-//       device's push address for the host ("ios"). With --internet, it pairs over the
-//       internet path only, as the app does when the pairing tag isn't on the network: it
-//       sends a pair.offer with the link's pairing address through the gateway, and reads the
-//       pushes the device receives, one APNs payload as a JSON line each, from stdin.
+//       fingerprint words as "Words: ..." and the Mac's name as "Mac: ..." once the daemon
+//       sends pair.host, confirms them at once (pair.confirm ok:true), prints the outcome,
+//       and keeps the identity in <dir>/device.json (mode 0600). With --decline, it cancels
+//       instead (pair.confirm ok:false), prints "Cancelled." and exits. The pairing request
+//       carries no push address: with a binding, the device's address for the host ("ios")
+//       is issued once paired and kept, for push {"t": "push.addresses"} to send. With
+//       --internet, it pairs over the internet path only, as the app does when the pairing
+//       tag isn't on the network: it sends a pair.offer with the link's pairing address and a
+//       one-off 10-minute reply address through the gateway, and reads the pushes the device
+//       receives, one APNs payload as a JSON line each, from stdin.
 //   denrei-swift-dev connect --dir <dir> [--addr <host:port>] [--session <id>] [--raw]
 //       Connects as the paired device and sends hello. Every message from the daemon is
 //       printed as one JSON line. Each line read from stdin is sent as prompt.send to the
@@ -62,9 +66,14 @@
 //         /resume                   resumes the channel on a new connection (to --addr, or
 //                                   where the Mac was reached), without a handshake, and
 //                                   prints {"resumed": "local"}; exits non-zero if refused
+//       and this one, for unpairing:
+//         /unpaired                 sends {"t": "unpaired"}: the device unpairs itself; the
+//                                   daemon's unpaired.ack is printed as it comes
 //       (a path, query, file or id has no spaces)
 //       "/quit" or the end of stdin exits. Exits non-zero
 //       when the connection ends otherwise (the daemon closes it, the device is revoked).
+//       When the Mac removed the device, its unpaired comes in place of welcome: the device
+//       acknowledges it, prints {"t": "unpaired", "enrollment": N} and exits non-zero.
 //       The Mac app's push address for the device (welcome and host updates) is kept and
 //       acknowledged.
 //   denrei-swift-dev connect --internet --dir <dir> --gateway <url> [--rtc-config <json>]
@@ -88,13 +97,16 @@
 //       --gateway, prints the request body for POST /v1/push as one JSON line; with it,
 //       sends it and prints {"ok": true} or {"ok": false, "error": ..., "status": ...},
 //       exiting non-zero on failure. Not urgent unless --urgent true. A "push.addresses"
-//       message without "addresses" gets the device's current address for the host.
+//       message without "addresses" gets the device's current address for the host, and an
+//       "unpaired" one without "reply" that address as its reply ({"t": "unpaired"} unpairs
+//       the device by push; {"t": "unpaired.ack"} answers the host's unpaired).
 //   denrei-swift-dev receive <push-json> --dir <dir>
 //       Handles a push the device received (its APNs payload, userInfo), as the app does:
 //       opens a sealed message from the paired host, checks it, and prints it as one JSON
 //       line. Keeps a new address of the Mac app's (host.address) and an acknowledgement of
-//       the device's own (address.ack). Exits non-zero for a push that doesn't check out,
-//       an expired message, or one whose id it has seen.
+//       the device's own (address.ack). A host's unpaired or unpaired.ack is printed as it
+//       came. Exits non-zero for a push that doesn't check out, an expired message, or one
+//       whose id it has seen.
 //   denrei-swift-dev notify <push-json> --dir <dir>
 //       Handles an alert as the Notification Service Extension does: opens and checks it,
 //       keeps its id (<dir>/alerts-seen.json) and the verified record its actions act on
@@ -143,7 +155,7 @@ func fail(_ message: String) -> Never {
 let usage = """
     usage: denrei-swift-dev bind --dir <dir> --gateway <url> --token <hex> [--env sandbox|production]
                             [--topic <bundle id>]
-           denrei-swift-dev pair <link> --dir <dir> [--addr <host:port>] [--name <name>]
+           denrei-swift-dev pair <link> --dir <dir> [--addr <host:port>] [--name <name>] [--decline]
                             [--internet --gateway <url> [--rtc-config <json>]]
            denrei-swift-dev connect --dir <dir> [--addr <host:port>] [--session <id>] [--raw]
            denrei-swift-dev connect --internet --dir <dir> --gateway <url> [--rtc-config <json>]
@@ -215,7 +227,7 @@ func parse(_ args: ArraySlice<String>) -> (positional: [String], options: [Strin
     var options: [String: String] = [:]
     var rest = args
     while let arg = rest.popFirst() {
-        if arg == "--internet" || arg == "--raw" || arg == "--switch" {
+        if arg == "--internet" || arg == "--raw" || arg == "--switch" || arg == "--decline" {
             // --raw: messages are printed as they come in any case.
             options[String(arg.dropFirst(2))] = "true"
         } else if arg.hasPrefix("--") {
@@ -279,41 +291,55 @@ func bind(dir: String, gateway url: String, token: String, env: String, topic: S
     fail("stdin ended before a bind challenge")
 }
 
-func pair(link text: String, dir: String, at endpoint: NWEndpoint?, name: String) async {
+func pair(link text: String, dir: String, at endpoint: NWEndpoint?, name: String, decline: Bool) async {
     let link: PairingLink
     do { link = try PairingLink(text) } catch { fail("\(error)") }
     var identity = Identity.stored(dir: dir) ?? Identity(name: name, keys: SoftwareDeviceKeys())
     identity.name = name
     let keys = identity.keys
     do {
-        // With a binding, the host gets the device's address in the pairing request.
-        var push: [String: Signed] = [:]
-        if var registration = identity.push {
-            registration.forget(host: link.hostID)
-            if let (issued, _) = try registration.address(for: link.hostKey, signer: keys.signing, now: unixNow()) {
-                push[PushRegistration.app] = issued.address
-            }
-            identity.push = registration
-            // Kept before it is sent, so a generation once given out is never reused.
-            try identity.save(dir: dir)
-        }
         let (device, model) = (keys.deviceKeys, "denrei-swift-dev")
         let pairing = if let endpoint {
-            try await Pairing.start(link, keys: device, name: name, model: model, at: endpoint, push: push)
+            try await Pairing.start(link, keys: device, name: name, model: model, at: endpoint)
         } else {
-            try await Pairing.start(link, keys: device, name: name, model: model, push: push)
+            try await Pairing.start(link, keys: device, name: name, model: model)
         }
-        print("Words: \(printable(pairing.words.joined(separator: " ")))")
-        print("Waiting for confirmation at the Mac…")
-        var host = try await pairing.outcome()
-        // Paired again with the same Mac: what the stored copy knows that is newer stays.
-        if let stored = identity.host, stored.id == host.id { host = stored.pairedAgain(as: host) }
-        identity.host = host
-        try identity.save(dir: dir)
+        let host = try await decide(pairing, decline: decline)
+        try paired(host, identity: &identity, dir: dir)
         print(printable("Paired with \(host.name) as \(name)."))
     } catch {
         fail("\(error)")
     }
+}
+
+/// Shows the words and the Mac's name, confirms them (or, with `decline`, cancels and
+/// exits), and waits for the outcome.
+func decide(_ pairing: Pairing, decline: Bool) async throws(ConnectionError) -> PairedHost {
+    print("Words: \(printable(pairing.words.joined(separator: " ")))")
+    print("Mac: \(printable(pairing.hostName))")
+    if decline {
+        await pairing.cancel()
+        print("Cancelled.")
+        exit(0)
+    }
+    try await pairing.confirm()
+    print("Waiting for confirmation at the Mac…")
+    return try await pairing.outcome()
+}
+
+/// Keeps a host just paired, and with a binding issues the device's address for it (sent
+/// with push {"t": "push.addresses"}).
+func paired(_ new: PairedHost, identity: inout Identity, dir: String) throws {
+    var host = new
+    // Paired again with the same Mac: what the stored copy knows that is newer stays.
+    if let stored = identity.host, stored.id == host.id { host = stored.pairedAgain(as: host) }
+    identity.host = host
+    if var registration = identity.push {
+        registration.forget(host: host.id)
+        _ = try registration.address(for: host.key, signer: identity.keys.signing, now: unixNow())
+        identity.push = registration
+    }
+    try identity.save(dir: dir)
 }
 
 func connect(dir: String, at endpoint: NWEndpoint?, session target: String?) async {
@@ -326,6 +352,9 @@ func connect(dir: String, at endpoint: NWEndpoint?, session target: String?) asy
         } else {
             try await ChannelSession.connect(to: host, keys: keys, hello: hello)
         }
+    } catch .unpaired(let enrollment) {
+        printJSON(["t": "unpaired", "enrollment": enrollment ?? 0])
+        exit(1)
     } catch {
         fail("\(error)")
     }
@@ -383,6 +412,10 @@ func connect(dir: String, at endpoint: NWEndpoint?, session target: String?) asy
                 let text = line.trimmingCharacters(in: .whitespaces)
                 if text.isEmpty { continue }
                 if text == "/quit" { break }
+                if text == "/unpaired" {
+                    try await session.send(json: Data(#"{"t":"unpaired"}"#.utf8))
+                    continue
+                }
                 if text == "/drop" {
                     dropped.withLock { $0 = true }
                     await session.detach(.network("dropped"))
@@ -698,6 +731,9 @@ func completed(_ text: String, identity: Identity) -> Data {
         if message["id"] == nil { message["id"] = PushBody.randomID() }
         if message["expires"] == nil { message["expires"] = unixNow(now) + PushLifetime.request }
     }
+    if t == "unpaired", message["reply"] == nil, let issued = identity.push?.issued[identity.paired.id.text] {
+        message["reply"] = ["body": issued.address.body, "sig": issued.address.sig]
+    }
     if t == "push.addresses", message["addresses"] == nil {
         guard let issued = identity.push?.issued[identity.paired.id.text] else {
             fail("the device has issued no push address for the host (bind before pairing)")
@@ -804,7 +840,7 @@ func receive(_ text: String, dir: String) {
             identity.push = registration
             do { try identity.save(dir: dir) } catch { fail("cannot save \(dir): \(error)") }
         }
-    case .other?, .rtcAnswer?, .rtcReject?:
+    case .other?, .rtcAnswer?, .rtcReject?, .unpaired?, .unpairedAck?:
         break
     case nil:
         fail("a signaling message that is malformed, expired or replayed")
@@ -823,9 +859,11 @@ case "pair" where positional.count == 2 && options["internet"] != nil:
     guard let gateway = options["gateway"] else { fail("--internet needs --gateway\n\(usage)") }
     await pairInternet(
         link: positional[1], dir: dir, name: options["name"] ?? "denrei-swift-dev", gateway: gateway,
-        config: options["rtc-config"])
+        config: options["rtc-config"], decline: options["decline"] != nil)
 case "pair" where positional.count == 2:
-    await pair(link: positional[1], dir: dir, at: endpoint, name: options["name"] ?? "denrei-swift-dev")
+    await pair(
+        link: positional[1], dir: dir, at: endpoint, name: options["name"] ?? "denrei-swift-dev",
+        decline: options["decline"] != nil)
 case "connect" where positional.count == 1 && options["internet"] != nil:
     guard let gateway = options["gateway"] else { fail("--internet needs --gateway\n\(usage)") }
     if options["switch"] != nil, endpoint == nil { fail("--switch needs --addr\n\(usage)") }

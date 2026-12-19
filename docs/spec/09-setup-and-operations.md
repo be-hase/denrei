@@ -47,9 +47,9 @@ The hooks run `denrei hook <event>` through a small launcher, because hooks may 
 1. Install denrei from the App Store (or TestFlight) on the iPhone or iPad. Allow notifications and local network access when it asks.
 2. On the Mac, choose **Pair a Device…** in the menu. It shows a QR code, valid for 5 minutes, and below it a link with the same content, for a device that can't scan the screen. `denrei pair` does the same in a terminal, but only with a daemon that isn't signed with a team identifier, such as one built with `cargo`: a signed daemon takes pairing only from its app ([06-security](06-security.md#control-socket)).
 3. In the app, choose **Pair a Mac** and scan the QR code (or paste the link). Pairing works on the same network, and also over the internet when the networks allow it ([06-security](06-security.md#pairing)).
-4. Compare the six words shown on the Mac and on the device. If they are the same, tap **Words match** on the device and confirm on the Mac. A link opened from outside the app, such as with the iPhone's Camera, first asks whether to pair: tap **Continue** only if you have just started pairing on your own Mac.
+4. Compare the six words shown on the Mac and on the device. If they are the same, tap **Words match** on the device and confirm on the Mac, in either order: the device is paired only once both are confirmed, and the side that confirmed first waits for the other (up to 5 minutes from when the words appeared). **Cancel** on either side ends it on both. A link opened from outside the app, such as with the iPhone's Camera, first asks whether to pair: tap **Continue** only if you have just started pairing on your own Mac.
 
-The Mac app's **Devices…** window (or `denrei devices`) lists the paired devices, and renames or revokes them. A revoked device is disconnected at once and can't connect again. In the app, **Forget** removes a Mac from that device only: the Mac keeps the device until it is revoked there.
+The Mac app's **Devices…** window (or `denrei devices`) lists the paired devices, and renames or revokes them. A revoked device is disconnected at once and can't connect again, and is told that the Mac removed it: by push, and on its next connection, so the Mac goes from its list too. In the app, **Forget** removes a Mac on both sides: the app tells the Mac, which revokes the device as its device list does, at once when they are connected, or by push until the Mac acknowledges it ([06-security](06-security.md#unpairing)).
 
 ## Connecting
 
@@ -76,9 +76,9 @@ CLI:
 | --- | --- |
 | `denrei status` | The daemon's version, the devices connected, the push state, each paired device whose push address has expired, expires within 5 days or was marked unusable, with no newer one, the internet path's state, and its sessions that aren't closed (rc on or off) |
 | `denrei off [<session>]` | Turn rc off for one session (its full id, or the id without its `claude:` or `codex:` prefix), or for all connected sessions |
-| `denrei pair` | Pair a new device, in the terminal. Only with a daemon that isn't signed with a team identifier; a signed one answers that pairing is done from the Mac app |
+| `denrei pair` | Pair a new device, in the terminal: compare the words and answer `y`, then it waits for the device to confirm too (Ctrl-C cancels). Only with a daemon that isn't signed with a team identifier; a signed one answers that pairing is done from the Mac app |
 | `denrei devices [list [--all]]` | List the paired devices; `--all` includes revoked ones |
-| `denrei devices revoke <device>` | Revoke a device, by its id or its name |
+| `denrei devices revoke <device>` | Revoke a device, by its id or its name. The device is told by push, and on its next connection; the daemon logs "revoked a device", and "a device unpaired itself" when a device's **Forget** revoked it |
 | `denrei devices rename <device> <name>` | Rename a device |
 | `denrei doctor` | Check the installation ([below](#denrei-doctor)) |
 | `denrei config check` | Validate the config file |
@@ -196,6 +196,8 @@ Start with `denrei doctor` and the menu bar.
 | Symptom | Cause and fix |
 | --- | --- |
 | `denrei pair` says "pairing is done from the denrei for Mac menu bar app in signed builds" | The daemon is signed with a team identifier, and takes pairing only from its app. Choose **Pair a Device…** in the menu |
+| Pairing ends with "Cancelled on the iPhone.", "Cancelled on the Mac." or "The pairing timed out." | The other side cancelled, or the words weren't confirmed on both sides within 5 minutes. Nothing was stored on either side: start pairing again |
+| A Mac still lists a device that was forgotten in the app | The app tells the Mac at once over an open channel, or else by push until the Mac acknowledges or its address for the device expires. Without a push binding on either side, or while the Mac's app isn't running for that long, the Mac doesn't hear of it: revoke the device in the Mac app |
 | The daemon doesn't start, saying it "cannot read the host keys in the login keychain" | The login keychain is locked, or denrei was denied access to its items. Unlock it (or allow access), then quit and reopen the Mac app. The daemon never makes new keys in that case |
 | `/denrei:on` does nothing, or Codex shows no reply from denrei | The launcher finds no `denrei`, or (Codex) the hooks aren't trusted. `denrei doctor` shows both. Install the command-line tool from the Mac app's menu, or move a self-built app to `/Applications`; trust Codex's hooks with `/hooks` |
 | "no answer from the denrei daemon" | The daemon isn't running: open the Mac app, or run `denrei daemon` |
@@ -410,7 +412,7 @@ cargo build --manifest-path daemon/Cargo.toml --features dev-client   # daemon/t
 denrei init                                    # once: the host keys and the config file
 denrei daemon                                  # terminal 1
 denrei pair                                    # terminal 2: prints a link below the QR code
-denrei dev-client --pair '<link>' --name test  # terminal 3: compare the words, answer y at denrei pair
+denrei dev-client --pair '<link>' --name test  # terminal 3: confirms the words itself; answer y at denrei pair
 denrei dev-client --device                     # the session list and commands, over the local path
 ```
 
@@ -422,7 +424,7 @@ The scripts in `scripts/` run a daemon in a temporary directory, and never touch
 
 | Script | Checks |
 | --- | --- |
-| `local-e2e.py` | Pairing and connecting over the local path, resuming a channel after a broken connection, and revoking a device |
+| `local-e2e.py` | Pairing and connecting over the local path, resuming a channel after a broken connection, revoking a device (which is told so on its next connection), and a device unpairing itself |
 | `attach-e2e.py`, `attach-e2e-swift.py` | Images: uploads, their paths in instructions, reads allowed and refused, and the agent's images |
 | `launch-e2e.py`, `launch-e2e-swift.py` | Launching sessions from a device, with fake `claude` and `codex` commands |
 | `push-e2e.py` | Sealed pushes through a fake gateway, and alerts answered as the Notification Service Extension does |
@@ -443,7 +445,8 @@ It runs the daemon with `[push] gateway` set to a fake on this machine, which pl
 
 - **Roles.** The script plays the Mac app (it hands the daemon an APNs token and delivers its pushes over the control socket), and `denrei-swift-dev` plays the device with a token of its own. Both tokens are bound through challenge pushes.
 - **Sealed push.** The device pairs, then, with no channel open, sends `push.addresses` as a sealed push, which the daemon opens and acknowledges with a sealed push back.
-- **Refusals and revocation.** The script also checks that a tampered push, a replayed one and one from a revoked device are ignored, and that the device still paired gets the discovery key that replaced the revoked device's, with a higher epoch, as a `host.address` push (about a minute after the revocation).
+- **Refusals and revocation.** The script also checks that a tampered push and a replayed one are ignored; that a revoked device is told by a sealed `unpaired` push, gets it again when it pushes anything (a minute after the last try at the earliest), and that its `unpaired.ack` ends that; and that the device still paired gets the discovery key that replaced the revoked device's, with a higher epoch, as a `host.address` push (about a minute after the revocation).
+- **Unpairing by push.** A third device unpairs itself with a sealed `unpaired`: the daemon revokes it and acknowledges with a sealed `unpaired.ack`.
 
 `scripts/liveactivity-e2e.py` checks Live Activity pushes the same way, with `denrei dev-client --device` as the device:
 

@@ -273,6 +273,16 @@
         }
       }
     },
+    "Cancelled on the Mac." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macでキャンセルされました。"
+          }
+        }
+      }
+    },
     "Check the session at the Mac" : {
       "localizations" : {
         "ja" : {
@@ -787,6 +797,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "セッションが%@ため、リモートコントロールをオフにしました。"
+          }
+        }
+      }
+    },
+    "This Mac removed this device." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このMacがこのデバイスを登録解除しました。"
           }
         }
       }
@@ -1923,6 +1943,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "ペアリング用コードは使用済みか、期限切れです。新しいコードを表示してください"
+          }
+        }
+      }
+    },
+    "the pairing timed out" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ペアリングがタイムアウトしました"
           }
         }
       }

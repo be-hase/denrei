@@ -292,6 +292,21 @@ func binding(owner: P256.Signing.PublicKey, token: String = String(repeating: "a
         #expect(old.startToken == nil && old.startIssued.isEmpty)
     }
 
+    @Test func aPairingReplyAddressIsShortLivedAndNotKept() throws {
+        var r = registered()
+        try r.accept(binding: binding(owner: device.publicKey, issued: t0), owner: device.publicKey, now: t0)
+        let reply = try #require(try r.replyAddress(for: host.publicKey, signer: device, now: t0))
+        let body = try Address(reply).body
+        #expect(body.expires == t0 + 600 && body.gen == 1 && r.generation == 1)
+        // Not the host's issued address: the usual one comes once paired, of a later generation.
+        #expect(r.issued.isEmpty)
+        let (usual, fresh) = try #require(try r.address(for: host.publicKey, signer: device, now: t0 + 5))
+        #expect(fresh && usual.gen == 2 && usual.expires == t0 + 5 + PushLifetime.address)
+        // None without a binding.
+        var unbound = registered()
+        #expect(try unbound.replyAddress(for: host.publicKey, signer: device, now: t0) == nil)
+    }
+
     @Test func aBindingFromAnotherGatewayIsNone() throws {
         var r = registered()
         try r.accept(binding: binding(owner: device.publicKey, issued: t0), owner: device.publicKey, now: t0)
@@ -632,15 +647,13 @@ func binding(owner: P256.Signing.PublicKey, token: String = String(repeating: "a
         #expect(old.discoveryKey == host.discoveryKey && old.discoveryEpoch == 0)
     }
 
-    @Test func thePairRequestCarriesTheDevicesAddresses() throws {
-        let address = Signed(body: "e30", sig: "AAAA")
-        var request = PairRequest(name: "phone", model: "test", signKey: "k", boxKey: "b", proof: "p")
-        let without = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as? [String: Any])
-        #expect(without["push"] == nil)
-        request.push = ["ios": address]
-        let with = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as? [String: Any])
-        let push = try #require(with["push"] as? [String: [String: String]])
-        #expect(push == ["ios": ["body": "e30", "sig": "AAAA"]])
+    @Test func thePairRequestCarriesNoAddresses() throws {
+        let request = PairRequest(name: "phone", model: "test", signKey: "k", boxKey: "b", proof: "p")
+        let fields = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as? [String: String])
+        // They go to the host only once it is paired, as to any host.
+        #expect(fields == ["t": "pair", "name": "phone", "model": "test", "sign_key": "k", "box_key": "b", "proof": "p"])
+        let confirm = try JSONSerialization.jsonObject(with: JSONEncoder().encode(PairConfirm(ok: false))) as? [String: AnyHashable]
+        #expect(confirm == ["t": "pair.confirm", "ok": false])
     }
 
     @Test func thePairAnswerCarriesTheMacsAddress() throws {
@@ -809,6 +822,42 @@ func binding(owner: P256.Signing.PublicKey, token: String = String(repeating: "a
         let ack = Data(#"{"t":"address.ack","id":"\#(Base64URL.encode(Data(repeating: 8, count: 16)))","expires":\#(t0 + 60),"slot":"ios","gen":4}"#.utf8)
         let check20 = Signal.parse(ack, now: t0, replay: &replay) == .addressAck(slot: "ios", gen: 4)
         #expect(check20)
+    }
+
+    @Test func unpairingSignalsNameTheirEnrollmentAndAreReadOnce() throws {
+        var replay = ReplayGuard()
+        let id = Base64URL.encode(Data(repeating: 3, count: 16))
+        let unpaired = Data(#"{"t":"unpaired","id":"\#(id)","expires":\#(t0 + 300),"enrollment":1765600000000}"#.utf8)
+        #expect(Signal.parse(unpaired, now: t0, replay: &replay) == .unpaired(enrollment: 1_765_600_000_000))
+        #expect(Signal.parse(unpaired, now: t0 + 1, replay: &replay) == nil, "replayed")
+        let ack = Data(#"{"t":"unpaired.ack","id":"\#(PushBody.randomID())","expires":\#(t0 + 300),"enrollment":5}"#.utf8)
+        #expect(Signal.parse(ack, now: t0, replay: &replay) == .unpairedAck(enrollment: 5))
+        // Without the enrollment it names, either is dropped.
+        for t in ["unpaired", "unpaired.ack"] {
+            let bare = Data(#"{"t":"\#(t)","id":"\#(PushBody.randomID())","expires":\#(t0 + 300)}"#.utf8)
+            #expect(Signal.parse(bare, now: t0, replay: &replay) == nil)
+            let text = Data(#"{"t":"\#(t)","id":"\#(PushBody.randomID())","expires":\#(t0 + 300),"enrollment":"5"}"#.utf8)
+            #expect(Signal.parse(text, now: t0, replay: &replay) == nil)
+        }
+    }
+
+    @Test func theDevicesUnpairingMessagesCarryTheEnrollmentTheyAreSealedFor() throws {
+        let host = try pairedHost()
+        let reply = Signed(body: "e30", sig: "AA")
+        for (message, t) in [(SignalMessage.unpaired(reply: reply, now: t0), "unpaired"), (SignalMessage.unpairedAck(now: t0), "unpaired.ack")] {
+            let body = try SealedPush.toHost(message, host: host, keys: deviceKeys.deviceKeys, urgent: false, now: t0)
+            let r = try body.request.open(RequestBody.self, key: deviceKeys.signing.publicKey, context: PushContext.request)
+            guard case .string(let text)? = r.payload else { Issue.record("payload"); return }
+            let opened = try Sealed.open(
+                .command, hostID: host.id, deviceID: deviceKeys.deviceKeys.id, sender: deviceKeys.signing.publicKey,
+                recipient: hostBox, sealed: Base64URL.decode(text))
+            let fields = try #require(try JSONSerialization.jsonObject(with: opened) as? [String: Any])
+            #expect(fields["t"] as? String == t && fields["enrollment"] as? Int64 == 1_765_600_000_000)
+            #expect(try Base64URL.decode(fields["id"] as! String).count == 16)
+            #expect((fields["expires"] as? Int).map(UInt64.init) == t0 + 480)
+            #expect((fields["reply"] as? [String: String]) == (t == "unpaired" ? ["body": "e30", "sig": "AA"] : nil))
+        }
+        #expect(!String(decoding: SignalMessage.unpaired(reply: nil, now: t0), as: UTF8.self).contains("reply"))
     }
 
     @Test func aHostAddressNeedsItsDiscoveryKeyAndEpoch() throws {

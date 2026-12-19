@@ -240,7 +240,7 @@ public final class InternetPath: Sendable {
     ) async throws(ConnectionError) -> ChannelSession.Reconnection {
         let kept = await ChannelSession.Kept(kept, attached: true)
         switch try await establish(to: host, keys: keys, reply: reply, kept: kept, progress: progress) {
-        case .opened(let opened): return .connected(try await ChannelSession.welcome(opened, hello: hello))
+        case .opened(let opened): return .connected(try await ChannelSession.welcome(opened, hello: hello, enrollment: host.enrollment))
         case .resumed(let moved): return .resumed(moved)
         }
     }
@@ -321,13 +321,14 @@ public final class InternetPath: Sendable {
 
     /// Pairs over the internet path: a `pair.offer` with the link's pairing address, then the
     /// pairing handshake and request on the data channel. `reply` is this device's push
-    /// address for the host (`ios`), where the answer goes. The ticket allows one attempt: a
+    /// address for the host (`ios`), where the answer goes: a short-lived one of its own
+    /// (`PushRegistration.replyAddress`), as pairing may yet fail. The ticket allows one attempt: a
     /// pairing given up after its offer went out is resumed by the next call with the same
     /// link while that attempt's deadline holds; after that, or once an attempt failed, the
     /// link is refused, and pairing needs a new one.
     public func pair(
         _ link: PairingLink, keys: DeviceKeys, name: String, model: String, reply: Signed,
-        push: [String: Signed] = [:], progress: Pairing.Progress? = nil,
+        progress: Pairing.Progress? = nil,
         attempts: @escaping @Sendable (InternetProgress) -> Void = { _ in }
     ) async throws(ConnectionError) -> Pairing {
         guard link.pairingAddress != nil else { throw .unexpected("this pairing link has no pairing address") }
@@ -344,7 +345,7 @@ public final class InternetPath: Sendable {
                 guard let self, !Task.isCancelled else { return .failure(.closed) }
                 do throws(ConnectionError) {
                     return .success(try await pairTurn(
-                        link, ticket: ticket, keys: keys, name: name, model: model, reply: reply, push: push,
+                        link, ticket: ticket, keys: keys, name: name, model: model, reply: reply,
                         progress: progress, attempts: attempts))
                 } catch {
                     return .failure(error)
@@ -362,7 +363,7 @@ public final class InternetPath: Sendable {
     /// One `pair` call, alone for its ticket.
     private func pairTurn(
         _ link: PairingLink, ticket: Data, keys: DeviceKeys, name: String, model: String, reply: Signed,
-        push: [String: Signed], progress: Pairing.Progress?, attempts: @escaping @Sendable (InternetProgress) -> Void
+        progress: Pairing.Progress?, attempts: @escaping @Sendable (InternetProgress) -> Void
     ) async throws(ConnectionError) -> Pairing {
         enum Found {
             case spent(Spent)
@@ -410,7 +411,7 @@ public final class InternetPath: Sendable {
                     throw .unexpected(error.description)
                 }
             } then: { transport, _ throws(ConnectionError) in
-                try await Pairing.start(link, keys: keys, name: name, model: model, over: transport, push: push, progress: progress)
+                try await Pairing.start(link, keys: keys, name: name, model: model, over: transport, progress: progress)
             }
         } catch {
             // Given up after the answer was applied: that connection is gone with it.
@@ -824,7 +825,8 @@ public final class InternetPath: Sendable {
     static func rejected(_ code: String) -> ConnectionError {
         switch code {
         case "busy": .network(ConnectionError.Reason.busy)
-        case "revoked": .channel(.aborted(ConnectionError.Reason.revoked))
+        // Sealed with the pinned host key, so the Mac's own word: it removed this device.
+        case "revoked": .unpaired(enrollment: nil)
         case "pairing_closed": .pairingRefused(ConnectionError.Reason.codeClosed)
         default: .unexpected("the Mac refused the connection (\(code))")
         }

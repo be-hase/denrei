@@ -3,8 +3,9 @@ import SwiftUI
 import VisionKit
 
 /// Pairing: scan (or paste) the link from `denrei pair`, compare the six words with the Mac,
-/// then wait for the confirmation there. A link opened from outside the app is only started
-/// once the user says to, and the Mac is added only once the user says the words match.
+/// then confirm them here and at the Mac, in either order. A link opened from outside the app
+/// is only started once the user says to, and the Mac pairs only once the user says the
+/// words match here (and at the Mac): it answers once both have.
 struct PairView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -18,10 +19,11 @@ struct PairView: View {
         /// goes out until the user continues.
         case ask(String)
         case connecting
-        case compare(words: [String], pairing: Pairing)
-        /// The Mac accepted this device, before the user said the words match (or when its
-        /// name reads as another paired Mac's): added only once they do.
-        case accepted(words: [String], host: PairedHost)
+        /// The Mac shows the words too, under its name: the user compares them, and sees any
+        /// namesake warning, before Words match.
+        case compare(Pairing)
+        /// The user said the words match: waiting for the Mac's user to say so too.
+        case waiting(Pairing)
         case done(String)
         case failed(String)
     }
@@ -32,13 +34,14 @@ struct PairView: View {
     @State private var task: Task<Void, Never>?
     /// Counts the attempts, so a finished one can tell whether another has started since.
     @State private var attempt = 0
+    /// The attempt given up here (Cancel, Close, or the sheet closed): what its pairing still
+    /// says is no longer taken.
+    @State private var givenUp = 0
     /// Dismissed by this view: no new link starts here.
     @State private var leaving = false
     /// The link of the latest attempt, and how far that attempt got.
     @State private var current: String?
     @State private var progress: Pairing.Progress?
-    /// The user said the words match before the Mac answered: its answer is then added.
-    @State private var wordsMatch = false
 
     var body: some View {
         NavigationStack {
@@ -60,11 +63,9 @@ struct PairView: View {
         .interactiveDismissDisabled(isBusy)
         .onDisappear {
             // Closed by the system (the app locked) or swiped away: an attempt in progress
-            // ends with it.
-            task?.cancel()
+            // ends with it. A pairing shown says so to the Mac.
+            if !giveUp() { task?.cancel() }
             switch step {
-            case .compare(_, let pairing):
-                Task { await pairing.cancel() }
             case .ask(let link):
                 // Not closed by the user: asked again when the list opens the sheet again.
                 if !leaving, model.pendingLink == nil { model.pendingLink = link }
@@ -92,7 +93,7 @@ struct PairView: View {
 
     private var isBusy: Bool {
         switch step {
-        case .ask, .connecting, .compare, .accepted: true
+        case .ask, .connecting, .compare, .waiting: true
         default: false
         }
     }
@@ -152,23 +153,10 @@ struct PairView: View {
                 ProgressView()
                 Text("Connecting to the Mac…")
             }
-        case let .compare(words, _):
-            PairingWords(words: words)
-            if wordsMatch {
-                HStack {
-                    ProgressView()
-                    Text("Waiting for the Mac…")
-                }
-            } else {
-                Section {
-                    Button("Words match") { wordsMatched() }
-                    Button("Cancel", role: .cancel) { close() }
-                }
-            }
-        case let .accepted(words, host):
-            PairingWords(words: words, accepted: host.name)
+        case .compare(let pairing):
+            PairingWords(words: pairing.words, mac: pairing.hostName)
             // As the list has it now: a paired Mac may be renamed meanwhile.
-            if let namesake = model.namesake(of: host)?.hostName {
+            if let namesake = model.namesake(id: pairing.link.hostID.text, name: pairing.hostName)?.hostName {
                 Section {
                     Label("A Mac named \(namesake) is already paired. Unless you have just started pairing on another Mac of that name, tap Cancel.",
                           systemImage: "exclamationmark.triangle.fill")
@@ -176,7 +164,16 @@ struct PairView: View {
                 }
             }
             Section {
-                Button("Words match") { add(host) }
+                Button("Words match") { wordsMatched() }
+                Button("Cancel", role: .cancel) { close() }
+            }
+        case .waiting(let pairing):
+            PairingWords(words: pairing.words, mac: pairing.hostName, matched: true)
+            Section {
+                HStack {
+                    ProgressView()
+                    Text("Waiting for the Mac…")
+                }
                 Button("Cancel", role: .cancel) { close() }
             }
         case .done(let host):
@@ -196,7 +193,7 @@ struct PairView: View {
     private func offer(_ text: String) -> Bool {
         switch step {
         case .scan, .ask, .failed, .done: break
-        case .connecting, .compare, .accepted: return false  // one attempt at a time
+        case .connecting, .compare, .waiting: return false  // one attempt at a time
         }
         // An earlier attempt still on its success screen doesn't close the sheet under it.
         attempt += 1
@@ -212,7 +209,7 @@ struct PairView: View {
     private func start(_ text: String) -> Bool {
         switch step {
         case .scan, .ask, .failed, .done: break
-        case .connecting, .compare, .accepted: return false  // one attempt at a time
+        case .connecting, .compare, .waiting: return false  // one attempt at a time
         }
         attempt += 1
         let mine = attempt
@@ -231,27 +228,38 @@ struct PairView: View {
         }
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         Settings.shared.deviceName = name
-        wordsMatch = false
         step = .connecting
         task = Task {
             do {
                 let keys = try model.deviceKeys()
-                let push = model.push.pairingAddresses(hostKey: link.hostKey, keys: keys)
+                // Where the Mac answers an offer over the internet path: an address of this
+                // device's that soon expires. Its usual ones go once the Mac is paired.
+                let reply = model.internet == nil ? nil : model.push.pairingReply(hostKey: link.hostKey, keys: keys)
                 let pairing = try await Pairing.start(
-                    link, keys: keys, name: name, model: AppModel.model, push: push, progress: progress,
+                    link, keys: keys, name: name, model: AppModel.model, reply: reply, progress: progress,
                     internet: model.internet)
-                step = .compare(words: pairing.words, pairing: pairing)
-                let host = try await pairing.outcome()
-                // The sheet closed meanwhile (for example, the app locked): not added.
-                try Task.checkCancellation()
-                // Added only once the user says the words match, and asked again when the
-                // name is that of another paired Mac. Until then the Mac has this device, but
-                // this device doesn't have the Mac.
-                guard wordsMatch, model.namesake(of: host) == nil else {
-                    step = .accepted(words: pairing.words, host: host)
+                guard !Task.isCancelled, attempt == mine else {
+                    await pairing.cancel()
                     return
                 }
-                if store(host) { await moveOn(from: mine) }
+                step = .compare(pairing)
+                let host: PairedHost
+                do {
+                    host = try await pairing.outcome()
+                } catch {
+                    // Given up here: the Mac was told, and there is nothing to show.
+                    if givenUp == mine { return }
+                    throw error
+                }
+                // Given up here as the Mac confirmed: the cancel's answer settles it.
+                guard givenUp != mine else { return }
+                // Both sides confirmed, so the Mac has this device now: kept here, or else
+                // unpaired again so the Mac drops it too.
+                if store(host) {
+                    await moveOn(from: mine)
+                } else {
+                    model.unpairStray(host)
+                }
             } catch let error as ConnectionError {
                 step = .failed(Self.explain(error))
                 startPendingLink()
@@ -263,25 +271,33 @@ struct PairView: View {
         return true
     }
 
-    /// Words match, tapped while comparing. The Mac's answer may have come just before:
-    /// then it is the one confirmed.
+    /// Words match: the Mac is told, and pairs once its user says so too (they may have
+    /// already).
     private func wordsMatched() {
-        if case let .accepted(_, host) = step, model.namesake(of: host) == nil {
-            add(host)
-        } else if case .compare = step {
-            wordsMatch = true
+        guard case .compare(let pairing) = step else { return }
+        step = .waiting(pairing)
+        // One that can't go out ends the pairing, which its outcome shows.
+        Task { try? await pairing.confirm() }
+    }
+
+    /// Gives up the pairing shown, if any: the Mac is told. A host its confirmation paired as
+    /// the cancel went out is unpaired again. False if no pairing was shown.
+    @discardableResult
+    private func giveUp() -> Bool {
+        let pairing: Pairing
+        switch step {
+        case .compare(let p), .waiting(let p): pairing = p
+        default: return false
         }
+        guard givenUp != attempt else { return true }
+        givenUp = attempt
+        Task { [model] in
+            if let crossed = await pairing.cancel() { model.unpairStray(crossed) }
+        }
+        return true
     }
 
-    /// The user said the words match, after the Mac accepted this device (and saw any
-    /// namesake warning, which the step shows as the list stands).
-    private func add(_ host: PairedHost) {
-        guard case .accepted = step, store(host) else { return }
-        let mine = attempt
-        task = Task { await moveOn(from: mine) }
-    }
-
-    /// Adds the Mac the user confirmed. False if it wasn't: the sheet is closing (the app
+    /// Adds the Mac both sides confirmed. False if it wasn't: the sheet is closing (the app
     /// locked), or it couldn't be stored, and then a link that arrived meanwhile is offered.
     private func store(_ host: PairedHost) -> Bool {
         guard !leaving, !lock.locked, !Task.isCancelled else { return false }
@@ -313,11 +329,10 @@ struct PairView: View {
         return offer(link)
     }
 
+    /// Closes the sheet. A pairing shown is given up (its outcome then ends); an attempt still
+    /// connecting is cancelled.
     private func close() {
-        task?.cancel()
-        if case let .compare(_, pairing) = step {
-            Task { await pairing.cancel() }
-        }
+        if !giveUp() { task?.cancel() }
         leave()
     }
 
@@ -349,11 +364,12 @@ struct PairView: View {
     }
 }
 
-/// The six words to compare with the Mac's, in their order: in rows, as many as fit. With
-/// `accepted`, the name of the Mac that has accepted this device.
+/// The six words to compare with the Mac's, in their order: in rows, as many as fit. `mac` is
+/// the name the Mac gave with them; `matched`, that the user said they match here.
 struct PairingWords: View {
     let words: [String]
-    var accepted: String?
+    var mac: String?
+    var matched = false
 
     var body: some View {
         Section {
@@ -368,8 +384,10 @@ struct PairingWords: View {
         } header: {
             Text("Check the words")
         } footer: {
-            if let accepted {
-                Text("\(accepted) accepted this device. Tap Words match only if the Mac showed these six words.")
+            if let mac, matched {
+                Text("Confirm the same words on \(mac) too.")
+            } else if let mac {
+                Text("\(mac) shows six words. If they are the same, tap Words match, and confirm them on the Mac too. If not, tap Cancel: someone else may be pairing.")
             } else {
                 Text("The Mac shows six words. If they are the same, tap Words match and confirm at the Mac. If not, tap Cancel: someone else may be pairing.")
             }

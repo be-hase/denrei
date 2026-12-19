@@ -1,8 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// Pairing: the QR code and its link, then the device and the six words to compare, then
-/// the outcome (docs/spec/06-security.md#pairing).
+/// Pairing: the QR code and its link, then the device and the six words to compare, the
+/// wait for the device's own confirmation, then the outcome (docs/spec/06-security.md#pairing).
 struct PairingView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
@@ -33,8 +33,10 @@ struct PairingView: View {
             waiting(link: link, expires: expires)
         case .compare(_, let name, let deviceModel, let words):
             compare(name: name, deviceModel: deviceModel, words: words)
-        case .answered(let confirmed):
-            ProgressView(confirmed ? "Adding the device…" : "Cancelling…")
+        case .confirmed(let name, let deviceModel):
+            confirmed(name: name, deviceModel: deviceModel)
+        case .cancelling:
+            ProgressView("Cancelling…")
                 .frame(height: 200)
         case .done(let ok, let message):
             outcome(ok: ok, message: message)
@@ -129,6 +131,35 @@ struct PairingView: View {
                 Button("Confirm") { model.answer(true) }
                     .buttonStyle(.borderedProminent)
             }
+        }
+    }
+
+    /// Confirmed here: waits for the device's confirmation, which the user can still cancel.
+    private func confirmed(name: String, deviceModel: String) -> some View {
+        VStack(spacing: 14) {
+            ProgressView()
+                .controlSize(.large)
+            Text(Self.waiting(for: deviceModel))
+                .font(.title2.bold())
+            Text(Self.printable(name))
+                .font(.headline)
+            Text("The device is added once it confirms that the words match too.")
+                .multilineTextAlignment(.center)
+                .foregroundStyle(.secondary)
+            HStack {
+                Button("Cancel", role: .cancel) { model.answer(false) }
+                    .keyboardShortcut(.cancelAction)
+                Spacer()
+            }
+        }
+        .frame(minHeight: 200)
+    }
+
+    static func waiting(for deviceModel: String) -> String {
+        switch PairingModel.DeviceKind(model: deviceModel) {
+        case .iPhone: String(localized: "Waiting for the iPhone…")
+        case .iPad: String(localized: "Waiting for the iPad…")
+        case .other: String(localized: "Waiting for the device…")
         }
     }
 

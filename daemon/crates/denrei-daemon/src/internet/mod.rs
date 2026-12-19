@@ -263,6 +263,17 @@ impl State {
 #[derive(Clone)]
 pub struct Internet(Arc<Inner>);
 
+/// An [`Internet`] that doesn't keep it alive: for the engine's revocation hook, since the
+/// internet path holds the engine.
+#[derive(Clone)]
+pub struct WeakInternet(std::sync::Weak<Inner>);
+
+impl WeakInternet {
+    pub fn upgrade(&self) -> Option<Internet> {
+        self.0.upgrade().map(Internet)
+    }
+}
+
 pub struct Inner {
     ctx: Arc<LinkCtx>,
     push: PushService,
@@ -1150,6 +1161,11 @@ impl Internet {
     }
 
     // ------------------------------------------------------------ revocation
+
+    /// A handle that doesn't keep the internet path alive.
+    pub fn weak(&self) -> WeakInternet {
+        WeakInternet(self.downgrade())
+    }
 
     /// Closes the open and pending attempts of a revoked device. Call it with the engine
     /// locked, right after the revocation. Attempts not open yet get `rtc.reject revoked`,

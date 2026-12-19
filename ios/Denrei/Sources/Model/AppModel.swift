@@ -26,6 +26,8 @@ final class AppModel: PushHosts {
     let liveActivities = LiveActivities()
     /// Instructions shared from other apps that won't be sent, until discarded.
     var failedShares: [SharedInstruction] = []
+    /// A Mac removed this device: told in the list until dismissed.
+    var removalNotice: String?
 
     private var keys: DeviceKeys?
     private var active = false
@@ -216,18 +218,33 @@ final class AppModel: PushHosts {
         if old != nil { liveActivities.pairedAgain(host: connection.id) }
         openHost = connection.id
         notifier.paired()
+        // The new enrollment holds none of this device's addresses: they are issued anew and
+        // given to it over the first channel (or by push).
+        push.paired(host: paired.id)
         if active { connection.start() }
-        // The address sent with the pairing request is acknowledged over the first channel,
-        // or else given again.
         push.tick()
+    }
+
+    /// A host the Mac paired that this device doesn't keep (the user cancelled as the Mac
+    /// confirmed, or it couldn't be stored): unpaired again, so the Mac drops it too.
+    func unpairStray(_ paired: PairedHost) {
+        // Paired again and kept meanwhile: not this one's to undo.
+        guard host(paired.id.text) == nil else { return }
+        Log.shared.add("unpairing a Mac paired but not kept \(paired.id.text.prefix(6))")
+        push.unpair(paired)
     }
 
     /// Another paired Mac whose name reads the same as `paired`'s (ignoring case, accents,
     /// width and spaces). The name is the Mac's to choose, so a stranger's Mac
     /// may take one already in the list: pairing warns before adding it.
     func namesake(of paired: PairedHost) -> HostConnection? {
-        let name = Self.comparable(paired.name)
-        return hosts.first { $0.id != paired.id.text && Self.comparable($0.hostName) == name }
+        namesake(id: paired.id.text, name: paired.name)
+    }
+
+    /// Another paired Mac than `id` whose name reads the same as `name`.
+    func namesake(id: String, name: String) -> HostConnection? {
+        let name = Self.comparable(name)
+        return hosts.first { $0.id != id && Self.comparable($0.hostName) == name }
     }
 
     private static func comparable(_ name: String) -> String {
@@ -242,11 +259,46 @@ final class AppModel: PushHosts {
         openHost = host
     }
 
-    /// Forgets a host on this device. (The Mac keeps the device until `denrei devices revoke`.)
+    /// Forgets a host (Forget): it goes from the list at once, and the Mac is told, so it
+    /// drops this device too: on the channel if one is open, or else by push until it
+    /// acknowledges (`PushService.unpair`).
     func remove(_ connection: HostConnection) {
-        connection.stop()
+        guard hosts.contains(where: { $0 === connection }) else { return }
+        let online = connection.state == .online
+        push.unpair(connection.host, onChannel: online)
+        drop(connection, stopping: !online)
+        guard online else { return }
+        let (id, enrollment) = (connection.host.id, connection.host.enrollment)
+        Task { [weak self] in
+            let acked = await connection.sendUnpaired()
+            connection.stop()
+            if acked {
+                self?.push.unpairAcknowledged(host: id, enrollment: enrollment)
+            } else {
+                self?.push.channelFailed(host: id, enrollment: enrollment)
+            }
+        }
+    }
+
+    /// The Mac removed this device: it goes from the list, and the user is told. False if
+    /// the list without it couldn't be saved.
+    @discardableResult
+    func removedByHost(_ connection: HostConnection) -> Bool {
+        guard hosts.contains(where: { $0 === connection }) else { return false }
+        let text = String(localized: "\(connection.hostName) removed this device. To use it from here again, pair it again.")
+        let saved = drop(connection)
+        removalNotice = text
+        Task { await notifier.tell(text, opening: nil) }
+        return saved
+    }
+
+    /// Drops a host from this device, telling it nothing. False if the list without it
+    /// couldn't be saved.
+    @discardableResult
+    private func drop(_ connection: HostConnection, stopping: Bool = true) -> Bool {
+        if stopping { connection.stop() }
         hosts.removeAll { $0 === connection }
-        save()
+        let saved = save()
         push.forget(host: connection.host.id)
         Task { [id = connection.host.id] in await ImageCache.shared.forget(host: id) }
         liveActivities.forget(host: connection.id)
@@ -256,6 +308,7 @@ final class AppModel: PushHosts {
         connection.forgetLaunches()
         // What was shared to it won't go.
         shareSessions()
+        return saved
     }
 
     private func connection(for host: PairedHost, keys: DeviceKeys) -> HostConnection {
@@ -292,6 +345,12 @@ final class AppModel: PushHosts {
             guard let self else { return }
             failedShares = SharedPaths.shares.entries.filter { $0.failure != nil }
             Task { await self.notifier.tell(text, opening: OpenTarget(host: id, session: session)) }
+        }
+        connection.removedByHost = { [weak self, weak connection] onChannel in
+            guard let self, let connection else { return }
+            // On the channel, the Mac's `unpaired` was acknowledged there; an `rtc.reject`
+            // is answered by push.
+            push.removedByHost(connection, acknowledged: onChannel)
         }
         connection.addressesAcked = { [weak self, weak connection] acks in
             guard let self, let connection else { return }

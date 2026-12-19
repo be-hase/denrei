@@ -144,6 +144,15 @@ pub async fn run(
     };
     let local_path = local.clone();
     let internet_path = internet.clone();
+    // A revocation, at the Mac or by the device, ends what the device has open.
+    engine
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .set_cut_off(control::cut_off(
+            local.clone(),
+            internet.as_ref().map(|i| i.weak()),
+            channels.clone(),
+        ));
     let services = control::Services {
         local,
         keys,

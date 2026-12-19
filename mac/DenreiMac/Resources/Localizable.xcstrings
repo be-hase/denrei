@@ -97,6 +97,7 @@
       }
     },
     "Adding the device…" : {
+      "extractionState" : "stale",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -132,6 +133,36 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "キャンセル"
+          }
+        }
+      }
+    },
+    "Cancelled on the device." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デバイスでキャンセルされました。"
+          }
+        }
+      }
+    },
+    "Cancelled on the iPad." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iPadでキャンセルされました。"
+          }
+        }
+      }
+    },
+    "Cancelled on the iPhone." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iPhoneでキャンセルされました。"
           }
         }
       }
@@ -866,6 +897,16 @@
         }
       }
     },
+    "The device is added once it confirms that the words match too." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デバイスでも単語が一致することが確認されると、デバイスが追加されます。"
+          }
+        }
+      }
+    },
     "The licenses are missing from this build." : {
       "localizations" : {
         "ja" : {
@@ -948,6 +989,36 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "有効期限まで%@"
+          }
+        }
+      }
+    },
+    "Waiting for the device…" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デバイスの確認を待っています…"
+          }
+        }
+      }
+    },
+    "Waiting for the iPad…" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iPadの確認を待っています…"
+          }
+        }
+      }
+    },
+    "Waiting for the iPhone…" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iPhoneの確認を待っています…"
           }
         }
       }

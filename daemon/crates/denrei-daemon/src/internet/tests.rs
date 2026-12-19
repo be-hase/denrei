@@ -2,7 +2,7 @@
 //! tests: offers and their checks and limits, answers, the channel over the data channel,
 //! revocation, and pairing with its reservation.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::sync::atomic::AtomicU64;
 
 use denrei_proto::handshake::{Channel, DeviceAuth, DeviceHandshake, Ephemeral, pairing_proof};
@@ -833,7 +833,6 @@ async fn pairing_over_the_data_channel_uses_the_reserved_ticket() {
         sign_key: b64(&p.d.rec.sign_key),
         box_key: b64(&p.d.rec.box_key),
         proof: b64(&pairing_proof(&p.d.sign, &ch.th3)),
-        push: BTreeMap::from([("ios".to_owned(), serde_json::to_value(&p.reply).unwrap())]),
     };
     h.event(
         id,
@@ -846,7 +845,11 @@ async fn pairing_over_the_data_channel_uses_the_reserved_ticket() {
     };
     assert_eq!(name, "new phone");
     assert!(h.fx.pairing.is_claimed(&t));
-    reply.send(true).unwrap();
+    // The host names itself; the device confirms, then the Mac.
+    assert_eq!(h.message(&mut ch).await["t"], "pair.host");
+    let confirm = serde_json::to_vec(&crate::pairing::PairConfirm::new(true)).unwrap();
+    h.event(id, EventKind::Frame(ch.seal(&confirm).unwrap()));
+    reply.send(Some(true)).unwrap();
     let answer: PairResponse = serde_json::from_value(h.message(&mut ch).await).unwrap();
     assert!(answer.ok, "{:?}", answer.message);
     assert!(matches!(

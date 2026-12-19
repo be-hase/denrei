@@ -1517,8 +1517,8 @@ final class MemoryTransport: FrameTransport {
     }
 
     enum Answer: CaseIterable {
-        case confirmed, refused, otherBoxKey, shortDiscoveryKey, numericDiscoveryKey, noDiscoveryKey, noEpoch, zeroEpoch,
-             textEpoch
+        case confirmed, refused, cancelledAtMac, expired, otherBoxKey, shortDiscoveryKey, numericDiscoveryKey,
+             noDiscoveryKey, noEpoch, zeroEpoch, textEpoch
     }
 
     @Test(arguments: Answer.allCases) func pairs(answer: Answer) async throws {
@@ -1531,17 +1531,24 @@ final class MemoryTransport: FrameTransport {
         let progress = Pairing.Progress()
         async let started = Pairing.start(link, keys: keys, name: "phone", model: "test", over: t, progress: progress)
         let channel = try await answerHandshake(t, check: .ticket(ticket))
-        let pairing = try await started
-        #expect(progress.ticketMayBeUsed)
-        #expect(pairing.words == channel.fingerprint)
 
         let request = try #require(try channel.open(try await t.next()))
         let fields = try #require(try JSONSerialization.jsonObject(with: request) as? [String: String])
         #expect(fields["t"] == "pair" && fields["name"] == "phone" && fields["model"] == "test")
+        // No push addresses before the host is paired.
+        #expect(Set(fields.keys) == ["t", "name", "model", "sign_key", "box_key", "proof"])
         let signKey = try P256.Signing.PublicKey(sec1: Base64URL.decode(try #require(fields["sign_key"])))
         try PairingProof.verify(
             Base64URL.decode(try #require(fields["proof"])), deviceID: keys.id, deviceKey: signKey, th3: channel.th3)
         #expect(try Base64URL.decode(try #require(fields["box_key"])) == keys.boxKey.x963Representation)
+        // The Mac shows the words now, under its name: only then does `start` return.
+        t.push(try channel.seal(Data(#"{"t":"pair.host","name":"my-mac"}"#.utf8)))
+        let pairing = try await started
+        #expect(progress.ticketMayBeUsed)
+        #expect(pairing.words == channel.fingerprint && pairing.hostName == "my-mac")
+        try await pairing.confirm()
+        let confirm = try #require(try channel.open(try await t.next()))
+        #expect(try JSONSerialization.jsonObject(with: confirm) as? [String: AnyHashable] == ["t": "pair.confirm", "ok": true])
 
         func paired(
             box: P256.KeyAgreement.PublicKey = boxKey, discovery: Any? = Base64URL.encode(discoveryKey), epoch: Any? = 3
@@ -1556,7 +1563,9 @@ final class MemoryTransport: FrameTransport {
         }
         let response: [String: Any] = switch answer {
         case .confirmed: paired()
-        case .refused: ["t": "paired", "ok": false, "message": "not confirmed at the Mac"]
+        case .refused: ["t": "paired", "ok": false, "message": "the request didn't check out"]
+        case .cancelledAtMac: ["t": "paired", "ok": false, "code": "cancelled", "message": "not confirmed at the Mac"]
+        case .expired: ["t": "paired", "ok": false, "code": "expired", "message": "the pairing timed out"]
         case .otherBoxKey: paired(box: P256.KeyAgreement.PrivateKey().publicKey)
         case .shortDiscoveryKey: paired(discovery: Base64URL.encode(Data(count: 16)))
         case .numericDiscoveryKey: paired(discovery: 5)
@@ -1574,7 +1583,12 @@ final class MemoryTransport: FrameTransport {
             #expect(host.boxKey.x963Representation == boxKey.x963Representation)
             #expect(host.enrollment == 1_765_600_000_000)
         case .refused:
-            await #expect(throws: ConnectionError.pairingRefused("not confirmed at the Mac")) { try await pairing.outcome() }
+            await #expect(throws: ConnectionError.pairingRefused("the request didn't check out")) { try await pairing.outcome() }
+        case .cancelledAtMac:
+            await #expect(throws: ConnectionError.pairingCancelled) { try await pairing.outcome() }
+            #expect(ConnectionError.pairingCancelled.userText == "Cancelled on the Mac.")
+        case .expired:
+            await #expect(throws: ConnectionError.pairingRefused("the pairing timed out")) { try await pairing.outcome() }
         case .otherBoxKey:
             await #expect(throws: ConnectionError.unexpected("the daemon answered with another box key")) {
                 try await pairing.outcome()
@@ -1588,6 +1602,170 @@ final class MemoryTransport: FrameTransport {
                 try await pairing.outcome()
             }
         }
+    }
+
+    /// A pairing as far as `pair.host`: the pairing, the host's end of its channel, and the
+    /// transport.
+    func pairingShown(hostName: String = "mac") async throws -> (Pairing, Channel, MemoryTransport, PairingLink) {
+        let ticket = Data(repeating: 5, count: 32)
+        let link = try pairingLink(ticket, boxKey: P256.KeyAgreement.PrivateKey().publicKey)
+        let t = MemoryTransport()
+        async let started = Pairing.start(link, keys: device.deviceKeys, name: "phone", model: "test", over: t)
+        let channel = try await answerHandshake(t, check: .ticket(ticket))
+        _ = try channel.open(try await t.next())  // pair
+        t.push(try channel.seal(Data(#"{"t":"pair.host","name":"\#(hostName)"}"#.utf8)))
+        return (try await started, channel, t, link)
+    }
+
+    func pairedAnswer(_ link: PairingLink) throws -> Data {
+        let host: [String: Any] = [
+            "id": link.hostID.text, "name": "mac", "box_key": Base64URL.encode(link.boxKey.x963Representation),
+            "discovery_key": Base64URL.encode(Data(repeating: 6, count: 32)), "discovery_epoch": 1,
+            "enrollment": 1_765_600_000_000,
+        ]
+        return try JSONSerialization.data(withJSONObject: ["t": "paired", "ok": true, "host": host])
+    }
+
+    func decision(_ channel: Channel, _ t: MemoryTransport) async throws -> [String: AnyHashable]? {
+        try JSONSerialization.jsonObject(with: try #require(try channel.open(try await t.next()))) as? [String: AnyHashable]
+    }
+
+    @Test func theMacCancellingBeforeItShowsTheWordsFailsTheStart() async throws {
+        let ticket = Data(repeating: 5, count: 32)
+        let link = try pairingLink(ticket, boxKey: P256.KeyAgreement.PrivateKey().publicKey)
+        let t = MemoryTransport()
+        let keys = device.deviceKeys
+        let started = Task { () async throws(ConnectionError) -> Pairing in
+            try await Pairing.start(link, keys: keys, name: "phone", model: "test", over: t)
+        }
+        let channel = try await answerHandshake(t, check: .ticket(ticket))
+        _ = try await t.next()  // pair
+        t.push(try channel.seal(Data(#"{"t":"paired","ok":false,"code":"cancelled","message":"not confirmed at the Mac"}"#.utf8)))
+        await #expect(throws: ConnectionError.pairingCancelled) { try await started.value }
+    }
+
+    @Test func aStartWithoutPairHostFails() async throws {
+        let ticket = Data(repeating: 5, count: 32)
+        let link = try pairingLink(ticket, boxKey: P256.KeyAgreement.PrivateKey().publicKey)
+        let t = MemoryTransport()
+        let keys = device.deviceKeys
+        let started = Task { () async throws(ConnectionError) -> Pairing in
+            try await Pairing.start(link, keys: keys, name: "phone", model: "test", over: t)
+        }
+        let channel = try await answerHandshake(t, check: .ticket(ticket))
+        _ = try await t.next()  // pair
+        // The answer without the Mac having shown the words first.
+        t.push(try channel.seal(try pairedAnswer(link)))
+        await #expect(throws: ConnectionError.unexpected("expected pair.host from the daemon")) { try await started.value }
+    }
+
+    @Test func theMacConfirmingFirstStillWaitsForWordsMatchHere() async throws {
+        let (pairing, channel, t, link) = try await pairingShown()
+        // The Mac confirmed: nothing comes until this device does too. A daemon that answers
+        // anyway isn't taken.
+        t.push(try channel.seal(try pairedAnswer(link)))
+        await #expect(throws: ConnectionError.unexpected("the daemon paired before the words were confirmed on this device")) {
+            try await pairing.outcome()
+        }
+    }
+
+    @Test func theDeviceConfirmingFirstWaitsForTheMac() async throws {
+        let (pairing, channel, t, link) = try await pairingShown()
+        let outcome = Task { try await pairing.outcome() }
+        try await pairing.confirm()
+        #expect(try await decision(channel, t) == ["t": "pair.confirm", "ok": true])
+        try await Task.sleep(for: .milliseconds(50))
+        // Waiting for the Mac.
+        #expect(t.toDevice.ended == nil)
+        t.push(try channel.seal(try pairedAnswer(link)))
+        let host = try await outcome.value
+        #expect(host.id == link.hostID && host.enrollment == 1_765_600_000_000)
+    }
+
+    @Test func theMacCancellingAfterWordsMatchHere() async throws {
+        let (pairing, channel, t, _) = try await pairingShown()
+        try await pairing.confirm()
+        _ = try await decision(channel, t)
+        t.push(try channel.seal(Data(#"{"t":"paired","ok":false,"code":"cancelled","message":"not confirmed at the Mac"}"#.utf8)))
+        await #expect(throws: ConnectionError.pairingCancelled) { try await pairing.outcome() }
+    }
+
+    @Test func aCancelBeforeWordsMatchIsSaidAndWaitsForNothing() async throws {
+        let (pairing, channel, t, _) = try await pairingShown()
+        let started = ContinuousClock.now
+        #expect(await pairing.cancel() == nil)
+        #expect(ContinuousClock.now - started < .seconds(1))
+        #expect(try await decision(channel, t) == ["t": "pair.confirm", "ok": false])
+        await #expect(throws: ConnectionError.closed) { try await pairing.outcome() }
+    }
+
+    @Test func aCancelAfterWordsMatchTakesAPairedThatCrossedIt() async throws {
+        let (pairing, channel, t, link) = try await pairingShown()
+        try await pairing.confirm()
+        _ = try await decision(channel, t)
+        async let cancelled = pairing.cancel()
+        #expect(try await decision(channel, t) == ["t": "pair.confirm", "ok": false])
+        // The Mac's confirmation crossed the cancel: its answer is the host to unpair again.
+        t.push(try channel.seal(try pairedAnswer(link)))
+        let crossed = await cancelled
+        #expect(crossed?.id == link.hostID && crossed?.enrollment == 1_765_600_000_000)
+    }
+
+    @Test func aCancelAfterWordsMatchEndsWithTheDaemonsAnswer() async throws {
+        let (pairing, channel, t, _) = try await pairingShown()
+        try await pairing.confirm()
+        _ = try await decision(channel, t)
+        let started = ContinuousClock.now
+        async let cancelled = pairing.cancel()
+        #expect(try await decision(channel, t) == ["t": "pair.confirm", "ok": false])
+        // The daemon took the cancel: no host crossed it, and nothing more is waited for.
+        t.push(try channel.seal(Data(#"{"t":"paired","ok":false,"message":"cancelled on the device"}"#.utf8)))
+        #expect(await cancelled == nil)
+        #expect(ContinuousClock.now - started < .seconds(4))
+    }
+
+    @Test func wordsMatchAfterACancelStaysUnsaid() async throws {
+        let (pairing, channel, t, _) = try await pairingShown()
+        #expect(await pairing.cancel() == nil)
+        await #expect(throws: ConnectionError.closed) { try await pairing.confirm() }
+        #expect(try await decision(channel, t) == ["t": "pair.confirm", "ok": false])
+        await #expect(throws: ConnectionError.closed, "nothing after the cancel") { try await t.next() }
+    }
+
+    @Test func aMacThatRemovedThisDeviceSaysSoInsteadOfWelcome() async throws {
+        let (session, host, t) = try await open()
+        let opened = ChannelSession.Opened(session: session, address: nil, path: .local)
+        let hello = hello
+        let connected = Task { () async throws(ConnectionError) -> ChannelSession.Connected in
+            try await ChannelSession.welcome(opened, hello: hello)
+        }
+        _ = try #require(try host.open(try await t.next()))  // hello
+        t.push(try host.seal(Data(#"{"t":"unpaired","enrollment":1765600000000}"#.utf8)))
+        // Acknowledged on the channel, as of that enrollment.
+        let ack = try #require(try host.open(try await t.next()))
+        #expect(try JSONSerialization.jsonObject(with: ack) as? [String: AnyHashable] == ["t": "unpaired.ack", "enrollment": 1_765_600_000_000])
+        await #expect(throws: ConnectionError.unpaired(enrollment: 1_765_600_000_000)) { try await connected.value }
+        #expect(ConnectionError.unpaired(enrollment: 1).refusal == nil)
+    }
+
+    @Test func anUnpairedOfAnotherEnrollmentIsntAcknowledged() async throws {
+        let (session, host, t) = try await open()
+        let opened = ChannelSession.Opened(session: session, address: nil, path: .local)
+        let hello = hello
+        let connected = Task { () async throws(ConnectionError) -> ChannelSession.Connected in
+            try await ChannelSession.welcome(opened, hello: hello, enrollment: 1_765_600_000_000)
+        }
+        _ = try #require(try host.open(try await t.next()))  // hello
+        t.push(try host.seal(Data(#"{"t":"unpaired","enrollment":7}"#.utf8)))
+        // Not this device's pairing: the channel ends, and nothing says it was taken.
+        await #expect(throws: ConnectionError.unpaired(enrollment: 7)) { try await connected.value }
+        await #expect(throws: (any Error).self) { try await t.next() }
+    }
+
+    @Test func anUnpairedAckOnTheChannelNamesItsEnrollment() throws {
+        guard case .unpairedAck(let enrollment) = try ServerMessage(json: Data(#"{"t":"unpaired.ack","enrollment":7}"#.utf8))
+        else { throw DenreiError.malformed("unpaired.ack") }
+        #expect(enrollment == 7)
     }
 
     @Test func welcomeAndHostUpdateTheDiscoveryKey() throws {

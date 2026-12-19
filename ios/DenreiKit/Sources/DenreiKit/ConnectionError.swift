@@ -18,6 +18,13 @@ public enum ConnectionError: Error, Equatable, Sendable, CustomStringConvertible
     case unexpected(String)
     /// The daemon answered the pairing request with a refusal.
     case pairingRefused(String)
+    /// The pairing was cancelled at the Mac (or its window closed) before both sides
+    /// confirmed the words.
+    case pairingCancelled
+    /// The Mac removed this device: its authenticated `unpaired` came first on the channel,
+    /// for the enrollment named (`nil` when an internet attempt's `rtc.reject` said
+    /// `revoked`, which names none).
+    case unpaired(enrollment: Int64?)
     /// Closed by this side.
     case closed
     /// The Mac didn't answer the internet path's offer in time: the Mac app isn't running,
@@ -57,6 +64,8 @@ public enum ConnectionError: Error, Equatable, Sendable, CustomStringConvertible
         case .channel(let error): "channel: \(error)"
         case .unexpected(let what): "unexpected: \(what)"
         case .pairingRefused(let why): "pairing failed: \(why)"
+        case .pairingCancelled: "pairing was cancelled at the Mac"
+        case .unpaired(let enrollment): "the Mac removed this device (enrollment \(enrollment.map(String.init) ?? "unnamed"))"
         case .closed: "closed"
         case .noAnswer: "the Mac didn't answer over the internet"
         case .noDirectPath(let detail): "this network can't connect directly to the Mac (\(detail))"

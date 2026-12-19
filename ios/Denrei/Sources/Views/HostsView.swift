@@ -25,12 +25,24 @@ struct HostsView: View {
                             .buttonStyle(.borderedProminent)
                     }
                 }
+                if let notice = model.removalNotice {
+                    Section {
+                        Label(notice, systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(Color.badText)
+                        Button("OK") { model.removalNotice = nil }
+                    }
+                }
                 ForEach(model.hosts) { host in
                     NavigationLink(value: host.id) {
                         HostRow(host: host)
                     }
                     .swipeActions {
                         Button("Forget", role: .destructive) { model.remove(host) }
+                    }
+                    // Refused in cleartext, which proves nothing: never acted on by itself, but
+                    // the user may forget the Mac here.
+                    if host.refused {
+                        Button("Forget \(host.hostName)", role: .destructive) { model.remove(host) }
                     }
                 }
                 FailedSharesSection(host: nil)

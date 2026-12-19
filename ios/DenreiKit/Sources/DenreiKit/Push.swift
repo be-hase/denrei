@@ -22,6 +22,9 @@ public enum PushLifetime {
     /// The longest an address a device issues lasts: how long a host the device has
     /// forgotten can still push to it.
     public static let address: UInt64 = 30 * 86_400
+    /// How long the one-off address an internet pairing offer carries lasts
+    /// (`PushRegistration.replyAddress`): the pairing's own 5 minutes, with room.
+    public static let reply: UInt64 = 600
     /// Renew a binding once fewer than this many seconds remain.
     public static let renewBefore: UInt64 = 30 * 86_400
     /// How far ahead a push request (and a signaling message) expires: below the gateway's

@@ -2,29 +2,34 @@
 //!
 //! `denrei pair` opens a slot with a fresh ticket. A pairing connection runs the pairing
 //! handshake with the ticket; the first one that proves knowledge of it claims the slot.
-//! The daemon checks the device's proof of possession and asks the user at the terminal to
-//! compare the fingerprint words. Only a confirmed device is added.
+//! The daemon checks the device's proof of possession and asks the user at the Mac and on
+//! the device to compare the fingerprint words. A device is added only once both have
+//! confirmed, in either order.
 
-use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use denrei_proto::push::Signed;
 use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, watch};
 
-/// How long a ticket stays valid.
+/// How long a ticket stays valid for a device to start pairing with it.
 pub const TICKET_TTL: Duration = Duration::from_secs(300);
+/// How long both confirmations may take once a device's request checked out, whatever is
+/// left of the ticket: neither side gives up while the other is still comparing the words.
+pub const DECISION_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// What the waiting `denrei pair` learns.
 pub enum PairEvent {
-    /// A device completed the handshake: confirm it (or not) through `reply`.
+    /// A device completed the handshake: the Mac's answer goes through `reply`, `Some(true)`
+    /// to confirm and `Some(false)` to cancel. A confirmation can still be taken back by a
+    /// cancel while the device hasn't confirmed.
     Candidate {
         name: String,
         model: String,
         words: [String; 6],
-        reply: oneshot::Sender<bool>,
+        reply: watch::Sender<Option<bool>>,
     },
     /// The pairing ended.
     Done { ok: bool, message: String },
@@ -418,10 +423,45 @@ pub struct PairRequest {
     pub box_key: String,
     /// `Sign(sign_key, "denrei-pair/1" || TH3)`, base64url.
     pub proof: String,
-    /// The device's push addresses for this host, by slot; empty without an APNs token.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub push: BTreeMap<String, serde_json::Value>,
 }
+
+/// Sent once the request checked out, before either confirmation: the host's name, which
+/// the device shows with the words (`{"t": "pair.host", "name": ...}`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PairHostName {
+    pub t: String,
+    pub name: String,
+}
+
+impl PairHostName {
+    pub fn new(name: &str) -> Self {
+        Self {
+            t: "pair.host".into(),
+            name: name.to_owned(),
+        }
+    }
+}
+
+/// The device's answer after comparing the words: `ok` true for Words match, false for
+/// Cancel (`{"t": "pair.confirm", "ok": ...}`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PairConfirm {
+    pub t: String,
+    pub ok: bool,
+}
+
+impl PairConfirm {
+    pub fn new(ok: bool) -> Self {
+        Self {
+            t: "pair.confirm".into(),
+            ok,
+        }
+    }
+}
+
+/// Why a pairing that failed failed, for the device (`code` of a `paired` refusal).
+pub const CODE_CANCELLED: &str = "cancelled";
+pub const CODE_EXPIRED: &str = "expired";
 
 /// The daemon's answer to `pair`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -430,6 +470,9 @@ pub struct PairResponse {
     pub ok: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<PairedHost>,
+    /// `cancelled` (at the Mac) or `expired`, when the pairing failed for one of those.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
 }

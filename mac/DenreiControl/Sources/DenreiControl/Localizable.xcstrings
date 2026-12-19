@@ -61,6 +61,16 @@
         }
       }
     },
+    "Cancelled on the device." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デバイスでキャンセルされました。"
+          }
+        }
+      }
+    },
     "Cannot put back what was named %@; it is now at %@" : {
       "localizations" : {
         "en" : {
@@ -197,6 +207,16 @@
         }
       }
     },
+    "The device sent something other than its confirmation." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デバイスから確認以外のものが送られてきました。"
+          }
+        }
+      }
+    },
     "The device's connection ended." : {
       "localizations" : {
         "ja" : {
@@ -213,6 +233,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "ペアリングコードの有効期限が切れました。"
+          }
+        }
+      }
+    },
+    "The pairing timed out." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ペアリングがタイムアウトしました。"
           }
         }
       }

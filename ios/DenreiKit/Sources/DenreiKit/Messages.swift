@@ -631,6 +631,9 @@ public enum ServerMessage: Decodable, Sendable {
     case host(HostUpdate)
     case event(Event)
     case result(CommandResult)
+    /// The answer to the device's `{"t":"unpaired"}`: the Mac removed it, as of the
+    /// enrollment named.
+    case unpairedAck(enrollment: Int64?)
     /// A message type this version doesn't know.
     case unknown(type: String)
 
@@ -652,6 +655,7 @@ public enum ServerMessage: Decodable, Sendable {
         case "host": self = .host(try HostUpdate(from: decoder))
         case "event": self = .event(try Event(from: decoder))
         case "result": self = .result(try CommandResult(from: decoder))
+        case "unpaired.ack": self = .unpairedAck(enrollment: try c.decodeIfPresent(Int64.self, forKey: JSONKey("enrollment")))
         case let t: self = .unknown(type: t)
         }
     }
@@ -968,8 +972,6 @@ struct PairRequest: Encodable, Sendable {
     var boxKey: String
     /// `Sign(sign_key, "denrei-pair/1" || TH3)`, base64url.
     var proof: String
-    /// The device's push addresses for the host, by slot (`ios`); left out when empty.
-    var push: [String: Signed] = [:]
 
     func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: JSONKey.self)
@@ -979,8 +981,31 @@ struct PairRequest: Encodable, Sendable {
         try c.put(signKey, "sign_key")
         try c.put(boxKey, "box_key")
         try c.put(proof, "proof")
-        // Absent while the app has no APNs token.
-        if !push.isEmpty { try c.put(push, "push") }
+    }
+}
+
+/// The daemon's first message on a pairing channel once the request checks out: the Mac
+/// shows the words now, under its name.
+struct PairHost: Decodable, Sendable {
+    var name: String
+
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: JSONKey.self)
+        guard try c.req("t") as String == "pair.host" else {
+            throw DecodingError.dataCorruptedError(forKey: JSONKey("t"), in: c, debugDescription: "expected pair.host")
+        }
+        name = try c.req("name")
+    }
+}
+
+/// The device's side of the decision: the user tapped Words match (`ok`), or cancelled.
+struct PairConfirm: Encodable, Sendable {
+    var ok: Bool
+
+    func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: JSONKey.self)
+        try c.put("pair.confirm", "t")
+        try c.put(ok, "ok")
     }
 }
 
@@ -1012,6 +1037,8 @@ struct PairResponse: Decodable, Sendable {
 
     var ok: Bool
     var host: Host?
+    /// Why it failed, when the daemon says: `cancelled` (at the Mac) or `expired`.
+    var code: String?
     var message: String?
 
     init(from decoder: any Decoder) throws {
@@ -1021,6 +1048,7 @@ struct PairResponse: Decodable, Sendable {
         }
         ok = try c.req("ok")
         host = try c.decodeIfPresent(Host.self, forKey: JSONKey("host"))
+        code = c.opt("code")
         message = c.opt("message")
     }
 }

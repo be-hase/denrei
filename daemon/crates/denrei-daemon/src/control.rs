@@ -1153,7 +1153,6 @@ fn failed(message: impl Into<String>) -> LocalReply {
 fn devices_cli(engine: &SharedEngine, services: &Services, cmd: &str, args: &Value) -> LocalReply {
     let arg = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or_default();
     let mut e = lock(engine);
-    let mut revoked = None;
     let result = match cmd {
         "devices.list" => e.devices().map(|list| {
             let mut text = String::new();
@@ -1200,12 +1199,9 @@ fn devices_cli(engine: &SharedEngine, services: &Services, cmd: &str, args: &Val
                 }
                 e.revoke(d)
             })
-            .map(|d| {
-                revoked = Some(d.id.clone());
-                LocalReply::Result {
-                    output: Some(json!({"revoked": d.id})),
-                    message: Some(format!("revoked {}", crate::util::printable(&d.name))),
-                }
+            .map(|d| LocalReply::Result {
+                output: Some(json!({"revoked": d.id})),
+                message: Some(format!("revoked {}", crate::util::printable(&d.name))),
             }),
         "devices.rename" => {
             e.rename_device(arg("device"), arg("name"))
@@ -1219,25 +1215,34 @@ fn devices_cli(engine: &SharedEngine, services: &Services, cmd: &str, args: &Val
         }
         other => Ok(failed(format!("unknown command: {other}"))),
     };
+    // A revocation ended what the device had open, through the engine's cut-off
+    // (`cut_off`), with the engine locked.
     match result {
-        Ok(reply) => {
-            // Still with the engine locked: a connection that passed its device check
-            // before the revocation is registered by now (see link::Register).
-            if let Some(id) = &revoked {
-                if let Some(local) = &services.local {
-                    local.disconnect(id);
-                    // The discovery key was replaced.
-                    local.retag();
-                }
-                if let Some(internet) = &services.internet {
-                    internet.revoke(id);
-                }
-                services.channels.end_device(id);
-            }
-            reply
-        }
+        Ok(reply) => reply,
         Err(e) => failed(format!("{e:#}")),
     }
+}
+
+/// What ends a revoked device's connections, channels and internet attempts, for
+/// [`crate::engine::Engine::set_cut_off`]. Runs with the engine locked: a connection that
+/// passed its device check before the revocation is registered by now (see
+/// `link::Register`).
+pub fn cut_off(
+    local: Option<LocalHandle>,
+    internet: Option<crate::internet::WeakInternet>,
+    channels: crate::channels::Channels,
+) -> crate::engine::CutOff {
+    Arc::new(move |id: &str| {
+        if let Some(local) = &local {
+            local.disconnect(id);
+            // The discovery key was replaced.
+            local.retag();
+        }
+        if let Some(internet) = internet.as_ref().and_then(|i| i.upgrade()) {
+            internet.revoke(id);
+        }
+        channels.end_device(id);
+    })
 }
 
 /// `denrei pair`: opens a ticket, shows the link, and passes on the confirmation.
@@ -1302,35 +1307,16 @@ async fn pair_wait(
     let mut deadline = pairing
         .expiry(ticket)
         .map_or_else(tokio::time::Instant::now, tokio::time::Instant::from_std);
+    // Where the user's answers go, once a device is to be confirmed. The user may confirm
+    // and then cancel while the device hasn't confirmed; the device's pairing task bounds
+    // the wait and reports the end.
+    let mut reply: Option<tokio::sync::watch::Sender<Option<bool>>> = None;
     loop {
         tokio::select! {
             ev = events.recv() => match ev {
-                Some(PairEvent::Candidate { name, model, words, reply }) => {
+                Some(PairEvent::Candidate { name, model, words, reply: answer }) => {
                     write_json(wr, &LocalReply::PairCandidate { name, model, words: words.to_vec() }).await?;
-                    let decide_by = tokio::time::Instant::now() + PAIR_DECISION;
-                    // The user's answer, or no if `denrei pair` went away. The pairing may end
-                    // meanwhile (the device left), and the wait has its deadline.
-                    let ok = loop {
-                        tokio::select! {
-                            line = lines.next() => match line {
-                                Ok(Some(line)) => match serde_json::from_str::<LocalRequest>(&line) {
-                                    Ok(LocalRequest::PairConfirm { ok }) => break ok,
-                                    _ => continue,
-                                },
-                                _ => break false,
-                            },
-                            ev = events.recv() => match ev {
-                                Some(PairEvent::Done { ok, message }) => {
-                                    write_json(wr, &LocalReply::PairDone { ok, message }).await?;
-                                    return Ok(());
-                                }
-                                Some(PairEvent::Candidate { .. }) => continue,
-                                None => return Ok(()),
-                            },
-                            () = tokio::time::sleep_until(decide_by) => break false,
-                        }
-                    };
-                    let _ = reply.send(ok);
+                    reply = Some(answer);
                 }
                 Some(PairEvent::Done { ok, message }) => {
                     write_json(wr, &LocalReply::PairDone { ok, message }).await?;
@@ -1338,16 +1324,22 @@ async fn pair_wait(
                 }
                 None => return Ok(()),
             },
-            line = lines.next() => {
-                if !matches!(line, Ok(Some(_))) {
-                    // `denrei pair` was interrupted.
-                    return Ok(());
+            line = lines.next() => match line {
+                Ok(Some(line)) => {
+                    if let (Ok(LocalRequest::PairConfirm { ok }), Some(reply)) =
+                        (serde_json::from_str::<LocalRequest>(&line), &reply)
+                    {
+                        // A later answer replaces an earlier one only while the pairing waits.
+                        let _ = reply.send(Some(ok));
+                    }
                 }
-            }
+                // `denrei pair` was interrupted.
+                _ => return Ok(()),
+            },
             () = tokio::time::sleep_until(deadline) => {
                 if pairing.is_claimed(ticket) {
                     // The device's pairing task bounds its own steps and reports the end.
-                    deadline = tokio::time::Instant::now() + PAIR_DECISION;
+                    deadline = tokio::time::Instant::now() + crate::pairing::DECISION_TIMEOUT;
                     continue;
                 }
                 // The attempt is over. An outcome that arrived meanwhile wins over the
@@ -1364,9 +1356,6 @@ async fn pair_wait(
         }
     }
 }
-
-/// How long the terminal waits for the user's decision.
-const PAIR_DECISION: Duration = Duration::from_secs(300);
 
 /// Requests from the Mac app. Each is answered at once; work they start runs in tasks.
 pub(crate) fn app(
@@ -2302,6 +2291,13 @@ pub async fn serve_client<I: ClientIo>(
                     Ok(ClientMessage::Hello(_)) => {
                         CommandResult::err("", "bad_request", "hello was already sent")
                     }
+                    Ok(ClientMessage::UnpairedAck { .. }) => {
+                        CommandResult::err("", "bad_request", "nothing to acknowledge")
+                    }
+                    Ok(ClientMessage::Unpaired {}) => match client.paired_id.clone() {
+                        Some(id) => return unpaired(&engine, &mut client, &mut io, &id).await,
+                        None => CommandResult::err("", "bad_request", "only a paired device can unpair"),
+                    },
                     Err(e) => {
                         CommandResult::err("", "bad_request", format!("cannot parse message: {e}"))
                     }
@@ -2323,6 +2319,55 @@ pub async fn serve_client<I: ClientIo>(
             }
         }
     }
+}
+
+/// How long the answer to a device's `unpaired` may take to be acknowledged before the
+/// device's connections end.
+const UNPAIRED_FLUSH: Duration = Duration::from_secs(3);
+
+/// The device unpairs itself on its channel: it is revoked at once, so nothing more of its
+/// runs, and its connections end once the device has the answer (or after
+/// `UNPAIRED_FLUSH`). The channel ends here.
+async fn unpaired<I: ClientIo>(
+    engine: &SharedEngine,
+    client: &mut Client,
+    io: &mut I,
+    id: &str,
+) -> anyhow::Result<()> {
+    let enrollment = client.enrolled_at;
+    {
+        let mut e = lock(engine);
+        if !client.authorized(&e) {
+            bail!("the device was revoked");
+        }
+        e.unpaired_by_device(id, enrollment, false)?;
+    }
+    let (acked, ack) = tokio::sync::oneshot::channel::<()>();
+    // One deadline for queueing the answer and for the device to acknowledge it.
+    let _ = tokio::time::timeout(UNPAIRED_FLUSH, async {
+        let sent = io
+            .send_then(
+                &ServerMessage::UnpairedAck { enrollment },
+                Box::new(move || {
+                    let _ = acked.send(());
+                }),
+            )
+            .await;
+        if sent.is_ok() {
+            // Acknowledgements are taken in while the channel steps.
+            tokio::select! {
+                _ = ack => {}
+                _ = io.idle() => {}
+            }
+        }
+    })
+    .await;
+    // What the revoked enrollment has open ends; a pairing made meanwhile keeps its own.
+    let e = lock(engine);
+    if e.active_device(id).is_none() {
+        e.cut_off(id);
+    }
+    Ok(())
 }
 
 /// Sends a live event on to the client, or catches up from the event log when the stream

@@ -77,6 +77,8 @@ func readPushes(
                     }
                 case .hostAddress: printJSON(["skipped": "host.address"])
                 case .addressAck: printJSON(["skipped": "address.ack"])
+                case .unpaired: printJSON(["skipped": "unpaired"])
+                case .unpairedAck: printJSON(["skipped": "unpaired.ack"])
                 case .other(let t): printJSON(["skipped": t])
                 }
             }
@@ -163,7 +165,7 @@ func connectInternet(dir: String, gateway: String, config: String?, switchTo loc
     exit(0)
 }
 
-func pairInternet(link text: String, dir: String, name: String, gateway: String, config: String?) async {
+func pairInternet(link text: String, dir: String, name: String, gateway: String, config: String?, decline: Bool) async {
     let link: PairingLink
     do { link = try PairingLink(text) } catch { fail("\(error)") }
     var identity = Identity.stored(dir: dir) ?? Identity(name: name, keys: SoftwareDeviceKeys())
@@ -171,8 +173,8 @@ func pairInternet(link text: String, dir: String, name: String, gateway: String,
     let keys = identity.keys
     guard var registration = identity.push else { fail("pairing over the internet needs a binding: bind first") }
     do {
-        registration.forget(host: link.hostID)
-        guard let (issued, _) = try registration.address(for: link.hostKey, signer: keys.signing, now: unixNow()) else {
+        // A one-off address for the Mac's answer: it expires in minutes if pairing fails.
+        guard let reply = try registration.replyAddress(for: link.hostKey, signer: keys.signing, now: unixNow()) else {
             fail("pairing over the internet needs a binding: bind first")
         }
         identity.push = registration
@@ -180,16 +182,9 @@ func pairInternet(link text: String, dir: String, name: String, gateway: String,
         try identity.save(dir: dir)
         let path = internetPath(gateway: gateway, config: config)
         readPushes(into: path, hostKey: link.hostKey, keys: keys)
-        let push = [PushRegistration.app: issued.address]
-        let pairing = try await path.pair(
-            link, keys: keys.deviceKeys, name: name, model: "denrei-swift-dev", reply: issued.address, push: push)
-        try await pairing.confirmed()
-        print("Words: \(printable(pairing.words.joined(separator: " ")))")
-        print("Waiting for confirmation at the Mac…")
-        var host = try await pairing.outcome()
-        if let stored = identity.host, stored.id == host.id { host = stored.pairedAgain(as: host) }
-        identity.host = host
-        try identity.save(dir: dir)
+        let pairing = try await path.pair(link, keys: keys.deviceKeys, name: name, model: "denrei-swift-dev", reply: reply)
+        let host = try await decide(pairing, decline: decline)
+        try paired(host, identity: &identity, dir: dir)
         print(printable("Paired with \(host.name) as \(name) over the internet."))
         exit(0)
     } catch {

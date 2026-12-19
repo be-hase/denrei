@@ -36,6 +36,8 @@ extension ConnectionError: LocalizedError {
         case .channel: String(localized: "The secure connection to the Mac failed.", bundle: .module)
         case .unexpected(let what): String(localized: "Something went wrong: \(Self.reason(what))", bundle: .module)
         case .pairingRefused(let why): String(localized: "Not paired: \(Self.reason(why))", bundle: .module)
+        case .pairingCancelled: String(localized: "Cancelled on the Mac.", bundle: .module)
+        case .unpaired: String(localized: "This Mac removed this device.", bundle: .module)
         case .closed: String(localized: "The connection was closed.", bundle: .module)
         case .noAnswer: String(localized: "The Mac didn't answer over the internet.", bundle: .module)
         case .noDirectPath: String(localized: "This network can't connect directly to the Mac.", bundle: .module)
@@ -79,6 +81,7 @@ extension ConnectionError: LocalizedError {
             String(localized: "no pairing is waiting", bundle: .module)
         case "another device is pairing": String(localized: "another device is pairing", bundle: .module)
         case "not confirmed at the Mac": String(localized: "not confirmed at the Mac", bundle: .module)
+        case Reason.expired: String(localized: "the pairing timed out", bundle: .module)
         default: MacText.localized(why) ?? why
         }
     }
@@ -104,6 +107,7 @@ extension ConnectionError: LocalizedError {
         static let codeSent = "this pairing code was already sent to the Mac; start pairing again on the Mac and scan the new code"
         static let interrupted = "pairing was interrupted; start pairing again on the Mac and scan the new code"
         static let refused = "the daemon refused"
+        static let expired = "the pairing timed out"
         static let pairAgain = "this Mac can't be found on the local network until it is paired again"
         public static let networkChanged = "the network changed"
         static let pathLost = "the internet path was lost"

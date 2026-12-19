@@ -781,7 +781,8 @@ async fn device_addresses_keep_the_highest_generation() {
     assert_eq!(r.code.as_deref(), Some("not_paired"));
 }
 
-/// Pairs `d` again, as a confirmed pairing does, with `addresses` from its request.
+/// Pairs `d` again, as a confirmed pairing does, and takes `addresses` from it as its first
+/// channel does.
 fn pair_again(fx: &Fixture, rec: &mut DeviceRec, addresses: &[(&str, &Signed)]) {
     let push: BTreeMap<String, Value> = addresses
         .iter()
@@ -789,7 +790,9 @@ fn pair_again(fx: &Fixture, rec: &mut DeviceRec, addresses: &[(&str, &Signed)]) 
         .collect();
     let mut e = fx.e();
     e.enroll_device(rec).unwrap();
-    e.confirm_enrollment(rec, &push, fx.now());
+    e.confirm_enrollment(rec, fx.now());
+    // The device gives its addresses once it has the answer.
+    e.accept_device_addresses(&rec.id, &push, fx.now());
 }
 
 #[tokio::test]
@@ -1084,7 +1087,12 @@ async fn revoked_devices_are_ignored() {
     assert_eq!(fx.e().device_address(&d.rec.id, "ios", now), None);
     fx.advance(RESEND_MAX);
     fx.push.tick().await;
-    assert!(fx.gw.take("/v1/push").is_empty());
+    // Only the notice that it was removed, at the address it had.
+    let pushes = fx.gw.take("/v1/push");
+    assert_eq!(pushes.len(), 1);
+    let (_, m) = d.open(&fx.keys, &pushes[0]);
+    assert_eq!(m["t"], "unpaired");
+    assert_eq!(m["enrollment"], json!(d.rec.added_at));
 
     // A device that was never paired.
     let stranger = Device::new("stranger");
@@ -1110,8 +1118,9 @@ async fn a_push_prepared_before_a_revocation_is_not_sent() {
     // Paired anew meanwhile: the earlier enrollment gets nothing either.
     let mut rec = d.rec.clone();
     fx.e().enroll_device(&mut rec).unwrap();
-    fx.e().confirm_enrollment(
-        &rec,
+    fx.e().confirm_enrollment(&rec, fx.now());
+    fx.e().accept_device_addresses(
+        &rec.id,
         &BTreeMap::from([(
             "ios".to_owned(),
             serde_json::to_value(d.address(&fx.keys, "ios", 2, fx.now())).unwrap(),
@@ -1140,9 +1149,12 @@ async fn a_resend_carries_the_key_its_address_was_issued_with() {
     fx.e().revoke_device("pad").unwrap();
     let after = b64(&fx.e().discovery_key().unwrap());
     assert_ne!(before, after);
-    // d gets a new address with the new key; pushed once its channel had a minute.
+    // d gets a new address with the new key; pushed once its channel had a minute. pad is
+    // told it was removed.
     fx.push.tick().await;
-    assert!(fx.gw.take("/v1/push").is_empty());
+    let pushes = fx.gw.take("/v1/push");
+    assert_eq!(pushes.len(), 1);
+    assert_eq!(other.open(&fx.keys, &pushes[0]).1["t"], "unpaired");
     fx.advance(RESEND_FIRST);
     fx.push.tick().await;
     let pushes = fx.gw.take("/v1/push");
@@ -2007,4 +2019,193 @@ async fn a_sealed_push_made_for_another_enrollment_is_ignored() {
         stored(&fx, &current).unwrap().code.as_deref(),
         Some("no_session")
     );
+}
+
+#[tokio::test]
+async fn a_device_unpairing_itself_by_push_is_revoked_and_acknowledged() {
+    let fx = Fixture::new().await.bound().await;
+    let d = fx.pair("phone");
+    fx.give_address(&d, 1);
+    fx.push.tick().await;
+    fx.gw.take("/v1/push");
+    let now = fx.now();
+    let reply = d.address(&fx.keys, "ios", 2, now);
+    let unpaired = signal("unpaired", now + 60, json!({"reply": reply}));
+    fx.push.dispatch(d.push(&fx.keys, &unpaired)).await;
+    assert!(fx.e().device_revoked(&d.rec.id));
+    let pushes = fx.gw.take("/v1/push");
+    assert_eq!(pushes.len(), 1);
+    assert_eq!(pushes[0]["address"], serde_json::to_value(&reply).unwrap());
+    let (_, m) = d.open(&fx.keys, &pushes[0]);
+    assert_eq!(m["t"], "unpaired.ack");
+    assert_eq!(m["enrollment"], json!(d.rec.added_at));
+
+    // A replay is not answered; a fresh one is (the first answer may have been lost).
+    fx.push.dispatch(d.push(&fx.keys, &unpaired)).await;
+    assert!(fx.gw.take("/v1/push").is_empty());
+    let again = signal("unpaired", now + 60, json!({"reply": reply}));
+    fx.push.dispatch(d.push(&fx.keys, &again)).await;
+    let pushes = fx.gw.take("/v1/push");
+    assert_eq!(pushes.len(), 1);
+    assert_eq!(d.open(&fx.keys, &pushes[0]).1["t"], "unpaired.ack");
+
+    // The device asked for it: nothing tells it again.
+    assert!(fx.e().unpair_notices().is_empty());
+    fx.advance(RESEND_MAX);
+    fx.push.tick().await;
+    assert!(fx.gw.take("/v1/push").is_empty());
+}
+
+#[tokio::test]
+async fn an_unpairing_without_a_reply_is_acknowledged_at_the_address_held() {
+    let fx = Fixture::new().await.bound().await;
+    let d = fx.pair("phone");
+    let held = fx.give_address(&d, 1);
+    fx.push.tick().await;
+    fx.gw.take("/v1/push");
+    let now = fx.now();
+    // A reply that isn't one of this device's addresses for this host is not used.
+    let stranger = Device::new("stranger");
+    let bad = stranger.address(&fx.keys, "ios", 1, now);
+    fx.push
+        .dispatch(d.push(
+            &fx.keys,
+            &signal("unpaired", now + 60, json!({"reply": bad})),
+        ))
+        .await;
+    assert!(fx.e().device_revoked(&d.rec.id));
+    let pushes = fx.gw.take("/v1/push");
+    assert_eq!(pushes.len(), 1);
+    assert_eq!(pushes[0]["address"], serde_json::to_value(&held).unwrap());
+}
+
+#[tokio::test]
+async fn an_unpairing_for_another_enrollment_is_ignored() {
+    let fx = Fixture::new().await.bound().await;
+    let d = fx.pair("phone");
+    fx.push.tick().await;
+    let old = d.rec.added_at;
+    let mut rec = d.rec.clone();
+    rec.added_at += 1000;
+    pair_again(&fx, &mut rec, &[]);
+    let now = fx.now();
+    let mut unpaired = signal("unpaired", now + 60, json!({}));
+    unpaired["enrollment"] = json!(old);
+    fx.push.dispatch(d.push(&fx.keys, &unpaired)).await;
+    assert!(
+        !fx.e().device_revoked(&d.rec.id),
+        "the newer pairing stands"
+    );
+    assert!(fx.e().active_device(&d.rec.id).is_some());
+    // Nor one naming no enrollment.
+    let mut none = signal("unpaired", now + 60, json!({}));
+    none["enrollment"] = Value::Null;
+    fx.push.dispatch(d.push(&fx.keys, &none)).await;
+    assert!(fx.e().active_device(&d.rec.id).is_some());
+}
+
+#[tokio::test]
+async fn a_revoked_device_is_told_until_it_acknowledges() {
+    let fx = Fixture::new().await.bound().await;
+    let d = fx.pair("phone");
+    fx.give_address(&d, 1);
+    fx.push.tick().await;
+    fx.gw.take("/v1/push");
+    fx.e().revoke_device("phone").unwrap();
+    fx.push.tick().await;
+    let first = fx.gw.take("/v1/push");
+    assert_eq!(first.len(), 1);
+    let (_, m) = d.open(&fx.keys, &first[0]);
+    assert_eq!(m["t"], "unpaired");
+    assert_eq!(m["enrollment"], json!(d.rec.added_at));
+    // Again with backoff.
+    fx.advance(RESEND_FIRST);
+    fx.push.tick().await;
+    assert!(fx.gw.take("/v1/push").is_empty());
+    fx.advance(RESEND_FIRST);
+    fx.push.tick().await;
+    let again = fx.gw.take("/v1/push");
+    assert_eq!(again.len(), 1);
+    assert_ne!(d.open(&fx.keys, &again[0]).1["id"], m["id"]);
+
+    // An offer to connect from the revoked device has it told again soon: a minute after
+    // the last try, not at once, however many come.
+    for _ in 0..2 {
+        let now = fx.now();
+        fx.push
+            .dispatch(d.push(&fx.keys, &signal("rtc.offer", now + 60, json!({}))))
+            .await;
+        fx.push.tick().await;
+        assert!(fx.gw.take("/v1/push").is_empty());
+    }
+    fx.advance(RESEND_FIRST);
+    fx.push.tick().await;
+    assert_eq!(fx.gw.take("/v1/push").len(), 1);
+
+    // Acknowledged for another enrollment: still told.
+    let now = fx.now();
+    let mut wrong = signal("unpaired.ack", now + 60, json!({}));
+    wrong["enrollment"] = json!(d.rec.added_at + 1);
+    fx.push.dispatch(d.push(&fx.keys, &wrong)).await;
+    assert_eq!(fx.e().unpair_notices().len(), 1);
+    // Acknowledged: no more.
+    fx.push
+        .dispatch(d.push(&fx.keys, &signal("unpaired.ack", now + 60, json!({}))))
+        .await;
+    assert!(fx.e().unpair_notices().is_empty());
+    fx.advance(RESEND_MAX);
+    fx.push.tick().await;
+    assert!(fx.gw.take("/v1/push").is_empty());
+}
+
+#[tokio::test]
+async fn telling_a_revoked_device_ends_with_its_address() {
+    let fx = Fixture::new().await.bound().await;
+    let d = fx.pair("phone");
+    fx.give_address(&d, 1);
+    fx.push.tick().await;
+    fx.gw.take("/v1/push");
+    fx.e().revoke_device("phone").unwrap();
+    // Gone: dropped after one try.
+    fx.gw.answer(|path, _| {
+        (path == "/v1/push").then(|| (410, None, json!({"error": "Unregistered"})))
+    });
+    fx.push.tick().await;
+    assert_eq!(fx.gw.take("/v1/push").len(), 1);
+    assert!(fx.e().unpair_notices().is_empty());
+    fx.gw.answer_normally();
+
+    // Expired: dropped without a try.
+    let p = fx.pair("pad");
+    fx.give_address(&p, 1);
+    fx.push.tick().await;
+    fx.gw.take("/v1/push");
+    fx.e().revoke_device("pad").unwrap();
+    fx.advance(DEVICE_ADDRESS_LIFETIME + 1);
+    fx.push.tick().await;
+    assert!(fx.gw.take("/v1/push").is_empty());
+    assert!(fx.e().unpair_notices().is_empty());
+}
+
+#[tokio::test]
+async fn pairing_again_ends_telling_the_device() {
+    let fx = Fixture::new().await.bound().await;
+    let d = fx.pair("phone");
+    fx.give_address(&d, 1);
+    fx.push.tick().await;
+    fx.gw.take("/v1/push");
+    fx.e().revoke_device("phone").unwrap();
+    assert_eq!(fx.e().unpair_notices().len(), 1);
+    // A pairing taken back before its answer was written leaves the notice.
+    let mut taken_back = d.rec.clone();
+    let previous = fx.e().enroll_device(&mut taken_back).unwrap();
+    fx.e().abandon_enrollment(&taken_back, previous);
+    assert!(fx.e().device_revoked(&d.rec.id));
+    assert_eq!(fx.e().unpair_notices().len(), 1);
+    let mut rec = d.rec.clone();
+    rec.added_at += 1000;
+    pair_again(&fx, &mut rec, &[]);
+    fx.push.tick().await;
+    assert!(fx.gw.take("/v1/push").is_empty());
+    assert!(fx.e().unpair_notices().is_empty());
 }

@@ -73,6 +73,14 @@ pub const PROTOCOL_VERSION: &str = "denrei/1";
 pub enum ClientMessage {
     Hello(Hello),
     Cmd(Command),
+    /// The device unpairs itself from the host: the daemon removes it, as a revocation at
+    /// the Mac does, and answers `unpaired.ack`.
+    Unpaired {},
+    /// The answer to the host's `unpaired` on a channel of a revoked enrollment.
+    #[serde(rename = "unpaired.ack")]
+    UnpairedAck {
+        enrollment: i64,
+    },
 }
 
 /// Messages sent by the daemon to a device.
@@ -86,6 +94,16 @@ pub enum ServerMessage {
     CaughtUp,
     /// Host details that changed while the channel is open.
     Host(HostUpdate),
+    /// The answer to the device's `unpaired`: enrollment `enrollment` is removed.
+    #[serde(rename = "unpaired.ack")]
+    UnpairedAck {
+        enrollment: i64,
+    },
+    /// The only message on a channel whose device handshake used a revoked enrollment's
+    /// key: enrollment `enrollment` was removed at the Mac.
+    Unpaired {
+        enrollment: i64,
+    },
 }
 
 /// Host details that changed; absent fields are unchanged.

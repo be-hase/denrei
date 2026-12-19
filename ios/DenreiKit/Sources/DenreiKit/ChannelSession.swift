@@ -987,7 +987,7 @@ extension ChannelSession {
         path: ChannelPath = .local, timers: ChannelTimers = ChannelTimers()
     ) async throws(ConnectionError) -> Connected {
         let opened = try await handshake(to: host, keys: keys, over: transport, path: path, timers: timers)
-        return try await welcome(opened, hello: hello)
+        return try await welcome(opened, hello: hello, enrollment: host.enrollment)
     }
 
     /// A channel whose device handshake has finished, before `hello`.
@@ -1069,8 +1069,10 @@ extension ChannelSession {
         return .opened(try await handshake(to: host, keys: keys, over: transport, path: path, timers: timers))
     }
 
-    /// Sends `hello` on a channel that won, and waits for `welcome`.
-    static func welcome(_ opened: Opened, hello: Hello) async throws(ConnectionError) -> Connected {
+    /// Sends `hello` on a channel that won, and waits for `welcome`. `enrollment` is the one
+    /// this device holds for the host: an `unpaired` in place of `welcome` is acknowledged
+    /// only for it (or for any, when it holds none: one stored before enrollments were kept).
+    static func welcome(_ opened: Opened, hello: Hello, enrollment held: Int64? = nil) async throws(ConnectionError) -> Connected {
         let session = opened.session
         // The clock as it is sent, not when connecting began (a search, a handshake and an
         // internet attempt come before): the daemon reads the device's offset from it.
@@ -1081,6 +1083,19 @@ extension ChannelSession {
             let welcome = try await withDeadline(
                 session.timers.welcome, "the daemon's welcome", onTimeout: { reason in Task { await session.end(reason) } }
             ) { () async throws(ConnectionError) -> Data in try await session.nextMessage() }
+            if let enrollment = Unpaired.enrollment(welcome) {
+                // The Mac removed this device: said on the channel, so it is the Mac's own word.
+                // For the pairing held, it is acknowledged (best effort, briefly); either way
+                // the channel ends.
+                guard held == nil || held == enrollment else { throw .unpaired(enrollment: enrollment) }
+                try? await withDeadline(.seconds(2), "the acknowledgement", onTimeout: { reason in
+                    Task { await session.end(reason) }
+                }) { () async throws(ConnectionError) in
+                    try await session.send(json: Unpaired.ack(enrollment: enrollment))
+                    try await session.flush()
+                }
+                throw .unpaired(enrollment: enrollment)
+            }
             guard case .welcome? = try? ServerMessage(json: welcome) else {
                 throw .unexpected("expected welcome from the daemon")
             }
@@ -1090,5 +1105,22 @@ extension ChannelSession {
             await session.end(error)
             throw error
         }
+    }
+}
+
+/// The Mac's `unpaired` on a device channel, in place of `welcome`, and the device's answer.
+enum Unpaired {
+    /// The enrollment `{"t":"unpaired","enrollment":N}` names; `nil` for any other message.
+    static func enrollment(_ json: Data) -> Int64? {
+        struct Message: Decodable {
+            let t: String
+            let enrollment: Int64
+        }
+        guard let message = try? JSONDecoder().decode(Message.self, from: json), message.t == "unpaired" else { return nil }
+        return message.enrollment
+    }
+
+    static func ack(enrollment: Int64) -> Data {
+        Data(JSONText.object([("t", .string("unpaired.ack")), ("enrollment", .int(enrollment))]).serialized.utf8)
     }
 }

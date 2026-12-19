@@ -4,7 +4,8 @@
 Runs a daemon, checks that it announces the pairing tag with Bonjour, pairs a device client
 over TCP, connects, breaks the connection while events stream and resumes the channel on a
 new one (no handshake, no event lost or repeated), then revokes the device and checks that
-its live connection ends and it can't reconnect.
+its live connection ends and it can't reconnect but is told it was removed, and has the
+second device unpair itself.
 
     cargo build --manifest-path daemon/Cargo.toml --features dev-client
     python3 scripts/local-e2e.py daemon/target/debug/denrei
@@ -302,7 +303,32 @@ def main(work: str) -> None:
         r = subprocess.run(device.connect_args(), env=device.env,
                            input="/quit\n", capture_output=True, text=True, timeout=30)
         assert r.returncode != 0, r.stdout
-        print("a revoked device can't connect")
+        told = [json.loads(l) for l in r.stdout.splitlines() if l.startswith("{") and '"unpaired"' in l]
+        assert told and told[0]["t"] == "unpaired" and told[0]["enrollment"] > 0, r.stdout
+        print("a revoked device can't connect, and is told on an authenticated channel that it was removed")
+
+        # The other device unpairs itself: the daemon revokes it and acknowledges.
+        client = spawn(other.connect_args(), other.env)
+        with deadline(30, "the other device's unpairing", client):
+            first = client.stdout.readline()
+            assert other.connected(first), first + client.stdout.read()
+            client.stdin.write("/unpaired\n")
+            client.stdin.flush()
+            ack = json.loads(read_until(client, lambda l: '"unpaired.ack"' in l, "the unpairing's acknowledgement"))
+            assert ack["t"] == "unpaired.ack" and ack["enrollment"] > 0, ack
+            # The daemon ends the channel itself.
+            if ARGS.swift:
+                assert client.wait(timeout=10) != 0, client.stdout.read()
+            else:
+                read_until(client, lambda l: l.startswith("the connection closed"), "the end of the connection", 10)
+                client.stdin.write("/quit\n")
+                client.stdin.flush()
+                client.wait(timeout=10)
+        r = daemon.run(["devices"])
+        assert r.returncode == 0, r.stderr
+        assert "e2e-other" not in r.stdout, r.stdout
+        assert "a device unpaired itself" in daemon.log_text(), daemon.log_text()
+        print("a device unpaired itself: revoked and acknowledged")
         print("local e2e: ok")
     finally:
         daemon.stop()

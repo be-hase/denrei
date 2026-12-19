@@ -11,10 +11,12 @@ own token from the fake.
     swift build --package-path ios/DenreiKit
     python3 scripts/push-e2e.py daemon/target/debug/denrei ios/DenreiKit/.build/debug/denrei-swift-dev
 
-It checks that both tokens get bound through challenge pushes, that pairing exchanges the
-push addresses, that the daemon opens a sealed push from the device and answers it with a
-sealed push to the device, and that it ignores a tampered push, a replayed one and one from
-a revoked device. Then a session (driven through its hooks, as Claude Code would) asks for
+It checks that both tokens get bound through challenge pushes, that pairing gives the device
+the Mac app's address and the device sends its own once paired, that the daemon opens a
+sealed push from the device and answers it with a sealed push to the device, and that it
+ignores a tampered push and a replayed one. A device revoked at the Mac is told so by a
+sealed push until it acknowledges, and runs nothing; a device that unpairs itself by push is
+revoked and acknowledged. Then a session (driven through its hooks, as Claude Code would) asks for
 an approval: the device gets a sealed alert, which it shows as its Notification Service
 Extension does (`denrei-swift-dev notify`: the text, thread and actions, from the verified
 alert only once), answers Allow from it as the app does (`denrei-swift-dev act`: the command
@@ -372,13 +374,18 @@ class Device:
 
     def expect_host_address(self, seconds):
         """The next `host.address` pushed to the device within `seconds`, taken in."""
+        return self.expect_message("host.address", seconds)
+
+    def expect_message(self, t, seconds):
+        """The next message of type `t` pushed to the device within `seconds`; others are
+        taken in."""
         end = time.time() + seconds
         while True:
             payload = self.gateway.take(self.token, max(0, end - time.time()))
-            assert payload is not None, f"no host.address pushed to {self.name}"
+            assert payload is not None, f"no {t} pushed to {self.name}"
             msg = self.receive(payload)
             assert msg is not None, f"a push to {self.name} that doesn't check out"
-            if msg["t"] == "host.address":
+            if msg["t"] == t:
                 return msg
 
     def expect_ack(self, what):
@@ -474,18 +481,19 @@ def main(work):
         print("the device's token is bound (challenge push, then confirmation)")
 
         device.pair(daemon)
-        issued = next(iter(device.identity()["push"]["issued"].values()))
-        assert held_addresses(work, "ios") == [(issued["gen"], issued["address"]["sig"])], held_addresses(work, "ios")
+        assert held_addresses(work, "ios") == [], held_addresses(work, "ios")
         host = device.identity()["host"]
         assert "host_push" in host, host
         mac_address = json.loads(unb64(host["host_push"]["body"]))
         assert json.loads(unb64(mac_address["binding"]["body"]))["app"] == "mac", mac_address
-        print("paired: the pairing request carried the device's address, and the answer the Mac app's for the device")
+        print("paired: the pairing request carried no address of the device's, and the answer the Mac app's for the device")
 
-        # No channel is open: the device's push.addresses goes through the gateway.
+        # No channel is open: the device's first push.addresses goes through the gateway.
         device.send({"t": "push.addresses"})
         assert any(app == "mac" for app, _, _ in gateway.requests), gateway.requests
         device.expect_ack("push.addresses")
+        issued = next(iter(device.identity()["push"]["issued"].values()))
+        assert held_addresses(work, "ios") == [(issued["gen"], issued["address"]["sig"])], held_addresses(work, "ios")
         acked = next(iter(device.identity()["push"]["issued"].values()))
         assert acked["acked"] == acked["gen"], acked
         print("the Mac received a sealed push from the device through the gateway, "
@@ -519,7 +527,8 @@ def main(work):
         device.expect_no_ack("a replayed push")
         print("a replayed sealed push is ignored")
 
-        # A revoked device: its pushes still pass the gateway, but the daemon ignores them.
+        # A device revoked at the Mac is told so by push; its pushes still pass the gateway,
+        # but the daemon runs nothing of theirs and tells it again.
         other = Device(work, gateway, "e2e-other")
         other.bind()
         other.pair(daemon)
@@ -527,11 +536,19 @@ def main(work):
         other.expect_ack("the other device's push.addresses")
         r = daemon.run(["devices", "revoke", "e2e-other"])
         assert r.returncode == 0, r.stderr
-        mark = log_mark()
+        told = other.expect_message("unpaired", 20)
+        assert told["enrollment"] > 0, told
+        print("the revoked device was told by a sealed push, for its enrollment")
         other.send({"t": "push.addresses"})
-        wait_log(mark, "ignored a sealed push from a device that isn't paired", "the revoked device's push")
+        # Told again a minute after the last try at the earliest.
+        again = other.expect_message("unpaired", 90)
+        assert again["enrollment"] == told["enrollment"] and again["id"] != told["id"], (again, told)
         other.expect_no_ack("a revoked device's push")
-        print("a revoked device's sealed push is ignored")
+        print("a revoked device's sealed push is ignored, and has it told again")
+        mark = log_mark()
+        other.send({"t": "unpaired.ack"})
+        wait_log(mark, "a revoked device acknowledged its removal", "the revoked device's acknowledgement")
+        print("the revoked device acknowledged it by push")
 
         # The revocation replaced the discovery key: the device still paired gets it by push,
         # with a higher epoch, in a new address (sent once a channel had a minute to take it).
@@ -628,6 +645,20 @@ def main(work):
         late = device.notify(alert_payload)
         assert late["body"] == withdrawal["body"] and late["actions"] == ["open"], late
         print("the notification was replaced by a passive withdrawal: " + withdrawal["body"])
+        # A device unpairs itself by push: revoked as at the Mac, and acknowledged.
+        third = Device(work, gateway, "e2e-third")
+        third.bind()
+        third.pair(daemon)
+        third.send({"t": "push.addresses"})
+        third.expect_ack("the third device's push.addresses")
+        mark = log_mark()
+        third.send({"t": "unpaired"})
+        ack = third.expect_message("unpaired.ack", 20)
+        assert ack["enrollment"] > 0, ack
+        wait_log(mark, "a device unpaired itself", "the device's unpairing")
+        r = daemon.run(["devices"])
+        assert r.returncode == 0 and "e2e-third" not in r.stdout, r.stdout
+        print("a device unpaired itself by push: revoked, and acknowledged by push")
         if ARGS.real_gateway:
             n, challenges = gateway.check_apns()
             print(f"the gateway Worker made {n} APNs requests ({challenges} bind challenges), each as built from "

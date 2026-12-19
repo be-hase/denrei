@@ -28,6 +28,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0015_live_activity_ends.sql"),
     include_str!("../migrations/0016_stops.sql"),
     include_str!("../migrations/0017_signal_ids.sql"),
+    include_str!("../migrations/0018_unpair_notices.sql"),
 ];
 
 /// The last diffs of a session's tools; its terms are those of the index `events_diffs`.
@@ -155,6 +156,25 @@ pub struct DeviceAddressRec {
     pub address: Signed,
     pub expires: u64,
     pub gone: bool,
+}
+
+/// A revocation at the Mac to tell the device it revokes (docs/spec/06-security.md#revocation).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnpairNotice {
+    pub device_id: String,
+    /// The revoked enrollment: its `added_at`.
+    pub enrollment: i64,
+    pub box_key: Vec<u8>,
+    /// The device's app address, as it was when the device was revoked.
+    pub address: Signed,
+    /// When `address` expires, Unix s.
+    pub expires: u64,
+    pub attempts: u32,
+    /// When the next push is due, Unix s.
+    pub next_at: u64,
+    /// When the last push was tried, Unix s; 0 before the first. A resend the device's traffic
+    /// asks for waits until a minute after it (pushed forward by a `Retry-After`).
+    pub last_at: u64,
 }
 
 /// Persisted part of a session.
@@ -316,10 +336,11 @@ pub enum StoreOp {
         result_json: String,
     },
     /// A device revoked: its record, the metadata that changes with it (the discovery key),
-    /// and its push state dropped.
+    /// and its push state dropped. `notice`, when the device is to be told, is kept.
     RevokeDevice {
         device: Box<DeviceRec>,
         meta: Vec<(String, String)>,
+        notice: Option<Box<UnpairNotice>>,
     },
     /// The latest stop `owner` sent to a session, by the device's clock (`sent_at`).
     Stop {
@@ -489,12 +510,23 @@ impl Store {
                         ],
                     )?;
                 }
-                StoreOp::RevokeDevice { device, meta } => {
+                StoreOp::RevokeDevice {
+                    device,
+                    meta,
+                    notice,
+                } => {
                     upsert_device(&tx, device)?;
                     let meta: Vec<(&str, &str)> =
                         meta.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
                     put_metas(&tx, &meta)?;
                     forget_push_state(&tx, &device.id)?;
+                    tx.execute(
+                        "DELETE FROM unpair_notices WHERE device_id = ?1",
+                        [&device.id],
+                    )?;
+                    if let Some(n) = notice {
+                        put_unpair_notice(&tx, n)?;
+                    }
                 }
                 StoreOp::Stop {
                     session_id,
@@ -1218,6 +1250,71 @@ impl Store {
         Ok(())
     }
 
+    /// The revocations still to be told to their devices.
+    pub fn unpair_notices(&self) -> rusqlite::Result<Vec<UnpairNotice>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT device_id, enrollment, box_key, address, expires, attempts, next_at, last_at
+             FROM unpair_notices ORDER BY next_at, device_id",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(UnpairNotice {
+                device_id: r.get(0)?,
+                enrollment: r.get(1)?,
+                box_key: r.get(2)?,
+                address: json_col(r, 3)?,
+                expires: r.get::<_, i64>(4)?.max(0) as u64,
+                attempts: r.get::<_, i64>(5)?.clamp(0, i64::from(u32::MAX)) as u32,
+                next_at: r.get::<_, i64>(6)?.max(0) as u64,
+                last_at: r.get::<_, i64>(7)?.max(0) as u64,
+            })
+        })?;
+        rows.collect()
+    }
+
+    /// Records a try of the notice for `device_id`'s enrollment `enrollment`, if it is still
+    /// kept.
+    pub fn unpair_notice_tried(
+        &mut self,
+        device_id: &str,
+        enrollment: i64,
+        attempts: u32,
+        next_at: u64,
+        last_at: u64,
+    ) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE unpair_notices SET attempts = ?3, next_at = ?4, last_at = ?5
+             WHERE device_id = ?1 AND enrollment = ?2",
+            params![
+                device_id,
+                enrollment,
+                i64::from(attempts),
+                next_at.min(i64::MAX as u64) as i64,
+                last_at.min(i64::MAX as u64) as i64
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Forgets the notice for `device_id`, only that of `enrollment` when given. True if one
+    /// was kept.
+    pub fn drop_unpair_notice(
+        &mut self,
+        device_id: &str,
+        enrollment: Option<i64>,
+    ) -> rusqlite::Result<bool> {
+        let n = match enrollment {
+            Some(e) => self.conn.execute(
+                "DELETE FROM unpair_notices WHERE device_id = ?1 AND enrollment = ?2",
+                params![device_id, e],
+            )?,
+            None => self.conn.execute(
+                "DELETE FROM unpair_notices WHERE device_id = ?1",
+                [device_id],
+            )?,
+        };
+        Ok(n > 0)
+    }
+
     /// Forgets the host's addresses for a device and the results kept for it, and marks the
     /// device's own addresses unusable (their generations stay).
     pub fn drop_addresses(&mut self, device_id: &str) -> rusqlite::Result<()> {
@@ -1609,6 +1706,27 @@ fn forget_push_state(tx: &rusqlite::Transaction<'_>, device_id: &str) -> rusqlit
     // What else is kept of its Live Activities (end markers, generations) stays until
     // pruned, so that a late token can't bring one back.
     drop_live_addresses(tx, device_id)
+}
+
+fn put_unpair_notice(tx: &rusqlite::Transaction<'_>, n: &UnpairNotice) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT INTO unpair_notices
+           (device_id, enrollment, box_key, address, expires, attempts, next_at, last_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+         ON CONFLICT(device_id) DO UPDATE SET enrollment = ?2, box_key = ?3, address = ?4,
+           expires = ?5, attempts = ?6, next_at = ?7, last_at = ?8",
+        params![
+            n.device_id,
+            n.enrollment,
+            n.box_key,
+            to_json(&n.address),
+            n.expires.min(i64::MAX as u64) as i64,
+            i64::from(n.attempts),
+            n.next_at.min(i64::MAX as u64) as i64,
+            n.last_at.min(i64::MAX as u64) as i64
+        ],
+    )?;
+    Ok(())
 }
 
 fn drop_live_addresses(conn: &Connection, device_id: &str) -> rusqlite::Result<()> {

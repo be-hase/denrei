@@ -15,6 +15,8 @@ struct UserTextTests {
         ("/x/control.sock exists and is not a socket; refusing to replace it", "/x/control.sock isn't a socket, so the daemon doesn't replace it"),
         ("cannot bind /x/control.sock: Permission denied (os error 13)", "cannot open the control socket /x/control.sock: Permission denied (os error 13)"),
         ("the device left", "The device's connection ended."),
+        ("cancelled on the device", "Cancelled on the device."),
+        ("the pairing timed out", "The pairing timed out."),
         ("another pairing started meanwhile", "Another pairing started."),
         ("the daemon is stopping", "The denrei daemon is stopping."),
         ("the gateway answered 403 (binding expired)", "the push gateway answered 403 (binding expired)"),

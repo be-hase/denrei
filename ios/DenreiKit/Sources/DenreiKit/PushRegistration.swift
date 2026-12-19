@@ -170,6 +170,24 @@ public struct PushRegistration: Codable, Sendable, Equatable {
         return (address, gen, expires)
     }
 
+    /// A one-off address of this device for `hostKey`, for the Mac's answer to an internet
+    /// pairing offer (`reply`): of the next generation, so the host's usual address after
+    /// pairing replaces it, but lasting only `PushLifetime.reply` and not kept as the host's
+    /// issued address, so a pairing that fails leaves the Mac an address that soon expires.
+    /// Stored with the registration by the caller before it is used. `nil` without a
+    /// binding.
+    public mutating func replyAddress(
+        for hostKey: P256.Signing.PublicKey, signer: some MessageSigner, now: UInt64
+    ) throws(DenreiError) -> Signed? {
+        guard let (binding, body) = currentBinding(owner: signer.publicKey, now: now) else { return nil }
+        let gen = generation + 1
+        let address = try Address.issue(
+            owner: signer, binding: binding, sender: hostKey, purpose: .peer, gen: gen,
+            expires: min(now + PushLifetime.reply, body.expires))
+        generation = gen
+        return address
+    }
+
     // MARK: Push-to-start
 
     /// The slot of the push-to-start address.

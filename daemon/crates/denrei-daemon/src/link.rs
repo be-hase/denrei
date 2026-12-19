@@ -23,7 +23,10 @@ use crate::channels::{Attach, Channels, Enrollment, Late, Membership, Moved, RES
 use crate::control::{Client, ClientIo, SharedEngine, serve_client};
 use crate::engine::check_device_name;
 use crate::keys::HostKeys;
-use crate::pairing::{PairEvent, PairRequest, PairResponse, PairedHost, Pairing};
+use crate::pairing::{
+    CODE_CANCELLED, CODE_EXPIRED, DECISION_TIMEOUT, PairConfirm, PairEvent, PairHostName,
+    PairRequest, PairResponse, PairedHost, Pairing,
+};
 use crate::store::DeviceRec;
 use crate::util::now_ms;
 
@@ -32,7 +35,8 @@ use crate::util::now_ms;
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Time for the first pairing message once the pairing channel exists.
 const PAIR_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
-const PAIR_DECISION_TIMEOUT: Duration = Duration::from_secs(300);
+/// How long a removed device's channel waits for its `unpaired.ack`.
+const UNPAIRED_ACK_WAIT: Duration = Duration::from_secs(5);
 /// Time for the pairing answer to be written to the connection.
 const PAIR_ANSWER_TIMEOUT: Duration = Duration::from_secs(20);
 /// Frames queued from a connection before it counts as flooding.
@@ -182,11 +186,23 @@ impl PeerTask {
         let device_text = encode_id(&device_id);
         match mode {
             Mode::Device => {
-                let Some(rec) = lock(&self.ctx.engine)
-                    .active_device(&device_text)
-                    .filter(|d| self.expected_enrollment(d.added_at))
-                else {
-                    return self.refuse("this device is not paired").await;
+                let found = {
+                    let e = lock(&self.ctx.engine);
+                    match e
+                        .active_device(&device_text)
+                        .filter(|d| self.expected_enrollment(d.added_at))
+                    {
+                        Some(rec) => Ok(rec),
+                        None => Err(e
+                            .revoked_record(&device_text)
+                            .filter(|d| self.expected_enrollment(d.added_at))),
+                    }
+                };
+                let rec = match found {
+                    Ok(rec) => rec,
+                    // Removed at the Mac: told so on an authenticated channel.
+                    Err(Some(revoked)) => return self.tell_unpaired(&m1, rx, revoked).await,
+                    Err(None) => return self.refuse("this device is not paired").await,
                 };
                 let key = parse_pub(&rec.sign_key)?;
                 let channel = self.handshake(&m1, &mut rx, HostCheck::Key(&key)).await?;
@@ -224,6 +240,13 @@ impl PeerTask {
                     }
                 };
                 let Some((name, enrolled_at, membership)) = name else {
+                    // Revoked at the Mac during the handshake: told so on this channel.
+                    let revoked = lock(&self.ctx.engine)
+                        .revoked_record(&device_text)
+                        .filter(|d| d.sign_key == rec.sign_key && d.added_at == rec.added_at);
+                    if let Some(revoked) = revoked {
+                        return self.say_unpaired(channel, rx, revoked).await;
+                    }
                     return self.refuse("this device is not paired").await;
                 };
                 tracing::info!(device = name, "device connected");
@@ -436,6 +459,68 @@ impl PeerTask {
         Ok(None)
     }
 
+    /// A device whose latest enrollment was revoked: the device handshake with its key, then
+    /// `unpaired` naming that enrollment as the only message. The device can trust it, as it
+    /// can't trust a cleartext refusal, and removes the host. Its `unpaired.ack` drops the
+    /// notice still to be pushed to it.
+    async fn tell_unpaired(
+        &mut self,
+        m1: &[u8],
+        mut rx: mpsc::Receiver<Vec<u8>>,
+        rec: DeviceRec,
+    ) -> anyhow::Result<()> {
+        let key = parse_pub(&rec.sign_key)?;
+        let channel = self.handshake(m1, &mut rx, HostCheck::Key(&key)).await?;
+        self.say_unpaired(Arc::new(Mutex::new(channel)), rx, rec)
+            .await
+    }
+
+    /// Sends `unpaired` for the revoked `rec` as the first message on an authenticated
+    /// channel, and waits a moment for the device's `unpaired.ack`, which ends the notice.
+    async fn say_unpaired(
+        &mut self,
+        channel: Arc<Mutex<Channel>>,
+        rx: mpsc::Receiver<Vec<u8>>,
+        rec: DeviceRec,
+    ) -> anyhow::Result<()> {
+        let link = Link {
+            rx,
+            out: self.out.clone(),
+            _release: None,
+            moved: self.moved.clone(),
+        };
+        let mut io = ChannelIo::new(channel, link, None);
+        let enrollment = rec.added_at;
+        io.send_json(&ServerMessage::Unpaired { enrollment })
+            .await?;
+        // A `hello` may come first; anything else ends the wait.
+        let acked = timeout(UNPAIRED_ACK_WAIT, async {
+            loop {
+                let Ok(Some(text)) = io.recv().await else {
+                    return false;
+                };
+                match serde_json::from_str::<denrei_proto::ClientMessage>(&text) {
+                    Ok(denrei_proto::ClientMessage::UnpairedAck { enrollment: e }) => {
+                        return e == enrollment;
+                    }
+                    Ok(denrei_proto::ClientMessage::Hello(_)) => {}
+                    _ => return false,
+                }
+            }
+        })
+        .await
+        .unwrap_or(false);
+        if acked {
+            lock(&self.ctx.engine).drop_unpair_notice(&rec.id, enrollment);
+        }
+        tracing::info!(
+            device = rec.name,
+            acked,
+            "told a removed device that it was removed"
+        );
+        Ok(())
+    }
+
     /// Answers M1 and checks M3, by the handshake deadline.
     async fn handshake(
         &mut self,
@@ -527,6 +612,11 @@ impl PeerTask {
             t: "paired".into(),
             ok: result.is_ok(),
             host,
+            code: result
+                .as_ref()
+                .err()
+                .and_then(|e| e.downcast_ref::<PairRefusal>())
+                .map(|r| r.code.to_owned()),
             message: result.as_ref().err().map(|e| format!("{e:#}")),
         };
         let enrolled = match result {
@@ -599,8 +689,13 @@ impl PeerTask {
             );
         }
 
+        // Both confirmations within 5 minutes of the request.
+        let deadline = Instant::now() + DECISION_TIMEOUT;
         let words = fingerprint::words(&io.th3()).map(str::to_owned);
-        let (reply, decision) = oneshot::channel();
+        // The device shows the host's name with the words, before its user confirms.
+        let host_name = lock(&self.ctx.engine).host_name().to_owned();
+        io.send_json(&PairHostName::new(&host_name)).await?;
+        let (reply, mut decision) = tokio::sync::watch::channel(None);
         events
             .send(PairEvent::Candidate {
                 name: name.clone(),
@@ -610,12 +705,7 @@ impl PeerTask {
             })
             .await
             .map_err(|_| anyhow::anyhow!("denrei pair is no longer waiting"))?;
-        let ok = tokio::select! {
-            d = timeout(PAIR_DECISION_TIMEOUT, decision) => matches!(d, Ok(Ok(true))),
-            // The device gave up meanwhile.
-            _ = io.closed() => bail!("the device left"),
-        };
-        anyhow::ensure!(ok, "not confirmed at the Mac");
+        wait_for_both(io, &mut decision, events, deadline).await?;
         let mut rec = DeviceRec {
             id: encode_id(&device_id),
             name,
@@ -628,6 +718,22 @@ impl PeerTask {
         };
         // One enrollment at a time, until it is confirmed or taken back.
         let enrolling = self.ctx.pairing.enrolling().await;
+        // Waiting for the turn may have taken a while: a cancel at the Mac, or the deadline,
+        // meanwhile still ends it.
+        if *decision.borrow() != Some(true) || decision.has_changed().is_err() {
+            return Err(PairRefusal {
+                code: CODE_CANCELLED,
+                message: "not confirmed at the Mac",
+            }
+            .into());
+        }
+        if Instant::now() >= deadline {
+            return Err(PairRefusal {
+                code: CODE_EXPIRED,
+                message: "the pairing timed out",
+            }
+            .into());
+        }
         // Not usable for a device connection until the answer is written.
         let staged = self.ctx.pairing.stage(&rec.id);
         // Atomic with the ticket check: a newer `denrei pair` can't slip in between.
@@ -639,7 +745,6 @@ impl PeerTask {
             engine: self.ctx.engine.clone(),
             rec,
             previous,
-            push: req.push,
             confirmed: false,
             _staged: staged,
             _enrolling: enrolling,
@@ -653,8 +758,6 @@ struct Enrolled {
     engine: SharedEngine,
     rec: DeviceRec,
     previous: Option<DeviceRec>,
-    /// The push addresses from the pair request.
-    push: std::collections::BTreeMap<String, serde_json::Value>,
     confirmed: bool,
     _staged: crate::pairing::Staged,
     _enrolling: tokio::sync::OwnedMutexGuard<()>,
@@ -664,10 +767,96 @@ impl Drop for Enrolled {
     fn drop(&mut self) {
         let mut e = lock(&self.engine);
         if self.confirmed {
-            // With the device's current push addresses.
-            e.confirm_enrollment(&self.rec, &self.push, crate::util::now_secs());
+            // The device gives its push addresses over its channels once it has the answer.
+            e.confirm_enrollment(&self.rec, crate::util::now_secs());
         } else {
             e.abandon_enrollment(&self.rec, self.previous.take());
+        }
+    }
+}
+
+/// A pairing that failed for a reason the device is told by its `code`.
+#[derive(Debug)]
+struct PairRefusal {
+    code: &'static str,
+    message: &'static str,
+}
+
+impl std::fmt::Display for PairRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.message)
+    }
+}
+
+impl std::error::Error for PairRefusal {}
+
+/// Waits until both the Mac (`decision`) and the device (a `pair.confirm` on the channel)
+/// have confirmed the words, in either order. Either one's cancel, the device leaving, the
+/// Mac's `denrei pair` going away, or `deadline` ends the attempt first. A Mac that
+/// confirmed may still cancel while the device hasn't.
+async fn wait_for_both(
+    io: &mut ChannelIo,
+    decision: &mut watch::Receiver<Option<bool>>,
+    events: &mpsc::Sender<PairEvent>,
+    deadline: Instant,
+) -> anyhow::Result<()> {
+    let cancelled = || PairRefusal {
+        code: CODE_CANCELLED,
+        message: "not confirmed at the Mac",
+    };
+    let expired = || PairRefusal {
+        code: CODE_EXPIRED,
+        message: "the pairing timed out",
+    };
+    let mut device = false;
+    loop {
+        let mac = *decision.borrow_and_update();
+        match mac {
+            Some(false) => return Err(cancelled().into()),
+            Some(true) if device => {
+                // A confirmation that came with the deadline, or a cancel from the device
+                // already waiting behind its confirmation, ends it all the same.
+                if Instant::now() >= deadline {
+                    return Err(expired().into());
+                }
+                if let Ok(msg) = timeout(Duration::ZERO, io.recv()).await {
+                    let Some(text) = msg? else {
+                        bail!("the device left")
+                    };
+                    return Err(match serde_json::from_str::<PairConfirm>(&text) {
+                        Ok(c) if c.t == "pair.confirm" && !c.ok => PairRefusal {
+                            code: CODE_CANCELLED,
+                            message: "cancelled on the device",
+                        }
+                        .into(),
+                        _ => {
+                            anyhow::anyhow!("the device sent something other than its confirmation")
+                        }
+                    });
+                }
+                return Ok(());
+            }
+            _ => {}
+        }
+        tokio::select! {
+            changed = decision.changed() => {
+                // The waiting `denrei pair` went away: as a cancel at the Mac.
+                if changed.is_err() {
+                    return Err(cancelled().into());
+                }
+            }
+            () = events.closed() => return Err(cancelled().into()),
+            msg = io.recv() => {
+                let Some(text) = msg? else { bail!("the device left") };
+                match serde_json::from_str::<PairConfirm>(&text) {
+                    Ok(c) if c.t == "pair.confirm" && c.ok => device = true,
+                    Ok(c) if c.t == "pair.confirm" => {
+                        return Err(PairRefusal { code: CODE_CANCELLED, message: "cancelled on the device" }.into());
+                    }
+                    _ => bail!("the device sent something other than its confirmation"),
+                }
+            }
+            () = tokio::time::sleep_until(deadline) => return Err(expired().into()),
         }
     }
 }
@@ -1197,12 +1386,6 @@ impl ChannelIo {
         }
         Ok(Step::Progress)
     }
-
-    /// Resolves when the peer is gone, or sends something that isn't valid. Used while no
-    /// message is expected; acknowledgements keep flowing meanwhile.
-    async fn closed(&mut self) {
-        while let Ok(Step::Progress) = self.step().await {}
-    }
 }
 
 impl ClientIo for ChannelIo {
@@ -1238,7 +1421,11 @@ impl ClientIo for ChannelIo {
         match self.send_json(msg).await {
             Err(e) if e.is::<TooLarge>() => match msg {
                 // Without it the device can't go on: end the channel, and say why here.
-                ServerMessage::Welcome(_) | ServerMessage::CaughtUp | ServerMessage::Host(_) => {
+                ServerMessage::Welcome(_)
+                | ServerMessage::CaughtUp
+                | ServerMessage::Host(_)
+                | ServerMessage::UnpairedAck { .. }
+                | ServerMessage::Unpaired { .. } => {
                     bail!("a message the device needs is too large for one record")
                 }
                 ServerMessage::Result(r) => {
@@ -1345,7 +1532,14 @@ pub(crate) mod tests {
                 .expect("a frame in time")?
             {
                 Out::Frame(f) => Some(f),
-                Out::Commit { frame, .. } => Some(frame),
+                // Written in full, as a path would.
+                Out::Commit {
+                    frame, then, done, ..
+                } => {
+                    then();
+                    let _ = done.send(());
+                    Some(frame)
+                }
             }
         }
     }
@@ -2158,5 +2352,335 @@ pub(crate) mod tests {
         ));
         assert!(!pairing.is_claimed(&ticket));
         assert!(pairing.open_ticket().is_none());
+    }
+    // ------------------------------------------------------------ pairing on a connection
+
+    /// A device that asked to pair and got the host's name, with the Mac's side.
+    struct Pairer {
+        phone: Phone,
+        events: mpsc::Receiver<PairEvent>,
+        mac: watch::Sender<Option<bool>>,
+    }
+
+    impl Pairer {
+        async fn start(ctx: &Arc<LinkCtx>, name: &str) -> Self {
+            let (ticket, mut events) = ctx.pairing.open();
+            let d = Device::new(name);
+            let mut conn = Conn::open(ctx);
+            let (hs, m1) = DeviceHandshake::start(
+                Mode::Pairing,
+                *ctx.keys.sign.verifying_key(),
+                id_of(d.sign.verifying_key()),
+                Ephemeral::random(&mut OsRng),
+            );
+            conn.send(m1).await;
+            let m2 = conn.frame().await.unwrap();
+            let (m3, channel) = hs.finish(&m2, DeviceAuth::Ticket(&ticket)).unwrap();
+            conn.send(m3).await;
+            let request = crate::pairing::PairRequest {
+                t: "pair".into(),
+                name: name.into(),
+                model: "iPhone".into(),
+                sign_key: b64(&d.rec.sign_key),
+                box_key: b64(&d.rec.box_key),
+                proof: b64(&denrei_proto::handshake::pairing_proof(
+                    &d.sign,
+                    &channel.th3,
+                )),
+            };
+            let mut phone = Phone { d, channel, conn };
+            phone.send(&serde_json::to_value(&request).unwrap()).await;
+            let host = phone.message().await;
+            assert_eq!(host["t"], "pair.host");
+            assert_eq!(host["name"], lock(&ctx.engine).host_name());
+            let Some(PairEvent::Candidate { reply, .. }) =
+                timeout(WAIT, events.recv()).await.unwrap()
+            else {
+                panic!("no candidate")
+            };
+            Self {
+                phone,
+                events,
+                mac: reply,
+            }
+        }
+
+        async fn confirm(&mut self, ok: bool) {
+            let c = serde_json::to_value(crate::pairing::PairConfirm::new(ok)).unwrap();
+            self.phone.send(&c).await;
+        }
+
+        /// The `paired` answer and how `denrei pair` heard it ended.
+        async fn outcome(&mut self) -> (Option<Value>, bool, String) {
+            let answer = self.phone.try_message().await;
+            let Some(PairEvent::Done { ok, message }) =
+                timeout(WAIT, self.events.recv()).await.unwrap()
+            else {
+                panic!("not done")
+            };
+            (answer, ok, message)
+        }
+
+        fn added(&self, fx: &Fixture) -> bool {
+            lock(&fx.engine)
+                .active_device(&self.phone.d.rec.id)
+                .is_some()
+        }
+    }
+
+    async fn settle() {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    #[tokio::test]
+    async fn a_pairing_needs_both_confirmations_in_either_order() {
+        let fx = Fixture::new().await;
+        let ctx = ctx(&fx);
+        for mac_first in [true, false] {
+            let mut p = Pairer::start(&ctx, &format!("phone {mac_first}")).await;
+            if mac_first {
+                p.mac.send(Some(true)).unwrap();
+            } else {
+                p.confirm(true).await;
+            }
+            settle().await;
+            assert!(!p.added(&fx), "one confirmation isn't enough");
+            assert!(p.events.try_recv().is_err(), "still waiting");
+            if mac_first {
+                p.confirm(true).await;
+            } else {
+                p.mac.send(Some(true)).unwrap();
+            }
+            let (answer, ok, _) = p.outcome().await;
+            let answer = answer.unwrap();
+            assert_eq!(answer["t"], "paired");
+            assert_eq!(answer["ok"], true, "{answer}");
+            assert!(ok);
+            assert!(p.added(&fx));
+            // The device's addresses come only after `paired`, on a channel or by push.
+            let now = crate::util::now_secs();
+            assert_eq!(
+                lock(&fx.engine).device_address(&p.phone.d.rec.id, "ios", now),
+                None
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cancel_on_either_side_ends_the_pairing_on_both() {
+        let fx = Fixture::new().await;
+        let ctx = ctx(&fx);
+        // The Mac cancels after the device confirmed.
+        let mut p = Pairer::start(&ctx, "new phone").await;
+        p.confirm(true).await;
+        p.mac.send(Some(false)).unwrap();
+        let (answer, ok, message) = p.outcome().await;
+        let answer = answer.unwrap();
+        assert_eq!(answer["ok"], false);
+        assert_eq!(answer["code"], "cancelled");
+        assert!(!ok);
+        assert_eq!(message, "not confirmed at the Mac");
+        assert!(!p.added(&fx));
+
+        // The Mac confirms, then takes it back before the device answers.
+        let mut p = Pairer::start(&ctx, "new phone").await;
+        p.mac.send(Some(true)).unwrap();
+        settle().await;
+        p.mac.send(Some(false)).unwrap();
+        let (answer, ok, _) = p.outcome().await;
+        assert_eq!(answer.unwrap()["code"], "cancelled");
+        assert!(!ok);
+        assert!(!p.added(&fx));
+
+        // The device cancels after the Mac confirmed.
+        let mut p = Pairer::start(&ctx, "new phone").await;
+        p.mac.send(Some(true)).unwrap();
+        p.confirm(false).await;
+        let (answer, ok, message) = p.outcome().await;
+        assert_eq!(answer.unwrap()["code"], "cancelled");
+        assert!(!ok);
+        assert_eq!(message, "cancelled on the device");
+        assert!(!p.added(&fx));
+
+        // `denrei pair` goes away (the Mac's window closed).
+        let mut p = Pairer::start(&ctx, "new phone").await;
+        p.confirm(true).await;
+        drop(p.mac);
+        let answer = p.phone.try_message().await.unwrap();
+        assert_eq!(answer["code"], "cancelled");
+        assert!(!lock(&fx.engine).active_device(&p.phone.d.rec.id).is_some());
+    }
+
+    #[tokio::test]
+    async fn the_device_leaving_ends_the_pairing() {
+        let fx = Fixture::new().await;
+        let ctx = ctx(&fx);
+        let mut p = Pairer::start(&ctx, "new phone").await;
+        p.mac.send(Some(true)).unwrap();
+        let id = p.phone.d.rec.id.clone();
+        drop(p.phone);
+        let Some(PairEvent::Done { ok, message }) = timeout(WAIT, p.events.recv()).await.unwrap()
+        else {
+            panic!("not done")
+        };
+        assert!(!ok);
+        assert_eq!(message, "the device left");
+        assert!(lock(&fx.engine).active_device(&id).is_none());
+        // Anything but a confirmation ends it too.
+        let mut p = Pairer::start(&ctx, "new phone").await;
+        p.phone
+            .send(&json!({"t": "hello", "app": {"version": "0"}, "clock": 0}))
+            .await;
+        let (answer, ok, _) = p.outcome().await;
+        assert_eq!(answer.unwrap()["ok"], false);
+        assert!(!ok);
+        assert!(!p.added(&fx));
+    }
+
+    #[tokio::test]
+    async fn a_pairing_left_unconfirmed_expires() {
+        let fx = Fixture::new().await;
+        let ctx = ctx(&fx);
+        let mut p = Pairer::start(&ctx, "new phone").await;
+        p.confirm(true).await;
+        settle().await;
+        tokio::time::pause();
+        tokio::time::advance(crate::pairing::DECISION_TIMEOUT).await;
+        tokio::time::resume();
+        let (answer, ok, message) = p.outcome().await;
+        assert_eq!(answer.unwrap()["code"], "expired");
+        assert!(!ok);
+        assert_eq!(message, "the pairing timed out");
+        assert!(!p.added(&fx));
+    }
+    // ------------------------------------------------------------ unpairing on a channel
+
+    #[tokio::test]
+    async fn a_device_unpairing_itself_on_its_channel_is_revoked_and_acknowledged() {
+        let fx = Fixture::new().await;
+        let ctx = ctx(&fx);
+        let mut phone = Phone::connect(&ctx, fx.pair("phone")).await;
+        phone.send(&json!({"t": "unpaired"})).await;
+        let ack = loop {
+            let m = phone.message().await;
+            if m["t"] != "caught_up" && m["t"] != "event" {
+                break m;
+            }
+        };
+        assert_eq!(ack["t"], "unpaired.ack");
+        assert_eq!(ack["enrollment"], json!(phone.d.rec.added_at));
+        assert!(lock(&fx.engine).device_revoked(&phone.d.rec.id));
+        // Nothing is pushed to tell it again: it asked.
+        assert!(lock(&fx.engine).unpair_notices().is_empty());
+    }
+
+    /// The device's side of a handshake that ends in the host's `unpaired`.
+    async fn removed(ctx: &Arc<LinkCtx>, d: &Device) -> (Conn, Channel, Option<Value>) {
+        let mut conn = Conn::open(ctx);
+        let (hs, m1) = DeviceHandshake::start(
+            Mode::Device,
+            *ctx.keys.sign.verifying_key(),
+            id_of(d.sign.verifying_key()),
+            Ephemeral::random(&mut OsRng),
+        );
+        conn.send(m1).await;
+        let m2 = conn.frame().await.unwrap();
+        let (m3, mut channel) = hs.finish(&m2, DeviceAuth::Key(&d.sign)).unwrap();
+        conn.send(m3).await;
+        let mut first = None;
+        while let Some(f) = conn.frame().await {
+            if let Some(pt) = channel.open(&f).unwrap()
+                && !pt.is_empty()
+            {
+                first = Some(serde_json::from_slice(&pt).unwrap());
+                break;
+            }
+        }
+        (conn, channel, first)
+    }
+
+    #[tokio::test]
+    async fn a_device_removed_at_the_mac_is_told_on_its_next_channel() {
+        let fx = Fixture::new().await.bound().await;
+        let ctx = ctx(&fx);
+        let d = fx.pair("phone");
+        fx.give_address(&d, 1);
+        lock(&fx.engine).revoke_device("phone").unwrap();
+        assert_eq!(lock(&fx.engine).unpair_notices().len(), 1);
+
+        // Unacknowledged: the notice stays.
+        let (conn, _, first) = removed(&ctx, &d).await;
+        let first = first.unwrap();
+        assert_eq!(first["t"], "unpaired");
+        assert_eq!(first["enrollment"], json!(d.rec.added_at));
+        drop(conn);
+        settle().await;
+        assert_eq!(lock(&fx.engine).unpair_notices().len(), 1);
+
+        // Acknowledged for another enrollment: still kept.
+        let (conn, mut channel, _) = removed(&ctx, &d).await;
+        let wrong = json!({"t": "unpaired.ack", "enrollment": d.rec.added_at + 1});
+        conn.send(channel.seal(&serde_json::to_vec(&wrong).unwrap()).unwrap())
+            .await;
+        settle().await;
+        assert_eq!(lock(&fx.engine).unpair_notices().len(), 1);
+
+        // Acknowledged: no pushes tell it any more.
+        let (conn, mut channel, _) = removed(&ctx, &d).await;
+        let ack = json!({"t": "unpaired.ack", "enrollment": d.rec.added_at});
+        conn.send(channel.seal(&serde_json::to_vec(&ack).unwrap()).unwrap())
+            .await;
+        until("the notice to go", || {
+            lock(&fx.engine).unpair_notices().is_empty()
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_device_revoked_during_its_handshake_is_told_on_that_channel() {
+        let fx = Fixture::new().await;
+        let ctx = ctx(&fx);
+        let d = fx.pair("phone");
+        let mut conn = Conn::open(&ctx);
+        let (hs, m1) = DeviceHandshake::start(
+            Mode::Device,
+            *ctx.keys.sign.verifying_key(),
+            id_of(d.sign.verifying_key()),
+            Ephemeral::random(&mut OsRng),
+        );
+        conn.send(m1).await;
+        let m2 = conn.frame().await.unwrap();
+        lock(&fx.engine).revoke_device("phone").unwrap();
+        let (m3, mut channel) = hs.finish(&m2, DeviceAuth::Key(&d.sign)).unwrap();
+        conn.send(m3).await;
+        let mut first = None;
+        while let Some(f) = conn.frame().await {
+            if let Some(pt) = channel.open(&f).unwrap()
+                && !pt.is_empty()
+            {
+                first = Some(serde_json::from_slice::<Value>(&pt).unwrap());
+                break;
+            }
+        }
+        let first = first.expect("an authenticated message");
+        assert_eq!(first["t"], "unpaired");
+        assert_eq!(first["enrollment"], json!(d.rec.added_at));
+    }
+
+    #[tokio::test]
+    async fn a_device_never_paired_gets_only_the_cleartext_refusal() {
+        let fx = Fixture::new().await;
+        let ctx = ctx(&fx);
+        let d = Device::new("stranger");
+        let mut conn = Conn::open(&ctx);
+        let (_, m1) = DeviceHandshake::start(
+            Mode::Device,
+            *ctx.keys.sign.verifying_key(),
+            id_of(d.sign.verifying_key()),
+            Ephemeral::random(&mut OsRng),
+        );
+        conn.send(m1).await;
+        let answer = conn.frame().await.unwrap();
+        assert_eq!(answer[0], denrei_proto::handshake::MSG_ABORT);
     }
 }

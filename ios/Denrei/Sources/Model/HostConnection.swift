@@ -139,6 +139,18 @@ final class HostConnection: Identifiable {
     private var launchedSessions: [String: String] = [:]
     /// The host acknowledged this device's addresses (the result of `push.addresses`).
     var addressesAcked: (([(slot: String, gen: UInt64)]) -> Void)?
+    /// The Mac removed this device, and said so (its `unpaired` on the channel, or an
+    /// `rtc.reject` `revoked` sealed with its key): the host goes from the list. Not called
+    /// for a cleartext refusal, which anyone on the network could send. True when it came on
+    /// the channel, which acknowledged it already.
+    var removedByHost: ((Bool) -> Void)?
+    /// The last try was refused in cleartext ("this device is not paired", say): shown, never
+    /// acted on, with a way to forget the Mac here.
+    private(set) var refused = false
+    /// Waits for the Mac's `unpaired.ack` to this device's `unpaired` on the channel.
+    private var unpairWaiter: (attempt: Int, waiter: CheckedContinuation<Bool, Never>)?
+    private var unpairAttempts = 0
+    private var unpairTimer: Task<Void, Never>?
     /// The internet path, when the build has a gateway.
     var internet: InternetPath?
     /// The device outbox: its commands for this host go out after `caught_up`, and leave it
@@ -442,6 +454,17 @@ final class HostConnection: Identifiable {
                 try await connectOnce(generation, online: &wasOnline, offered: offered)
             } catch let error as ConnectionError {
                 guard current(generation) else { break }
+                if case .unpaired(let enrollment) = error, removedHere(as: enrollment) {
+                    Log.shared.add("host \(id.prefix(6)): the Mac removed this device")
+                    session = nil
+                    path = nil
+                    failPending(error)
+                    state = .failed(error.userText)
+                    wanted = false
+                    removedByHost?(enrollment != nil)
+                    break
+                }
+                refused = error.refusal != nil
                 retryAfter = error.retryAfter
                 session = nil
                 path = nil
@@ -757,6 +780,7 @@ final class HostConnection: Identifiable {
         switch message {
         case .welcome(let w):
             state = .online
+            refused = false
             replaying = true
             hostName = w.host.name
             var (push, changed) = applyHostDetails(discoveryKey: w.host.discoveryKey, push: w.host.push)
@@ -908,10 +932,56 @@ final class HostConnection: Identifiable {
                 // a Live Activity's goes to it.
                 if lateResult?(r) != true { settled(id, r) }
             }
+        case .unpairedAck(let enrollment):
+            // The Mac took this device's `unpaired`, for the enrollment held (or the one it
+            // has, if this device never learned it).
+            guard let enrollment, host.enrollment == nil || enrollment == host.enrollment else { return }
+            unpaired(true)
         case .unknown:
             break
         }
     }
+
+    // MARK: Unpairing
+
+    /// Whether an `unpaired` for `enrollment` removes this device's pairing with the host: the
+    /// enrollment it holds, or any when it holds none (from a channel just authenticated, or
+    /// an `rtc.reject`, which names none).
+    private func removedHere(as enrollment: Int64?) -> Bool {
+        guard let enrollment, let held = host.enrollment else { return true }
+        return enrollment == held
+    }
+
+    /// Tells the Mac on the open channel that this device unpaired itself, and waits up to
+    /// `unpairWait` (sending included) for its `unpaired.ack`. False when there is no
+    /// channel, or no answer in time.
+    func sendUnpaired() async -> Bool {
+        guard let session, state == .online, unpairWaiter == nil else { return false }
+        unpairAttempts += 1
+        let attempt = unpairAttempts
+        return await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
+            unpairWaiter = (attempt, c)
+            let sending = Task { try? await session.send(json: Data(#"{"t":"unpaired"}"#.utf8)) }
+            unpairTimer = Task { [weak self] in
+                try? await Task.sleep(for: Self.unpairWait)
+                // Not sent by now: it doesn't go out after all.
+                sending.cancel()
+                self?.unpaired(false, attempt: attempt)
+            }
+        }
+    }
+
+    /// Ends the wait for `unpaired.ack` (of `attempt`, or whichever is under way).
+    private func unpaired(_ acked: Bool, attempt: Int? = nil) {
+        guard let (current, waiter) = unpairWaiter, attempt == nil || attempt == current else { return }
+        unpairWaiter = nil
+        unpairTimer?.cancel()
+        unpairTimer = nil
+        waiter.resume(returning: acked)
+    }
+
+    /// How long the Mac has to answer `unpaired` on the channel.
+    static let unpairWait: Duration = .seconds(5)
 
     // MARK: Push addresses
 
@@ -1493,6 +1563,7 @@ final class HostConnection: Identifiable {
     }
 
     private func failPending(_ error: any Error) {
+        unpaired(false)
         // A send still waiting for room doesn't go out after its caller was told it failed.
         for (_, send) in sends { send.task.cancel() }
         sends.removeAll()

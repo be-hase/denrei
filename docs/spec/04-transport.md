@@ -256,7 +256,7 @@ The offer and the answer are sealed messages ([06-security](06-security.md#seale
 
 #### Offer limits
 
-- The daemon ignores offers that are expired, already seen, or from a device that isn't paired.
+- The daemon ignores offers that are expired, already seen, or from a device that isn't paired. One from a device revoked at the Mac has the daemon push its `unpaired` again ([05-protocol](05-protocol.md#sealed-one-shot-messages)).
 - The daemon answers at most 4 offers per device per minute. A repeated offer counts against this limit; offers beyond it are dropped without an answer.
 - The daemon keeps at most 8 attempts open at once, in both modes, open channels included. An offer beyond that gets `rtc.reject` with `busy`.
 - The device keeps at most 8 attempts waiting for an answer. An attempt leaves that count when its answer arrives or it closes.
@@ -280,7 +280,7 @@ Each side keys an attempt by the authenticated peer, the mode and the attempt id
 - In pairing mode, the pairing handshake must use the `pair.offer`'s keys.
 - A device-mode attempt may carry `r1` instead, to resume a channel of the offer's device in that same enrollment ([06-security](06-security.md#channel-resumption)). A pairing attempt can't.
 
-**Revocation.** Revoking a device closes its open and pending attempts. A pending one (its channel not open yet) gets `rtc.reject` with `revoked`. It goes to the address the attempt's answer reached, or, if no answer was delivered, to the device's address when the offer arrived. The revocation drops the device's addresses, so this is the last push the device gets.
+**Revocation.** Revoking a device closes its open and pending attempts. A pending one (its channel not open yet) gets `rtc.reject` with `revoked`. It goes to the address the attempt's answer reached, or, if no answer was delivered, to the device's address when the offer arrived. The revocation drops the device's addresses, so apart from the `unpaired` pushes that tell it it was removed ([06-security](06-security.md#unpairing)), this is the last push the device gets.
 
 **Finished attempts.** Attempt ids that are done (opened, failed or closed) are kept until their expiry, and messages for them are dropped.
 
@@ -292,7 +292,7 @@ Each side keys an attempt by the authenticated peer, the mode and the attempt id
 **The winner** is the first channel to finish its handshake, on either path ([Choosing a path](#choosing-a-path)). Once one does, the device closes its other attempts to that host. Opening a data channel alone decides nothing. A resumption is decided by the host's `r4`.
 
 **Pairing** shares one ticket between the paths, and only the daemon knows which path's `m3` consumed it: the other path's handshake then fails at the daemon.
-- So in pairing mode the device keeps its other attempts until the daemon's first authenticated record arrives on the finished channel. That record is the acknowledgement of `pair` (the daemon sends it within about 1 s, and the device waits up to 5 s for it) or `paired`. It proves the daemon awarded the ticket to that path.
+- So in pairing mode the device keeps its other attempts until the daemon's first message arrives on the finished channel: `pair.host`, which the daemon sends within about 1 s of `pair` (the device waits up to 5 s for it) ([05-protocol](05-protocol.md#pairing-messages)). It proves the daemon awarded the ticket to that path.
 - In device mode nothing is shared, and the end of the handshake decides.
 
 #### Deadlines
@@ -543,7 +543,7 @@ When the app comes to the foreground or needs to reconnect:
 
 1. It browses for the host's tags. If a service with one of them is found within 1 s, it connects locally.
 2. Otherwise, or as soon as a local candidate fails, it starts an internet attempt, and keeps browsing. The internet path is used only when the device holds a usable push address for the host and its own enrollment with the host ([05-protocol](05-protocol.md#sealed-one-shot-messages)). If the host appears locally meanwhile, the device also connects locally. Both paths stay eligible until one finishes its handshake: a local candidate appearing doesn't cancel the internet attempt, and neither does a data channel opening.
-3. The first channel to finish its handshake is used, and the other path's attempts are closed. During pairing, the device waits for the daemon's first authenticated record on that channel before it closes the other path ([Signaling](#signaling)).
+3. The first channel to finish its handshake is used, and the other path's attempts are closed. During pairing, the device waits for the daemon's first message on that channel (`pair.host`) before it closes the other path ([Signaling](#signaling)).
 
 A network change or a broken connection starts over at step 1, resuming the channel on whichever path connects first ([Connection lifecycle](#connection-lifecycle-device)).
 
@@ -671,8 +671,8 @@ The address travels as `{"body": "<base64url of the JSON text>", "sig": "<base64
   - The app's Settings warn when Background App Refresh is off ([07-ios-app](07-ios-app.md#settings)). `denrei status` on the Mac names each paired device whose address has expired, expires within 5 days or was marked unusable (a `410`, or a pairing that didn't renew it), with no newer one.
   - The Notification Service Extension doesn't renew. It can't wake the app, and issuing addresses there would need the app's registration (with its generation counter, in the app's own container) and the device signing key in a second process at the same time as the app, which could hand out a generation twice. Alerts (`alert` pushes) therefore don't renew; quiet sealed pushes from the host (`host.address`) do.
 - **Forget.** Forgetting a host on the device stops renewal for it at once.
-  - The app drops its records of the addresses it issued to that host, and issues and sends nothing more to it, also from a run already under way (a request already handed to the gateway may still arrive).
-  - The forgotten Mac keeps the last address it received until that expires: at most 30 days later once a 30-day address has replaced any longer one an earlier version issued. A Mac forgotten before that replacement reached it keeps the older address until its own expiry (up to 400 days).
+  - The app drops its records of the addresses it issued to that host, and issues and sends nothing more to it but its `unpaired`, also from a run already under way (a request already handed to the gateway may still arrive). A Mac that takes the `unpaired` revokes the device, which drops the addresses ([06-security](06-security.md#unpairing)).
+  - A forgotten Mac that never takes the `unpaired` keeps the last address it received until that expires: at most 30 days later once a 30-day address has replaced any longer one an earlier version issued. A Mac forgotten before that replacement reached it keeps the older address until its own expiry (up to 400 days).
   - Revoking the device on the Mac stops the Mac's pushes to it at once, whatever address it holds ([06-security](06-security.md#revocation)).
 - **Delivery.** The owner sends the address over a channel (`welcome` for the host, `push.addresses` for the device) or, without a channel, as a quiet sealed push (`host.address`, `push.addresses`).
 - **Acknowledgement.** The receiver acknowledges each new address with the slot and `gen`:

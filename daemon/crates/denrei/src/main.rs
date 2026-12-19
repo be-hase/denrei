@@ -406,6 +406,10 @@ fn pair(paths: &Paths) -> anyhow::Result<ExitCode> {
                 let ok = matches!(answer.trim(), "y" | "Y" | "yes");
                 // A late answer may find the pairing already over: its reply still comes.
                 let _ = send(&mut w, &LocalRequest::PairConfirm { ok });
+                if ok {
+                    // The device is added once its user has confirmed too.
+                    println!("Waiting for the device to confirm… (Ctrl-C cancels)");
+                }
             }
             Input::Reply(reply) => match reply? {
                 LocalReply::PairTicket { link, expires_in } => {

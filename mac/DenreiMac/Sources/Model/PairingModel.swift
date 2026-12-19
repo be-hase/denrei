@@ -11,8 +11,10 @@ import Observation
         case waiting(link: String, expires: Date)
         /// A device to confirm.
         case compare(link: String, name: String, model: String, words: [String])
-        /// The answer went to the daemon; its outcome follows.
-        case answered(confirmed: Bool)
+        /// Confirmed here; the device has yet to confirm, and this Mac may still cancel.
+        case confirmed(name: String, model: String)
+        /// The cancel went to the daemon; its outcome follows.
+        case cancelling
         case done(ok: Bool, message: String)
         case failed(String)
     }
@@ -29,7 +31,7 @@ import Observation
 
     var isRunning: Bool {
         switch step {
-        case .connecting, .waiting, .compare, .answered: true
+        case .connecting, .waiting, .compare, .confirmed, .cancelling: true
         default: false
         }
     }
@@ -78,9 +80,38 @@ import Observation
         case .ticket(let link, let expiresIn):
             step = .waiting(link: link, expires: .now.addingTimeInterval(TimeInterval(expiresIn)))
         case .candidate(let name, let model, let words):
+            candidate = model
             step = .compare(link: link ?? "", name: name, model: model, words: words)
         case .done(let ok, let message):
-            step = .done(ok: ok, message: DaemonText.shown(message))
+            step = .done(ok: ok, message: Self.shown(message, model: candidate))
+        }
+    }
+
+    /// The model of the device being paired, as it gave it ("iPhone18,1").
+    private var candidate = ""
+
+    /// What kind of device a model names, for the words that wait for it.
+    enum DeviceKind {
+        case iPhone, iPad, other
+
+        init(model: String) {
+            if model.hasPrefix("iPhone") {
+                self = .iPhone
+            } else if model.hasPrefix("iPad") {
+                self = .iPad
+            } else {
+                self = .other
+            }
+        }
+    }
+
+    /// How the pairing ended, naming the kind of device where the daemon says "the device".
+    static func shown(_ message: String, model: String) -> String {
+        guard message == "cancelled on the device" else { return DaemonText.shown(message) }
+        switch DeviceKind(model: model) {
+        case .iPhone: return String(localized: "Cancelled on the iPhone.")
+        case .iPad: return String(localized: "Cancelled on the iPad.")
+        case .other: return String(localized: "Cancelled on the device.")
         }
     }
 
@@ -91,11 +122,20 @@ import Observation
         }
     }
 
-    /// The user's answer after comparing the words.
+    /// The user's answer after comparing the words. A confirmation waits for the device's,
+    /// and may still be taken back by a cancel until then.
     func answer(_ confirmed: Bool) {
-        guard case .compare = step, let session else { return }
-        session.confirm(confirmed)
-        step = .answered(confirmed: confirmed)
+        guard let session else { return }
+        switch step {
+        case .compare(_, let name, let model, _):
+            session.confirm(confirmed)
+            step = confirmed ? .confirmed(name: name, model: model) : .cancelling
+        case .confirmed where !confirmed:
+            session.confirm(false)
+            step = .cancelling
+        default:
+            return
+        }
     }
 
     /// Ends the pairing; the daemon drops the ticket.

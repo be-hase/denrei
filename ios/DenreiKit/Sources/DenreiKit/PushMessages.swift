@@ -134,6 +134,11 @@ public enum Signal: Sendable, Equatable {
     case rtcAnswer(attempt: Data, ice: Ice)
     /// `rtc.reject`: the host turned the attempt down (`busy`, `revoked`, `pairing_closed`).
     case rtcReject(attempt: Data, code: String)
+    /// `unpaired`: the host removed this device, as of `enrollment` (the device acts on it
+    /// only if that is the enrollment it holds).
+    case unpaired(enrollment: Int64)
+    /// `unpaired.ack`: the host took this device's `unpaired` for `enrollment`.
+    case unpairedAck(enrollment: Int64)
     /// A message this version doesn't act on.
     case other(String)
 
@@ -167,6 +172,12 @@ public enum Signal: Sendable, Equatable {
             guard let attempt = message.attempt, let code = message.code, Signal.rejectCodes.contains(code)
             else { return nil }
             return .rtcReject(attempt: attempt, code: code)
+        case "unpaired":
+            guard let enrollment = message.enrollment else { return nil }
+            return .unpaired(enrollment: enrollment)
+        case "unpaired.ack":
+            guard let enrollment = message.enrollment else { return nil }
+            return .unpairedAck(enrollment: enrollment)
         default:
             return .other(message.t)
         }
@@ -185,9 +196,10 @@ public enum Signal: Sendable, Equatable {
         let attempt: Data?
         let ice: JSONValue?
         let code: String?
+        let enrollment: Int64?
 
         enum CodingKeys: String, CodingKey {
-            case t, id, expires, push, slot, gen, attempt, ice, code
+            case t, id, expires, push, slot, gen, attempt, ice, code, enrollment
             case discoveryKey = "discovery_key"
             case discoveryEpoch = "discovery_epoch"
         }
@@ -206,6 +218,7 @@ public enum Signal: Sendable, Equatable {
                 .flatMap { try? Base64URL.decode($0) }.flatMap { $0.count == 16 ? $0 : nil }
             ice = try? c.decodeIfPresent(JSONValue.self, forKey: .ice)
             code = try? c.decodeIfPresent(String.self, forKey: .code)
+            enrollment = try? c.decodeIfPresent(Int64.self, forKey: .enrollment)
         }
     }
 }
@@ -223,6 +236,18 @@ public enum SignalMessage {
     /// `address.ack`: acknowledges the host's address in `slot` (`mac`).
     public static func addressAck(slot: String, gen: UInt64, now: UInt64 = unixNow()) -> Data {
         message("address.ack", now: now, [("slot", .string(slot)), ("gen", .uint(gen))])
+    }
+
+    /// `unpaired`: this device unpaired itself from the host. `reply` is its address for the
+    /// host, where the `unpaired.ack` goes. `SealedPush.toHost` adds the enrollment.
+    public static func unpaired(reply: Signed?, now: UInt64 = unixNow()) -> Data {
+        message("unpaired", now: now, reply.map { [("reply", $0.json)] } ?? [])
+    }
+
+    /// `unpaired.ack`: the device took the host's `unpaired`. `SealedPush.toHost` adds the
+    /// enrollment.
+    public static func unpairedAck(now: UInt64 = unixNow()) -> Data {
+        message("unpaired.ack", now: now, [])
     }
 
     private static func message(_ t: String, now: UInt64, _ fields: [(String, JSONText)]) -> Data {

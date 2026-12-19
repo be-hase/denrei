@@ -52,6 +52,8 @@ final class FakeHosts: PushHosts {
     let hostBox = P256.KeyAgreement.PrivateKey()
     var hosts: [HostConnection] = []
     var saved = 0
+    /// The hosts the Mac removed this device from, by id.
+    var removed: [String] = []
     /// Whether storing the host succeeds.
     var storing = true
 
@@ -69,6 +71,12 @@ final class FakeHosts: PushHosts {
 
     var connection: HostConnection { hosts[0] }
     func host(_ id: String) -> HostConnection? { hosts.first { $0.id == id } }
+    var saves = true
+    func removedByHost(_ connection: HostConnection) -> Bool {
+        removed.append(connection.id)
+        hosts.removeAll { $0 === connection }
+        return saves
+    }
     func deviceKeys() throws -> DeviceKeys { device.deviceKeys }
     func boxKey() throws -> P256.KeyAgreement.PrivateKey? { device.box }
     let internetAnswers: InternetAnswers? = InternetAnswers()
@@ -534,7 +542,7 @@ struct PushServiceTests {
         #expect(fake.paths.count == before + 1)
         #expect(try hosts.opened(fake.sent.withLock { $0.last! })["t"] == .string("address.ack"))
         #expect(service.registration.issued.isEmpty && service.registration.generation == 0)
-        #expect(service.pairingAddresses(hostKey: hosts.hostKey.publicKey, keys: hosts.device.deviceKeys).isEmpty)
+        #expect(service.pairingReply(hostKey: hosts.hostKey.publicKey, keys: hosts.device.deviceKeys) == nil)
         #expect(service.registration.generation == 0)
     }
 
@@ -849,7 +857,7 @@ nonisolated final class LoopbackDaemon: Sendable {
     init(
         hostKey: P256.Signing.PrivateKey, device: P256.Signing.PublicKey, welcome: Data, answering: Bool = false,
         replay: [Data] = [], afterCaughtUp: [Data] = [], barePrefs: Int = 0, ahead: Ahead? = nil,
-        answer: Answer? = nil
+        answer: Answer? = nil, unpaired: Int64? = nil
     ) async throws {
         self.welcome = welcome
         channels.barePrefs.withLock { $0 = barePrefs }
@@ -863,7 +871,8 @@ nonisolated final class LoopbackDaemon: Sendable {
             Task {
                 await Self.serve(
                     accepted, hostKey: hostKey, device: device, welcome: welcome, answering: answering,
-                    replay: replay, afterCaughtUp: afterCaughtUp, ahead: ahead, answer: answer, channels: channels)
+                    replay: replay, afterCaughtUp: afterCaughtUp, ahead: ahead, answer: answer, unpaired: unpaired,
+                    channels: channels)
             }
         }
         listener.stateUpdateHandler = { state in
@@ -885,7 +894,8 @@ nonisolated final class LoopbackDaemon: Sendable {
 
     private static func serve(
         _ accepted: Accepted, hostKey: P256.Signing.PrivateKey, device: P256.Signing.PublicKey, welcome: Data,
-        answering: Bool, replay: [Data], afterCaughtUp: [Data], ahead: Ahead?, answer: Answer?, channels: Channels
+        answering: Bool, replay: [Data], afterCaughtUp: [Data], ahead: Ahead?, answer: Answer?, unpaired: Int64?,
+        channels: Channels
     ) async {
         let nw = accepted.nw
         nw.start(queue: DispatchQueue(label: "denrei.test.daemon.connection"))
@@ -903,6 +913,17 @@ nonisolated final class LoopbackDaemon: Sendable {
                       let message = try? JSONDecoder().decode([String: JSONValue].self, from: plain)
                 else { continue }
                 channels.withLock { $0[index].messages.append(message) }
+                // A revoked device's channel: `unpaired` in place of welcome, and nothing more.
+                if message["t"] == .string("hello"), let unpaired {
+                    send(nw, try channel.seal(Data(#"{"t":"unpaired","enrollment":\#(unpaired)}"#.utf8)))
+                    continue
+                }
+                // The device unpaired itself: acknowledged, and the channel ends.
+                if message["t"] == .string("unpaired") {
+                    send(nw, try channel.seal(Data(#"{"t":"unpaired.ack","enrollment":1765600000000}"#.utf8)))
+                    try? await Task.sleep(for: .milliseconds(50))
+                    return
+                }
                 if message["t"] == .string("hello") {
                     send(nw, try channel.seal(welcome))
                     if answering {

@@ -68,6 +68,7 @@ commands:
   /discard <id>       discard an uploaded image not sent yet
   /image <id> <file>  save an image (an attachment or one the agent read) to a file
   /vocab              words of the selected session's project, for speech recognition
+  /unpaired           unpair this device from the host; the Mac forgets it
   /help, /quit
 as a paired device (--device), what the app does with pushes and Live Activities:
   /prefs <json>       set the notification preferences (push.prefs)
@@ -432,6 +433,15 @@ async fn hello(conn: &mut Conn, history: i64) -> anyhow::Result<denrei_proto::We
         .context("the daemon closed the connection")?;
     match serde_json::from_str::<ServerMessage>(&line)? {
         ServerMessage::Welcome(w) => Ok(w),
+        // Removed at the Mac: acknowledged, and nothing more to do here.
+        ServerMessage::Unpaired { enrollment } => {
+            let _ = conn.send(&ClientMessage::UnpairedAck { enrollment }).await;
+            println!(
+                "{}",
+                serde_json::json!({"t": "unpaired", "enrollment": enrollment})
+            );
+            bail!("the Mac removed this device (enrollment {enrollment})")
+        }
         other => bail!("expected welcome, got {other:?}"),
     }
 }
@@ -514,6 +524,7 @@ pub async fn run(opts: Options) -> anyhow::Result<()> {
                 let Some(op) = parse_input(&mut st, input) else { continue };
                 match op {
                     Op::Quit => return Ok(()),
+                    Op::Unpair => conn.send(&ClientMessage::Unpaired {}).await?,
                     Op::Cmd(op) => {
                         let sent = conn.send(&ClientMessage::Cmd(command(op))).await;
                         match sent {
@@ -576,6 +587,18 @@ fn handle_line(st: &mut State, line: &str) {
         }
         Ok(ServerMessage::Welcome(_)) | Ok(ServerMessage::CaughtUp) => {}
         Ok(ServerMessage::Host(_)) => println!("(the host's details changed)"),
+        Ok(ServerMessage::UnpairedAck { enrollment }) => {
+            println!(
+                "{}",
+                serde_json::json!({"t": "unpaired.ack", "enrollment": enrollment})
+            );
+        }
+        Ok(ServerMessage::Unpaired { enrollment }) => {
+            println!(
+                "{}",
+                serde_json::json!({"t": "unpaired", "enrollment": enrollment})
+            );
+        }
         Err(e) => println!("bad message from the daemon: {e}"),
     }
 }
@@ -757,6 +780,8 @@ fn agent_arg(word: &str) -> Option<denrei_proto::Agent> {
 
 enum Op {
     Cmd(CommandOp),
+    /// `/unpair`: the device unpairs itself.
+    Unpair,
     Attach(std::path::PathBuf),
     Image(String, std::path::PathBuf),
     Quit,
@@ -851,6 +876,7 @@ fn parse_input(st: &mut State, input: &str) -> Option<Op> {
             None
         }
         "/quit" | "/exit" => Some(Op::Quit),
+        "/unpaired" => Some(Op::Unpair),
         "/ls" => {
             st.list();
             None

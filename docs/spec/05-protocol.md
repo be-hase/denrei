@@ -106,7 +106,9 @@ Every message is a JSON object with `t`, its type. The ones a channel carries:
 | `event` | daemon → device | One entry of a session's event log, or of the host-wide log ([Events](#events-daemon--device)) |
 | `cmd` | device → daemon | A command ([Commands](#commands-device--daemon)) |
 | `result` | daemon → device | The answer to a command ([Results](#results)) |
-| `pair`, `paired` | device → daemon, daemon → device | The one exchange on a pairing channel ([Pairing messages](#pairing-messages)) |
+| `pair`, `pair.confirm` | device → daemon | The device's half of the one exchange on a pairing channel ([Pairing messages](#pairing-messages)) |
+| `pair.host`, `paired` | daemon → device | The daemon's half |
+| `unpaired`, `unpaired.ack` | both | A device unpairing itself, or told that the Mac removed it ([Unpairing](#unpairing)) |
 
 Sealed messages, which travel as pushes, are in [Sealed one-shot messages](#sealed-one-shot-messages) and [Signaling messages](#signaling-messages).
 
@@ -191,7 +193,7 @@ Each discovery key has an epoch, a positive integer, so that a device can tell a
 
 ### Pairing messages
 
-A channel made with the pairing handshake ([06-security](06-security.md#pairing)) carries one exchange instead of `hello`: the device's keys go to the daemon, and the host's details come back once the user has confirmed the fingerprint words. Device → daemon:
+A channel made with the pairing handshake ([06-security](06-security.md#pairing)) carries one exchange instead of `hello`: the device's keys go to the daemon, both sides confirm the fingerprint words, and the host's details come back once both have. Device → daemon:
 
 ```json
 {
@@ -200,8 +202,7 @@ A channel made with the pairing handshake ([06-security](06-security.md#pairing)
   "model": "iPhone18,1",
   "sign_key": "<P-256 public key, uncompressed SEC1, base64url>",
   "box_key": "<P-256 public key, uncompressed SEC1, base64url>",
-  "proof": "<Sign(sign_key, \"denrei-pair/1\" || TH3), base64url>",
-  "push": {"ios": {"body": "...", "sig": "..."}, "ios-start": {"body": "...", "sig": "..."}}
+  "proof": "<Sign(sign_key, \"denrei-pair/1\" || TH3), base64url>"
 }
 ```
 
@@ -212,11 +213,31 @@ A channel made with the pairing handshake ([06-security](06-security.md#pairing)
 | `sign_key` | The device's signing key. Its id must be the `device_id` of the handshake |
 | `box_key` | The device's box key, for sealed messages to it. A valid key other than `sign_key` |
 | `proof` | ECDSA signature by `sign_key` over `"denrei-pair/1" || TH3`, binding the keys to this handshake |
-| `push` | The device's push addresses for this host, by slot, with the host signing key as `sender` ([04-transport](04-transport.md#push-addresses)): `ios` for the app, and `ios-start` for its Live Activity push-to-start token when it has one. Empty or absent while the app has no APNs token; the addresses then arrive later over a channel (`push.addresses`). Addresses for the update tokens of individual Live Activities are sent when an activity starts ([Live Activities](#live-activities)) |
 
-`pair` must arrive within 30 s of the pairing channel's creation. The daemon acknowledges it like any record, within about 1 s ([Acknowledgements](#acknowledgements)). Only a channel whose `m3` consumed the ticket gets that far. So during pairing, the device takes the daemon's first authenticated record on a channel (this acknowledgement or `paired`) as the sign that this path won the ticket, and only then closes its attempts on the other path ([04-transport](04-transport.md#signaling)).
+The request carries no push addresses of the device's. It sends them once paired, as to any host: on its first channel, or as a sealed `push.addresses` ([Commands](#commands-device--daemon), [Signaling messages](#signaling-messages)).
 
-The daemon checks that the id of `sign_key` is the `device_id` of the handshake and verifies `proof`. It then waits up to 5 min for the user to compare the fingerprint words at the Mac. Daemon → device:
+`pair` must arrive within 30 s of the pairing channel's creation. Only a channel whose `m3` consumed the ticket gets that far. The daemon checks that the id of `sign_key` is the `device_id` of the handshake and verifies `proof`, then names itself, within about 1 s:
+
+```json
+{"t": "pair.host", "name": "my-mac"}
+```
+
+At the same moment the Mac shows the device and the words. `pair.host` is the daemon's first message on the channel, so during pairing the device takes it as the sign that this path won the ticket, and only then closes its attempts on the other path ([04-transport](04-transport.md#signaling)). The device shows the name with the words, and warns of a namesake before its user confirms ([06-security](06-security.md#pairing)).
+
+**Confirmations.** The device sends its user's decision: Words match, or a cancel (also after Words match, while no answer has come):
+
+```json
+{"t": "pair.confirm", "ok": true}
+```
+
+The Mac's user confirms or cancels at the Mac. The daemon answers once both have confirmed, in either order, and within 5 minutes of the request. Until the device has confirmed, a confirmation at the Mac can still be taken back by a cancel there. The attempt ends, with nothing stored on either side, when:
+
+- the device sends `{"t": "pair.confirm", "ok": false}`, or anything other than a confirmation;
+- the Mac cancels, or its pairing window (or `denrei pair`) goes away;
+- the device's connection ends;
+- the 5 minutes pass.
+
+Daemon → device:
 
 ```json
 {"t": "paired", "ok": true,
@@ -225,7 +246,7 @@ The daemon checks that the id of `sign_key` is the `device_id` of the handshake 
           "enrollment": 1765600000000}}
 ```
 
-or `{"t": "paired", "ok": false, "message": "…"}`.
+or `{"t": "paired", "ok": false, "code": "cancelled", "message": "…"}`. `code` is `cancelled` when either side cancelled (or the Mac's window went away), `expired` when the 5 minutes passed, and absent for other failures; `message` says what happened, in English.
 
 | Field of `host` | Meaning |
 | --- | --- |
@@ -235,16 +256,32 @@ or `{"t": "paired", "ok": false, "message": "…"}`.
 | `push` | The Mac app's push address for the device, with the device's signing key as `sender`. Absent when the daemon has no current binding for the Mac app's APNs token (none stored, or its binding missing or expired); it then arrives later over a channel or as a sealed push (`host.address`) |
 | `enrollment` | The new enrollment's `added_at`. The device stores it and puts it in its sealed messages. A device without one sends no sealed message until a `welcome` gives it one |
 
+The device takes an `ok` answer only after its own user confirmed: a `paired` that comes before is a failure.
+
 **Storing the enrollment.** The daemon answers `ok` only after the new device is stored, so the device can connect in device mode at once. Either way, the daemon then closes the ticket, which ends the pairing connection.
 
 - If the daemon can't write the whole `ok` answer within 20 s, it takes the enrollment back: the device's earlier record returns, or the new one is revoked.
 - Until the answer is written, the new device can't connect and can't be revoked.
 - An enrollment left unanswered by a crash is taken back when the daemon starts, unless the device has connected since, which shows it got the answer.
 - An enrollment that can't be taken back cuts the device off, and is taken back at the next pairing or start.
-- The device stores the host from `paired` only once its user has also said that the words match ([06-security](06-security.md#pairing)). One that never does leaves the Mac with an enrollment it doesn't use, until the device is revoked there or pairs again.
+- **Crossing a cancel.** The device's cancel may cross the daemon's `ok` (the Mac confirmed as the device's user cancelled). The device then waits up to 20 s for that answer, and when it comes, unpairs itself ([Unpairing](#unpairing)), so the Mac drops the enrollment too. It does the same when it can't store a host it was paired with.
 - An answer that was written but never read leaves the device paired at the Mac. Pairing it again replaces the record, and `denrei devices revoke` removes it.
 
 Each enrollment of a device gets a later `added_at` than the one before, and a channel serves only the enrollment it was opened with. Enrollments run one at a time.
+
+### Unpairing
+
+Either side can end a pairing, and the other side is told ([06-security](06-security.md#unpairing)).
+
+**The device unpairs itself** (**Forget** on the phone) with `{"t": "unpaired"}` on its channel. The daemon revokes the enrollment the channel serves, exactly as `denrei devices revoke` does, answers `{"t": "unpaired.ack", "enrollment": 1765600000000}`, and ends the channel (it waits up to 3 s for the device to acknowledge that record). Without a channel the device sends `unpaired` as a sealed push ([Signaling messages](#signaling-messages)).
+
+**The Mac removed the device.** A device whose latest enrollment was revoked can still finish the device handshake: the daemon takes M3 signed with the revoked key, and sends, as the first message instead of an answer to `hello`:
+
+```json
+{"t": "unpaired", "enrollment": 1765600000000}
+```
+
+The device checks `enrollment` against the one it holds for the host, removes the host, and answers `{"t": "unpaired.ack", "enrollment": 1765600000000}`. The daemon waits up to 5 s for it, then ends the connection; a device that was never paired, or whose record is gone, still gets the cleartext abort "this device is not paired". The daemon also tells the device by push, until it acknowledges ([Signaling messages](#signaling-messages)).
 
 ### Events (daemon → device)
 
@@ -364,7 +401,7 @@ A command asks the daemon to act or to answer. Each one gets exactly one [result
 | `vocab.get` | `s` or `path` | Words for speech recognition ([Vocabulary](#vocabulary)) |
 | `push.prefs` | `prefs` (an object, [08-notifications](08-notifications.md#quiet-hours-and-preferences)) | Paired devices only. Stored per device; `data.prefs` in the result is what was stored, with defaults filled in |
 | `app.state` | `foreground` (bool) | Paired devices only, channel only. `false` when the app moves to the background but keeps the channel a little longer: alerts then reach the device again ([08-notifications](08-notifications.md#push-kinds)). A channel counts as in the foreground from when it has `caught_up` until `app.state` says otherwise. Not stored |
-| `push.addresses` | `addresses` (by slot, as in `pair`) | Paired devices only. The device's current push addresses (slots `ios` and `ios-start`; at most 8 are read), sent after `welcome` when they are newer than the ones this host has acknowledged. The result acknowledges them: `data.acks`, a list of `{"slot", "gen"}` |
+| `push.addresses` | `addresses`: by slot, each with the host signing key as `sender` ([04-transport](04-transport.md#push-addresses)) | Paired devices only. The device's current push addresses (slots `ios` for the app and `ios-start` for its Live Activity push-to-start token; at most 8 are read), sent after `welcome` when they are newer than the ones this host has acknowledged, and so first on the channel after pairing. Addresses for the update tokens of individual Live Activities are sent when an activity starts ([Live Activities](#live-activities)). The result acknowledges them: `data.acks`, a list of `{"slot", "gen"}` |
 | `address.ack` | `slot` (`mac`), `gen` | Paired devices only. Acknowledges the host's address from `welcome` or `host` ([04-transport](04-transport.md#push-addresses)). A `gen` the host never issued is `bad_request` |
 | `liveactivity.token` | `activity`, `s`, `address`, `ref?` | Paired devices only. The push address for one Live Activity's update token ([Live Activities](#live-activities)). Returns `data.activity` and `data.gen` |
 | `liveactivity.end` | `activity` | Paired devices only. The activity has ended on the device: the daemon sends it nothing more, and refuses its tokens (`ended`). An unknown activity is ok too |
@@ -588,6 +625,8 @@ Notification actions and Live Activity buttons often can't wait for a channel. T
 
 **Enrollment.** Every sealed message a paired device sends carries `enrollment`: the integer from `paired` or `welcome`. That covers commands and signaling alike, but not `pair.offer`, which comes before the enrollment exists. The daemon drops a sealed message whose `enrollment` is missing or isn't the one it holds for the device, without an answer. So a message sealed for an enrollment that was revoked can't act on a later one made with the same signing key ([06-security](06-security.md#sealed-messages)).
 
+From a device whose latest enrollment was revoked, a sealed message made for that enrollment is opened with its revoked key, and only for unpairing: an `unpaired` is acknowledged again (an earlier `unpaired.ack` may have been lost), an `unpaired.ack` ends the pushes that tell the device it was removed, and anything else runs nothing, but has the daemon push its `unpaired` again soon: a minute after its last try at the earliest.
+
 **Handling.** The daemon handles a sealed command like a channel command.
 
 - **De-duplication.** The same `command_id` de-duplication (`commands_seen`) covers both, so a command that arrives once as a push and again from the outbox runs once.
@@ -628,8 +667,11 @@ Signaling messages are sealed messages that set up the internet path or carry pu
 | `rtc.offer` | device → host | `attempt` (16 bytes), `ice` (below), `reply?` (the device's push address for answers, when the host may not have the latest; the host keeps and acknowledges it as one in `push.addresses`, once the offer passes its checks and the rate limit, so that a `busy` rejection reaches it too) |
 | `rtc.answer` | host → device | `attempt`, `ice` |
 | `rtc.reject` | host → device | `attempt`, `code`: `busy` (too many attempts), `revoked`, `pairing_closed` |
-| `pair.offer` | device → host, during pairing | `attempt`, `ice`, `reply`, `ticket` (`SHA-256(T)`, 32 bytes), `sign_key`, `box_key` (65-byte SEC1 each), `proof` (32 bytes). Sent with the pairing address from the QR code ([pair.offer](#pairoffer)) |
+| `pair.offer` | device → host, during pairing | `attempt`, `ice`, `reply` (a short-lived `ios` address of the device's, for the answer), `ticket` (`SHA-256(T)`, 32 bytes), `sign_key`, `box_key` (65-byte SEC1 each), `proof` (32 bytes). Sent with the pairing address from the QR code ([pair.offer](#pairoffer)) |
 | `push.addresses` | device → host | `addresses`: the device's new push addresses, by slot |
+| `unpaired` | device → host | `reply?`: the device unpairs itself ([Unpairing](#unpairing)). The host revokes the enrollment the message names, exactly as at the Mac, and answers `unpaired.ack` at `reply` (an `ios` address of the device's for the host, checked as a `pair.offer`'s is), or else at the device's address it held. The device sends it again, with backoff, until the acknowledgement comes or the Mac app's address for it expires |
+| `unpaired` | host → device | `enrollment`: the Mac removed the device. Sent to the device's `ios` address as it was at the revocation, with backoff (2 minutes after the first try, doubling up to 6 hours), until the device's `unpaired.ack`, until that address expires, or until the gateway says it is gone (`410`). The device checks it with the pinned host key and its enrollment, removes the host, and acknowledges it |
+| `unpaired.ack` | both | `enrollment`: acknowledges an `unpaired` for that enrollment |
 | `host.address` | host → device | `push`, the Mac app's new push address for this device, and `discovery_key` and `discovery_epoch`, the discovery key the address was issued with and its epoch (always present) |
 | `address.ack` | both | `slot`, `gen`: acknowledges an address received as a push, one message per slot |
 
@@ -691,6 +733,8 @@ proof = HMAC-SHA-256(T, "denrei-pair-offer/1" || attempt || sign_key || box_key 
 ```
 
 `attempt` is the 16 raw bytes, the keys are 65-byte SEC1, and `reply.body` and `reply.sig` are the base64url strings as sent.
+
+`reply` is where the daemon's `rtc.answer` or `rtc.reject` goes, and nothing else: the daemon doesn't keep it as one of the device's addresses. The app issues it for 10 minutes only, and sends its usual addresses once it is paired.
 
 **Checks.** Before reserving anything, the daemon checks:
 

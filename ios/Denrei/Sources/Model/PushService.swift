@@ -75,6 +75,10 @@ protocol PushHosts: AnyObject {
     func boxKey() throws -> P256.KeyAgreement.PrivateKey?
     /// The pending internet attempts, which take the answers to them.
     var internetAnswers: InternetAnswers? { get }
+    /// The Mac removed this device, and said so: the host goes from the list (sending it
+    /// nothing), and the user is told. False if the list without it couldn't be saved.
+    @discardableResult
+    func removedByHost(_ connection: HostConnection) -> Bool
 }
 
 /// Runs `work`, but returns `fallback` once `limit` has passed, and cancels `work`. It
@@ -157,6 +161,8 @@ final class PushService {
 
     private(set) var status: Status
     private(set) var registration: PushRegistration
+    /// The Macs this device is unpaired from, until both ends have dropped the pairing.
+    let unpairings: Unpairings
 
     /// The app's state; set by its owner.
     weak var model: (any PushHosts)?
@@ -203,9 +209,10 @@ final class PushService {
     /// messages received). `send` replaces the network, in tests.
     init(
         config: PushConfig = .bundle, directory: URL = URL.applicationSupportDirectory,
-        send: GatewayClient.Send? = nil
+        send: GatewayClient.Send? = nil, unpairings: Unpairings = Unpairings()
     ) {
         self.config = config
+        self.unpairings = unpairings
         url = directory.appending(path: "push.json")
         seenURL = directory.appending(path: "push-seen.json")
         gateway = config.gateway.flatMap { try? GatewayClient(base: $0, send: send) }
@@ -310,9 +317,10 @@ final class PushService {
     }
 
     private func step() async {
-        guard let gateway = refreshing ? quick : gateway, registration.token != nil, let model,
-              let keys = try? model.deviceKeys()
-        else { return }
+        guard let gateway = refreshing ? quick : gateway, let model, let keys = try? model.deviceKeys() else { return }
+        // Sealed with the Mac app's address: no binding of this device's needed.
+        await tellUnpaired(gateway, keys: keys)
+        guard registration.token != nil else { return }
         await bind(gateway, keys: keys)
         await bindStart(gateway, keys: keys)
         await refreshAddresses(gateway, keys: keys, hosts: model.hosts)
@@ -345,7 +353,7 @@ final class PushService {
 
     /// When the next background app refresh is wanted: a day from now, or in an hour when
     /// an address waits for its acknowledgement or is due to be issued anew (its binding
-    /// changed, say). iOS decides when it runs.
+    /// changed, say), or a Mac waits to be told of an unpairing. iOS decides when it runs.
     func nextRefresh(now: UInt64 = unixNow()) -> Date {
         let owner = try? model?.deviceKeys().signer.publicKey
         let bound = owner.flatMap { registration.currentBinding(owner: $0, now: now) } != nil
@@ -354,6 +362,8 @@ final class PushService {
             || owner.map { registration.renewalDue(owner: $0, now: now) } ?? false
             // A paired host that has no address yet (paired before the first binding).
             || bound && (model?.hosts ?? []).contains { registration.issued[$0.id] == nil }
+            // A Mac still to be told this device unpaired itself.
+            || unpairings.all.contains { $0.kind == .telling }
         return Date(timeIntervalSince1970: TimeInterval(now + (soon ? 3600 : 86_400)))
     }
 
@@ -695,39 +705,36 @@ final class PushService {
         if stillPaired(connection) { resends[connection.id] = schedule }
     }
 
-    /// The device's address for a host about to be paired, for the pairing request. A new
-    /// one each time: the new enrollment at the host holds only what this request carries, so
-    /// it stays pending until the host acknowledges it over a channel. Stored before it is
-    /// returned.
-    func pairingAddresses(hostKey: P256.Signing.PublicKey, keys: DeviceKeys) -> [String: Signed] {
-        let id = KeyID(publicKey: hostKey)
-        registration.forget(host: id)
-        resends[id.text] = nil
-        guard gateway != nil else {
-            save()
-            return [:]
-        }
+    /// This device's address for a host about to be paired over the internet path, where
+    /// the Mac's answer to the offer goes: a one-off, short-lived one, as pairing may yet
+    /// fail. Stored before it is returned; `nil` without a binding.
+    func pairingReply(hostKey: P256.Signing.PublicKey, keys: DeviceKeys) -> Signed? {
+        guard gateway != nil else { return nil }
+        let before = registration
         do {
-            let before = registration
-            guard let (rec, _) = try registration.address(for: hostKey, signer: keys.signer, now: unixNow()) else {
-                save()
-                return [:]
+            guard let reply = try registration.replyAddress(for: hostKey, signer: keys.signer, now: unixNow()) else {
+                return nil
             }
-            var addresses = [PushRegistration.app: rec.address]
-            // With push-to-start, its address too.
-            if let (start, _) = try? registration.startAddress(for: hostKey, signer: keys.signer, now: unixNow()) {
-                addresses[PushRegistration.startSlot] = start.address
-            }
-            // Not stored: not sent (the pairing then goes on without it).
+            // Not stored: not sent (the pairing then goes on the local network only).
             guard save() else {
                 registration = before
-                return [:]
+                return nil
             }
-            return addresses
+            return reply
         } catch {
             Log.shared.add("push: cannot issue an address: \(error)")
-            return [:]
+            return nil
         }
+    }
+
+    /// A host was just paired (or paired again): the new enrollment holds none of this
+    /// device's addresses, so new ones are issued and given to it, and an unpairing kept
+    /// from before is over.
+    func paired(host: KeyID) {
+        registration.forget(host: host)
+        resends[host.text] = nil
+        save()
+        unpairings.remove(host.text)
     }
 
     /// The device's address for a host while the host hasn't acknowledged it.
@@ -823,9 +830,19 @@ final class PushService {
 
     /// Seals a signaling message to a host and pushes it through the gateway.
     private func send(_ message: Data, to connection: HostConnection, keys: DeviceKeys, via gateway: GatewayClient) async -> Sent {
+        await send(message, to: connection.host, keys: keys, via: gateway) { sig in
+            _ = connection.updateHost { $0.hostPushGone(sig: sig) }
+        }
+    }
+
+    /// Seals a signaling message to `host` and pushes it through the gateway. `gone` gets the
+    /// `sig` of a Mac address the gateway refused for good.
+    private func send(
+        _ message: Data, to host: PairedHost, keys: DeviceKeys, via gateway: GatewayClient, gone: (String) -> Void
+    ) async -> Sent {
         let body: PushBody
         do {
-            body = try SealedPush.toHost(message, host: connection.host, keys: keys, urgent: false)
+            body = try SealedPush.toHost(message, host: host, keys: keys, urgent: false)
         } catch .noAddress {
             return .noAddress
         } catch {
@@ -837,17 +854,174 @@ final class PushService {
             return .sent
         } catch .unregistered {
             Log.shared.add("push: the Mac's push address is no longer registered")
-            _ = connection.updateHost { $0.hostPushGone(sig: body.address.sig) }
+            gone(body.address.sig)
             return .gone
         } catch .refused(403, let reason) where reason.hasPrefix("binding") {
             // The Mac app's binding can't be used at this gateway (it moved, or the binding
             // ended): wait for a new address.
             Log.shared.add("push: the gateway refused the Mac's address (\(reason))")
-            _ = connection.updateHost { $0.hostPushGone(sig: body.address.sig) }
+            gone(body.address.sig)
             return .gone
         } catch {
             Log.shared.add("push: cannot push to the Mac: \(error)")
             return .later(error.retryAfter)
+        }
+    }
+
+    // MARK: Unpairing
+
+    /// This device unpaired itself from a host (Forget, or a pairing it didn't keep): its
+    /// `unpaired` goes to the Mac until the Mac acknowledges it, on the channel (the caller)
+    /// or by push. Kept before the host's addresses are forgotten, with this device's current
+    /// one for the host, where the Mac's answer goes.
+    /// `onChannel`: the caller tries the open channel first, and the first push waits for
+    /// `channelFailed` (or `channelWait`, should the app stop meanwhile), so the push doesn't
+    /// end the channel before the Mac answers there.
+    func unpair(_ host: PairedHost, onChannel: Bool = false) {
+        let now = unixNow()
+        let reply = registration.issued[host.id.text].flatMap { $0.expires > now ? $0.address : nil }
+        var record = Unpairing(kind: .telling, host: host, reply: reply)
+        if onChannel { record.next = now + Self.channelWait }
+        unpairings.put(record)
+        forget(host: host.id)
+        if !onChannel { tick() }
+    }
+
+    /// How long an unpairing tried on the channel holds back its first push.
+    static let channelWait: UInt64 = 30
+
+    /// The Mac didn't acknowledge this device's `unpaired` on the channel: it goes by push now.
+    func channelFailed(host: KeyID, enrollment: Int64?) {
+        guard var record = unpairings.record(for: host.text), record.kind == .telling,
+              record.host.enrollment == enrollment
+        else { return }
+        record.next = 0
+        unpairings.put(record)
+        tick()
+    }
+
+    /// The Mac took this device's `unpaired` (on the channel): nothing more to tell it.
+    func unpairAcknowledged(host: KeyID, enrollment: Int64?) {
+        guard let record = unpairings.record(for: host.text), record.kind == .telling,
+              record.host.enrollment == enrollment
+        else { return }
+        unpairings.remove(host.text)
+        Log.shared.add("push: the Mac took this device's unpairing")
+    }
+
+    /// The Mac removed this device, and said so on the channel (already acknowledged there)
+    /// or in an `rtc.reject` (acknowledged now by push, with the enrollment held).
+    func removedByHost(_ connection: HostConnection, acknowledged: Bool) {
+        guard stillPaired(connection) else { return }
+        Task { await removed(connection, acknowledged: acknowledged) }
+    }
+
+    /// The Mac removed this device: the host goes from the list without being told, and is
+    /// kept to acknowledge a repeat of the Mac's `unpaired` while its address lasts.
+    private func removed(_ connection: HostConnection, acknowledged: Bool) async {
+        guard stillPaired(connection), let model, let keys = try? model.deviceKeys() else { return }
+        Log.shared.add("push: the Mac removed this device")
+        let host = connection.host
+        let record = Unpairing(kind: .told, host: host, reply: nil)
+        let saved = model.removedByHost(connection)
+        forget(host: host.id)
+        // Kept and acknowledged only once the removal is saved: else the Mac tells it again,
+        // and the host, back after a restart, goes then.
+        guard saved else { return }
+        if record.reachable(device: keys.signer.publicKey, now: unixNow()) { unpairings.put(record) }
+        guard !acknowledged, let quick else { return }
+        await acknowledgeUnpaired(record, keys: keys, via: quick)
+    }
+
+    /// Sends `unpaired.ack` for `record` by push. A Mac address refused for good ends the
+    /// record.
+    private func acknowledgeUnpaired(_ record: Unpairing, keys: DeviceKeys, via gateway: GatewayClient) async {
+        var record = record
+        var gone = false
+        _ = await send(SignalMessage.unpairedAck(), to: record.host, keys: keys, via: gateway) { sig in
+            record.gone(sig: sig)
+            gone = true
+        }
+        // Unless another has replaced it meanwhile.
+        if gone, unpairings.record(for: record.id)?.host.enrollment == record.host.enrollment {
+            unpairings.remove(record.id)
+        }
+    }
+
+    /// Sends the `unpaired` of each Mac this device unpaired itself from whose turn has
+    /// come, with backoff; drops those the Mac can no longer be told of (its address expired,
+    /// or was refused for good), and those it removed this device from whose address expired.
+    private func tellUnpaired(_ gateway: GatewayClient, keys: DeviceKeys) async {
+        for var record in unpairings.all {
+            if backgroundOver, !active { return }
+            let now = unixNow()
+            // Read again: an earlier send may have let another unpairing replace this one.
+            guard let current = unpairings.record(for: record.id), current.kind == record.kind,
+                  current.host.enrollment == record.host.enrollment
+            else { continue }
+            record = current
+            guard record.reachable(device: keys.signer.publicKey, now: now) else {
+                unpairings.remove(record.id)
+                if record.kind == .telling { Log.shared.add("push: the Mac can no longer be told of an unpairing") }
+                continue
+            }
+            guard record.kind == .telling, record.schedule.due(now) else { continue }
+            // Where the Mac's answer goes: the address kept, or a short-lived one while it
+            // lasts no more.
+            if record.reply.flatMap({ try? Address($0) }).map({ $0.valid(at: now + 60) }) != true {
+                record.reply = pairingReply(hostKey: record.host.key, keys: keys)
+            }
+            var gone = false
+            let sent = await send(SignalMessage.unpaired(reply: record.reply, now: now), to: record.host, keys: keys, via: gateway) {
+                record.gone(sig: $0)
+                gone = true
+            }
+            // Settled meanwhile (an acknowledgement came, or it was paired again), or replaced
+            // by another unpairing of a later pairing.
+            guard let current = unpairings.record(for: record.id), current.kind == .telling,
+                  current.host.enrollment == record.host.enrollment, current.attempts == record.attempts
+            else { continue }
+            if gone {
+                unpairings.remove(record.id)
+                continue
+            }
+            var schedule = record.schedule
+            schedule.tried(now: now, delay: PushSchedule.resendDelay, retryAfter: sent.retryAfter)
+            record.schedule = schedule
+            unpairings.put(record)
+        }
+    }
+
+    /// A sealed push from a Mac this device is unpaired from, opened with its pinned key.
+    private func receivedSealed(
+        _ sealed: Data, unpairing record: Unpairing, keys: DeviceKeys, model: any PushHosts
+    ) async -> UIBackgroundFetchResult {
+        let signal: Signal?
+        switch open(sealed, keys: keys, model: model, opener: { sealed, box throws in
+            try SealedPush.fromHost(sealed, host: record.host, deviceID: keys.id, box: box)
+        }) {
+        case .signal(let s): signal = s
+        case .result(let result): return result
+        }
+        switch signal {
+        case .unpairedAck(let enrollment)? where record.kind == .telling && record.names(enrollment):
+            unpairings.remove(record.id)
+            Log.shared.add("push: the Mac took this device's unpairing")
+            return .newData
+        case .unpaired(let enrollment)? where record.names(enrollment):
+            // The Mac dropped this device too (or asks again): acknowledged, and kept to
+            // answer a repeat.
+            var told = record
+            told.kind = .told
+            unpairings.put(told)
+            guard let quick else { return .newData }
+            await acknowledgeUnpaired(told, keys: keys, via: quick)
+            return .newData
+        case let signal? where signal.isRtc:
+            guard let answers = model.internetAnswers else { return .noData }
+            return deliver(signal, answers: answers, from: record.host.id)
+        default:
+            return .noData
         }
     }
 
@@ -884,6 +1058,11 @@ final class PushService {
     private func receivedSealed(from: String, _ sealed: Data) async -> UIBackgroundFetchResult {
         guard let model, let keys = try? model.deviceKeys() else { return .noData }
         guard let connection = model.host(from) else {
+            // A Mac this device is unpaired from: only what settles the unpairing (and the
+            // answer to an attempt of a pairing with it again).
+            if let record = unpairings.record(for: from) {
+                return await receivedSealed(sealed, unpairing: record, keys: keys, model: model)
+            }
             // A host being paired over the internet path: only the answer to its attempt.
             guard let answers = model.internetAnswers, let hostKey = answers.pairingKey(for: from) else { return .noData }
             switch open(sealed, keys: keys, model: model, opener: { sealed, box throws in
@@ -943,6 +1122,16 @@ final class PushService {
         case .addressAck(let slot, let gen)?:
             acknowledged(host: connection.host.id, [(slot, gen)])
             return .newData
+        case .unpaired(let enrollment)?:
+            // An old one, for an earlier pairing with this Mac, leaves this one alone.
+            guard enrollment == connection.host.enrollment else {
+                Log.shared.add("push: ignored an unpairing of another enrollment")
+                return .noData
+            }
+            await removed(connection, acknowledged: false)
+            return .newData
+        case .unpairedAck?:
+            return .noData
         case .other(let t)?:
             Log.shared.add("push: ignored \(t) from the Mac")
             return .noData

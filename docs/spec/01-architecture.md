@@ -80,7 +80,7 @@ The daemon runs as a child of the Mac app. It also runs on its own (`denrei daem
   | `{"type":"hook","agent":"claude\|codex","event":"...","input":{...}}` | The hook client | Zero or more `deliver` messages, each answered by an `ack` (below), then one `result` |
   | `{"type":"cli","cmd":"...","args":{...}}` | The CLI and the Mac app | One `result`. `cmd` is `ping` (the version, and in `peers` whether and how the daemon checks signatures), `status`, `off` (`args.session`: an id, or the id without its `claude:` or `codex:` prefix; all connected sessions without it), `local` (the local path's port), `internet` (the internet path's state), `devices.list` (`args.all` includes revoked devices), `devices.revoke` (`args.device`) or `devices.rename` (`args.device`, `args.name`) |
   | `{"type":"app","cmd":"...","args":{...}}` | The Mac app | One `result` ([below](#requests-from-the-mac-app)) |
-  | `{"type":"pair"}` | The Mac app, and `denrei pair` in a build without the signature check | `pair_ticket` (the link to show as a QR code), `pair_candidate` (the device's name, model and the six words to compare), answered by `{"type":"pair_confirm","ok":true\|false}` within 5 minutes, then `pair_done` ([06-security](06-security.md#pairing)) |
+  | `{"type":"pair"}` | The Mac app, and `denrei pair` in a build without the signature check | `pair_ticket` (the link to show as a QR code), `pair_candidate` (the device's name, model and the six words to compare), answered by `{"type":"pair_confirm","ok":true\|false}`, then `pair_done`: when both have confirmed and the device is added, or when the attempt ends otherwise (a cancel on either side, the device leaving, or 5 minutes after the device's request). An `ok: false` after an `ok: true` still cancels while the device hasn't confirmed; closing the connection cancels ([06-security](06-security.md#pairing)) |
   | `{"type":"client","device":"..."}` | `denrei dev-client`, in builds with the `dev-client` feature only (others refuse it as a bad request) | Application messages ([05-protocol](05-protocol.md)) as JSON lines in both directions, without the encryption layers. `device` is the name shown in events (default `dev-client`) |
 
 - **Result**: `{"type":"result","output":{...}?,"message":"..."?}`. The hook client prints `output` as the hook's JSON result, and prints nothing when there is no `output`. The CLI prints `message`. A request that fails has `output` `{"error":"..."}`.
@@ -195,7 +195,7 @@ Pairing and devices use the same requests as `denrei pair` and `denrei devices` 
 
 ## Persistence (daemon SQLite)
 
-The database is `denrei.db` in the data directory. Its schema is the migrations in `daemon/crates/denrei-daemon/migrations/`, applied in order; `PRAGMA user_version` holds the number applied, and a daemon refuses a database made by a newer one. The tables follow [03-session-lifecycle](03-session-lifecycle.md). The schema as of migration 17, in summary (some indexes and column defaults are left out):
+The database is `denrei.db` in the data directory. Its schema is the migrations in `daemon/crates/denrei-daemon/migrations/`, applied in order; `PRAGMA user_version` holds the number applied, and a daemon refuses a database made by a newer one. The tables follow [03-session-lifecycle](03-session-lifecycle.md). The schema as of migration 18, in summary (some indexes and column defaults are left out):
 
 ```sql
 -- Sessions and their state machines (03-session-lifecycle)
@@ -400,6 +400,19 @@ CREATE TABLE device_addresses (
   expires     INTEGER NOT NULL,            -- Unix seconds
   gone        INTEGER NOT NULL DEFAULT 0,  -- the gateway answered 410: wait for a newer one
   PRIMARY KEY (device_id, slot)
+);
+
+-- Revocations at the Mac still to be told to their device with a sealed `unpaired`
+-- (06-security#unpairing), until it acknowledges or the address expires
+CREATE TABLE unpair_notices (
+  device_id  TEXT PRIMARY KEY,
+  enrollment INTEGER NOT NULL,             -- the revoked enrollment's added_at
+  box_key    BLOB NOT NULL,
+  address    TEXT NOT NULL,                -- the device's ios address at the revocation, JSON
+  expires    INTEGER NOT NULL,             -- that address's expiry, Unix seconds
+  attempts   INTEGER NOT NULL DEFAULT 0,
+  next_at    INTEGER NOT NULL DEFAULT 0,   -- when the next push is due
+  last_at    INTEGER NOT NULL DEFAULT 0    -- when the last one was tried
 );
 
 -- Each device's notification preferences, as JSON with every field

@@ -95,6 +95,10 @@ public enum DaemonText {
         case "the device's connection ended", "the device left":
             return String(localized: "The device's connection ended.", bundle: .module)
         case "not confirmed at the Mac": return String(localized: "Not confirmed at this Mac.", bundle: .module)
+        case "cancelled on the device": return String(localized: "Cancelled on the device.", bundle: .module)
+        case "the pairing timed out": return String(localized: "The pairing timed out.", bundle: .module)
+        case "the device sent something other than its confirmation":
+            return String(localized: "The device sent something other than its confirmation.", bundle: .module)
         // The devices.
         case "a device name has 1 to 64 characters and no control characters":
             return String(localized: "A device's name has 1 to 64 characters, and no control characters.", bundle: .module)

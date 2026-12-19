@@ -8,7 +8,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, bail};
-use denrei_daemon::pairing::{PairRequest, PairResponse, parse_link};
+use denrei_daemon::pairing::{PairConfirm, PairRequest, PairResponse, parse_link};
 use denrei_proto::handshake::{
     Channel, DeviceAuth, DeviceHandshake, DeviceResume, Ephemeral, Mode, pairing_proof,
 };
@@ -547,11 +547,12 @@ pub async fn pair(dir: &Path, addr: SocketAddr, link: &str, name: &str) -> anyho
         sign_key: b64(&pub_bytes(sign_key.verifying_key())),
         box_key: b64(&box_public(&box_key)),
         proof: b64(&pairing_proof(&sign_key, &channel.th3)),
-        push: Default::default(),
     };
     send_frame(&wr, &channel.seal(&serde_json::to_vec(&req)?)?).await?;
     println!("Waiting for confirmation at the Mac…");
     let mut last_sent = Instant::now();
+    // The device's side confirms as soon as the host has named itself: this terminal
+    // stands in for a user who compared the words.
     let resp: PairResponse = loop {
         let frame = tokio::select! {
             f = rd.next() => f?.context("the daemon closed the connection")?,
@@ -564,7 +565,16 @@ pub async fn pair(dir: &Path, addr: SocketAddr, link: &str, name: &str) -> anyho
         if let Some(pt) = channel.open(&frame)?
             && !pt.is_empty()
         {
-            break serde_json::from_slice(&pt)?;
+            let msg: serde_json::Value = serde_json::from_slice(&pt)?;
+            if msg.get("t").and_then(serde_json::Value::as_str) == Some("pair.host") {
+                let name = msg.get("name").and_then(serde_json::Value::as_str);
+                println!("Mac: {}", name.unwrap_or_default());
+                let confirm = serde_json::to_vec(&PairConfirm::new(true))?;
+                send_frame(&wr, &channel.seal(&confirm)?).await?;
+                last_sent = Instant::now();
+                continue;
+            }
+            break serde_json::from_value(msg)?;
         }
     };
     let Some(host) = resp.host.filter(|_| resp.ok) else {

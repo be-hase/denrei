@@ -26,7 +26,8 @@ use std::time::Duration;
 
 use denrei_proto::ids::{b64, decode_id, parse_pub, sign, unb64};
 use denrei_proto::push::{
-    BindingBody, PushBody, RequestBody, Signed, confirm_message, pair_push_key, renew_message,
+    Address, BindingBody, Purpose, PushBody, RequestBody, Signed, confirm_message, pair_push_key,
+    renew_message,
 };
 use denrei_proto::sealed::{self, Kind};
 use denrei_proto::{ClientMessage, CommandResult};
@@ -182,6 +183,9 @@ pub(crate) enum SendFailure {
 enum Opened {
     /// From a paired device, checked against its key.
     Paired(DeviceRec, Value),
+    /// From a device whose latest enrollment was revoked, checked against that record's key
+    /// and made for that enrollment: only what concerns its removal is taken.
+    Revoked(DeviceRec, Value),
     /// From a device the host doesn't know: not opened yet.
     Unknown,
 }
@@ -531,8 +535,9 @@ impl PushService {
         let now = self.now();
         self.engine().refresh_host_addresses(now);
         let next_resend = self.resend_step().await;
+        let next_unpair = self.unpair_step().await;
         let now = self.now();
-        [next_bind, next_resend]
+        [next_bind, next_resend, next_unpair]
             .into_iter()
             .flatten()
             .map(|at| at.saturating_sub(now))
@@ -778,6 +783,99 @@ impl PushService {
             if r.next_at != u64::MAX {
                 next = Some(next.map_or(r.next_at, |n| n.min(r.next_at)));
             }
+        }
+        next
+    }
+
+    /// Pushes `unpaired` to each device revoked at the Mac, with backoff, until the device
+    /// acknowledges it or its address expires (docs/spec/06-security.md#revocation).
+    /// Returns when the next one is due.
+    async fn unpair_step(&self) -> Option<u64> {
+        let now = self.now();
+        let notices = self.engine().unpair_notices();
+        let mut next: Option<u64> = None;
+        for mut n in notices {
+            // Paired anew: the earlier enrollment's notice goes once the new one is final (a
+            // pairing taken back, even by a restart, leaves it), and waits until then.
+            let active = self.engine().active_device(&n.device_id).is_some();
+            if active {
+                if self.0.pairing.is_staged(&n.device_id) {
+                    next = Some(next.map_or(now + RESEND_FIRST, |t| t.min(now + RESEND_FIRST)));
+                } else {
+                    self.engine().drop_unpair_notice(&n.device_id, n.enrollment);
+                }
+                continue;
+            }
+            if n.expires <= now {
+                tracing::info!(
+                    id = n.device_id,
+                    "gave up telling a revoked device: its address expired"
+                );
+                self.engine().drop_unpair_notice(&n.device_id, n.enrollment);
+                continue;
+            }
+            if n.next_at > now {
+                next = Some(next.map_or(n.next_at, |t| t.min(n.next_at)));
+                continue;
+            }
+            let to = Recipient {
+                id: n.device_id.clone(),
+                name: n.device_id.chars().take(6).collect(),
+                box_key: n.box_key.clone(),
+                address: n.address.clone(),
+                slot: "ios".into(),
+                // Its addresses went with the revocation: a `410` drops only this notice.
+                paired: false,
+            };
+            let msg = json!({
+                "t": "unpaired", "id": random_id(),
+                "expires": (now + PUSH_EXPIRES_IN).min(n.expires),
+                "enrollment": n.enrollment,
+            });
+            let (id, enrollment) = (n.device_id.clone(), n.enrollment);
+            let result = match self.prepare(&to, &msg, false, now + PUSH_EXPIRES_IN) {
+                // Not sent once the notice is gone (acknowledged, or the device paired anew).
+                Ok(p) => {
+                    self.post_if(&to, p, |e| {
+                        e.unpair_notices()
+                            .iter()
+                            .any(|k| k.device_id == id && k.enrollment == enrollment)
+                    })
+                    .await
+                }
+                Err(e) => Err(e),
+            };
+            let now = self.now();
+            n.last_at = now;
+            match result {
+                Ok(()) => {
+                    tracing::info!(id = n.device_id, "told a revoked device by push");
+                    n.attempts = n.attempts.saturating_add(1);
+                    n.next_at = now + resend_backoff(n.attempts);
+                }
+                Err(SendFailure::NotPaired) => continue,
+                Err(SendFailure::Gone | SendFailure::TooLarge) => {
+                    self.engine().drop_unpair_notice(&n.device_id, n.enrollment);
+                    continue;
+                }
+                Err(SendFailure::RateLimited(after)) => {
+                    n.next_at = now + after.max(RESEND_FIRST);
+                    // Not sooner when the device's traffic asks for it again.
+                    n.last_at = n.next_at - RESEND_FIRST;
+                }
+                Err(SendFailure::NoRoute) => n.next_at = now + RESEND_FIRST,
+                Err(
+                    SendFailure::Failed(reason)
+                    | SendFailure::Refused(reason)
+                    | SendFailure::Unreachable(reason),
+                ) => {
+                    tracing::warn!(id = n.device_id, reason, "telling a revoked device failed");
+                    n.attempts = n.attempts.saturating_add(1);
+                    n.next_at = now + resend_backoff(n.attempts);
+                }
+            }
+            self.engine().unpair_notice_tried(&n);
+            next = Some(next.map_or(n.next_at, |t| t.min(n.next_at)));
         }
         next
     }
@@ -1073,6 +1171,10 @@ impl PushService {
         };
         let (device, msg) = match opened {
             Opened::Paired(device, msg) => (device, msg),
+            Opened::Revoked(device, msg) => {
+                self.of_revoked(&device, &msg).await;
+                return;
+            }
             // Only a `pair.offer` comes from a device the host doesn't know yet.
             Opened::Unknown => {
                 let internet = self.internet().filter(|i| i.pairs_over_internet());
@@ -1091,6 +1193,11 @@ impl PushService {
             "push.addresses" | "address.ack" => {
                 if self.fresh_signal(&device.name, &msg) {
                     self.signal(&device, t, &msg).await;
+                }
+            }
+            "unpaired" => {
+                if self.fresh_signal(&device.name, &msg) {
+                    self.unpaired(&device, &msg).await;
                 }
             }
             "rtc.offer" => match self.internet() {
@@ -1144,10 +1251,13 @@ impl PushService {
             tracing::debug!("ignored a sealed push from a malformed sender");
             return None;
         };
-        let device = self
-            .engine()
-            .active_device(from)
-            .filter(|_| !self.0.pairing.is_staged(from));
+        let (device, revoked) = {
+            let e = self.engine();
+            match e.active_device(from) {
+                Some(d) => ((!self.0.pairing.is_staged(from)).then_some(d), false),
+                None => (e.revoked_record(from), true),
+            }
+        };
         let Some(device) = device else {
             return Some(Opened::Unknown);
         };
@@ -1162,11 +1272,31 @@ impl PushService {
             &sealed,
         ) {
             Ok(p) => p,
+            // From a removed device, it may be a `pair.offer` to pair again.
+            Err(_) if revoked => return Some(Opened::Unknown),
             Err(_) => {
                 tracing::warn!(device = device.name, "a sealed push didn't check out");
                 return None;
             }
         };
+        if revoked {
+            return match serde_json::from_slice::<Value>(&plaintext) {
+                Ok(msg) if msg.get("t").and_then(Value::as_str) == Some("pair.offer") => {
+                    Some(Opened::Unknown)
+                }
+                // Only what was made for the revoked enrollment.
+                Ok(msg) if msg.is_object() && enrollment_of(&msg) == Some(device.added_at) => {
+                    Some(Opened::Revoked(device, msg))
+                }
+                _ => {
+                    tracing::info!(
+                        device = device.name,
+                        "ignored a sealed push from a revoked device"
+                    );
+                    None
+                }
+            };
+        }
         match serde_json::from_slice::<Value>(&plaintext) {
             // Made for this enrollment: one signed before the device was revoked, or before
             // it paired again with the same key, isn't taken. A `pair.offer` (pairing again)
@@ -1272,6 +1402,133 @@ impl PushService {
         {
             let slot = format!("{}{activity}", crate::engine::LIVE_SLOT);
             self.acknowledge(device, vec![(slot, generation)]).await;
+        }
+    }
+
+    /// `unpaired` from a paired device, for its current enrollment: it is revoked, as at the
+    /// Mac, and told so with `unpaired.ack`, at its `reply` (or the address it had).
+    async fn unpaired(&self, device: &DeviceRec, msg: &Value) {
+        let revoked = {
+            let mut e = self.engine();
+            if !self.same_enrollment(&e, device) {
+                return;
+            }
+            e.unpaired_by_device(&device.id, device.added_at, true)
+        };
+        match revoked {
+            Ok((_, held)) => {
+                let to = self.valid_reply(device, msg).or(held);
+                self.ack_unpaired(device, to).await;
+            }
+            Err(e) => {
+                tracing::warn!(device = device.name, error = %format!("{e:#}"), "cannot unpair a device")
+            }
+        }
+    }
+
+    /// A sealed message from a device whose latest enrollment was revoked, made for that
+    /// enrollment: its `unpaired` is acknowledged again (an earlier answer may have been
+    /// lost), its `unpaired.ack` ends the pushes telling it, and anything else (an offer to
+    /// connect) has the notice pushed again soon: a minute after the last try at the earliest.
+    async fn of_revoked(&self, device: &DeviceRec, msg: &Value) {
+        let t = msg.get("t").and_then(Value::as_str).unwrap_or_default();
+        if !self.fresh_signal(&device.name, msg) {
+            return;
+        }
+        match t {
+            "unpaired" => {
+                let to = self.valid_reply(device, msg);
+                self.ack_unpaired(device, to).await;
+            }
+            "unpaired.ack" => {
+                if self
+                    .engine()
+                    .drop_unpair_notice(&device.id, device.added_at)
+                {
+                    tracing::info!(
+                        device = device.name,
+                        "a revoked device acknowledged its removal"
+                    );
+                }
+            }
+            _ => {
+                let now = self.now();
+                let due = {
+                    let mut e = self.engine();
+                    let found = e
+                        .unpair_notices()
+                        .into_iter()
+                        .find(|n| n.device_id == device.id && n.enrollment == device.added_at);
+                    match found {
+                        Some(mut n) => {
+                            // At most once a minute: a minute after the last try at the
+                            // earliest.
+                            let due = if n.last_at == 0 {
+                                now
+                            } else {
+                                (n.last_at + RESEND_FIRST).max(now)
+                            };
+                            if n.next_at > due {
+                                n.next_at = due;
+                                e.unpair_notice_tried(&n);
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        None => false,
+                    }
+                };
+                if due {
+                    self.0.wake.notify_one();
+                }
+            }
+        }
+    }
+
+    /// The `reply` of a device's `unpaired`, if it is one of its app addresses for this host.
+    fn valid_reply(&self, device: &DeviceRec, msg: &Value) -> Option<Signed> {
+        let reply: Signed = serde_json::from_value(msg.get("reply")?.clone()).ok()?;
+        let a = Address::open(&reply).ok()?;
+        let keys = self.0.keys.as_ref()?;
+        (a.body.v == 1
+            && a.binding.v == 1
+            && a.binding.owner == b64(&device.sign_key)
+            && a.body.sender == b64(&keys.public())
+            && a.valid_at(self.now())
+            && a.binding.app == "ios"
+            && a.body.purpose == Purpose::Peer)
+            .then_some(reply)
+    }
+
+    /// Tells a device that its enrollment is removed, at `to`.
+    async fn ack_unpaired(&self, device: &DeviceRec, to: Option<Signed>) {
+        let Some(address) = to else {
+            tracing::info!(
+                device = device.name,
+                "cannot acknowledge an unpairing: no address for the device"
+            );
+            return;
+        };
+        let now = self.now();
+        let to = Recipient {
+            id: device.id.clone(),
+            name: device.name.clone(),
+            box_key: device.box_key.clone(),
+            address,
+            slot: "ios".into(),
+            paired: false,
+        };
+        let ack = json!({
+            "t": "unpaired.ack", "id": random_id(), "expires": now + PUSH_EXPIRES_IN,
+            "enrollment": device.added_at,
+        });
+        let sent = match self.prepare(&to, &ack, false, now + PUSH_EXPIRES_IN) {
+            Ok(p) => self.post(&to, p).await,
+            Err(e) => Err(e),
+        };
+        if let Err(e) = sent {
+            tracing::info!(device = device.name, error = ?e, "cannot acknowledge an unpairing by push");
         }
     }
 

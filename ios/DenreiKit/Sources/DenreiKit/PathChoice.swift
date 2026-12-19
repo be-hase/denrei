@@ -97,6 +97,8 @@ enum PathChoice {
         var found = false
         var localError: ConnectionError?
         var internetError: ConnectionError?
+        /// A failure that settles it whatever the other path does: the Mac removed this device.
+        var final: ConnectionError?
         func startInternet() {
             guard internetTask == nil, let internet else { return }
             search.internet.withLock { $0 = true }
@@ -113,6 +115,10 @@ enum PathChoice {
                     guard let value = winner.take() else { return nil }
                     return (value, isLocal)
                 case .ended(let isLocal, let error):
+                    if case .unpaired = error {
+                        final = error
+                        return nil
+                    }
                     if isLocal {
                         localError = error
                         startInternet()
@@ -127,6 +133,10 @@ enum PathChoice {
             events.finish(.closed)
         }
         if let result { return result }
+        if let final {
+            if let value = winner.take() { await discard(value) }
+            throw final
+        }
         if Task.isCancelled {
             // A candidate that finished as the wait was given up: nobody takes it.
             if let value = winner.take() { await discard(value) }
@@ -220,7 +230,7 @@ extension ChannelSession {
             internet: internetPath,
             discard: { await $0.discard() })
         switch established {
-        case .opened(let opened): return .connected(try await welcome(opened, hello: hello))
+        case .opened(let opened): return .connected(try await welcome(opened, hello: hello, enrollment: host.enrollment))
         case .resumed(let moved): return .resumed(moved)
         }
     }

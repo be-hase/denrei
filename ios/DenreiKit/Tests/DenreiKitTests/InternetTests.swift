@@ -269,7 +269,8 @@ final class Offers: Sendable {
 
     @Test(arguments: [
         ("busy", ConnectionError.network("the Mac is busy with other connections")),
-        ("revoked", .channel(.aborted("this device was removed at the Mac"))),
+        // Sealed with the pinned host key: the Mac's own word, as an `unpaired` would be.
+        ("revoked", .unpaired(enrollment: nil)),
     ])
     func rejectionsEndTheAttempt(code: String, error: ConnectionError) async throws {
         let (rtc, offers) = (FakeRtc(ice: ice), Offers())
@@ -519,7 +520,7 @@ final class Offers: Sendable {
         let (rtc, offers) = (FakeRtc(ice: ice), Offers())
         let path = InternetPath(rtc: rtc, timing: timing(), post: offers.post)
         let reply = Signed(body: "e30", sig: "AAAA")
-        async let pairing = path.pair(link, keys: deviceKeys.deviceKeys, name: "phone", model: "t", reply: reply, push: ["ios": reply])
+        async let pairing = path.pair(link, keys: deviceKeys.deviceKeys, name: "phone", model: "t", reply: reply)
 
         let body = try await offers.bodies.next()
         // Sent with the link's pairing address, signed with the pairing push key.
@@ -551,12 +552,16 @@ final class Offers: Sendable {
         let channel = try h.finish(m3: try await fake.wire.next(), check: .ticket(ticket))
         let request = try #require(try channel.open(try await fake.wire.next()))
         #expect(String(decoding: request, as: UTF8.self).contains(#""t":"pair""#))
+        // No addresses before the host is paired.
+        #expect(!String(decoding: request, as: UTF8.self).contains(#""push""#))
+        // The daemon takes the request: its pair.host shows this path won the ticket.
+        fake.wire.push(try channel.seal(Data(#"{"t":"pair.host","name":"my-mac"}"#.utf8)))
         let p = try await pairing
-        #expect(p.words.count == 6)
-        // The daemon's acknowledgement is its first authenticated record.
-        fake.wire.push(try channel.seal(Data()))
-        try await p.confirmed()
+        #expect(p.words.count == 6 && p.hostName == "my-mac")
         await p.cancel()
+        // Cancelled before Words match: said, and nothing waited for.
+        let cancel = try #require(try channel.open(try await fake.wire.next()))
+        #expect(try JSONSerialization.jsonObject(with: cancel) as? [String: AnyHashable] == ["t": "pair.confirm", "ok": false])
     }
 
     @Test func aPairingGivenUpAfterItsOfferIsResumedWithTheSameAttempt() async throws {
@@ -566,7 +571,7 @@ final class Offers: Sendable {
         let path = InternetPath(rtc: rtc, timing: timing(), post: offers.post)
         let reply = Signed(body: "e30", sig: "AAAA")
         let keys = deviceKeys.deviceKeys
-        let first = Task { try await path.pair(link, keys: keys, name: "phone", model: "t", reply: reply, push: ["ios": reply]) }
+        let first = Task { try await path.pair(link, keys: keys, name: "phone", model: "t", reply: reply) }
         let sender = PushBytes.pairPushKey(ticket: ticket).publicKey
         let offer = try open(try await offers.bodies.next(), signer: sender)
         // The sheet closed: the Mac may hold the ticket for this attempt, so it stays open.
@@ -575,7 +580,7 @@ final class Offers: Sendable {
         let fake = try await rtc.begun.next()
         #expect(fake.closedWith.withLock { $0 } == nil)
         // The same link again: the same attempt and ice, with a new message id.
-        let second = Task { try await path.pair(link, keys: keys, name: "phone", model: "t", reply: reply, push: ["ios": reply]) }
+        let second = Task { try await path.pair(link, keys: keys, name: "phone", model: "t", reply: reply) }
         let again = try open(try await offers.bodies.next(), signer: sender)
         #expect(again["attempt"] as? String == offer["attempt"] as? String)
         #expect(again["id"] as? String != offer["id"] as? String)
@@ -587,8 +592,9 @@ final class Offers: Sendable {
         fake.open.append("pair")
         let h = try HostHandshake.respond(hostKey: hostSign, m1: try await fake.wire.next())
         fake.wire.push(h.m2)
-        _ = try h.finish(m3: try await fake.wire.next(), check: .ticket(ticket))
+        let channel = try h.finish(m3: try await fake.wire.next(), check: .ticket(ticket))
         _ = try await fake.wire.next()  // pair
+        fake.wire.push(try channel.seal(Data(#"{"t":"pair.host","name":"mac"}"#.utf8)))
         let p = try await second.value
         await p.cancel()
         // Used: the link takes no new attempt.
@@ -710,8 +716,9 @@ final class Offers: Sendable {
         fake.open.append("pair")
         let h = try HostHandshake.respond(hostKey: hostSign, m1: try await fake.wire.next())
         fake.wire.push(h.m2)
-        _ = try h.finish(m3: try await fake.wire.next(), check: .ticket(ticket))
+        let channel = try h.finish(m3: try await fake.wire.next(), check: .ticket(ticket))
         _ = try await fake.wire.next()  // pair
+        fake.wire.push(try channel.seal(Data(#"{"t":"pair.host","name":"mac"}"#.utf8)))
         await (try await first.value).cancel()
     }
 
