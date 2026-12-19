@@ -49,7 +49,7 @@ The hooks run `denrei hook <event>` through a small launcher, because hooks may 
 3. In the app, choose **Pair a Mac** and scan the QR code (or paste the link). Pairing works on the same network, and also over the internet when the networks allow it ([06-security](06-security.md#pairing)).
 4. Compare the six words shown on the Mac and on the device. If they are the same, tap **Words match** on the device and confirm on the Mac, in either order: the device is paired only once both are confirmed, and the side that confirmed first waits for the other (up to 5 minutes from when the words appeared). **Cancel** on either side ends it on both. A link opened from outside the app, such as with the iPhone's Camera, first asks whether to pair: tap **Continue** only if you have just started pairing on your own Mac.
 
-The Mac app's **Devices…** window (or `denrei devices`) lists the paired devices, and renames or revokes them. A revoked device is disconnected at once and can't connect again, and is told that the Mac removed it: by push, and on its next connection, so the Mac goes from its list too. In the app, **Forget** removes a Mac on both sides: the app tells the Mac, which revokes the device as its device list does, at once when they are connected, or by push until the Mac acknowledges it ([06-security](06-security.md#unpairing)).
+The Mac app's **Devices…** window (or `denrei devices`) lists the paired devices, and renames or revokes them. A revoked device is disconnected at once and can't connect again, and is told that the Mac removed it: by push, and on its next connection, so the Mac goes from its list too. In the app, **Forget** removes a Mac on both sides: the app tells the Mac, which revokes the device as its device list does, at once when they are connected, or else by push, and on the local network once it finds the Mac there, until the Mac acknowledges it ([06-security](06-security.md#unpairing)). Meanwhile the list of Macs says "Removing from <Mac>…", with **Stop Trying**.
 
 ## Connecting
 
@@ -200,7 +200,7 @@ Start with `denrei doctor` and the menu bar.
 | --- | --- |
 | `denrei pair` says "pairing is done from the denrei for Mac menu bar app in signed builds" | The daemon is signed with a team identifier, and takes pairing only from its app. Choose **Pair a Device…** in the menu |
 | Pairing ends with "Cancelled on the iPhone.", "Cancelled on the Mac." or "The pairing timed out." | The other side cancelled, or the words weren't confirmed on both sides within 5 minutes. Nothing was stored on either side: start pairing again |
-| A Mac still lists a device that was forgotten in the app | The app tells the Mac at once over an open channel, or else by push until the Mac acknowledges or its address for the device expires. Without a push binding on either side, or while the Mac's app isn't running for that long, the Mac doesn't hear of it: revoke the device in the Mac app |
+| A Mac still lists a device that was forgotten in the app | The app tells the Mac at once over an open channel, or else by push, and on the local network while the app is open, for up to 30 days. While the app's list says "Removing from <Mac>…", open the app on the Mac's network with the Mac awake and its app running. Without a push binding, and if the Mac never shows up on the same network, or after **Stop Trying**, the Mac doesn't hear of it: revoke the device in the Mac app |
 | The daemon doesn't start, saying it "cannot read the host keys in the login keychain" | The login keychain is locked, or denrei was denied access to its items. Unlock it (or allow access), then quit and reopen the Mac app. The daemon never makes new keys in that case |
 | `/denrei:on` does nothing, or Codex shows no reply from denrei | The launcher finds no `denrei`, or (Codex) the hooks aren't trusted. `denrei doctor` shows both. Install the command-line tool from the Mac app's menu, or move a self-built app to `/Applications`; trust Codex's hooks with `/hooks` |
 | "no answer from the denrei daemon" | The daemon isn't running: open the Mac app, or run `denrei daemon` |
@@ -427,7 +427,7 @@ The scripts in `scripts/` run a daemon in a temporary directory, and never touch
 
 | Script | Checks |
 | --- | --- |
-| `local-e2e.py` | Pairing and connecting over the local path, resuming a channel after a broken connection, revoking a device (which is told so on its next connection), and a device unpairing itself |
+| `local-e2e.py` | Pairing and connecting over the local path, resuming a channel after a broken connection, revoking a device (which is told so on its next connection), and a device unpairing itself; with `--swift`, also a device that forgets the Mac while the daemon is stopped, and tells it on a channel opened only for that once the daemon is back |
 | `attach-e2e.py`, `attach-e2e-swift.py` | Images: uploads, their paths in instructions, reads allowed and refused, and the agent's images |
 | `launch-e2e.py`, `launch-e2e-swift.py` | Launching sessions from a device, with fake `claude` and `codex` commands |
 | `push-e2e.py` | Sealed pushes through a fake gateway, and alerts answered as the Notification Service Extension does |

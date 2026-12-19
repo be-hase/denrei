@@ -11,6 +11,8 @@ struct HostsView: View {
     @State private var openedSingle = false
     /// The pairing sheet is on screen, or still closing.
     @State private var pairingVisible = false
+    /// A Mac the user asked to stop telling of an unpairing, until they confirm.
+    @State private var stopping: PendingUnpairing?
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -30,6 +32,16 @@ struct HostsView: View {
                         Label(notice, systemImage: "exclamationmark.triangle.fill")
                             .foregroundStyle(Color.badText)
                         Button("OK") { model.removalNotice = nil }
+                    }
+                }
+                // Forgotten here, the Mac not told yet: it gets this device's unpairing once
+                // it can be reached, unless the user stops trying.
+                ForEach(model.unpairing) { pending in
+                    Section {
+                        Label("Removing from \(pending.name)… The Mac will be told when it is reachable.",
+                              systemImage: "hourglass")
+                            .foregroundStyle(.secondary)
+                        Button("Stop Trying", role: .destructive) { stopping = pending }
                     }
                 }
                 ForEach(model.hosts) { host in
@@ -67,6 +79,15 @@ struct HostsView: View {
             }
             .sheet(isPresented: $settings) {
                 SettingsView()
+            }
+            .confirmationDialog(
+                stopping.map { String(localized: "Stop trying to tell \($0.name)?") } ?? "",
+                isPresented: Binding(get: { stopping != nil }, set: { if !$0 { stopping = nil } }),
+                titleVisibility: .visible, presenting: stopping
+            ) { pending in
+                Button("Stop Trying", role: .destructive) { model.stopUnpairing(pending.id) }
+            } message: { pending in
+                Text("\(pending.name) keeps this device until you revoke it there, in Devices… in the denrei menu.")
             }
             .onChange(of: lock.locked) { _, locked in
                 // Nothing stays above the lock screen.

@@ -77,18 +77,30 @@ class Daemon:
             f.write("\n" + config)
         self.log_path = os.path.join(work, "daemon.log")
         self.log = open(self.log_path, "w")
-        self.proc = subprocess.Popen([denrei, "daemon"], env=self.env, stdout=self.log, stderr=self.log)
+        self._start()
+
+    def _start(self):
+        # Only what this run of the daemon logs tells its port.
+        start = len(self.log_text())
+        self.proc = subprocess.Popen([self.denrei, "daemon"], env=self.env, stdout=self.log, stderr=self.log)
         # Stopped again if anything (a signal included) ends the wait for it to start.
         try:
-            self.addr = self._started()
+            self.addr = self._started(start)
         except BaseException:
             self.stop()
             raise
 
-    def _started(self):
+    def restart(self):
+        """Stops the daemon, if it runs, and starts it again on the same data (on a new port,
+        in `addr`)."""
+        self.stop()
+        self.log = open(self.log_path, "a")
+        self._start()
+
+    def _started(self, start):
         for _ in range(50):
             time.sleep(0.2)
-            m = re.search(r"local path listening.*port=(\d+)", self.log_text())
+            m = re.search(r"local path listening.*port=(\d+)", self.log_text()[start:])
             if m:
                 return f"127.0.0.1:{m.group(1)}"
             if self.proc.poll() is not None:

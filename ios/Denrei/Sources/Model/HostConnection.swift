@@ -142,6 +142,10 @@ final class HostConnection: Identifiable {
     private var launchedSessions: [String: String] = [:]
     /// The host acknowledged this device's addresses (the result of `push.addresses`).
     var addressesAcked: (([(slot: String, gen: UInt64)]) -> Void)?
+    /// The Mac holds another enrollment for this device than the one stored (a pairing
+    /// again that couldn't be stored here): it is kept, and what the Mac held for the old
+    /// one is given again.
+    var reenrolled: (() -> Void)?
     /// The Mac removed this device, and said so (its `unpaired` on the channel, or an
     /// `rtc.reject` `revoked` sealed with its key): the host goes from the list. Not called
     /// for a cleartext refusal, which anyone on the network could send. True when it came on
@@ -787,8 +791,13 @@ final class HostConnection: Identifiable {
             replaying = true
             hostName = w.host.name
             var (push, changed) = applyHostDetails(discoveryKey: w.host.discoveryKey, push: w.host.push)
-            // The enrollment sealed messages carry: the daemon's current one.
-            if host.update(enrollment: w.host.enrollment) { changed = true }
+            // The enrollment sealed messages carry: the daemon's current one. One that replaces
+            // another was made by a pairing this device didn't keep.
+            let enrolled = host.enrollment
+            if host.update(enrollment: w.host.enrollment) {
+                changed = true
+                if enrolled != nil { reenrolled?() }
+            }
             if host.name != w.host.name {
                 host.name = w.host.name
                 changed = true
@@ -957,14 +966,15 @@ final class HostConnection: Identifiable {
 
     /// Tells the Mac on the open channel that this device unpaired itself, and waits up to
     /// `unpairWait` (sending included) for its `unpaired.ack`. False when there is no
-    /// channel, or no answer in time.
-    func sendUnpaired() async -> Bool {
+    /// channel, or no answer in time. `still` is asked right before it is sealed: false (the
+    /// user stopped trying meanwhile) sends nothing.
+    func sendUnpaired(still: @escaping @Sendable () async -> Bool = { true }) async -> Bool {
         guard let session, state == .online, unpairWaiter == nil else { return false }
         unpairAttempts += 1
         let attempt = unpairAttempts
         return await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
             unpairWaiter = (attempt, c)
-            let sending = Task { try? await session.send(json: Data(#"{"t":"unpaired"}"#.utf8)) }
+            let sending = Task { _ = try? await session.send(json: Data(#"{"t":"unpaired"}"#.utf8), if: still) }
             unpairTimer = Task { [weak self] in
                 try? await Task.sleep(for: Self.unpairWait)
                 // Not sent by now: it doesn't go out after all.

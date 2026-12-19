@@ -224,7 +224,7 @@ The request carries no push addresses of the device's. It sends them once paired
 
 At the same moment the Mac shows the device and the words. `pair.host` is the daemon's first message on the channel, so during pairing the device takes it as the sign that this path won the ticket, and only then closes its attempts on the other path ([04-transport](04-transport.md#signaling)). The device shows the name with the words, and warns of a namesake before its user confirms ([06-security](06-security.md#pairing)).
 
-**Confirmations.** The device sends its user's decision: Words match, or a cancel (also after Words match, while no answer has come):
+**Confirmations.** The device sends its user's decision: Words match, or a cancel (also after Words match, while no answer has come, and before `pair.host` once its request has gone out, when its user gives up while waiting for it):
 
 ```json
 {"t": "pair.confirm", "ok": true}
@@ -264,7 +264,7 @@ The device takes an `ok` answer only after its own user confirmed: a `paired` th
 - Until the answer is written, the new device can't connect and can't be revoked.
 - An enrollment left unanswered by a crash is taken back when the daemon starts, unless the device has connected since, which shows it got the answer.
 - An enrollment that can't be taken back cuts the device off, and is taken back at the next pairing or start.
-- **Crossing a cancel.** The device's cancel may cross the daemon's `ok` (the Mac confirmed as the device's user cancelled). The device then waits up to 20 s for that answer, and when it comes, unpairs itself ([Unpairing](#unpairing)), so the Mac drops the enrollment too. It does the same when it can't store a host it was paired with.
+- **Crossing a cancel.** The device's cancel may cross the daemon's `ok` (the Mac confirmed as the device's user cancelled). The device then waits up to 20 s for that answer, and when it comes, unpairs itself ([Unpairing](#unpairing)), so the Mac drops the enrollment too. It does the same when it can't store a host it was paired with, unless it still holds an earlier pairing with that host: it then keeps that one, and takes the new enrollment from the next `welcome`, which names it (the Mac's new enrollment holds none of the device's push addresses, so the device gives them again).
 - An answer that was written but never read leaves the device paired at the Mac. Pairing it again replaces the record, and `denrei devices revoke` removes it.
 
 Each enrollment of a device gets a later `added_at` than the one before, and a channel serves only the enrollment it was opened with. Enrollments run one at a time.
@@ -273,7 +273,12 @@ Each enrollment of a device gets a later `added_at` than the one before, and a c
 
 Either side can end a pairing, and the other side is told ([06-security](06-security.md#unpairing)).
 
-**The device unpairs itself** (**Forget** on the phone) with `{"t": "unpaired"}` on its channel. The daemon revokes the enrollment the channel serves, exactly as `denrei devices revoke` does, answers `{"t": "unpaired.ack", "enrollment": 1765600000000}`, and ends the channel (it waits up to 3 s for the device to acknowledge that record). Without a channel the device sends `unpaired` as a sealed push ([Signaling messages](#signaling-messages)).
+**The device unpairs itself** (**Forget** on the phone) with `{"t": "unpaired"}` on its channel. The daemon revokes the enrollment the channel serves, exactly as `denrei devices revoke` does, answers `{"t": "unpaired.ack", "enrollment": 1765600000000}`, and ends the channel (it waits up to 3 s for the device to acknowledge that record). Without a channel the device sends `unpaired` as a sealed push ([Signaling messages](#signaling-messages)), and opens a channel on the local path only to send it:
+
+- **A channel only to unpair.** The device has already dropped the host from its list, but keeps what finds it (the discovery key and the last address) with the pending unpairing. When it finds the host on the local network, it runs the device handshake with its own key, sends `hello`, and once the `welcome` is in sends `unpaired` as the first message of its own, then waits up to 5 s for `unpaired.ack` naming the enrollment it holds; whatever else comes meanwhile (events, `caught_up`) is ignored. To the daemon this is an ordinary channel of the device, and `unpaired` on it is handled as above.
+- It sends nothing when the `welcome` names another enrollment than the one it holds: that is a later pairing, not this one's to end. The Mac holds the forgotten one no more, and the pending unpairing ends. So does an `unpaired` from the daemon in place of the `welcome` (the Mac removed the device too), which the device acknowledges as usual.
+- A cleartext refusal, no answer, or a Mac it can't find settles nothing: the device tries again later ([06-security](06-security.md#unpairing)).
+- Not over the internet path: its offer travels to the Mac app by push, and where a push can reach the Mac app, `unpaired` itself goes by push.
 
 **The Mac removed the device.** A device whose latest enrollment was revoked can still finish the device handshake: the daemon takes M3 signed with the revoked key, and sends, as the first message instead of an answer to `hello`:
 
@@ -960,7 +965,7 @@ Signaling messages are sealed messages that set up the internet path or carry pu
 | `rtc.reject` | host → device | `attempt`, `code`: `busy` (too many attempts), `revoked`, `pairing_closed` |
 | `pair.offer` | device → host, during pairing | `attempt`, `ice`, `reply` (a short-lived `ios` address of the device's, for the answer), `ticket` (`SHA-256(T)`, 32 bytes), `sign_key`, `box_key` (65-byte SEC1 each), `proof` (32 bytes). Sent with the pairing address from the QR code ([pair.offer](#pairoffer)) |
 | `push.addresses` | device → host | `addresses`: the device's new push addresses, by slot |
-| `unpaired` | device → host | `reply?`: the device unpairs itself ([Unpairing](#unpairing)). The host revokes the enrollment the message names, exactly as at the Mac, and answers `unpaired.ack` at `reply` (an `ios` address of the device's for the host, checked as a `pair.offer`'s is), or else at the device's address it held. The device sends it again, with backoff, until the acknowledgement comes or the Mac app's address for it expires |
+| `unpaired` | device → host | `reply?`: the device unpairs itself ([Unpairing](#unpairing)). The host revokes the enrollment the message names, exactly as at the Mac, and answers `unpaired.ack` at `reply` (an `ios` address of the device's for the host, checked as a `pair.offer`'s is), or else at the device's address it held. The device sends it again, with backoff, until the acknowledgement comes (by push, or on a channel opened to unpair), the Mac app's address for it expires, or the pending unpairing does (30 days) |
 | `unpaired` | host → device | `enrollment`: the Mac removed the device. Sent to the device's `ios` address as it was at the revocation, with backoff (2 minutes after the first try, doubling up to 6 hours), until the device's `unpaired.ack`, until that address expires, or until the gateway says it is gone (`410`). The device checks it with the pinned host key and its enrollment, removes the host, and acknowledges it |
 | `unpaired.ack` | both | `enrollment`: acknowledges an `unpaired` for that enrollment |
 | `host.address` | host → device | `push`, the Mac app's new push address for this device, and `discovery_key` and `discovery_epoch`, the discovery key the address was issued with and its epoch (always present) |

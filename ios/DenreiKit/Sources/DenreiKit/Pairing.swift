@@ -437,11 +437,15 @@ public struct Pairing: Sendable {
 
     /// Runs the pairing handshake, sends the pairing request and waits for `pair.host`. A
     /// cancelled task stops before M3, which would use up the single-use ticket, and before
-    /// the request.
+    /// the request. Given up once the request went out (cancelled, or no `pair.host` in
+    /// time), it tells the daemon with `pair.confirm` `ok: false` before closing, as a cancel
+    /// does: the Mac may be showing the words already.
     static func start(
         _ link: PairingLink, keys: DeviceKeys, name: String, model: String, over transport: any FrameTransport,
         timers: ChannelTimers = ChannelTimers(), progress: Progress? = nil
     ) async throws(ConnectionError) -> Pairing {
+        /// The channel, once the request has gone out and until the daemon has answered it.
+        var requested: ChannelSession?
         do throws(ConnectionError) {
             let session = try await ChannelSession.open(
                 over: transport, mode: .pairing, hostKey: link.hostKey, deviceID: keys.id, auth: .ticket(link.ticket),
@@ -452,6 +456,7 @@ public struct Pairing: Sendable {
             try await session.send(PairRequest(
                 name: name, model: model, signKey: Base64URL.encode(keys.signer.publicKey.sec1),
                 boxKey: Base64URL.encode(keys.boxKey.x963Representation), proof: Base64URL.encode(proof)))
+            requested = session
             // Written, or this candidate failed.
             try await withDeadline(transport, timers.handshake, "the pairing request") { () async throws(ConnectionError) in
                 try await session.flush()
@@ -464,16 +469,31 @@ public struct Pairing: Sendable {
             let host: PairHost
             do { host = try JSONDecoder().decode(PairHost.self, from: json) } catch {
                 if let response = try? JSONDecoder().decode(PairResponse.self, from: json), !response.ok {
+                    // The daemon ended it: nothing to tell it.
+                    requested = nil
                     throw Self.refusal(response)
                 }
                 throw .unexpected("expected pair.host from the daemon")
             }
-            try transport.checkCancellation()
+            if Task.isCancelled { throw .closed }
             return Pairing(
                 words: session.fingerprint, hostName: host.name, link: link, session: session,
                 device: keys.signer.publicKey)
         } catch {
-            transport.close(error)
+            guard let session = requested else {
+                transport.close(error)
+                throw error
+            }
+            // In a task of its own, as this one may be cancelled, but waited for, so the caller
+            // that owns the transport doesn't close it first. A transport the deadline for
+            // `pair.host` closed takes nothing: the daemon sees the device leave.
+            await Task {
+                try? await withDeadline(transport, sendWithin, "the cancel to go out") { () async throws(ConnectionError) in
+                    try await session.send(PairConfirm(ok: false))
+                    try await session.flush()
+                }
+                transport.close(error)
+            }.value
             throw error
         }
     }

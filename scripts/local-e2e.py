@@ -5,7 +5,9 @@ Runs a daemon, checks that it announces the pairing tag with Bonjour, pairs a de
 over TCP, connects, breaks the connection while events stream and resumes the channel on a
 new one (no handshake, no event lost or repeated), then revokes the device and checks that
 its live connection ends and it can't reconnect but is told it was removed, and has the
-second device unpair itself.
+second device unpair itself. With the Swift client, a third device forgets the Mac while the
+daemon is stopped, and tells it once the daemon is back, on a channel opened only for that
+(found with Bonjour unless --no-bonjour).
 
     cargo build --manifest-path daemon/Cargo.toml --features dev-client
     python3 scripts/local-e2e.py daemon/target/debug/denrei
@@ -224,6 +226,40 @@ def resume_mid_stream(daemon, device):
     print(f"the channel moved to a new connection mid-stream: {len(seqs)} events, each once, in order")
 
 
+def forget_while_away(daemon, device, pair_device):
+    """A device forgets the Mac while the daemon is stopped: the unpairing stays pending until
+    the daemon is back, and then goes on a channel opened only for it."""
+    pair_device(device, False)
+    state = os.path.join(device.dir, "device.json")
+    away = daemon.addr
+    daemon.stop()
+    r = subprocess.run([device.path, "forget", "--dir", device.dir], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0 and '"forgotten"' in r.stdout, r.stdout + r.stderr
+    with open(state) as f:
+        kept = json.load(f)
+    assert "host" not in kept and kept["forgotten"]["discovery_key"], kept
+    # The Mac can't be reached: nothing is settled, and the unpairing stays.
+    r = subprocess.run([device.path, "unpair", "--dir", device.dir, "--addr", away],
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode != 0, r.stdout
+    with open(state) as f:
+        assert "forgotten" in json.load(f)
+    print("a Mac forgotten while it is away keeps its pending unpairing")
+    daemon.restart()
+    where = [] if not ARGS.no_bonjour else ["--addr", daemon.addr]
+    r = subprocess.run([device.path, "unpair", "--dir", device.dir] + where,
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0 and json.loads(r.stdout.splitlines()[-1]) == {"t": "unpaired.ack"}, r.stdout + r.stderr
+    with open(state) as f:
+        assert "forgotten" not in json.load(f)
+    r = daemon.run(["devices"])
+    assert r.returncode == 0, r.stderr
+    assert device.name not in r.stdout, r.stdout
+    assert daemon.log_text().count("a device unpaired itself") == 2, daemon.log_text()
+    print("once back, the Mac is told" + (" (found with Bonjour)" if not ARGS.no_bonjour else "")
+          + ", and drops the device")
+
+
 def main(work: str) -> None:
     daemon = Daemon(DENREI, work)
     host_env = daemon.env
@@ -329,6 +365,10 @@ def main(work: str) -> None:
         assert "e2e-other" not in r.stdout, r.stdout
         assert "a device unpaired itself" in daemon.log_text(), daemon.log_text()
         print("a device unpaired itself: revoked and acknowledged")
+        if ARGS.swift:
+            forget_while_away(daemon, make("e2e-forgetful"), pair_device)
+        else:
+            print("(forgetting a Mac while it is away needs --swift)")
         print("local e2e: ok")
     finally:
         daemon.stop()

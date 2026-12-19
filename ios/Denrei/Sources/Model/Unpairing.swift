@@ -4,33 +4,45 @@ import Foundation
 
 /// A Mac this device is no longer paired with, kept until both ends have dropped the
 /// pairing (docs/spec/06-security.md#unpairing). Kept in the Keychain: it holds the Mac app's
-/// address for this device, and only this device needs it.
+/// address for this device and, while the Mac is to be told, what finds it on the local
+/// network (its discovery key and last address), and only this device needs them.
 struct Unpairing: Codable {
     enum Kind: String, Codable {
         /// This device unpaired itself (Forget, or a pairing it didn't keep): its `unpaired`
-        /// goes to the Mac, with backoff, until the Mac's `unpaired.ack`.
+        /// goes to the Mac, with backoff, until the Mac's `unpaired.ack`: by push, and on a
+        /// channel opened for it on the local network (`UnpairDelivery`).
         case telling
         /// The Mac removed this device: a repeat of its `unpaired` is acknowledged again.
         case told
     }
 
+    /// How long this device keeps telling a Mac it unpaired itself from: about as long as the
+    /// Mac app's address for it lasts (30 days), and as long as a Mac that is away (a laptop
+    /// on a trip) can be expected back on the same network, with the same discovery key.
+    static let lifetime: UInt64 = 30 * 86_400
+
     var kind: Kind
     /// The Mac as it was paired: its keys, the enrollment, and the Mac app's address for
-    /// this device. Nothing that finds it on the network.
+    /// this device; while telling, its discovery key and last address too.
     private(set) var host: PairedHost
     /// This device's address for the Mac, where its `unpaired.ack` goes.
     var reply: Signed?
-    /// The tries so far, and when the next is due (Unix seconds).
+    /// The tries by push so far, and when the next is due (Unix seconds).
     var attempts = 0
     var next: UInt64 = 0
+    /// While telling: when it is given up (Unix seconds). `nil` for one kept by a version
+    /// that told the Mac by push only (and kept nothing that finds it on the network).
+    private(set) var expires: UInt64?
 
-    init(kind: Kind, host: PairedHost, reply: Signed?) {
+    init(kind: Kind, host: PairedHost, reply: Signed?, now: UInt64 = unixNow()) {
         self.kind = kind
-        var host = host
-        host.restore(discoveryKey: nil, epoch: 0)
-        host.lastAddress = nil
         self.host = host
         self.reply = reply
+        if kind == .telling {
+            expires = now + Self.lifetime
+        } else {
+            forgetWhereToFind()
+        }
     }
 
     var id: String { host.id.text }
@@ -39,6 +51,39 @@ struct Unpairing: Codable {
     /// answered, and the record goes.
     func reachable(device: P256.Signing.PublicKey, now: UInt64) -> Bool {
         host.usableHostPush(device: device, now: now) != nil
+    }
+
+    /// Whether the Mac can be looked for on the local network to be told: until the record
+    /// expires, with its discovery key or last address, and the enrollment to compare with
+    /// the Mac's (`UnpairChannel`).
+    func findable(now: UInt64) -> Bool {
+        guard kind == .telling, let expires, now < expires, host.enrollment != nil else { return false }
+        return host.discoveryKey != nil || host.lastAddress != nil
+    }
+
+    /// A telling record past its time.
+    func expired(now: UInt64) -> Bool {
+        kind == .telling && expires.map { now >= $0 } == true
+    }
+
+    /// Whether the record is still of use: the Mac can be told (by push or on the local
+    /// network), or, once it removed this device, answered.
+    func kept(device: P256.Signing.PublicKey, now: UInt64) -> Bool {
+        guard !expired(now: now) else { return false }
+        return reachable(device: device, now: now) || findable(now: now)
+    }
+
+    /// The Mac removed this device too: from now on only its repeats are answered, so
+    /// nothing that finds it is kept.
+    mutating func becameTold() {
+        kind = .told
+        forgetWhereToFind()
+    }
+
+    private mutating func forgetWhereToFind() {
+        host.restore(discoveryKey: nil, epoch: 0)
+        host.lastAddress = nil
+        expires = nil
     }
 
     /// The gateway refused the Mac app's address for good.
@@ -66,6 +111,8 @@ final class Unpairings {
     static let account = "unpairings"
 
     private let secrets: any SecretStore
+    /// Called after each change, kept or waiting (the list of Macs being told shows them).
+    var changed: (() -> Void)?
     /// `nil` until read.
     private var stored: [Unpairing]?
     /// Changes made while the item couldn't be read, by host id (`nil`: removed).
@@ -100,6 +147,7 @@ final class Unpairings {
     }
 
     private func change(_ id: String, to record: Unpairing?) -> Bool {
+        defer { changed?() }
         read()
         guard var records = stored, waiting.isEmpty else {
             waiting[id] = .some(record)

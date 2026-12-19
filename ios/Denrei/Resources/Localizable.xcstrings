@@ -81,6 +81,16 @@
         }
       }
     },
+    "%@ keeps this device until you revoke it there, in Devices… in the denrei menu." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denreiメニューの「デバイス…」で登録解除するまで、%@にはこのデバイスが残ります。"
+          }
+        }
+      }
+    },
     "%@ needs you" : {
       "localizations" : {
         "ja" : {
@@ -107,6 +117,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@に6つの単語が表示されています。同じであれば「単語が一致」をタップし、Macでも確認してください。違う場合は「キャンセル」をタップしてください。ほかの人がペアリングしようとしている可能性があります。"
+          }
+        }
+      }
+    },
+    "%@ wasn't told. To remove this device there too, choose Devices… in the denrei menu on the Mac, and revoke it." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@には伝わっていません。そちらからもこのデバイスを削除するには、Macのdenreiメニューで「デバイス…」を選び、登録解除してください。"
           }
         }
       }
@@ -3188,6 +3208,16 @@
         }
       }
     },
+    "Removing from %@… The Mac will be told when it is reachable." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@から登録解除しています…Macに接続できるようになったら伝えます。"
+          }
+        }
+      }
+    },
     "Rename" : {
       "localizations" : {
         "ja" : {
@@ -3622,12 +3652,32 @@
         }
       }
     },
+    "Stop Trying" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "試行を中止"
+          }
+        }
+      }
+    },
     "Stop dictation" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "音声入力を停止"
+          }
+        }
+      }
+    },
+    "Stop trying to tell %@?" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@に伝えるのを中止しますか？"
           }
         }
       }

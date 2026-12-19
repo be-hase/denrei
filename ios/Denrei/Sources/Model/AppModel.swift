@@ -26,8 +26,14 @@ final class AppModel: PushHosts {
     let liveActivities = LiveActivities()
     /// Instructions shared from other apps that won't be sent, until discarded.
     var failedShares: [SharedInstruction] = []
-    /// A Mac removed this device: told in the list until dismissed.
+    /// A Mac removed this device, or one is left to remove this device there: told in the
+    /// list until dismissed.
     var removalNotice: String?
+    /// The Macs this device unpaired itself from that haven't acknowledged it yet: the list
+    /// says so, with a way to stop trying.
+    private(set) var unpairing: [PendingUnpairing] = []
+    /// Tells those Macs on the local network.
+    let unpairDelivery: UnpairDelivery
 
     private var keys: DeviceKeys?
     private var active = false
@@ -50,6 +56,7 @@ final class AppModel: PushHosts {
         self.store = store
         self.identity = identity
         internet = push.offers.map { InternetPath(post: $0) }
+        unpairDelivery = UnpairDelivery(push: push)
         loadKeys()
         if let keys {
             hosts = store.load().map { connection(for: $0, keys: keys) }
@@ -57,6 +64,8 @@ final class AppModel: PushHosts {
             store.excludeFromBackup()
         }
         push.model = self
+        unpairDelivery.model = self
+        push.unpairings.changed = { [weak self] in self?.unpairingsChanged() }
         liveActivities.model = self
         push.activityAcked = { [weak self] host, activity, gen in
             self?.liveActivities.acked(host: host, activity: activity, gen: gen)
@@ -116,6 +125,8 @@ final class AppModel: PushHosts {
             h.tellForeground()
         }
         push.becameActive()
+        unpairingsChanged()
+        unpairDelivery.start()
     }
 
     /// The scene is covered but the app still runs: each Mac counts it out of the foreground
@@ -143,6 +154,7 @@ final class AppModel: PushHosts {
         monitor?.cancel()
         monitor = nil
         network = nil
+        unpairDelivery.stop()
         // Each Mac is told the app left the foreground, so alerts reach it again, and the
         // channel lets its transport go, kept to be resumed when the app comes back: in the
         // time iOS gives a suspending app.
@@ -181,6 +193,7 @@ final class AppModel: PushHosts {
         Log.shared.add("network: \(satisfied ? "up" : "down"), \(interfaces.joined(separator: " "))")
         guard satisfied else { return }
         for h in hosts { h.networkChanged(interfaces: before.interfaces != interfaces) }
+        unpairDelivery.poke()
     }
 
     /// The user changed the notification preferences: each connected Mac gets them now,
@@ -232,6 +245,7 @@ final class AppModel: PushHosts {
         guard host(paired.id.text) == nil else { return }
         Log.shared.add("unpairing a Mac paired but not kept \(paired.id.text.prefix(6))")
         push.unpair(paired)
+        unpairDelivery.poke()
     }
 
     /// Another paired Mac whose name reads the same as `paired`'s (ignoring case, accents,
@@ -260,24 +274,53 @@ final class AppModel: PushHosts {
     }
 
     /// Forgets a host (Forget): it goes from the list at once, and the Mac is told, so it
-    /// drops this device too: on the channel if one is open, or else by push until it
-    /// acknowledges (`PushService.unpair`).
+    /// drops this device too: on the channel if one is open, or else by push and on the
+    /// local network until it acknowledges (`PushService.unpair`, `UnpairDelivery`).
     func remove(_ connection: HostConnection) {
         guard hosts.contains(where: { $0 === connection }) else { return }
         let online = connection.state == .online
         push.unpair(connection.host, onChannel: online)
         drop(connection, stopping: !online)
-        guard online else { return }
+        guard online else {
+            unpairDelivery.poke()
+            return
+        }
         let (id, enrollment) = (connection.host.id, connection.host.enrollment)
+        unpairDelivery.hold(id.text)
         Task { [weak self] in
-            let acked = await connection.sendUnpaired()
+            let acked = await connection.sendUnpaired(still: { [weak self] in
+                await self?.stillTelling(id.text, enrollment) ?? false
+            })
             connection.stop()
             if acked {
                 self?.push.unpairAcknowledged(host: id, enrollment: enrollment)
             } else {
                 self?.push.channelFailed(host: id, enrollment: enrollment)
             }
+            self?.unpairDelivery.release(id.text)
         }
+    }
+
+    /// The user stops trying to tell a Mac this device unpaired itself from: what was kept
+    /// for it goes (its keys and address, what finds it), and the list says how to remove
+    /// this device at the Mac.
+    func stopUnpairing(_ id: String) {
+        guard let record = push.unpairings.record(for: id), record.kind == .telling else { return }
+        push.unpairings.remove(id)
+        Log.shared.add("unpairing: stopped telling the Mac \(id.prefix(6))")
+        removalNotice = String(localized: "\(record.host.name) wasn't told. To remove this device there too, choose Devices… in the denrei menu on the Mac, and revoke it.")
+    }
+
+    /// Whether this device is still to tell the Mac `id` it unpaired itself from
+    /// `enrollment`: not stopped, nor past its time, nor paired again.
+    private func stillTelling(_ id: String, _ enrollment: Int64?) -> Bool {
+        guard let record = push.unpairings.record(for: id), host(id) == nil else { return false }
+        return record.kind == .telling && record.host.enrollment == enrollment && !record.expired(now: unixNow())
+    }
+
+    private func unpairingsChanged() {
+        let pending = push.unpairings.all.filter { $0.kind == .telling }.map { PendingUnpairing(id: $0.id, name: $0.host.name) }
+        if pending != unpairing { unpairing = pending }
     }
 
     /// The Mac removed this device: it goes from the list, and the user is told. False if
@@ -352,6 +395,15 @@ final class AppModel: PushHosts {
             // is answered by push.
             push.removedByHost(connection, acknowledged: onChannel)
         }
+        connection.reenrolled = { [weak self, weak connection] in
+            guard let self, let connection else { return }
+            // Paired again without this device keeping it (it couldn't be stored): the Mac's
+            // new enrollment holds none of its addresses nor activities, which go again.
+            Log.shared.add("host \(connection.id.prefix(6)): paired again at the Mac; giving it this device's addresses again")
+            push.paired(host: connection.host.id)
+            liveActivities.pairedAgain(host: connection.id)
+            push.tick()
+        }
         connection.addressesAcked = { [weak self, weak connection] acks in
             guard let self, let connection else { return }
             push.acknowledged(host: connection.host.id, acks)
@@ -388,6 +440,12 @@ final class AppModel: PushHosts {
         }
         return machine.isEmpty ? UIDevice.current.model : machine
     }
+}
+
+/// A Mac this device unpaired itself from that hasn't acknowledged it yet.
+struct PendingUnpairing: Identifiable, Equatable {
+    let id: String
+    let name: String
 }
 
 /// Time to finish some work after the app moves to the background; ended when the work is

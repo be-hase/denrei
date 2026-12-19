@@ -104,7 +104,7 @@ struct UnpairingTests {
         #expect(pushes(fake, after: count).isEmpty)
     }
 
-    @Test func aMacWhoseAddressIsGoneCantBeToldAndIsDropped() async throws {
+    @Test func aMacWhoseAddressIsGoneIsToldOnlyOnTheLocalNetwork() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let hosts = FakeHosts()
         let (service, fake) = await bound(hosts)
@@ -113,6 +113,46 @@ struct UnpairingTests {
         hosts.hosts = []
         fake.answer.withLock { $0 = { path, _ in path == "/v1/push" ? (410, #"{"error":"unregistered"}"#) : (200, "{}") } }
         await service.tick().value
+        // Kept, with what finds the Mac on the local network, but no longer pushed.
+        let record = try #require(service.unpairings.all.first)
+        #expect(record.findable(now: unixNow()) && !record.reachable(device: hosts.device.signing.publicKey, now: unixNow()))
+        #expect(record.host.discoveryKey != nil)
+        var again = record
+        again.next = 0
+        service.unpairings.put(again)
+        let count = fake.sent.withLock { $0.count }
+        await service.tick().value
+        #expect(pushes(fake, after: count).isEmpty)
+        #expect(service.unpairings.all.count == 1)
+    }
+
+    @Test func aMacThatCantBeFoundNorPushedToIsDropped() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let hosts = FakeHosts()
+        let (service, fake) = await bound(hosts)
+        try giveMacAddress(hosts)
+        var host = hosts.connection.host
+        host.restore(discoveryKey: nil, epoch: 0)
+        host.lastAddress = nil
+        service.unpair(host)
+        hosts.hosts = []
+        fake.answer.withLock { $0 = { path, _ in path == "/v1/push" ? (410, #"{"error":"unregistered"}"#) : (200, "{}") } }
+        await service.tick().value
+        #expect(service.unpairings.all.isEmpty)
+    }
+
+    @Test func anUnpairingPastItsTimeIsDropped() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let hosts = FakeHosts()
+        let (service, fake) = await bound(hosts)
+        try giveMacAddress(hosts)
+        let old = unixNow() - Unpairing.lifetime - 1
+        service.unpairings.put(Unpairing(kind: .telling, host: hosts.connection.host, reply: nil, now: old))
+        hosts.hosts = []
+        let count = fake.sent.withLock { $0.count }
+        await service.tick().value
+        // Its push address still works, but it is no longer told.
+        #expect(pushes(fake, after: count).isEmpty)
         #expect(service.unpairings.all.isEmpty)
     }
 
@@ -194,8 +234,12 @@ struct UnpairingTests {
         #expect(Set(store.all.map(\.id)) == [host.id.text, other.id.text])
         let read = try JSONDecoder().decode([Unpairing].self, from: try #require(secrets.items[Unpairings.account]))
         #expect(read.count == 2)
-        // Nothing that finds the Mac is kept.
-        #expect(store.record(for: host.id.text)?.host.discoveryKey == nil)
+        // What finds the Mac is kept only while it is to be told.
+        #expect(store.record(for: host.id.text)?.host.discoveryKey != nil)
+        #expect(store.record(for: other.id.text)?.host.discoveryKey == nil)
+        var told = try #require(store.record(for: host.id.text))
+        told.becameTold()
+        #expect(told.host.discoveryKey == nil && told.host.lastAddress == nil && !told.findable(now: unixNow()))
     }
 
     @Test func aMacThatSaysOnTheChannelItRemovedThisDeviceIsDropped() async throws {
@@ -313,6 +357,168 @@ struct UnpairingTests {
         // One kept is never undone this way.
         model.unpairStray(host)
         #expect(push.unpairings.record(for: host.id.text) == nil)
+    }
+
+    /// An app without a gateway, with one Mac paired (not connected), found at `endpoint`
+    /// when it is to be told of an unpairing.
+    func appWithAMac(_ hostKey: P256.Signing.PrivateKey, device: SoftwareDeviceKeys) throws -> (AppModel, PushService, PairedHost) {
+        let push = PushService(
+            config: PushConfig(env: "sandbox", topic: "com.example.denrei", gateway: nil), directory: directory,
+            unpairings: Unpairings(secrets: secrets))
+        let keys = device.deviceKeys
+        let model = AppModel(push: push, store: HostStore(url: directory.appending(path: "hosts.json"), secrets: MemorySecrets()), identity: { keys })
+        let host = PairedHost(key: hostKey.publicKey, name: "mac", boxKey: P256.KeyAgreement.PrivateKey().publicKey,
+                              discoveryKey: DiscoveryKey(key: Data(repeating: 1, count: 32), epoch: 1),
+                              lastAddress: "127.0.0.1:9", enrollment: 1_765_600_000_000)
+        try model.add(host)
+        return (model, push, host)
+    }
+
+    @Test func aMacForgottenWhileUnreachableIsToldOnTheLocalNetworkLater() async throws {
+        let directory = directory
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let device = SoftwareDeviceKeys()
+        let hostKey = P256.Signing.PrivateKey()
+        let (model, push, host) = try appWithAMac(hostKey, device: device)
+        // Forgotten while the Mac can't be reached, and no push reaches it: gone from the
+        // list, and kept with what finds the Mac.
+        model.remove(try #require(model.host(host.id.text)))
+        #expect(model.hosts.isEmpty)
+        let record = try #require(push.unpairings.record(for: host.id.text))
+        #expect(record.kind == .telling && record.host.discoveryKey != nil && record.host.lastAddress == "127.0.0.1:9")
+        #expect(record.findable(now: unixNow()))
+        #expect(model.unpairing == [PendingUnpairing(id: host.id.text, name: "mac")])
+
+        // Not found at first: kept, and tried again.
+        let welcome = Data(#"{"t":"welcome","clock":1,"sessions":[],"host":{"name":"mac","version":"1","enrollment":1765600000000}}"#.utf8)
+        let daemon = try await LoopbackDaemon(hostKey: hostKey, device: device.signing.publicKey, welcome: welcome)
+        let endpoint = daemon.endpoint
+        var reachable = false
+        var tries = 0
+        model.unpairDelivery.send = { host, keys, still throws(ConnectionError) in
+            tries += 1
+            guard reachable else { throw .notFound }
+            return try await UnpairChannel.send(to: host, keys: keys, app: .init(version: "test"), at: endpoint, still: still)
+        }
+        model.unpairDelivery.start()
+        defer { model.unpairDelivery.stop() }
+        #expect(await eventually { tries == 1 })
+        #expect(push.unpairings.record(for: host.id.text) != nil)
+        // The Mac is back (the network changed, say): told, and what was kept for it goes.
+        reachable = true
+        model.unpairDelivery.poke()
+        #expect(await eventually { push.unpairings.record(for: host.id.text) == nil })
+        #expect(daemon.messages(on: 0).contains { $0["t"] == .string("unpaired") })
+        #expect(secrets.items[Unpairings.account] == nil)
+        #expect(model.unpairing.isEmpty)
+    }
+
+    @Test func aMacPairedAgainMeanwhileIsNotUnpaired() async throws {
+        let directory = directory
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let device = SoftwareDeviceKeys()
+        let (model, push, host) = try appWithAMac(P256.Signing.PrivateKey(), device: device)
+        model.remove(try #require(model.host(host.id.text)))
+        var asked: Bool?
+        model.unpairDelivery.send = { _, _, still throws(ConnectionError) in
+            // Paired again as the channel opened: `unpaired` doesn't go.
+            try? model.add(host)
+            asked = await still()
+            throw .closed
+        }
+        model.unpairDelivery.start()
+        defer { model.unpairDelivery.stop() }
+        #expect(await eventually { asked != nil })
+        #expect(asked == false)
+        #expect(model.host(host.id.text) != nil)
+        #expect(push.unpairings.record(for: host.id.text) == nil)
+    }
+
+    @Test func stoppingDropsWhatWasKeptAndSaysWhatIsLeftToDo() throws {
+        let directory = directory
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let (model, push, host) = try appWithAMac(P256.Signing.PrivateKey(), device: SoftwareDeviceKeys())
+        model.remove(try #require(model.host(host.id.text)))
+        #expect(model.unpairing.count == 1)
+        model.stopUnpairing(host.id.text)
+        #expect(push.unpairings.record(for: host.id.text) == nil)
+        #expect(secrets.items[Unpairings.account] == nil)
+        #expect(model.unpairing.isEmpty)
+        #expect(model.removalNotice?.contains("mac") == true)
+    }
+
+    @Test func anUnpairingPastItsTimeIsNotTriedOnTheLocalNetwork() async throws {
+        let directory = directory
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let device = SoftwareDeviceKeys()
+        let (model, push, host) = try appWithAMac(P256.Signing.PrivateKey(), device: device)
+        model.remove(try #require(model.host(host.id.text)))
+        push.unpairings.put(Unpairing(kind: .telling, host: host, reply: nil, now: unixNow() - Unpairing.lifetime - 1))
+        var tries = 0
+        model.unpairDelivery.send = { _, _, _ throws(ConnectionError) in
+            tries += 1
+            return .acknowledged
+        }
+        model.unpairDelivery.start()
+        defer { model.unpairDelivery.stop() }
+        #expect(await eventually { push.unpairings.record(for: host.id.text) == nil })
+        #expect(tries == 0)
+    }
+
+    @Test func anUnpairingLeftWaitingForAChannelBeforeARestartIsTried() async throws {
+        let directory = directory
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let (model, push, host) = try appWithAMac(P256.Signing.PrivateKey(), device: SoftwareDeviceKeys())
+        // Forgotten online, and the app ended before the channel's try did: its push waits.
+        model.remove(try #require(model.host(host.id.text)))
+        var record = try #require(push.unpairings.record(for: host.id.text))
+        record.next = unixNow() + PushService.channelWait
+        push.unpairings.put(record)
+        var tries = 0
+        model.unpairDelivery.send = { _, _, _ throws(ConnectionError) in
+            tries += 1
+            return .acknowledged
+        }
+        model.unpairDelivery.hold(host.id.text)
+        model.unpairDelivery.start()
+        defer { model.unpairDelivery.stop() }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(tries == 0, "not while the channel tries")
+        model.unpairDelivery.release(host.id.text)
+        #expect(await eventually { push.unpairings.record(for: host.id.text) == nil })
+        #expect(tries == 1)
+    }
+
+    @Test func aStrayAnswerOfAnEarlierPairingLeavesALaterForgetAlone() throws {
+        let directory = directory
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let (model, push, host) = try appWithAMac(P256.Signing.PrivateKey(), device: SoftwareDeviceKeys())
+        model.remove(try #require(model.host(host.id.text)))
+        // A `paired` that crossed an earlier cancel, of an enrollment before this one.
+        let earlier = PairedHost(key: host.key, name: "mac", boxKey: host.boxKey,
+                                 discoveryKey: DiscoveryKey(key: Data(repeating: 1, count: 32), epoch: 1),
+                                 enrollment: 1_765_500_000_000)
+        model.unpairStray(earlier)
+        #expect(push.unpairings.record(for: host.id.text)?.host.enrollment == 1_765_600_000_000)
+    }
+
+    @Test func aMacThatPairedThisDeviceAgainUnkeptGetsItsAddressesAgain() async throws {
+        let hosts = FakeHosts()
+        // The Mac's enrollment is a later one than the one stored.
+        let welcome = Data(#"{"t":"welcome","clock":1,"sessions":[],"host":{"name":"mac","version":"1","enrollment":1765600000001}}"#.utf8)
+        let daemon = try await LoopbackDaemon(hostKey: hosts.hostKey, device: hosts.device.signing.publicKey, welcome: welcome)
+        let connection = hosts.connection
+        let endpoint = daemon.endpoint
+        connection.connect = { host, keys, hello, _ throws(ConnectionError) in
+            try await ChannelSession.connect(to: host, keys: keys, hello: hello, at: endpoint)
+        }
+        var reenrolled = 0
+        connection.reenrolled = { reenrolled += 1 }
+        connection.start()
+        defer { connection.stop() }
+        #expect(await eventually { connection.state == .online })
+        #expect(reenrolled == 1)
+        #expect(connection.host.enrollment == 1_765_600_000_001)
     }
 
     @Test func theNamesakeWarningNeedsOnlyTheNameTheMacGaveWithTheWords() throws {

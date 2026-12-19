@@ -181,6 +181,8 @@ final class PushService {
     private let config: PushConfig
     /// For the foreground worker.
     private let gateway: GatewayClient?
+    /// Whether the build names a gateway, so pushes can go at all.
+    var canPush: Bool { gateway != nil }
     /// For background work: short timeouts.
     private let quick: GatewayClient?
     private let url: URL
@@ -362,8 +364,9 @@ final class PushService {
             || owner.map { registration.renewalDue(owner: $0, now: now) } ?? false
             // A paired host that has no address yet (paired before the first binding).
             || bound && (model?.hosts ?? []).contains { registration.issued[$0.id] == nil }
-            // A Mac still to be told this device unpaired itself.
-            || unpairings.all.contains { $0.kind == .telling }
+            // A Mac still to be told by push this device unpaired itself (one told only on the
+            // local network is told in the foreground).
+            || owner.map { owner in unpairings.all.contains { $0.kind == .telling && $0.reachable(device: owner, now: now) } } ?? false
         return Date(timeIntervalSince1970: TimeInterval(now + (soon ? 3600 : 86_400)))
     }
 
@@ -871,14 +874,23 @@ final class PushService {
     // MARK: Unpairing
 
     /// This device unpaired itself from a host (Forget, or a pairing it didn't keep): its
-    /// `unpaired` goes to the Mac until the Mac acknowledges it, on the channel (the caller)
-    /// or by push. Kept before the host's addresses are forgotten, with this device's current
-    /// one for the host, where the Mac's answer goes.
+    /// `unpaired` goes to the Mac until the Mac acknowledges it, on the channel (the caller),
+    /// by push, or on a channel opened for it on the local network (`UnpairDelivery`). Kept
+    /// before the host's addresses are forgotten, with this device's current one for the host,
+    /// where the Mac's answer goes, and what finds the Mac on the local network.
     /// `onChannel`: the caller tries the open channel first, and the first push waits for
     /// `channelFailed` (or `channelWait`, should the app stop meanwhile), so the push doesn't
     /// end the channel before the Mac answers there.
     func unpair(_ host: PairedHost, onChannel: Bool = false) {
         let now = unixNow()
+        // One kept for this pairing or a later one with the Mac (paired again, then forgotten,
+        // before a stray answer of an earlier attempt came) stays: a later enrollment replaced
+        // this one at the Mac.
+        if let kept = unpairings.record(for: host.id.text), kept.kind == .telling,
+           let later = kept.host.enrollment, let this = host.enrollment, later >= this {
+            Log.shared.add("push: kept the unpairing of a later pairing with the Mac")
+            return
+        }
         let reply = registration.issued[host.id.text].flatMap { $0.expires > now ? $0.address : nil }
         var record = Unpairing(kind: .telling, host: host, reply: reply)
         if onChannel { record.next = now + Self.channelWait }
@@ -949,8 +961,9 @@ final class PushService {
     }
 
     /// Sends the `unpaired` of each Mac this device unpaired itself from whose turn has
-    /// come, with backoff; drops those the Mac can no longer be told of (its address expired,
-    /// or was refused for good), and those it removed this device from whose address expired.
+    /// come, with backoff; drops those the Mac can no longer be told of (past their time, or
+    /// with neither a usable address of the Mac app's nor a way to find the Mac on the local
+    /// network), and those it removed this device from whose address expired.
     private func tellUnpaired(_ gateway: GatewayClient, keys: DeviceKeys) async {
         for var record in unpairings.all {
             if backgroundOver, !active { return }
@@ -960,12 +973,15 @@ final class PushService {
                   current.host.enrollment == record.host.enrollment
             else { continue }
             record = current
-            guard record.reachable(device: keys.signer.publicKey, now: now) else {
+            guard record.kept(device: keys.signer.publicKey, now: now) else {
                 unpairings.remove(record.id)
                 if record.kind == .telling { Log.shared.add("push: the Mac can no longer be told of an unpairing") }
                 continue
             }
-            guard record.kind == .telling, record.schedule.due(now) else { continue }
+            // Told on the local network only, once the Mac app's address is gone.
+            guard record.kind == .telling, record.reachable(device: keys.signer.publicKey, now: now),
+                  record.schedule.due(now)
+            else { continue }
             // Where the Mac's answer goes: the address kept, or a short-lived one while it
             // lasts no more.
             if record.reply.flatMap({ try? Address($0) }).map({ $0.valid(at: now + 60) }) != true {
@@ -981,7 +997,8 @@ final class PushService {
             guard let current = unpairings.record(for: record.id), current.kind == .telling,
                   current.host.enrollment == record.host.enrollment, current.attempts == record.attempts
             else { continue }
-            if gone {
+            // Still told on the local network, while it can be.
+            if gone, !record.findable(now: unixNow()) {
                 unpairings.remove(record.id)
                 continue
             }
@@ -1012,7 +1029,7 @@ final class PushService {
             // The Mac dropped this device too (or asks again): acknowledged, and kept to
             // answer a repeat.
             var told = record
-            told.kind = .told
+            told.becameTold()
             unpairings.put(told)
             guard let quick else { return .newData }
             await acknowledgeUnpaired(told, keys: keys, via: quick)

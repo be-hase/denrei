@@ -76,6 +76,17 @@
 //       acknowledges it, prints {"t": "unpaired", "enrollment": N} and exits non-zero.
 //       The Mac app's push address for the device (welcome and host updates) is kept and
 //       acknowledged.
+//   denrei-swift-dev forget --dir <dir>
+//       Forgets the paired host as the app's Forget does when it can't tell the Mac at once:
+//       the host goes, and a pending unpairing of it is kept in <dir>/device.json, with what
+//       finds the Mac on the local network (its discovery key and last address). Prints
+//       {"forgotten": <host id>}.
+//   denrei-swift-dev unpair --dir <dir> [--addr <host:port>]
+//       Delivers the pending unpairing on a channel opened only for it, over the local path,
+//       as the app does: the device handshake, hello, the welcome, then {"t": "unpaired"},
+//       and the Mac's unpaired.ack. Prints {"t": "unpaired.ack"} once acknowledged, or
+//       {"gone": true} when the Mac no longer holds the pairing, and drops the pending
+//       unpairing; exits non-zero, keeping it, when the Mac can't be reached or doesn't answer.
 //   denrei-swift-dev connect --internet --dir <dir> --gateway <url> [--rtc-config <json>]
 //                    [--switch --addr <host:port>]
 //       Connects as the paired device over the internet path only: sends an rtc.offer through
@@ -160,6 +171,8 @@ let usage = """
            denrei-swift-dev connect --dir <dir> [--addr <host:port>] [--session <id>] [--raw]
            denrei-swift-dev connect --internet --dir <dir> --gateway <url> [--rtc-config <json>]
                                     [--switch --addr <host:port>]
+           denrei-swift-dev forget --dir <dir>
+           denrei-swift-dev unpair --dir <dir> [--addr <host:port>]
            denrei-swift-dev push <message-json> --dir <dir> [--gateway <url>] [--urgent true|false]
                             [--address <body.sig>]
            denrei-swift-dev receive <push-json> --dir <dir>
@@ -179,6 +192,8 @@ struct Identity: Codable {
     var push: PushRegistration?
     /// The ids of the signaling messages received.
     var seen: ReplayGuard?
+    /// A host forgotten here whose Mac hasn't acknowledged the unpairing yet.
+    var forgotten: PairedHost?
 
     /// The device in `dir`, if there is one.
     static func stored(dir: String) -> Identity? {
@@ -848,6 +863,38 @@ func receive(_ text: String, dir: String) {
     print(printable(String(decoding: json, as: UTF8.self)))
 }
 
+/// Forgets the paired host, keeping a pending unpairing of it.
+func forget(dir: String) {
+    var identity = Identity.load(dir: dir)
+    let host = identity.paired
+    identity.forgotten = host
+    identity.host = nil
+    do { try identity.save(dir: dir) } catch { fail("cannot save \(dir): \(error)") }
+    printJSON(["forgotten": host.id.text])
+}
+
+/// Tells the Mac of the pending unpairing on the local network.
+func unpair(dir: String, at endpoint: NWEndpoint?) async {
+    guard let identity = Identity.stored(dir: dir), let host = identity.forgotten else {
+        fail("no pending unpairing in \(dir); forget the host first with denrei-swift-dev forget --dir \(dir)")
+    }
+    let outcome: UnpairChannel.Outcome
+    do {
+        outcome = try await UnpairChannel.send(to: host, keys: identity.keys.deviceKeys, app: .init(version: "dev"), at: endpoint)
+    } catch {
+        fail("\(error)")
+    }
+    // As stored now (a pair may have run meanwhile): only this pending unpairing goes.
+    if var now = Identity.stored(dir: dir), now.forgotten?.id == host.id, now.forgotten?.enrollment == host.enrollment {
+        now.forgotten = nil
+        do { try now.save(dir: dir) } catch { fail("cannot save \(dir): \(error)") }
+    }
+    switch outcome {
+    case .acknowledged: printJSON(["t": "unpaired.ack"])
+    case .gone: printJSON(["gone": true])
+    }
+}
+
 let (positional, options) = parse(CommandLine.arguments.dropFirst())
 guard let dir = options["dir"] else { fail(usage) }
 let endpoint = options["addr"].map { addr -> NWEndpoint in
@@ -871,6 +918,10 @@ case "connect" where positional.count == 1 && options["internet"] != nil:
         dir: dir, gateway: gateway, config: options["rtc-config"], switchTo: options["switch"] != nil ? endpoint : nil)
 case "connect" where positional.count == 1:
     await connect(dir: dir, at: endpoint, session: options["session"])
+case "forget" where positional.count == 1:
+    forget(dir: dir)
+case "unpair" where positional.count == 1:
+    await unpair(dir: dir, at: endpoint)
 case "push" where positional.count == 2:
     let urgent: Bool = switch options["urgent"] {
     case nil, "false": false

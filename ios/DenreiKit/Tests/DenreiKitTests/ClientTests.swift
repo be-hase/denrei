@@ -1800,6 +1800,106 @@ final class MemoryTransport: FrameTransport {
         await #expect(throws: ConnectionError.closed, "nothing after the cancel") { try await t.next() }
     }
 
+    @Test func givingUpBeforePairHostTellsTheMac() async throws {
+        let ticket = Data(repeating: 5, count: 32)
+        let link = try pairingLink(ticket, boxKey: P256.KeyAgreement.PrivateKey().publicKey)
+        let t = MemoryTransport()
+        let keys = device.deviceKeys
+        let started = Task { () async throws(ConnectionError) -> Pairing in
+            try await Pairing.start(link, keys: keys, name: "phone", model: "test", over: t)
+        }
+        let channel = try await answerHandshake(t, check: .ticket(ticket))
+        _ = try channel.open(try await t.next())  // pair
+        // Closed while the Mac may already show the words: it is told, as by a cancel.
+        started.cancel()
+        await #expect(throws: ConnectionError.closed) { try await started.value }
+        #expect(try await decision(channel, t) == ["t": "pair.confirm", "ok": false])
+        await #expect(throws: (any Error).self, "then the connection closes") { try await t.next() }
+    }
+
+    @Test func aRefusalBeforePairHostIsNotAnswered() async throws {
+        let ticket = Data(repeating: 5, count: 32)
+        let link = try pairingLink(ticket, boxKey: P256.KeyAgreement.PrivateKey().publicKey)
+        let t = MemoryTransport()
+        let keys = device.deviceKeys
+        let started = Task { () async throws(ConnectionError) -> Pairing in
+            try await Pairing.start(link, keys: keys, name: "phone", model: "test", over: t)
+        }
+        let channel = try await answerHandshake(t, check: .ticket(ticket))
+        _ = try await t.next()  // pair
+        t.push(try channel.seal(Data(#"{"t":"paired","ok":false,"code":"cancelled","message":"not confirmed at the Mac"}"#.utf8)))
+        await #expect(throws: ConnectionError.pairingCancelled) { try await started.value }
+        await #expect(throws: (any Error).self, "nothing more goes out") { try await t.next() }
+    }
+
+    /// A channel to the host up to its welcome (with `fields` in its `host`), and the host's
+    /// end of it.
+    func connectedForUnpairing(_ fields: String = #","enrollment":1765600000000"#) async throws -> (ChannelSession.Connected, Channel, MemoryTransport) {
+        let t = MemoryTransport()
+        let (host, keys, hello) = (host, device.deviceKeys, hello)
+        let connecting = Task { () async throws(ConnectionError) -> ChannelSession.Connected in
+            try await ChannelSession.connect(to: host, keys: keys, hello: hello, over: t)
+        }
+        let channel = try await answerHandshake(t, check: .key(device.signing.publicKey))
+        _ = try channel.open(try await t.next())  // hello
+        t.push(try channel.seal(Data(#"{"t":"welcome","host":{"name":"mac","version":"1"\#(fields)},"clock":1,"sessions":[]}"#.utf8)))
+        return (try await connecting.value, channel, t)
+    }
+
+    @Test func aForgottenMacIsUnpairedOnAChannelOpenedForThat() async throws {
+        let (connected, channel, t) = try await connectedForUnpairing()
+        let sent = Task { () async throws(ConnectionError) -> UnpairChannel.Outcome in
+            try await UnpairChannel.send(on: connected, enrollment: 1_765_600_000_000, still: { true })
+        }
+        #expect(try await decision(channel, t) == ["t": "unpaired"])
+        // What the welcome started goes by; an acknowledgement of another enrollment too.
+        t.push(try channel.seal(Data(#"{"t":"caught_up"}"#.utf8)))
+        t.push(try channel.seal(Data(#"{"t":"unpaired.ack","enrollment":7}"#.utf8)))
+        t.push(try channel.seal(Data(#"{"t":"unpaired.ack","enrollment":1765600000000}"#.utf8)))
+        #expect(try await sent.value == .acknowledged)
+        await #expect(throws: (any Error).self, "the channel closes") { try await t.next() }
+    }
+
+    @Test func aLaterEnrollmentIsNotUnpaired() async throws {
+        let (connected, _, t) = try await connectedForUnpairing(#","enrollment":1765600000001"#)
+        #expect(try await UnpairChannel.send(on: connected, enrollment: 1_765_600_000_000, still: { true }) == .gone)
+        await #expect(throws: (any Error).self, "nothing goes out") { try await t.next() }
+    }
+
+    @Test func withoutEnrollmentsToCompareNothingIsUnpaired() async throws {
+        let (connected, _, t) = try await connectedForUnpairing("")
+        await #expect(throws: ConnectionError.unexpected("the welcome names no enrollment")) {
+            try await UnpairChannel.send(on: connected, enrollment: 1_765_600_000_000, still: { true })
+        }
+        await #expect(throws: (any Error).self, "nothing goes out") { try await t.next() }
+        let legacy = PairedHost(key: hostSigner.publicKey, name: "mac", boxKey: P256.KeyAgreement.PrivateKey().publicKey,
+                                discoveryKey: DiscoveryKey(key: Data(repeating: 1, count: 32), epoch: 1))
+        await #expect(throws: ConnectionError.unexpected("no enrollment held for the Mac")) {
+            try await UnpairChannel.send(to: legacy, keys: device.deviceKeys, app: .init(version: "test"), browsing: .milliseconds(10))
+        }
+    }
+
+    @Test func aPairingKeptMeanwhileIsNotUnpaired() async throws {
+        let (connected, channel, t) = try await connectedForUnpairing()
+        await #expect(throws: ConnectionError.closed) {
+            try await UnpairChannel.send(on: connected, enrollment: 1_765_600_000_000, still: { false })
+        }
+        // At most the channel's acknowledgement of the welcome, then the close.
+        while let frame = try? await t.next() {
+            #expect(try channel.open(frame).map { String(decoding: $0, as: UTF8.self) }?.contains("unpaired") != true)
+        }
+    }
+
+    @Test func anUnansweredUnpairingSettlesNothing() async throws {
+        let (connected, channel, t) = try await connectedForUnpairing()
+        let sent = Task { () async throws(ConnectionError) -> UnpairChannel.Outcome in
+            try await UnpairChannel.send(on: connected, enrollment: 1_765_600_000_000, still: { true })
+        }
+        #expect(try await decision(channel, t) == ["t": "unpaired"])
+        t.close(.closed)
+        await #expect(throws: ConnectionError.self) { try await sent.value }
+    }
+
     @Test func aMacThatRemovedThisDeviceSaysSoInsteadOfWelcome() async throws {
         let (session, host, t) = try await open()
         let opened = ChannelSession.Opened(session: session, address: nil, path: .local)
