@@ -6,7 +6,7 @@ import { deployments, deploymentFor } from "../modes.ts";
 describe("modes", () => {
   it("pick one Worker each", () => {
     expect(deploymentFor("sandbox")).toMatchObject({ name: "denrei-gateway-sandbox", apnsEnvironment: "sandbox" });
-    expect(deploymentFor("production")).toMatchObject({ name: "denrei-gateway-production", apnsEnvironment: "production" });
+    expect(deploymentFor("production")).toMatchObject({ name: "denrei-gateway", apnsEnvironment: "production" });
     expect(deploymentFor("test").name).toBe("denrei-gateway-dev");
     expect(deploymentFor("development").name).toBe("denrei-gateway-dev");
   });

@@ -146,7 +146,7 @@ One deployment serves one APNs environment, so each mode of the config is a Work
 | Mode | Worker | APNs | Used for |
 | --- | --- | --- | --- |
 | `sandbox` | `denrei-gateway-sandbox` | sandbox | Development builds (Debug) |
-| `production` | `denrei-gateway-production` | production | Release builds |
+| `production` | `denrei-gateway` | production | Release builds |
 | `test` | `denrei-gateway-dev`, local | sandbox | `npm test` |
 | `development` | `denrei-gateway-dev`, local | sandbox | `npm run dev` (`cf dev`) and [scripts/local-worker.mjs](scripts/local-worker.mjs) |
 

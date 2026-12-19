@@ -506,7 +506,7 @@ The official builds ([ADR-0011](../adr/0011-official-builds-and-push-gateway.md)
    # topicIos and topicMac of production in modes.ts: the release bundle IDs.
    npm run secrets -- production --p8 ~/secure/AuthKey_XXXXXXXXXX.p8 --key-id XXXXXXXXXX --team-id ABCDE12345 --new-gateway-key
    npx cf deploy --mode production --secrets-file secrets.production.json
-   curl https://denrei-gateway-production.<your-subdomain>.workers.dev/v1/healthz        # ok
+   curl https://denrei-gateway.<your-subdomain>.workers.dev/v1/healthz        # ok
    cd ..
    ```
 

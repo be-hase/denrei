@@ -34,7 +34,7 @@ export const deployments: Record<string, Deployment> = {
     logs: true,
   },
   production: {
-    name: "denrei-gateway-production",
+    name: "denrei-gateway",
     apnsEnvironment: "production",
     topicIos: "io.github.be-hase.denrei",
     topicMac: "io.github.be-hase.denrei.mac",
