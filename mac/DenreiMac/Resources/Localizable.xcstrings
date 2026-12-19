@@ -207,6 +207,26 @@
         }
       }
     },
+    "Check for Updates Automatically" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "アップデートを自動的に確認"
+          }
+        }
+      }
+    },
+    "Check for Updates…" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "アップデートを確認…"
+          }
+        }
+      }
+    },
     "Choose Another Folder…" : {
       "localizations" : {
         "ja" : {
@@ -989,6 +1009,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@のdenreiをアップデートしてください"
+          }
+        }
+      }
+    },
+    "Update to denrei for Mac %@…" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denrei for Mac %@にアップデート…"
           }
         }
       }

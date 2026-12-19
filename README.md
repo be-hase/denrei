@@ -71,6 +71,16 @@ You need an Apple Developer Program membership and a Cloudflare account. [docs/s
 4. Build and install denrei for Mac and the iOS app with `xcodebuild` and automatic signing.
 5. Install the plugins, and pair the iPhone with the Mac.
 
+### Installing denrei for Mac
+
+Once there are official builds, install the notarized app with Homebrew, or download the zip from [GitHub Releases](https://github.com/be-hase/denrei/releases) and move the app to Applications:
+
+```sh
+brew install --cask be-hase/tap/denrei
+```
+
+It updates itself: it checks for updates once a day, and **Check for Updates…** in its menu checks at once. Updates are signed, and the app installs only signed ones ([09-setup-and-operations](docs/spec/09-setup-and-operations.md#updating-denrei-for-mac)). `brew upgrade` replaces the app only while it is older than the newest release. A build of your own has no updater unless you give it your own appcast and key.
+
 ### Installing the plugins
 
 From this repository's marketplace:
@@ -99,6 +109,7 @@ From a clone, give its path instead (`claude plugin marketplace add ~/src/denrei
 | [gateway/](gateway/README.md) | Push gateway (Cloudflare Worker, deployed with the `cf` CLI) |
 | [protocol/](protocol/) | Cross-language test vectors and the fingerprint word list |
 | [scripts/](scripts/) | End-to-end checks, the build of `denrei-rtc` for the iOS app, and the release build check |
+| [site/](site/) | The website (GitHub Pages), with the Mac app's appcast |
 
 ## License
 

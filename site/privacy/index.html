@@ -30,7 +30,7 @@
 
 <main id="main" class="wrap">
   <h1>Privacy Policy</h1>
-  <p class="updated">Last updated: 2026-12-19</p>
+  <p class="updated">Last updated: 2026-12-20</p>
 
   <p>This policy covers denrei: the denrei app for iPhone and iPad with its extensions, denrei for Mac, the denrei plugins for Claude Code and Codex, and the push gateway that the official builds use. denrei is published by the GitHub user <a href="https://github.com/be-hase">be-hase</a> (“we” below).</p>
 
@@ -45,6 +45,7 @@
     <li><a href="#apple">Apple Push Notification service</a></li>
     <li><a href="#live-activities">Live Activities</a></li>
     <li><a href="#network">Connections</a></li>
+    <li><a href="#updates">Update checks on the Mac</a></li>
     <li><a href="#agents">Claude Code and Codex</a></li>
     <li><a href="#permissions">Permissions the apps ask for</a></li>
     <li><a href="#control">Your choices and deleting data</a></li>
@@ -125,6 +126,14 @@
   <p>On the same network, the app finds your Mac with Bonjour. The Mac announces itself under a name that changes daily and that only your paired devices recognize.</p>
   <p>When a local connection isn't available, and sometimes alongside one, your iPhone and Mac try to connect directly over the internet with WebRTC. To find their public addresses, both ask a STUN server, by default Cloudflare's (<code>stun.cloudflare.com</code>), which sees their public IP address and UDP port, like any server they send a request to. They then exchange their network addresses with each other in encrypted pushes, through the push gateway, and connect directly: no server carries the connection, so each side learns the other's IP address. On the Mac, you can change the STUN servers or turn them off in denrei's configuration file.</p>
 
+  <h2 id="updates">Update checks on the Mac</h2>
+  <p>While it runs, denrei for Mac checks for updates about once a day, and when you choose <strong>Check for Updates…</strong> in its menu. <strong>Check for Updates Automatically</strong> in the menu turns the daily check off. It uses Sparkle, an open-source framework for updating Mac apps.</p>
+  <ul>
+    <li>To check, the app downloads the list of releases, <code>https://denrei.hsbrysk.dev/appcast.xml</code>, from this website on GitHub Pages. When you install an update, or when it finds one if you let it download and install updates by itself, it downloads the update from GitHub Releases.</li>
+    <li>Like any web request, these give GitHub your IP address. Besides the usual HTTP headers, such as the formats and compression the app accepts, their headers name the app and its version (such as <code>denrei for Mac/1.0 Sparkle/2.11.0</code>) and your preferred languages. The app adds no identifier of its own, and no system profile: Sparkle's optional report of the Mac's model, processor and macOS version is turned off.</li>
+    <li>GitHub tells us only how many times each release has been downloaded. What GitHub itself keeps is described in GitHub's privacy statement.</li>
+  </ul>
+
   <h2 id="agents">Claude Code and Codex</h2>
   <p>denrei connects to the Claude Code and Codex sessions on your Mac. It passes your instructions and answers to them as if you had typed them there, and starts the agent you choose when you launch a session from a device. What the agents send to their own services is governed by their providers' terms and privacy policies; denrei doesn't change it.</p>
 
@@ -158,14 +167,14 @@
   </ul>
   <h3>Deleting data</h3>
   <ul>
-    <li><strong>On the Mac</strong>, records of closed sessions are deleted after the retention periods above. To delete everything, quit denrei for Mac and delete its folders: <code>~/Library/Application Support/denrei</code> (the database and images), <code>~/.config/denrei</code> (the configuration) and <code>~/Library/Logs/denrei</code> (the logs), and the keychain items <code>denrei host_sign</code> and <code>denrei host_box</code> in your login keychain. Copies in your own backups follow your backup settings.</li>
+    <li><strong>On the Mac</strong>, records of closed sessions are deleted after the retention periods above. To delete everything, quit denrei for Mac and delete its folders: <code>~/Library/Application Support/denrei</code> (the database and images), <code>~/.config/denrei</code> (the configuration) and <code>~/Library/Logs/denrei</code> (the logs), and the keychain items <code>denrei host_sign</code> and <code>denrei host_box</code> in your login keychain. If you installed it with Homebrew, <code>brew uninstall --cask --zap denrei</code> deletes the folders, and the app's preferences and caches, but not the keychain items. Copies in your own backups follow your backup settings.</li>
     <li><strong>On the iPhone</strong>, forget each Mac first, and wait until the app no longer says it is removing it (or remove the device on the Mac). Then delete the app, which deletes its files and settings. Whether its Keychain items are removed with it is up to iOS.</li>
     <li><strong>At the gateway</strong>, the rate-limit counters, derived from push tokens and IP addresses, expire on their own within about an hour (Cloudflare may restore deleted data of this kind for up to 30 days). There is no account or other record to delete.</li>
   </ul>
   <p>We hold no copy of your data. The agents' own history on your Mac belongs to Claude Code and Codex, and isn't affected by any of this.</p>
 
   <h2 id="self-built">Builds you make yourself</h2>
-  <p>If you build the apps yourself, they use the push gateway you deploy, not ours. What that gateway processes and keeps is then up to you and your deployment.</p>
+  <p>If you build the apps yourself, they use the push gateway you deploy, not ours. What that gateway processes and keeps is then up to you and your deployment. A denrei for Mac you build checks for no updates, unless you give it a list of releases of your own.</p>
 
   <h2 id="website">This website</h2>
   <p>This website uses no cookies, analytics, scripts, external fonts or trackers. It is hosted on GitHub Pages; like any web host, GitHub receives your IP address when you visit, as described in GitHub's privacy statement. GitHub's privacy statement also applies when you download denrei from GitHub or open an issue there.</p>

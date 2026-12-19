@@ -23,6 +23,7 @@ import os
 
     let supervisor: DaemonSupervisor
     let loginItem = LoginItem()
+    let updater = Updater()
     let pairing: PairingModel
     let devices: DevicesModel
 
@@ -114,6 +115,7 @@ import os
         supervisor.start()
         watchMenu()
         restartPolling()
+        updater.start()
     }
 
     func shutdown() async {

@@ -21,6 +21,9 @@ struct MenuContent: View {
         if model.canRetry {
             Button("Try Again") { model.supervisor.retry() }
         }
+        if let version = model.updater.waitingVersion {
+            Button("Update to denrei for Mac \(version)…") { model.updater.checkNow() }
+        }
         Divider()
         Button("Pair a Device…") { open(WindowID.pair) }
             .disabled(!model.supervisor.isReachable)
@@ -33,6 +36,16 @@ struct MenuContent: View {
             isOn: Binding(
                 get: { model.loginItem.isEnabled },
                 set: { model.loginItem.set($0) }))
+        // Only in a build that updates itself (Updater).
+        if model.updater.isAvailable {
+            Button("Check for Updates…") { model.updater.checkNow() }
+                .disabled(!model.updater.canCheck)
+            Toggle(
+                "Check for Updates Automatically",
+                isOn: Binding(
+                    get: { model.updater.checksAutomatically },
+                    set: { model.updater.setChecksAutomatically($0) }))
+        }
         Button("Open Logs") { model.openLogs() }
         Button("Acknowledgements…") { open(WindowID.acknowledgements) }
         Divider()

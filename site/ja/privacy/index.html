@@ -30,7 +30,7 @@
 
 <main id="main" class="wrap">
   <h1>プライバシーポリシー</h1>
-  <p class="updated">最終更新日：2026年12月19日</p>
+  <p class="updated">最終更新日：2026年12月20日</p>
 
   <p>このポリシーは、denrei（iPhone・iPad用のdenreiアプリとその機能拡張、denrei for Mac、Claude CodeとCodex用のdenreiプラグイン、公式ビルドが使うプッシュゲートウェイ）を対象とします。denreiはGitHubユーザー<a href="https://github.com/be-hase">be-hase</a>（以下「私たち」）が公開しています。</p>
 
@@ -45,6 +45,7 @@
     <li><a href="#apple">Appleプッシュ通知サービス</a></li>
     <li><a href="#live-activities">ライブアクティビティ</a></li>
     <li><a href="#network">接続</a></li>
+    <li><a href="#updates">Macのアップデートの確認</a></li>
     <li><a href="#agents">Claude CodeとCodex</a></li>
     <li><a href="#permissions">アプリが求める許可</a></li>
     <li><a href="#control">設定とデータの削除</a></li>
@@ -125,6 +126,14 @@
   <p>同じネットワーク内では、アプリがBonjourでMacを見つけます。Macは、毎日変わり、ペアリングした端末だけが見分けられる名前で自分を知らせます。</p>
   <p>ローカルの接続が使えないとき（場合によってはそれと並行して）、iPhoneとMacはWebRTCでインターネット越しの直接の接続を試みます。自分のグローバルなアドレスを知るために、両方がSTUNサーバー（標準ではCloudflareの<code>stun.cloudflare.com</code>）に問い合わせ、STUNサーバーには、リクエストを送るほかのサーバーと同じく、グローバルなIPアドレスとUDPのポートがわかります。そのあと、プッシュゲートウェイを通る暗号化したプッシュでお互いのネットワークアドレスを交換し、直接つながります。通信を中継するサーバーはないので、お互いに相手のIPアドレスを知ることになります。Mac側では、denreiの設定ファイルでSTUNサーバーを変えたり、使わないようにしたりできます。</p>
 
+  <h2 id="updates">Macのアップデートの確認</h2>
+  <p>denrei for Macは、動いている間は1日に1回ほどと、メニューの<strong>アップデートを確認…</strong>を選んだときに、アップデートを確認します。毎日の確認は、メニューの<strong>アップデートを自動的に確認</strong>でオフにできます。確認には、Macアプリのアップデートのためのオープンソースのフレームワーク、Sparkleを使います。</p>
+  <ul>
+    <li>確認のとき、アプリはGitHub Pages上のこのウェブサイトから、リリースの一覧（<code>https://denrei.hsbrysk.dev/appcast.xml</code>）をダウンロードします。アップデートをインストールするとき（自動的にダウンロードしてインストールするよう設定した場合は、見つけたとき）は、GitHub Releasesからダウンロードします。</li>
+    <li>ほかのウェブのリクエストと同じく、これによりGitHubにはあなたのIPアドレスが届きます。リクエストのヘッダーには、受け付ける形式や圧縮方式といった一般的なHTTPのヘッダーのほか、アプリとそのバージョン（<code>denrei for Mac/1.0 Sparkle/2.11.0</code>など）と、あなたの優先する言語が含まれます。アプリ独自の識別子は付けません。システムプロファイル（Macの機種、プロセッサ、macOSのバージョンをSparkleが送る任意の機能）もオフにしてあります。</li>
+    <li>GitHubから私たちにわかるのは、リリースごとのダウンロード数だけです。GitHub自身が保存する内容は、GitHubのプライバシーステートメントに従います。</li>
+  </ul>
+
   <h2 id="agents">Claude CodeとCodex</h2>
   <p>denreiは、あなたのMacで動くClaude CodeやCodexのセッションにつながります。あなたの指示や答えをMacで入力したのと同じようにセッションへ渡し、端末からセッションを起動したときは選んだエージェントを起動します。エージェントがそれぞれのサービスへ送る内容は、各提供元の規約とプライバシーポリシーに従います。denreiがそれを変えることはありません。</p>
 
@@ -158,14 +167,14 @@
   </ul>
   <h3>データを削除する</h3>
   <ul>
-    <li><strong>Mac：</strong>終了したセッションの記録は、上記の保存期間を過ぎると削除されます。すべて削除するには、denrei for Macを終了し、<code>~/Library/Application Support/denrei</code>（データベースと画像）、<code>~/.config/denrei</code>（設定）、<code>~/Library/Logs/denrei</code>（ログ）の各フォルダと、ログインキーチェーンの項目<code>denrei host_sign</code>と<code>denrei host_box</code>を削除してください。あなた自身のバックアップにあるコピーは、そのバックアップの設定に従います。</li>
+    <li><strong>Mac：</strong>終了したセッションの記録は、上記の保存期間を過ぎると削除されます。すべて削除するには、denrei for Macを終了し、<code>~/Library/Application Support/denrei</code>（データベースと画像）、<code>~/.config/denrei</code>（設定）、<code>~/Library/Logs/denrei</code>（ログ）の各フォルダと、ログインキーチェーンの項目<code>denrei host_sign</code>と<code>denrei host_box</code>を削除してください。Homebrewでインストールした場合は、<code>brew uninstall --cask --zap denrei</code>でこれらのフォルダと、アプリの環境設定とキャッシュを削除できます（キーチェーンの項目は削除されません）。あなた自身のバックアップにあるコピーは、そのバックアップの設定に従います。</li>
     <li><strong>iPhone：</strong>先に各Macを登録解除し、アプリに削除中の表示が出なくなるまで待ってください（またはMac側で端末を削除してください）。そのあとアプリを削除すると、アプリのファイルと設定が削除されます。キーチェーンの項目が一緒に削除されるかどうかはiOSによります。</li>
     <li><strong>ゲートウェイ：</strong>プッシュトークンとIPアドレスから作ったレート制限用のカウンターは、1時間ほどで自動的に消えます（Cloudflareはこうした削除済みのデータを最長30日間復元できる場合があります）。アカウントなど、ほかに削除する記録はありません。</li>
   </ul>
   <p>私たちはあなたのデータのコピーを持っていません。Mac上のエージェント自身の履歴はClaude CodeとCodexのもので、ここで説明した操作の影響は受けません。</p>
 
   <h2 id="self-built">自分でビルドした場合</h2>
-  <p>アプリを自分でビルドした場合は、私たちのものではなく、あなたがデプロイしたプッシュゲートウェイが使われます。そのゲートウェイが何を処理し、何を保存するかは、あなたとそのデプロイ次第です。</p>
+  <p>アプリを自分でビルドした場合は、私たちのものではなく、あなたがデプロイしたプッシュゲートウェイが使われます。そのゲートウェイが何を処理し、何を保存するかは、あなたとそのデプロイ次第です。自分でビルドしたdenrei for Macは、独自のリリースの一覧を設定しない限り、アップデートを確認しません。</p>
 
   <h2 id="website">このウェブサイト</h2>
   <p>このウェブサイトは、Cookie、アクセス解析、スクリプト、外部フォント、トラッカーを使っていません。GitHub Pagesでホストしているため、一般的なウェブサーバーと同じく、アクセスしたときのIPアドレスはGitHubに届きます。その扱いはGitHubのプライバシーステートメントに従います。GitHubからdenreiをダウンロードしたり、GitHubでIssueを作成したりするときも同様です。</p>

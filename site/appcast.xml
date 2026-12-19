@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+  <channel>
+    <title>denrei for Mac</title>
+    <link>https://denrei.hsbrysk.dev/</link>
+    <description>Updates of denrei for Mac</description>
+    <language>en</language>
+    <sparkle:bundleIdentifier>io.github.be-hase.denrei.mac</sparkle:bundleIdentifier>
+  </channel>
+</rss>

@@ -10,6 +10,11 @@ configFiles:
 packages:
   DenreiControl:
     path: DenreiControl
+  # In-app updates. Pinned to one release: its licenses are in the app's ThirdPartyNotices.txt
+  # (scripts/third-party-notices.py checks the version), and release.sh checks the framework's.
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    exactVersion: 2.11.0
 settings:
   base:
     SWIFT_VERSION: "6.0"
@@ -28,6 +33,7 @@ targets:
       - DenreiMac/Resources
     dependencies:
       - package: DenreiControl
+      - package: Sparkle
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(DENREI_MAC_BUNDLE_ID)
@@ -58,9 +64,27 @@ targets:
         DenreiPushEnvironment: $(DENREI_PUSH_ENVIRONMENT)
         DenreiGatewayURL: $(DENREI_GATEWAY_URL)
         NSBonjourServices: [_denrei._tcp]
+        # In-app updates (Sparkle), only in a build given both a feed and a key (see
+        # Config/Base.xcconfig): the app starts no updater without them.
+        SUFeedURL: $(DENREI_SPARKLE_FEED_URL)
+        SUPublicEDKey: $(DENREI_SPARKLE_PUBLIC_KEY)
+        # Checks once a day without asking first, and sends no system profile.
+        SUEnableAutomaticChecks: true
+        SUEnableSystemProfiling: false
+        # An update is a zip of the app. Sparkle installs it only if the zip's EdDSA signature
+        # verifies with SUPublicEDKey, or if the new app is signed like this one (same Developer
+        # ID team and bundle ID), which lets an update carry a new key. That second way works for
+        # a zip only when it is checked after extraction, so SUVerifyUpdateBeforeExtraction and
+        # SURequireSignedFeed stay off (docs/spec/06-security.md#updates-of-denrei-for-mac). No
+        # installer packages.
+        SUAllowsPackageUpdates: false
     postBuildScripts:
       - name: Bundle the denrei daemon
         script: exec "${SRCROOT}/scripts/bundle-daemon.sh"
+        basedOnDependencyAnalysis: false
+        showEnvVars: false
+      - name: Trim and sign Sparkle
+        script: exec "${SRCROOT}/scripts/prepare-sparkle.sh"
         basedOnDependencyAnalysis: false
         showEnvVars: false
 schemes:

@@ -7,7 +7,10 @@ The macOS menu bar app of denrei ([ADR-0010](../docs/adr/0010-mac-app-runs-the-d
 - registers for remote notifications, and hands its APNs token and every push it receives to the daemon, one at a time and in order: after each start of the daemon the token goes first, and pushes that arrive while the daemon is down wait for it (up to 64, for at most 10 minutes; what is dropped is logged);
 - shows the daemon's status, pairing (a QR code and six words) and the paired devices;
 - installs the `denrei` command-line tool as a link to the bundled binary. Only an existing link is replaced: a file or folder of the same name is left alone and the install is refused;
-- shows the licenses of denrei and of the crates the bundled binary is built from (Acknowledgements…).
+- in an official build, updates itself with Sparkle ([Updates](#updates));
+- shows the licenses of denrei, of Sparkle and of the crates the bundled binary is built from (Acknowledgements…).
+
+Install it with `brew install --cask be-hase/tap/denrei`, or from the zip on [GitHub Releases](https://github.com/be-hase/denrei/releases) ([09-setup-and-operations](../docs/spec/09-setup-and-operations.md#1-install-the-mac-app)).
 
 It talks to the daemon over the local control socket, like the CLI ([01-architecture](../docs/spec/01-architecture.md#local-control-socket)), and holds no protocol logic.
 
@@ -17,6 +20,19 @@ The app's questions and messages (opening at login on the first start, installin
 
 - **Why.** A modal run loop runs the main run loop in its modal mode until the user answers, and AppKit delivers remote notifications only in the default mode. An open question would hold back the APNs token on the first start, and an internet attempt's offer until after its deadline.
 - **How.** Code that shows a question awaits `Alerts.present(_:)`, which returns the button chosen as `runModal()` would. `Alerts.show` shows a message and returns at once.
+
+## Updates
+
+Official builds update themselves with [Sparkle](https://sparkle-project.org) 2 ([ADR-0013](../docs/adr/0013-mac-distribution.md), [DenreiMac/Sources/Model/Updater.swift](DenreiMac/Sources/Model/Updater.swift)).
+
+- **Which builds.** Only a build with `DENREI_SPARKLE_FEED_URL` and `DENREI_SPARKLE_PUBLIC_KEY` (in `Config/Local.xcconfig`, empty by default) has `SUFeedURL` and `SUPublicEDKey` in its `Info.plist`, starts an updater, and shows **Check for Updates…** and **Check for Updates Automatically** in its menu. Other builds have neither.
+- **Checks.** Once a day by default, without asking first, and with no system profile. An update a scheduled check finds while the user is busy waits as **Update to denrei for Mac <version>…** in the menu, instead of opening a window over other work.
+- **Installing.** Sparkle quits the app to install, which stops the daemon as **Quit** does; the new app starts its own ([09-setup-and-operations](../docs/spec/09-setup-and-operations.md#updating-denrei-for-mac) says what happens to running sessions).
+- **Integrity.** An update must be signed with the project's EdDSA key, or come from the same Developer ID team, which is how a new key reaches the apps ([06-security](../docs/spec/06-security.md#updates-of-denrei-for-mac)).
+- **No XPC services.** Sparkle's XPC services are for sandboxed apps; the app isn't sandboxed, so a build phase removes them and signs Sparkle's helpers and Sparkle with the app's identity and the hardened runtime (`scripts/prepare-sparkle.sh`).
+- **The package** is pinned to one version (`exactVersion` in `project.yml`); `scripts/third-party-notices.py --check` fails until a new version has its notices.
+
+Trying an update locally needs neither the project's key nor the website: build two versions with a throwaway key and a local `http://127.0.0.1` appcast, and sign the zip with `sign_update -f` (`build/spm/artifacts/sparkle/Sparkle/bin`, once `scripts/release.sh --local-check` or an `xcodebuild` with `-clonedSourcePackagesDirPath build/spm` has resolved the package). Use another bundle ID than the real app's, and an ad hoc build, so that its preferences and keychain items are its own.
 
 ## Layout
 
@@ -30,7 +46,12 @@ The app's questions and messages (opening at login on the first start, installin
 | `DenreiControl/` | A Swift package with the control socket client, its errors' catalog, and its tests |
 | `scripts/bundle-daemon.sh` | The build phase that copies `denrei` into the app, checks its architectures and signs it |
 | `scripts/build-universal-daemon.sh` | Builds the universal `denrei` that Release builds bundle |
-| `scripts/release.sh` | Builds, signs with Developer ID, notarizes and staples a release, or checks one locally without an account ([09-setup-and-operations](../docs/spec/09-setup-and-operations.md#releasing)) |
+| `scripts/release.sh` | Builds, signs with Developer ID, notarizes and staples a release, checks one built before (`--verify`), or checks one locally without an account ([09-setup-and-operations](../docs/spec/09-setup-and-operations.md#releasing)) |
+| `scripts/prepare-sparkle.sh` | The build phase that removes Sparkle's XPC services and signs Sparkle's helpers and Sparkle |
+| `scripts/publish.sh` | Publishes a release: the GitHub release, its item in `site/appcast.xml`, and the Homebrew cask; `--dry-run` publishes nothing ([09-setup-and-operations](../docs/spec/09-setup-and-operations.md#publishing-the-mac-app)) |
+| `scripts/appcast.py` | Reads and writes the appcast for `publish.sh` and `release.sh`: the newest build, and a new item |
+| `scripts/check-ed-signature.swift` | Checks an EdDSA signature of a file against a public key |
+| `homebrew/denrei.rb.template` | The Homebrew cask, which `publish.sh` fills in for the tap `be-hase/homebrew-tap` |
 
 ## Building
 
@@ -166,6 +187,8 @@ Release builds use APNs production and `DENREI_GATEWAY_URL_PRODUCTION`, and alwa
 | `~/Library/Application Support/denrei/control.sock` | The daemon's control socket |
 | `~/Library/Logs/denrei/daemon.stderr.log` | The daemon's standard output and error, kept by the app (start-up failures, crashes). Over 5 MB it becomes `daemon.stderr.log.1` at the next start of the daemon. **Open Logs** opens this folder |
 | `~/.local/bin/denrei` | The command-line tool, once installed: a link into the app |
+| `~/Library/Preferences/<bundle ID>.plist` | The app's preferences: whether it asked about opening at login, and Sparkle's (automatic checks, the last check) |
+| `~/Library/Caches/<bundle ID>/`, `~/Library/HTTPStorages/<bundle ID>/` | Sparkle's downloads while it installs an update, and the URL cache of its checks |
 | The login keychain, items `denrei host_sign` and `denrei host_box` | The host keys of a build signed by a team. Unsigned and ad hoc builds keep them as `host_sign.pem` and `host_box.pem` in `~/Library/Application Support/denrei/` ([06-security](../docs/spec/06-security.md#host-key-storage)) |
 
 With `DENREI_HOME` set, the socket is `$DENREI_HOME/control.sock` and the logs are in `$DENREI_HOME/logs/`.

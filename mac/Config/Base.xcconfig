@@ -9,6 +9,12 @@ DENREI_MAC_BUNDLE_ID = com.example.denrei.mac
 DENREI_GATEWAY_URL_SANDBOX = https:/$()/gateway-sandbox.example.invalid
 DENREI_GATEWAY_URL_PRODUCTION = https:/$()/gateway.example.invalid
 
+// In-app updates (Sparkle): the appcast's https URL and the base64 EdDSA public key its updates
+// are signed with (docs/spec/09-setup-and-operations.md#updating-denrei-for-mac). A build with
+// both checks for updates; one without them, as here, starts no updater and shows no update items.
+DENREI_SPARKLE_FEED_URL =
+DENREI_SPARKLE_PUBLIC_KEY =
+
 // The denrei binary bundled into Contents/Helpers; the configurations choose the default
 // (Debug: daemon/target/release/denrei, Release: the universal build in build/daemon/denrei).
 DENREI_DAEMON_BINARY = $(DENREI_DAEMON_BINARY_DEFAULT)

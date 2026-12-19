@@ -45,9 +45,13 @@ scripts/build-rtc-xcframework.sh and mac/scripts/build-universal-daemon.sh write
 they build, and the release scripts check it, so an app never ships a library or daemon built
 from other dependencies than the notices list.
 
-No third-party Swift code ships: the apps' only Swift packages are the repository's own. The
-script checks that, and fails when a Swift package comes from elsewhere, so its notices get
-added here.
+The Swift packages from outside the repository that an app ships are in SWIFT_PACKAGES below:
+the Mac app's Sparkle, for its in-app updates; the iOS app ships none. Each has its version and
+the license file of the package at that version, kept in scripts/licenses/swift/. The script
+fails when a project.yml or Package.swift under ios/ or mac/ names a package from elsewhere that
+SWIFT_PACKAGES doesn't list for that app, pins it other than to that exact version, or when a
+listed one is no longer named, so the notices follow the packages. mac/scripts/release.sh checks
+that the package it built with has the same license file and the framework that version.
 """
 
 import argparse
@@ -71,6 +75,8 @@ OUTPUTS = [
         "package": "denrei",
         "targets": ["aarch64-apple-darwin", "x86_64-apple-darwin"],
         "title": "denrei for Mac",
+        "swift_intro": "The app is built from denrei's own code and, for its in-app updates, the "
+                       "Swift package below.",
         "intro": "The denrei command in this app, which runs its daemon, is built from denrei's "
                  "own code and the Rust crates below.",
     },
@@ -84,6 +90,24 @@ OUTPUTS = [
                  "connection over the internet, the Rust crates below.",
     },
 ]
+
+# Swift packages from outside the repository, by the app that ships them: the URL its project.yml
+# names, the exact version it pins, the license the package declares, and the package's license
+# file at that version, copied into the repository (scripts/licenses/swift/<name>-<version>/).
+SWIFT_PACKAGES = {
+    "mac": [
+        {
+            "name": "Sparkle",
+            "url": "https://github.com/sparkle-project/Sparkle",
+            "version": "2.11.0",
+            "license": "MIT",
+            "note": "In-app updates. Its LICENSE also covers the code it includes: bsdiff, "
+                    "sais-lite, the portable Ed25519 implementation and SUSignatureVerifier.",
+            "file": "scripts/licenses/swift/Sparkle-2.11.0/LICENSE",
+        },
+    ],
+    "ios": [],
+}
 
 # Crates whose package has no license file, by name and version: the license the package
 # declares, the one of it whose standard text stands in for the file, the copyright lines, and
@@ -279,10 +303,15 @@ def file_entries(directory, files):
     return entries
 
 
-def render(output, crates, own, std):
+def render(output, crates, own, std, swift):
     texts = Texts()
     lines = [f"{output['title']}: licenses", ""]
     lines += describe(own, texts)
+    if swift:
+        lines += ["", output["swift_intro"], "", "Swift packages", "--------------", ""]
+        for entry in swift:
+            lines += describe(entry, texts) + [""]
+        lines.pop()
     lines += ["", output["intro"], "", "Rust crates", "-----------", ""]
     lines += describe(std, texts) + [""]
     for entry in crates:
@@ -400,26 +429,96 @@ def std_entry(sysroot, crates):
     }
 
 
-def check_swift_packages():
-    """Fails if a Swift package the apps use comes from outside the repository."""
-    outside = []
+def remote_packages(path):
+    """The packages from elsewhere that a project.yml names, as {name: {key: value}}: the entries
+    under its top-level `packages:` with a `url:` or `github:`. It reads the block style the
+    projects use, at any indentation and with quoted keys, and fails a spec it can't read whole:
+    one that includes other specs, or writes `packages` or a package in another style."""
+    found, current, inside, package_indent = {}, None, False, None
+    unquote = lambda text: text.strip().strip("\"'")
+    for line in open(path).read().splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip())
+        if indent == 0:
+            key = line.split("#")[0].strip()
+            name = unquote(key.partition(":")[0])
+            if name == "include":
+                raise Failure(f"{path} includes other specs, which this script doesn't read")
+            if name == "packages" and key.partition(":")[2].strip():
+                raise Failure(f"{path}: write its packages as a block, one package a key")
+            inside, current, package_indent = name == "packages", None, None
+            continue
+        if not inside:
+            continue
+        key, _, value = line.strip().partition(":")
+        key, value = unquote(key), unquote(value.split(" #")[0])
+        if package_indent is None:
+            package_indent = indent
+        if indent < package_indent:
+            raise Failure(f"{path}: the packages block isn't indented evenly")
+        if indent == package_indent:
+            if value:
+                raise Failure(f"{path}: the package {key} isn't written as a block")
+            current = found.setdefault(key, {})
+        elif current is not None:
+            current[key] = value
+    return {name: keys for name, keys in found.items() if "url" in keys or "github" in keys}
+
+
+def check_swift_packages(apps):
+    """The SWIFT_PACKAGES entries of `apps`, after checking that they are exactly the packages
+    from outside the repository that the apps' projects name, each pinned to its version."""
+    problems, used = [], {}
     for app in ("ios", "mac"):
+        named = []
         for dirpath, dirnames, filenames in os.walk(os.path.join(ROOT, app)):
             dirnames[:] = [d for d in dirnames if d not in {"build", ".build", ".swiftpm"}
                            and not d.endswith((".xcodeproj", ".xcassets"))]
             for name in filenames:
                 path = os.path.join(dirpath, name)
+                rel = os.path.relpath(path, ROOT)
                 if name == "Package.swift" and re.search(r"\.package\s*\(", open(path).read()):
-                    outside.append(os.path.relpath(path, ROOT))
-                if name == "project.yml" and re.search(r"(?m)^\s+(url|github):", open(path).read()):
-                    outside.append(os.path.relpath(path, ROOT))
-    if outside:
-        raise Failure("a Swift package from outside the repository, in " + ", ".join(outside)
-                      + ": its notices aren't generated here yet")
+                    problems.append(f"{rel} depends on a package: only project.yml may name one")
+                if name == "project.yml":
+                    named += [(n, rel, keys) for n, keys in remote_packages(path).items()]
+        listed = {p["name"]: p for p in SWIFT_PACKAGES[app]}
+        for name, rel, keys in sorted(named, key=lambda n: (n[0], n[1])):
+            entry = listed.get(name)
+            if entry is None:
+                problems.append(f"{rel} names the package {name}, which SWIFT_PACKAGES doesn't "
+                                f"list for the {app} app: add its notices")
+                continue
+            if keys.get("url") != entry["url"]:
+                problems.append(f"{rel}: {name} comes from {keys.get('url') or keys.get('github')}, "
+                                f"not {entry['url']}")
+            pins = {k: v for k, v in keys.items() if k not in {"url", "github"}}
+            if pins != {"exactVersion": entry["version"]}:
+                problems.append(f"{rel}: {name} must be pinned with exactVersion: "
+                                f"{entry['version']} alone (it has {pins or 'no pin'})")
+        for name in sorted(set(listed) - {n for n, _, _ in named}):
+            problems.append(f"SWIFT_PACKAGES lists {name} for the {app} app, which no project.yml "
+                            "names: remove it")
+        for entry in listed.values():
+            if not os.path.isfile(os.path.join(ROOT, entry["file"])):
+                problems.append(f"{entry['name']}'s license file {entry['file']} is missing")
+        used[app] = [listed[n] for n in sorted(listed)]
+    if problems:
+        raise Failure("the Swift packages and SWIFT_PACKAGES differ:\n  " + "\n  ".join(problems))
+    return {app: used[app] for app in apps}
+
+
+def swift_entries(packages):
+    entries = []
+    for p in packages:
+        copyright, body = split_copyright(read_text(os.path.join(ROOT, p["file"])))
+        entries.append({"name": p["name"], "version": p["version"], "license": p["license"],
+                        "note": p["note"], "files": [("LICENSE", copyright, body)]})
+    return entries
 
 
 def generate(outputs):
-    check_swift_packages()
+    swift = check_swift_packages([o["app"] for o in outputs])
     metadata = json.loads(cargo(["metadata", "--format-version", "1"]))
     members = set(metadata["workspace_members"])
     packages = {}
@@ -490,7 +589,7 @@ def generate(outputs):
                 missing.append(f"  {p['name']} {p['version']} ({p['license']}): {directory}")
                 continue
             crates.append(entry)
-        results[output["path"]] = render(output, crates, own, std)
+        results[output["path"]] = render(output, crates, own, std, swift_entries(swift[output["app"]]))
     if missing:
         raise Failure("no license file in these crates; add the file's text, or an ALLOWLIST "
                       "entry with the license's standard text and the copyright:\n"

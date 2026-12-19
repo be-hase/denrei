@@ -1,6 +1,6 @@
 # 09. Setup and operations
 
-Related ADRs: [0003](../adr/0003-rust-host.md), [0009](../adr/0009-direct-connections-only.md), [0010](../adr/0010-mac-app-runs-the-daemon.md), [0011](../adr/0011-official-builds-and-push-gateway.md)
+Related ADRs: [0003](../adr/0003-rust-host.md), [0009](../adr/0009-direct-connections-only.md), [0010](../adr/0010-mac-app-runs-the-daemon.md), [0011](../adr/0011-official-builds-and-push-gateway.md), [0013](../adr/0013-mac-distribution.md)
 
 There are no official builds yet. Until the first release, the only way to run denrei on your own devices is to build it yourself: [Building it yourself](#building-it-yourself) walks through it, from the Apple Developer setup to pairing. Sections 1 to 3 describe installing the official builds, once they exist. Everything from [Connecting](#connecting) on applies to both.
 
@@ -15,7 +15,11 @@ With the official builds, nothing else is needed: no developer account and no cl
 
 ## 1. Install the Mac app
 
-1. Download denrei for Mac from the GitHub releases (a ZIP with the notarized app), open the ZIP, and move the app to Applications.
+1. Install denrei for Mac, in one of two ways:
+   - with Homebrew: `brew install --cask be-hase/tap/denrei`, which puts the app in `/Applications`;
+   - from [GitHub Releases](https://github.com/be-hase/denrei/releases): download `denrei-for-Mac-<version>-<build>.zip` (the notarized app), open it, and move the app to Applications.
+
+   Either way it is the same notarized app, and it updates itself ([Updating denrei for Mac](#updating-denrei-for-mac)).
 2. Open it. On its first start it asks whether to open at login (macOS may then ask you to allow it in System Settings, under General > Login Items & Extensions). It creates the host keys in the login keychain (with `denrei init`) and `~/.config/denrei/config.toml`, starts the daemon, and shows its state in the menu bar.
 
    The config file has every item commented out at its default; `denrei init` and `denrei daemon` also create it when it is missing, and never replace one.
@@ -235,6 +239,23 @@ Start with `denrei doctor` and the menu bar.
 
 ## Upgrades
 
+### Updating denrei for Mac
+
+- **Checks.** denrei for Mac checks for updates once a day, without asking first, and **Check for Updates…** in its menu checks at once. **Check for Updates Automatically** in the menu turns the daily check off and on again. It fetches the appcast, `https://denrei.hsbrysk.dev/appcast.xml`, and downloads an update from GitHub Releases ([ADR-0013](../adr/0013-mac-distribution.md)). It sends no system profile.
+- **An update found.** The app shows it with its release notes: at once when the check was asked for or the app has just started, and otherwise as **Update to denrei for Mac <version>…** in its menu, so that no window opens over other work. The window offers to install it now, later or never, and to download and install later updates by themselves.
+- **Integrity.** The app installs only an update signed with the project's key, or one signed with Developer ID by the same team, which is how a new key reaches it ([06-security](06-security.md#updates-of-denrei-for-mac)).
+- **What an update does.** It replaces the whole app; the daemon and the CLI are inside it, so they change with it. To install, Sparkle asks the app to quit, as **Quit** does: the app stops its daemon (`SIGTERM`, then `SIGKILL` after 3 seconds), and once the app has exited Sparkle puts the new one in its place. **Install and Relaunch** then opens the new app, which starts its own daemon as at every start; an update downloaded in the background installs when the app quits, and the new app runs from its next start.
+- **Running sessions** keep running while the daemon is replaced. Hooks that run meanwhile return at once, and the new daemon starts from the state in its database, as after any restart of the daemon ([03-session-lifecycle](03-session-lifecycle.md#daemon-restart)):
+  - sessions stay rc on, and devices reconnect;
+  - an approval waiting on a device goes back to the terminal, and queued instructions are dropped, with a notice to the device;
+  - a session that was waiting for its next instruction from the phone needs one input at the PC before the phone can talk to it again; a Codex session launched from a device is woken by the daemon instead;
+  - a launch that was still starting fails.
+- **Homebrew.** The cask declares `auto_updates true`: the app updates itself, and `brew upgrade` replaces it only when the installed app is older than the cask's version (it hasn't installed the release yet), quitting it first. When the app has already updated itself, `brew upgrade` leaves it alone.
+- **Builds without updates.** Only a build given an appcast and its key (`DENREI_SPARKLE_FEED_URL` and `DENREI_SPARKLE_PUBLIC_KEY`, [Local settings](#local-settings)) has an updater. Others, such as Debug builds and apps built by someone else, show no update items in the menu, and are updated by building them again.
+- **Uninstalling.** Quit the app and move it to the Trash, or `brew uninstall --cask denrei` (`--zap` also removes denrei's data, configuration, logs, preferences and caches). The host keys stay in the login keychain until you delete the items `denrei host_sign` and `denrei host_box`, and an installed command-line tool stays a link in `~/.local/bin`.
+
+### Other upgrades
+
 - The Mac app contains the daemon and the CLI, so they always match. Updating the app restarts the daemon. Update the plugins together with it; running sessions keep the old hooks until they are restarted.
 - The iOS app and denrei for Mac work together across releases. The protocol revision changes only with a breaking change, and each side keeps speaking older revisions for as long as it can, at least the one before its own ([05-protocol](05-protocol.md#versions-and-compatibility)). Further apart than that, the side that is too old is named: the iPhone shows "Update denrei on this iPhone." or "Update denrei for Mac on <Mac>.", and the Mac's menu shows "Update denrei on <device>" or "A newer iPhone app needs this Mac's app updated". Pairing across that gap fails with the same texts, and stores nothing.
 - Devices paired before the direct paths (M4 to M6) lack the discovery key and push addresses, and pair again.
@@ -338,6 +359,7 @@ cp mac/Config/Local.xcconfig.example mac/Config/Local.xcconfig
 | `mac/` | `DENREI_DEBUG_ENTITLEMENTS` | `DenreiMac/DenreiMac.entitlements`, so that Debug builds carry the push entitlement and receive pushes |
 | `mac/` | `CODE_SIGN_STYLE[config=Release]`, `CODE_SIGN_IDENTITY[config=Release]`, `PROVISIONING_PROFILE_SPECIFIER[config=Release]` | Optional: Developer ID signing by hand for Release builds made in Xcode itself. `mac/scripts/release.sh` passes its own signing settings ([The Mac app](#the-mac-app)) |
 | `mac/` | `DENREI_DAEMON_BINARY` | Optional: another `denrei` to bundle, such as a debug build |
+| `mac/` | `DENREI_SPARKLE_FEED_URL`, `DENREI_SPARKLE_PUBLIC_KEY` | Optional: in-app updates, from your own appcast (`https:/$()/…`), with updates signed with your own EdDSA key, whose public key goes here (a `//` in it too is written `/$()/`). Empty by default: the app then has no updater ([Updating denrei for Mac](#updating-denrei-for-mac)). The official ones are for the official releases only |
 
 The gateway's `topicIos` and `topicMac` must be the same IDs as `DENREI_BUNDLE_PREFIX` and `DENREI_MAC_BUNDLE_ID`. Xcode reads `Local.xcconfig` at every build, so a change to it needs no new `xcodegen generate`.
 
@@ -490,8 +512,9 @@ The official builds ([ADR-0011](../adr/0011-official-builds-and-push-gateway.md)
 | --- | --- |
 | Deploy the production gateway | A Cloudflare account, and the APNs key (`.p8`) from the Apple Developer account |
 | Archive and export the iOS app (`ios/scripts/archive.sh`), and upload it | The Apple Developer Program: the team, the App IDs and App Groups, distribution signing; an app record in App Store Connect |
-| Sign, notarize and staple the Mac app (`mac/scripts/release.sh`) | The Apple Developer Program, as an Account Holder or Admin, with the account added in Xcode; or, signing by hand, a Developer ID Application certificate, a Developer ID provisioning profile with Push Notifications, and notarization credentials |
-| The checks that need no account | `ios/scripts/archive.sh --verify <archive>`, `mac/scripts/release.sh --local-check`, `scripts/check-release-build.sh`, `scripts/third-party-notices.py --check` |
+| Sign, notarize and staple the Mac app (`mac/scripts/release.sh`) | The Apple Developer Program, as an Account Holder or Admin, with the account added in Xcode; or, signing by hand, a Developer ID Application certificate, a Developer ID provisioning profile with Push Notifications, and notarization credentials. The appcast's URL and the public EdDSA key |
+| Publish the Mac app (`mac/scripts/publish.sh`) | The EdDSA private key, the GitHub CLI signed in with write access to the repository, and a clone of the Homebrew tap |
+| The checks that need no account | `ios/scripts/archive.sh --verify <archive>`, `mac/scripts/release.sh --local-check`, `mac/scripts/publish.sh --dry-run`, `scripts/check-release-build.sh`, `scripts/third-party-notices.py --check` |
 
 ### Before the first release (once)
 
@@ -519,6 +542,16 @@ The official builds ([ADR-0011](../adr/0011-official-builds-and-push-gateway.md)
    - **Where the key is.** Besides the `.p8` you downloaded, `npm run secrets` writes a copy of the APNs key into `secrets.production.json`. It is in no other place: not in the repository (`secrets*.json` and `.env*` are ignored by git), not in an `.xcconfig`, and never in the apps.
    - **The `GATEWAY_KEY`.** `secrets.production.json` (mode `0600`) is its only copy: back it up, and keep it off shared machines.
    - **Later deploys** of the same gateway (`npm run deploy:production`) keep the secrets; pass `--secrets-file` again only when they change.
+6. The update signing key, for the Mac app's in-app updates ([The update signing key](#the-update-signing-key)), on the Mac that publishes releases:
+
+   ```sh
+   mac/scripts/release.sh --local-check     # resolves the Sparkle package, with its tools, into mac/build/spm
+   mac/build/spm/artifacts/sparkle/Sparkle/bin/generate_keys --account denrei     # makes the key in the login keychain, prints the public key
+   mac/build/spm/artifacts/sparkle/Sparkle/bin/generate_keys --account denrei -x denrei-sparkle.key   # the backup: keep it off this Mac, then delete the file
+   ```
+
+   Put the public key and the appcast in `mac/Config/Local.xcconfig`: `DENREI_SPARKLE_PUBLIC_KEY = <the key>` (a `//` in it written `/$()/`) and `DENREI_SPARKLE_FEED_URL = https:/$()/denrei.hsbrysk.dev/appcast.xml`.
+7. The Homebrew tap: a public repository `be-hase/homebrew-tap` with a `Casks/` folder, cloned on the Mac that publishes releases. `mac/scripts/publish.sh` writes `Casks/denrei.rb` into the clone ([Publishing the Mac app](#publishing-the-mac-app)).
 
 ### The iOS app
 
@@ -608,16 +641,22 @@ DENREI_MAC_PROFILE='<profile name>' NOTARY_PROFILE=<profile name> DENREI_BUILD_N
 | `DENREI_DEVELOPER_ID` | Signing by hand. The signing identity, as `security find-identity -v -p codesigning` lists it; it must be a Developer ID Application identity of that team, in the keychain |
 | `DENREI_MAC_PROFILE` | Signing by hand. The name of the Developer ID provisioning profile with Push Notifications |
 | `NOTARY_PROFILE` | Signing by hand. The `notarytool` keychain profile |
-| `DENREI_BUILD_NUMBER` | The build number (`CFBundleVersion`): one to three numbers separated by periods |
+| `DENREI_BUILD_NUMBER` | The build number (`CFBundleVersion`): one to three numbers separated by periods; for a release on the official appcast, a whole number above every build it lists ([Build numbers](#build-numbers)). Without it, the project's `CURRENT_PROJECT_VERSION` |
 | `DENREI_NOTARY_WAIT` | When Xcode signs: how long to wait for the notary service, in seconds. 3600 by default |
+| `DENREI_SPARKLE_FEED_URL`, `DENREI_SPARKLE_PUBLIC_KEY` | Required, here or in `mac/Config/Local.xcconfig` (the environment wins): the appcast's `https` URL and the base64 EdDSA public key. The script refuses a release without them, or with the examples |
 
 The three variables for signing by hand go together: the script refuses one or two of them. Without any, Xcode signs.
 
 The script:
 
-1. Checks that the [third-party notices](#third-party-notices) are up to date, then builds the universal daemon (`mac/scripts/build-universal-daemon.sh`, which needs the Rust targets `aarch64-apple-darwin` and `x86_64-apple-darwin`), with `--release`, and checks that it has no test switch, neither `e2e-unsignaled-classes` nor `dev-client` (`scripts/check-release-build.sh`; the build phase also fails a Release build with one).
-2. Archives the Release configuration with the hardened runtime: the daemon in `Contents/Helpers/denrei` first, then the app. Signing by hand, the archive is signed with the Developer ID identity, the profile and a secure timestamp. When Xcode signs, the archive has a development signature without a timestamp, and an export signs it again with Developer ID and a timestamp (`-allowProvisioningUpdates` lets Xcode make the certificate and the profile); the script checks that export.
-3. Checks the Developer ID app: the signature verifies; both executables have the hardened runtime, a Developer ID signature of the team and a timestamp, and are universal; neither has `get-task-allow`; the app's `aps-environment` is `production`; and the profile is embedded.
+1. Checks that the [third-party notices](#third-party-notices) are up to date, that it has the appcast and its key, and, for the official appcast, that the build number is above every build in `site/appcast.xml`. Then it builds the universal daemon (`mac/scripts/build-universal-daemon.sh`, which needs the Rust targets `aarch64-apple-darwin` and `x86_64-apple-darwin`), with `--release`, and checks that it has no test switch, neither `e2e-unsignaled-classes` nor `dev-client` (`scripts/check-release-build.sh`; the build phase also fails a Release build with one).
+2. Archives the Release configuration with the hardened runtime, with the Sparkle package resolved into `mac/build/spm`. A build phase (`mac/scripts/prepare-sparkle.sh`) removes Sparkle's XPC services, which only sandboxed apps use, and signs Sparkle's helpers (`Autoupdate`, `Updater.app`) and then Sparkle itself; another signs the daemon in `Contents/Helpers/denrei`; the app is signed last. Signing by hand, the archive is signed with the Developer ID identity, the profile and a secure timestamp. When Xcode signs, the archive has a development signature without a timestamp, and an export signs it again with Developer ID and a timestamp (`-allowProvisioningUpdates` lets Xcode make the certificate and the profile); the script checks that export. It also checks that the Sparkle package it built with has the license file the notices carry.
+3. Checks the Developer ID app:
+   - the signature verifies (`codesign --verify --deep --strict`);
+   - the code in it is the app, the daemon, Sparkle and Sparkle's two helpers, and nothing else; each has the hardened runtime, a Developer ID signature of the team and a secure timestamp, and none has `get-task-allow`; the app and the daemon are universal;
+   - the app's `aps-environment` is `production`, and the profile is embedded;
+   - Sparkle is the version `mac/project.yml` pins, without its XPC services;
+   - the app's `SUFeedURL` and `SUPublicEDKey` are the appcast and key given, and Sparkle's settings are the ones [06-security](06-security.md#updates-of-denrei-for-mac) relies on: automatic checks without a system profile, no package updates, and neither the check before extraction nor the signed appcast, which would leave no way to change the key.
 4. Notarizes it:
    - by hand, it submits a zip of the app with `xcrun notarytool submit --keychain-profile "$NOTARY_PROFILE" --wait` and staples the ticket to the app (`xcrun stapler staple`);
    - when Xcode signs, it exports the archive again with the destination `upload`, which sends it to Apple's notary service, then asks for the notarized app (`xcodebuild -exportNotarizedApp`) every 30 seconds until there is one, and staples the ticket to it if it came without one. A rejection shows, with its log, under the archive in Xcode's Organizer window; the script stops asking once `DENREI_NOTARY_WAIT` has passed.
@@ -636,15 +675,88 @@ Gatekeeper's verdicts, with `spctl -a -t exec -vv "denrei for Mac.app"`:
 
 `mac/scripts/release.sh --local-check` needs no account.
 
+```sh
+DENREI_SPARKLE_FEED_URL=https://denrei.hsbrysk.dev/appcast.xml DENREI_SPARKLE_PUBLIC_KEY=<a public key> \
+  mac/scripts/release.sh --local-check      # mac/build/local-check/denrei for Mac.app
+```
+
 1. Like a release, it first checks that the third-party notices are up to date.
-2. It builds the same Release app unsigned, with the universal daemon if `mac/build/daemon/denrei` is one built from the checkout's `Cargo.lock` and manifests, and otherwise a release daemon for this Mac, and signs it ad hoc with the hardened runtime and the release entitlements.
+2. It builds the same Release app unsigned, with the universal daemon if `mac/build/daemon/denrei` is one built from the checkout's `Cargo.lock` and manifests, and otherwise a release daemon for this Mac, and signs it ad hoc with the hardened runtime and the release entitlements: Sparkle's helpers and Sparkle first, then the daemon, then the app.
 3. It runs the checks that don't need Developer ID:
    - the signature verifies with `codesign --verify --deep --strict`;
-   - both executables have the hardened runtime and neither has `get-task-allow`;
+   - the code in it is the app, the daemon, Sparkle and Sparkle's helpers, each with the hardened runtime and none with `get-task-allow`;
    - the APNs environment is production;
    - the app has its icon (drawn from `mac/design/AppIcon.svg`), its Japanese and the checkout's `ThirdPartyNotices.txt`, and no demo code;
+   - Sparkle is the pinned version without its XPC services, and the package has the license file of the notices;
+   - the update settings: with `DENREI_SPARKLE_FEED_URL` and `DENREI_SPARKLE_PUBLIC_KEY` in the environment (or in `Local.xcconfig`), they are checked as a release's; without them the app has no updater;
    - the daemon has no test switch.
 4. It shows what `spctl` says, which for an ad hoc signature is `rejected`.
+
+### Publishing the Mac app
+
+```sh
+DENREI_TAP_DIR=~/src/homebrew-tap mac/scripts/publish.sh --notes notes.md mac/build/release/denrei-for-Mac-<version>-<build>.zip
+git add site/appcast.xml && git commit -m "denrei for Mac <version>" && git push    # the website workflow deploys the appcast
+(cd ~/src/homebrew-tap && git add Casks/denrei.rb && git commit -m "denrei <version>" && git push)
+```
+
+`mac/scripts/publish.sh` publishes the zip that `mac/scripts/release.sh` made, from a clean checkout whose commit is on GitHub. `notes.md` is the release notes, in Markdown: they go to the GitHub release and into the appcast, where the update window shows them.
+
+1. It checks the checkout: no changes, its commit on `main` at GitHub, and its `site/appcast.xml` the one on `main`.
+2. It copies the zip, and checks the copy, which is what it publishes. It refuses it unless:
+   - it holds `denrei for Mac.app` alone, named as the app's version and build say, with a whole-number build and the official bundle ID;
+   - the app's feed is `https://denrei.hsbrysk.dev/appcast.xml`;
+   - the app passes `release.sh --verify`, the checks of a Developer ID release after notarization ([The Mac app](#the-mac-app)): the code in it, its signatures and team, Sparkle and the update settings, and an EdDSA public key;
+   - Gatekeeper accepts it as notarized Developer ID, and its stapled ticket validates.
+3. It checks the appcast: it has neither the version nor the build with another zip, and the build is above every build in it ([Build numbers](#build-numbers)). Only the newest release can be published again, with the same zip, which leaves the appcast as it is.
+4. It checks GitHub: the tag `v<version>`, if there is one, is on this commit; the release, if there is one, isn't a draft, and has no other zip, nor this zip's name with another SHA-256.
+5. It signs the zip with Sparkle's `sign_update`, and checks the signature with the app's public key (`mac/scripts/check-ed-signature.swift`), so a signature made with any other key stops it.
+6. It downloads the previous release's zip, checks that it is the one the appcast names, and checks that its apps accept this one as Sparkle would: the signature verifies with their key, or the new app meets their designated requirement (their team and bundle ID) ([The update signing key](#the-update-signing-key)).
+7. It adds the item to the appcast, keeping the earlier items, newest first. Each item has the version, the build number (`sparkle:version`), `sparkle:minimumSystemVersion` 26.0, the release notes, a link to the release's page, and the zip's URL on GitHub Releases with its length and signature.
+8. It creates the release `v<version>` at the checkout's commit with the zip (or adds the zip to it), and checks that the release is published, has the zip with its SHA-256, and that its tag is on this commit.
+9. Only then it writes `site/appcast.xml`, and the Homebrew cask `Casks/denrei.rb` into `DENREI_TAP_DIR` (without it, `mac/build/publish/denrei.rb`), from `mac/homebrew/denrei.rb.template` with the version, the build number and the zip's SHA-256.
+
+The appcast goes live when `site/` reaches `main`, and the cask when the tap is pushed. Until then the release is on GitHub Releases only.
+
+`--dry-run` does all of this and publishes nothing: it runs every check, saying where a real run would stop and going on (it reads from GitHub, and fetches `main`), except that a zip it can't read as one app, with a version and a whole-number build, stops it; it signs, and prints the release command, the new appcast and the cask, with copies in `mac/build/publish/dry-run/`. It exits 1 if a real run would have refused.
+
+| Variable | Meaning |
+| --- | --- |
+| `DENREI_SPARKLE_KEY_FILE` | A file with the EdDSA private key, as `generate_keys -x` exports it |
+| `DENREI_SPARKLE_PRIVATE_KEY` | The key itself, for CI; handed to `sign_update` on its standard input |
+| `DENREI_SPARKLE_ACCOUNT` | Without either: the keychain item `generate_keys` made for this account, `denrei` by default (another one for a new key, [The update signing key](#the-update-signing-key)) |
+| `DENREI_SPARKLE_BIN` | Sparkle's tools; by default those of the package `release.sh` resolved, `mac/build/spm/artifacts/sparkle/Sparkle/bin` |
+| `DENREI_TAP_DIR` | A clone of `be-hase/homebrew-tap`, which gets `Casks/denrei.rb` |
+
+#### Build numbers
+
+Sparkle compares build numbers (`CFBundleVersion`), not versions: the app offers an update only when its build number is above the app's own, and installs none that would lower it. So build numbers only grow, across all releases: give each release a whole number above the last (`DENREI_BUILD_NUMBER`). `release.sh` refuses one that isn't above every build in the official appcast, and `publish.sh` checks again before it publishes.
+
+#### The Homebrew cask
+
+`brew install --cask be-hase/tap/denrei` installs the release's zip, after checking its SHA-256. The cask:
+
+- names the app `denrei for Mac` and needs macOS 26 (`depends_on macos: :tahoe`);
+- declares `auto_updates true`, since the app updates itself;
+- has a `livecheck` on the appcast (`strategy :sparkle`);
+- quits the app before uninstalling, which stops its daemon;
+- lists for `zap` denrei's data (`~/Library/Application Support/denrei`), configuration (`~/.config/denrei`) and logs (`~/Library/Logs/denrei`), and the app's preferences, caches and HTTP storage under its bundle ID. A cask can't remove keychain items, so the host keys stay in the login keychain ([Updating denrei for Mac](#updating-denrei-for-mac)).
+
+#### The update signing key
+
+The EdDSA (Ed25519) key that signs every update. The app holds its public key (`SUPublicEDKey`). Sparkle's tools are in `mac/build/spm/artifacts/sparkle/Sparkle/bin` once `release.sh` has resolved the package.
+
+- **Where it is.** In the login keychain of the Mac that publishes releases, made there by `generate_keys` ([Before the first release](#before-the-first-release-once)). It is never in the repository, in an `.xcconfig` or in the apps. `publish.sh` reads it from the keychain, which asks the user first.
+- **The backup.** `generate_keys --account denrei -x <file>` exports it to a file. Keep that copy off this Mac, for example in a password manager, and delete the file. On another Mac, `generate_keys --account denrei -f <file>` imports it into the login keychain.
+- **The other key is the team.** An installed app accepts an update signed with its key, or one whose app is signed with Developer ID by the same team, with the same bundle ID ([06-security](06-security.md#updates-of-denrei-for-mac)). So never change the Developer ID team and the key in the same update: the installed apps would refuse it, and could only be updated by hand. A renewed Developer ID certificate of the same team changes neither.
+- **Losing it, or a leak.** Replace the key with a release that carries the new one:
+  1. Make a new key under another account, and back it up: `generate_keys --account denrei-2`, which prints its public key, then `generate_keys --account denrei-2 -x <file>`.
+  2. Put the new public key in `DENREI_SPARKLE_PUBLIC_KEY` (`mac/Config/Local.xcconfig`), and build the next release with `release.sh`, signed by the same team.
+  3. Publish it signed with the new key: `DENREI_SPARKLE_ACCOUNT=denrei-2 mac/scripts/publish.sh …`. `publish.sh` sees that the previous release's apps don't have this key, and publishes only when the new app comes from their team; Sparkle accepts it for the same reason.
+  4. The apps that install it hold the new key; sign every later release with it.
+
+  A leaked key stays usable, together with control of the website or the GitHub account, against the apps that haven't installed that release yet ([06-security](06-security.md#updates-of-denrei-for-mac)); say so in its release notes.
+- **Macs that skip releases.** Sparkle offers a Mac only the newest release. A Mac still on a release from before a change of key accepts a later release only if that release is still from the same team, and one from before a change of team only if it is still signed with the same key. `publish.sh` checks against the previous release only. So once the key has changed, keep the team, and once the team has changed, keep the key; otherwise the Macs that skipped the change are updated by hand.
 
 ### Third-party notices
 
@@ -652,13 +764,14 @@ Each app carries the licenses of the code it is built from, in a text file it sh
 
 | File | What it covers |
 | --- | --- |
-| `mac/DenreiMac/Resources/ThirdPartyNotices.txt` | The `denrei` binary the Mac app bundles, for `aarch64-apple-darwin` and `x86_64-apple-darwin` |
+| `mac/DenreiMac/Resources/ThirdPartyNotices.txt` | The Mac app's Swift package, Sparkle, and the `denrei` binary it bundles, for `aarch64-apple-darwin` and `x86_64-apple-darwin` |
 | `ios/Denrei/Resources/ThirdPartyNotices.txt` | denrei-rtc, which the iOS app and its extensions link, for `aarch64-apple-ios` |
 
 `scripts/third-party-notices.py` writes both from `daemon/Cargo.lock`. Each file has, in this order:
 
 1. denrei's own license (MIT or Apache-2.0);
-2. every crate that `cargo tree -e normal` gives for the package on those targets (dependencies of tests and build scripts are left out; procedural macros are kept), with:
+2. in the Mac app's file, the Swift packages from outside the repository (below);
+3. every crate that `cargo tree -e normal` gives for the package on those targets (dependencies of tests and build scripts are left out; procedural macros are kept), with:
    - its version;
    - its declared license;
    - its license files (`LICENSE*`, `COPYING*`, `COPYRIGHT*`, `NOTICE*`, `UNLICENSE*`, also in subfolders), with the copyright lines at the head of each file or in an Apache License's appendix.
@@ -685,4 +798,8 @@ After a change to the Rust dependencies, run `scripts/third-party-notices.py` an
 - **Lockfile.** The build scripts run Cargo with `--locked`, so a build never changes `Cargo.lock` after the check.
 - `ios/scripts/archive.sh --verify` also runs `--check` first.
 
-No third-party Swift code ships: the apps' Swift packages are DenreiKit and DenreiControl, both in this repository. The script fails if a `Package.swift` or `project.yml` under `ios/` or `mac/` names a package from elsewhere, so its notices get added before it ships.
+The Swift packages from outside the repository are listed in the script (`SWIFT_PACKAGES`), each with the exact version the app pins and the package's license file at that version, kept in `scripts/licenses/swift/<name>-<version>/`. The Mac app ships one, Sparkle (MIT, with the licenses of the code it includes in the same file); the iOS app ships none: its packages, like DenreiControl, are in this repository.
+
+- **Checks.** The script fails if a `project.yml` under `ios/` or `mac/` names a package from elsewhere that the list doesn't have for that app, or pins it other than with `exactVersion` to the listed version; if the list has a package no project names; or if a `Package.swift` there depends on any package. It reads each `project.yml` as written, and fails one that includes other specs. So `--check` fails until a new package, or a new version, has its notices.
+- **Release.** `mac/scripts/release.sh` checks that the Sparkle package it built with has the same license file, and that the app's Sparkle is the pinned version.
+- **A new version.** Change `exactVersion` in `mac/project.yml` and the version in `SWIFT_PACKAGES`, copy the package's license file into `scripts/licenses/swift/`, and run the script.

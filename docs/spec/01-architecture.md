@@ -1,16 +1,17 @@
 # 01. Architecture
 
-Related ADRs: [0001](../adr/0001-attach-via-hooks.md), [0003](../adr/0003-rust-host.md), [0005](../adr/0005-p256-identities-and-e2e.md), [0009](../adr/0009-direct-connections-only.md), [0010](../adr/0010-mac-app-runs-the-daemon.md), [0011](../adr/0011-official-builds-and-push-gateway.md), [0012](../adr/0012-webrtc-with-str0m.md)
+Related ADRs: [0001](../adr/0001-attach-via-hooks.md), [0003](../adr/0003-rust-host.md), [0005](../adr/0005-p256-identities-and-e2e.md), [0009](../adr/0009-direct-connections-only.md), [0010](../adr/0010-mac-app-runs-the-daemon.md), [0011](../adr/0011-official-builds-and-push-gateway.md), [0012](../adr/0012-webrtc-with-str0m.md), [0013](../adr/0013-mac-distribution.md)
 
 ## Components
 
 | Component | Where | Responsibility |
 | --- | --- | --- |
-| denrei for Mac | Host | A Swift menu bar app; release builds are signed with Developer ID and notarized. It bundles the `denrei` binary (`Contents/Helpers/denrei`), runs `denrei daemon` as its child, offers on first launch to open at login (a setting in its menu), registers for pushes and hands its APNs token and every received push to the daemon. It shows status, pairing (QR code and fingerprint words) and devices, and can install the `denrei` command-line tool ([ADR-0010](../adr/0010-mac-app-runs-the-daemon.md), [mac/README.md](../../mac/README.md)) |
+| denrei for Mac | Host | A Swift menu bar app; release builds are signed with Developer ID and notarized. It bundles the `denrei` binary (`Contents/Helpers/denrei`), runs `denrei daemon` as its child, offers on first launch to open at login (a setting in its menu), registers for pushes and hands its APNs token and every received push to the daemon. It shows status, pairing (QR code and fingerprint words) and devices, and can install the `denrei` command-line tool. Release builds update themselves with Sparkle, from the appcast on the website and the zips on GitHub Releases, and also install with a Homebrew cask ([ADR-0010](../adr/0010-mac-app-runs-the-daemon.md), [ADR-0013](../adr/0013-mac-distribution.md), [mac/README.md](../../mac/README.md)) |
 | `denrei` binary | Host (inside the Mac app) | A single Rust binary. `denrei daemon` is the long-running daemon and `denrei hook` is the hook client. The other subcommands are the CLI: `init`, `pair`, `devices` (`list`, `revoke`, `rename`), `status`, `off`, `doctor`, `config check`, and, in development builds with the Cargo feature `dev-client`, `dev-client` |
 | Claude Code plugin | Host | Hooks (`UserPromptExpansion`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PermissionRequest`, `Stop`, `Notification`, `SessionEnd`) and the commands `/denrei:on`, `/denrei:off` and `/denrei:status`. Every hook runs the plugin's `bin/denrei-hook <event>`, which finds the binary and runs `denrei hook --agent claude <event>` ([02-agent-adapters](02-agent-adapters.md#plugins-and-the-hook-launcher) describes the lookup) |
 | Codex plugin | Host | Hooks (`UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PermissionRequest`, `Stop`, `Interrupt`, `SessionEnd`) and the skills `$denrei:on`, `$denrei:off` and `$denrei:status`. Every hook runs `bin/denrei-hook <event>`, which runs `denrei hook --agent codex <event>` |
 | Push gateway | Cloudflare (the project's account for official builds) | A Worker that holds the APNs key. It checks signed push addresses and requests, and forwards pushes to APNs: signaling for the internet path, notifications and Live Activity updates. Durable Objects keep its rate-limit counters and the renewals already used. It never carries channel content ([04-transport](04-transport.md#push-gateway)) |
+| Website | GitHub Pages (`denrei.hsbrysk.dev`) | The project's pages, the privacy policy and support (`site/`), and the Mac app's appcast (`appcast.xml`) ([09-setup-and-operations](09-setup-and-operations.md#publishing-the-mac-app)) |
 | denrei app | iPhone / iPad | Pairing, host and session lists, the session chat, the composer (text, images, voice), approvals, launching sessions, settings |
 | Notification Service Extension | iPhone / iPad | Decrypts push payloads and builds the visible notification |
 | Notification Content Extension | iPhone / iPad | A rich expanded view of an approval request (command, diff) |
@@ -49,6 +50,8 @@ The daemon runs as a child of the Mac app. It also runs on its own (`denrei daem
 | `…/attachments/` | Uploaded and agent images ([02-agent-adapters](02-agent-adapters.md#attachments)) |
 | `~/.config/denrei/config.toml` | The configuration (`0600`, in a `0700` directory) ([09-setup-and-operations](09-setup-and-operations.md#configuration)); `DENREI_CONFIG` names another file. The daemon writes it on first start, every item commented out at its default |
 | `~/Library/Logs/denrei/` | Logs (`0700`) ([09-setup-and-operations](09-setup-and-operations.md#logs)) |
+| `~/Library/Preferences/<bundle ID>.plist` | The Mac app's preferences, such as whether it checks for updates automatically and when it last did |
+| `~/Library/Caches/<bundle ID>/`, `~/Library/HTTPStorages/<bundle ID>/` | The Mac app's update downloads while it installs one, and the URL cache of its update checks |
 
 `DENREI_HOME` puts all of these under one directory (used by tests). `DENREI_CONTROL_SOCK` moves only the control socket.
 
@@ -508,6 +511,8 @@ gateway/                 push gateway: Cloudflare Worker (TypeScript, cf CLI; mo
 mac/                     denrei for Mac: Xcode project (XcodeGen), bundles the denrei binary
   DenreiMac/             the app
   DenreiControl/         Swift package: the control socket client
+  homebrew/              the Homebrew cask's template
+  scripts/               build, release and publish scripts
 ios/                     Xcode project (generated from project.yml with XcodeGen)
   Denrei/                app
   DenreiNotificationService/, DenreiNotificationContent/, DenreiShare/, DenreiWidgets/
@@ -516,6 +521,7 @@ ios/                     Xcode project (generated from project.yml with XcodeGen
   DenreiTests/, DenreiScreens/   unit tests; screenshots and accessibility audits
 protocol/                test vectors used by both Rust and Swift tests, and the fingerprint word list
 scripts/                 end-to-end tests and build checks
+site/                    the website (GitHub Pages), with the Mac app's appcast
 docs/model/              Quint model of the session lifecycle, ProVerif models, Kani proofs
 docs/spec/, docs/adr/
 .claude-plugin/marketplace.json, .agents/plugins/marketplace.json

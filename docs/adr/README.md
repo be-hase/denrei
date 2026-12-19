@@ -16,3 +16,4 @@ Each record states a decision, its context and its consequences, with the date i
 | [0010](0010-mac-app-runs-the-daemon.md) | A Mac app that runs the daemon | Accepted |
 | [0011](0011-official-builds-and-push-gateway.md) | Official builds and a push gateway that carries no content | Accepted |
 | [0012](0012-webrtc-with-str0m.md) | WebRTC with str0m on both sides, behind one Rust crate | Accepted |
+| [0013](0013-mac-distribution.md) | Distributing denrei for Mac outside the App Store, with in-app updates | Accepted |

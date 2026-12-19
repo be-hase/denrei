@@ -1,6 +1,6 @@
 # 06. Security
 
-Related ADRs: [0005](../adr/0005-p256-identities-and-e2e.md), [0008](../adr/0008-minimal-live-activity-content.md), [0009](../adr/0009-direct-connections-only.md), [0011](../adr/0011-official-builds-and-push-gateway.md), [0012](../adr/0012-webrtc-with-str0m.md)
+Related ADRs: [0005](../adr/0005-p256-identities-and-e2e.md), [0008](../adr/0008-minimal-live-activity-content.md), [0009](../adr/0009-direct-connections-only.md), [0011](../adr/0011-official-builds-and-push-gateway.md), [0012](../adr/0012-webrtc-with-str0m.md), [0013](../adr/0013-mac-distribution.md)
 
 denrei turns taps on a phone into code running on a Mac. Its security rests on three things:
 
@@ -20,6 +20,7 @@ This document is where the keys, pairing, the channel handshake and resumption, 
 | Secrets on the host | SSH keys, tokens, agent login data, source code |
 | Conversation content | Prompts, replies, diffs, command output, images |
 | Keys | Host keys, device keys, and the gateway's APNs key and gateway key ([Keys](#keys)) |
+| The Mac app itself | What the official denrei for Mac installs and updates to: the update signing key, the Developer ID identity ([Updates of denrei for Mac](#updates-of-denrei-for-mac)) |
 
 ## Trust boundaries
 
@@ -32,6 +33,7 @@ Each party below is trusted for some things and not for others. Only the two end
 [push gateway] → [Apple APNs] → app       untrusted for content, trusted for availability
 [STUN server]                             untrusted; sees public IP addresses only
 [Mac's router (PCP, NAT-PMP)]             untrusted; asked for a port mapping (04-transport, Port mapping)
+[website, GitHub Releases] → Mac app      untrusted; serve the appcast and the updates, which must be signed (Updates of denrei for Mac)
 ```
 
 The channel never passes through a server. Notifications and the actions taken on them pass through the push gateway and APNs as sealed messages, and Live Activities as minimal plaintext ([ADR-0008](../adr/0008-minimal-live-activity-content.md)). The gateway's operator, Apple and the STUN server see metadata ([T13](#threats-and-mitigations)). None of them can read or change channel content or sealed payloads.
@@ -50,9 +52,10 @@ Every host and device is identified by a P-256 signing key. Each side also has a
 | Channel keys | AES-256-GCM | Memory only | Records |
 | APNs key | P-256 (`.p8`, ES256 tokens) | Gateway secret `APNS_KEY_P8` | Sending pushes to APNs ([04-transport](04-transport.md#push-gateway)) |
 | Gateway key | Ed25519 | Gateway secret `GATEWAY_KEY` | Signing bindings. The bind-challenge key `K_bind` and the key of the rate-limit counters are derived from it ([04-transport](04-transport.md#bindings)) |
+| Update signing key | Ed25519 (Sparkle's EdDSA) | The login keychain of the Mac that publishes releases, and one exported copy kept off that Mac; the official Mac app holds its public key (`SUPublicEDKey`) | Signing the Mac app's updates ([Updates of denrei for Mac](#updates-of-denrei-for-mac)) |
 
 - **Ids.** `host_id` and `device_id` are the first 16 bytes of SHA-256 over the compressed public signing key, written in lowercase base32 without padding (26 characters). They identify themselves: anyone can check that an id belongs to a key.
-- **One curve.** Hosts and devices use P-256 for all their keys, so the device signing key can live in the Secure Enclave ([ADR-0005](../adr/0005-p256-identities-and-e2e.md)). Only the gateway key, which signs bindings, is Ed25519.
+- **One curve.** Hosts and devices use P-256 for all their keys, so the device signing key can live in the Secure Enclave ([ADR-0005](../adr/0005-p256-identities-and-e2e.md)). Only the gateway key, which signs bindings, and the update signing key, which is Sparkle's, are Ed25519.
 - **Signatures** are ECDSA P-256 with SHA-256, 64 bytes, `r || s`. Verifiers accept either form of `s`, because the Secure Enclave doesn't produce low-S signatures and requiring them would reject devices. A transcript that covers a signature hashes its low-S form ([Channel handshake](#channel-handshake)).
 - **Public keys** travel as 65-byte uncompressed SEC1, `04 || x || y`, everywhere: in handshakes, pairing links and messages, push objects and sealed messages (`enc` included). Every receiver refuses other encodings (compressed, hybrid) and points that aren't on the curve.
 - **Separate keys.** A side's signing key and box key are different keys, so no key both signs and decrypts. Pairing refuses a device whose box key is its signing key, and a device refuses a pairing link whose box key is the host's signing key.
@@ -414,6 +417,37 @@ The exact expressions, with their minimum lengths, are in `daemon/crates/denrei-
 
 Masking limits what the phone shows, but it misses secrets the patterns don't match; the channel is encrypted either way. Images (attachments, the agent's images and their previews) can't be masked and are sent as they are; so are the routing fields of attachment objects.
 
+## Updates of denrei for Mac
+
+The official denrei for Mac updates itself with Sparkle ([ADR-0013](../adr/0013-mac-distribution.md)). It fetches the appcast from the website (`https://denrei.hsbrysk.dev/appcast.xml`, GitHub Pages) and the update, a zip of the app, from GitHub Releases. Neither is trusted for what the app installs. Sparkle extracts the zip into a folder of its own and checks the app in it, and installs it only in one of two cases:
+
+- **Signed with the update key.** The zip's EdDSA signature, which the appcast item gives, verifies with the running app's update key (`SUPublicEDKey`, in its `Info.plist`, under its Developer ID signature). The new app's code signature must then be valid too.
+- **Signed by the same team.** The new app meets the running app's designated requirement: signed with Developer ID by the same team, with the same bundle ID. This is how an update brings a new update key, when the old one is lost or leaked ([09-setup-and-operations](09-setup-and-operations.md#the-update-signing-key)). In this case the zip must also verify with the new app's key.
+
+Sparkle itself lets an update that passes the first check change the team too. `publish.sh` is stricter: the zip must verify with the new app's own key, and the previous release's apps must accept it by one of the two checks, so a release changes the key or the team, never both.
+
+Other rules:
+
+- **Settings left off.** Two settings would close the second case: checking the signature before extraction (`SUVerifyUpdateBeforeExtraction`), and requiring a signed appcast (`SURequireSignedFeed`). For a zip, either would leave no way to change the key, so losing it would strand every installed app. `release.sh` checks that both stay off.
+- **No installer packages** (`SUAllowsPackageUpdates` off), and **no lower build numbers**: Sparkle refuses an update that would lower the app's.
+- **The appcast isn't signed.** Whoever can change it can offer an old release or none, and change the text the update window shows (the version and the release notes), but can't make the app install a zip that fails both checks.
+- **Transport.** The appcast URL must be `https`, which `release.sh` checks, and GitHub Releases serves the zips over `https`. What the app installs rests on the checks above, not on the transport.
+- **Gatekeeper.** A first install, from Homebrew or the zip, is checked by Gatekeeper: the app is notarized, with its ticket stapled, and signed with Developer ID. Sparkle takes an update out of quarantine, so Gatekeeper doesn't check it again; the checks above are what an update must pass. `publish.sh` publishes only a zip that passes `release.sh`'s checks and Gatekeeper's, whose signature verifies with the app's own key, and that the previous release's apps accept.
+- **What the app sends.** The update check is a plain `GET` with Sparkle's `User-Agent` (`denrei for Mac/<version> Sparkle/<version>`), `Accept`, `Accept-Encoding` and the user's preferred languages (`Accept-Language`). The app turns the system profile off before its first check, whatever its preferences say.
+
+What each party can do:
+
+| Who controls | Can | Can't |
+| --- | --- | --- |
+| The website or its DNS | Withhold updates (serve an old appcast, or none), change the update window's text, and see who checks (T13) | Make the app install anything: the zips must pass the checks |
+| The GitHub account or repository | Withhold or delete releases, replace a zip, change the website through its workflow | The same: a replaced zip fails the checks |
+| The update signing key, or the team's Developer ID identity, with the website or the GitHub account | Make every installed app offer code of its choice at its next check, and install it when the user accepts or the app installs updates by itself | — |
+| The update signing key, or the Developer ID identity, alone | Sign code (the identity: apps that a first install accepts) | Reach installed apps, which fetch only the appcast on the website and the zips it names |
+
+- **The key.** It is kept in the login keychain of the Mac that publishes releases, with one exported copy off that Mac, never in the repository or in a build ([09-setup-and-operations](09-setup-and-operations.md#the-update-signing-key)). A lost or leaked key is replaced by a release signed with the same Developer ID team that carries a new key; a leaked key stays usable against apps that haven't installed that release yet.
+- **The team.** The Developer ID identity is the second key: an update that changes both the team and the key reaches no installed app, so a release changes at most one of them, and `publish.sh` refuses one that the previous release's apps would refuse.
+- **Builds without it.** A build without `SUFeedURL` and `SUPublicEDKey`, such as one built from source with the defaults, starts no updater and checks nothing.
+
 ## Fuzzing
 
 The Rust code that parses input from outside the daemon has property tests, which run under `cargo test` on the stable toolchain ([proptest](https://docs.rs/proptest), with no failure files written). Each test runs a bounded number of generated cases, so it fits in the normal test run. Inputs are arbitrary, and also valid ones with one part changed, so that they get past the first checks. Every test checks that no generated input makes the code panic; what a test checks besides is given below.
@@ -469,6 +503,7 @@ The parsers of network bytes in `denrei-proto` and `denrei-rtc` also have bounde
 | T19 | An agent session reads images sent to another session, or denrei's attachment files are swapped | `Read` of an attachment is allowed only for its own session, by file identity (device and inode, whatever the path's spelling), and only while the file at its stored name still has that identity, its size and a single link; reads of other files in the attachments directory are denied for every session. Files are `0600` in a `0700` directory, created only by the daemon. Uploads are bound to the device that sent them, and sessions to the attachments they used | Other tools (Bash `cat`, MCP tools) aren't checked, and a same-user process can read the files. A same-user process could also replace a file between denrei's check and the agent's read; the directory is the user's own (`0700`) |
 | T20 | The gateway changes what a Live Activity shows, or the turn its **Stop** names | Live Activity content is plaintext by design ([ADR-0008](../adr/0008-minimal-live-activity-content.md)). **Stop** goes only to the host and session the app recorded for the activity. When the app knows the session's current turn (its channel is up and caught up), it stops only that turn, and only when it is the one the content names; otherwise the host stops only the turn the content names ([07-ios-app](07-ios-app.md#live-activities-and-widgets)) | A gateway can make a Live Activity's Stop interrupt the session's current turn |
 | T21 | Host or device state is restored from a backup or copied to another machine | The daemon asks Time Machine to leave its data directory out of backups (it logs a warning if it can't). On devices, keys and host locators are `ThisDeviceOnly` Keychain items (the signing key can't leave the Secure Enclave, where there is one), and shared files are excluded from backups | A manual copy of the data directory (with the key files of a build that keeps them there) gives two Macs the same host identity, and brings back old discovery keys and address generations; such a Mac pairs its devices again ([09-setup-and-operations](09-setup-and-operations.md#backups)). A signed build's host keys are in the login keychain, which Time Machine and Migration Assistant carry: a Mac restored or migrated that way, with the same data directory path, has the host identity but none of its devices, and one migrated while the old Mac still runs shares its identity |
+| T22 | A tampered update of denrei for Mac: a changed appcast or zip on the website or GitHub, or a network attacker | An update installs only if its zip is signed with the update key, or the app in it is signed by the same Developer ID team with the same bundle ID; `https`; no installer packages; no lower build numbers ([Updates of denrei for Mac](#updates-of-denrei-for-mac)) | The website, GitHub or the network can withhold updates, keep an app on an old release, or change the update window's text. Whoever holds the update signing key or the team's Developer ID identity and also controls the website or the GitHub account can make the apps offer and install any code |
 
 ### T13 in detail
 
