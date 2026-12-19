@@ -107,7 +107,7 @@ struct NotificationModelTests {
         defer { hosts.connection.stop() }
         #expect(await eventually { outbox.entries.isEmpty })
         #expect(told.map(\.0) == ["changed", "stop"])
-        #expect(told.first?.1.code == "changed" && told.last?.1.message == "nothing is running")
+        #expect(told.first?.1.code == "changed" && told.last?.1.message?.english == "nothing is running")
         #expect(daemon.commands(on: 0, op: "approval.decide").isEmpty)
     }
 

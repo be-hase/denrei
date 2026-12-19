@@ -22,6 +22,7 @@ fn approval(seq: i64, n: i64) -> Event {
             input: json!({"command": "rm -rf dist"}),
             diff: Some("x".repeat(100)),
             diff_partial: false,
+            diff_detail: None,
             command: Some("rm -rf dist".into()),
             cwd: None,
             options: vec![Decision::Allow, Decision::Deny],
@@ -95,12 +96,12 @@ fn a_finished_turn_alerts_once_and_a_question_instead_of_it() {
         turn(3, TurnState::Idle, Origin::Device, 1),
         ev(
             4,
-            EventBody::Notice {
-                launch: None,
-                level: denrei_proto::NoticeLevel::Info,
-                code: "agent.idle_prompt".into(),
-                text: "Claude is waiting for your input".into(),
-            },
+            EventBody::notice(
+                denrei_proto::NoticeLevel::Info,
+                "agent.idle_prompt",
+                denrei_proto::Text::plain("Claude is waiting for your input"),
+                None,
+            ),
         ),
     ];
     // The idle prompt's question goes only to devices the turn alert didn't (below).
@@ -151,10 +152,7 @@ fn only_rc_on_sessions_alert_except_for_endings() {
     );
     let off = ev(
         3,
-        EventBody::SessionDisconnected {
-            by: Origin::Pc,
-            reason: "unsafe permission mode".into(),
-        },
+        EventBody::disconnected(Origin::Pc, denrei_proto::Text::unsafe_mode()),
     );
     assert_eq!(
         p.observe(&off, false).map(|t| t.kind),
@@ -288,6 +286,28 @@ fn alert_content_is_shortened_in_order() {
     );
 }
 
+/// A diff that stands for one not shown goes with its detail, and the two go together.
+#[test]
+fn a_diffs_detail_goes_with_it() {
+    let mut p = Planner::default();
+    let mut e = approval(7, 4);
+    if let EventBody::ApprovalRequested {
+        diff, diff_detail, ..
+    } = &mut e.body
+    {
+        *diff = Some("/w/a.txt: (diff not available)".into());
+        *diff_detail = Some(json!({"code": "diff_unavailable", "path": "/w/a.txt"}));
+    }
+    let t = p.observe(&e, true).unwrap();
+    let s = session();
+    let whole = content(&t, &s, "time-sensitive", 0);
+    assert_eq!(whole["event"]["diff"], "/w/a.txt: (diff not available)");
+    assert_eq!(whole["event"]["diff_detail"]["code"], "diff_unavailable");
+    let no_diff = content(&t, &s, "time-sensitive", 1);
+    assert!(no_diff["event"].get("diff").is_none());
+    assert!(no_diff["event"].get("diff_detail").is_none());
+}
+
 #[test]
 fn masked_session_rules_take_away_the_inline_allow() {
     let mut p = Planner::default();
@@ -354,12 +374,12 @@ fn questions_end_with_a_question_mark() {
 fn idle_prompt(seq: i64) -> Event {
     ev(
         seq,
-        EventBody::Notice {
-            launch: None,
-            level: denrei_proto::NoticeLevel::Info,
-            code: "agent.idle_prompt".into(),
-            text: "Claude is waiting for your input".into(),
-        },
+        EventBody::notice(
+            denrei_proto::NoticeLevel::Info,
+            "agent.idle_prompt",
+            denrei_proto::Text::plain("Claude is waiting for your input"),
+            None,
+        ),
     )
 }
 
@@ -438,10 +458,7 @@ fn a_hold_delays_every_alert_to_the_device() {
     p.hold("d", t, 130);
     let off = ev(
         2,
-        EventBody::SessionDisconnected {
-            by: Origin::Pc,
-            reason: "turned off".into(),
-        },
+        EventBody::disconnected(Origin::Pc, denrei_proto::Text::plain("turned off")),
     );
     let c = p.observe(&off, true).unwrap();
     p.enqueue("d", &c, 101);

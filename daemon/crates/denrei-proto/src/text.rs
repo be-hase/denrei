@@ -1,0 +1,736 @@
+//! Text for the user, by code (docs/spec/05-protocol.md#text-codes).
+//!
+//! The daemon writes what it tells the user in English: a result's `message`, a reason, a
+//! notice's text. Beside the English it sends what the text says as an object, `detail`: a
+//! code, and the values the text names, so an app shows it in its own language. A value is a
+//! string, a number, or another such object (a reason inside a reason). A text that is not
+//! denrei's own words (an agent's, a tool's, an error of the system) has no code: it is shown
+//! as it came.
+
+use std::fmt;
+
+use serde_json::{Map, Value};
+
+/// A text for the user: its English, and what it says by code when it is one of denrei's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Text {
+    english: String,
+    detail: Option<Value>,
+}
+
+impl Text {
+    /// A text that has no code: an agent's, a tool's, or the system's words.
+    pub fn plain(english: impl Into<String>) -> Self {
+        Self {
+            english: english.into(),
+            detail: None,
+        }
+    }
+
+    /// A text from what was sent: `detail` only beside the English it came with.
+    pub fn from_parts(english: impl Into<String>, detail: Option<Value>) -> Self {
+        Self {
+            english: english.into(),
+            detail,
+        }
+    }
+
+    fn coded(code: &'static str, english: String) -> Self {
+        let mut detail = Map::new();
+        detail.insert("code".into(), Value::String(code.into()));
+        Self {
+            english,
+            detail: Some(Value::Object(detail)),
+        }
+    }
+
+    fn with(mut self, key: &str, value: impl Into<Value>) -> Self {
+        if let Some(Value::Object(o)) = &mut self.detail {
+            o.insert(key.into(), value.into());
+        }
+        self
+    }
+
+    /// `inner` as a value of this text: its detail, or its English when it has none.
+    fn with_text(self, key: &str, inner: &Text) -> Self {
+        let value = inner.as_value();
+        self.with(key, value)
+    }
+
+    /// This text as a value inside another's detail.
+    fn as_value(&self) -> Value {
+        self.detail
+            .clone()
+            .unwrap_or_else(|| Value::String(self.english.clone()))
+    }
+
+    pub fn english(&self) -> &str {
+        &self.english
+    }
+
+    pub fn detail(&self) -> Option<&Value> {
+        self.detail.as_ref()
+    }
+
+    /// The code, when the text has one.
+    pub fn code(&self) -> Option<&str> {
+        self.detail.as_ref()?.get("code")?.as_str()
+    }
+
+    pub fn into_parts(self) -> (String, Option<Value>) {
+        (self.english, self.detail)
+    }
+}
+
+impl fmt::Display for Text {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.english)
+    }
+}
+
+impl std::error::Error for Text {}
+
+/// Texts without values: each code is the name of its function.
+macro_rules! fixed {
+    ($($(#[$doc:meta])* $name:ident = $english:literal;)*) => {
+        impl Text {
+            $(
+                $(#[$doc])*
+                pub fn $name() -> Self {
+                    Self::coded(stringify!($name), $english.to_owned())
+                }
+            )*
+        }
+
+        /// Every text without values.
+        const FIXED: &[fn() -> Text] = &[$(Text::$name),*];
+    };
+}
+
+fixed! {
+    // What a command did.
+    nothing_running = "nothing is running";
+    already_stopping = "already stopping";
+    stop_after_approval = "an approval is waiting at the PC; the turn stops after it is answered";
+    stopping = "stopping";
+    rc_off = "rc off";
+    allowed_once = "no session-wide rule is available for this request; allowed once";
+    cancelled = "cancelled";
+    ended = "ended";
+    already_ended = "already ended";
+    starting = "starting";
+    discarded = "discarded";
+    delivering = "delivering";
+    queued_waking = "queued; resuming the Codex session to deliver it";
+    queued_not_waiting = "queued, but the agent is not waiting for remote instructions; it will be delivered when its next turn ends";
+    queued_restarting = "queued; it will be delivered once the session has restarted";
+    restarting = "restarting";
+    next_turn = "applies from the next turn";
+    unchanged = "unchanged";
+
+    // Why a command was refused.
+    unknown_session = "unknown session";
+    unknown_launch = "unknown launch";
+    session_rc_off = "this session is not connected (rc is off)";
+    unsynced = "checking session state, try again in a moment";
+    waking = "resuming the Codex session; try again in a moment";
+    stale = "this command was sent too long ago";
+    reconnected_since_sent = "the session was reconnected after this command was sent";
+    reconnected_since_answered = "the session was reconnected after the message you answered";
+    newer_turn = "a newer turn started at the PC after the message you answered";
+    stopped_since_sent = "the turn was stopped from this device after this was sent";
+    empty_instruction = "the instruction is empty";
+    newer_approval = "a newer approval request exists";
+    request_closed = "this request is no longer open";
+    answer_at_pc = "this request can now only be answered at the PC";
+    wait_ended = "the wait for this request ended; answer it at the PC";
+    unsandboxed_now = "the session now runs without a sandbox, so rc was turned off; answer it at the PC";
+    request_gone = "the request is no longer waiting; answer it at the PC";
+    not_the_request = "this request isn't the one you answered; look at it again";
+    file_changed = "the file changed since this request was shown; answer it at the PC";
+    old_turn = "the turn this stop was meant for has ended";
+    end_not_launched = "only sessions launched from a device can be ended";
+    settings_not_launched = "only sessions launched from a device have settings to change";
+    bad_cursor = "not a cursor this command returned";
+    not_a_candidate = "not a directory this agent was used in";
+    worktree_needs_git = "a worktree needs a Git directory";
+    history_slow = "reading the agent's history took too long";
+    bad_model = "not a model name denrei accepts";
+    bad_effort = "not an effort level this agent takes";
+    bad_mode = "not a permission mode denrei offers";
+    codex_no_mode = "Codex sessions have no permission mode here";
+    unsafe_mode_refused = "denrei doesn't run sessions that bypass permission prompts";
+    codex_no_default = "Codex can't take a running session back to its default model or effort; choose one";
+    busy_turn = "a turn is running; change the settings when it is idle";
+    busy_delivery = "an instruction is being delivered; try again in a moment";
+    busy_restart = "the session is already changing its settings";
+    busy_wake = "Codex is resuming this session; try again in a moment";
+    busy_stop = "the session is being stopped";
+    device_uploads_full = "too many images are waiting to be sent from this device";
+    host_images_full = "the Mac keeps too many images; send more once older ones are gone";
+    session_images_full = "this session keeps too many images; start a new one to send more";
+    too_many_images = "at most 6 images go with an instruction";
+    image_twice = "an image is named twice";
+    image_used = "the image was sent already";
+    image_not_usable = "an image isn't an upload of this device that it can send here";
+    image_too_large = "an image is at most 10 MiB";
+    image_type = "only JPEG and PNG images are taken";
+    unknown_attachment = "unknown attachment";
+    upload_slow = "the upload took too long; try again";
+    upload_writing = "the upload is being written; try again";
+    images_busy = "the Mac is busy with other images; try again";
+    upload_mismatch = "the upload doesn't match its sha256; send it again";
+    not_an_image = "not a JPEG or PNG image of the declared type, at most 8192 pixels a side and 256 MiB decoded";
+    db_unwritable = "the denrei daemon can't write its database";
+    db_unreadable = "the denrei daemon can't read its database";
+    daemon_stopping = "the denrei daemon is stopping";
+    command_unfinished = "the denrei daemon couldn't finish the command";
+    attachments_unwritable = "the denrei daemon can't store attachments";
+    upload_unwritten = "the denrei daemon couldn't write the upload";
+    upload_unread = "the denrei daemon couldn't read the upload";
+    result_too_large = "the result is too large to send";
+    activities_full = "this device has too many Live Activities on this Mac";
+    activity_unknown = "this Live Activity's reference isn't known (any more)";
+    activity_ended = "this Live Activity has ended";
+
+    // Why an instruction wasn't delivered.
+    reconnected = "the session was reconnected";
+    turn_stopped = "the turn was stopped";
+    daemon_restarted = "the denrei daemon restarted";
+    not_continued = "Codex ended the turn without going on with it (another hook may have stopped it); send it again if needed";
+    sender_revoked = "the device that sent it was revoked";
+    may_not_have_arrived = "this instruction may not have arrived; resend it if needed";
+    attachment_gone = "an image of it is no longer kept";
+
+    // Why remote control went off.
+    turned_off_at_pc = "turned off at the PC";
+    turned_off_from_device = "turned off from a device";
+    turned_off_daemon_off = "turned off with denrei off";
+    launch_unconfirmed = "the launch couldn't be confirmed";
+    session_ended = "the session ended";
+    unsafe_mode = "unsafe permission mode";
+    not_launch_session = "not the session the launch started";
+    restart_failed = "the restart with new settings failed";
+
+    // Why a launch failed, or ended.
+    bound_elsewhere = "bound to a session it didn't start";
+    not_confirmed = "not confirmed in time";
+    launch_bypasses = "the session bypasses permission prompts (bypassPermissions)";
+    launch_never_asks = "the session never asks for approval";
+    launch_sandbox_unverified = "the session's sandbox can't be verified";
+    directory_moved = "the directory changed before the agent started";
+    bg_start_unnamed = "claude --bg didn't name the session it started";
+    exec_ended = "codex exec ended";
+    exec_ended_early = "codex exec ended before the launch was confirmed";
+    session_closed = "its session was closed";
+
+    // Why a restart with new settings, a stop or a wake failed.
+    bg_copied = "claude --bg started a copy of the session instead of resuming it";
+    bg_resume_unnamed = "claude --bg didn't name the session it resumed";
+    restart_timeout = "the session didn't come back within 2 minutes";
+    session_moved = "the session's directory changed";
+    old_exec_running = "the exec from before the restart couldn't be ended";
+    bg_failed = "claude --bg failed";
+    queue_failed = "codex queue failed";
+    bad_pid = "its process id isn't valid";
+    exec_replaced = "its codex exec now runs another program";
+    exec_unrecognized = "its codex exec couldn't be recognized";
+    no_process_list = "processes couldn't be listed";
+    exec_orphans = "what its codex exec started still runs without it";
+    exec_still_running = "its codex exec didn't end";
+    turn_not_run = "its turn didn't run";
+    wake_timeout = "it didn't start a turn within 2 minutes";
+    wake_withdrawn = "the wake was withdrawn";
+    thread_not_uuid = "the thread id isn't a UUID";
+    restart_withdrawn = "the restart was withdrawn";
+    session_not_uuid = "the session id isn't a UUID";
+    it_failed = "it failed";
+
+    // Pairing.
+    pair_gone = "denrei pair is no longer waiting";
+    pair_stopped = "denrei pair was stopped";
+    pair_replaced = "another pairing started meanwhile";
+    revoked_meanwhile = "the device was revoked meanwhile";
+    bad_device_name = "a device name has 1 to 64 characters and no control characters";
+    not_confirmed_at_mac = "not confirmed at the Mac";
+    cancelled_on_device = "cancelled on the device";
+    pairing_timed_out = "the pairing timed out";
+    device_left = "the device left";
+    device_gone = "the device's connection ended";
+    bad_confirmation = "the device sent something other than its confirmation";
+    new_pairing = "another pairing started";
+    ticket_expired = "the pairing ticket expired";
+    no_host_keys = "this Mac has no host keys; run denrei init and restart the daemon";
+    local_path_down = "the local path is not running; check [transport] in the config and the daemon log";
+
+    // Notices.
+    stopped = "Stopped.";
+    event_withheld = "An event was withheld because masking changed its structure.";
+    claude_settings_changed = "Claude Code restarted with the new settings.";
+    codex_settings_changed = "The new settings apply from Codex's next turn.";
+}
+
+/// Why a session isn't safe to control from a device: what follows "the session" (the
+/// `mode` of `session_unsafe` and `unsafe_mode_off`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnsafeMode {
+    SwitchedToBypass,
+    SwitchedToNeverAsk,
+    Unverifiable,
+    DangerFullAccess,
+    ProfileDisabled,
+    UnrestrictedFiles,
+    WritesAnywhere,
+    UnclassifiedRule,
+}
+
+impl UnsafeMode {
+    pub const ALL: [UnsafeMode; 8] = [
+        Self::SwitchedToBypass,
+        Self::SwitchedToNeverAsk,
+        Self::Unverifiable,
+        Self::DangerFullAccess,
+        Self::ProfileDisabled,
+        Self::UnrestrictedFiles,
+        Self::WritesAnywhere,
+        Self::UnclassifiedRule,
+    ];
+
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::SwitchedToBypass => "switched_to_bypass",
+            Self::SwitchedToNeverAsk => "switched_to_never_ask",
+            Self::Unverifiable => "unverifiable",
+            Self::DangerFullAccess => "danger_full_access",
+            Self::ProfileDisabled => "profile_disabled",
+            Self::UnrestrictedFiles => "unrestricted_files",
+            Self::WritesAnywhere => "writes_anywhere",
+            Self::UnclassifiedRule => "unclassified_rule",
+        }
+    }
+
+    pub fn english(self) -> &'static str {
+        match self {
+            Self::SwitchedToBypass => "switched to bypassPermissions",
+            Self::SwitchedToNeverAsk => "switched to never asking for approval",
+            Self::Unverifiable => "can no longer be verified to run in a sandbox",
+            Self::DangerFullAccess => "runs without a sandbox (danger-full-access)",
+            Self::ProfileDisabled => "runs with its permission profile disabled",
+            Self::UnrestrictedFiles => "has unrestricted file-system access",
+            Self::WritesAnywhere => "can write anywhere on the disk",
+            Self::UnclassifiedRule => "has a writable file-system rule denrei can't classify",
+        }
+    }
+}
+
+/// Why an approval must be answered at the PC (`approval_at_pc`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AtPc {
+    TooManyWaiting,
+    TooLarge,
+}
+
+impl AtPc {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::TooManyWaiting => "too_many_waiting",
+            Self::TooLarge => "too_large",
+        }
+    }
+
+    pub fn english(self) -> &'static str {
+        match self {
+            Self::TooManyWaiting => "too many requests waiting on devices",
+            Self::TooLarge => "too large to show on a device",
+        }
+    }
+}
+
+/// What a launch started, by its agent: the Claude session, or the codex exec.
+fn started(agent: &str) -> &'static str {
+    if agent == "codex" {
+        "the codex exec"
+    } else {
+        "the Claude session"
+    }
+}
+
+impl Text {
+    /// An accepted instruction waits behind others while a turn runs.
+    pub fn queued_behind(position: usize) -> Self {
+        Self::coded(
+            "queued_behind",
+            format!("queued; will be delivered when the current turn ends ({position} in queue)"),
+        )
+        .with("position", position)
+    }
+
+    /// The queue is full.
+    pub fn queue_full(waiting: usize) -> Self {
+        Self::coded(
+            "queue_full",
+            format!("{waiting} instructions are already waiting"),
+        )
+        .with("waiting", waiting)
+    }
+
+    /// The queue is full, and the Codex session is resumed to deliver it.
+    pub fn queue_full_waking(waiting: usize) -> Self {
+        Self::coded(
+            "queue_full_waking",
+            format!(
+                "{waiting} instructions are already waiting; resuming the Codex session to deliver them"
+            ),
+        )
+        .with("waiting", waiting)
+    }
+
+    /// `maxLaunched` launched sessions run already.
+    pub fn launches_full(running: usize) -> Self {
+        Self::coded(
+            "launches_full",
+            format!("{running} launched sessions are already running; end one first"),
+        )
+        .with("running", running)
+    }
+
+    /// The agent's command isn't on the Mac (`agent`: claude or codex).
+    pub fn command_not_found(agent: &str) -> Self {
+        Self::coded(
+            "command_not_found",
+            format!("the {agent} command wasn't found"),
+        )
+        .with("agent", agent)
+    }
+
+    /// A launch refused for its session's mode.
+    pub fn session_unsafe(mode: UnsafeMode) -> Self {
+        Self::coded("session_unsafe", format!("the session {}", mode.english()))
+            .with("mode", mode.code())
+    }
+
+    /// The device a launch was ended from.
+    pub fn ended_from(device: &str) -> Self {
+        Self::coded("ended_from", format!("ended from {device}")).with("device", device)
+    }
+
+    /// rc off for a launch ended from a device before it was confirmed.
+    pub fn launch_ended_from(device: &str) -> Self {
+        Self::coded(
+            "launch_ended_from",
+            format!("the launch was ended from {device}"),
+        )
+        .with("device", device)
+    }
+
+    /// Queued instructions dropped when rc went off, for `reason`.
+    pub fn rc_turned_off(reason: &Text) -> Self {
+        Self::coded("rc_turned_off", format!("rc was turned off ({reason})"))
+            .with_text("reason", reason)
+    }
+
+    /// `claude stop` failed.
+    pub fn claude_stop_failed(reason: &Text) -> Self {
+        Self::coded("claude_stop_failed", format!("claude stop: {reason}"))
+            .with_text("reason", reason)
+    }
+
+    /// Codex's app-server didn't start, for `reason`.
+    pub fn app_server_failed(reason: &Text) -> Self {
+        Self::coded(
+            "app_server_failed",
+            format!("Codex's local app-server didn't start: {reason}"),
+        )
+        .with_text("reason", reason)
+    }
+
+    /// A pairing that ended with the device paired, by the name it gave.
+    pub fn paired(name: &str) -> Self {
+        Self::coded("paired", format!("paired {name}")).with("name", name)
+    }
+
+    /// A pairing refused because another device has the name.
+    pub fn name_taken(name: &str) -> Self {
+        Self::coded(
+            "name_taken",
+            format!("a device named {name:?} is already paired"),
+        )
+        .with("name", name)
+    }
+
+    /// Notice `session.unsafe_mode`.
+    pub fn unsafe_mode_off(mode: UnsafeMode) -> Self {
+        Self::coded(
+            "unsafe_mode_off",
+            format!("The session {}, so rc was turned off.", mode.english()),
+        )
+        .with("mode", mode.code())
+    }
+
+    /// Notice `approval.at_pc`: `summary` is the tool's, masked.
+    pub fn approval_at_pc(why: AtPc, summary: &str) -> Self {
+        Self::coded(
+            "approval_at_pc",
+            format!("Approval needed at the PC ({}): {summary}", why.english()),
+        )
+        .with("why", why.code())
+        .with("summary", summary)
+    }
+
+    /// Notice `launch.stopped` (`agent`: claude or codex).
+    pub fn launch_stopped(agent: &str) -> Self {
+        Self::coded(
+            "launch_stopped",
+            format!("denrei stopped {} this launch started.", started(agent)),
+        )
+        .with("agent", agent)
+    }
+
+    /// Notice `launch.stop_failed`.
+    pub fn launch_stop_failed(agent: &str, reason: &Text) -> Self {
+        Self::coded(
+            "launch_stop_failed",
+            format!(
+                "denrei couldn't stop {} this launch started ({reason}). End tries again; it can also be ended at the PC.",
+                started(agent)
+            ),
+        )
+        .with("agent", agent)
+        .with_text("reason", reason)
+    }
+
+    /// Notice `launch.settings_failed`: Claude Code keeps its previous settings.
+    pub fn claude_settings_kept(reason: &Text) -> Self {
+        Self::coded(
+            "claude_settings_kept",
+            format!(
+                "Claude Code couldn't restart with the new settings ({reason}). It keeps running with its previous settings."
+            ),
+        )
+        .with_text("reason", reason)
+    }
+
+    /// Notice `launch.settings_failed`: the session was stopped; `hint` continues it.
+    pub fn claude_settings_stopped(reason: &Text, hint: &str) -> Self {
+        Self::coded(
+            "claude_settings_stopped",
+            format!(
+                "Claude Code couldn't restart with the new settings ({reason}). The session was stopped and rc is off; continue it at the Mac with {hint}."
+            ),
+        )
+        .with_text("reason", reason)
+        .with("hint", hint)
+    }
+
+    /// Notice `launch.settings_failed`: Codex runs with the settings it had.
+    pub fn codex_settings_kept(reason: &Text) -> Self {
+        Self::coded(
+            "codex_settings_kept",
+            format!(
+                "Codex couldn't switch to the new settings ({reason}). It runs with the settings it had."
+            ),
+        )
+        .with_text("reason", reason)
+    }
+
+    /// Notice `launch.wake_failed`.
+    pub fn wake_failed(reason: &Text) -> Self {
+        Self::coded(
+            "wake_failed",
+            format!(
+                "Codex didn't resume this session ({reason}). Queued instructions stay queued; the next one tries again."
+            ),
+        )
+        .with_text("reason", reason)
+    }
+
+    /// What stands for a diff over the limit: its size.
+    pub fn diff_too_large(path: &str, added: usize, removed: usize) -> Self {
+        Self::coded(
+            "diff_too_large",
+            format!("{path}: +{added} -{removed} (diff too large to show)"),
+        )
+        .with("path", path)
+        .with("added", added)
+        .with("removed", removed)
+    }
+
+    /// What stands for the diff of an edit to a file that wasn't read (too large, or not
+    /// text).
+    pub fn diff_unread(path: &str) -> Self {
+        Self::coded(
+            "diff_unread",
+            format!("{path}: changes a file (diff too large to show)"),
+        )
+        .with("path", path)
+    }
+
+    /// What stands for the diff of an edit that couldn't be computed, or would show masked
+    /// text.
+    pub fn diff_unavailable(path: &str) -> Self {
+        Self::coded("diff_unavailable", format!("{path}: (diff not available)")).with("path", path)
+    }
+
+    /// The text a diff stands for, if it is one of the three above. `path` is taken from
+    /// the end of the line, so the line must be exactly one of them.
+    pub fn diff_summary(diff: &str) -> Option<Self> {
+        if diff.contains('\n') {
+            return None;
+        }
+        let summary =
+            if let Some(path) = diff.strip_suffix(": changes a file (diff too large to show)") {
+                Self::diff_unread(path)
+            } else if let Some(path) = diff.strip_suffix(": (diff not available)") {
+                Self::diff_unavailable(path)
+            } else {
+                let rest = diff.strip_suffix(" (diff too large to show)")?;
+                let (path, counts) = rest.rsplit_once(": +")?;
+                let (added, removed) = counts.split_once(" -")?;
+                Self::diff_too_large(path, added.parse().ok()?, removed.parse().ok()?)
+            };
+        // Counts with a sign or leading zeros don't come back as written.
+        (summary.english() == diff).then_some(summary)
+    }
+
+    /// The codes the daemon writes only to the Mac app, on the control socket (how a pairing
+    /// ended, and why it couldn't start); the devices never see them.
+    pub const MAC_APP_ONLY: &'static [&'static str] = &[
+        "paired",
+        "device_left",
+        "device_gone",
+        "new_pairing",
+        "ticket_expired",
+        "no_host_keys",
+        "local_path_down",
+    ];
+
+    /// Whether only the Mac app is given this text.
+    pub fn is_mac_app_only(&self) -> bool {
+        self.code().is_some_and(|c| Self::MAC_APP_ONLY.contains(&c))
+    }
+
+    /// One text of each code, with example values, for the test vectors.
+    pub fn examples() -> Vec<Text> {
+        let mut out: Vec<Text> = FIXED.iter().map(|f| f()).collect();
+        let io = Text::plain("No such file or directory (os error 2)");
+        out.extend([
+            Text::queued_behind(2),
+            Text::queue_full(20),
+            Text::queue_full_waking(20),
+            Text::launches_full(4),
+            Text::command_not_found("codex"),
+            Text::ended_from("my iPhone"),
+            Text::launch_ended_from("my iPhone"),
+            Text::rc_turned_off(&Text::ended_from("my iPhone")),
+            Text::claude_stop_failed(&io),
+            Text::app_server_failed(&Text::it_failed()),
+            Text::name_taken("my \"iPhone\""),
+            Text::paired("my iPhone"),
+            Text::approval_at_pc(AtPc::TooManyWaiting, "Bash: ls"),
+            Text::approval_at_pc(AtPc::TooLarge, "Write: notes.md"),
+            Text::launch_stopped("claude"),
+            Text::launch_stopped("codex"),
+            Text::launch_stop_failed("codex", &Text::claude_stop_failed(&Text::it_failed())),
+            Text::claude_settings_kept(&Text::restart_timeout()),
+            Text::claude_settings_stopped(&Text::bg_failed(), "claude attach b3372839"),
+            Text::codex_settings_kept(&Text::plain("thread/resume failed: boom")),
+            Text::wake_failed(&Text::wake_timeout()),
+            Text::diff_too_large("/Users/u/app/data.json", 120, 3),
+            Text::diff_unread("/Users/u/app/big.bin"),
+            Text::diff_unavailable("/Users/u/app/.env"),
+        ]);
+        for mode in UnsafeMode::ALL {
+            out.push(Text::session_unsafe(mode));
+            out.push(Text::unsafe_mode_off(mode));
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_code_and_its_values_go_beside_the_english() {
+        let t = Text::queued_behind(3);
+        assert_eq!(
+            t.english(),
+            "queued; will be delivered when the current turn ends (3 in queue)"
+        );
+        assert_eq!(
+            t.detail(),
+            Some(&json!({"code": "queued_behind", "position": 3}))
+        );
+        assert_eq!(Text::nothing_running().code(), Some("nothing_running"));
+        assert_eq!(Text::plain("exit status 1").detail(), None);
+    }
+
+    #[test]
+    fn a_reason_inside_a_text_is_its_detail_or_its_english() {
+        let coded = Text::rc_turned_off(&Text::ended_from("pad"));
+        assert_eq!(coded.english(), "rc was turned off (ended from pad)");
+        assert_eq!(
+            coded.detail(),
+            Some(
+                &json!({"code": "rc_turned_off", "reason": {"code": "ended_from", "device": "pad"}})
+            )
+        );
+        let plain = Text::claude_stop_failed(&Text::plain("exit status 1"));
+        assert_eq!(plain.english(), "claude stop: exit status 1");
+        assert_eq!(
+            plain.detail(),
+            Some(&json!({"code": "claude_stop_failed", "reason": "exit status 1"}))
+        );
+    }
+
+    #[test]
+    fn the_mac_apps_codes_are_codes() {
+        let examples = Text::examples();
+        for code in Text::MAC_APP_ONLY {
+            assert!(examples.iter().any(|t| t.code() == Some(code)), "{code}");
+        }
+    }
+
+    #[test]
+    fn a_diff_summary_is_read_back_only_as_written() {
+        for t in [
+            Text::diff_too_large("/w/a: b", 3, 1),
+            Text::diff_unread("/w/a"),
+            Text::diff_unavailable("/w/a"),
+        ] {
+            assert_eq!(Text::diff_summary(t.english()), Some(t));
+        }
+        for diff in [
+            "/w/a: +x -1 (diff too large to show)",
+            "/w/a: +03 -1 (diff too large to show)",
+            "/w/a: ++3 -1 (diff too large to show)",
+            "--- a//w/a\n+++ b//w/a\n+ (diff not available)",
+            "(diff too large to show)",
+        ] {
+            assert_eq!(Text::diff_summary(diff), None, "{diff}");
+        }
+    }
+
+    #[test]
+    fn each_code_has_one_english() {
+        let mut seen = std::collections::BTreeMap::new();
+        for t in Text::examples() {
+            let code = t.code().expect("coded").to_owned();
+            let english = t.english().to_owned();
+            let detail = t.detail().cloned();
+            // A code with values has one example per value set: those differ.
+            if let Some((other, other_detail)) =
+                seen.insert(code.clone(), (english.clone(), detail.clone()))
+            {
+                assert!(other_detail != detail || other == english, "{code}");
+            }
+        }
+        // Names quoted as Rust quotes them.
+        assert_eq!(
+            Text::name_taken("a \"b\"").english(),
+            r#"a device named "a \"b\"" is already paired"#
+        );
+    }
+}

@@ -121,7 +121,7 @@ final class FakeHosts: PushHosts {
         let id = KeyID(publicKey: signer.publicKey)
         let sealed = try Sealed.seal(.push, hostID: id, deviceID: device.deviceKeys.id, signer: signer,
                                      recipient: device.box.publicKey, payload: JSONEncoder().encode(message))
-        return ["aps": ["alert": ["title": "denrei", "body": "Your Mac answered"], "content-available": 1, "mutable-content": 1],
+        return ["aps": ["alert": ["title": "denrei", "loc-key": "Your Mac answered"], "content-available": 1, "mutable-content": 1],
                 "denrei": ["v": 1, "f": id.text, "s": Base64URL.encode(sealed)]]
     }
 

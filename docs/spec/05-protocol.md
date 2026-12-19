@@ -246,7 +246,7 @@ Daemon → device:
           "enrollment": 1765600000000}}
 ```
 
-or `{"t": "paired", "ok": false, "code": "cancelled", "message": "…"}`. `code` is `cancelled` when either side cancelled (or the Mac's window went away), `expired` when the 5 minutes passed, and absent for other failures; `message` says what happened, in English.
+or `{"t": "paired", "ok": false, "code": "cancelled", "message": "…"}`. `code` is `cancelled` when either side cancelled (or the Mac's window went away), `expired` when the 5 minutes passed, and absent for other failures; `message` says what happened, in English, and `detail` says it by code ([Text codes](#text-codes)).
 
 | Field of `host` | Meaning |
 | --- | --- |
@@ -293,20 +293,20 @@ Every event has `t: "event"`, `s` (the session id, or `""` for host-wide events)
 | --- | --- |
 | `session.updated` | `id`, `agent` (claude, codex), `cwd`, `label?`, `surface` (terminal, desktop, launched), `rc` (bool), `status` (active, closed), `turn` (idle, running, awaiting_approval, stopping), `synced` (bool), `queue` (instructions waiting for delivery), `last_seq` (the session's highest event `seq`), `launch?` (launched sessions: `id`, the launch id; `attach_hint?`, the command that continues the session at the PC: `claude attach <short id>` or `codex resume <thread id>`, once known; `settings?`, as in `launch.updated`; `restarting?`, true while a Claude Code session restarts with new settings) |
 | `session.connected` | `by` (pc or device), `last_prompt?`, `last_reply?` |
-| `session.disconnected` | `by` (pc or device), `reason` |
+| `session.disconnected` | `by` (pc or device), `reason`, `detail?` ([Text codes](#text-codes)) |
 | `message.user` | `origin` (pc or device), `device?`, `command_id?` (a device's instruction: the `command_id` of its `prompt.send` or `launch.start`, which its `prompt.state` events name), `text`, `attachments?` (images sent with a device's instruction: a list of [attachment objects](#attachment-object)) |
 | `message.assistant` | `final` (bool), `markdown` |
-| `tool.started` | `tool_use_id?`, `name`, `summary`, `input` (masked; large values replaced), `diff?` (unified, per file), `subagent?` (true for a subagent's tool; absent when false) |
+| `tool.started` | `tool_use_id?`, `name`, `summary`, `input` (masked; large values replaced), `diff?` (unified, per file), `diff_detail?` (as in [approval.requested](#approvalrequested)), `subagent?` (true for a subagent's tool; absent when false) |
 | `tool.finished` | `tool_use_id?`, `ok`, `excerpt?`, `image?` (an image the tool read or returned, as an [attachment object](#attachment-object)) |
 | `approval.requested` | See [approval.requested](#approvalrequested) |
 | `approval.resolved` | `n`, `decision`, `by?`. See [approval.resolved](#approvalresolved) |
 | `turn.updated` | `state` (as `turn` above), `gen`, `origin` (pc or device) |
-| `prompt.state` | `command_id`, `state`, `reason?`, `position?`. See [prompt.state](#promptstate) |
-| `notice` | `level` (info, warn, error), `code`, `text`, `launch?` (the launch id, in `launch.*` notices) |
-| `launch.updated` | Host-wide (`s` is `""`). `launch` (the id), `agent`, `path`, `worktree` (bool), `state`, `device` (the name of the device that asked for it, stored with the launch: the same in every `launch.updated` of it, replays included), `command_id` (of the `launch.start` that asked for it), `session?` (once bound: the session id), `reason?` (failed or cancelled), `attach_hint?`, `settings?` (`model?`, `effort?`, `mode?`: what the launch runs with; absent when all are the agent's defaults) ([Launching](#launching)) |
+| `prompt.state` | `command_id`, `state`, `reason?`, `detail?` (what `reason` says, [Text codes](#text-codes)), `position?`. See [prompt.state](#promptstate) |
+| `notice` | `level` (info, warn, error), `code`, `text`, `detail?` (what `text` says, [Text codes](#text-codes); absent for the agent's own words), `launch?` (the launch id, in `launch.*` notices) |
+| `launch.updated` | Host-wide (`s` is `""`). `launch` (the id), `agent`, `path`, `worktree` (bool), `state`, `device` (the name of the device that asked for it, stored with the launch: the same in every `launch.updated` of it, replays included), `command_id` (of the `launch.start` that asked for it), `session?` (once bound: the session id), `reason?` (failed or cancelled), `detail?` (what `reason` says, [Text codes](#text-codes)), `attach_hint?`, `settings?` (`model?`, `effort?`, `mode?`: what the launch runs with; absent when all are the agent's defaults) ([Launching](#launching)) |
 | `event.omitted` | `original` (the kind of the event). Stands in for an event too large for one record, so the sequence has no gap ([Messages too large for a record](#messages-too-large-for-a-record)) |
 
-Text fields are already masked by the daemon ([06-security](06-security.md#masking)).
+Text fields are already masked by the daemon ([06-security](06-security.md#masking)). What the daemon writes for the user comes with its code ([Text codes](#text-codes)).
 
 #### approval.requested
 
@@ -321,6 +321,7 @@ An approval request asks a device to allow or deny one tool call. Its fields:
 | `cwd?` | The directory the tool would run in, when the agent sends it. The app points out one outside the session's `cwd` |
 | `diff?` | The diff of a file edit |
 | `diff_partial?` | True when `diff` stands for a diff not shown, so what the tool changes is not all shown. That is the case when the diff is too large to show or isn't available: an edit (`Write` and `NotebookEdit` included) of a file the daemon didn't read, one whose diff it couldn't compute, one that changes a line holding masked text, or a Codex patch that masking changes |
+| `diff_detail?` | With `diff_partial` for a diff too large or not available: what the diff says instead, as a [text code](#text-codes) (`diff_too_large`, `diff_unread` or `diff_unavailable`) |
 | `session_rules?` | Claude only: the permission rules an `allow_session` decision adds for the session, from the agent's suggestions with `destination: session`, masked like `input`. Absent when there are none; `allow_session` then allows once |
 | `session_rules_partial?` | True when masking changed `session_rules`, so what `allow_session` adds is not all shown |
 | `options` | The decisions a device may send: `allow`, `allow_session` (Claude only), `deny` |
@@ -360,7 +361,7 @@ A Codex allow is resolved only after that sandbox check, so its `approval.decide
 | `sent` | Codex: handed to its `Stop` hook, waiting for a sign that Codex went on with it ([02](02-agent-adapters.md#codex)); `delivered` follows |
 | `delivered` | Handed to the `Stop` hook and acknowledged by the hook process (Codex: and Codex went on with it) |
 | `discarded` | Dropped after acceptance: a stop, rc off, end, a daemon restart, the revocation of the device that sent it, or (for a reply) a turn started at the PC. `reason` says why |
-| `rejected` | Not accepted (the result's code is the reason), or dropped later; `reason` says why. With `reason` `attachment_gone`, an image of a queued instruction is no longer kept when its turn to be delivered comes: the instruction is dropped, never delivered without its images ([Attachments](#attachments)) |
+| `rejected` | Not accepted (the result's code is the reason), or dropped later; `reason` says why. With the code `attachment_gone` ("an image of it is no longer kept"), an image of a queued instruction is no longer kept when its turn to be delivered comes: the instruction is dropped, never delivered without its images ([Attachments](#attachments)) |
 | `unknown` | Handed to the hook, but there is no sign yet that the agent received it |
 
 The instruction's `message.user` comes right after its `sent` (Codex) or `delivered` (Claude Code), with the same `command_id`; later states of it (`delivered` after `sent`, `discarded`, `unknown`) name it too.
@@ -450,6 +451,7 @@ The daemon answers every command with one result:
 | `ok` | Whether the command was accepted |
 | `code` | When `ok` is false: why, from the table below |
 | `message` | Optional text for the user, in English |
+| `detail` | What `message` says, by code ([Text codes](#text-codes)) |
 | `data` | Optional: what the command returns |
 
 Result codes:
@@ -470,6 +472,252 @@ Result codes:
 | `not_launched`, `not_found`, `unavailable`, `limit`, `bad_setting`, `busy` | Launch commands ([Launching](#launching)) |
 | `limit`, `bad_offset`, `incomplete`, `checksum`, `bad_image`, `busy`, `bad_attachment`, `not_found` | Attachments ([Attachments](#attachments)) |
 | `bad_ref`, `ended`, `limit` | Live Activities ([Live Activities](#live-activities)) |
+
+### Text codes
+
+What the daemon writes for the user is English: a result's `message`, the `reason` of `prompt.state`, `session.disconnected` and `launch.updated`, a notice's `text`, the `message` of `paired`, and a diff that stands for one not shown. The CLI and logs use it as it is. Beside each such text, the daemon sends what it says as a **detail**: an object with its `code` and the values in it.
+
+```json
+{"t": "result", "id": "7", "command_id": "0193…", "ok": false, "code": "queue_full",
+ "message": "20 instructions are already waiting", "detail": {"code": "queue_full", "waiting": 20}}
+```
+
+- The detail goes in `detail` beside `message`, `reason` or `text` (in `diff_detail` beside a diff). It is absent when the text has no code: the agent's own words (`agent.*` notices), what a program printed (Claude Code's error when a launch fails, say), system errors, and the answers to a malformed request (`bad_request` for a client's mistake, which the app doesn't make).
+- Codes are snake_case and one set for every field, so a code means the same wherever it comes. A value is a string, a number or, for a reason inside a text, the reason's own detail; a reason without a code is given as its English.
+- The app shows a text by its code, with its values, in its own language ([07-ios-app](07-ios-app.md#accessibility-and-localization)). A code it doesn't know, a value that isn't what the code takes, or a reason inside with an unknown code: it shows the English as it came.
+- A detail is masked like the text it goes with ([06-security](06-security.md#masking)); when masking changes the text, the detail is left out, as a pattern may match across the wording and a value.
+- The result's `code` says why a command failed; the detail's `code` says what its `message` says, and is finer (`no_session` comes with `unknown_session` or `unknown_launch`).
+
+Each code, and its English. Where the English says "the PC", the apps say "the Mac".
+
+**What a command did.**
+
+| `code` | English |
+| --- | --- |
+| `nothing_running` | nothing is running |
+| `already_stopping` | already stopping |
+| `stop_after_approval` | an approval is waiting at the PC; the turn stops after it is answered |
+| `stopping` | stopping |
+| `rc_off` | rc off |
+| `allowed_once` | no session-wide rule is available for this request; allowed once |
+| `cancelled` | cancelled |
+| `ended` | ended |
+| `already_ended` | already ended |
+| `starting` | starting |
+| `discarded` | discarded |
+| `delivering` | delivering |
+| `queued_waking` | queued; resuming the Codex session to deliver it |
+| `queued_not_waiting` | queued, but the agent is not waiting for remote instructions; it will be delivered when its next turn ends |
+| `queued_restarting` | queued; it will be delivered once the session has restarted |
+| `restarting` | restarting |
+| `next_turn` | applies from the next turn |
+| `unchanged` | unchanged |
+
+**Why a command was refused.**
+
+| `code` | English |
+| --- | --- |
+| `unknown_session` | unknown session |
+| `unknown_launch` | unknown launch |
+| `session_rc_off` | this session is not connected (rc is off) |
+| `unsynced` | checking session state, try again in a moment |
+| `waking` | resuming the Codex session; try again in a moment |
+| `stale` | this command was sent too long ago |
+| `reconnected_since_sent` | the session was reconnected after this command was sent |
+| `reconnected_since_answered` | the session was reconnected after the message you answered |
+| `newer_turn` | a newer turn started at the PC after the message you answered |
+| `stopped_since_sent` | the turn was stopped from this device after this was sent |
+| `empty_instruction` | the instruction is empty |
+| `newer_approval` | a newer approval request exists |
+| `request_closed` | this request is no longer open |
+| `answer_at_pc` | this request can now only be answered at the PC |
+| `wait_ended` | the wait for this request ended; answer it at the PC |
+| `unsandboxed_now` | the session now runs without a sandbox, so rc was turned off; answer it at the PC |
+| `request_gone` | the request is no longer waiting; answer it at the PC |
+| `not_the_request` | this request isn't the one you answered; look at it again |
+| `file_changed` | the file changed since this request was shown; answer it at the PC |
+| `old_turn` | the turn this stop was meant for has ended |
+| `end_not_launched` | only sessions launched from a device can be ended |
+| `settings_not_launched` | only sessions launched from a device have settings to change |
+| `bad_cursor` | not a cursor this command returned |
+| `not_a_candidate` | not a directory this agent was used in |
+| `worktree_needs_git` | a worktree needs a Git directory |
+| `history_slow` | reading the agent's history took too long |
+| `bad_model` | not a model name denrei accepts |
+| `bad_effort` | not an effort level this agent takes |
+| `bad_mode` | not a permission mode denrei offers |
+| `codex_no_mode` | Codex sessions have no permission mode here |
+| `unsafe_mode_refused` | denrei doesn't run sessions that bypass permission prompts |
+| `codex_no_default` | Codex can't take a running session back to its default model or effort; choose one |
+| `busy_turn` | a turn is running; change the settings when it is idle |
+| `busy_delivery` | an instruction is being delivered; try again in a moment |
+| `busy_restart` | the session is already changing its settings |
+| `busy_wake` | Codex is resuming this session; try again in a moment |
+| `busy_stop` | the session is being stopped |
+| `device_uploads_full` | too many images are waiting to be sent from this device |
+| `host_images_full` | the Mac keeps too many images; send more once older ones are gone |
+| `session_images_full` | this session keeps too many images; start a new one to send more |
+| `too_many_images` | at most 6 images go with an instruction |
+| `image_twice` | an image is named twice |
+| `image_used` | the image was sent already |
+| `image_not_usable` | an image isn't an upload of this device that it can send here |
+| `image_too_large` | an image is at most 10 MiB |
+| `image_type` | only JPEG and PNG images are taken |
+| `unknown_attachment` | unknown attachment |
+| `upload_slow` | the upload took too long; try again |
+| `upload_writing` | the upload is being written; try again |
+| `images_busy` | the Mac is busy with other images; try again |
+| `upload_mismatch` | the upload doesn't match its sha256; send it again |
+| `not_an_image` | not a JPEG or PNG image of the declared type, at most 8192 pixels a side and 256 MiB decoded |
+| `db_unwritable` | the denrei daemon can't write its database |
+| `db_unreadable` | the denrei daemon can't read its database |
+| `daemon_stopping` | the denrei daemon is stopping |
+| `command_unfinished` | the denrei daemon couldn't finish the command |
+| `attachments_unwritable` | the denrei daemon can't store attachments |
+| `upload_unwritten` | the denrei daemon couldn't write the upload |
+| `upload_unread` | the denrei daemon couldn't read the upload |
+| `result_too_large` | the result is too large to send |
+| `activities_full` | this device has too many Live Activities on this Mac |
+| `activity_unknown` | this Live Activity's reference isn't known (any more) |
+| `activity_ended` | this Live Activity has ended |
+
+**Why an instruction wasn't delivered.**
+
+| `code` | English |
+| --- | --- |
+| `reconnected` | the session was reconnected |
+| `turn_stopped` | the turn was stopped |
+| `daemon_restarted` | the denrei daemon restarted |
+| `not_continued` | Codex ended the turn without going on with it (another hook may have stopped it); send it again if needed |
+| `sender_revoked` | the device that sent it was revoked |
+| `may_not_have_arrived` | this instruction may not have arrived; resend it if needed |
+| `attachment_gone` | an image of it is no longer kept |
+
+**Why remote control went off.**
+
+| `code` | English |
+| --- | --- |
+| `turned_off_at_pc` | turned off at the PC |
+| `turned_off_from_device` | turned off from a device |
+| `turned_off_daemon_off` | turned off with denrei off |
+| `launch_unconfirmed` | the launch couldn't be confirmed |
+| `session_ended` | the session ended |
+| `unsafe_mode` | unsafe permission mode |
+| `not_launch_session` | not the session the launch started |
+| `restart_failed` | the restart with new settings failed |
+
+**Why a launch failed, or ended.**
+
+| `code` | English |
+| --- | --- |
+| `bound_elsewhere` | bound to a session it didn't start |
+| `not_confirmed` | not confirmed in time |
+| `launch_bypasses` | the session bypasses permission prompts (bypassPermissions) |
+| `launch_never_asks` | the session never asks for approval |
+| `launch_sandbox_unverified` | the session's sandbox can't be verified |
+| `directory_moved` | the directory changed before the agent started |
+| `bg_start_unnamed` | claude --bg didn't name the session it started |
+| `exec_ended` | codex exec ended |
+| `exec_ended_early` | codex exec ended before the launch was confirmed |
+| `session_closed` | its session was closed |
+
+**Why a restart with new settings, a stop or a wake failed.**
+
+| `code` | English |
+| --- | --- |
+| `bg_copied` | claude --bg started a copy of the session instead of resuming it |
+| `bg_resume_unnamed` | claude --bg didn't name the session it resumed |
+| `restart_timeout` | the session didn't come back within 2 minutes |
+| `session_moved` | the session's directory changed |
+| `old_exec_running` | the exec from before the restart couldn't be ended |
+| `bg_failed` | claude --bg failed |
+| `queue_failed` | codex queue failed |
+| `bad_pid` | its process id isn't valid |
+| `exec_replaced` | its codex exec now runs another program |
+| `exec_unrecognized` | its codex exec couldn't be recognized |
+| `no_process_list` | processes couldn't be listed |
+| `exec_orphans` | what its codex exec started still runs without it |
+| `exec_still_running` | its codex exec didn't end |
+| `turn_not_run` | its turn didn't run |
+| `wake_timeout` | it didn't start a turn within 2 minutes |
+| `wake_withdrawn` | the wake was withdrawn |
+| `thread_not_uuid` | the thread id isn't a UUID |
+| `restart_withdrawn` | the restart was withdrawn |
+| `session_not_uuid` | the session id isn't a UUID |
+| `it_failed` | it failed |
+
+**Pairing.** The daemon writes `device_left`, `device_gone`, `new_pairing`, `ticket_expired`, `no_host_keys`, `local_path_down`, and `paired` below, only to the Mac app, in the control socket's `pair_done` ([01-architecture](01-architecture.md)).
+
+| `code` | English |
+| --- | --- |
+| `pair_gone` | denrei pair is no longer waiting |
+| `pair_stopped` | denrei pair was stopped |
+| `pair_replaced` | another pairing started meanwhile |
+| `revoked_meanwhile` | the device was revoked meanwhile |
+| `bad_device_name` | a device name has 1 to 64 characters and no control characters |
+| `not_confirmed_at_mac` | not confirmed at the Mac |
+| `cancelled_on_device` | cancelled on the device |
+| `pairing_timed_out` | the pairing timed out |
+| `device_left` | the device left |
+| `device_gone` | the device's connection ended |
+| `bad_confirmation` | the device sent something other than its confirmation |
+| `new_pairing` | another pairing started |
+| `ticket_expired` | the pairing ticket expired |
+| `no_host_keys` | this Mac has no host keys; run denrei init and restart the daemon |
+| `local_path_down` | the local path is not running; check [transport] in the config and the daemon log |
+
+**Notices.**
+
+| `code` | English |
+| --- | --- |
+| `stopped` | Stopped. |
+| `event_withheld` | An event was withheld because masking changed its structure. |
+| `claude_settings_changed` | Claude Code restarted with the new settings. |
+| `codex_settings_changed` | The new settings apply from Codex's next turn. |
+
+**With values.**
+
+| `code` | Values | English |
+| --- | --- | --- |
+| `queued_behind` | `position` | queued; will be delivered when the current turn ends ({position} in queue) |
+| `queue_full` | `waiting` | {waiting} instructions are already waiting |
+| `queue_full_waking` | `waiting` | {waiting} instructions are already waiting; resuming the Codex session to deliver them |
+| `launches_full` | `running` | {running} launched sessions are already running; end one first |
+| `command_not_found` | `agent` (claude, codex) | the {agent} command wasn't found |
+| `session_unsafe` | `mode` (below) | the session {mode} |
+| `ended_from` | `device` (its name) | ended from {device} |
+| `launch_ended_from` | `device` | the launch was ended from {device} |
+| `rc_turned_off` | `reason` | rc was turned off ({reason}) |
+| `claude_stop_failed` | `reason` | claude stop: {reason} |
+| `app_server_failed` | `reason` | Codex's local app-server didn't start: {reason} |
+| `paired` | `name` | paired {name} |
+| `name_taken` | `name` | a device named {name, quoted} is already paired |
+| `unsafe_mode_off` | `mode` | The session {mode}, so rc was turned off. |
+| `approval_at_pc` | `why` (`too_many_waiting`: too many requests waiting on devices; `too_large`: too large to show on a device), `summary` | Approval needed at the PC ({why}): {summary} |
+| `launch_stopped` | `agent` (claude: the Claude session; codex: the codex exec) | denrei stopped {agent} this launch started. |
+| `launch_stop_failed` | `agent`, `reason` | denrei couldn't stop {agent} this launch started ({reason}). End tries again; it can also be ended at the PC. |
+| `claude_settings_kept` | `reason` | Claude Code couldn't restart with the new settings ({reason}). It keeps running with its previous settings. |
+| `claude_settings_stopped` | `reason`, `hint` | Claude Code couldn't restart with the new settings ({reason}). The session was stopped and rc is off; continue it at the Mac with {hint}. |
+| `codex_settings_kept` | `reason` | Codex couldn't switch to the new settings ({reason}). It runs with the settings it had. |
+| `wake_failed` | `reason` | Codex didn't resume this session ({reason}). Queued instructions stay queued; the next one tries again. |
+| `diff_too_large` | `path`, `added`, `removed` | {path}: +{added} -{removed} (diff too large to show) |
+| `diff_unread` | `path` | {path}: changes a file (diff too large to show) |
+| `diff_unavailable` | `path` | {path}: (diff not available) |
+
+The `mode` of `session_unsafe` and `unsafe_mode_off`:
+
+| `mode` | English |
+| --- | --- |
+| `switched_to_bypass` | switched to bypassPermissions |
+| `switched_to_never_ask` | switched to never asking for approval |
+| `unverifiable` | can no longer be verified to run in a sandbox |
+| `danger_full_access` | runs without a sandbox (danger-full-access) |
+| `profile_disabled` | runs with its permission profile disabled |
+| `unrestricted_files` | has unrestricted file-system access |
+| `writes_anywhere` | can write anywhere on the disk |
+| `unclassified_rule` | has a writable file-system rule denrei can't classify |
+
+The test vectors hold one text of each code (`texts`, [below](#test-vectors)).
 
 ### Launching
 
@@ -813,7 +1061,8 @@ A message that fails any check is dropped without reserving anything.
 | `sealed` | Sealed messages (HPKE base mode, P-256), as ciphertexts to open |
 | `push` | The canonical byte strings that are signed (bindings, child bindings, bind challenges and their confirmation, renewals, push addresses, push requests), the pairing push key derived from `T`, and the `pair.offer` proof |
 | `local` | The local discovery tags, local frames, and frame headers a receiver refuses |
-| `messages` | Application messages to decode, and to encode to the same JSON: `launch.start` with settings and without, `launch.settings`, `launch.models` and its result, a `session.updated` of a restarting launched session and one with default settings, and a `launch.updated` with settings |
+| `messages` | Application messages to decode, and to encode to the same JSON: `launch.start` with settings and without, `launch.settings`, `launch.models` and its result, a `session.updated` of a restarting launched session and one with default settings, and a `launch.updated` with settings; and texts with their codes: a queued and a refused result, a discarded instruction, a `session.disconnected`, a `launch.settings_failed` notice, a failed launch and an approval whose diff isn't available |
+| `texts` | One text of each [code](#text-codes): its English and its `detail`, as the daemon writes them, and `mac_app_only: true` on those the daemon writes only to the Mac app on the control socket (how a pairing ended, and why it couldn't start) |
 | `rtc` | The compact `ice` encoding with candidate strings and their parsed fields (for round trips), candidate classes, malformed candidates and `ice` objects, and data channel fragments with message sequences a receiver refuses |
 
 ECDSA signatures in the file happen to be deterministic (RFC 6979), but implementations may sign with a random nonce: check signatures by verifying them, not by comparing bytes. HPKE encapsulation is randomized, so sealed vectors are opened, not recreated. `DENREI_UPDATE_VECTORS=1 cargo test -p denrei-proto --test vectors` rewrites the file after a deliberate change.

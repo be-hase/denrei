@@ -97,7 +97,7 @@ An alert that still doesn't fit isn't sent. A shortened approval therefore never
 
 ```json
 {
-  "aps": {"alert": {"title": "denrei", "body": "New activity"}, "mutable-content": 1,
+  "aps": {"alert": {"title": "denrei", "loc-key": "New activity"}, "mutable-content": 1,
           "thread-id": "<s>", "interruption-level": "time-sensitive"},
   "denrei": {"v": 1, "f": "<host_id>", "s": "<base64url sealed message>"}
 }
@@ -185,7 +185,13 @@ An action sends a sealed one-shot command as an urgent `sealed` push to the Mac 
 
 #### Language
 
-The alert's text is in the Mac's English. The Notification Service Extension shows it in the device's language when it is exactly a phrase it knows ("needs approval" and the like, around names and commands), and as it came otherwise. The gateway's generic text is shown in the device's language too, also when the extension runs out of time; only when the extension can't run at all is it seen in English.
+The alert's text is in the Mac's English. The Notification Service Extension shows it in the device's language:
+
+- **The title**, and the body of a resolved approval or a connection, when it is exactly a phrase it knows ("needs approval" and the like, around names and commands), from the alert's verified fields.
+- **A body that is the Mac's own text** (why rc went off, why an instruction may not have arrived, a notice): by the code of the alert's event ([05-protocol](05-protocol.md#text-codes)), when the body is that event's English.
+- Anything else, the agent's words included, as it came.
+
+The gateway's fixed texts ("New activity", "Your Mac answered") come with a `loc-key` ([04-transport](04-transport.md#requests)): iOS shows them in the app's language even when the extension can't run at all. The extension reads the key, not the shown body, to recognize them, and words "Your Mac answered" as "Open denrei to connect" when the app went to the background. The push-to-start alert's body is also a `loc-key` ("%@ needs you" with the session's label, or "A session needs you"), which iOS looks up in the app's catalog; its title is the agent's name.
 
 ## Live Activities
 
@@ -301,7 +307,7 @@ The daemon sends `liveactivity` pushes through the gateway ([04-transport](04-tr
 | `stale-date` | 1 hour after the push | 1 hour after the push | — |
 | `relevance-score` | 100 | `needs_you` 100, `running` 75, `idle` 25 | — |
 | `dismissal-date` | — | — | The push's own time: the activity leaves the lock screen at once |
-| Also | `attributes-type` `DenreiActivityAttributes`, `attributes`, `input-push-token`, and an `alert`: title the agent ("Claude", "Codex"), body "<label> needs you" (or "A session needs you" without a label) | | |
+| Also | `attributes-type` `DenreiActivityAttributes`, `attributes`, `input-push-token`, and an `alert`: title the agent ("Claude", "Codex"), body `{"loc-key": "%@ needs you", "loc-args": ["<label>"]}` (or `{"loc-key": "A session needs you"}` without a label), which iOS words from the app's catalog ([Language](#language)) | | |
 
 - **Order.** `timestamp` is the time the content was made (Unix seconds); ActivityKit ignores an update older than the one it shows, so pushes that arrive out of order can't roll it back.
   - An activity has one push on its way at a time, whichever of its addresses it goes to.

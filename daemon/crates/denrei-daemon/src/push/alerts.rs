@@ -718,6 +718,7 @@ pub(crate) fn content(t: &Trigger, s: &AlertSession, level: &str, step: u8) -> V
         // Whatever an approval loses, Allow is no longer offered on the notification: what
         // it would allow isn't all shown.
         if step >= 1 && o.remove("diff").is_some() {
+            o.remove("diff_detail");
             complete = false;
         }
         if step >= 2 && t.kind == AlertKind::Approval {

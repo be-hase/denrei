@@ -272,10 +272,11 @@ import Testing
 
         guard case .event(let e) = try decode(#"""
             {"t":"event","s":"","seq":5,"at":10,"kind":"launch.updated","launch":"k4","agent":"codex","path":"/w/s",
-             "state":"failed","device":"pad","reason":"not confirmed in time","command_id":"c4"}
+             "state":"failed","device":"pad","reason":"not confirmed in time","detail":{"code":"not_confirmed"},"command_id":"c4"}
             """#), case .launchUpdated(let l) = e.body
         else { Issue.record("launch.updated"); return }
-        #expect(e.s.isEmpty && l.id == "k4" && l.state == .failed && l.reason == "not confirmed in time" && !l.active)
+        #expect(e.s.isEmpty && l.id == "k4" && l.state == .failed && l.reason?.english == "not confirmed in time" && !l.active)
+        #expect(l.reason?.code == "not_confirmed")
         #expect(l.commandID == "c4")
         guard case .event(let n) = try decode(#"""
             {"t":"event","s":"","seq":7,"at":10,"kind":"notice","level":"info","code":"launch.stopped","text":"stopped","launch":"k4"}
@@ -1570,7 +1571,7 @@ final class MemoryTransport: FrameTransport {
     }
 
     enum Answer: CaseIterable {
-        case confirmed, refused, cancelledAtMac, expired, otherBoxKey, shortDiscoveryKey, numericDiscoveryKey,
+        case confirmed, refused, badConfirmation, cancelledAtMac, cancelledOnDevice, expired, otherBoxKey, shortDiscoveryKey, numericDiscoveryKey,
              noDiscoveryKey, noEpoch, zeroEpoch, textEpoch
     }
 
@@ -1617,7 +1618,15 @@ final class MemoryTransport: FrameTransport {
         let response: [String: Any] = switch answer {
         case .confirmed: paired()
         case .refused: ["t": "paired", "ok": false, "message": "the request didn't check out"]
-        case .cancelledAtMac: ["t": "paired", "ok": false, "code": "cancelled", "message": "not confirmed at the Mac"]
+        case .badConfirmation:
+            ["t": "paired", "ok": false, "message": "the device sent something other than its confirmation",
+             "detail": ["code": "bad_confirmation"]]
+        case .cancelledAtMac:
+            ["t": "paired", "ok": false, "code": "cancelled", "message": "not confirmed at the Mac",
+             "detail": ["code": "not_confirmed_at_mac"]]
+        case .cancelledOnDevice:
+            ["t": "paired", "ok": false, "code": "cancelled", "message": "cancelled on the device",
+             "detail": ["code": "cancelled_on_device"]]
         case .expired: ["t": "paired", "ok": false, "code": "expired", "message": "the pairing timed out"]
         case .otherBoxKey: paired(box: P256.KeyAgreement.PrivateKey().publicKey)
         case .shortDiscoveryKey: paired(discovery: Base64URL.encode(Data(count: 16)))
@@ -1636,12 +1645,18 @@ final class MemoryTransport: FrameTransport {
             #expect(host.boxKey.x963Representation == boxKey.x963Representation)
             #expect(host.enrollment == 1_765_600_000_000)
         case .refused:
-            await #expect(throws: ConnectionError.pairingRefused("the request didn't check out")) { try await pairing.outcome() }
+            await #expect(throws: ConnectionError.pairingRefused(MacText("the request didn't check out"))) { try await pairing.outcome() }
+        case .badConfirmation:
+            let why = MacText("the device sent something other than its confirmation", detail: .object(["code": .string("bad_confirmation")]))
+            await #expect(throws: ConnectionError.pairingRefused(why)) { try await pairing.outcome() }
         case .cancelledAtMac:
             await #expect(throws: ConnectionError.pairingCancelled) { try await pairing.outcome() }
+        case .cancelledOnDevice:
+            let why = MacText("cancelled on the device", detail: .object(["code": .string("cancelled_on_device")]))
+            await #expect(throws: ConnectionError.pairingRefused(why)) { try await pairing.outcome() }
             #expect(ConnectionError.pairingCancelled.userText == "Cancelled on the Mac.")
         case .expired:
-            await #expect(throws: ConnectionError.pairingRefused("the pairing timed out")) { try await pairing.outcome() }
+            await #expect(throws: ConnectionError.pairingRefused(MacText("the pairing timed out"))) { try await pairing.outcome() }
         case .otherBoxKey:
             await #expect(throws: ConnectionError.unexpected("the daemon answered with another box key")) {
                 try await pairing.outcome()

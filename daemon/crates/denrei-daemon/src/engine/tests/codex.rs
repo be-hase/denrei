@@ -1507,6 +1507,32 @@ fn a_patch_that_masking_changes_is_partial() {
     )));
 }
 
+/// Codex's patch is the agent's text: one that reads as the daemon's marker gets no code.
+#[test]
+fn a_patch_like_a_marker_has_no_detail() {
+    let lab = Lab::new();
+    let mut e = engine();
+    let mut events = e.subscribe();
+    let mut w = lab.on_and_wait(&mut e);
+    lab.deliver(&mut e, &mut w, "go").unwrap();
+    let patch = "/w/a.txt: (diff not available)";
+    let HookReply::PermWait(_p) = lab.hook_with(
+        &mut e,
+        "permission_request",
+        json!({"tool_name": "apply_patch", "tool_input": {"command": patch}}),
+    ) else {
+        panic!("expected an approval wait")
+    };
+    assert!(drain(&mut events).iter().any(|b| matches!(
+        b,
+        EventBody::ApprovalRequested {
+            diff: Some(d),
+            diff_detail: None,
+            ..
+        } if d == patch
+    )));
+}
+
 #[test]
 fn an_end_handled_after_the_session_resumed_ends_nothing() {
     let lab = Lab::new();

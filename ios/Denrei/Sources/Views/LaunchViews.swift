@@ -718,7 +718,7 @@ struct LaunchView: View {
             } description: {
                 VStack(spacing: 8) {
                     Text("\(launch.agent.displayName) in \(place)")
-                    if let reason = launch.reason { Text(MacText.userText(reason)) }
+                    if let reason = launch.reason { Text(reason.userText) }
                     if let advice = LaunchRefusal.advice(agent: launch.agent, reason: launch.reason) {
                         Text(advice).font(.footnote)
                     }
@@ -1164,7 +1164,7 @@ struct LaunchSettingsSheet: View {
             do {
                 // What happens next ("restarting", say); how it went comes as a notice.
                 let message = try await host.change(settings: settings, of: session.id)
-                if let message { session.localNotice(MacText.userText(message)) }
+                if let message { session.localNotice(message.userText) }
                 dismiss()
             } catch {
                 self.error = LaunchRefusal.text(error, for: .settings)

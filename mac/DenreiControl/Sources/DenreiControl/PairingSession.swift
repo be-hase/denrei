@@ -7,8 +7,8 @@ public enum PairEvent: Sendable, Equatable {
     case ticket(link: String, expiresIn: Int)
     /// A device to confirm after comparing the six words.
     case candidate(name: String, model: String, words: [String])
-    /// The pairing ended.
-    case done(ok: Bool, message: String)
+    /// The pairing ended: `detail` says by code what `message` does.
+    case done(ok: Bool, message: String, detail: JSONValue? = nil)
 
     init?(_ v: JSONValue) {
         switch v["type"]?.stringValue {
@@ -22,7 +22,7 @@ public enum PairEvent: Sendable, Equatable {
                 words: v["words"]?.arrayValue?.compactMap(\.stringValue) ?? [])
         case "pair_done":
             self = .done(
-                ok: v["ok"]?.boolValue ?? false, message: v["message"]?.stringValue ?? "")
+                ok: v["ok"]?.boolValue ?? false, message: v["message"]?.stringValue ?? "", detail: v["detail"])
         default:
             return nil
         }

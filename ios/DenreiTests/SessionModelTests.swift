@@ -148,10 +148,10 @@ struct SessionModelTests {
         model.promptHanded(sent)
         model.promptSettled(sent)
         model.draft = "and then"
-        let other = #""kind":"prompt.state","command_id":"someone-else","state":"rejected","reason":"attachment_gone""#
+        let other = #""kind":"prompt.state","command_id":"someone-else","state":"rejected","reason":"an image of it is no longer kept","detail":{"code":"attachment_gone"}"#
         try model.apply(event(1, at: 1, other), live: true)
         #expect(model.draft == "and then", "only this device's own instruction")
-        let mine = #""kind":"prompt.state","command_id":"\#(sent.commandID)","state":"rejected","reason":"attachment_gone""#
+        let mine = #""kind":"prompt.state","command_id":"\#(sent.commandID)","state":"rejected","reason":"an image of it is no longer kept","detail":{"code":"attachment_gone"}"#
         try model.apply(event(2, at: 2, mine), live: true)
         #expect(model.draft == "and then what is in this photo?")
         guard case let .notice(text, level)? = model.items.last?.kind else { Issue.record("a notice"); return }
@@ -164,24 +164,24 @@ struct SessionModelTests {
         let early = model.promptAttempt(text: "and this one", attachments: ["a2"])
         model.promptHanded(early)
         model.draft = "and this one"
-        let gone = #""kind":"prompt.state","command_id":"\#(early.commandID)","state":"rejected","reason":"attachment_gone""#
+        let gone = #""kind":"prompt.state","command_id":"\#(early.commandID)","state":"rejected","reason":"an image of it is no longer kept","detail":{"code":"attachment_gone"}"#
         try model.apply(event(4, at: 4, gone), live: true)
         #expect(model.draft == "and this one" && model.dropped(early.commandID))
     }
 
-    /// The Mac's English is shown in the app's language (here, English) when it is known: a
-    /// notice by its code, a reason as it is written.
+    /// The Mac's English is shown in the app's language (here, English) when its code is known;
+    /// the agent's words, and a reason without a code, as they came.
     @Test func theMacsWordsAreShownAsTheAppWordsThem() throws {
         let model = SessionModel(summary: try summary(lastSeq: 0))
         func last() -> String? {
             guard case let .notice(text, _)? = model.items.last?.kind else { return nil }
             return text
         }
-        try model.apply(event(1, at: 1, #""kind":"notice","level":"warn","code":"approval.at_pc","text":"Approval needed at the PC (too large to show on a device): Bash: ls""#), live: true)
+        try model.apply(event(1, at: 1, #""kind":"notice","level":"warn","code":"approval.at_pc","text":"Approval needed at the PC (too large to show on a device): Bash: ls","detail":{"code":"approval_at_pc","why":"too_large","summary":"Bash: ls"}"#), live: true)
         #expect(last() == "Approval needed at the Mac (too large to show on a device): Bash: ls")
         try model.apply(event(2, at: 2, #""kind":"notice","level":"info","code":"agent.notification","text":"Claude needs your permission""#), live: true)
         #expect(last() == "Claude needs your permission")
-        try model.apply(event(3, at: 3, #""kind":"prompt.state","command_id":"c","state":"discarded","reason":"rc was turned off (turned off at the PC)""#), live: true)
+        try model.apply(event(3, at: 3, #""kind":"prompt.state","command_id":"c","state":"discarded","reason":"rc was turned off (turned off at the PC)","detail":{"code":"rc_turned_off","reason":{"code":"turned_off_at_pc"}}"#), live: true)
         #expect(last() == "Discarded: rc was turned off (turned off at the Mac)")
         try model.apply(event(4, at: 4, #""kind":"prompt.state","command_id":"c2","state":"discarded","reason":"a reason this app doesn't know""#), live: true)
         #expect(last() == "Discarded: a reason this app doesn't know")

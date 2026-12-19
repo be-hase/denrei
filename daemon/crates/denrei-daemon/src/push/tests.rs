@@ -1801,7 +1801,8 @@ async fn the_push_request_is_bounded() {
 fn the_apns_payload_matches_the_gateways_bytes() {
     const FROM: &str = "ykbjkeoztnf3kcbggijz4qhgjm";
     const URGENT: &str = concat!(
-        r#"{"aps":{"alert":{"title":"denrei","body":"Your Mac answered"},"content-available":1,"mutable-content":1},"#,
+        r#"{"aps":{"alert":{"title":"denrei","loc-key":"Your Mac answered"},"#,
+        r#""content-available":1,"mutable-content":1},"#,
         r#""denrei":{"v":1,"f":"ykbjkeoztnf3kcbggijz4qhgjm","s":"c2VhbGVk"}}"#
     );
     const BACKGROUND: &str = concat!(

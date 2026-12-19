@@ -594,6 +594,125 @@ fn queue_limit() {
     assert_eq!(send(&mut e, "6").code.as_deref(), Some("queue_full"));
 }
 
+/// Results and events say by code what their English says, with its values.
+/// A pattern across a text's wording and its values masks the English; the detail, whose
+/// values alone it doesn't match, goes with it.
+#[test]
+fn a_masked_text_loses_its_detail() {
+    let r = Redactor::new(&["from my i".into()]).unwrap();
+    let t = mask_text(&r, &Text::ended_from("my iPhone"));
+    assert_eq!(
+        t.english(),
+        format!("ended {}Phone", crate::redact::REDACTED)
+    );
+    assert_eq!(t.detail(), None);
+    let kept = mask_text(&r, &Text::ended_from("iPad"));
+    assert_eq!(kept, Text::ended_from("iPad"));
+
+    let config = Config {
+        redact_extra_patterns: vec!["off from a dev".into()],
+        ..Config::default()
+    };
+    let mut e = Engine::new(config, Store::open_in_memory().unwrap()).unwrap();
+    let _w = on_and_wait(&mut e);
+    hook(
+        &mut e,
+        "UserPromptSubmit",
+        json!({"prompt": "busy", "prompt_id": "p1"}),
+    );
+    assert!(send(&mut e, "a").ok);
+    let mut events = e.subscribe();
+    assert!(
+        e.command("dev", &cmd(CommandOp::SessionRcOff { s: SID.into() }))
+            .ok
+    );
+    let evs = drain(&mut events);
+    let discarded = evs.iter().find_map(|b| match b {
+        EventBody::PromptState {
+            state: PromptState::Discarded,
+            reason,
+            detail,
+            ..
+        } => Some((reason.clone(), detail.clone())),
+        _ => None,
+    });
+    let (reason, detail) = discarded.expect("a discarded instruction");
+    assert!(reason.unwrap().contains(crate::redact::REDACTED));
+    assert_eq!(detail, None);
+    let (reason, detail) = evs
+        .iter()
+        .find_map(|b| match b {
+            EventBody::SessionDisconnected { reason, detail, .. } => Some((reason, detail)),
+            _ => None,
+        })
+        .expect("session.disconnected");
+    assert!(reason.contains(crate::redact::REDACTED));
+    assert_eq!(detail, &None);
+}
+
+#[test]
+fn results_and_events_carry_their_codes() {
+    let mut e = engine();
+    let _w = on_and_wait(&mut e);
+    hook(
+        &mut e,
+        "UserPromptSubmit",
+        json!({"prompt": "busy", "prompt_id": "p1"}),
+    );
+    let queued = send(&mut e, "a");
+    assert!(queued.ok);
+    assert_eq!(
+        queued.detail,
+        Some(json!({"code": "queued_behind", "position": 1}))
+    );
+    assert_eq!(
+        queued.message.as_deref(),
+        Some("queued; will be delivered when the current turn ends (1 in queue)")
+    );
+    for i in 0..4 {
+        assert!(send(&mut e, &format!("{i}")).ok);
+    }
+    let full = send(&mut e, "6");
+    assert_eq!(full.code.as_deref(), Some("queue_full"));
+    assert_eq!(
+        full.detail,
+        Some(json!({"code": "queue_full", "waiting": 5}))
+    );
+
+    let mut events = e.subscribe();
+    let off = e.command("dev", &cmd(CommandOp::SessionRcOff { s: SID.into() }));
+    assert!(off.ok);
+    assert_eq!(off.detail, Some(json!({"code": "rc_off"})));
+    let evs = drain(&mut events);
+    // Each queued instruction is dropped, saying why rc went off.
+    let discarded: Vec<_> = evs
+        .iter()
+        .filter_map(|b| match b {
+            EventBody::PromptState {
+                state: PromptState::Discarded,
+                reason,
+                detail,
+                ..
+            } => Some((reason.clone(), detail.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(discarded.len(), 5);
+    assert!(discarded.iter().all(|d| d
+        == &(
+            Some("rc was turned off (turned off from a device)".into()),
+            Some(json!({"code": "rc_turned_off", "reason": {"code": "turned_off_from_device"}}))
+        )));
+    assert!(evs.iter().any(|b| matches!(
+        b,
+        EventBody::SessionDisconnected { by: Origin::Device, detail: Some(d), .. }
+            if d == &json!({"code": "turned_off_from_device"})
+    )));
+    let again = e.command("dev", &cmd(CommandOp::SessionRcOff { s: SID.into() }));
+    assert_eq!(again.code.as_deref(), Some("rc_off"));
+    assert_eq!(again.detail, Some(json!({"code": "session_rc_off"})));
+}
+
 #[test]
 fn unsafe_mode_is_refused() {
     let mut e = engine();
@@ -852,11 +971,18 @@ fn oversized_approval_is_left_to_the_pc() {
         assert_eq!(done(hook(&mut e, "PermissionRequest", extra)), None);
     }
     let evs = drain(&mut events);
-    let notices = evs
+    let notices: Vec<_> = evs
         .iter()
-        .filter(|b| matches!(b, EventBody::Notice { code, .. } if code == "approval.at_pc"))
-        .count();
-    assert_eq!(notices, 2);
+        .filter_map(|b| match b {
+            EventBody::Notice { code, detail, .. } if code == "approval.at_pc" => detail.clone(),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(notices.len(), 2);
+    // Why, by code, and the tool's summary.
+    assert_eq!(notices[1]["code"], "approval_at_pc");
+    assert_eq!(notices[1]["why"], "too_large");
+    assert_eq!(notices[1]["summary"], "Write /tmp/a");
     assert!(
         !evs.iter()
             .any(|b| matches!(b, EventBody::ApprovalRequested { .. }))
@@ -1309,13 +1435,21 @@ fn a_write_without_its_diff_is_shown_as_not_available() {
     assert!(matches!(reply, HookReply::PermWait(_)));
     let partial = drain(&mut events).into_iter().find_map(|b| match b {
         EventBody::ApprovalRequested {
-            diff, diff_partial, ..
-        } => Some((diff, diff_partial)),
+            diff,
+            diff_partial,
+            diff_detail,
+            ..
+        } => Some((diff, diff_partial, diff_detail)),
         _ => None,
     });
-    let (diff, partial) = partial.unwrap();
+    let (diff, partial, detail) = partial.unwrap();
     assert!(crate::diff::is_summary(&diff.unwrap()));
     assert!(partial);
+    // What it says, for the app to word.
+    assert_eq!(
+        detail,
+        Some(json!({"code": "diff_unavailable", "path": "/w/a.txt"}))
+    );
 }
 
 #[test]

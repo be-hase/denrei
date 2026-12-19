@@ -154,6 +154,21 @@ struct Vectors: Decodable {
     /// Messages as the Mac and devices write them, by name.
     let messages: [String: JSONValue]
 
+    /// One text of each code the Mac writes for the user, as it writes it.
+    struct Text: Decodable {
+        let english: String
+        let detail: JSONValue
+        /// Written only to the Mac app, on the control socket.
+        let macAppOnly: Bool?
+
+        enum CodingKeys: String, CodingKey {
+            case english, detail
+            case macAppOnly = "mac_app_only"
+        }
+    }
+
+    let texts: [Text]
+
     static let repoRoot = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent()  // DenreiKitTests
         .deletingLastPathComponent()  // Tests

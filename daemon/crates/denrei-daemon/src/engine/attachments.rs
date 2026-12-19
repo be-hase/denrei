@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use denrei_proto::AttachmentRef;
+use denrei_proto::Text;
 
 use super::*;
 use crate::attach::{self, FileId, FileStat, ReadCheck};
@@ -234,7 +235,7 @@ pub struct VocabPlan {
 }
 
 fn storage(id: &str) -> CommandResult {
-    CommandResult::err(id, "storage", "the denrei daemon can't store attachments")
+    CommandResult::err(id, "storage", Text::attachments_unwritable())
 }
 
 pub(crate) fn ok_data(id: &str, data: Value) -> CommandResult {
@@ -245,7 +246,7 @@ pub(crate) fn ok_data(id: &str, data: Value) -> CommandResult {
 
 /// The result of an operation that reported after it was given up.
 fn late(id: &str) -> CommandResult {
-    CommandResult::err(id, "busy", "the upload took too long; try again")
+    CommandResult::err(id, "busy", Text::upload_slow())
 }
 
 fn part_name(id: &str) -> String {
@@ -373,13 +374,17 @@ impl Engine {
         sha256: &str,
     ) -> CommandResult {
         let Some(ext) = attach::ext_of(mime) else {
-            return CommandResult::err(id, "bad_request", "only JPEG and PNG images are taken");
+            return CommandResult::err(id, "bad_request", Text::image_type());
         };
         if bytes == 0 || bytes > attach::MAX_UPLOAD {
-            return CommandResult::err(id, "too_large", "an image is at most 10 MiB");
+            return CommandResult::err(id, "too_large", Text::image_too_large());
         }
         if !attach::is_sha256(sha256) {
-            return CommandResult::err(id, "bad_request", "sha256 is 64 lowercase hex digits");
+            return CommandResult::err(
+                id,
+                "bad_request",
+                Text::plain("sha256 is 64 lowercase hex digits"),
+            );
         }
         if self.attachments_dir.is_none() || !self.storing() {
             return storage(id);
@@ -413,18 +418,10 @@ impl Engine {
             .filter(|a| Self::unused(a, owner))
             .fold((0usize, 0u64), |(n, b), a| (n + 1, b + a.rec.bytes));
         if count >= attach::DEVICE_UNUSED || total + bytes > attach::DEVICE_BYTES {
-            return CommandResult::err(
-                id,
-                "limit",
-                "too many images are waiting to be sent from this device",
-            );
+            return CommandResult::err(id, "limit", Text::device_uploads_full());
         }
         if self.attachments.total_bytes() + bytes > attach::HOST_BYTES {
-            return CommandResult::err(
-                id,
-                "limit",
-                "the Mac keeps too many images; send more once older ones are gone",
-            );
+            return CommandResult::err(id, "limit", Text::host_images_full());
         }
         let mut aid = attach::new_id();
         while self.attachments.contains_key(&aid) {
@@ -466,7 +463,7 @@ impl Engine {
             .get(aid)
             .filter(|a| a.rec.kind == "upload" && a.rec.device_id.as_deref() == Some(owner))
             .filter(|_| !self.revoked_devices.contains(owner))
-            .ok_or_else(|| CommandResult::err(id, "not_found", "unknown attachment"))
+            .ok_or_else(|| CommandResult::err(id, "not_found", Text::unknown_attachment()))
     }
 
     /// Checks an `attach.chunk` and takes the upload for writing it; `Err` is the result
@@ -484,16 +481,24 @@ impl Engine {
             data,
         } = &cmd.op
         else {
-            return Err(CommandResult::err(id, "bad_request", "not attach.chunk"));
+            return Err(CommandResult::err(
+                id,
+                "bad_request",
+                Text::plain("not attach.chunk"),
+            ));
         };
         let Ok(data) = data_encoding::BASE64.decode(data.as_bytes()) else {
-            return Err(CommandResult::err(id, "bad_request", "data isn't base64"));
+            return Err(CommandResult::err(
+                id,
+                "bad_request",
+                Text::plain("data isn't base64"),
+            ));
         };
         if data.is_empty() || data.len() > attach::MAX_CHUNK {
             return Err(CommandResult::err(
                 id,
                 "bad_request",
-                "a chunk holds 1 to 131072 bytes",
+                Text::plain("a chunk holds 1 to 131072 bytes"),
             ));
         }
         if !self.storing() {
@@ -504,7 +509,11 @@ impl Engine {
         let busy = Self::is_busy(a);
         let end = offset.saturating_add(data.len() as u64);
         if *offset > received {
-            let mut r = CommandResult::err(id, "bad_offset", "send the upload from `received`");
+            let mut r = CommandResult::err(
+                id,
+                "bad_offset",
+                Text::plain("send the upload from `received`"),
+            );
             r.data = Some(json!({"received": received}));
             return Err(r);
         }
@@ -512,7 +521,7 @@ impl Engine {
             return Err(CommandResult::err(
                 id,
                 "bad_request",
-                "the data goes past `bytes`",
+                Text::plain("the data goes past `bytes`"),
             ));
         }
         if end <= received {
@@ -524,11 +533,7 @@ impl Engine {
             return Err(ok_data(id, json!({"received": received})));
         }
         if busy {
-            return Err(CommandResult::err(
-                id,
-                "busy",
-                "the upload is being written; try again",
-            ));
+            return Err(CommandResult::err(id, "busy", Text::upload_writing()));
         }
         let Some(dir) = self.attachments_dir.clone() else {
             return Err(storage(id));
@@ -559,11 +564,7 @@ impl Engine {
             Ok(part) => part,
             Err(e) => {
                 tracing::warn!(error = %e, "writing an upload failed");
-                return CommandResult::err(
-                    id,
-                    "storage",
-                    "the denrei daemon couldn't write the upload",
-                );
+                return CommandResult::err(id, "storage", Text::upload_unwritten());
             }
         };
         let received = plan.offset + plan.data.len() as u64;
@@ -590,7 +591,11 @@ impl Engine {
     ) -> Result<EndPlan, CommandResult> {
         let id = cmd.command_id.as_str();
         let CommandOp::AttachEnd { attachment_id } = &cmd.op else {
-            return Err(CommandResult::err(id, "bad_request", "not attach.end"));
+            return Err(CommandResult::err(
+                id,
+                "bad_request",
+                Text::plain("not attach.end"),
+            ));
         };
         if !self.storing() {
             return Err(storage(id));
@@ -606,13 +611,10 @@ impl Engine {
         }
         // Kept for the device to go on with: not unused yet.
         let kept = if Self::is_busy(a) {
-            Some(CommandResult::err(
-                id,
-                "busy",
-                "the upload is being written; try again",
-            ))
+            Some(CommandResult::err(id, "busy", Text::upload_writing()))
         } else if a.rec.received < a.rec.bytes {
-            let mut r = CommandResult::err(id, "incomplete", "not all bytes were sent");
+            let mut r =
+                CommandResult::err(id, "incomplete", Text::plain("not all bytes were sent"));
             r.data = Some(json!({"received": a.rec.received}));
             Some(r)
         } else {
@@ -675,31 +677,22 @@ impl Engine {
                 self.put_attachment(&plan.id);
                 ok_data(id, json!({"attachment": Self::attachment_ref(&rec)}))
             }
-            Err(attach::EndError::NotRun) => {
-                CommandResult::err(id, "busy", "the Mac is busy with other images; try again")
-            }
+            Err(attach::EndError::NotRun) => CommandResult::err(id, "busy", Text::images_busy()),
             Err(attach::EndError::Io(e)) => {
                 tracing::warn!(error = %e, "checking an upload failed");
                 // Sent again from the start.
                 self.attachments.update(&plan.id, |a| a.rec.received = 0);
                 self.put_attachment(&plan.id);
-                CommandResult::err(id, "storage", "the denrei daemon couldn't read the upload")
+                CommandResult::err(id, "storage", Text::upload_unread())
             }
             Err(e) => {
                 self.attachments.remove(&plan.id);
                 self.ops.push(StoreOp::DeleteAttachment(plan.id.clone()));
                 match e {
-                    attach::EndError::Checksum => CommandResult::err(
-                        id,
-                        "checksum",
-                        "the upload doesn't match its sha256; send it again",
-                    ),
-                    _ => CommandResult::err(
-                        id,
-                        "bad_image",
-                        "not a JPEG or PNG image of the declared type, at most 8192 pixels a \
-                         side and 256 MiB decoded",
-                    ),
+                    attach::EndError::Checksum => {
+                        CommandResult::err(id, "checksum", Text::upload_mismatch())
+                    }
+                    _ => CommandResult::err(id, "bad_image", Text::not_an_image()),
                 }
             }
         };
@@ -721,21 +714,21 @@ impl Engine {
     ) -> Result<(CommandResult, Vec<String>, PathBuf), CommandResult> {
         let id = cmd.command_id.as_str();
         let CommandOp::AttachDiscard { attachment_id: aid } = &cmd.op else {
-            return Err(CommandResult::err(id, "bad_request", "not attach.discard"));
+            return Err(CommandResult::err(
+                id,
+                "bad_request",
+                Text::plain("not attach.discard"),
+            ));
         };
         if !self.storing() {
             return Err(storage(id));
         }
-        let discarded = || CommandResult::ok(id, Some("discarded".to_owned()));
+        let discarded = || CommandResult::ok(id, Some(Text::discarded()));
         let Ok(a) = self.own_upload(owner, id, aid) else {
             return Err(discarded());
         };
         if a.rec.session_id.is_some() || a.rec.launch_id.is_some() {
-            return Err(CommandResult::err(
-                id,
-                "bad_attachment",
-                "the image was sent already",
-            ));
+            return Err(CommandResult::err(id, "bad_attachment", Text::image_used()));
         }
         let Some(dir) = self.attachments_dir.clone() else {
             return Err(storage(id));
@@ -761,12 +754,16 @@ impl Engine {
             offset,
         } = &cmd.op
         else {
-            return Err(CommandResult::err(id, "bad_request", "not attach.get"));
+            return Err(CommandResult::err(
+                id,
+                "bad_request",
+                Text::plain("not attach.get"),
+            ));
         };
         if !self.storing() {
             return Err(storage(id));
         }
-        let not_found = || CommandResult::err(id, "not_found", "unknown attachment");
+        let not_found = || CommandResult::err(id, "not_found", Text::unknown_attachment());
         let a = self.attachments.get(attachment_id).ok_or_else(not_found)?;
         // A session's events name it, or it is the device's own.
         let visible = a.rec.shown || a.rec.device_id.as_deref() == Some(owner);
@@ -777,7 +774,7 @@ impl Engine {
             return Err(CommandResult::err(
                 id,
                 "bad_offset",
-                "offset is past the end",
+                Text::plain("offset is past the end"),
             ));
         }
         let dir = self.attachments_dir.clone().ok_or_else(not_found)?;
@@ -811,7 +808,7 @@ impl Engine {
             return Err(CommandResult::err(
                 id,
                 "bad_request",
-                "at most 6 images go with an instruction",
+                Text::too_many_images(),
             ));
         }
         if !ids.is_empty() && self.attachments_dir.is_none() {
@@ -819,11 +816,7 @@ impl Engine {
         }
         let distinct: HashSet<&String> = ids.iter().collect();
         if distinct.len() != ids.len() {
-            return Err(CommandResult::err(
-                id,
-                "bad_request",
-                "an image is named twice",
-            ));
+            return Err(CommandResult::err(id, "bad_request", Text::image_twice()));
         }
         for aid in ids {
             let usable = self.attachments.get(aid).is_some_and(|a| {
@@ -840,7 +833,7 @@ impl Engine {
                 return Err(CommandResult::err(
                     id,
                     "bad_attachment",
-                    "an image isn't an upload of this device that it can send here",
+                    Text::image_not_usable(),
                 ));
             }
         }
@@ -852,11 +845,7 @@ impl Engine {
                 .map(|a| a.rec.bytes)
                 .sum();
             if new > 0 && self.attachments.session_bytes(sid) + new > attach::SESSION_BYTES {
-                return Err(CommandResult::err(
-                    id,
-                    "limit",
-                    "this session keeps too many images; start a new one to send more",
-                ));
+                return Err(CommandResult::err(id, "limit", Text::session_images_full()));
             }
         }
         Ok(())
@@ -1243,14 +1232,18 @@ impl Engine {
     pub fn vocab_plan(&self, cmd: &Command) -> Result<VocabPlan, CommandResult> {
         let id = cmd.command_id.as_str();
         let CommandOp::VocabGet { s: sid, path } = &cmd.op else {
-            return Err(CommandResult::err(id, "bad_request", "not vocab.get"));
+            return Err(CommandResult::err(
+                id,
+                "bad_request",
+                Text::plain("not vocab.get"),
+            ));
         };
         match (sid, path) {
             (Some(sid), None) => {
                 let s = self
                     .sessions
                     .get(sid)
-                    .ok_or_else(|| CommandResult::err(id, "no_session", "unknown session"))?;
+                    .ok_or_else(|| CommandResult::err(id, "no_session", Text::unknown_session()))?;
                 let (diffs, diffs_cut) =
                     self.store
                         .recent_diffs(sid, crate::vocab::DIFFS, crate::vocab::DIFF_BYTES);
@@ -1272,7 +1265,7 @@ impl Engine {
             _ => Err(CommandResult::err(
                 id,
                 "bad_request",
-                "name a session (s) or a path",
+                Text::plain("name a session (s) or a path"),
             )),
         }
     }

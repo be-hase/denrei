@@ -82,8 +82,8 @@ import Observation
         case .candidate(let name, let model, let words):
             candidate = model
             step = .compare(link: link ?? "", name: name, model: model, words: words)
-        case .done(let ok, let message):
-            step = .done(ok: ok, message: Self.shown(message, model: candidate))
+        case .done(let ok, let message, let detail):
+            step = .done(ok: ok, message: Self.shown(message, detail: detail, model: candidate))
         }
     }
 
@@ -106,8 +106,8 @@ import Observation
     }
 
     /// How the pairing ended, naming the kind of device where the daemon says "the device".
-    static func shown(_ message: String, model: String) -> String {
-        guard message == "cancelled on the device" else { return DaemonText.shown(message) }
+    static func shown(_ message: String, detail: JSONValue?, model: String) -> String {
+        guard detail?["code"]?.stringValue == "cancelled_on_device" else { return DaemonText.shown(message, detail: detail) }
         switch DeviceKind(model: model) {
         case .iPhone: return String(localized: "Cancelled on the iPhone.")
         case .iPad: return String(localized: "Cancelled on the iPad.")

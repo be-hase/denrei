@@ -3,7 +3,7 @@
 //! command line, so each value is checked against a fixed list (a model against a narrow
 //! set of characters) and passed as its own argument after its flag.
 
-use denrei_proto::{Agent, LaunchSettings};
+use denrei_proto::{Agent, LaunchSettings, Text};
 
 /// The longest model name taken.
 pub const MAX_MODEL: usize = 64;
@@ -19,13 +19,6 @@ pub const CODEX_EFFORTS: &[&str] = &[
 pub const CLAUDE_MODES: &[&str] = &["manual", "acceptEdits", "auto", "plan", "dontAsk"];
 /// The mode that runs tools without asking: taken only with `attach.allow_unsafe_modes`.
 pub const UNSAFE_MODE: &str = "bypassPermissions";
-
-/// Why settings were refused (the message of a `bad_setting` result).
-pub const BAD_MODEL: &str = "not a model name denrei accepts";
-pub const BAD_EFFORT: &str = "not an effort level this agent takes";
-pub const BAD_MODE: &str = "not a permission mode denrei offers";
-pub const NO_CODEX_MODE: &str = "Codex sessions have no permission mode here";
-pub const UNSAFE: &str = "denrei doesn't run sessions that bypass permission prompts";
 
 /// Whether `m` can be a model name: 1 to 64 letters, digits and `.-_:[]`, not starting
 /// with `-` (so it can never read as a flag).
@@ -58,11 +51,11 @@ pub fn check(
     s: &LaunchSettings,
     allow_unsafe: bool,
     catalog: &[String],
-) -> Result<(), &'static str> {
+) -> Result<(), Text> {
     if let Some(m) = &s.model
         && !valid_model(m)
     {
-        return Err(BAD_MODEL);
+        return Err(Text::bad_model());
     }
     if let Some(e) = &s.effort {
         let taken = match agent {
@@ -73,21 +66,21 @@ pub fn check(
             }
         };
         if !taken {
-            return Err(BAD_EFFORT);
+            return Err(Text::bad_effort());
         }
     }
     match (&s.mode, agent) {
         (None, _) => Ok(()),
-        (Some(_), Agent::Codex) => Err(NO_CODEX_MODE),
+        (Some(_), Agent::Codex) => Err(Text::codex_no_mode()),
         (Some(m), Agent::Claude) if m == UNSAFE_MODE => {
             if allow_unsafe {
                 Ok(())
             } else {
-                Err(UNSAFE)
+                Err(Text::unsafe_mode_refused())
             }
         }
         (Some(m), Agent::Claude) if CLAUDE_MODES.contains(&m.as_str()) => Ok(()),
-        (Some(_), Agent::Claude) => Err(BAD_MODE),
+        (Some(_), Agent::Claude) => Err(Text::bad_mode()),
     }
 }
 
@@ -166,11 +159,11 @@ mod tests {
             assert!(!valid_model(bad), "{bad:?}");
             assert_eq!(
                 check(Agent::Claude, &s(Some(bad), None, None), true, &[]),
-                Err(BAD_MODEL)
+                Err(Text::bad_model())
             );
             assert_eq!(
                 check(Agent::Codex, &s(Some(bad), None, None), true, &[]),
-                Err(BAD_MODEL)
+                Err(Text::bad_model())
             );
         }
     }
@@ -204,13 +197,13 @@ mod tests {
         ] {
             assert_eq!(
                 check(Agent::Claude, &s(None, Some(bad), None), false, &[]),
-                Err(BAD_EFFORT),
+                Err(Text::bad_effort()),
                 "{bad:?}"
             );
         }
         assert_eq!(
             check(Agent::Codex, &s(None, Some("high\""), None), false, &[]),
-            Err(BAD_EFFORT)
+            Err(Text::bad_effort())
         );
         for m in CLAUDE_MODES {
             assert_eq!(
@@ -227,18 +220,24 @@ mod tests {
         ] {
             assert_eq!(
                 check(Agent::Claude, &s(None, None, Some(bad)), false, &[]),
-                Err(BAD_MODE),
+                Err(Text::bad_mode()),
                 "{bad:?}"
             );
         }
         // bypassPermissions only where unsafe modes are allowed; Codex has no mode here.
         let bypass = s(None, None, Some(UNSAFE_MODE));
-        assert_eq!(check(Agent::Claude, &bypass, false, &[]), Err(UNSAFE));
+        assert_eq!(
+            check(Agent::Claude, &bypass, false, &[]),
+            Err(Text::unsafe_mode_refused())
+        );
         assert_eq!(check(Agent::Claude, &bypass, true, &[]), Ok(()));
-        assert_eq!(check(Agent::Codex, &bypass, true, &[]), Err(NO_CODEX_MODE));
+        assert_eq!(
+            check(Agent::Codex, &bypass, true, &[]),
+            Err(Text::codex_no_mode())
+        );
         assert_eq!(
             check(Agent::Codex, &s(None, None, Some("plan")), false, &[]),
-            Err(NO_CODEX_MODE)
+            Err(Text::codex_no_mode())
         );
     }
 
@@ -265,13 +264,13 @@ mod tests {
         for bad in ["sustained", "BAD", "-x", "a\"b", "p q", ""] {
             assert_eq!(
                 check(Agent::Codex, &s(None, Some(bad), None), false, &catalog),
-                Err(BAD_EFFORT),
+                Err(Text::bad_effort()),
                 "{bad:?}"
             );
         }
         assert_eq!(
             check(Agent::Codex, &s(None, Some("persistent"), None), false, &[]),
-            Err(BAD_EFFORT)
+            Err(Text::bad_effort())
         );
         // Claude Code takes its fixed list only.
         assert_eq!(
@@ -281,7 +280,7 @@ mod tests {
                 false,
                 &catalog
             ),
-            Err(BAD_EFFORT)
+            Err(Text::bad_effort())
         );
         assert_eq!(
             codex_args(&s(Some("gpt-x"), Some("persistent"), None)),

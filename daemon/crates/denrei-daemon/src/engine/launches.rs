@@ -5,23 +5,11 @@
 
 use std::sync::{Arc, Mutex};
 
+use denrei_proto::Text;
 use denrei_proto::{LaunchInfo, LaunchRef, LaunchSettings, LaunchState};
 
 use super::*;
 use crate::launch::{self, Action, Leftover, Marker, settings};
-
-/// Why `launch.settings` was refused for a session that isn't a bound launch's.
-const NOT_LAUNCHED: &str = "only sessions launched from a device have settings to change";
-/// Codex keeps a thread's model and effort: a running session can't go back to its default.
-const CODEX_NO_DEFAULT: &str =
-    "Codex can't take a running session back to its default model or effort; choose one";
-const BUSY_TURN: &str = "a turn is running; change the settings when it is idle";
-const BUSY_DELIVERY: &str = "an instruction is being delivered; try again in a moment";
-const BUSY_RESTART: &str = "the session is already changing its settings";
-const BUSY_WAKE: &str = "Codex is resuming this session; try again in a moment";
-const BUSY_STOP: &str = "the session is being stopped";
-/// rc off after a restart with new settings failed once the session had been stopped.
-pub(super) const RESTART_FAILED: &str = "the restart with new settings failed";
 
 pub(super) struct Launch {
     pub rec: LaunchRec,
@@ -121,7 +109,8 @@ fn info(rec: &LaunchRec) -> LaunchInfo {
         state: rec.state,
         device: rec.device_name.clone(),
         session: rec.session_id.clone(),
-        reason: rec.reason.clone(),
+        reason: rec.reason.as_ref().map(|r| r.english().to_owned()),
+        detail: rec.reason.as_ref().and_then(|r| r.detail().cloned()),
         attach_hint: attach_hint(rec),
         command_id: Some(rec.command_id.clone()),
         settings: rec.settings.clone(),
@@ -180,7 +169,7 @@ fn leftover_of(rec: &LaunchRec) -> Option<Leftover> {
     })
 }
 
-fn err(id: &str, code: &str, msg: impl Into<String>) -> CommandResult {
+fn err(id: &str, code: &str, msg: Text) -> CommandResult {
     CommandResult::err(id, code, msg)
 }
 
@@ -418,12 +407,12 @@ impl Engine {
                 // Its session was purged before the launch was ended (a crash between).
                 LaunchState::Bound if orphaned => {
                     l.rec.state = LaunchState::Ended;
-                    l.rec.reason = Some("its session was closed".into());
+                    l.rec.reason = Some(Text::session_closed());
                     self.launch_changed(id);
                 }
                 LaunchState::Starting => {
                     l.rec.state = LaunchState::Failed;
-                    l.rec.reason = Some("the denrei daemon restarted".into());
+                    l.rec.reason = Some(Text::daemon_restarted());
                     if rec.agent == Agent::Claude {
                         l.rec.stop_pending = rec.short_id.is_some();
                     }
@@ -432,7 +421,7 @@ impl Engine {
                 // Bound before `claude --bg` named its session: it can't be confirmed now.
                 LaunchState::Bound if rec.agent == Agent::Claude && rec.short_id.is_none() => {
                     l.rec.state = LaunchState::Failed;
-                    l.rec.reason = Some("the denrei daemon restarted".into());
+                    l.rec.reason = Some(Text::daemon_restarted());
                     self.launch_changed(id);
                     // Unless rc was turned on again at the PC since.
                     if let Some(sid) = &rec.session_id
@@ -441,7 +430,7 @@ impl Engine {
                             .get(sid)
                             .is_some_and(|s| s.rec.rc_epoch_at <= rec.updated_at)
                     {
-                        self.rc_off(sid, Origin::Pc, "the launch couldn't be confirmed");
+                        self.rc_off(sid, Origin::Pc, Text::launch_unconfirmed());
                     }
                 }
                 LaunchState::Bound => {
@@ -462,8 +451,8 @@ impl Engine {
                         l.bind_epoch = s.rec.rc_epoch;
                     }
                     if restarted && let Some(sid) = &rec.session_id {
-                        self.restart_stopped_notice(id, sid, "the denrei daemon restarted");
-                        self.rc_off(sid, Origin::Pc, RESTART_FAILED);
+                        self.restart_stopped_notice(id, sid, &Text::daemon_restarted());
+                        self.rc_off(sid, Origin::Pc, Text::restart_failed());
                     }
                 }
                 // Ended, with what it started still to stop: an End of its session tries
@@ -538,7 +527,7 @@ impl Engine {
         for id in ids {
             let l = self.launches.get_mut(&id).expect("listed");
             l.rec.state = LaunchState::Ended;
-            l.rec.reason = Some("its session was closed".into());
+            l.rec.reason = Some(Text::session_closed());
             l.wake = None;
             self.launch_changed(&id);
         }
@@ -622,11 +611,7 @@ impl Engine {
             } => {
                 let Some(reads) = reads.filter(|r| r.agent == *agent && r.candidates.is_some())
                 else {
-                    return err(
-                        id,
-                        "unavailable",
-                        "reading the agent's history took too long",
-                    );
+                    return err(id, "unavailable", Text::history_slow());
                 };
                 // Made off the lock as a rule.
                 let reads = match reads.page {
@@ -634,7 +619,7 @@ impl Engine {
                     None => reads.paged(query.as_deref(), cursor.as_deref()),
                 };
                 let Some((page, next)) = reads.page.flatten() else {
-                    return err(id, "bad_request", "not a cursor this command returned");
+                    return err(id, "bad_request", Text::bad_cursor());
                 };
                 let mut r = CommandResult::ok(id, None);
                 let mut data = json!({"candidates": page});
@@ -670,7 +655,7 @@ impl Engine {
                 effort,
                 mode,
             } => self.launch_settings(cmd, s, settings::of(model, effort, mode)),
-            _ => err(id, "bad_request", "not a launch command"),
+            _ => err(id, "bad_request", Text::plain("not a launch command")),
         }
     }
 
@@ -692,16 +677,12 @@ impl Engine {
         let id = cmd.command_id.as_str();
         // The same command again, after its stored result expired: the same answer.
         if let Some(l) = self.launches.values().find(|l| l.rec.command_id == id) {
-            let mut r = CommandResult::ok(id, Some("starting".to_owned()));
+            let mut r = CommandResult::ok(id, Some(Text::starting()));
             r.data = Some(json!({"launch": l.rec.id}));
             return r;
         }
         let Some(reads) = reads.filter(|r| r.agent == agent) else {
-            return err(
-                id,
-                "unavailable",
-                "reading the agent's history took too long",
-            );
+            return err(id, "unavailable", Text::history_slow());
         };
         // Candidates are real paths: the one named is checked where it leads.
         let resolved = reads.resolved.clone();
@@ -715,10 +696,10 @@ impl Engine {
                     .and_then(|c| c.iter().find(|c| &c.path == real))
             })
         else {
-            return err(id, "not_found", "not a directory this agent was used in");
+            return err(id, "not_found", Text::not_a_candidate());
         };
         if worktree && !candidate.git {
-            return err(id, "bad_request", "a worktree needs a Git directory");
+            return err(id, "bad_request", Text::worktree_needs_git());
         }
         let catalog = self.catalog_efforts(agent, chosen.model.as_deref());
         if let Err(why) = settings::check(agent, &chosen, self.cfg.allow_unsafe_modes, &catalog) {
@@ -729,17 +710,10 @@ impl Engine {
             return r;
         }
         if self.sent_too_long_ago(cmd.sent_at) {
-            return err(id, "stale", "this command was sent too long ago");
+            return err(id, "stale", Text::stale());
         }
         if self.counting() >= self.cfg.max_launched {
-            return err(
-                id,
-                "limit",
-                format!(
-                    "{} launched sessions are already running; end one first",
-                    self.cfg.max_launched
-                ),
-            );
+            return err(id, "limit", Text::launches_full(self.cfg.max_launched));
         }
         let cwd = candidate.path.clone();
         let mut launch_id = launch::new_id();
@@ -796,7 +770,7 @@ impl Engine {
             settings: chosen,
         });
         tracing::info!(launch = %launch_id, agent = agent.as_str(), "launch started");
-        let mut r = CommandResult::ok(id, Some("starting".to_owned()));
+        let mut r = CommandResult::ok(id, Some(Text::starting()));
         r.data = Some(json!({"launch": launch_id}));
         r
     }
@@ -806,15 +780,15 @@ impl Engine {
     fn launch_settings(&mut self, cmd: &Command, sid: &str, new: LaunchSettings) -> CommandResult {
         let id = cmd.command_id.as_str();
         let Some(s) = self.sessions.get(sid) else {
-            return err(id, "no_session", "unknown session");
+            return err(id, "no_session", Text::unknown_session());
         };
         let Some(lid) = s.launch.as_ref().map(|l| l.id.clone()) else {
-            return err(id, "not_launched", NOT_LAUNCHED);
+            return err(id, "not_launched", Text::settings_not_launched());
         };
         let Some(l) = self.launches.get(&lid).filter(|l| {
             l.rec.state == LaunchState::Bound && l.rec.session_id.as_deref() == Some(sid)
         }) else {
-            return err(id, "not_launched", NOT_LAUNCHED);
+            return err(id, "not_launched", Text::settings_not_launched());
         };
         let agent = l.rec.agent;
         let catalog = self.catalog_efforts(agent, new.model.as_deref());
@@ -825,7 +799,7 @@ impl Engine {
             && ((new.model.is_none() && l.rec.settings.model.is_some())
                 || (new.effort.is_none() && l.rec.settings.effort.is_some()))
         {
-            return err(id, "bad_setting", CODEX_NO_DEFAULT);
+            return err(id, "bad_setting", Text::codex_no_default());
         }
         if let Err(mut r) = self.check_live(sid, cmd.sent_at) {
             r.command_id = id.to_owned();
@@ -834,26 +808,26 @@ impl Engine {
         let l = &self.launches[&lid];
         let s = &self.sessions[sid];
         if new == l.rec.settings && l.restart.is_none() {
-            return CommandResult::ok(id, Some("unchanged".to_owned()));
+            return CommandResult::ok(id, Some(Text::unchanged()));
         }
         let busy = if l.restart.is_some() {
-            Some(BUSY_RESTART)
+            Some(Text::busy_restart())
         } else if l.rec.stop_pending {
-            Some(BUSY_STOP)
+            Some(Text::busy_stop())
         } else if s.turn_active()
             || s.rec.turn == TurnState::Stopping
             || s.rec.stop_requested
             || !s.approvals.is_empty()
             || l.exec_running
         {
-            Some(BUSY_TURN)
+            Some(Text::busy_turn())
         } else if s.waiter.as_ref().is_some_and(|w| w.delivering.is_some())
             || (s.waiter.is_some() && !s.queue.is_empty())
             || s.sent.is_some()
         {
-            Some(BUSY_DELIVERY)
+            Some(Text::busy_delivery())
         } else if l.wake.is_some() || l.woke.is_some() || l.settings_wake.is_some() {
-            Some(BUSY_WAKE)
+            Some(Text::busy_wake())
         } else {
             None
         };
@@ -877,15 +851,15 @@ impl Engine {
                 self.release_waiter(sid);
                 self.emit(
                     sid,
-                    EventBody::Notice {
-                        launch: Some(lid.clone()),
-                        level: NoticeLevel::Info,
-                        code: "launch.settings_changed".into(),
-                        text: "The new settings apply from Codex's next turn.".into(),
-                    },
+                    EventBody::notice(
+                        NoticeLevel::Info,
+                        "launch.settings_changed",
+                        Text::codex_settings_changed(),
+                        Some(lid.clone()),
+                    ),
                 );
                 tracing::info!(sid, launch = %lid, "launch settings changed");
-                CommandResult::ok(id, Some("applies from the next turn".to_owned()))
+                CommandResult::ok(id, Some(Text::next_turn()))
             }
         }
     }
@@ -900,16 +874,12 @@ impl Engine {
         new: LaunchSettings,
     ) -> CommandResult {
         let Some(uuid) = sid.strip_prefix("claude:").map(str::to_owned) else {
-            return err(id, "not_launched", NOT_LAUNCHED);
+            return err(id, "not_launched", Text::settings_not_launched());
         };
         let cwd = self.sessions[sid].rec.cwd.clone();
         let l = self.launches.get_mut(lid).expect("checked");
         let Some(short_id) = l.rec.short_id.clone() else {
-            return err(
-                id,
-                "unsynced",
-                "checking session state, try again in a moment",
-            );
+            return err(id, "unsynced", Text::unsynced());
         };
         let token = launch::new_id();
         // A new secret: the resumed session's marked prompt binds it back. Until then the
@@ -933,7 +903,7 @@ impl Engine {
             settings: new,
         });
         tracing::info!(sid, launch = %lid, "restarting a launched session with new settings");
-        CommandResult::ok(id, Some("restarting".to_owned()))
+        CommandResult::ok(id, Some(Text::restarting()))
     }
 
     /// Whether launched session `sid` is restarting with new settings: nothing is delivered
@@ -953,7 +923,7 @@ impl Engine {
     }
 
     /// The notice of a restart that failed once the session's process was stopped.
-    fn restart_stopped_notice(&mut self, lid: &str, sid: &str, why: &str) {
+    fn restart_stopped_notice(&mut self, lid: &str, sid: &str, why: &Text) {
         let hint = self
             .launches
             .get(lid)
@@ -961,21 +931,18 @@ impl Engine {
             .unwrap_or_else(|| "claude attach".into());
         self.emit(
             sid,
-            EventBody::Notice {
-                launch: Some(lid.to_owned()),
-                level: NoticeLevel::Warn,
-                code: "launch.settings_failed".into(),
-                text: format!(
-                    "Claude Code couldn't restart with the new settings ({why}). The session was \
-                     stopped and rc is off; continue it at the Mac with {hint}."
-                ),
-            },
+            EventBody::notice(
+                NoticeLevel::Warn,
+                "launch.settings_failed",
+                Text::claude_settings_stopped(why, &hint),
+                Some(lid.to_owned()),
+            ),
         );
     }
 
     /// Restart `token` of launch `lid` failed (`why`). `stopped`: the session's process had
     /// been stopped; `resumed`: what `claude --bg` started under its id may run.
-    fn fail_restart(&mut self, lid: &str, token: &str, why: String, stopped: bool, resumed: bool) {
+    fn fail_restart(&mut self, lid: &str, token: &str, why: Text, stopped: bool, resumed: bool) {
         let Some(l) = self.launches.get_mut(lid) else {
             return;
         };
@@ -999,20 +966,17 @@ impl Engine {
         l.restart = None;
         l.rec.restarting = false;
         let sid = l.rec.session_id.clone().unwrap_or_default();
-        tracing::warn!(launch = %lid, why, stopped, "a restart with new settings failed");
+        tracing::warn!(launch = %lid, %why, stopped, "a restart with new settings failed");
         self.launch_changed(lid);
         if !stopped {
             self.emit(
                 &sid,
-                EventBody::Notice {
-                    launch: Some(lid.to_owned()),
-                    level: NoticeLevel::Warn,
-                    code: "launch.settings_failed".into(),
-                    text: format!(
-                        "Claude Code couldn't restart with the new settings ({why}). It keeps \
-                         running with its previous settings."
-                    ),
-                },
+                EventBody::notice(
+                    NoticeLevel::Warn,
+                    "launch.settings_failed",
+                    Text::claude_settings_kept(&why),
+                    Some(lid.to_owned()),
+                ),
             );
             // What was queued meanwhile goes to the `Stop` hook still waiting.
             if let Some(w) = self.sessions.get(&sid).and_then(|s| s.waiter.as_ref()) {
@@ -1021,7 +985,7 @@ impl Engine {
             return;
         }
         self.restart_stopped_notice(lid, &sid, &why);
-        self.rc_off(&sid, Origin::Pc, RESTART_FAILED);
+        self.rc_off(&sid, Origin::Pc, Text::restart_failed());
         if resumed {
             self.stop_launch(lid);
         }
@@ -1052,8 +1016,8 @@ impl Engine {
             .map(|r| r.token.clone())
             .unwrap_or_default();
         if self.is_unsafe(input) {
-            let why = "the session bypasses permission prompts (bypassPermissions)";
-            self.fail_restart(lid, &token, why.into(), true, true);
+            let why = Text::launch_bypasses();
+            self.fail_restart(lid, &token, why.clone(), true, true);
             return block(format!("denrei: restart refused: {why}."));
         }
         let l = self.launches.get_mut(lid).expect("checked");
@@ -1084,12 +1048,12 @@ impl Engine {
         self.launch_changed(lid);
         self.emit(
             sid,
-            EventBody::Notice {
-                launch: Some(lid.to_owned()),
-                level: NoticeLevel::Info,
-                code: "launch.settings_changed".into(),
-                text: "Claude Code restarted with the new settings.".into(),
-            },
+            EventBody::notice(
+                NoticeLevel::Info,
+                "launch.settings_changed",
+                Text::claude_settings_changed(),
+                Some(lid.to_owned()),
+            ),
         );
         tracing::info!(sid, launch = %lid, "a restarted session was bound back");
         confirm()
@@ -1105,26 +1069,28 @@ impl Engine {
         let launch_id = match (sid, launch_id) {
             (Some(sid), None) => {
                 let Some(s) = self.sessions.get(sid) else {
-                    return err(id, "no_session", "unknown session");
+                    return err(id, "no_session", Text::unknown_session());
                 };
                 match &s.launch {
                     Some(l) => l.id.clone(),
                     None => {
-                        return err(
-                            id,
-                            "not_launched",
-                            "only sessions launched from a device can be ended",
-                        );
+                        return err(id, "not_launched", Text::end_not_launched());
                     }
                 }
             }
             (None, Some(l)) => {
                 if !self.launches.contains_key(l) {
-                    return err(id, "no_session", "unknown launch");
+                    return err(id, "no_session", Text::unknown_launch());
                 }
                 l.to_owned()
             }
-            _ => return err(id, "bad_request", "name a session (s) or a launch"),
+            _ => {
+                return err(
+                    id,
+                    "bad_request",
+                    Text::plain("name a session (s) or a launch"),
+                );
+            }
         };
         let state = self.launches[&launch_id].rec.state;
         if matches!(state, LaunchState::Starting | LaunchState::Bound) {
@@ -1137,10 +1103,10 @@ impl Engine {
             LaunchState::Starting => {
                 let l = self.launches.get_mut(&launch_id).expect("checked");
                 l.rec.state = LaunchState::Cancelled;
-                l.rec.reason = Some(format!("ended from {device}"));
+                l.rec.reason = Some(Text::ended_from(device));
                 self.stop_launch(&launch_id);
                 self.launch_changed(&launch_id);
-                CommandResult::ok(id, Some("cancelled".to_owned()))
+                CommandResult::ok(id, Some(Text::cancelled()))
             }
             LaunchState::Bound => {
                 let sid = self.launches[&launch_id]
@@ -1158,7 +1124,7 @@ impl Engine {
                     l.wake = None;
                     self.stop_launch(&launch_id);
                     self.launch_changed(&launch_id);
-                    return CommandResult::ok(id, Some("ended".to_owned()));
+                    return CommandResult::ok(id, Some(Text::ended()));
                 }
                 // Not yet confirmed as the session it started (also once rc was turned on
                 // again at the PC): the launch is cancelled, and the session, maybe another
@@ -1168,24 +1134,24 @@ impl Engine {
                     l.agent == Agent::Claude && l.short_id.is_none()
                 };
                 if unconfirmed {
-                    self.unbind(&launch_id, &format!("the launch was ended from {device}"));
+                    self.unbind(&launch_id, Text::launch_ended_from(device));
                     let l = self.launches.get_mut(&launch_id).expect("checked");
                     l.rec.state = LaunchState::Cancelled;
-                    l.rec.reason = Some(format!("ended from {device}"));
+                    l.rec.reason = Some(Text::ended_from(device));
                     self.stop_launch(&launch_id);
                     self.launch_changed(&launch_id);
-                    return CommandResult::ok(id, Some("cancelled".to_owned()));
+                    return CommandResult::ok(id, Some(Text::cancelled()));
                 }
                 if self.sessions.get(&sid).is_some_and(|s| s.turn_active()) {
                     let _ = self.stop_turn(device, &sid, id);
                 }
-                self.rc_off(&sid, Origin::Device, &format!("ended from {device}"));
+                self.rc_off(&sid, Origin::Device, Text::ended_from(device));
                 let l = self.launches.get_mut(&launch_id).expect("checked");
                 l.rec.state = LaunchState::Ended;
                 l.wake = None;
                 self.stop_launch(&launch_id);
                 self.launch_changed(&launch_id);
-                CommandResult::ok(id, Some("ended".to_owned()))
+                CommandResult::ok(id, Some(Text::ended()))
             }
             // What it started isn't stopped yet (an earlier try failed): try again.
             _ if self.launches[&launch_id].rec.stop_pending
@@ -1196,9 +1162,9 @@ impl Engine {
                     .expect("checked")
                     .end_asked = true;
                 self.stop_launch(&launch_id);
-                CommandResult::ok(id, Some("stopping".to_owned()))
+                CommandResult::ok(id, Some(Text::stopping()))
             }
-            _ => CommandResult::ok(id, Some("already ended".to_owned())),
+            _ => CommandResult::ok(id, Some(Text::already_ended())),
         }
     }
 
@@ -1361,8 +1327,8 @@ impl Engine {
         let refusal = if self.is_unsafe(input) {
             Some(
                 match agent {
-                    Agent::Claude => "the session bypasses permission prompts (bypassPermissions)",
-                    Agent::Codex => "the session never asks for approval",
+                    Agent::Claude => Text::launch_bypasses(),
+                    Agent::Codex => Text::launch_never_asks(),
                 }
                 .to_owned(),
             )
@@ -1374,8 +1340,8 @@ impl Engine {
                 reading.as_ref(),
             ) {
                 Ok(()) => None,
-                Err(Unsafe::Unsandboxed(why)) => Some(format!("the session {why}")),
-                Err(Unsafe::Unverified) => Some("the session's sandbox can't be verified".into()),
+                Err(Unsafe::Unsandboxed(why)) => Some(Text::session_unsafe(why)),
+                Err(Unsafe::Unverified) => Some(Text::launch_sandbox_unverified()),
             }
         };
         if let Some(why) = refusal {
@@ -1413,7 +1379,7 @@ impl Engine {
 
     /// Bound launch `id` turned out not to be its session's: the session leaves the launch,
     /// and goes rc off if it is still in the epoch the launch bound it in.
-    fn unbind(&mut self, id: &str, why: &str) {
+    fn unbind(&mut self, id: &str, why: Text) {
         let Some(l) = self.launches.get(id) else {
             return;
         };
@@ -1480,12 +1446,12 @@ impl Engine {
             self.ops.push(StoreOp::Prompt(p));
             self.emit(
                 sid,
-                EventBody::PromptState {
-                    command_id: rec.command_id.clone(),
-                    state: PromptState::Queued,
-                    reason: None,
-                    position: Some(position),
-                },
+                EventBody::prompt_state(
+                    rec.command_id.clone(),
+                    PromptState::Queued,
+                    None,
+                    Some(position),
+                ),
             );
         }
     }
@@ -1494,7 +1460,7 @@ impl Engine {
     /// (docs/spec/06-security.md#revocation). Those still starting are cancelled; a bound
     /// one whose first prompt isn't queued yet (a Claude launch not yet confirmed) loses
     /// that prompt. Bound ones are otherwise left to their sessions.
-    pub(super) fn cancel_launches_of(&mut self, owner: &str, reason: &str) {
+    pub(super) fn cancel_launches_of(&mut self, owner: &str, reason: Text) {
         let ids: Vec<String> = self
             .launches
             .iter()
@@ -1507,7 +1473,7 @@ impl Engine {
                 LaunchState::Starting => {
                     l.end_asked = true;
                     l.rec.state = LaunchState::Cancelled;
-                    l.rec.reason = Some(reason.to_owned());
+                    l.rec.reason = Some(reason.clone());
                     self.stop_launch(&id);
                     self.launch_changed(&id);
                 }
@@ -1521,12 +1487,12 @@ impl Engine {
                     if let Some(sid) = sid.filter(|sid| had && self.sessions.contains_key(sid)) {
                         self.emit(
                             &sid,
-                            EventBody::PromptState {
+                            EventBody::prompt_state(
                                 command_id,
-                                state: PromptState::Discarded,
-                                reason: Some(reason.to_owned()),
-                                position: None,
-                            },
+                                PromptState::Discarded,
+                                Some(reason.clone()),
+                                None,
+                            ),
                         );
                     }
                 }
@@ -1536,7 +1502,7 @@ impl Engine {
     }
 
     /// Launch `id` failed; `stop` stops what was started.
-    fn fail_launch(&mut self, id: &str, reason: String, stop: bool) {
+    fn fail_launch(&mut self, id: &str, reason: Text, stop: bool) {
         let Some(l) = self.launches.get_mut(id) else {
             return;
         };
@@ -1548,7 +1514,7 @@ impl Engine {
         if l.rec.agent == Agent::Codex && !stop {
             l.exec_running = false;
         }
-        tracing::info!(launch = %id, reason, "launch failed");
+        tracing::info!(launch = %id, %reason, "launch failed");
         if stop {
             self.stop_launch(id);
         }
@@ -1635,7 +1601,7 @@ impl Engine {
     /// why its turn didn't run, if it was still to; the thread then keeps the settings it
     /// had, and what is queued is delivered by a plain wake. Returns whether `wake` was the
     /// launch's settings wake.
-    fn settings_wake_over(&mut self, id: &str, wake: &str, failed: Option<String>) -> bool {
+    fn settings_wake_over(&mut self, id: &str, wake: &str, failed: Option<Text>) -> bool {
         let Some(l) = self.launches.get_mut(id) else {
             return false;
         };
@@ -1663,29 +1629,26 @@ impl Engine {
 
     /// Codex didn't switch to the settings (`why`): the launch shows the ones it had, and
     /// later wakes don't try again.
-    fn settings_wake_failed(&mut self, id: &str, sid: &str, why: &str) {
+    fn settings_wake_failed(&mut self, id: &str, sid: &str, why: &Text) {
         let Some(l) = self.launches.get_mut(id) else {
             return;
         };
         l.rec.settings = l.rec.prev_settings.clone();
         l.rec.settings_pending = false;
-        tracing::warn!(sid, why, "Codex didn't switch to the new settings");
+        tracing::warn!(sid, %why, "Codex didn't switch to the new settings");
         self.launch_changed(id);
         self.emit(
             sid,
-            EventBody::Notice {
-                launch: Some(id.to_owned()),
-                level: NoticeLevel::Warn,
-                code: "launch.settings_failed".into(),
-                text: format!(
-                    "Codex couldn't switch to the new settings ({why}). It runs with the \
-                     settings it had."
-                ),
-            },
+            EventBody::notice(
+                NoticeLevel::Warn,
+                "launch.settings_failed",
+                Text::codex_settings_kept(why),
+                Some(id.to_owned()),
+            ),
         );
     }
 
-    fn wake_withdrawn(&mut self, id: &str, wake: &str, why: &str) {
+    fn wake_withdrawn(&mut self, id: &str, wake: &str, why: &Text) {
         let Some(l) = self.launches.get_mut(id) else {
             return;
         };
@@ -1696,18 +1659,15 @@ impl Engine {
         let Some(sid) = l.rec.session_id.clone() else {
             return;
         };
-        tracing::warn!(sid, why, "a wake was withdrawn");
+        tracing::warn!(sid, %why, "a wake was withdrawn");
         self.emit(
             &sid,
-            EventBody::Notice {
-                launch: Some(id.to_owned()),
-                level: NoticeLevel::Warn,
-                code: "launch.wake_failed".into(),
-                text: format!(
-                    "Codex didn't resume this session ({why}). Queued instructions stay \
-                     queued; the next one tries again."
-                ),
-            },
+            EventBody::notice(
+                NoticeLevel::Warn,
+                "launch.wake_failed",
+                Text::wake_failed(why),
+                Some(id.to_owned()),
+            ),
         );
     }
 
@@ -1751,10 +1711,10 @@ impl Engine {
                     }
                     _ => {
                         tracing::warn!(launch = %id, sid, "a launch was bound to another session");
-                        self.unbind(id, "not the session the launch started");
+                        self.unbind(id, Text::not_launch_session());
                         let l = self.launches.get_mut(id).expect("checked");
                         l.rec.state = LaunchState::Failed;
-                        l.rec.reason = Some("bound to a session it didn't start".into());
+                        l.rec.reason = Some(Text::bound_elsewhere());
                         self.stop_launch(id);
                         self.launch_changed(id);
                     }
@@ -1767,8 +1727,8 @@ impl Engine {
 
     /// The agent's command failed. `short_id`: `claude --bg` named the session it started
     /// before it failed, so that session is stopped.
-    pub fn launch_start_failed(&mut self, id: &str, reason: String, short_id: Option<String>) {
-        let reason = self.redactor.text(&reason);
+    pub fn launch_start_failed(&mut self, id: &str, reason: Text, short_id: Option<String>) {
+        let reason = self.masked_text(&reason);
         if let Some(l) = self.launches.get_mut(id)
             && l.rec.short_id.is_none()
         {
@@ -1779,7 +1739,7 @@ impl Engine {
             && l.rec.state == LaunchState::Bound
             && !l.prompt_queued
         {
-            self.unbind(id, "the launch couldn't be confirmed");
+            self.unbind(id, Text::launch_unconfirmed());
             let l = self.launches.get_mut(id).expect("checked");
             l.rec.state = LaunchState::Failed;
             l.rec.reason = Some(reason);
@@ -1817,15 +1777,15 @@ impl Engine {
         self.commit();
     }
 
-    pub fn launch_exec_exited(&mut self, id: &str, reason: Option<String>) {
+    pub fn launch_exec_exited(&mut self, id: &str, reason: Option<Text>) {
         let Some(l) = self.launches.get_mut(id) else {
             return;
         };
         // A settings wake's `exec`: once it exits, its turn (if any) is over and what is
         // queued gets a plain wake.
         if let Some(wake) = l.settings_wake.clone() {
-            let why = reason.unwrap_or_else(|| "codex exec ended".into());
-            let why = self.redactor.text(&why);
+            let why = reason.unwrap_or_else(Text::exec_ended);
+            let why = mask_text(&self.redactor, &why);
             // Only the turn it started is over (none, if its marker never came).
             if let (Some(sid), Some(turn)) = (l.rec.session_id.clone(), l.settings_turn)
                 && self
@@ -1848,9 +1808,8 @@ impl Engine {
         self.ops.push(StoreOp::Launch(Box::new(rec)));
         match state {
             LaunchState::Starting => {
-                let why = reason
-                    .unwrap_or_else(|| "codex exec ended before the launch was confirmed".into());
-                let why = self.redactor.text(&why);
+                let why = reason.unwrap_or_else(Text::exec_ended_early);
+                let why = self.masked_text(&why);
                 self.fail_launch(id, why, false);
             }
             _ => {
@@ -1962,18 +1921,14 @@ impl Engine {
         let rec = l.rec.clone();
         self.ops.push(StoreOp::Launch(Box::new(rec.clone())));
         if told {
-            let what = match rec.agent {
-                Agent::Claude => "the Claude session",
-                Agent::Codex => "the codex exec",
-            };
             self.emit(
                 &rec.session_id.unwrap_or_default(),
-                EventBody::Notice {
-                    launch: Some(id.to_owned()),
-                    level: NoticeLevel::Info,
-                    code: "launch.stopped".into(),
-                    text: format!("denrei stopped {what} this launch started."),
-                },
+                EventBody::notice(
+                    NoticeLevel::Info,
+                    "launch.stopped",
+                    Text::launch_stopped(rec.agent.as_str()),
+                    Some(id.to_owned()),
+                ),
             );
         }
         self.commit();
@@ -1981,7 +1936,7 @@ impl Engine {
 
     /// What launch `id` started couldn't be stopped: it stays to do (an End or a restart
     /// tries again), and is shown when an End waits on it or an `exec` was known to run.
-    pub fn launch_stop_failed(&mut self, id: &str, reason: String) {
+    pub fn launch_stop_failed(&mut self, id: &str, reason: Text) {
         let Some(l) = self.launches.get_mut(id) else {
             return;
         };
@@ -1990,26 +1945,19 @@ impl Engine {
         }
         l.stop_failed = true;
         let shown = std::mem::take(&mut l.end_asked) || l.rec.exec_pid.is_some();
-        let reason = self.redactor.text(&reason);
-        tracing::warn!(launch = %id, reason, "a launch's agent couldn't be stopped");
+        l.failure_shown |= shown;
+        let (agent, sid) = (l.rec.agent, l.rec.session_id.clone().unwrap_or_default());
+        let reason = self.masked_text(&reason);
+        tracing::warn!(launch = %id, %reason, "a launch's agent couldn't be stopped");
         if shown {
-            l.failure_shown = true;
-            let what = match l.rec.agent {
-                Agent::Claude => "the Claude session",
-                Agent::Codex => "the codex exec",
-            };
-            let sid = l.rec.session_id.clone().unwrap_or_default();
             self.emit(
                 &sid,
-                EventBody::Notice {
-                    launch: Some(id.to_owned()),
-                    level: NoticeLevel::Warn,
-                    code: "launch.stop_failed".into(),
-                    text: format!(
-                        "denrei couldn't stop {what} this launch started ({reason}). End tries \
-                         again; it can also be ended at the PC."
-                    ),
-                },
+                EventBody::notice(
+                    NoticeLevel::Warn,
+                    "launch.stop_failed",
+                    Text::launch_stop_failed(agent.as_str(), &reason),
+                    Some(id.to_owned()),
+                ),
             );
         }
         self.commit();
@@ -2030,12 +1978,12 @@ impl Engine {
     }
 
     pub fn launch_bind_timeout(&mut self, id: &str) {
-        self.fail_launch(id, "not confirmed in time".into(), true);
+        self.fail_launch(id, Text::not_confirmed(), true);
         self.commit();
     }
 
-    pub fn launch_wake_failed(&mut self, id: &str, wake: &str, reason: String) {
-        let reason = self.redactor.text(&reason);
+    pub fn launch_wake_failed(&mut self, id: &str, wake: &str, reason: Text) {
+        let reason = self.masked_text(&reason);
         if !self.settings_wake_over(id, wake, Some(reason.clone())) {
             self.wake_withdrawn(id, wake, &reason);
         }
@@ -2071,14 +2019,12 @@ impl Engine {
                 self.stop_settings_exec(id, wake);
                 self.emit(
                     &sid,
-                    EventBody::Notice {
-                        launch: Some(id.to_owned()),
-                        level: NoticeLevel::Warn,
-                        code: "launch.wake_failed".into(),
-                        text: "Codex didn't resume this session (its turn didn't run). Queued \
-                               instructions stay queued; the next one tries again."
-                            .into(),
-                    },
+                    EventBody::notice(
+                        NoticeLevel::Warn,
+                        "launch.wake_failed",
+                        Text::wake_failed(&Text::turn_not_run()),
+                        Some(id.to_owned()),
+                    ),
                 );
             }
             self.commit();
@@ -2089,7 +2035,7 @@ impl Engine {
         if l.settings_wake.as_deref() == Some(wake) && l.wake.as_deref() == Some(wake) {
             l.wake = None;
             let sid = l.rec.session_id.clone().unwrap_or_default();
-            self.settings_wake_failed(id, &sid, "it didn't start a turn within 2 minutes");
+            self.settings_wake_failed(id, &sid, &Text::wake_timeout());
             self.act(Action::Stop {
                 id: id.to_owned(),
                 agent: Agent::Codex,
@@ -2100,7 +2046,7 @@ impl Engine {
         }
         // A settings wake whose turn ran, but whose `exec` didn't exit after it.
         self.stop_settings_exec(id, wake);
-        self.wake_withdrawn(id, wake, "it didn't start a turn within 2 minutes");
+        self.wake_withdrawn(id, wake, &Text::wake_timeout());
         self.commit();
         None
     }
@@ -2160,24 +2106,18 @@ impl Engine {
         &mut self,
         id: &str,
         token: &str,
-        reason: String,
+        reason: Text,
         stopped: bool,
         resumed: bool,
     ) {
-        let reason = self.redactor.text(&reason);
+        let reason = self.masked_text(&reason);
         self.fail_restart(id, token, reason, stopped, resumed);
         self.commit();
     }
 
     pub fn launch_restart_timeout(&mut self, id: &str, token: &str) {
         if self.launch_restart_wanted(id, token) {
-            self.fail_restart(
-                id,
-                token,
-                "the session didn't come back within 2 minutes".into(),
-                true,
-                true,
-            );
+            self.fail_restart(id, token, Text::restart_timeout(), true, true);
         }
         self.commit();
     }
@@ -2213,16 +2153,16 @@ impl launch::Report for Reporter {
     fn exec_settled(&self, id: &str, exec: launch::ExecIdentity) {
         self.with(|e| e.launch_exec_settled(id, exec));
     }
-    fn start_failed(&self, id: &str, reason: String, short_id: Option<String>) {
+    fn start_failed(&self, id: &str, reason: Text, short_id: Option<String>) {
         self.with(|e| e.launch_start_failed(id, reason, short_id));
     }
-    fn exec_exited(&self, id: &str, reason: Option<String>) {
+    fn exec_exited(&self, id: &str, reason: Option<Text>) {
         self.with(|e| e.launch_exec_exited(id, reason));
     }
     fn bind_timeout(&self, id: &str) {
         self.with(|e| e.launch_bind_timeout(id));
     }
-    fn wake_failed(&self, id: &str, wake: &str, reason: String) {
+    fn wake_failed(&self, id: &str, wake: &str, reason: Text) {
         self.with(|e| e.launch_wake_failed(id, wake, reason));
     }
     fn wake_timeout(&self, id: &str, wake: &str) -> Option<std::time::Duration> {
@@ -2232,7 +2172,7 @@ impl launch::Report for Reporter {
         }
         e.launch_wake_timeout(id, wake)
     }
-    fn stop_failed(&self, id: &str, reason: String) {
+    fn stop_failed(&self, id: &str, reason: Text) {
         self.with(|e| e.launch_stop_failed(id, reason));
     }
     fn restart_wanted(&self, id: &str, token: &str) -> bool {
@@ -2245,7 +2185,7 @@ impl launch::Report for Reporter {
     fn restart_resumed(&self, id: &str, token: &str) {
         self.with(|e| e.launch_restart_resumed(id, token));
     }
-    fn restart_failed(&self, id: &str, token: &str, reason: String, stopped: bool, resumed: bool) {
+    fn restart_failed(&self, id: &str, token: &str, reason: Text, stopped: bool, resumed: bool) {
         self.with(|e| e.launch_restart_failed(id, token, reason, stopped, resumed));
     }
     fn restart_timeout(&self, id: &str, token: &str) {

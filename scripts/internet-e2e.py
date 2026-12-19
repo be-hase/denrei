@@ -144,7 +144,7 @@ class FakeGateway:
         if r.get("urgent") and binding["app"] == "mac":
             aps = {"alert": {"title": "denrei", "body": "A device is connecting"}, "content-available": 1}
         elif r.get("urgent"):
-            aps = {"alert": {"title": "denrei", "body": "Your Mac answered"}, "content-available": 1,
+            aps = {"alert": {"title": "denrei", "loc-key": "Your Mac answered"}, "content-available": 1,
                    "mutable-content": 1}
         payload = {"aps": aps, "denrei": {"v": 1, "f": r["from"], "s": r["payload"]}}
         return 200, {"ok": True}, lambda: self.apns(binding["token"], payload)

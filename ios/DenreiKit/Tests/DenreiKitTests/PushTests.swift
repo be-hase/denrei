@@ -797,7 +797,7 @@ func binding(owner: P256.Signing.PublicKey, token: String = String(repeating: "a
         let payload = PushBudget.sealedPayload(app: "mac", urgent: true, from: "f", sealed: "s").serialized
         #expect(payload == #"{"aps":{"alert":{"title":"denrei","body":"A device is connecting"},"content-available":1},"denrei":{"v":1,"f":"f","s":"s"}}"#)
         let ios = PushBudget.sealedPayload(app: "ios", urgent: true, from: "f", sealed: "s").serialized
-        #expect(ios == #"{"aps":{"alert":{"title":"denrei","body":"Your Mac answered"},"content-available":1,"mutable-content":1},"denrei":{"v":1,"f":"f","s":"s"}}"#)
+        #expect(ios == #"{"aps":{"alert":{"title":"denrei","loc-key":"Your Mac answered"},"content-available":1,"mutable-content":1},"denrei":{"v":1,"f":"f","s":"s"}}"#)
     }
 
     @Test func signalsFromTheHostAreReadOnce() throws {

@@ -61,7 +61,7 @@ final class NotificationService: UNNotificationServiceExtension {
         case .generic(let why):
             line = "notification: generic text (\(why))"
             // The gateway's fixed text, in the app's language; nothing else is touched.
-            if let body = Self.genericBody(content.body) { content.body = body }
+            if let body = Self.genericBody(content) { content.body = body }
             content.categoryIdentifier = ""
         }
         finish(content)
@@ -77,13 +77,15 @@ final class NotificationService: UNNotificationServiceExtension {
     /// The content as delivered, with the gateway's fixed text in the app's language.
     private static func generic(_ original: UNNotificationContent) -> UNNotificationContent {
         guard let content = original.mutableCopy() as? UNMutableNotificationContent else { return original }
-        if let body = genericBody(content.body) { content.body = body }
+        if let body = genericBody(content) { content.body = body }
         return content
     }
 
     /// One of the gateway's fixed bodies in the app's language; `nil` for any other text.
-    private static func genericBody(_ body: String) -> String? {
-        switch body {
+    /// Read as sent (its `loc-key`, else its body): iOS may have localized the body already.
+    private static func genericBody(_ content: UNNotificationContent) -> String? {
+        let alert = (content.userInfo["aps"] as? [AnyHashable: Any])?["alert"] as? [AnyHashable: Any]
+        return switch alert?["loc-key"] as? String ?? alert?["body"] as? String ?? content.body {
         case AlertPresentation.gatewayBody: AlertPresentation.generic.body
         case AlertPresentation.gatewaySignalingBody: String(localized: "Open denrei to connect")
         default: nil

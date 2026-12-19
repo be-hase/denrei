@@ -45,8 +45,10 @@ enum Demo {
             ("03-pairing-qr", PairingModel.Step.waiting(link: link, expires: .now.addingTimeInterval(287))),
             ("04-pairing-words", .compare(link: link, name: "My iPhone", model: "iPhone 17 Pro", words: words)),
             ("04b-pairing-waiting", .confirmed(name: "My iPhone", model: "iPhone18,1")),
-            ("05-pairing-done", .done(ok: true, message: DaemonText.shown("paired My iPhone"))),
-            ("06-pairing-expired", .done(ok: false, message: DaemonText.shown("the pairing ticket expired"))),
+            ("05-pairing-done", .done(ok: true, message: DaemonText.shown(
+                "paired My iPhone", detail: .object(["code": .string("paired"), "name": .string("My iPhone")])))),
+            ("06-pairing-expired", .done(ok: false, message: DaemonText.shown(
+                "the pairing ticket expired", detail: .object(["code": .string("ticket_expired")])))),
             ("07-pairing-no-daemon", .failed(ControlError.notRunning.localizedDescription)),
         ] {
             let model = AppModel(paths: nowhere)

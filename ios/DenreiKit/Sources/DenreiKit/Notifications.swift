@@ -187,6 +187,8 @@ public struct AlertRecord: Codable, Sendable, Equatable {
         public var diff: String?
         /// The diff doesn't show the whole change.
         public var diffPartial: Bool?
+        /// What a diff that stands for one not shown says, by code.
+        public var diffDetail: JSONValue?
         public var command: String?
         /// The directory the tool would run in, when the agent sends it.
         public var cwd: String?
@@ -204,6 +206,7 @@ public struct AlertRecord: Codable, Sendable, Equatable {
             case sessionRules = "session_rules"
             case sessionRulesPartial = "session_rules_partial"
             case diffPartial = "diff_partial"
+            case diffDetail = "diff_detail"
             case waitUntil = "wait_until"
         }
     }
@@ -303,7 +306,8 @@ public enum AlertPlan {
             record.approval = AlertRecord.Approval(
                 n: request.n, tool: request.tool, summary: request.summary, input: request.input,
                 sessionRules: request.sessionRules, sessionRulesPartial: request.sessionRulesPartial, digest: digest,
-                diff: request.diff, diffPartial: request.diffPartial, command: request.command, cwd: request.cwd,
+                diff: request.diff, diffPartial: request.diffPartial, diffDetail: request.diffDetail,
+                command: request.command, cwd: request.cwd,
                 options: request.options,
                 waitUntil: request.waitUntil,
                 complete: complete)

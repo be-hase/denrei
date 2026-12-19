@@ -5,6 +5,7 @@
 //! the session's rollout file. A session whose sandbox can't be verified this way is
 //! treated like one without a sandbox.
 
+use denrei_proto::text::UnsafeMode;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
@@ -19,8 +20,8 @@ const CHUNK: u64 = 256 * 1024;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Sandbox {
     Safe,
-    /// No sandbox: why, in words for a notice.
-    Unsafe(String),
+    /// No sandbox: why.
+    Unsafe(UnsafeMode),
     /// It couldn't be verified: why, for the log.
     Unknown(String),
 }
@@ -121,13 +122,13 @@ pub fn of_turn_context(tc: &Value) -> Sandbox {
     // Each sign of no sandbox counts on its own; only a record with none of the fields is
     // unknown.
     if policy == Some("danger-full-access") {
-        return Sandbox::Unsafe("runs without a sandbox (danger-full-access)".into());
+        return Sandbox::Unsafe(UnsafeMode::DangerFullAccess);
     }
     if profile == Some("disabled") {
-        return Sandbox::Unsafe("runs with its permission profile disabled".into());
+        return Sandbox::Unsafe(UnsafeMode::ProfileDisabled);
     }
     if profile_fs == Some("unrestricted") || file_system == Some("unrestricted") {
-        return Sandbox::Unsafe("has unrestricted file-system access".into());
+        return Sandbox::Unsafe(UnsafeMode::UnrestrictedFiles);
     }
     // A restricted file system whose rules let it write from `/` down isn't restricted.
     let restricted = [
@@ -138,7 +139,7 @@ pub fn of_turn_context(tc: &Value) -> Sandbox {
     for policy in restricted.into_iter().flatten() {
         match writes_root(policy, cwd) {
             Ok(None) => {}
-            Ok(Some(why)) => return Sandbox::Unsafe(why.into()),
+            Ok(Some(why)) => return Sandbox::Unsafe(why),
             Err(()) => {
                 return Sandbox::Unknown(
                     "the latest turn's file-system rules aren't in a known shape".into(),
@@ -175,7 +176,7 @@ pub fn of_turn_context(tc: &Value) -> Sandbox {
 /// entry for `/` (the special `root`, or a path that is `/` once normalized, or the
 /// working directory when that is `/`), or a writable entry denrei can't classify. `Err` for
 /// entries not in a known shape.
-fn writes_root(policy: &Value, cwd: Option<&str>) -> Result<Option<&'static str>, ()> {
+fn writes_root(policy: &Value, cwd: Option<&str>) -> Result<Option<UnsafeMode>, ()> {
     let Some(entries) = policy.get("entries") else {
         return Ok(None);
     };
@@ -190,19 +191,19 @@ fn writes_root(policy: &Value, cwd: Option<&str>) -> Result<Option<&'static str>
         let kind = path.get("type").and_then(Value::as_str);
         let is_root = |p: Option<&str>| p.and_then(normalized).is_some_and(|p| p == "/");
         let why = match (kind, path.pointer("/value/kind").and_then(Value::as_str)) {
-            (Some("special"), Some("root")) => Some("can write anywhere on the disk"),
+            (Some("special"), Some("root")) => Some(UnsafeMode::WritesAnywhere),
             (Some("special"), Some("current_working_directory")) if is_root(cwd) => {
-                Some("can write anywhere on the disk")
+                Some(UnsafeMode::WritesAnywhere)
             }
             (Some("special"), Some("current_working_directory" | "project_roots"))
             | (Some("special"), Some("tmpdir" | "slash_tmp")) => None,
             (Some("path"), _) => match path.get("path").and_then(Value::as_str).map(normalized) {
-                Some(Some(p)) if p == "/" => Some("can write anywhere on the disk"),
+                Some(Some(p)) if p == "/" => Some(UnsafeMode::WritesAnywhere),
                 Some(Some(_)) => None,
                 // Not an absolute path.
-                _ => Some("has a writable file-system rule denrei can't classify"),
+                _ => Some(UnsafeMode::UnclassifiedRule),
             },
-            _ => Some("has a writable file-system rule denrei can't classify"),
+            _ => Some(UnsafeMode::UnclassifiedRule),
         };
         if why.is_some() {
             return Ok(why);

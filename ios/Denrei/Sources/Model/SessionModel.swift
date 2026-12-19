@@ -16,6 +16,8 @@ struct TimelineItem: Identifiable {
         var summary: String
         var input: JSONValue
         var diff: String?
+        /// What a diff that stands for one not shown says, by code.
+        var diffDetail: JSONValue? = nil
         /// nil while running.
         var ok: Bool?
         var excerpt: String?
@@ -379,7 +381,7 @@ final class SessionModel: Identifiable {
                 ? String(localized: "Connected from a device") : String(localized: "Connected at the Mac")
             append(TimelineItem(id: id, at: at, kind: .notice(text: text, level: .info)))
         case let .sessionDisconnected(by, reason):
-            let why = DisconnectReason.userText(reason)
+            let why = reason.userText
             let text = by == .device
                 ? String(localized: "Disconnected from a device (\(why))") : String(localized: "Disconnected at the Mac (\(why))")
             append(TimelineItem(id: id, at: at, kind: .notice(text: text, level: .info)))
@@ -405,7 +407,7 @@ final class SessionModel: Identifiable {
             }
         case .toolStarted(let t):
             let tool = TimelineItem.Tool(id: t.toolUseID, name: t.name, summary: t.summary, input: t.input,
-                                         diff: t.diff, ok: nil, excerpt: nil)
+                                         diff: t.diff, diffDetail: t.diffDetail, ok: nil, excerpt: nil)
             append(TimelineItem(id: id, at: at, kind: .tool(tool)))
             if t.toolUseID != nil { running.removeAll { $0.id == t.toolUseID } }
             running.append((t.toolUseID, t.name, t.summary))
@@ -476,7 +478,7 @@ final class SessionModel: Identifiable {
                 }
             }
         case let .promptState(commandID, state, reason, position):
-            if state == .rejected, reason == "attachment_gone",
+            if state == .rejected, reason?.code == "attachment_gone",
                let i = handed.firstIndex(where: { $0.id == commandID }) {
                 // Nothing reached the agent: the words go back into the composer, once (still
                 // there when this comes before the result).
@@ -507,9 +509,9 @@ final class SessionModel: Identifiable {
             if !quiet, let text = Self.describe(state, reason: reason, position: position) {
                 append(TimelineItem(id: id, at: at, kind: .notice(text: text, level: state == .rejected ? .warn : .info)))
             }
-        case let .notice(level, code, text, _):
+        case let .notice(level, _, text, _):
             // A failed stop of its launch is kept by HostConnection (`stopFailures`).
-            append(TimelineItem(id: id, at: at, kind: .notice(text: MacText.notice(code: code, text: text), level: level)))
+            append(TimelineItem(id: id, at: at, kind: .notice(text: text.userText, level: level)))
         case .unknown, .launchUpdated:
             // Host-wide: HostConnection keeps launches.
             break
@@ -545,7 +547,7 @@ final class SessionModel: Identifiable {
         }
     }
 
-    static func describe(_ state: PromptState, reason: String?, position: Int?) -> String? {
+    static func describe(_ state: PromptState, reason: MacText?, position: Int?) -> String? {
         switch state {
         case .queued:
             position.map { String(localized: "Queued (position \($0))") } ?? String(localized: "Queued")
@@ -554,11 +556,11 @@ final class SessionModel: Identifiable {
         case .delivered:
             nil  // the message itself appears
         case .discarded:
-            reason.map { String(localized: "Discarded: \(MacText.userText($0))") } ?? String(localized: "Discarded")
-        case .rejected where reason == "attachment_gone":
+            reason.map { String(localized: "Discarded: \($0.userText)") } ?? String(localized: "Discarded")
+        case .rejected where reason?.code == "attachment_gone":
             String(localized: "Not sent: an image was no longer kept on the Mac, so nothing reached the agent.")
         case .rejected:
-            reason.map { String(localized: "Not sent: \(MacText.userText($0))") } ?? String(localized: "Not sent")
+            reason.map { String(localized: "Not sent: \($0.userText)") } ?? String(localized: "Not sent")
         default:
             String(localized: "May not have arrived")
         }

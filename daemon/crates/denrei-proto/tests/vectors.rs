@@ -975,8 +975,8 @@ fn push_vectors() -> Value {
 fn message_vectors() -> Value {
     use denrei_proto::{
         Agent, AgentModel, ClientMessage, Command, CommandOp, CommandResult, Event, EventBody,
-        LaunchInfo, LaunchModels, LaunchRef, LaunchSettings, LaunchState, Origin, PromptState,
-        ServerMessage, SessionStatus, SessionSummary, Surface, TurnState,
+        LaunchInfo, LaunchModels, LaunchRef, LaunchSettings, LaunchState, NoticeLevel, Origin,
+        PromptState, ServerMessage, SessionStatus, SessionSummary, Surface, Text, TurnState,
     };
     let cmd = |op: CommandOp| {
         serde_json::to_value(ClientMessage::Cmd(Command {
@@ -1127,8 +1127,55 @@ fn message_vectors() -> Value {
                 command_id: "0193b2c4-0000-7000-8000-000000000001".into(),
                 state: PromptState::Delivered,
                 reason: None,
+                detail: None,
                 position: None,
             },
+        }))
+        .unwrap(),
+        // Texts for the user, by code beside their English (docs/spec/05-protocol.md#text-codes).
+        "result_queued": serde_json::to_value(ServerMessage::Result(CommandResult {
+            id: Some("7".into()),
+            data: Some(json!({"state": "queued", "position": 2})),
+            ..CommandResult::ok("0193b2c4-0000-7000-8000-000000000001", Some(Text::queued_behind(2)))
+        }))
+        .unwrap(),
+        "result_refused": serde_json::to_value(ServerMessage::Result(CommandResult {
+            id: Some("7".into()),
+            ..CommandResult::err("0193b2c4-0000-7000-8000-000000000001", "queue_full", Text::queue_full(20))
+        }))
+        .unwrap(),
+        "prompt_discarded": serde_json::to_value(ServerMessage::Event(Event {
+            s: "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c".into(),
+            seq: 14,
+            at: 1_765_700_000_600,
+            body: EventBody::prompt_state(
+                "0193b2c4-0000-7000-8000-000000000001",
+                PromptState::Discarded,
+                Some(Text::rc_turned_off(&Text::ended_from("iPhone"))),
+                None,
+            ),
+        }))
+        .unwrap(),
+        "session_disconnected": serde_json::to_value(ServerMessage::Event(Event {
+            s: "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c".into(),
+            seq: 15,
+            at: 1_765_700_000_600,
+            body: EventBody::disconnected(Origin::Device, Text::ended_from("iPhone")),
+        }))
+        .unwrap(),
+        "notice_settings_failed": serde_json::to_value(ServerMessage::Event(Event {
+            s: "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c".into(),
+            seq: 16,
+            at: 1_765_700_000_700,
+            body: EventBody::notice(
+                NoticeLevel::Warn,
+                "launch.settings_failed",
+                Text::claude_settings_stopped(
+                    &Text::plain("exit status 1"),
+                    "claude attach b3372839",
+                ),
+                Some("k3v7q2xa".into()),
+            ),
         }))
         .unwrap(),
         "launch_updated": serde_json::to_value(ServerMessage::Event(Event {
@@ -1144,10 +1191,58 @@ fn message_vectors() -> Value {
                 device: "iPhone".into(),
                 session: Some("claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c".into()),
                 reason: None,
+                detail: None,
                 attach_hint: Some("claude attach b3372839".into()),
                 command_id: Some("0193b2c4-0000-7000-8000-000000000001".into()),
                 settings: chosen,
             }),
+        }))
+        .unwrap(),
+        "launch_failed": serde_json::to_value(ServerMessage::Event(Event {
+            s: String::new(),
+            seq: 41,
+            at: 1_765_700_000_800,
+            body: EventBody::LaunchUpdated(LaunchInfo {
+                launch: "k3v7q2xa".into(),
+                agent: Agent::Codex,
+                path: "/Users/u/src/my-repo".into(),
+                worktree: false,
+                state: LaunchState::Failed,
+                device: "iPhone".into(),
+                session: None,
+                reason: Some("the codex command wasn't found".into()),
+                detail: Text::command_not_found("codex").detail().cloned(),
+                attach_hint: None,
+                command_id: Some("0193b2c4-0000-7000-8000-000000000001".into()),
+                settings: LaunchSettings::default(),
+            }),
+        }))
+        .unwrap(),
+        "approval_diff_unavailable": serde_json::to_value(ServerMessage::Event(Event {
+            s: "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c".into(),
+            seq: 17,
+            at: 1_765_700_000_900,
+            body: EventBody::ApprovalRequested {
+                n: 3,
+                tool: "Write".into(),
+                summary: "Write /Users/u/src/my-repo/.env".into(),
+                input: json!({"file_path": "/Users/u/src/my-repo/.env", "content": "[REDACTED]"}),
+                diff: Some(Text::diff_unavailable("/Users/u/src/my-repo/.env").english().into()),
+                diff_partial: true,
+                diff_detail: Text::diff_unavailable("/Users/u/src/my-repo/.env").detail().cloned(),
+                command: None,
+                cwd: None,
+                options: vec![
+                    denrei_proto::Decision::Allow,
+                    denrei_proto::Decision::AllowSession,
+                    denrei_proto::Decision::Deny,
+                ],
+                wait_until: 1_765_700_300_000,
+                displayable: true,
+                session_rules: None,
+                session_rules_partial: false,
+                digest: None,
+            },
         }))
         .unwrap(),
     })
@@ -1163,7 +1258,25 @@ fn build() -> Value {
         "push": push_vectors(),
         "rtc": rtc_vectors(),
         "messages": message_vectors(),
+        "texts": text_vectors(),
     })
+}
+
+/// One text of each code (docs/spec/05-protocol.md#text-codes): its English and its detail,
+/// as the daemon writes them.
+fn text_vectors() -> Value {
+    Value::Array(
+        denrei_proto::Text::examples()
+            .into_iter()
+            .map(|t| {
+                let mut v = json!({"english": t.english(), "detail": t.detail()});
+                if t.is_mac_app_only() {
+                    v["mac_app_only"] = json!(true);
+                }
+                v
+            })
+            .collect(),
+    )
 }
 
 #[test]

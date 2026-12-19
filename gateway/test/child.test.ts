@@ -119,7 +119,7 @@ describe("POST /v1/bind/child", () => {
         "content-state": { v: 1, state: "needs_you" },
         "attributes-type": "DenreiActivityAttributes",
         attributes: { host: "h", ref: "r" },
-        alert: { title: "Claude", body: "A session needs you" },
+        alert: { title: "Claude", body: { "loc-key": "A session needs you" } },
         relevance: 100,
         priority: 10,
         "input-push-token": true,

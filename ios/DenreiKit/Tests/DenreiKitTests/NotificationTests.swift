@@ -50,7 +50,7 @@ import Testing
         let sealed = try Sealed.seal(
             .push, hostID: hostID, deviceID: device.deviceKeys.id, signer: hostSign, recipient: device.box.publicKey,
             payload: message)
-        return ["aps": ["alert": ["title": "denrei", "body": "New activity"]],
+        return ["aps": ["alert": ["title": "denrei", "loc-key": "New activity"]],
                 "denrei": ["v": 1, "f": hostID.text, "s": Base64URL.encode(sealed)]]
     }
 

@@ -324,7 +324,7 @@ final class ImageDraft {
         case "incomplete": String(localized: "The upload didn't complete. Send again.")
         case "busy": String(localized: "The Mac is busy checking other images. Send again shortly.")
         case "storage": String(localized: "The Mac couldn't keep the upload. Send again.")
-        default: String(localized: "The Mac refused the image: \(message.map(MacText.userText) ?? code)")
+        default: String(localized: "The Mac refused the image: \(message?.userText ?? code)")
         }
         return text
     }

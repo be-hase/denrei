@@ -589,7 +589,7 @@ def main(work, real_gateway=False):
             "content-state": content(state="needs_you", since=cs["since"], started=cs["started"], gen=cs["gen"]),
             "stale-date": t + 3600, "relevance-score": 100,
             "attributes-type": "DenreiActivityAttributes", "attributes": {"host": host_id, "ref": reference},
-            "alert": {"title": "Claude", "body": "A session needs you"}, "input-push-token": 1,
+            "alert": {"title": "Claude", "body": {"loc-key": "A session needs you"}}, "input-push-token": 1,
         }, apns
         client.say(f"/open {reference}")
         opened = json.loads(client.expect(lambda l: l.startswith("opened "), "the reference").split(" ", 1)[1])

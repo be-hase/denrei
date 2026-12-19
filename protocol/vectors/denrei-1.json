@@ -293,6 +293,52 @@
     ]
   },
   "messages": {
+    "approval_diff_unavailable": {
+      "at": 1765700000900,
+      "diff": "/Users/u/src/my-repo/.env: (diff not available)",
+      "diff_detail": {
+        "code": "diff_unavailable",
+        "path": "/Users/u/src/my-repo/.env"
+      },
+      "diff_partial": true,
+      "displayable": true,
+      "input": {
+        "content": "[REDACTED]",
+        "file_path": "/Users/u/src/my-repo/.env"
+      },
+      "kind": "approval.requested",
+      "n": 3,
+      "options": [
+        "allow",
+        "allow_session",
+        "deny"
+      ],
+      "s": "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c",
+      "seq": 17,
+      "summary": "Write /Users/u/src/my-repo/.env",
+      "t": "event",
+      "tool": "Write",
+      "wait_until": 1765700300000
+    },
+    "launch_failed": {
+      "agent": "codex",
+      "at": 1765700000800,
+      "command_id": "0193b2c4-0000-7000-8000-000000000001",
+      "detail": {
+        "agent": "codex",
+        "code": "command_not_found"
+      },
+      "device": "iPhone",
+      "kind": "launch.updated",
+      "launch": "k3v7q2xa",
+      "path": "/Users/u/src/my-repo",
+      "reason": "the codex command wasn't found",
+      "s": "",
+      "seq": 41,
+      "state": "failed",
+      "t": "event",
+      "worktree": false
+    },
     "launch_models": {
       "agent": "codex",
       "command_id": "0193b2c4-0000-7000-8000-000000000001",
@@ -422,6 +468,22 @@
       "t": "event",
       "text": "run the tests"
     },
+    "notice_settings_failed": {
+      "at": 1765700000700,
+      "code": "launch.settings_failed",
+      "detail": {
+        "code": "claude_settings_stopped",
+        "hint": "claude attach b3372839",
+        "reason": "exit status 1"
+      },
+      "kind": "notice",
+      "launch": "k3v7q2xa",
+      "level": "warn",
+      "s": "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c",
+      "seq": 16,
+      "t": "event",
+      "text": "Claude Code couldn't restart with the new settings (exit status 1). The session was stopped and rc is off; continue it at the Mac with claude attach b3372839."
+    },
     "prompt_delivered": {
       "at": 1765700000500,
       "command_id": "0193b2c4-0000-7000-8000-000000000001",
@@ -430,6 +492,50 @@
       "seq": 12,
       "state": "delivered",
       "t": "event"
+    },
+    "prompt_discarded": {
+      "at": 1765700000600,
+      "command_id": "0193b2c4-0000-7000-8000-000000000001",
+      "detail": {
+        "code": "rc_turned_off",
+        "reason": {
+          "code": "ended_from",
+          "device": "iPhone"
+        }
+      },
+      "kind": "prompt.state",
+      "reason": "rc was turned off (ended from iPhone)",
+      "s": "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c",
+      "seq": 14,
+      "state": "discarded",
+      "t": "event"
+    },
+    "result_queued": {
+      "command_id": "0193b2c4-0000-7000-8000-000000000001",
+      "data": {
+        "position": 2,
+        "state": "queued"
+      },
+      "detail": {
+        "code": "queued_behind",
+        "position": 2
+      },
+      "id": "7",
+      "message": "queued; will be delivered when the current turn ends (2 in queue)",
+      "ok": true,
+      "t": "result"
+    },
+    "result_refused": {
+      "code": "queue_full",
+      "command_id": "0193b2c4-0000-7000-8000-000000000001",
+      "detail": {
+        "code": "queue_full",
+        "waiting": 20
+      },
+      "id": "7",
+      "message": "20 instructions are already waiting",
+      "ok": false,
+      "t": "result"
     },
     "session_defaults": {
       "agent": "claude",
@@ -451,6 +557,19 @@
       "synced": true,
       "t": "event",
       "turn": "idle"
+    },
+    "session_disconnected": {
+      "at": 1765700000600,
+      "by": "device",
+      "detail": {
+        "code": "ended_from",
+        "device": "iPhone"
+      },
+      "kind": "session.disconnected",
+      "reason": "ended from iPhone",
+      "s": "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c",
+      "seq": 15,
+      "t": "event"
     },
     "session_restarting": {
       "agent": "claude",
@@ -1027,6 +1146,1187 @@
       "recipient_box_secret": "6f081b598c023f721cf87907b73785accbae3464481cb5efceff673948bdd31b",
       "sealed": "04a2fb659ac5a444f05ce948b2e595372ca068631ea22ec2dc558eeefa6d926f2ebb86d8c28ea580360ef8d6305ee518bd7a78b10732c86cd18b2ad5dfaa32852cd8a83d65f6fac5a5a30b5831556616d460fbcbdf8bbb9d4023d903dec59009f091d0e1e27ba97af074c22615d2ab6d6d5123e7a529450473be76ca5f45cd26df05d866d56a5c26ce1f4ac811bffb2888eeb528fa4440fcbbca2c157b64725f30d829a3b30965a011cd0f",
       "sender": "host"
+    }
+  ],
+  "texts": [
+    {
+      "detail": {
+        "code": "nothing_running"
+      },
+      "english": "nothing is running"
+    },
+    {
+      "detail": {
+        "code": "already_stopping"
+      },
+      "english": "already stopping"
+    },
+    {
+      "detail": {
+        "code": "stop_after_approval"
+      },
+      "english": "an approval is waiting at the PC; the turn stops after it is answered"
+    },
+    {
+      "detail": {
+        "code": "stopping"
+      },
+      "english": "stopping"
+    },
+    {
+      "detail": {
+        "code": "rc_off"
+      },
+      "english": "rc off"
+    },
+    {
+      "detail": {
+        "code": "allowed_once"
+      },
+      "english": "no session-wide rule is available for this request; allowed once"
+    },
+    {
+      "detail": {
+        "code": "cancelled"
+      },
+      "english": "cancelled"
+    },
+    {
+      "detail": {
+        "code": "ended"
+      },
+      "english": "ended"
+    },
+    {
+      "detail": {
+        "code": "already_ended"
+      },
+      "english": "already ended"
+    },
+    {
+      "detail": {
+        "code": "starting"
+      },
+      "english": "starting"
+    },
+    {
+      "detail": {
+        "code": "discarded"
+      },
+      "english": "discarded"
+    },
+    {
+      "detail": {
+        "code": "delivering"
+      },
+      "english": "delivering"
+    },
+    {
+      "detail": {
+        "code": "queued_waking"
+      },
+      "english": "queued; resuming the Codex session to deliver it"
+    },
+    {
+      "detail": {
+        "code": "queued_not_waiting"
+      },
+      "english": "queued, but the agent is not waiting for remote instructions; it will be delivered when its next turn ends"
+    },
+    {
+      "detail": {
+        "code": "queued_restarting"
+      },
+      "english": "queued; it will be delivered once the session has restarted"
+    },
+    {
+      "detail": {
+        "code": "restarting"
+      },
+      "english": "restarting"
+    },
+    {
+      "detail": {
+        "code": "next_turn"
+      },
+      "english": "applies from the next turn"
+    },
+    {
+      "detail": {
+        "code": "unchanged"
+      },
+      "english": "unchanged"
+    },
+    {
+      "detail": {
+        "code": "unknown_session"
+      },
+      "english": "unknown session"
+    },
+    {
+      "detail": {
+        "code": "unknown_launch"
+      },
+      "english": "unknown launch"
+    },
+    {
+      "detail": {
+        "code": "session_rc_off"
+      },
+      "english": "this session is not connected (rc is off)"
+    },
+    {
+      "detail": {
+        "code": "unsynced"
+      },
+      "english": "checking session state, try again in a moment"
+    },
+    {
+      "detail": {
+        "code": "waking"
+      },
+      "english": "resuming the Codex session; try again in a moment"
+    },
+    {
+      "detail": {
+        "code": "stale"
+      },
+      "english": "this command was sent too long ago"
+    },
+    {
+      "detail": {
+        "code": "reconnected_since_sent"
+      },
+      "english": "the session was reconnected after this command was sent"
+    },
+    {
+      "detail": {
+        "code": "reconnected_since_answered"
+      },
+      "english": "the session was reconnected after the message you answered"
+    },
+    {
+      "detail": {
+        "code": "newer_turn"
+      },
+      "english": "a newer turn started at the PC after the message you answered"
+    },
+    {
+      "detail": {
+        "code": "stopped_since_sent"
+      },
+      "english": "the turn was stopped from this device after this was sent"
+    },
+    {
+      "detail": {
+        "code": "empty_instruction"
+      },
+      "english": "the instruction is empty"
+    },
+    {
+      "detail": {
+        "code": "newer_approval"
+      },
+      "english": "a newer approval request exists"
+    },
+    {
+      "detail": {
+        "code": "request_closed"
+      },
+      "english": "this request is no longer open"
+    },
+    {
+      "detail": {
+        "code": "answer_at_pc"
+      },
+      "english": "this request can now only be answered at the PC"
+    },
+    {
+      "detail": {
+        "code": "wait_ended"
+      },
+      "english": "the wait for this request ended; answer it at the PC"
+    },
+    {
+      "detail": {
+        "code": "unsandboxed_now"
+      },
+      "english": "the session now runs without a sandbox, so rc was turned off; answer it at the PC"
+    },
+    {
+      "detail": {
+        "code": "request_gone"
+      },
+      "english": "the request is no longer waiting; answer it at the PC"
+    },
+    {
+      "detail": {
+        "code": "not_the_request"
+      },
+      "english": "this request isn't the one you answered; look at it again"
+    },
+    {
+      "detail": {
+        "code": "file_changed"
+      },
+      "english": "the file changed since this request was shown; answer it at the PC"
+    },
+    {
+      "detail": {
+        "code": "old_turn"
+      },
+      "english": "the turn this stop was meant for has ended"
+    },
+    {
+      "detail": {
+        "code": "end_not_launched"
+      },
+      "english": "only sessions launched from a device can be ended"
+    },
+    {
+      "detail": {
+        "code": "settings_not_launched"
+      },
+      "english": "only sessions launched from a device have settings to change"
+    },
+    {
+      "detail": {
+        "code": "bad_cursor"
+      },
+      "english": "not a cursor this command returned"
+    },
+    {
+      "detail": {
+        "code": "not_a_candidate"
+      },
+      "english": "not a directory this agent was used in"
+    },
+    {
+      "detail": {
+        "code": "worktree_needs_git"
+      },
+      "english": "a worktree needs a Git directory"
+    },
+    {
+      "detail": {
+        "code": "history_slow"
+      },
+      "english": "reading the agent's history took too long"
+    },
+    {
+      "detail": {
+        "code": "bad_model"
+      },
+      "english": "not a model name denrei accepts"
+    },
+    {
+      "detail": {
+        "code": "bad_effort"
+      },
+      "english": "not an effort level this agent takes"
+    },
+    {
+      "detail": {
+        "code": "bad_mode"
+      },
+      "english": "not a permission mode denrei offers"
+    },
+    {
+      "detail": {
+        "code": "codex_no_mode"
+      },
+      "english": "Codex sessions have no permission mode here"
+    },
+    {
+      "detail": {
+        "code": "unsafe_mode_refused"
+      },
+      "english": "denrei doesn't run sessions that bypass permission prompts"
+    },
+    {
+      "detail": {
+        "code": "codex_no_default"
+      },
+      "english": "Codex can't take a running session back to its default model or effort; choose one"
+    },
+    {
+      "detail": {
+        "code": "busy_turn"
+      },
+      "english": "a turn is running; change the settings when it is idle"
+    },
+    {
+      "detail": {
+        "code": "busy_delivery"
+      },
+      "english": "an instruction is being delivered; try again in a moment"
+    },
+    {
+      "detail": {
+        "code": "busy_restart"
+      },
+      "english": "the session is already changing its settings"
+    },
+    {
+      "detail": {
+        "code": "busy_wake"
+      },
+      "english": "Codex is resuming this session; try again in a moment"
+    },
+    {
+      "detail": {
+        "code": "busy_stop"
+      },
+      "english": "the session is being stopped"
+    },
+    {
+      "detail": {
+        "code": "device_uploads_full"
+      },
+      "english": "too many images are waiting to be sent from this device"
+    },
+    {
+      "detail": {
+        "code": "host_images_full"
+      },
+      "english": "the Mac keeps too many images; send more once older ones are gone"
+    },
+    {
+      "detail": {
+        "code": "session_images_full"
+      },
+      "english": "this session keeps too many images; start a new one to send more"
+    },
+    {
+      "detail": {
+        "code": "too_many_images"
+      },
+      "english": "at most 6 images go with an instruction"
+    },
+    {
+      "detail": {
+        "code": "image_twice"
+      },
+      "english": "an image is named twice"
+    },
+    {
+      "detail": {
+        "code": "image_used"
+      },
+      "english": "the image was sent already"
+    },
+    {
+      "detail": {
+        "code": "image_not_usable"
+      },
+      "english": "an image isn't an upload of this device that it can send here"
+    },
+    {
+      "detail": {
+        "code": "image_too_large"
+      },
+      "english": "an image is at most 10 MiB"
+    },
+    {
+      "detail": {
+        "code": "image_type"
+      },
+      "english": "only JPEG and PNG images are taken"
+    },
+    {
+      "detail": {
+        "code": "unknown_attachment"
+      },
+      "english": "unknown attachment"
+    },
+    {
+      "detail": {
+        "code": "upload_slow"
+      },
+      "english": "the upload took too long; try again"
+    },
+    {
+      "detail": {
+        "code": "upload_writing"
+      },
+      "english": "the upload is being written; try again"
+    },
+    {
+      "detail": {
+        "code": "images_busy"
+      },
+      "english": "the Mac is busy with other images; try again"
+    },
+    {
+      "detail": {
+        "code": "upload_mismatch"
+      },
+      "english": "the upload doesn't match its sha256; send it again"
+    },
+    {
+      "detail": {
+        "code": "not_an_image"
+      },
+      "english": "not a JPEG or PNG image of the declared type, at most 8192 pixels a side and 256 MiB decoded"
+    },
+    {
+      "detail": {
+        "code": "db_unwritable"
+      },
+      "english": "the denrei daemon can't write its database"
+    },
+    {
+      "detail": {
+        "code": "db_unreadable"
+      },
+      "english": "the denrei daemon can't read its database"
+    },
+    {
+      "detail": {
+        "code": "daemon_stopping"
+      },
+      "english": "the denrei daemon is stopping"
+    },
+    {
+      "detail": {
+        "code": "command_unfinished"
+      },
+      "english": "the denrei daemon couldn't finish the command"
+    },
+    {
+      "detail": {
+        "code": "attachments_unwritable"
+      },
+      "english": "the denrei daemon can't store attachments"
+    },
+    {
+      "detail": {
+        "code": "upload_unwritten"
+      },
+      "english": "the denrei daemon couldn't write the upload"
+    },
+    {
+      "detail": {
+        "code": "upload_unread"
+      },
+      "english": "the denrei daemon couldn't read the upload"
+    },
+    {
+      "detail": {
+        "code": "result_too_large"
+      },
+      "english": "the result is too large to send"
+    },
+    {
+      "detail": {
+        "code": "activities_full"
+      },
+      "english": "this device has too many Live Activities on this Mac"
+    },
+    {
+      "detail": {
+        "code": "activity_unknown"
+      },
+      "english": "this Live Activity's reference isn't known (any more)"
+    },
+    {
+      "detail": {
+        "code": "activity_ended"
+      },
+      "english": "this Live Activity has ended"
+    },
+    {
+      "detail": {
+        "code": "reconnected"
+      },
+      "english": "the session was reconnected"
+    },
+    {
+      "detail": {
+        "code": "turn_stopped"
+      },
+      "english": "the turn was stopped"
+    },
+    {
+      "detail": {
+        "code": "daemon_restarted"
+      },
+      "english": "the denrei daemon restarted"
+    },
+    {
+      "detail": {
+        "code": "not_continued"
+      },
+      "english": "Codex ended the turn without going on with it (another hook may have stopped it); send it again if needed"
+    },
+    {
+      "detail": {
+        "code": "sender_revoked"
+      },
+      "english": "the device that sent it was revoked"
+    },
+    {
+      "detail": {
+        "code": "may_not_have_arrived"
+      },
+      "english": "this instruction may not have arrived; resend it if needed"
+    },
+    {
+      "detail": {
+        "code": "attachment_gone"
+      },
+      "english": "an image of it is no longer kept"
+    },
+    {
+      "detail": {
+        "code": "turned_off_at_pc"
+      },
+      "english": "turned off at the PC"
+    },
+    {
+      "detail": {
+        "code": "turned_off_from_device"
+      },
+      "english": "turned off from a device"
+    },
+    {
+      "detail": {
+        "code": "turned_off_daemon_off"
+      },
+      "english": "turned off with denrei off"
+    },
+    {
+      "detail": {
+        "code": "launch_unconfirmed"
+      },
+      "english": "the launch couldn't be confirmed"
+    },
+    {
+      "detail": {
+        "code": "session_ended"
+      },
+      "english": "the session ended"
+    },
+    {
+      "detail": {
+        "code": "unsafe_mode"
+      },
+      "english": "unsafe permission mode"
+    },
+    {
+      "detail": {
+        "code": "not_launch_session"
+      },
+      "english": "not the session the launch started"
+    },
+    {
+      "detail": {
+        "code": "restart_failed"
+      },
+      "english": "the restart with new settings failed"
+    },
+    {
+      "detail": {
+        "code": "bound_elsewhere"
+      },
+      "english": "bound to a session it didn't start"
+    },
+    {
+      "detail": {
+        "code": "not_confirmed"
+      },
+      "english": "not confirmed in time"
+    },
+    {
+      "detail": {
+        "code": "launch_bypasses"
+      },
+      "english": "the session bypasses permission prompts (bypassPermissions)"
+    },
+    {
+      "detail": {
+        "code": "launch_never_asks"
+      },
+      "english": "the session never asks for approval"
+    },
+    {
+      "detail": {
+        "code": "launch_sandbox_unverified"
+      },
+      "english": "the session's sandbox can't be verified"
+    },
+    {
+      "detail": {
+        "code": "directory_moved"
+      },
+      "english": "the directory changed before the agent started"
+    },
+    {
+      "detail": {
+        "code": "bg_start_unnamed"
+      },
+      "english": "claude --bg didn't name the session it started"
+    },
+    {
+      "detail": {
+        "code": "exec_ended"
+      },
+      "english": "codex exec ended"
+    },
+    {
+      "detail": {
+        "code": "exec_ended_early"
+      },
+      "english": "codex exec ended before the launch was confirmed"
+    },
+    {
+      "detail": {
+        "code": "session_closed"
+      },
+      "english": "its session was closed"
+    },
+    {
+      "detail": {
+        "code": "bg_copied"
+      },
+      "english": "claude --bg started a copy of the session instead of resuming it"
+    },
+    {
+      "detail": {
+        "code": "bg_resume_unnamed"
+      },
+      "english": "claude --bg didn't name the session it resumed"
+    },
+    {
+      "detail": {
+        "code": "restart_timeout"
+      },
+      "english": "the session didn't come back within 2 minutes"
+    },
+    {
+      "detail": {
+        "code": "session_moved"
+      },
+      "english": "the session's directory changed"
+    },
+    {
+      "detail": {
+        "code": "old_exec_running"
+      },
+      "english": "the exec from before the restart couldn't be ended"
+    },
+    {
+      "detail": {
+        "code": "bg_failed"
+      },
+      "english": "claude --bg failed"
+    },
+    {
+      "detail": {
+        "code": "queue_failed"
+      },
+      "english": "codex queue failed"
+    },
+    {
+      "detail": {
+        "code": "bad_pid"
+      },
+      "english": "its process id isn't valid"
+    },
+    {
+      "detail": {
+        "code": "exec_replaced"
+      },
+      "english": "its codex exec now runs another program"
+    },
+    {
+      "detail": {
+        "code": "exec_unrecognized"
+      },
+      "english": "its codex exec couldn't be recognized"
+    },
+    {
+      "detail": {
+        "code": "no_process_list"
+      },
+      "english": "processes couldn't be listed"
+    },
+    {
+      "detail": {
+        "code": "exec_orphans"
+      },
+      "english": "what its codex exec started still runs without it"
+    },
+    {
+      "detail": {
+        "code": "exec_still_running"
+      },
+      "english": "its codex exec didn't end"
+    },
+    {
+      "detail": {
+        "code": "turn_not_run"
+      },
+      "english": "its turn didn't run"
+    },
+    {
+      "detail": {
+        "code": "wake_timeout"
+      },
+      "english": "it didn't start a turn within 2 minutes"
+    },
+    {
+      "detail": {
+        "code": "wake_withdrawn"
+      },
+      "english": "the wake was withdrawn"
+    },
+    {
+      "detail": {
+        "code": "thread_not_uuid"
+      },
+      "english": "the thread id isn't a UUID"
+    },
+    {
+      "detail": {
+        "code": "restart_withdrawn"
+      },
+      "english": "the restart was withdrawn"
+    },
+    {
+      "detail": {
+        "code": "session_not_uuid"
+      },
+      "english": "the session id isn't a UUID"
+    },
+    {
+      "detail": {
+        "code": "it_failed"
+      },
+      "english": "it failed"
+    },
+    {
+      "detail": {
+        "code": "pair_gone"
+      },
+      "english": "denrei pair is no longer waiting"
+    },
+    {
+      "detail": {
+        "code": "pair_stopped"
+      },
+      "english": "denrei pair was stopped"
+    },
+    {
+      "detail": {
+        "code": "pair_replaced"
+      },
+      "english": "another pairing started meanwhile"
+    },
+    {
+      "detail": {
+        "code": "revoked_meanwhile"
+      },
+      "english": "the device was revoked meanwhile"
+    },
+    {
+      "detail": {
+        "code": "bad_device_name"
+      },
+      "english": "a device name has 1 to 64 characters and no control characters"
+    },
+    {
+      "detail": {
+        "code": "not_confirmed_at_mac"
+      },
+      "english": "not confirmed at the Mac"
+    },
+    {
+      "detail": {
+        "code": "cancelled_on_device"
+      },
+      "english": "cancelled on the device"
+    },
+    {
+      "detail": {
+        "code": "pairing_timed_out"
+      },
+      "english": "the pairing timed out"
+    },
+    {
+      "detail": {
+        "code": "device_left"
+      },
+      "english": "the device left",
+      "mac_app_only": true
+    },
+    {
+      "detail": {
+        "code": "device_gone"
+      },
+      "english": "the device's connection ended",
+      "mac_app_only": true
+    },
+    {
+      "detail": {
+        "code": "bad_confirmation"
+      },
+      "english": "the device sent something other than its confirmation"
+    },
+    {
+      "detail": {
+        "code": "new_pairing"
+      },
+      "english": "another pairing started",
+      "mac_app_only": true
+    },
+    {
+      "detail": {
+        "code": "ticket_expired"
+      },
+      "english": "the pairing ticket expired",
+      "mac_app_only": true
+    },
+    {
+      "detail": {
+        "code": "no_host_keys"
+      },
+      "english": "this Mac has no host keys; run denrei init and restart the daemon",
+      "mac_app_only": true
+    },
+    {
+      "detail": {
+        "code": "local_path_down"
+      },
+      "english": "the local path is not running; check [transport] in the config and the daemon log",
+      "mac_app_only": true
+    },
+    {
+      "detail": {
+        "code": "stopped"
+      },
+      "english": "Stopped."
+    },
+    {
+      "detail": {
+        "code": "event_withheld"
+      },
+      "english": "An event was withheld because masking changed its structure."
+    },
+    {
+      "detail": {
+        "code": "claude_settings_changed"
+      },
+      "english": "Claude Code restarted with the new settings."
+    },
+    {
+      "detail": {
+        "code": "codex_settings_changed"
+      },
+      "english": "The new settings apply from Codex's next turn."
+    },
+    {
+      "detail": {
+        "code": "queued_behind",
+        "position": 2
+      },
+      "english": "queued; will be delivered when the current turn ends (2 in queue)"
+    },
+    {
+      "detail": {
+        "code": "queue_full",
+        "waiting": 20
+      },
+      "english": "20 instructions are already waiting"
+    },
+    {
+      "detail": {
+        "code": "queue_full_waking",
+        "waiting": 20
+      },
+      "english": "20 instructions are already waiting; resuming the Codex session to deliver them"
+    },
+    {
+      "detail": {
+        "code": "launches_full",
+        "running": 4
+      },
+      "english": "4 launched sessions are already running; end one first"
+    },
+    {
+      "detail": {
+        "agent": "codex",
+        "code": "command_not_found"
+      },
+      "english": "the codex command wasn't found"
+    },
+    {
+      "detail": {
+        "code": "ended_from",
+        "device": "my iPhone"
+      },
+      "english": "ended from my iPhone"
+    },
+    {
+      "detail": {
+        "code": "launch_ended_from",
+        "device": "my iPhone"
+      },
+      "english": "the launch was ended from my iPhone"
+    },
+    {
+      "detail": {
+        "code": "rc_turned_off",
+        "reason": {
+          "code": "ended_from",
+          "device": "my iPhone"
+        }
+      },
+      "english": "rc was turned off (ended from my iPhone)"
+    },
+    {
+      "detail": {
+        "code": "claude_stop_failed",
+        "reason": "No such file or directory (os error 2)"
+      },
+      "english": "claude stop: No such file or directory (os error 2)"
+    },
+    {
+      "detail": {
+        "code": "app_server_failed",
+        "reason": {
+          "code": "it_failed"
+        }
+      },
+      "english": "Codex's local app-server didn't start: it failed"
+    },
+    {
+      "detail": {
+        "code": "name_taken",
+        "name": "my \"iPhone\""
+      },
+      "english": "a device named \"my \\\"iPhone\\\"\" is already paired"
+    },
+    {
+      "detail": {
+        "code": "paired",
+        "name": "my iPhone"
+      },
+      "english": "paired my iPhone",
+      "mac_app_only": true
+    },
+    {
+      "detail": {
+        "code": "approval_at_pc",
+        "summary": "Bash: ls",
+        "why": "too_many_waiting"
+      },
+      "english": "Approval needed at the PC (too many requests waiting on devices): Bash: ls"
+    },
+    {
+      "detail": {
+        "code": "approval_at_pc",
+        "summary": "Write: notes.md",
+        "why": "too_large"
+      },
+      "english": "Approval needed at the PC (too large to show on a device): Write: notes.md"
+    },
+    {
+      "detail": {
+        "agent": "claude",
+        "code": "launch_stopped"
+      },
+      "english": "denrei stopped the Claude session this launch started."
+    },
+    {
+      "detail": {
+        "agent": "codex",
+        "code": "launch_stopped"
+      },
+      "english": "denrei stopped the codex exec this launch started."
+    },
+    {
+      "detail": {
+        "agent": "codex",
+        "code": "launch_stop_failed",
+        "reason": {
+          "code": "claude_stop_failed",
+          "reason": {
+            "code": "it_failed"
+          }
+        }
+      },
+      "english": "denrei couldn't stop the codex exec this launch started (claude stop: it failed). End tries again; it can also be ended at the PC."
+    },
+    {
+      "detail": {
+        "code": "claude_settings_kept",
+        "reason": {
+          "code": "restart_timeout"
+        }
+      },
+      "english": "Claude Code couldn't restart with the new settings (the session didn't come back within 2 minutes). It keeps running with its previous settings."
+    },
+    {
+      "detail": {
+        "code": "claude_settings_stopped",
+        "hint": "claude attach b3372839",
+        "reason": {
+          "code": "bg_failed"
+        }
+      },
+      "english": "Claude Code couldn't restart with the new settings (claude --bg failed). The session was stopped and rc is off; continue it at the Mac with claude attach b3372839."
+    },
+    {
+      "detail": {
+        "code": "codex_settings_kept",
+        "reason": "thread/resume failed: boom"
+      },
+      "english": "Codex couldn't switch to the new settings (thread/resume failed: boom). It runs with the settings it had."
+    },
+    {
+      "detail": {
+        "code": "wake_failed",
+        "reason": {
+          "code": "wake_timeout"
+        }
+      },
+      "english": "Codex didn't resume this session (it didn't start a turn within 2 minutes). Queued instructions stay queued; the next one tries again."
+    },
+    {
+      "detail": {
+        "added": 120,
+        "code": "diff_too_large",
+        "path": "/Users/u/app/data.json",
+        "removed": 3
+      },
+      "english": "/Users/u/app/data.json: +120 -3 (diff too large to show)"
+    },
+    {
+      "detail": {
+        "code": "diff_unread",
+        "path": "/Users/u/app/big.bin"
+      },
+      "english": "/Users/u/app/big.bin: changes a file (diff too large to show)"
+    },
+    {
+      "detail": {
+        "code": "diff_unavailable",
+        "path": "/Users/u/app/.env"
+      },
+      "english": "/Users/u/app/.env: (diff not available)"
+    },
+    {
+      "detail": {
+        "code": "session_unsafe",
+        "mode": "switched_to_bypass"
+      },
+      "english": "the session switched to bypassPermissions"
+    },
+    {
+      "detail": {
+        "code": "unsafe_mode_off",
+        "mode": "switched_to_bypass"
+      },
+      "english": "The session switched to bypassPermissions, so rc was turned off."
+    },
+    {
+      "detail": {
+        "code": "session_unsafe",
+        "mode": "switched_to_never_ask"
+      },
+      "english": "the session switched to never asking for approval"
+    },
+    {
+      "detail": {
+        "code": "unsafe_mode_off",
+        "mode": "switched_to_never_ask"
+      },
+      "english": "The session switched to never asking for approval, so rc was turned off."
+    },
+    {
+      "detail": {
+        "code": "session_unsafe",
+        "mode": "unverifiable"
+      },
+      "english": "the session can no longer be verified to run in a sandbox"
+    },
+    {
+      "detail": {
+        "code": "unsafe_mode_off",
+        "mode": "unverifiable"
+      },
+      "english": "The session can no longer be verified to run in a sandbox, so rc was turned off."
+    },
+    {
+      "detail": {
+        "code": "session_unsafe",
+        "mode": "danger_full_access"
+      },
+      "english": "the session runs without a sandbox (danger-full-access)"
+    },
+    {
+      "detail": {
+        "code": "unsafe_mode_off",
+        "mode": "danger_full_access"
+      },
+      "english": "The session runs without a sandbox (danger-full-access), so rc was turned off."
+    },
+    {
+      "detail": {
+        "code": "session_unsafe",
+        "mode": "profile_disabled"
+      },
+      "english": "the session runs with its permission profile disabled"
+    },
+    {
+      "detail": {
+        "code": "unsafe_mode_off",
+        "mode": "profile_disabled"
+      },
+      "english": "The session runs with its permission profile disabled, so rc was turned off."
+    },
+    {
+      "detail": {
+        "code": "session_unsafe",
+        "mode": "unrestricted_files"
+      },
+      "english": "the session has unrestricted file-system access"
+    },
+    {
+      "detail": {
+        "code": "unsafe_mode_off",
+        "mode": "unrestricted_files"
+      },
+      "english": "The session has unrestricted file-system access, so rc was turned off."
+    },
+    {
+      "detail": {
+        "code": "session_unsafe",
+        "mode": "writes_anywhere"
+      },
+      "english": "the session can write anywhere on the disk"
+    },
+    {
+      "detail": {
+        "code": "unsafe_mode_off",
+        "mode": "writes_anywhere"
+      },
+      "english": "The session can write anywhere on the disk, so rc was turned off."
+    },
+    {
+      "detail": {
+        "code": "session_unsafe",
+        "mode": "unclassified_rule"
+      },
+      "english": "the session has a writable file-system rule denrei can't classify"
+    },
+    {
+      "detail": {
+        "code": "unsafe_mode_off",
+        "mode": "unclassified_rule"
+      },
+      "english": "The session has a writable file-system rule denrei can't classify, so rc was turned off."
     }
   ]
 }

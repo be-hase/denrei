@@ -486,7 +486,7 @@ func connect(dir: String, at endpoint: NWEndpoint?, session target: String?) asy
                         let attachment = try await AttachmentTransfer.upload(data, mime: mime, send: send)
                         print("attached \(attachment.id)")
                     } catch let AttachmentTransfer.Failure.refused(code, message) {
-                        print("attach failed: \(code): \(message ?? "")")
+                        print("attach failed: \(code): \(message?.english ?? "")")
                     } catch {
                         print("attach failed: \(error)")
                     }
@@ -502,7 +502,7 @@ func connect(dir: String, at endpoint: NWEndpoint?, session target: String?) asy
                         try got.data.write(to: URL(fileURLWithPath: words[2]))
                         print("got \(words[1]) \(got.data.count)")
                     } catch let AttachmentTransfer.Failure.refused(code, message) {
-                        print("get failed: \(code): \(message ?? "")")
+                        print("get failed: \(code): \(message?.english ?? "")")
                     } catch {
                         print("get failed: \(error)")
                     }

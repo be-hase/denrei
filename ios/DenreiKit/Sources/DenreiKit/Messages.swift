@@ -65,7 +65,7 @@ public struct Launch: Decodable, Sendable, Equatable, Identifiable {
     /// Once bound: the new session.
     public var session: String?
     /// Why it failed or was cancelled.
-    public var reason: String?
+    public var reason: MacText?
     /// The command that continues the session at the PC.
     public var attachHint: String?
     /// The `command_id` of the `launch.start` that asked for it.
@@ -75,7 +75,7 @@ public struct Launch: Decodable, Sendable, Equatable, Identifiable {
 
     public init(
         id: String, agent: Agent, path: String, worktree: Bool = false, state: LaunchState, device: String = "",
-        session: String? = nil, reason: String? = nil, attachHint: String? = nil, commandID: String? = nil,
+        session: String? = nil, reason: MacText? = nil, attachHint: String? = nil, commandID: String? = nil,
         settings: LaunchSettings = LaunchSettings()
     ) {
         self.id = id
@@ -100,7 +100,7 @@ public struct Launch: Decodable, Sendable, Equatable, Identifiable {
         state = c.get("state", "")
         device = c.get("device", "")
         session = c.opt("session")
-        reason = c.opt("reason")
+        reason = (c.opt("reason") as String?).map { MacText($0, detail: c.opt("detail")) }
         attachHint = c.opt("attach_hint")
         commandID = c.opt("command_id")
         settings = LaunchSettings(json: c.opt("settings"))
@@ -841,7 +841,7 @@ public struct Event: Decodable, Sendable {
     public enum Body: Sendable {
         case sessionUpdated(SessionSummary)
         case sessionConnected(by: Origin, reason: String?, lastPrompt: String?, lastReply: String?)
-        case sessionDisconnected(by: Origin, reason: String)
+        case sessionDisconnected(by: Origin, reason: MacText)
         /// `attachments`: the images sent with a device's instruction. `commandID`: a device's
         /// instruction's command, which its `prompt.state` events name too.
         case messageUser(
@@ -855,9 +855,9 @@ public struct Event: Decodable, Sendable {
         /// Host-wide (`s` is `""`).
         case launchUpdated(Launch)
         case turnUpdated(state: TurnState, generation: Int64, origin: Origin)
-        case promptState(commandID: String, state: PromptState, reason: String?, position: Int?)
+        case promptState(commandID: String, state: PromptState, reason: MacText?, position: Int?)
         /// `launch`: the launch a `launch.*` notice is about.
-        case notice(level: NoticeLevel, code: String, text: String, launch: String? = nil)
+        case notice(level: NoticeLevel, code: String, text: MacText, launch: String? = nil)
         /// A kind this version doesn't know, or one whose required fields are missing.
         case unknown
     }
@@ -870,6 +870,8 @@ public struct Event: Decodable, Sendable {
         public var input: JSONValue
         /// Unified diff, per file.
         public var diff: String?
+        /// When `diff` only stands for one not shown: what it says, by code.
+        public var diffDetail: JSONValue? = nil
         public var subagent: Bool
     }
 
@@ -886,6 +888,8 @@ public struct Event: Decodable, Sendable {
         public var diff: String?
         /// The diff doesn't show the whole change (too large, or not available).
         public var diffPartial: Bool
+        /// When `diff` only stands for one not shown: what it says, by code.
+        public var diffDetail: JSONValue? = nil
         /// The full command text, for shell tools.
         public var command: String?
         /// The directory the tool would run in, when the agent says.
@@ -921,7 +925,7 @@ public struct Event: Decodable, Sendable {
                 by: c.get("by", ""), reason: c.opt("reason"), lastPrompt: c.opt("last_prompt"),
                 lastReply: c.opt("last_reply"))
         case "session.disconnected":
-            return .sessionDisconnected(by: c.get("by", ""), reason: c.get("reason", ""))
+            return .sessionDisconnected(by: c.get("by", ""), reason: MacText(c.get("reason", ""), detail: c.opt("detail")))
         case "message.user":
             let attachments: [Attachment.Lenient] = c.get("attachments", [])
             return .messageUser(
@@ -932,7 +936,8 @@ public struct Event: Decodable, Sendable {
         case "tool.started":
             return .toolStarted(ToolStarted(
                 toolUseID: c.opt("tool_use_id"), name: c.get("name", ""), summary: c.get("summary", ""),
-                input: c.get("input", .null), diff: c.opt("diff"), subagent: c.get("subagent", false)))
+                input: c.get("input", .null), diff: c.opt("diff"), diffDetail: c.opt("diff_detail"),
+                subagent: c.get("subagent", false)))
         case "tool.finished":
             return .toolFinished(
                 toolUseID: c.opt("tool_use_id"), ok: c.get("ok", false), excerpt: c.opt("excerpt"),
@@ -942,7 +947,7 @@ public struct Event: Decodable, Sendable {
                 n: try c.req("n"), tool: c.get("tool", ""), summary: c.get("summary", ""),
                 input: c.get("input", .null), sessionRules: c.opt("session_rules"),
                 sessionRulesPartial: c.get("session_rules_partial", false), diff: c.opt("diff"),
-                diffPartial: c.get("diff_partial", false), command: c.opt("command"),
+                diffPartial: c.get("diff_partial", false), diffDetail: c.opt("diff_detail"), command: c.opt("command"),
                 cwd: c.opt("cwd"), options: c.get("options", []), waitUntil: c.get("wait_until", 0),
                 displayable: c.get("displayable", false), digest: c.opt("digest")))
         case "launch.updated":
@@ -953,11 +958,12 @@ public struct Event: Decodable, Sendable {
             return .turnUpdated(state: c.get("state", ""), generation: c.get("gen", 0), origin: c.get("origin", ""))
         case "prompt.state":
             return .promptState(
-                commandID: try c.req("command_id"), state: c.get("state", ""), reason: c.opt("reason"),
-                position: c.opt("position"))
+                commandID: try c.req("command_id"), state: c.get("state", ""),
+                reason: (c.opt("reason") as String?).map { MacText($0, detail: c.opt("detail")) }, position: c.opt("position"))
         case "notice":
             return .notice(
-                level: c.get("level", ""), code: c.get("code", ""), text: c.get("text", ""), launch: c.opt("launch"))
+                level: c.get("level", ""), code: c.get("code", ""), text: MacText(c.get("text", ""), detail: c.opt("detail")),
+                launch: c.opt("launch"))
         default:
             return .unknown
         }
@@ -970,11 +976,11 @@ public struct CommandResult: Decodable, Sendable {
     public var commandID: String
     public var ok: Bool
     public var code: String?
-    public var message: String?
+    public var message: MacText?
     public var data: JSONValue?
 
     /// A result made on this device, for a command that couldn't be sent at all.
-    public init(commandID: String, ok: Bool, code: String?, message: String?) {
+    public init(commandID: String, ok: Bool, code: String?, message: MacText?) {
         id = commandID
         self.commandID = commandID
         self.ok = ok
@@ -989,7 +995,7 @@ public struct CommandResult: Decodable, Sendable {
         commandID = c.get("command_id", "")
         ok = try c.req("ok")
         code = c.opt("code")
-        message = c.opt("message")
+        message = (c.opt("message") as String?).map { MacText($0, detail: c.opt("detail")) }
         data = c.opt("data")
     }
 }
@@ -1072,7 +1078,7 @@ struct PairResponse: Decodable, Sendable {
     var host: Host?
     /// Why it failed, when the daemon says: `cancelled` (at the Mac) or `expired`.
     var code: String?
-    var message: String?
+    var message: MacText?
 
     init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: JSONKey.self)
@@ -1082,7 +1088,7 @@ struct PairResponse: Decodable, Sendable {
         ok = try c.req("ok")
         host = try c.decodeIfPresent(Host.self, forKey: JSONKey("host"))
         code = c.opt("code")
-        message = c.opt("message")
+        message = (c.opt("message") as String?).map { MacText($0, detail: c.opt("detail")) }
     }
 }
 

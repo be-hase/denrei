@@ -9,6 +9,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use denrei_proto::Text;
 use denrei_proto::push::Signed;
 use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
@@ -32,7 +33,7 @@ pub enum PairEvent {
         reply: watch::Sender<Option<bool>>,
     },
     /// The pairing ended.
-    Done { ok: bool, message: String },
+    Done { ok: bool, message: Text },
 }
 
 pub struct PairSlot {
@@ -144,7 +145,7 @@ impl Pairing {
         if let Some(old) = old {
             let _ = old.events.try_send(PairEvent::Done {
                 ok: false,
-                message: "another pairing started".into(),
+                message: Text::new_pairing(),
             });
         }
         (ticket, rx)
@@ -404,8 +405,8 @@ impl Pairing {
         let slot = self.lock();
         match slot.as_ref() {
             Some(s) if &s.ticket == ticket && !s.cancelled => add(),
-            Some(s) if &s.ticket == ticket => anyhow::bail!("denrei pair was stopped"),
-            _ => anyhow::bail!("another pairing started meanwhile"),
+            Some(s) if &s.ticket == ticket => anyhow::bail!(Text::pair_stopped()),
+            _ => anyhow::bail!(Text::pair_replaced()),
         }
     }
 }
@@ -475,6 +476,9 @@ pub struct PairResponse {
     pub code: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// What `message` says, by code (`denrei_proto::Text`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

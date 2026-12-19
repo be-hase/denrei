@@ -9,6 +9,7 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use denrei_proto::Text;
 use denrei_proto::{Agent, LaunchSettings};
 use serde::Serialize;
 use tokio::io::AsyncReadExt;
@@ -671,17 +672,17 @@ pub trait Report: Send + Sync + 'static {
     fn exec_settled(&self, id: &str, exec: ExecIdentity);
     /// The agent's command failed before the launch was bound, or couldn't be started.
     /// `short_id`: `claude --bg` named the session it started before it failed.
-    fn start_failed(&self, id: &str, reason: String, short_id: Option<String>);
+    fn start_failed(&self, id: &str, reason: Text, short_id: Option<String>);
     /// Codex: `exec` exited.
-    fn exec_exited(&self, id: &str, reason: Option<String>);
+    fn exec_exited(&self, id: &str, reason: Option<Text>);
     /// What launch `id` started was stopped (or is gone).
     fn stopped(&self, id: &str);
     fn bind_timeout(&self, id: &str);
-    fn wake_failed(&self, id: &str, wake: &str, reason: String);
+    fn wake_failed(&self, id: &str, wake: &str, reason: Text);
     /// The wake's timeout: returns when to check again, if its turn may still be starting.
     fn wake_timeout(&self, id: &str, wake: &str) -> Option<Duration>;
     /// What launch `id` started couldn't be stopped (it is still to do).
-    fn stop_failed(&self, id: &str, reason: String);
+    fn stop_failed(&self, id: &str, reason: Text);
     /// Whether restart `token` of launch `id` is still the one under way.
     fn restart_wanted(&self, id: &str, token: &str) -> bool;
     /// The restart's `claude stop` stopped the session's process.
@@ -690,7 +691,7 @@ pub trait Report: Send + Sync + 'static {
     fn restart_resumed(&self, id: &str, token: &str);
     /// The restart failed: `stopped` says whether the session's process was stopped
     /// before; `resumed` whether what `claude --bg` started under the session's id may run.
-    fn restart_failed(&self, id: &str, token: &str, reason: String, stopped: bool, resumed: bool);
+    fn restart_failed(&self, id: &str, token: &str, reason: Text, stopped: bool, resumed: bool);
     /// The restart's 2 minutes are up.
     fn restart_timeout(&self, id: &str, token: &str);
 }
@@ -867,19 +868,12 @@ impl Runner {
                 }
                 // The directory checked is the one started in.
                 if resolve_dir(&cwd).as_deref() != Ok(cwd.as_str()) {
-                    self.report.start_failed(
-                        &id,
-                        "the directory changed before the agent started".into(),
-                        None,
-                    );
+                    self.report.start_failed(&id, Text::directory_moved(), None);
                     return;
                 }
                 let Some(bin) = self.bins.get(agent) else {
-                    self.report.start_failed(
-                        &id,
-                        format!("the {} command wasn't found", agent.as_str()),
-                        None,
-                    );
+                    self.report
+                        .start_failed(&id, Text::command_not_found(agent.as_str()), None);
                     return;
                 };
                 match agent {
@@ -917,7 +911,7 @@ impl Runner {
                     let Some(bin) = self.bins.get(agent) else {
                         tracing::warn!(launch = %id, "claude stop: the claude command wasn't found");
                         self.report
-                            .stop_failed(&id, "the claude command wasn't found".into());
+                            .stop_failed(&id, Text::command_not_found("claude"));
                         return;
                     };
                     // It exits 0 for a session it stopped or that had stopped; otherwise it is
@@ -940,7 +934,10 @@ impl Runner {
                             Ok((false, _, _)) => tokio::time::sleep(STOP_RETRY).await,
                             Err(e) => {
                                 tracing::warn!(launch = %id, error = %e, "claude stop failed");
-                                self.report.stop_failed(&id, format!("claude stop: {e}"));
+                                self.report.stop_failed(
+                                    &id,
+                                    Text::claude_stop_failed(&Text::plain(e.to_string())),
+                                );
                                 return;
                             }
                         }
@@ -1004,11 +1001,7 @@ impl Runner {
                     match &a {
                         // An earlier exec still holds the thread: no wake for it now.
                         Action::Wake { id, wake, .. } if failed.contains(id) => {
-                            self.report.wake_failed(
-                                id,
-                                wake,
-                                "the exec from before the restart couldn't be ended".into(),
-                            );
+                            self.report.wake_failed(id, wake, Text::old_exec_running());
                         }
                         Action::Wake {
                             id,
@@ -1070,8 +1063,7 @@ impl Runner {
         // never starts is reported, so it doesn't.
         let withdrawn = |me: &Self| {
             if settings.is_some() {
-                me.report
-                    .wake_failed(&id, &wake, "the wake was withdrawn".into());
+                me.report.wake_failed(&id, &wake, Text::wake_withdrawn());
             }
         };
         if !self.report.wake_wanted(&id, &wake) {
@@ -1080,7 +1072,7 @@ impl Runner {
         }
         let Some(bin) = self.bins.get(Agent::Codex) else {
             self.report
-                .wake_failed(&id, &wake, "the codex command wasn't found".into());
+                .wake_failed(&id, &wake, Text::command_not_found("codex"));
             return;
         };
         let mut start = tokio::process::Command::new(&bin);
@@ -1090,19 +1082,18 @@ impl Runner {
         match run_command(start).await {
             Ok((true, _, _)) => {}
             Ok((false, _, err)) => {
-                let why = last_line(&err).unwrap_or_else(|| "it failed".into());
-                self.report.wake_failed(
-                    &id,
-                    &wake,
-                    format!("Codex's local app-server didn't start: {why}"),
-                );
+                let why = last_line(&err)
+                    .map(Text::plain)
+                    .unwrap_or_else(Text::it_failed);
+                self.report
+                    .wake_failed(&id, &wake, Text::app_server_failed(&why));
                 return;
             }
             Err(e) => {
                 self.report.wake_failed(
                     &id,
                     &wake,
-                    format!("Codex's local app-server didn't start: {e}"),
+                    Text::app_server_failed(&Text::plain(e.to_string())),
                 );
                 return;
             }
@@ -1116,8 +1107,7 @@ impl Runner {
         // exits once that turn ends (its `Stop` returns at once, as in the exec phase).
         if let Some(settings) = settings {
             if !is_uuid(&thread) {
-                self.report
-                    .wake_failed(&id, &wake, "the thread id isn't a UUID".into());
+                self.report.wake_failed(&id, &wake, Text::thread_not_uuid());
                 return;
             }
             let mut exec = tokio::process::Command::new(&bin);
@@ -1150,12 +1140,13 @@ impl Runner {
             Ok((_, out, err)) => {
                 let why = last_line(&err)
                     .or_else(|| last_line(&out))
-                    .unwrap_or_else(|| "codex queue failed".into());
+                    .map(Text::plain)
+                    .unwrap_or_else(Text::queue_failed);
                 self.report.wake_failed(&id, &wake, why);
             }
             Err(e) => self
                 .report
-                .wake_failed(&id, &wake, format!("codex queue: {e}")),
+                .wake_failed(&id, &wake, Text::plain(format!("codex queue: {e}"))),
         }
     }
 
@@ -1179,36 +1170,21 @@ impl Runner {
         });
         // Withdrawn: told, so the engine knows nothing was resumed.
         let withdrawn = |me: &Self, stopped: bool| {
-            me.report.restart_failed(
-                id,
-                token,
-                "the restart was withdrawn".into(),
-                stopped,
-                false,
-            )
+            me.report
+                .restart_failed(id, token, Text::restart_withdrawn(), stopped, false)
         };
         if !self.report.restart_wanted(id, token) {
             withdrawn(self, false);
             return;
         }
         if !is_uuid(uuid) {
-            self.report.restart_failed(
-                id,
-                token,
-                "the session id isn't a UUID".into(),
-                false,
-                false,
-            );
+            self.report
+                .restart_failed(id, token, Text::session_not_uuid(), false, false);
             return;
         }
         let Some(bin) = self.bins.get(Agent::Claude) else {
-            self.report.restart_failed(
-                id,
-                token,
-                "the claude command wasn't found".into(),
-                false,
-                false,
-            );
+            self.report
+                .restart_failed(id, token, Text::command_not_found("claude"), false, false);
             return;
         };
         // `claude --bg --resume` of a session that still runs starts a copy: it is stopped
@@ -1225,13 +1201,8 @@ impl Runner {
         }
         // The directory checked is the one resumed in (its project holds the session).
         if resolve_dir(cwd).as_deref() != Ok(cwd) {
-            self.report.restart_failed(
-                id,
-                token,
-                "the session's directory changed".into(),
-                true,
-                false,
-            );
+            self.report
+                .restart_failed(id, token, Text::session_moved(), true, false);
             return;
         }
         let mut cmd = tokio::process::Command::new(&bin);
@@ -1246,33 +1217,26 @@ impl Runner {
                     // Another session id: a copy, which is stopped.
                     tracing::warn!(launch = %id, "claude --bg --resume started a copy");
                     if let Err(why) = claude_stop(&bin, &copy).await {
-                        tracing::warn!(launch = %id, why, "the copy couldn't be stopped");
+                        tracing::warn!(launch = %id, %why, "the copy couldn't be stopped");
                     }
-                    self.report.restart_failed(
-                        id,
-                        token,
-                        "claude --bg started a copy of the session instead of resuming it".into(),
-                        true,
-                        false,
-                    );
+                    self.report
+                        .restart_failed(id, token, Text::bg_copied(), true, false);
                 }
-                None => self.report.restart_failed(
-                    id,
-                    token,
-                    "claude --bg didn't name the session it resumed".into(),
-                    true,
-                    true,
-                ),
+                None => {
+                    self.report
+                        .restart_failed(id, token, Text::bg_resume_unnamed(), true, true)
+                }
             },
             Ok((false, out, err)) => {
                 let why = first_line(&err)
                     .or_else(|| first_line(&out))
-                    .unwrap_or_else(|| "claude --bg failed".into());
+                    .map(Text::plain)
+                    .unwrap_or_else(Text::bg_failed);
                 let named = short_id(&out);
                 if let Some(copy) = named.as_deref().filter(|c| *c != short)
                     && let Err(e) = claude_stop(&bin, copy).await
                 {
-                    tracing::warn!(launch = %id, e, "the copy couldn't be stopped");
+                    tracing::warn!(launch = %id, %e, "the copy couldn't be stopped");
                 }
                 self.report.restart_failed(
                     id,
@@ -1282,10 +1246,13 @@ impl Runner {
                     named.as_deref() == Some(short),
                 );
             }
-            Err(e) => {
-                self.report
-                    .restart_failed(id, token, format!("claude --bg: {e}"), true, true)
-            }
+            Err(e) => self.report.restart_failed(
+                id,
+                token,
+                Text::plain(format!("claude --bg: {e}")),
+                true,
+                true,
+            ),
         }
     }
 
@@ -1309,23 +1276,20 @@ impl Runner {
         match run_command(cmd).await {
             Ok((true, out, _)) => match short_id(&out) {
                 Some(short) => self.report.started(id, Some(short), None),
-                None => self.report.start_failed(
-                    id,
-                    "claude --bg didn't name the session it started".into(),
-                    None,
-                ),
+                None => self.report.start_failed(id, Text::bg_start_unnamed(), None),
             },
             Ok((false, out, err)) => {
                 let why = first_line(&err)
                     .or_else(|| first_line(&out))
-                    .unwrap_or_else(|| "claude --bg failed".into());
+                    .map(Text::plain)
+                    .unwrap_or_else(Text::bg_failed);
                 // A session it named before failing is stopped.
                 self.report
                     .start_failed(id, without_secret(why, secret), short_id(&out));
             }
             Err(e) => self
                 .report
-                .start_failed(id, format!("claude --bg: {e}"), None),
+                .start_failed(id, Text::plain(format!("claude --bg: {e}")), None),
         }
     }
 
@@ -1351,12 +1315,15 @@ impl Runner {
             Ok(c) => c,
             Err(e) => {
                 match wake {
-                    Some(w) => self
-                        .report
-                        .wake_failed(id, w, format!("codex exec resume: {e}")),
-                    None => self
-                        .report
-                        .start_failed(id, format!("codex exec: {e}"), None),
+                    Some(w) => self.report.wake_failed(
+                        id,
+                        w,
+                        Text::plain(format!("codex exec resume: {e}")),
+                    ),
+                    None => {
+                        self.report
+                            .start_failed(id, Text::plain(format!("codex exec: {e}")), None)
+                    }
                 }
                 return;
             }
@@ -1475,7 +1442,8 @@ impl Runner {
         let ok = status.as_ref().is_ok_and(|s| s.success());
         let reason = (!ok).then(|| {
             let why = last_line(&String::from_utf8_lossy(&tail))
-                .unwrap_or_else(|| "codex exec ended".into());
+                .map(Text::plain)
+                .unwrap_or_else(Text::exec_ended);
             without_secret(why, secret)
         });
         self.report.exec_exited(id, reason);
@@ -1486,7 +1454,7 @@ impl Runner {
 
 /// `claude stop <short id>`: it exits 0 for a session it stopped or that had stopped; another
 /// exit is tried again a few times. Returns why it didn't succeed.
-async fn claude_stop(bin: &Path, short: &str) -> Result<(), String> {
+async fn claude_stop(bin: &Path, short: &str) -> Result<(), Text> {
     for attempt in 1..=STOP_ATTEMPTS {
         let mut cmd = tokio::process::Command::new(bin);
         cmd.args(["stop", short]);
@@ -1495,14 +1463,15 @@ async fn claude_stop(bin: &Path, short: &str) -> Result<(), String> {
             Ok((false, out, err)) if attempt == STOP_ATTEMPTS => {
                 let why = last_line(&err)
                     .or_else(|| last_line(&out))
-                    .unwrap_or_else(|| "it failed".into());
-                return Err(format!("claude stop: {why}"));
+                    .map(Text::plain)
+                    .unwrap_or_else(Text::it_failed);
+                return Err(Text::claude_stop_failed(&why));
             }
             Ok((false, _, _)) => tokio::time::sleep(STOP_RETRY).await,
-            Err(e) => return Err(format!("claude stop: {e}")),
+            Err(e) => return Err(Text::claude_stop_failed(&Text::plain(e.to_string()))),
         }
     }
-    Err("claude stop: it failed".into())
+    Err(Text::claude_stop_failed(&Text::it_failed()))
 }
 
 /// A process as the system describes it: its start time, executable and process group.
@@ -1586,11 +1555,12 @@ async fn settled_identity(pid: i32) -> Option<ExecIdentity> {
 }
 
 /// `text` (an agent's error output) without the launch's secret, should it echo its prompt.
-fn without_secret(text: String, secret: &str) -> String {
-    if secret.is_empty() {
+/// A text of denrei's own has no secret in it.
+fn without_secret(text: Text, secret: &str) -> Text {
+    if secret.is_empty() || text.detail().is_some() {
         text
     } else {
-        text.replace(secret, "…")
+        Text::plain(text.english().replace(secret, "…"))
     }
 }
 
@@ -1614,33 +1584,29 @@ enum Check {
     /// launch's marker in its command line. `group`: it leads its process group.
     Ours { group: bool },
     /// It can't be told: not signalled.
-    Unknown(String),
+    Unknown(Text),
 }
 
 async fn check_leftover(l: &Leftover) -> Check {
     let Ok(pid) = i32::try_from(l.exec.pid) else {
-        return Check::Unknown("its process id isn't valid".into());
+        return Check::Unknown(Text::bad_pid());
     };
     if pid <= 1 {
-        return Check::Unknown("its process id isn't valid".into());
+        return Check::Unknown(Text::bad_pid());
     }
     match proc_info(pid) {
         // The start time names one process: another one with the pid means the exec
         // ended, and its group with it (a pid isn't reused while its group exists).
         Some(p) if p.start != l.exec.start => Check::Gone,
-        Some(p) if p.exe != l.exec.exe => {
-            Check::Unknown("its codex exec now runs another program".into())
-        }
+        Some(p) if p.exe != l.exec.exe => Check::Unknown(Text::exec_replaced()),
         Some(p) => match command_line(pid).await {
             Some(c) if c.contains(&format!("[denrei {}]", l.secret.0)) => Check::Ours {
                 group: p.pgid == pid,
             },
-            Some(_) => Check::Unknown("its codex exec couldn't be recognized".into()),
-            None => Check::Unknown("processes couldn't be listed".into()),
+            Some(_) => Check::Unknown(Text::exec_unrecognized()),
+            None => Check::Unknown(Text::no_process_list()),
         },
-        None if group_alive(pid) => {
-            Check::Unknown("what its codex exec started still runs without it".into())
-        }
+        None if group_alive(pid) => Check::Unknown(Text::exec_orphans()),
         None => Check::Gone,
     }
 }
@@ -1689,7 +1655,7 @@ fn signal_left(l: &Leftover, group: bool, sig: libc::c_int) -> Left {
 /// Terminates the `exec` processes `launches` left (with the groups they lead): `SIGTERM`,
 /// then `SIGKILL` after `STOP_GRACE`. Only a process verified as the launch's is signalled.
 /// Returns, per launch, whether it is gone, or why not.
-async fn kill_leftovers(launches: &[Leftover]) -> Vec<(String, Result<(), String>)> {
+async fn kill_leftovers(launches: &[Leftover]) -> Vec<(String, Result<(), Text>)> {
     let mut out = Vec::new();
     let mut ours = Vec::new();
     for l in launches {
@@ -1729,7 +1695,7 @@ async fn kill_leftovers(launches: &[Leftover]) -> Vec<(String, Result<(), String
             tokio::time::sleep(Duration::from_millis(500)).await;
             for (l, group) in ours.drain(..) {
                 let r = if left_of(l, group) != Left::Nothing {
-                    Err("its codex exec didn't end".to_owned())
+                    Err(Text::exec_still_running())
                 } else {
                     Ok(())
                 };
@@ -1960,10 +1926,15 @@ mod tests {
     fn reasons_leave_out_the_secret() {
         let secret = new_secret();
         let text = format!("claude: bad prompt {}", launch_prompt(&secret));
-        let out = without_secret(text, &secret);
-        assert!(!out.contains(&secret));
-        assert!(out.starts_with("claude: bad prompt"));
-        assert_eq!(without_secret("x".into(), ""), "x");
+        let out = without_secret(Text::plain(text), &secret);
+        assert!(!out.english().contains(&secret));
+        assert!(out.english().starts_with("claude: bad prompt"));
+        assert_eq!(without_secret(Text::plain("x"), ""), Text::plain("x"));
+        // denrei's own words are kept as they are.
+        assert_eq!(
+            without_secret(Text::bg_failed(), "failed"),
+            Text::bg_failed()
+        );
     }
 
     #[tokio::test]
@@ -2038,23 +2009,23 @@ mod tests {
             self.push(format!("started {short:?} {}", exec.is_some()));
         }
         fn exec_settled(&self, _: &str, _: ExecIdentity) {}
-        fn start_failed(&self, _: &str, reason: String, _: Option<String>) {
+        fn start_failed(&self, _: &str, reason: Text, _: Option<String>) {
             self.push(format!("start_failed {reason}"));
         }
-        fn exec_exited(&self, _: &str, reason: Option<String>) {
+        fn exec_exited(&self, _: &str, reason: Option<Text>) {
             self.push(format!("exec_exited {reason:?}"));
         }
         fn stopped(&self, _: &str) {
             self.push("stopped".into());
         }
         fn bind_timeout(&self, _: &str) {}
-        fn wake_failed(&self, _: &str, _: &str, reason: String) {
+        fn wake_failed(&self, _: &str, _: &str, reason: Text) {
             self.push(format!("wake_failed {reason}"));
         }
         fn wake_timeout(&self, _: &str, _: &str) -> Option<Duration> {
             None
         }
-        fn stop_failed(&self, _: &str, _: String) {}
+        fn stop_failed(&self, _: &str, _: Text) {}
         fn restart_wanted(&self, _: &str, _: &str) -> bool {
             true
         }
@@ -2064,7 +2035,7 @@ mod tests {
         fn restart_resumed(&self, _: &str, _: &str) {
             self.push("restart_resumed".into());
         }
-        fn restart_failed(&self, _: &str, _: &str, reason: String, stopped: bool, resumed: bool) {
+        fn restart_failed(&self, _: &str, _: &str, reason: Text, stopped: bool, resumed: bool) {
             self.push(format!("restart_failed {reason} {stopped} {resumed}"));
         }
         fn restart_timeout(&self, _: &str, _: &str) {}

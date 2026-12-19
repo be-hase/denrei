@@ -450,6 +450,7 @@ fn an_unbound_launch_fails_and_is_stopped() {
     let last = l.last().unwrap();
     assert_eq!(last.state, LaunchState::Failed);
     assert_eq!(last.reason.as_deref(), Some("not confirmed in time"));
+    assert_eq!(last.detail, Some(json!({"code": "not_confirmed"})));
     assert_eq!(
         e.take_launch_actions(),
         vec![Action::Stop {
@@ -469,7 +470,7 @@ fn an_unbound_launch_fails_and_is_stopped() {
     // The command failing reports its reason, and stops nothing it didn't start.
     let id = launch_id(&lab.start(&mut e, Agent::Claude, &lab.plain, "go"));
     e.take_launch_actions();
-    e.launch_start_failed(&id, "Workspace not trusted.".into(), None);
+    e.launch_start_failed(&id, Text::plain("Workspace not trusted."), None);
     assert!(e.take_launch_actions().is_empty());
     assert_eq!(
         launches(&drain(&mut events))
@@ -780,6 +781,38 @@ fn a_wake_that_doesnt_start_is_withdrawn() {
     ));
 }
 
+/// A failed launch's reason keeps its code, also read back after a restart.
+#[test]
+fn a_failed_launch_keeps_its_reason_code() {
+    let lab = Lab::new();
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("denrei.db");
+    let id = {
+        let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+        e.set_launch_locations(lab.locations());
+        let mut events = e.subscribe();
+        let id = launch_id(&lab.start(&mut e, Agent::Codex, &lab.plain, "x"));
+        e.launch_start_failed(&id, Text::command_not_found("codex"), None);
+        let l = launches(&drain(&mut events));
+        let last = l.last().unwrap();
+        assert_eq!(last.state, LaunchState::Failed);
+        assert_eq!(
+            last.reason.as_deref(),
+            Some("the codex command wasn't found")
+        );
+        assert_eq!(
+            last.detail,
+            Some(json!({"code": "command_not_found", "agent": "codex"}))
+        );
+        id
+    };
+    let e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+    assert_eq!(
+        e.launches[&id].rec.reason,
+        Some(Text::command_not_found("codex"))
+    );
+}
+
 #[test]
 fn launches_after_a_restart() {
     let lab = Lab::new();
@@ -830,7 +863,7 @@ fn launches_after_a_restart() {
     for id in [&starting_claude, &starting_codex] {
         assert_eq!(e.launches[id].rec.state, LaunchState::Failed);
         assert_eq!(
-            e.launches[id].rec.reason.as_deref(),
+            e.launches[id].rec.reason.as_ref().map(Text::english),
             Some("the denrei daemon restarted")
         );
     }
@@ -976,7 +1009,7 @@ fn codex_exec_ending_mid_turn_ends_the_turn_and_wakes() {
     ));
     e.take_launch_actions();
     // exec ends before its turn's Stop.
-    e.launch_exec_exited(&id, Some("killed".into()));
+    e.launch_exec_exited(&id, Some(Text::plain("killed")));
     assert_eq!(turn_of(&e, CSID), TurnState::Idle);
     let Action::Wake { wake, .. } = e.take_launch_actions().remove(0) else {
         panic!("expected a wake")
@@ -1135,7 +1168,7 @@ fn a_session_a_launch_let_go_works_after_rc_on() {
         "UserPromptSubmit",
         json!({"prompt": launch_prompt(&id)}),
     ));
-    e.launch_start_failed(&id, "boom".into(), None);
+    e.launch_start_failed(&id, Text::plain("boom"), None);
     assert!(!e.sessions[&osid].rec.rc);
     assert!(!e.sessions[&osid].provisional);
     assert!(!e.launches[&id].rec.stop_pending);
@@ -1463,7 +1496,7 @@ fn a_leftover_not_ended_is_tried_again_by_end() {
     let mut events = e.subscribe();
     e.take_launch_actions();
     // The cleanup couldn't end it: shown, as an exec was known to run.
-    e.launch_stop_failed(&id, "its codex exec didn't end".into());
+    e.launch_stop_failed(&id, Text::plain("its codex exec didn't end"));
     assert!(e.launches[&id].rec.stop_pending);
     let shown = |evs: &[EventBody]| {
         evs.iter().any(|b| {
@@ -1492,7 +1525,7 @@ fn a_leftover_not_ended_is_tried_again_by_end() {
     assert!(!again(&mut e));
     // It fails too: shown, and End tries again.
     drain(&mut events);
-    e.launch_stop_failed(&id, "processes couldn't be listed".into());
+    e.launch_stop_failed(&id, Text::plain("processes couldn't be listed"));
     assert!(shown(&drain(&mut events)));
     let r = e.command("phone", &end());
     assert_eq!(r.message.as_deref(), Some("stopping"));
@@ -1626,7 +1659,11 @@ fn a_failed_bg_that_named_its_session_stops_it() {
     let mut e = lab.engine(Config::default());
     let id = launch_id(&lab.start(&mut e, Agent::Claude, &lab.repo, "go"));
     e.take_launch_actions();
-    e.launch_start_failed(&id, "later step failed".into(), Some("b3372839".into()));
+    e.launch_start_failed(
+        &id,
+        Text::plain("later step failed"),
+        Some("b3372839".into()),
+    );
     assert_eq!(e.launches[&id].rec.state, LaunchState::Failed);
     assert!(e.launches[&id].rec.stop_pending);
     assert!(matches!(
@@ -1799,7 +1836,7 @@ fn an_ended_launch_still_to_stop_is_ended_again_by_its_session() {
     let mut e = Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
     assert!(e.launches[&id].rec.stop_pending);
     e.take_launch_actions();
-    e.launch_stop_failed(&id, "claude stop: it took too long".into());
+    e.launch_stop_failed(&id, Text::plain("claude stop: it took too long"));
     let end = cmd(CommandOp::SessionEnd {
         s: Some(LSID.into()),
         launch: None,
@@ -1867,11 +1904,11 @@ fn a_cleanup_that_failed_is_tried_again_by_the_next_instruction() {
         panic!("expected a wake after it")
     };
     // The cleanup fails, and with it the wake that waited for it.
-    e.launch_stop_failed(&id, "its codex exec didn't end".into());
+    e.launch_stop_failed(&id, Text::plain("its codex exec didn't end"));
     e.launch_wake_failed(
         &id,
         wake,
-        "the exec from before the restart couldn't be ended".into(),
+        Text::plain("the exec from before the restart couldn't be ended"),
     );
     // Still unsynced: the instruction is refused, and the cleanup tried again.
     let r = lab_send(&mut e, CSID, "go");
@@ -1956,7 +1993,7 @@ fn a_failed_cleanup_is_tried_again_while_its_turn_stops() {
         &e.take_launch_actions()[..],
         [Action::KillLeftovers { .. }, ..]
     ));
-    e.launch_stop_failed(&id, "its codex exec didn't end".into());
+    e.launch_stop_failed(&id, Text::plain("its codex exec didn't end"));
     // Re-synced, its turn being stopped: the instruction is queued, and the cleanup tried.
     let s = e.sessions.get_mut(CSID).unwrap();
     s.rec.turn = TurnState::Stopping;

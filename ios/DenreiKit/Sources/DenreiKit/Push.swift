@@ -343,7 +343,9 @@ public enum PushBudget {
             ])
         } else {
             aps = .object([
-                ("alert", .object([("title", .string("denrei")), ("body", .string("Your Mac answered"))])),
+                ("alert", .object([
+                    ("title", .string("denrei")), ("loc-key", .string("Your Mac answered")),
+                ])),
                 ("content-available", .int(1)),
                 ("mutable-content", .int(1)),
             ])

@@ -725,7 +725,7 @@ A `liveactivity` payload:
 | `stale` | Optional, not for `end`: Unix time the content goes stale |
 | `relevance` | Optional, not for `end`: an integer from 0 to 100, which iOS uses to order several activities |
 | `dismiss` | Optional, `end` only: Unix time the ended activity leaves the lock screen |
-| `alert` | `{"title", "body"}`: required for `start`, optional for `update`, not for `end` |
+| `alert` | `{"title", "body"}`: required for `start`, optional for `update`, not for `end`. Each is a text, or `{"loc-key", "loc-args"?}` (a key of the iOS app's catalog, 1 to 128 bytes, whose only formats are `%@`, or `%n$@` numbered from 1 without gaps, and one string for each, at most 8), which iOS words in the app's language |
 | `attributes-type`, `attributes` | `start` only, required: the activity type's name (an identifier of at most 64 characters) and its attributes (a JSON object) |
 | `input-push-token` | Optional, `start` only: `true` to have iOS hand the started activity's update token to the app |
 
@@ -748,7 +748,7 @@ Then it builds the APNs request itself, checks its size, and only then counts th
 | `background` | iOS app | `background` push, priority 5, `content-available: 1` and no other payload (refresh). The app has the Remote notifications background mode |
 | `liveactivity` | iOS app's Live Activity tokens | `liveactivity` push to the topic `<TOPIC_IOS>.push-type.liveactivity`, with the payload's priority. The `aps` dictionary has `timestamp`, `event`, `content-state`, `stale-date`, `relevance-score`, `dismissal-date`, `alert`, `attributes-type`, `attributes` and `input-push-token: 1` from the payload's fields, each only when given |
 
-Every alert the gateway builds has the title "denrei". The APNs payload carries `"denrei": {"v": 1, "f": from, "s": payload}` for `sealed` and `alert`. The exact payloads of each kind, including the fields ActivityKit requires (`timestamp`, `event`, `attributes-type` and the `alert` for `start`, and `input-push-token` where the app wants a token for a remotely started activity), are fixed in the gateway's tests.
+Every alert the gateway builds has the title "denrei". To the iOS app, its fixed text goes as `loc-key` in place of `body` (the same English, a key of the app's catalog), so that iOS shows it in the app's language; a key the catalog lacks is shown as it is, in English. The APNs payload carries `"denrei": {"v": 1, "f": from, "s": payload}` for `sealed` and `alert`. The exact payloads of each kind, including the fields ActivityKit requires (`timestamp`, `event`, `attributes-type` and the `alert` for `start`, and `input-push-token` where the app wants a token for a remotely started activity), are fixed in the gateway's tests.
 
 **Sizes.** The sender checks both budgets before sending: the final APNs payload must fit 4 KB, and the request body 8 KiB. The gateway builds the payload the same way for every request of a kind, so the sender can compute it. The gateway refuses larger ones with `413`. Messages that can't fit go over a channel instead ([05-protocol](05-protocol.md#signaling-messages)).
 

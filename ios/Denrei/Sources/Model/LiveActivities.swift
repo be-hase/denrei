@@ -691,3 +691,15 @@ final class LiveActivities {
         save()
     }
 }
+
+/// The texts pushes name by `loc-key` (docs/spec/04-transport.md#requests): iOS looks them up
+/// in this app's catalog, which keeps only what the code names, so they are named here.
+enum PushTexts {
+    /// The body of the Mac's push-to-start alert, for a session with a name and without.
+    static func start(label: String?) -> String {
+        if let label { String(localized: "\(label) needs you") } else { String(localized: "A session needs you") }
+    }
+
+    /// The gateway's fixed bodies: an alert and the Mac's answer to an internet attempt.
+    static let gateway = [String(localized: "New activity"), String(localized: "Your Mac answered")]
+}

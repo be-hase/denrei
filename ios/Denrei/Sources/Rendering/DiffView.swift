@@ -63,8 +63,9 @@ struct DiffView: View {
     @ScaledMetric(relativeTo: .caption) private var numberWidth: CGFloat = 34
     @ScaledMetric(relativeTo: .caption) private var signWidth: CGFloat = 10
 
-    init(_ diff: String) {
-        lines = UnifiedDiff.parse(MacText.diff(diff))
+    /// `detail`: what a diff that stands for one not shown says, by code.
+    init(_ diff: String, detail: JSONValue? = nil) {
+        lines = UnifiedDiff.parse(MacText.diff(diff, detail: detail))
     }
 
     var body: some View {

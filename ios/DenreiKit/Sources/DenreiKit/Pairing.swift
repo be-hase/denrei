@@ -589,9 +589,15 @@ public struct Pairing: Sendable {
     /// What a `paired` with `ok: false` says.
     static func refusal(_ response: PairResponse) -> ConnectionError {
         switch response.code {
-        case "cancelled": .pairingCancelled
-        case "expired": .pairingRefused(ConnectionError.Reason.expired)
-        default: .pairingRefused(response.message ?? ConnectionError.Reason.refused)
+        // Cancelled on this device, or else at the Mac.
+        case "cancelled":
+            if let message = response.message, message.code == "cancelled_on_device" {
+                .pairingRefused(message)
+            } else {
+                .pairingCancelled
+            }
+        case "expired": .pairingRefused(MacText(ConnectionError.Reason.expired))
+        default: .pairingRefused(response.message ?? MacText(ConnectionError.Reason.refused))
         }
     }
 }

@@ -565,11 +565,18 @@ fn an_instruction_whose_images_are_gone_is_rejected() {
         EventBody::PromptState {
             state: PromptState::Rejected,
             reason,
+            detail,
             ..
-        } => reason,
+        } => Some((reason, detail)),
         _ => None,
     });
-    assert_eq!(rejected.as_deref(), Some("attachment_gone"));
+    assert_eq!(
+        rejected,
+        Some((
+            Some("an image of it is no longer kept".into()),
+            Some(json!({"code": "attachment_gone"}))
+        ))
+    );
 }
 
 #[test]

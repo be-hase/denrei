@@ -17,7 +17,7 @@ public enum ConnectionError: Error, Equatable, Sendable, CustomStringConvertible
     /// The peer did something the protocol doesn't allow at this point.
     case unexpected(String)
     /// The daemon answered the pairing request with a refusal.
-    case pairingRefused(String)
+    case pairingRefused(MacText)
     /// The pairing was cancelled at the Mac (or its window closed) before both sides
     /// confirmed the words.
     case pairingCancelled
@@ -63,7 +63,7 @@ public enum ConnectionError: Error, Equatable, Sendable, CustomStringConvertible
             "the Mac didn't go on with the channel on the new connection, unauthenticated reason \(String(reflecting: why))"
         case .channel(let error): "channel: \(error)"
         case .unexpected(let what): "unexpected: \(what)"
-        case .pairingRefused(let why): "pairing failed: \(why)"
+        case .pairingRefused(let why): "pairing failed: \(why.english)"
         case .pairingCancelled: "pairing was cancelled at the Mac"
         case .unpaired(let enrollment): "the Mac removed this device (enrollment \(enrollment.map(String.init) ?? "unnamed"))"
         case .closed: "closed"

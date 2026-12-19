@@ -33,7 +33,8 @@ describe("APNs payloads", () => {
     const p = plan("ios", { kind: "sealed", urgent: true, from: FROM, payload: "c2VhbGVk" });
     expect([p.pushType, p.priority, p.topic]).toEqual(["alert", 10, "com.example.denrei"]);
     expect(p.json).toBe(
-      '{"aps":{"alert":{"title":"denrei","body":"Your Mac answered"},"content-available":1,"mutable-content":1},' +
+      '{"aps":{"alert":{"title":"denrei","loc-key":"Your Mac answered"},' +
+        '"content-available":1,"mutable-content":1},' +
         '"denrei":{"v":1,"f":"ykbjkeoztnf3kcbggijz4qhgjm","s":"c2VhbGVk"}}',
     );
   });
@@ -49,7 +50,7 @@ describe("APNs payloads", () => {
     }
   });
 
-  it("alert: a generic text with the given thread, level and priority, and no category", () => {
+  it("alert: a generic text, also as a key of the app's catalog, with the given thread, level and priority, and no category", () => {
     const p = plan("ios", {
       kind: "alert",
       from: FROM,
@@ -58,7 +59,7 @@ describe("APNs payloads", () => {
     });
     expect([p.pushType, p.priority, p.topic]).toEqual(["alert", 10, "com.example.denrei"]);
     expect(p.json).toBe(
-      '{"aps":{"alert":{"title":"denrei","body":"New activity"},"mutable-content":1,' +
+      '{"aps":{"alert":{"title":"denrei","loc-key":"New activity"},"mutable-content":1,' +
         '"thread-id":"abcdefghijklmnopqrstuvwxyz","interruption-level":"time-sensitive"},' +
         '"denrei":{"v":1,"f":"ykbjkeoztnf3kcbggijz4qhgjm","s":"c2VhbGVk"}}',
     );
@@ -88,7 +89,7 @@ describe("APNs payloads", () => {
         "content-state": { state: "needs-you", since: 880 },
         "attributes-type": "SessionAttributes",
         attributes: { label: "Session 1", ref: "cmVm" },
-        alert: { title: "denrei", body: "Session 1 needs you" },
+        alert: { title: "Claude", body: { "loc-key": "%@ needs you", "loc-args": ["Session 1"] } },
         stale: 2000,
         priority: 10,
         "input-push-token": true,
@@ -102,7 +103,7 @@ describe("APNs payloads", () => {
     expect(p.json).toBe(
       '{"aps":{"timestamp":900,"event":"start","content-state":{"state":"needs-you","since":880},' +
         '"stale-date":2000,"attributes-type":"SessionAttributes","attributes":{"label":"Session 1","ref":"cmVm"},' +
-        '"alert":{"title":"denrei","body":"Session 1 needs you"},"input-push-token":1}}',
+        '"alert":{"title":"Claude","body":{"loc-key":"%@ needs you","loc-args":["Session 1"]}},"input-push-token":1}}',
     );
   });
 
@@ -160,6 +161,34 @@ describe("live activity payload validation", () => {
     expect(la({ ...base, event: "update", attributes: {} })).toThrow(Refusal);
     expect(la({ ...base, event: "update", "input-push-token": true })).toThrow(Refusal);
     expect(la({ ...base, event: "end", alert: { title: "t", body: "b" } })).toThrow(Refusal);
+  });
+
+  it("takes an alert text as a text or as a key of the app's catalog with its arguments", () => {
+    const start = { ...base, event: "start", "attributes-type": "A", attributes: {} };
+    const alert = (body: unknown) => la({ ...start, alert: { title: "t", body } });
+    expect(alert({ "loc-key": "k" })).not.toThrow();
+    expect(alert({ "loc-key": "%@ k", "loc-args": ["a"] })).not.toThrow();
+    expect(alert({ "loc-key": "" })).toThrow(Refusal);
+    expect(alert({ "loc-key": "k".repeat(129) })).toThrow(Refusal);
+    expect(alert({ "loc-key": "k", "loc-args": [1] })).toThrow(Refusal);
+    expect(alert({ "loc-key": "k", "loc-args": Array(9).fill("a") })).toThrow(Refusal);
+    expect(alert({ "loc-key": "k", other: 1 })).toThrow(Refusal);
+    expect(alert({ "loc-args": ["a"] })).toThrow(Refusal);
+    // One argument for each the key takes, in a format iOS reads only from them.
+    expect(alert({ "loc-key": "%@ needs you" })).toThrow(Refusal);
+    expect(alert({ "loc-key": "%@ needs you", "loc-args": ["a", "b"] })).toThrow(Refusal);
+    expect(alert({ "loc-key": "k", "loc-args": ["a"] })).toThrow(Refusal);
+    expect(alert({ "loc-key": "%2$@ then %1$@", "loc-args": ["a", "b"] })).not.toThrow();
+    expect(alert({ "loc-key": "%2$@ alone", "loc-args": ["a"] })).toThrow(Refusal);
+    expect(alert({ "loc-key": "%2$@ alone", "loc-args": ["a", "b"] })).toThrow(Refusal);
+    expect(alert({ "loc-key": "%1$@, %1$@", "loc-args": ["a"] })).not.toThrow();
+    expect(alert({ "loc-key": "k", "loc-args": null })).toThrow(Refusal);
+    expect(alert({ "loc-key": "100%% %@", "loc-args": ["a"] })).not.toThrow();
+    expect(alert({ "loc-key": "%d items", "loc-args": ["1"] })).toThrow(Refusal);
+    expect(alert({ "loc-key": "%@ and %1$@", "loc-args": ["a"] })).toThrow(Refusal);
+    expect(alert({ "loc-key": "50% off" })).toThrow(Refusal);
+    expect(alert(["k"])).toThrow(Refusal);
+    expect(alert(1)).toThrow(Refusal);
   });
 
   it("takes a stale date before the end and a dismissal date at the end", () => {

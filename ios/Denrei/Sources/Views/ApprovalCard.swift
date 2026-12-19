@@ -110,7 +110,7 @@ struct ApprovalCard: View {
                             DiffIncomplete()
                         }
                         if let diff = approval.diff {
-                            DiffView(diff)
+                            DiffView(diff, detail: approval.diffDetail)
                         }
                         if showsInputByDefault || showInput {
                             Text(approval.input.json)

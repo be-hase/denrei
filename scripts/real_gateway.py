@@ -73,11 +73,11 @@ def expected_aps(app, r):
         if app == "mac":
             return "alert", 10, {"aps": {"alert": {"title": TITLE, "body": "A device is connecting"},
                                          "content-available": 1}, "denrei": denrei}
-        return "alert", 10, {"aps": {"alert": {"title": TITLE, "body": "Your Mac answered"},
+        return "alert", 10, {"aps": {"alert": {"title": TITLE, "loc-key": "Your Mac answered"},
                                      "content-available": 1, "mutable-content": 1}, "denrei": denrei}
     if kind == "alert":
         a = r["alert"]
-        return "alert", a["priority"], {"aps": {"alert": {"title": TITLE, "body": "New activity"},
+        return "alert", a["priority"], {"aps": {"alert": {"title": TITLE, "loc-key": "New activity"},
                                                 "mutable-content": 1, "thread-id": a["thread"],
                                                 "interruption-level": a["level"]}, "denrei": denrei}
     if kind == "background":

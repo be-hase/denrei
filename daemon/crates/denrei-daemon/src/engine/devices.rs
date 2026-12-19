@@ -2,6 +2,7 @@
 //! (docs/spec/06-security.md#local-listener-pairing-and-the-gateway).
 
 use anyhow::{Context, bail};
+use denrei_proto::Text;
 use denrei_proto::ids::{b64, unb64};
 use rand_core::{OsRng, RngCore};
 
@@ -20,8 +21,6 @@ fn next_discovery_epoch(prev: u64) -> u64 {
     prev.saturating_add(1).max(now_ms().max(0) as u64)
 }
 const LOCAL_PORT: &str = "local_port";
-/// Why a revoked device's queued instructions and starting launches were dropped.
-const REVOKED: &str = "the device that sent it was revoked";
 /// A pairing whose answer isn't written yet: the device record and the one it replaced.
 pub(super) const PENDING_ENROLLMENT: &str = "pending_enrollment";
 
@@ -40,7 +39,7 @@ pub enum Revoker {
 pub fn check_device_name(name: &str) -> anyhow::Result<String> {
     let name = name.trim();
     if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
-        bail!("a device name has 1 to 64 characters and no control characters");
+        bail!(Text::bad_device_name());
     }
     Ok(name.to_owned())
 }
@@ -105,7 +104,7 @@ impl Engine {
 
     /// Adds (or re-adds) a device. Returns the record it replaced, for `undo_add_device`.
     pub fn add_device(&mut self, mut rec: DeviceRec) -> anyhow::Result<Option<DeviceRec>> {
-        anyhow::ensure!(!self.stopped, "the denrei daemon is stopping");
+        anyhow::ensure!(!self.stopped, Text::daemon_stopping());
         rec.name = check_device_name(&rec.name)?;
         rec.model.retain(|c| !c.is_control());
         if self
@@ -113,7 +112,7 @@ impl Engine {
             .iter()
             .any(|d| d.name == rec.name && d.id != rec.id && d.revoked_at.is_none())
         {
-            bail!("a device named {:?} is already paired", rec.name);
+            bail!(Text::name_taken(&rec.name));
         }
         let previous = self.devices()?.into_iter().find(|d| d.id == rec.id);
         self.store.put_device(&rec)?;
@@ -341,7 +340,7 @@ impl Engine {
     /// device, with the address it needs, taken before the push state goes.
     pub(crate) fn revoke_as(&mut self, mut d: DeviceRec, by: Revoker) -> anyhow::Result<DeviceRec> {
         // After shutdown another daemon may own the database.
-        anyhow::ensure!(!self.stopped, "the denrei daemon is stopping");
+        anyhow::ensure!(!self.stopped, Text::daemon_stopping());
         anyhow::ensure!(
             !self.store_failed,
             "cannot revoke the device: the database failed"
@@ -362,8 +361,8 @@ impl Engine {
         // its launches still starting, and the first prompt of one bound but not yet
         // confirmed. Sessions it launched are the user's now. Its sealed results go with its
         // push state. All of it is stored with the revocation, in one transaction.
-        self.discard_queued_from(&d.id, REVOKED);
-        self.cancel_launches_of(&d.id, REVOKED);
+        self.discard_queued_from(&d.id, Text::sender_revoked());
+        self.cancel_launches_of(&d.id, Text::sender_revoked());
         self.ops.push(StoreOp::RevokeDevice {
             device: Box::new(d.clone()),
             meta: vec![
@@ -460,7 +459,7 @@ impl Engine {
     }
 
     pub fn rename_device(&mut self, which: &str, name: &str) -> anyhow::Result<()> {
-        anyhow::ensure!(!self.stopped, "the denrei daemon is stopping");
+        anyhow::ensure!(!self.stopped, Text::daemon_stopping());
         let name = check_device_name(name)?;
         let name = name.as_str();
         let mut d = self.find_device(which)?;
@@ -469,7 +468,7 @@ impl Engine {
             .iter()
             .any(|o| o.name == name && o.id != d.id && o.revoked_at.is_none())
         {
-            bail!("a device named {name:?} is already paired");
+            bail!(Text::name_taken(name));
         }
         d.name = name.to_owned();
         Ok(self.store.put_device(&d)?)

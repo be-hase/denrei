@@ -847,7 +847,7 @@ final class HostConnection: Identifiable {
                     if code != "launch.stopped", recent, !dismissedNotices.contains(e.seq),
                        !hostNotices.contains(where: { $0.id == e.seq }) {
                         hostNotices.append(HostNotice(
-                            id: e.seq, level: level, text: MacText.notice(code: code, text: text), launch: launch))
+                            id: e.seq, level: level, text: text.userText, launch: launch))
                     }
                 default:
                     break
@@ -906,7 +906,7 @@ final class HostConnection: Identifiable {
                 endedSeen(id)
                 launches[id]?.state = launch.state == .starting ? .failed : .ended
                 if launch.state == .starting {
-                    launches[id]?.reason = String(localized: "It ended while this device wasn't connected.")
+                    launches[id]?.reason = MacText(String(localized: "It ended while this device wasn't connected."))
                     if unseenHere(id), let failed = launches[id] {
                         unseenFailureRecords[id] = UnseenFailure(failed, inferred: true)
                     }
@@ -1240,7 +1240,7 @@ final class HostConnection: Identifiable {
         } else if resent, !replaying, !welcomedLaunches.contains(launch.id) {
             inferred.insert(launch.id)
             launch.state = .ended
-            launch.reason = String(localized: "It isn't running on the Mac any more.")
+            launch.reason = MacText(String(localized: "It isn't running on the Mac any more."))
         }
         launches[launch.id] = launch
     }
@@ -1412,15 +1412,15 @@ final class HostConnection: Identifiable {
 
     struct CommandFailed: Error, CustomStringConvertible, LocalizedError {
         var code: String?
-        var message: String?
+        var message: MacText?
         /// What the refusal says besides (`bad_offset`'s `received`).
         var data: JSONValue? = nil
         /// For the log.
-        var description: String { message ?? code ?? "refused" }
+        var description: String { message?.english ?? code ?? "refused" }
         /// What the user is told: by the code, with the Mac's own words when they add something.
         var errorDescription: String? {
             guard let known else {
-                return message.map { String(localized: "The Mac refused: \(MacText.userText($0))") }
+                return message.map { String(localized: "The Mac refused: \($0.userText)") }
                     ?? code.map { String(localized: "The Mac refused (\($0)).") } ?? String(localized: "The Mac refused.")
             }
             return detail.map { known + "\n(" + $0 + ")" } ?? known
@@ -1428,30 +1428,25 @@ final class HostConnection: Identifiable {
 
         /// The Mac's words, unless they say what the code says already.
         var detail: String? {
-            guard let message, !message.isEmpty else { return nil }
-            if let code, Self.stock[code]?.contains(message) == true { return nil }
-            return MacText.userText(message)
+            guard let message, !message.english.isEmpty else { return nil }
+            if let code, let said = message.code, Self.stock[code]?.contains(said) == true { return nil }
+            return message.userText
         }
 
-        /// What the Mac writes beside each code that says no more than `known` does.
+        /// The texts (by their codes) the Mac gives with each code that say no more than
+        /// `known` does.
         private static let stock: [String: Set<String>] = [
-            "no_session": ["unknown session", "unknown launch"],
-            "rc_off": ["this session is not connected (rc is off)"],
-            "unsynced": ["checking session state, try again in a moment"],
-            "stale": ["this command was sent too long ago"],
-            "old_epoch": [
-                "the session was reconnected after this command was sent",
-                "the session was reconnected after the message you answered",
-            ],
-            "newer_turn": ["a newer turn started at the PC after the message you answered"],
-            "old_turn": ["the turn this stop was meant for has ended"],
-            "stopped": ["the turn was stopped from this device after this was sent"],
-            "not_latest": ["a newer approval request exists"],
-            "closed": ["this request is no longer open"],
-            "handed_back": [
-                "this request can now only be answered at the PC", "the wait for this request ended; answer it at the PC",
-                "the request is no longer waiting; answer it at the PC",
-            ],
+            "no_session": ["unknown_session", "unknown_launch"],
+            "rc_off": ["session_rc_off"],
+            "unsynced": ["unsynced"],
+            "stale": ["stale"],
+            "old_epoch": ["reconnected_since_sent", "reconnected_since_answered"],
+            "newer_turn": ["newer_turn"],
+            "old_turn": ["old_turn"],
+            "stopped": ["stopped_since_sent"],
+            "not_latest": ["newer_approval"],
+            "closed": ["request_closed"],
+            "handed_back": ["answer_at_pc", "wait_ended", "request_gone"],
         ]
 
         private var known: String? {

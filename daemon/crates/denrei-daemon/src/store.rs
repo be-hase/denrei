@@ -30,6 +30,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0017_signal_ids.sql"),
     include_str!("../migrations/0018_unpair_notices.sql"),
     include_str!("../migrations/0019_launch_settings.sql"),
+    include_str!("../migrations/0020_launch_reason_detail.sql"),
 ];
 
 /// The last diffs of a session's tools; its terms are those of the index `events_diffs`.
@@ -275,7 +276,7 @@ pub struct LaunchRec {
     pub prompt: String,
     pub sent_at: i64,
     pub state: denrei_proto::LaunchState,
-    pub reason: Option<String>,
+    pub reason: Option<denrei_proto::Text>,
     pub short_id: Option<String>,
     pub session_id: Option<String>,
     /// Codex: the running `exec`, by pid, start time and executable (all set, or none).
@@ -436,10 +437,11 @@ impl Store {
                         "INSERT INTO launches (id, device_id, device_name, command_id, agent, path, cwd, worktree,
                            prompt, sent_at, state, reason, short_id, session_id, exec_pid, created_at, updated_at,
                            stop_pending, secret, exec_start, exec_path, attachments, model, effort, mode,
-                           restarting, settings_pending, prev_model, prev_effort, prev_mode)
+                           restarting, settings_pending, prev_model, prev_effort, prev_mode, reason_detail)
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-                           ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30)
+                           ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31)
                          ON CONFLICT (id) DO UPDATE SET state = excluded.state, reason = excluded.reason,
+                           reason_detail = excluded.reason_detail,
                            short_id = excluded.short_id, session_id = excluded.session_id,
                            exec_pid = excluded.exec_pid, updated_at = excluded.updated_at,
                            stop_pending = excluded.stop_pending, prompt = excluded.prompt,
@@ -460,7 +462,7 @@ impl Store {
                             l.prompt,
                             l.sent_at,
                             l.state.as_str(),
-                            l.reason,
+                            l.reason.as_ref().map(|r| r.english()),
                             l.short_id,
                             l.session_id,
                             l.exec_pid,
@@ -478,7 +480,11 @@ impl Store {
                             l.settings_pending,
                             l.prev_settings.model,
                             l.prev_settings.effort,
-                            l.prev_settings.mode
+                            l.prev_settings.mode,
+                            l.reason
+                                .as_ref()
+                                .and_then(|r| r.detail())
+                                .map(serde_json::Value::to_string)
                         ],
                     )?;
                 }
@@ -648,7 +654,7 @@ impl Store {
             "SELECT id, device_id, device_name, command_id, agent, path, cwd, worktree, prompt, sent_at,
                     state, reason, short_id, session_id, exec_pid, created_at, updated_at, stop_pending,
                     secret, exec_start, exec_path, attachments, model, effort, mode, restarting,
-                    settings_pending, prev_model, prev_effort, prev_mode
+                    settings_pending, prev_model, prev_effort, prev_mode, reason_detail
              FROM launches ORDER BY created_at",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -667,7 +673,14 @@ impl Store {
                 sent_at: r.get(9)?,
                 state: denrei_proto::LaunchState::parse(&state)
                     .unwrap_or(denrei_proto::LaunchState::Failed),
-                reason: r.get(11)?,
+                reason: r.get::<_, Option<String>>(11)?.map(|english| {
+                    let detail = r
+                        .get::<_, Option<String>>(30)
+                        .ok()
+                        .flatten()
+                        .and_then(|d| serde_json::from_str(&d).ok());
+                    denrei_proto::Text::from_parts(english, detail)
+                }),
                 short_id: r.get(12)?,
                 session_id: r.get(13)?,
                 exec_pid: r.get(14)?,
@@ -1975,12 +1988,12 @@ mod tests {
             s: "claude:1".into(),
             seq: 1,
             at: 3,
-            body: EventBody::Notice {
-                launch: None,
-                level: NoticeLevel::Info,
-                code: "x".into(),
-                text: "hi".into(),
-            },
+            body: EventBody::notice(
+                NoticeLevel::Info,
+                "x",
+                denrei_proto::Text::plain("hi"),
+                None,
+            ),
         };
         store
             .apply(&[

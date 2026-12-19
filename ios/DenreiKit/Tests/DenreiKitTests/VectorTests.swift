@@ -390,6 +390,40 @@ import Testing
         #expect(stateCommand == commandID && promptState == .delivered && reason == nil && position == nil)
     }
 
+    /// What the Mac writes for the user comes with its code, read into a `MacText`.
+    @Test func textsCarryTheirCodes() throws {
+        guard case .result(let queued) = try ServerMessage(json: message("result_queued"))
+        else { Issue.record("result_queued isn't a result"); return }
+        #expect(queued.ok && queued.message?.code == "queued_behind")
+        #expect(queued.message?.userText == "queued; will be delivered when the current turn ends (2 in queue)")
+        guard case .result(let refused) = try ServerMessage(json: message("result_refused"))
+        else { Issue.record("result_refused isn't a result"); return }
+        #expect(!refused.ok && refused.code == "queue_full" && refused.message?.code == "queue_full")
+        guard case .event(let discarded) = try ServerMessage(json: message("prompt_discarded")),
+              case let .promptState(_, state, reason?, _) = discarded.body
+        else { Issue.record("prompt_discarded isn't a prompt.state event with a reason"); return }
+        #expect(state == .discarded && reason.code == "rc_turned_off")
+        #expect(reason.userText == "rc was turned off (ended from iPhone)")
+        guard case .event(let disconnected) = try ServerMessage(json: message("session_disconnected")),
+              case let .sessionDisconnected(by, why) = disconnected.body
+        else { Issue.record("session_disconnected isn't a session.disconnected event"); return }
+        #expect(by == .device && why.code == "ended_from" && why.english == "ended from iPhone")
+        guard case .event(let notice) = try ServerMessage(json: message("notice_settings_failed")),
+              case let .notice(_, code, text, launch) = notice.body
+        else { Issue.record("notice_settings_failed isn't a notice"); return }
+        #expect(code == "launch.settings_failed" && launch == "k3v7q2xa" && text.code == "claude_settings_stopped")
+        #expect(text.userText == text.english)
+        guard case .event(let failed) = try ServerMessage(json: message("launch_failed")),
+              case .launchUpdated(let launch) = failed.body
+        else { Issue.record("launch_failed isn't a launch.updated event"); return }
+        #expect(launch.state == .failed && launch.reason?.code == "command_not_found")
+        guard case .event(let approval) = try ServerMessage(json: message("approval_diff_unavailable")),
+              case .approvalRequested(let request) = approval.body
+        else { Issue.record("approval_diff_unavailable isn't an approval.requested event"); return }
+        #expect(request.diffPartial && request.diffDetail != nil)
+        #expect(MacText.diff(try #require(request.diff), detail: request.diffDetail) == "/Users/u/src/my-repo/.env: (diff not available)")
+    }
+
     @Test func launchSettingsInEvents() throws {
         let set = LaunchSettings(model: "opus", effort: "high", mode: "plan")
         guard case .event(let updated) = try ServerMessage(json: message("launch_updated")),

@@ -253,7 +253,7 @@ struct SessionsView: View {
             do {
                 // A stop with nothing to stop, or one already under way, says so.
                 let result = try await host.send(op)
-                if let message = result.message { info = MacText.userText(message) }
+                if let message = result.message { info = message.userText }
                 then()
             } catch {
                 self.error = LaunchRefusal.Kind(op).map { LaunchRefusal.text(error, for: $0) } ?? error.userText

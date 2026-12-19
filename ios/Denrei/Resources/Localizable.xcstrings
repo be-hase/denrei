@@ -81,6 +81,16 @@
         }
       }
     },
+    "%@ needs you" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@が対応待ちです"
+          }
+        }
+      }
+    },
     "%@ removed this device. To use it from here again, pair it again." : {
       "localizations" : {
         "ja" : {
@@ -419,6 +429,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "ペアリングのリンクが開かれました。このデバイスを、このリンクを表示しているMacとペアリングしますか？"
+          }
+        }
+      }
+    },
+    "A session needs you" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "セッションが対応待ちです"
           }
         }
       }
@@ -2384,6 +2404,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "新規セッション"
+          }
+        }
+      }
+    },
+    "New activity" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新しいアクティビティがあります"
           }
         }
       }
@@ -4649,6 +4679,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "このデバイスからは再接続できません。再接続するには、Macのセッションで/denrei:onを実行してください。"
+          }
+        }
+      }
+    },
+    "Your Mac answered" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macが応答しました"
           }
         }
       }

@@ -495,10 +495,16 @@ fn agent_name(a: Agent) -> &'static str {
 }
 
 /// The payload of a push-to-start: `content` (in `needs_you`) with the attributes.
+/// The push-to-start alert's body, for a session with a name (`%@`) and without.
+const START_NAMED: &str = "%@ needs you";
+const START_UNNAMED: &str = "A session needs you";
+
 pub(crate) fn start_payload(content: &Content, host_id: &str, reference: &str, now: u64) -> Value {
+    // A key of the iOS app's catalog, so that iOS shows it in the app's language; each key is
+    // its English text.
     let body = match &content.label {
-        Some(label) => format!("{label} needs you"),
-        None => "A session needs you".to_owned(),
+        Some(label) => json!({"loc-key": START_NAMED, "loc-args": [label]}),
+        None => json!({"loc-key": START_UNNAMED}),
     };
     json!({
         "event": "start",

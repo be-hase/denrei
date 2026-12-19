@@ -10,6 +10,9 @@ pub mod local;
 pub mod push;
 pub mod rtc;
 pub mod sealed;
+pub mod text;
+
+pub use text::Text;
 
 use std::collections::BTreeMap;
 
@@ -366,6 +369,9 @@ pub struct LaunchInfo {
     pub session: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// What `reason` says, by code (`text::Text`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attach_hint: Option<String>,
     /// The `command_id` of the `launch.start` that asked for it.
@@ -416,7 +422,13 @@ pub enum EventBody {
         last_reply: Option<String>,
     },
     #[serde(rename = "session.disconnected")]
-    SessionDisconnected { by: Origin, reason: String },
+    SessionDisconnected {
+        by: Origin,
+        reason: String,
+        /// What `reason` says, by code (`text::Text`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<Value>,
+    },
     #[serde(rename = "message.user")]
     MessageUser {
         origin: Origin,
@@ -446,6 +458,9 @@ pub enum EventBody {
         input: Value,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         diff: Option<String>,
+        /// As `approval.requested`'s.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        diff_detail: Option<Value>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         subagent: bool,
     },
@@ -472,6 +487,10 @@ pub enum EventBody {
         /// tool changes isn't all shown.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         diff_partial: bool,
+        /// When `diff` only stands for one not shown: what it says, as a text's detail
+        /// (`diff_too_large`, `diff_unread` or `diff_unavailable`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        diff_detail: Option<Value>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         command: Option<String>,
         /// The directory the agent runs the tool in, when the hook says.
@@ -514,6 +533,9 @@ pub enum EventBody {
         state: PromptState,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
+        /// What `reason` says, by code (`text::Text`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<Value>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         position: Option<usize>,
     },
@@ -525,6 +547,9 @@ pub enum EventBody {
         /// The launch it is about (`launch.*` notices).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         launch: Option<String>,
+        /// What `text` says, by code (`text::Text`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<Value>,
     },
     /// Host-wide: a launch changed state.
     #[serde(rename = "launch.updated")]
@@ -538,6 +563,41 @@ pub enum EventBody {
 }
 
 impl EventBody {
+    /// A `prompt.state` event.
+    pub fn prompt_state(
+        command_id: impl Into<String>,
+        state: PromptState,
+        reason: Option<Text>,
+        position: Option<usize>,
+    ) -> Self {
+        let (reason, detail) = split(reason);
+        Self::PromptState {
+            command_id: command_id.into(),
+            state,
+            reason,
+            detail,
+            position,
+        }
+    }
+
+    /// A `notice` event.
+    pub fn notice(level: NoticeLevel, code: &str, text: Text, launch: Option<String>) -> Self {
+        let (text, detail) = text.into_parts();
+        Self::Notice {
+            level,
+            code: code.to_owned(),
+            text,
+            launch,
+            detail,
+        }
+    }
+
+    /// A `session.disconnected` event.
+    pub fn disconnected(by: Origin, reason: Text) -> Self {
+        let (reason, detail) = reason.into_parts();
+        Self::SessionDisconnected { by, reason, detail }
+    }
+
     /// The `kind` the event is sent with.
     pub fn kind(&self) -> String {
         serde_json::to_value(self)
@@ -766,31 +826,58 @@ pub struct CommandResult {
     pub code: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// What `message` says, by code (`text::Text`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data: Option<Value>,
 }
 
+/// A text's English and its detail, as two fields.
+fn split(text: Option<Text>) -> (Option<String>, Option<Value>) {
+    match text.map(Text::into_parts) {
+        Some((english, detail)) => (Some(english), detail),
+        None => (None, None),
+    }
+}
+
 impl CommandResult {
-    pub fn ok(command_id: &str, message: impl Into<Option<String>>) -> Self {
+    pub fn ok(command_id: &str, message: Option<Text>) -> Self {
+        let (message, detail) = split(message);
         Self {
             id: None,
             command_id: command_id.to_owned(),
             ok: true,
             code: None,
-            message: message.into(),
+            message,
+            detail,
             data: None,
         }
     }
 
-    pub fn err(command_id: &str, code: &str, message: impl Into<String>) -> Self {
+    pub fn err(command_id: &str, code: &str, message: Text) -> Self {
+        let (message, detail) = split(Some(message));
         Self {
             id: None,
             command_id: command_id.to_owned(),
             ok: false,
             code: Some(code.to_owned()),
-            message: Some(message.into()),
+            message,
+            detail,
             data: None,
         }
+    }
+
+    /// Replaces `message`, with its detail.
+    pub fn set_message(&mut self, message: Text) {
+        (self.message, self.detail) = split(Some(message));
+    }
+
+    /// `message` with its detail.
+    pub fn text(&self) -> Option<Text> {
+        self.message
+            .as_ref()
+            .map(|m| Text::from_parts(m.clone(), self.detail.clone()))
     }
 }
 

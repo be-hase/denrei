@@ -5,6 +5,7 @@ use sha2::Digest;
 use similar::TextDiff;
 
 use crate::util::{tail, truncate_chars};
+use denrei_proto::Text;
 
 const MAX_DIFF_BYTES: usize = 256 * 1024;
 
@@ -256,7 +257,7 @@ fn diff_of(
     // A file that wasn't read (too large, not text, unreadable, or not known to be
     // absent): what the edit changes in it can't be shown.
     if current.is_none() && !absent {
-        return Some(format!("{path}: changes a file {TOO_LARGE}"));
+        return Some(Text::diff_unread(path).into_parts().0);
     }
     let (old, new) = match tool {
         "Write" => {
@@ -355,7 +356,7 @@ pub fn unified(path: &str, old: &str, new: &str) -> String {
             similar::ChangeTag::Equal => {}
         }
     }
-    format!("{path}: +{add} -{del} {TOO_LARGE}")
+    Text::diff_too_large(path, add, del).into_parts().0
 }
 
 const TOO_LARGE: &str = "(diff too large to show)";
@@ -363,7 +364,7 @@ const UNAVAILABLE: &str = "(diff not available)";
 
 /// What stands for the diff of an edit to `path` that couldn't be computed.
 pub fn unavailable(path: &str) -> String {
-    format!("{path}: {UNAVAILABLE}")
+    Text::diff_unavailable(path).into_parts().0
 }
 
 /// Whether a diff only stands for one not shown (too large, or not available). Ends with

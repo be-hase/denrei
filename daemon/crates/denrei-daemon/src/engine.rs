@@ -8,6 +8,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
+use denrei_proto::Text;
+use denrei_proto::text::{AtPc, UnsafeMode};
 use denrei_proto::{
     Agent, ApprovalResolution, Command, CommandOp, CommandResult, Decision, Event, EventBody,
     Hello, HostInfo, NoticeLevel, Origin, PromptState, SessionStatus, SessionSummary, Surface,
@@ -163,8 +165,8 @@ pub type SandboxReading = (String, codex::Sandbox);
 
 /// Why a Codex session may not be controlled remotely.
 enum Unsafe {
-    /// It runs without a sandbox: why, in words for a notice.
-    Unsandboxed(String),
+    /// It runs without a sandbox: why.
+    Unsandboxed(UnsafeMode),
     /// Its sandbox can't be verified.
     Unverified,
 }
@@ -585,17 +587,86 @@ fn block(reason: impl Into<String>) -> Option<Value> {
     Some(json!({"decision": "block", "reason": reason.into()}))
 }
 
+/// `t` masked: its English and every value of its detail. When masking changed the English,
+/// the detail goes: a pattern may match across the wording and a value, which masking the
+/// value alone wouldn't hide.
+fn mask_text(redactor: &crate::redact::Redactor, t: &Text) -> Text {
+    let english = redactor.text(t.english());
+    let detail = t.detail().filter(|_| english == t.english()).map(|d| {
+        let mut d = d.clone();
+        redactor.value(&mut d);
+        d
+    });
+    Text::from_parts(english, detail)
+}
+
+/// The detail of a diff that is one of the daemon's own markers for one not shown; never of
+/// Codex's patch, which is the agent's text. A marker on more than one line (a path with a
+/// newline) has none, and is shown as it is.
+fn diff_detail(tool: &str, diff: Option<&str>) -> Option<Value> {
+    if tool == "apply_patch" {
+        return None;
+    }
+    Text::diff_summary(diff?)?.into_parts().1
+}
+
+/// Drops from `masked` each detail whose text masking changed, as `mask_text` does.
+fn drop_masked_details(before: &EventBody, masked: &mut EventBody) {
+    use EventBody as E;
+    let detail = match (before, masked) {
+        (
+            E::PromptState { reason: a, .. },
+            E::PromptState {
+                reason: b, detail, ..
+            },
+        )
+        | (
+            E::LaunchUpdated(denrei_proto::LaunchInfo { reason: a, .. }),
+            E::LaunchUpdated(denrei_proto::LaunchInfo {
+                reason: b, detail, ..
+            }),
+        ) if a != b => detail,
+        (
+            E::SessionDisconnected { reason: a, .. },
+            E::SessionDisconnected {
+                reason: b, detail, ..
+            },
+        )
+        | (
+            E::Notice { text: a, .. },
+            E::Notice {
+                text: b, detail, ..
+            },
+        ) if a != b => detail,
+        (
+            E::ApprovalRequested { diff: a, .. },
+            E::ApprovalRequested {
+                diff: b,
+                diff_detail,
+                ..
+            },
+        )
+        | (
+            E::ToolStarted { diff: a, .. },
+            E::ToolStarted {
+                diff: b,
+                diff_detail,
+                ..
+            },
+        ) if a != b => diff_detail,
+        _ => return,
+    };
+    *detail = None;
+}
+
 /// The result for a `command_id` another device or client already used.
 fn in_use(command_id: &str) -> CommandResult {
     CommandResult::err(
         command_id,
         "bad_request",
-        "this command_id was already used by another device",
+        Text::plain("this command_id was already used by another device"),
     )
 }
-
-/// The reason of a queued instruction rejected because an image of it is no longer kept.
-const ATTACHMENT_GONE: &str = "attachment_gone";
 
 /// How large an instruction and its previews may be together in a `message.user`, below
 /// the 256 KiB of an application message.
@@ -988,12 +1059,12 @@ impl Engine {
             if self.sessions.contains_key(&p.session_id) {
                 self.emit(
                     &p.session_id,
-                    EventBody::PromptState {
-                        command_id: p.command_id.clone(),
-                        state: PromptState::Discarded,
-                        reason: Some("the denrei daemon restarted".into()),
-                        position: None,
-                    },
+                    EventBody::prompt_state(
+                        p.command_id.clone(),
+                        PromptState::Discarded,
+                        Some(Text::daemon_restarted()),
+                        None,
+                    ),
                 );
             }
         }
@@ -1063,6 +1134,7 @@ impl Engine {
         });
         match masked {
             Some(mut m) => {
+                drop_masked_details(&ev.body, &mut m);
                 if let EventBody::ApprovalRequested {
                     input,
                     session_rules,
@@ -1088,16 +1160,21 @@ impl Engine {
             }
             None => {
                 // A custom pattern changed the event's structure: withhold it.
-                ev.body = EventBody::Notice {
-                    launch: None,
-                    level: NoticeLevel::Warn,
-                    code: "event.withheld".into(),
-                    text: "An event was withheld because masking changed its structure.".into(),
-                };
+                ev.body = EventBody::notice(
+                    NoticeLevel::Warn,
+                    "event.withheld",
+                    Text::event_withheld(),
+                    None,
+                );
             }
         }
         self.ops.push(StoreOp::Event(ev.clone()));
         self.pending_events.push(ev);
+    }
+
+    /// A text masked: its English and every value of its detail.
+    fn masked_text(&self, t: &Text) -> Text {
+        mask_text(&self.redactor, t)
     }
 
     /// Masks, then shortens: a cut must never hide the start of a secret from the masker.
@@ -1249,14 +1326,12 @@ impl Engine {
             }));
             self.emit(
                 sid,
-                EventBody::PromptState {
-                    command_id: p.command_id,
-                    state: PromptState::Discarded,
-                    reason: Some(
-                        "a newer turn started at the PC after the message you answered".into(),
-                    ),
-                    position: None,
-                },
+                EventBody::prompt_state(
+                    p.command_id,
+                    PromptState::Discarded,
+                    Some(Text::newer_turn()),
+                    None,
+                ),
             );
         }
     }
@@ -1325,12 +1400,12 @@ impl Engine {
         self.dirty.insert(sid.to_owned());
         self.emit(
             sid,
-            EventBody::PromptState {
-                command_id: cmd,
-                state: PromptState::Unknown,
-                reason: Some("this instruction may not have arrived; resend it if needed".into()),
-                position: None,
-            },
+            EventBody::prompt_state(
+                cmd,
+                PromptState::Unknown,
+                Some(Text::may_not_have_arrived()),
+                None,
+            ),
         );
     }
 
@@ -1342,7 +1417,7 @@ impl Engine {
         }
     }
 
-    fn discard_queue(&mut self, sid: &str, reason: &str) {
+    fn discard_queue(&mut self, sid: &str, reason: Text) {
         let Some(s) = self.sessions.get_mut(sid) else {
             return;
         };
@@ -1362,12 +1437,12 @@ impl Engine {
             }));
             self.emit(
                 sid,
-                EventBody::PromptState {
-                    command_id: p.command_id,
-                    state: PromptState::Discarded,
-                    reason: Some(reason.to_owned()),
-                    position: None,
-                },
+                EventBody::prompt_state(
+                    p.command_id,
+                    PromptState::Discarded,
+                    Some(reason.clone()),
+                    None,
+                ),
             );
         }
     }
@@ -1471,6 +1546,7 @@ impl Engine {
                 .diff
                 .as_deref()
                 .is_some_and(|d| crate::diff::is_summary(d) || self.redactor.text(d) != d),
+            diff_detail: diff_detail(&a.tool, a.diff.as_deref()),
             command: a.command.clone(),
             cwd: a.cwd.clone(),
             options,
@@ -1502,7 +1578,7 @@ impl Engine {
         self.refresh_turn(sid);
     }
 
-    fn rc_off(&mut self, sid: &str, by: Origin, reason: &str) {
+    fn rc_off(&mut self, sid: &str, by: Origin, reason: Text) {
         let Some(s) = self.sessions.get_mut(sid) else {
             return;
         };
@@ -1512,16 +1588,10 @@ impl Engine {
         s.rec.rc = false;
         self.dirty.insert(sid.to_owned());
         self.launch_rc_off(sid);
-        self.discard_queue(sid, &format!("rc was turned off ({reason})"));
+        self.discard_queue(sid, Text::rc_turned_off(&reason));
         self.release_waiter(sid);
         self.hand_back_approvals(sid);
-        self.emit(
-            sid,
-            EventBody::SessionDisconnected {
-                by,
-                reason: reason.to_owned(),
-            },
-        );
+        self.emit(sid, EventBody::disconnected(by, reason));
         // A stop that is still to be confirmed, or deferred behind a PC approval, stays.
         if let Some(s) = self.sessions.get(sid)
             && s.rec.turn != TurnState::Stopping
@@ -1918,8 +1988,8 @@ impl Engine {
     fn check_unsafe(&mut self, sid: &str, input: &Value) -> bool {
         if self.rc_is_on(sid) && self.is_unsafe(input) {
             let what = match self.sessions[sid].rec.agent {
-                Agent::Claude => "switched to bypassPermissions",
-                Agent::Codex => "switched to never asking for approval",
+                Agent::Claude => UnsafeMode::SwitchedToBypass,
+                Agent::Codex => UnsafeMode::SwitchedToNeverAsk,
             };
             self.turn_off_unsafe(sid, what);
             return true;
@@ -1927,17 +1997,17 @@ impl Engine {
         false
     }
 
-    fn turn_off_unsafe(&mut self, sid: &str, what: &str) {
+    fn turn_off_unsafe(&mut self, sid: &str, what: UnsafeMode) {
         self.emit(
             sid,
-            EventBody::Notice {
-                launch: None,
-                level: NoticeLevel::Warn,
-                code: "session.unsafe_mode".into(),
-                text: format!("The session {what}, so rc was turned off."),
-            },
+            EventBody::notice(
+                NoticeLevel::Warn,
+                "session.unsafe_mode",
+                Text::unsafe_mode_off(what),
+                None,
+            ),
         );
-        self.rc_off(sid, Origin::Pc, "unsafe permission mode");
+        self.rc_off(sid, Origin::Pc, Text::unsafe_mode());
     }
 
     /// Codex: the rollout to read the sandbox from before acting for a session that is rc
@@ -2087,7 +2157,7 @@ impl Engine {
         match reading.filter(|(p, _)| p == path).map(|(_, sb)| sb) {
             None => unverified("the rollout wasn't read"),
             Some(codex::Sandbox::Unknown(why)) => unverified(why),
-            Some(codex::Sandbox::Unsafe(why)) => Err(Unsafe::Unsandboxed(why.clone())),
+            Some(codex::Sandbox::Unsafe(why)) => Err(Unsafe::Unsandboxed(*why)),
             Some(codex::Sandbox::Safe) => Ok(()),
         }
     }
@@ -2106,11 +2176,11 @@ impl Engine {
         match verdict {
             Ok(()) => false,
             Err(Unsafe::Unsandboxed(why)) => {
-                self.turn_off_unsafe(sid, &why);
+                self.turn_off_unsafe(sid, why);
                 true
             }
             Err(Unsafe::Unverified) => {
-                self.turn_off_unsafe(sid, "can no longer be verified to run in a sandbox");
+                self.turn_off_unsafe(sid, UnsafeMode::Unverifiable);
                 true
             }
         }
@@ -2600,8 +2670,9 @@ impl Engine {
             Ok(()) => {}
             Err(Unsafe::Unsandboxed(why)) => {
                 return block(format!(
-                    "denrei: not turned on. This session {why}, so it can't be controlled remotely. \
-                     Set attach.allow_unsafe_modes = true to allow it."
+                    "denrei: not turned on. This session {}, so it can't be controlled remotely. \
+                     Set attach.allow_unsafe_modes = true to allow it.",
+                    why.english()
                 ));
             }
             Err(Unsafe::Unverified) => {
@@ -2698,7 +2769,7 @@ impl Engine {
         // rc on again: the previous turn is over, and so is the previous epoch's queue.
         self.report_unknown_delivery(sid);
         self.release_waiter(sid);
-        self.discard_queue(sid, "the session was reconnected");
+        self.discard_queue(sid, Text::reconnected());
         self.close_approvals(sid, ApprovalResolution::Expired);
         let s = self.sessions.get_mut(sid).expect("inserted");
         let was_on = s.rec.rc;
@@ -2757,7 +2828,7 @@ impl Engine {
         if !self.rc_is_on(sid) {
             return block("denrei: this session is not connected.");
         }
-        self.rc_off(sid, Origin::Pc, "turned off at the PC");
+        self.rc_off(sid, Origin::Pc, Text::turned_off_at_pc());
         block("denrei: off. This session is no longer connected to your devices.")
     }
 
@@ -2838,6 +2909,7 @@ impl Engine {
                 tool_use_id,
                 summary,
                 input: shown,
+                diff_detail: diff_detail(&name, diff.as_deref()),
                 name,
                 diff,
                 subagent: agent_id.is_some(),
@@ -3019,22 +3091,19 @@ impl Engine {
                 base: None,
             });
             let why = if crowded {
-                "too many requests waiting on devices"
+                AtPc::TooManyWaiting
             } else {
-                "too large to show on a device"
+                AtPc::TooLarge
             };
-            let text = self.clip(
-                &format!("Approval needed at the PC ({why}): {summary}"),
-                500,
-            );
+            let summary = self.clip(&summary, 400);
             self.emit(
                 sid,
-                EventBody::Notice {
-                    launch: None,
-                    level: NoticeLevel::Warn,
-                    code: "approval.at_pc".into(),
-                    text,
-                },
+                EventBody::notice(
+                    NoticeLevel::Warn,
+                    "approval.at_pc",
+                    Text::approval_at_pc(why, &summary),
+                    None,
+                ),
             );
             return HookReply::Done(None);
         }
@@ -3279,12 +3348,7 @@ impl Engine {
         if was_stopping {
             self.emit(
                 sid,
-                EventBody::Notice {
-                    launch: None,
-                    level: NoticeLevel::Info,
-                    code: "turn.stopped".into(),
-                    text: "Stopped.".into(),
-                },
+                EventBody::notice(NoticeLevel::Info, "turn.stopped", Text::stopped(), None),
             );
         }
         self.set_turn(sid, TurnState::Idle, None);
@@ -3358,12 +3422,12 @@ impl Engine {
             }));
             self.emit(
                 sid,
-                EventBody::PromptState {
-                    command_id: p.command_id,
-                    state: PromptState::Rejected,
-                    reason: Some(ATTACHMENT_GONE.into()),
-                    position: None,
-                },
+                EventBody::prompt_state(
+                    p.command_id,
+                    PromptState::Rejected,
+                    Some(Text::attachment_gone()),
+                    None,
+                ),
             );
             self.positions_changed(sid);
             return self.take_for_delivery(sid);
@@ -3465,12 +3529,7 @@ impl Engine {
         }));
         self.emit(
             sid,
-            EventBody::PromptState {
-                command_id: p.command_id.clone(),
-                state,
-                reason: None,
-                position: None,
-            },
+            EventBody::prompt_state(p.command_id.clone(), state, None, None),
         );
         let mut attachments = self.show_attachments(&p.attachments);
         // The event must fit in a message: a long instruction keeps its images' ids but not
@@ -3546,12 +3605,7 @@ impl Engine {
         if delivered {
             self.emit(
                 sid,
-                EventBody::PromptState {
-                    command_id: p.command_id,
-                    state: PromptState::Delivered,
-                    reason: None,
-                    position: None,
-                },
+                EventBody::prompt_state(p.command_id, PromptState::Delivered, None, None),
             );
         } else {
             self.hook_discarded = event == "Stop";
@@ -3561,16 +3615,12 @@ impl Engine {
             }));
             self.emit(
                 sid,
-                EventBody::PromptState {
-                    command_id: p.command_id,
-                    state: PromptState::Discarded,
-                    reason: Some(
-                        "Codex ended the turn without going on with it (another hook may have \
-                         stopped it); send it again if needed"
-                            .into(),
-                    ),
-                    position: None,
-                },
+                EventBody::prompt_state(
+                    p.command_id,
+                    PromptState::Discarded,
+                    Some(Text::not_continued()),
+                    None,
+                ),
             );
         }
     }
@@ -3605,7 +3655,7 @@ impl Engine {
     /// device was revoked (docs/spec/06-security.md#revocation). One being handed to a
     /// `Stop` hook isn't delivered: the hook's take of it no longer matches, and the hook
     /// ends with nothing (as when a stop discards the queue).
-    pub(super) fn discard_queued_from(&mut self, owner: &str, reason: &str) {
+    pub(super) fn discard_queued_from(&mut self, owner: &str, reason: Text) {
         let ids: Vec<String> = self.sessions.keys().cloned().collect();
         for sid in ids {
             let s = self.sessions.get_mut(&sid).expect("listed");
@@ -3633,12 +3683,12 @@ impl Engine {
                 }));
                 self.emit(
                     &sid,
-                    EventBody::PromptState {
-                        command_id: p.command_id,
-                        state: PromptState::Discarded,
-                        reason: Some(reason.to_owned()),
-                        position: None,
-                    },
+                    EventBody::prompt_state(
+                        p.command_id,
+                        PromptState::Discarded,
+                        Some(reason.clone()),
+                        None,
+                    ),
                 );
             }
             self.positions_changed(&sid);
@@ -3658,12 +3708,7 @@ impl Engine {
         for (command_id, position) in updates {
             self.emit(
                 sid,
-                EventBody::PromptState {
-                    command_id,
-                    state: PromptState::Queued,
-                    reason: None,
-                    position: Some(position),
-                },
+                EventBody::prompt_state(command_id, PromptState::Queued, None, Some(position)),
             );
         }
     }
@@ -3721,12 +3766,7 @@ impl Engine {
         if was_stopping {
             self.emit(
                 sid,
-                EventBody::Notice {
-                    launch: None,
-                    level: NoticeLevel::Info,
-                    code: "turn.stopped".into(),
-                    text: "Stopped.".into(),
-                },
+                EventBody::notice(NoticeLevel::Info, "turn.stopped", Text::stopped(), None),
             );
         }
         self.set_turn(sid, TurnState::Idle, None);
@@ -3756,10 +3796,9 @@ impl Engine {
         let text = self.clip(message, 2000);
         self.emit(
             sid,
-            EventBody::Notice {
-                launch: None,
-                level: NoticeLevel::Info,
-                code: format!(
+            EventBody::notice(
+                NoticeLevel::Info,
+                &format!(
                     "agent.{}",
                     if kind.is_empty() {
                         "notification"
@@ -3767,8 +3806,9 @@ impl Engine {
                         kind
                     }
                 ),
-                text,
-            },
+                Text::plain(text),
+                None,
+            ),
         );
     }
 
@@ -3783,7 +3823,7 @@ impl Engine {
         self.launch_rc_off(sid);
         self.report_unknown_delivery(sid);
         self.release_waiter(sid);
-        self.discard_queue(sid, "the session ended");
+        self.discard_queue(sid, Text::session_ended());
         self.close_approvals(sid, ApprovalResolution::Expired);
         let s = self.sessions.get_mut(sid).expect("checked");
         s.inflight.clear();
@@ -3795,10 +3835,7 @@ impl Engine {
         if was_on {
             self.emit(
                 sid,
-                EventBody::SessionDisconnected {
-                    by: Origin::Pc,
-                    reason: "the session ended".into(),
-                },
+                EventBody::disconnected(Origin::Pc, Text::session_ended()),
             );
         }
         self.set_turn(sid, TurnState::Idle, None);
@@ -3957,11 +3994,7 @@ impl Engine {
         refusal: Option<CommandResult>,
     ) -> CommandResult {
         let storage_error = |cmd: &Command| {
-            let mut r = CommandResult::err(
-                &cmd.command_id,
-                "storage",
-                "the denrei daemon can't write its database",
-            );
+            let mut r = CommandResult::err(&cmd.command_id, "storage", Text::db_unwritable());
             r.id = cmd.id.clone();
             r
         };
@@ -4051,24 +4084,21 @@ impl Engine {
     /// Common acceptance rules for commands that act on a running session.
     #[allow(clippy::result_large_err)]
     fn check_live(&self, sid: &str, sent_at: i64) -> Result<(), CommandResult> {
-        let err = |code: &str, msg: &str| Err(CommandResult::err("", code, msg));
+        let err = |code: &str, msg: Text| Err(CommandResult::err("", code, msg));
         let Some(s) = self.sessions.get(sid) else {
-            return err("no_session", "unknown session");
+            return err("no_session", Text::unknown_session());
         };
         if s.rec.status != SessionStatus::Active || !s.rec.rc {
-            return err("rc_off", "this session is not connected (rc is off)");
+            return err("rc_off", Text::session_rc_off());
         }
         if !s.rec.synced || s.provisional {
-            return err("unsynced", "checking session state, try again in a moment");
+            return err("unsynced", Text::unsynced());
         }
         if self.sent_too_long_ago(sent_at) {
-            return err("stale", "this command was sent too long ago");
+            return err("stale", Text::stale());
         }
         if self.on_daemon_clock(sent_at) < s.rec.rc_epoch_at {
-            return err(
-                "old_epoch",
-                "the session was reconnected after this command was sent",
-            );
+            return err("old_epoch", Text::reconnected_since_sent());
         }
         Ok(())
     }
@@ -4099,9 +4129,11 @@ impl Engine {
             | CommandOp::AttachEnd { .. }
             | CommandOp::AttachDiscard { .. }
             | CommandOp::AttachGet { .. }
-            | CommandOp::VocabGet { .. } => {
-                CommandResult::err(id, "not_allowed", "this command is for channels only")
-            }
+            | CommandOp::VocabGet { .. } => CommandResult::err(
+                id,
+                "not_allowed",
+                Text::plain("this command is for channels only"),
+            ),
             CommandOp::PromptSend {
                 s: sid,
                 text,
@@ -4112,8 +4144,7 @@ impl Engine {
                 if let Err(mut r) = self.check_live(sid, cmd.sent_at) {
                     // A launched Codex session not re-synced (its wake failed): wake it again.
                     if r.code.as_deref() == Some("unsynced") && self.maybe_wake(sid, true) {
-                        r.message =
-                            Some("resuming the Codex session; try again in a moment".into());
+                        r.set_message(Text::waking());
                     }
                     self.reject_prompt(sid, id, &r);
                     return r;
@@ -4125,25 +4156,23 @@ impl Engine {
                     (Some(e), Some(_)) if *e != s.rec.rc_epoch => Err(CommandResult::err(
                         id,
                         "old_epoch",
-                        "the session was reconnected after the message you answered",
+                        Text::reconnected_since_answered(),
                     )),
                     (Some(_), Some(seq)) if *seq > s.rec.last_seq || *seq < 1 => {
                         Err(CommandResult::err(
                             id,
                             "bad_request",
-                            "after_seq names no event of this session",
+                            Text::plain("after_seq names no event of this session"),
                         ))
                     }
-                    (Some(_), Some(seq)) if s.pc_turn_seq > *seq => Err(CommandResult::err(
-                        id,
-                        "newer_turn",
-                        "a newer turn started at the PC after the message you answered",
-                    )),
+                    (Some(_), Some(seq)) if s.pc_turn_seq > *seq => {
+                        Err(CommandResult::err(id, "newer_turn", Text::newer_turn()))
+                    }
                     (Some(_), Some(_)) => Ok(()),
                     _ => Err(CommandResult::err(
                         id,
                         "bad_request",
-                        "epoch and after_seq go together",
+                        Text::plain("epoch and after_seq go together"),
                     )),
                 };
                 if let Err(r) = bound {
@@ -4157,16 +4186,12 @@ impl Engine {
                     v.iter()
                         .any(|(at, taken)| cmd.sent_at < *at && received - taken <= window)
                 }) {
-                    let r = CommandResult::err(
-                        id,
-                        "stopped",
-                        "the turn was stopped from this device after this was sent",
-                    );
+                    let r = CommandResult::err(id, "stopped", Text::stopped_since_sent());
                     self.reject_prompt(sid, id, &r);
                     return r;
                 }
                 if text.trim().is_empty() && attachments.is_empty() {
-                    return CommandResult::err(id, "empty", "the instruction is empty");
+                    return CommandResult::err(id, "empty", Text::empty_instruction());
                 }
                 if let Err(r) = self.check_attachments(id, &owner, attachments, Some(sid)) {
                     self.reject_prompt(sid, id, &r);
@@ -4181,12 +4206,9 @@ impl Engine {
                         id,
                         "queue_full",
                         if woken {
-                            format!(
-                                "{waiting} instructions are already waiting; resuming the Codex \
-                                 session to deliver them"
-                            )
+                            Text::queue_full_waking(waiting)
                         } else {
-                            format!("{waiting} instructions are already waiting")
+                            Text::queue_full(waiting)
                         },
                     );
                     self.reject_prompt(sid, id, &r);
@@ -4218,12 +4240,7 @@ impl Engine {
                 self.ops.push(StoreOp::Prompt(p));
                 self.emit(
                     sid,
-                    EventBody::PromptState {
-                        command_id: id.clone(),
-                        state: PromptState::Queued,
-                        reason: None,
-                        position: Some(position),
-                    },
+                    EventBody::prompt_state(id.clone(), PromptState::Queued, None, Some(position)),
                 );
                 let woken = !waiting
                     && if busy {
@@ -4233,17 +4250,15 @@ impl Engine {
                         self.maybe_wake(sid, false)
                     };
                 let message = if self.restarting(sid) {
-                    "queued; it will be delivered once the session has restarted".to_owned()
+                    Text::queued_restarting()
                 } else if waiting {
-                    "delivering".to_owned()
+                    Text::delivering()
                 } else if woken {
-                    "queued; resuming the Codex session to deliver it".to_owned()
+                    Text::queued_waking()
                 } else if busy {
-                    format!(
-                        "queued; will be delivered when the current turn ends ({position} in queue)"
-                    )
+                    Text::queued_behind(position)
                 } else {
-                    "queued, but the agent is not waiting for remote instructions; it will be delivered when its next turn ends".to_owned()
+                    Text::queued_not_waiting()
                 };
                 let mut r = CommandResult::ok(id, Some(message));
                 r.data = Some(json!({"state": "queued", "position": position}));
@@ -4276,15 +4291,11 @@ impl Engine {
                 if let Some(g) = generation
                     && self.sessions[sid].rec.turn_gen != *g
                 {
-                    return CommandResult::err(
-                        id,
-                        "old_turn",
-                        "the turn this stop was meant for has ended",
-                    );
+                    return CommandResult::err(id, "old_turn", Text::old_turn());
                 }
                 // A stop for a turn that has since ended leaves the queue to the next one.
                 if generation.is_some() && self.sessions[sid].rec.turn == TurnState::Idle {
-                    return CommandResult::ok(id, Some("nothing is running".to_owned()));
+                    return CommandResult::ok(id, Some(Text::nothing_running()));
                 }
                 let owner = Self::owner_of(device, device_id);
                 self.note_stop(sid, &owner, cmd.sent_at);
@@ -4292,25 +4303,17 @@ impl Engine {
             }
             CommandOp::SessionRcOff { s: sid } => {
                 if !self.rc_is_on(sid) {
-                    return CommandResult::err(
-                        id,
-                        "rc_off",
-                        "this session is not connected (rc is off)",
-                    );
+                    return CommandResult::err(id, "rc_off", Text::session_rc_off());
                 }
                 if self.on_daemon_clock(cmd.sent_at) < self.sessions[sid].rec.rc_epoch_at {
-                    return CommandResult::err(
-                        id,
-                        "old_epoch",
-                        "the session was reconnected after this command was sent",
-                    );
+                    return CommandResult::err(id, "old_epoch", Text::reconnected_since_sent());
                 }
-                self.rc_off(sid, Origin::Device, "turned off from a device");
-                CommandResult::ok(id, Some("rc off".to_owned()))
+                self.rc_off(sid, Origin::Device, Text::turned_off_from_device());
+                CommandResult::ok(id, Some(Text::rc_off()))
             }
             CommandOp::SessionRename { s: sid, label } => {
                 let Some(s) = self.sessions.get_mut(sid) else {
-                    return CommandResult::err(id, "no_session", "unknown session");
+                    return CommandResult::err(id, "no_session", Text::unknown_session());
                 };
                 let label = label.trim();
                 s.rec.label = (!label.is_empty()).then(|| truncate_chars(label, 64));
@@ -4322,7 +4325,7 @@ impl Engine {
                     return CommandResult::err(
                         id,
                         "not_paired",
-                        "only paired devices have push addresses",
+                        Text::plain("only paired devices have push addresses"),
                     );
                 };
                 let acks =
@@ -4339,12 +4342,12 @@ impl Engine {
                     return CommandResult::err(
                         id,
                         "not_paired",
-                        "only paired devices have push addresses",
+                        Text::plain("only paired devices have push addresses"),
                     );
                 };
                 match self.host_address_acked(device_id, slot, *generation) {
                     Ok(()) => CommandResult::ok(id, None),
-                    Err(e) => CommandResult::err(id, "bad_request", format!("{e:#}")),
+                    Err(e) => CommandResult::err(id, "bad_request", Text::plain(format!("{e:#}"))),
                 }
             }
             CommandOp::PushPrefs { prefs } => {
@@ -4352,7 +4355,7 @@ impl Engine {
                     return CommandResult::err(
                         id,
                         "not_paired",
-                        "only paired devices have notification preferences",
+                        Text::plain("only paired devices have notification preferences"),
                     );
                 };
                 match self.set_push_prefs(device_id, prefs) {
@@ -4361,7 +4364,7 @@ impl Engine {
                         r.data = Some(json!({"prefs": p}));
                         r
                     }
-                    Err(e) => CommandResult::err(id, "bad_request", e),
+                    Err(e) => CommandResult::err(id, "bad_request", Text::plain(e)),
                 }
             }
             CommandOp::LiveActivityToken {
@@ -4374,7 +4377,7 @@ impl Engine {
                     return CommandResult::err(
                         id,
                         "not_paired",
-                        "only paired devices have Live Activities",
+                        Text::plain("only paired devices have Live Activities"),
                     );
                 };
                 self.live_token(
@@ -4392,15 +4395,17 @@ impl Engine {
                     return CommandResult::err(
                         id,
                         "not_paired",
-                        "only paired devices have Live Activities",
+                        Text::plain("only paired devices have Live Activities"),
                     );
                 };
                 self.live_end(id, device_id, activity)
             }
             // Handled by the channel it is about (control.rs).
-            CommandOp::AppState { .. } => {
-                CommandResult::err(id, "not_allowed", "app.state is sent on a channel")
-            }
+            CommandOp::AppState { .. } => CommandResult::err(
+                id,
+                "not_allowed",
+                Text::plain("app.state is sent on a channel"),
+            ),
         }
     }
 
@@ -4443,12 +4448,12 @@ impl Engine {
         if self.sessions.contains_key(sid) {
             self.emit(
                 sid,
-                EventBody::PromptState {
-                    command_id: command_id.to_owned(),
-                    state: PromptState::Rejected,
-                    reason: r.message.clone(),
-                    position: None,
-                },
+                EventBody::prompt_state(
+                    command_id.to_owned(),
+                    PromptState::Rejected,
+                    r.text(),
+                    None,
+                ),
             );
         }
     }
@@ -4466,44 +4471,28 @@ impl Engine {
     ) -> CommandResult {
         let s = self.sessions.get_mut(sid).expect("checked");
         if n != s.rec.approval_seq {
-            return CommandResult::err(id, "not_latest", "a newer approval request exists");
+            return CommandResult::err(id, "not_latest", Text::newer_approval());
         }
         let agent = s.rec.agent;
         let Some(pos) = s.approvals.iter().position(|a| a.n == Some(n)) else {
-            return CommandResult::err(id, "closed", "this request is no longer open");
+            return CommandResult::err(id, "closed", Text::request_closed());
         };
         if !s.approvals[pos].device_open {
-            return CommandResult::err(
-                id,
-                "handed_back",
-                "this request can now only be answered at the PC",
-            );
+            return CommandResult::err(id, "handed_back", Text::answer_at_pc());
         }
         // Bound to the exact input the device showed.
         if let Some(d) = digest
             && s.approvals[pos].digest.as_deref() != Some(d)
         {
-            return CommandResult::err(
-                id,
-                "changed",
-                "this request isn't the one you answered; look at it again",
-            );
+            return CommandResult::err(id, "changed", Text::not_the_request());
         }
         if now_ms() >= s.approvals[pos].wait_until {
             self.hand_back_approvals(sid);
-            return CommandResult::err(
-                id,
-                "handed_back",
-                "the wait for this request ended; answer it at the PC",
-            );
+            return CommandResult::err(id, "handed_back", Text::wait_ended());
         }
         // Checked again right before an allow: the request may have waited for days.
         if decision != Decision::Deny && self.drop_unsafe_codex(sid) {
-            return CommandResult::err(
-                id,
-                "handed_back",
-                "the session now runs without a sandbox, so rc was turned off; answer it at the PC",
-            );
+            return CommandResult::err(id, "handed_back", Text::unsandboxed_now());
         }
         // An allow of a file edit holds only for the files as they were shown: the diff of
         // one changed since is not what the user saw. Checked outside the lock right before
@@ -4518,25 +4507,17 @@ impl Engine {
             let holds = match checked {
                 Some(c) if c.sid == sid && c.n == n && c.base == base => c.holds,
                 _ => {
-                    return CommandResult::err(
-                        id,
-                        "changed",
-                        "this request isn't the one you answered; look at it again",
-                    );
+                    return CommandResult::err(id, "changed", Text::not_the_request());
                 }
             };
             if !holds {
                 self.hand_back_approvals(sid);
-                return CommandResult::err(
-                    id,
-                    "changed",
-                    "the file changed since this request was shown; answer it at the PC",
-                );
+                return CommandResult::err(id, "changed", Text::file_changed());
             }
         }
         let s = self.sessions.get_mut(sid).expect("checked");
         let Some(pos) = s.approvals.iter().position(|a| a.n == Some(n)) else {
-            return CommandResult::err(id, "closed", "this request is no longer open");
+            return CommandResult::err(id, "closed", Text::request_closed());
         };
         let mut a = s.approvals.remove(pos);
         let mut message = None;
@@ -4549,10 +4530,7 @@ impl Engine {
                     updated_permissions: Some(updated),
                 },
                 _ => {
-                    message = Some(
-                        "no session-wide rule is available for this request; allowed once"
-                            .to_owned(),
-                    );
+                    message = Some(Text::allowed_once().to_owned());
                     PermOutcome::Allow {
                         updated_permissions: None,
                     }
@@ -4580,11 +4558,7 @@ impl Engine {
             let s = self.sessions.get_mut(sid).expect("checked");
             s.approvals.insert(pos.min(s.approvals.len()), a);
             self.hand_back_approvals(sid);
-            return CommandResult::err(
-                id,
-                "handed_back",
-                "the request is no longer waiting; answer it at the PC",
-            );
+            return CommandResult::err(id, "handed_back", Text::request_gone());
         }
         a.device_open = false;
         let status = if decision == Decision::Deny {
@@ -4635,22 +4609,22 @@ impl Engine {
     fn stop_turn(&mut self, device: &str, sid: &str, id: &str) -> CommandResult {
         // A stop already asked for (deferred behind a PC approval): as while stopping.
         if self.sessions[sid].rec.stop_requested {
-            return CommandResult::ok(id, Some("already stopping".to_owned()));
+            return CommandResult::ok(id, Some(Text::already_stopping()));
         }
         match self.sessions[sid].rec.turn {
             TurnState::Idle => {
                 // A stop from the app with nothing running still clears the queue (a sealed
                 // stop for a turn that has ended returned before this).
-                self.discard_queue(sid, "the turn was stopped");
-                return CommandResult::ok(id, Some("nothing is running".to_owned()));
+                self.discard_queue(sid, Text::turn_stopped());
+                return CommandResult::ok(id, Some(Text::nothing_running()));
             }
             // Queued after the first stop: for the turn after it.
             TurnState::Stopping => {
-                return CommandResult::ok(id, Some("already stopping".to_owned()));
+                return CommandResult::ok(id, Some(Text::already_stopping()));
             }
             TurnState::Running | TurnState::AwaitingApproval => {}
         }
-        self.discard_queue(sid, "the turn was stopped");
+        self.discard_queue(sid, Text::turn_stopped());
         let s = self.sessions.get_mut(sid).expect("checked");
         // Requests still answerable from devices are denied with the stop message.
         let mut resolved = Vec::new();
@@ -4696,16 +4670,10 @@ impl Engine {
             let s = self.sessions.get_mut(sid).expect("checked");
             s.rec.stop_requested = true;
             self.dirty.insert(sid.to_owned());
-            return CommandResult::ok(
-                id,
-                Some(
-                    "an approval is waiting at the PC; the turn stops after it is answered"
-                        .to_owned(),
-                ),
-            );
+            return CommandResult::ok(id, Some(Text::stop_after_approval().to_owned()));
         }
         self.set_turn(sid, TurnState::Stopping, None);
-        CommandResult::ok(id, Some("stopping".to_owned()))
+        CommandResult::ok(id, Some(Text::stopping()))
     }
 
     // ---------------------------------------------------------------- clients
@@ -4832,7 +4800,7 @@ impl Engine {
             .map(|(id, _)| id.clone())
             .collect();
         for id in &ids {
-            self.rc_off(id, Origin::Pc, "turned off with denrei off");
+            self.rc_off(id, Origin::Pc, Text::turned_off_daemon_off());
         }
         self.commit();
         ids
@@ -4952,18 +4920,21 @@ pub fn approval_digest(
 /// to what the user saw, sent within the last 10 minutes.
 fn sealed_refusal(cmd: &Command, now_ms: i64) -> Option<CommandResult> {
     let id = &cmd.command_id;
-    let refuse = |code: &str, msg: &str| Some(CommandResult::err(id, code, msg));
+    let refuse = |code: &str, msg: Text| Some(CommandResult::err(id, code, msg));
     const WINDOW_MS: i64 = 10 * 60 * 1000;
     const SKEW_MS: i64 = 60 * 1000;
     if now_ms.saturating_sub(cmd.sent_at) > WINDOW_MS
         || cmd.sent_at.saturating_sub(now_ms) > SKEW_MS
     {
-        return refuse("stale", "this command was sent too long ago");
+        return refuse("stale", Text::stale());
     }
     match &cmd.op {
         CommandOp::TurnStop { generation, .. } => {
             if generation.is_none() {
-                return refuse("bad_request", "a stop sent as a push names its turn (gen)");
+                return refuse(
+                    "bad_request",
+                    Text::plain("a stop sent as a push names its turn (gen)"),
+                );
             }
             None
         }
@@ -4976,19 +4947,27 @@ fn sealed_refusal(cmd: &Command, now_ms: i64) -> Option<CommandResult> {
             if !attachments.is_empty() || epoch.is_none() || after_seq.is_none() {
                 return refuse(
                     "bad_request",
-                    "a reply sent as a push has no attachments and names its epoch and event",
+                    Text::plain(
+                        "a reply sent as a push has no attachments and names its epoch and event",
+                    ),
                 );
             }
             None
         }
         CommandOp::ApprovalDecide { digest, .. } => {
             if digest.is_none() {
-                return refuse("bad_request", "a decision sent as a push names its digest");
+                return refuse(
+                    "bad_request",
+                    Text::plain("a decision sent as a push names its digest"),
+                );
             }
             None
         }
         CommandOp::LiveActivityToken { .. } | CommandOp::LiveActivityEnd { .. } => None,
-        _ => refuse("not_allowed", "this command can't be sent as a push"),
+        _ => refuse(
+            "not_allowed",
+            Text::plain("this command can't be sent as a push"),
+        ),
     }
 }
 

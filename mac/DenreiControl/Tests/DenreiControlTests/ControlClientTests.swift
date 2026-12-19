@@ -423,7 +423,7 @@ import Testing
             ])
             guard let answer = conn.readJSON() else { return }
             answers.append(answer)
-            conn.send(["type": "pair_done", "ok": true, "message": "paired iPhone"])
+            conn.send(["type": "pair_done", "ok": true, "message": "paired iPhone", "detail": ["code": "paired", "name": "iPhone"]])
         }
         let session = try await daemon.client.pair()
         var it = session.events.makeAsyncIterator()
@@ -431,7 +431,7 @@ import Testing
         #expect(try await it.next() == .candidate(name: "iPhone", model: "iPhone17,1", words: Self.words))
         session.confirm(true)
         #expect(await answers.next() == ["type": "pair_confirm", "ok": true])
-        #expect(try await it.next() == .done(ok: true, message: "paired iPhone"))
+        #expect(try await it.next() == .done(ok: true, message: "paired iPhone", detail: ["code": "paired", "name": "iPhone"]))
         #expect(try await it.next() == nil)
     }
 

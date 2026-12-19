@@ -444,9 +444,9 @@ public final class InternetPath: Sendable {
     public static func newLinkNeeded(_ why: Spent) -> ConnectionError {
         switch why {
         case .sent:
-            .pairingRefused(ConnectionError.Reason.codeSent)
+            .pairingRefused(MacText(ConnectionError.Reason.codeSent))
         case .interrupted:
-            .pairingRefused(ConnectionError.Reason.interrupted)
+            .pairingRefused(MacText(ConnectionError.Reason.interrupted))
         }
     }
 
@@ -827,7 +827,7 @@ public final class InternetPath: Sendable {
         case "busy": .network(ConnectionError.Reason.busy)
         // Sealed with the pinned host key, so the Mac's own word: it removed this device.
         case "revoked": .unpaired(enrollment: nil)
-        case "pairing_closed": .pairingRefused(ConnectionError.Reason.codeClosed)
+        case "pairing_closed": .pairingRefused(MacText(ConnectionError.Reason.codeClosed))
         default: .unexpected("the Mac refused the connection (\(code))")
         }
     }

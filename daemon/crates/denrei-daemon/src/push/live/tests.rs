@@ -38,6 +38,7 @@ fn tool(seq: i64, at: u64, id: &str, name: &str) -> Event {
             summary: String::new(),
             input: json!({}),
             diff: None,
+            diff_detail: None,
             subagent: false,
         },
     )
@@ -433,7 +434,7 @@ fn the_payloads_of_each_event() {
         json!({"event": "start", "timestamp": T + 3, "content-state": asking, "priority": 10,
                "stale": T + 3 + 3600, "relevance": 100, "attributes-type": "DenreiActivityAttributes",
                "attributes": {"host": "hostid", "ref": "cmVm"},
-               "alert": {"title": "Claude", "body": "Session 1 needs you"}, "input-push-token": true})
+               "alert": {"title": "Claude", "body": {"loc-key": "%@ needs you", "loc-args": ["Session 1"]}}, "input-push-token": true})
     );
     let unnamed = Content {
         label: None,
@@ -442,7 +443,7 @@ fn the_payloads_of_each_event() {
     };
     assert_eq!(
         start_payload(&unnamed, "h", "r", T)["alert"],
-        json!({"title": "Codex", "body": "A session needs you"})
+        json!({"title": "Codex", "body": {"loc-key": "A session needs you"}})
     );
 }
 
@@ -847,7 +848,7 @@ async fn a_session_that_needs_you_starts_an_activity_where_wanted() {
     assert_eq!(p["input-push-token"], true);
     assert_eq!(
         p["alert"],
-        json!({"title": "Claude", "body": "A session needs you"})
+        json!({"title": "Claude", "body": {"loc-key": "A session needs you"}})
     );
     assert_eq!(p["content-state"]["state"], "needs_you");
     let attrs = &p["attributes"];

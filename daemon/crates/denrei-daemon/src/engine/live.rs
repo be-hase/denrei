@@ -3,6 +3,7 @@
 //! push-to-start until their tokens arrive, and the session details their content is made
 //! from. The sender is `crate::push::live`.
 
+use denrei_proto::Text;
 use denrei_proto::push::{Address, Purpose, Signed};
 use denrei_proto::{Agent, CommandResult, SessionStatus, TurnState};
 use serde_json::{Value, json};
@@ -253,11 +254,11 @@ impl Engine {
         reference: Option<&str>,
         now: u64,
     ) -> CommandResult {
-        let err = |code: &str, msg: &str| CommandResult::err(id, code, msg);
+        let err = |code: &str, msg: Text| CommandResult::err(id, code, msg);
         if !valid_activity(activity) {
             return err(
                 "bad_request",
-                "activity: 1 to 64 letters, digits and dashes",
+                Text::plain("activity: 1 to 64 letters, digits and dashes"),
             );
         }
         let known = self.live_activity(device_id, activity);
@@ -281,23 +282,26 @@ impl Engine {
             {
                 tracing::warn!(error = %e, "cannot keep a Live Activity start");
             }
-            return err("ended", "this Live Activity has ended");
+            return err("ended", Text::activity_ended());
         }
         // A new activity needs its session rc on; a known one takes new tokens whatever the
         // session does, so that its end can go to them.
         if !known.as_ref().is_some_and(|a| a.session_id == sid) {
             let Some(s) = self.sessions.get(sid) else {
-                return err("no_session", "unknown session");
+                return err("no_session", Text::unknown_session());
             };
             if !(s.rec.rc && s.rec.status == SessionStatus::Active) {
-                return err("rc_off", "this session is not connected (rc is off)");
+                return err("rc_off", Text::session_rc_off());
             }
         }
         let (Some(device), Some(host)) = (self.active_device(device_id), self.host_key()) else {
-            return err("not_paired", "only paired devices have Live Activities");
+            return err(
+                "not_paired",
+                Text::plain("only paired devices have Live Activities"),
+            );
         };
         if !self.push_writable() {
-            return err("storage", "the denrei daemon is stopping");
+            return err("storage", Text::daemon_stopping());
         }
         let signed = serde_json::from_value::<Signed>(address.clone())
             .ok()
@@ -320,14 +324,16 @@ impl Engine {
         let (Some(signed), Some(opened)) = (signed, opened) else {
             return err(
                 "bad_request",
-                "address: not a valid Live Activity address of this device for this host",
+                Text::plain(
+                    "address: not a valid Live Activity address of this device for this host",
+                ),
             );
         };
         let all = match self.store.live_activities_of(device_id) {
             Ok(all) => all,
             Err(e) => {
                 tracing::warn!(error = %e, "reading the Live Activities failed");
-                return err("storage", "the denrei daemon can't read its database");
+                return err("storage", Text::db_unreadable());
             }
         };
         let held = all
@@ -340,16 +346,16 @@ impl Engine {
             r
         };
         if held.is_some_and(|h| h.session_id != sid) {
-            return err("bad_request", "this activity shows another session");
+            return err(
+                "bad_request",
+                Text::plain("this activity shows another session"),
+            );
         }
         // A reference is taken by one activity, which may send its token again.
         if let Some(r) = reference
             && !fresh_ref(self, r)
         {
-            return err(
-                "bad_ref",
-                "this Live Activity's reference isn't known (any more)",
-            );
+            return err("bad_ref", Text::activity_unknown());
         }
         // Room: its activities, and those started for it whose tokens haven't come (but
         // this one's).
@@ -368,10 +374,7 @@ impl Engine {
             })
             .count();
         if held.is_none() && live + waiting >= MAX_LIVE_PER_DEVICE {
-            return err(
-                "limit",
-                "this device has too many Live Activities on this Mac",
-            );
+            return err("limit", Text::activities_full());
         }
         // An older address changes nothing; the same one is acknowledged again (and one the
         // gateway dropped stays dropped).
@@ -382,7 +385,7 @@ impl Engine {
                 && let Err(e) = self.store.claim_live_start(device_id, r, activity)
             {
                 tracing::warn!(error = %e, "cannot keep a Live Activity start");
-                return err("storage", "the denrei daemon can't write its database");
+                return err("storage", Text::db_unwritable());
             }
             return ok(h.generation);
         }
@@ -402,7 +405,7 @@ impl Engine {
         };
         if let Err(e) = self.store.put_live_activity(&rec, reference) {
             tracing::warn!(error = %e, "cannot keep a Live Activity");
-            return err("storage", "the denrei daemon can't write its database");
+            return err("storage", Text::db_unwritable());
         }
         self.live_changed();
         ok(generation)
@@ -414,11 +417,11 @@ impl Engine {
             return CommandResult::err(
                 id,
                 "bad_request",
-                "activity: 1 to 64 letters, digits and dashes",
+                Text::plain("activity: 1 to 64 letters, digits and dashes"),
             );
         }
         if !self.push_writable() {
-            return CommandResult::err(id, "storage", "the denrei daemon is stopping");
+            return CommandResult::err(id, "storage", Text::daemon_stopping());
         }
         let now = crate::util::now_secs();
         if let Err(e) = self
@@ -426,7 +429,7 @@ impl Engine {
             .end_live_activity(device_id, activity, now, ENDED_KEPT)
         {
             tracing::warn!(error = %e, "cannot forget a Live Activity");
-            return CommandResult::err(id, "storage", "the denrei daemon can't write its database");
+            return CommandResult::err(id, "storage", Text::db_unwritable());
         }
         self.live_changed();
         CommandResult::ok(id, None)

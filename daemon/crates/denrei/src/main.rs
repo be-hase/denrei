@@ -440,7 +440,7 @@ fn pair(paths: &Paths) -> anyhow::Result<ExitCode> {
                         let _ = tx.send(Input::Answer(answer));
                     });
                 }
-                LocalReply::PairDone { ok, message } => {
+                LocalReply::PairDone { ok, message, .. } => {
                     let message = printable(&message);
                     if ok {
                         println!("{message}");

@@ -24,6 +24,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::Duration;
 
+use denrei_proto::Text;
 use denrei_proto::ids::{b64, decode_id, parse_pub, sign, unb64};
 use denrei_proto::push::{
     Address, BindingBody, Purpose, PushBody, RequestBody, Signed, confirm_message, pair_push_key,
@@ -274,7 +275,7 @@ fn parse_token(args: &Value, overridden: bool) -> anyhow::Result<PushToken> {
 /// text that also wakes the app.
 fn apns_payload(from: &str, sealed_text: &str, urgent: bool) -> String {
     let aps = if urgent {
-        r#"{"alert":{"title":"denrei","body":"Your Mac answered"},"content-available":1,"mutable-content":1}"#
+        r#"{"alert":{"title":"denrei","loc-key":"Your Mac answered"},"content-available":1,"mutable-content":1}"#
     } else {
         r#"{"content-available":1}"#
     };
@@ -320,7 +321,7 @@ fn apns_payload_len(from: &str, sealed_text: &str, urgent: bool) -> usize {
 fn alert_apns_payload(from: &str, sealed_text: &str, alert: &AlertShape) -> String {
     let text = |s: &str| Value::String(s.to_owned()).to_string();
     format!(
-        r#"{{"aps":{{"alert":{{"title":"denrei","body":"New activity"}},"mutable-content":1,"thread-id":{},"interruption-level":{}}},"denrei":{{"v":1,"f":{},"s":{}}}}}"#,
+        r#"{{"aps":{{"alert":{{"title":"denrei","loc-key":"New activity"}},"mutable-content":1,"thread-id":{},"interruption-level":{}}},"denrei":{{"v":1,"f":{},"s":{}}}}}"#,
         text(&alert.thread),
         text(alert.level),
         text(from),
@@ -1370,13 +1371,15 @@ impl PushService {
                 _ => {
                     let refusal = match op.as_str() {
                         "prompt.send" | "approval.decide" | "turn.stop" | "liveactivity.token"
-                        | "liveactivity.end" => {
-                            CommandResult::err(command_id, "bad_request", "malformed command")
-                        }
+                        | "liveactivity.end" => CommandResult::err(
+                            command_id,
+                            "bad_request",
+                            Text::plain("malformed command"),
+                        ),
                         _ => CommandResult::err(
                             command_id,
                             "not_allowed",
-                            "this command can't be sent as a push",
+                            Text::plain("this command can't be sent as a push"),
                         ),
                     };
                     e.refuse_command(device, command_id, refusal)

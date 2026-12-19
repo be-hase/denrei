@@ -344,7 +344,7 @@ fn a_restart_that_couldnt_stop_the_session_leaves_it_running() {
     e.launch_restart_failed(
         &id,
         &token,
-        "claude stop: no such session".into(),
+        Text::plain("claude stop: no such session"),
         false,
         false,
     );
@@ -373,7 +373,7 @@ fn a_restart_that_fails_once_stopped_turns_rc_off() {
     assert!(lab_send(&mut e, LSID, "later").ok);
     e.launch_restart_stopped(&id, &token);
     e.stop_wait_ended(LSID, w.waiter);
-    e.launch_restart_failed(&id, &token, "Not logged in".into(), true, true);
+    e.launch_restart_failed(&id, &token, Text::plain("Not logged in"), true, true);
     let s = e.session(LSID).unwrap();
     assert!(!s.rc);
     assert!(!s.launch.unwrap().restarting);
@@ -482,7 +482,7 @@ fn ending_a_session_while_it_restarts_stops_what_the_restart_resumes() {
     ));
     e.launch_stopped(&id);
     // So is what a failed resume may have started.
-    e.launch_restart_failed(&id, &token, "x".into(), true, true);
+    e.launch_restart_failed(&id, &token, Text::plain("x"), true, true);
     assert!(matches!(
         &e.take_launch_actions()[..],
         [Action::Stop { .. }]
@@ -524,7 +524,13 @@ fn rc_off_during_a_restart_stops_what_it_resumes() {
     let token = restart(&mut e, &id, &chosen(Some("opus"), None, None));
     off(&mut e);
     assert!(e.launches[&id].rec.stop_pending);
-    e.launch_restart_failed(&id, &token, "the restart was withdrawn".into(), true, false);
+    e.launch_restart_failed(
+        &id,
+        &token,
+        Text::plain("the restart was withdrawn"),
+        true,
+        false,
+    );
     assert!(e.take_launch_actions().is_empty());
     assert!(!e.launches[&id].rec.stop_pending);
 
@@ -884,7 +890,7 @@ fn a_codex_settings_wake_that_fails_keeps_the_settings_it_had() {
     assert_eq!(settings, Some(newer));
     let mut events = e.subscribe();
     // The exec exits before the wake's turn ran.
-    e.launch_exec_exited(&id, Some("error: unknown model".into()));
+    e.launch_exec_exited(&id, Some(Text::plain("error: unknown model")));
     let evs = drain(&mut events);
     assert_eq!(
         notices(&evs, "launch.settings_failed"),
@@ -939,7 +945,7 @@ fn a_settings_wake_that_ran_no_turn_leaves_a_turn_from_the_mac_alone() {
         json!({"prompt": "look at this", "turn_id": "01a2787c-0000-7000-8000-000000000001"}),
     ));
     assert_eq!(turn_of(&e, CSID), TurnState::Running);
-    e.launch_exec_exited(&id, Some("error: unknown model".into()));
+    e.launch_exec_exited(&id, Some(Text::plain("error: unknown model")));
     assert_eq!(turn_of(&e, CSID), TurnState::Running);
     assert!(!e.launches[&id].exec_running);
 }
@@ -972,7 +978,7 @@ fn a_codex_settings_wake_that_never_starts_is_stopped() {
             ..
         }]
     ));
-    e.launch_exec_exited(&id, Some("terminated".into()));
+    e.launch_exec_exited(&id, Some(Text::plain("terminated")));
     assert!(matches!(
         &e.take_launch_actions()[..],
         [Action::Wake { settings: None, .. }]
@@ -1020,6 +1026,6 @@ fn a_codex_launch_with_settings_gives_them_to_its_first_wake() {
     );
     assert!(r.ok, "{r:?}");
     let wake = e.launches[&id].settings_wake.clone().unwrap();
-    e.launch_wake_failed(&id, &wake, "withdrawn".into());
+    e.launch_wake_failed(&id, &wake, Text::plain("withdrawn"));
     assert!(!e.launches[&id].exec_running && !e.launches[&id].rec.stop_pending);
 }

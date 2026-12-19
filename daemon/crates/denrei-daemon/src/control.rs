@@ -23,6 +23,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use anyhow::{Context, bail};
+use denrei_proto::Text;
 use denrei_proto::{Agent, ClientMessage, CommandResult, HostUpdate, ServerMessage};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -122,8 +123,24 @@ pub enum LocalReply {
         model: String,
         words: Vec<String>,
     },
-    /// Pairing ended.
-    PairDone { ok: bool, message: String },
+    /// Pairing ended: `detail` says by code what `message` does (docs/spec/05-protocol.md#text-codes).
+    PairDone {
+        ok: bool,
+        message: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<Value>,
+    },
+}
+
+impl LocalReply {
+    fn pair_done(ok: bool, message: Text) -> Self {
+        let (message, detail) = message.into_parts();
+        Self::PairDone {
+            ok,
+            message,
+            detail,
+        }
+    }
 }
 
 /// What the control socket needs besides the engine.
@@ -189,10 +206,7 @@ impl LocalRequest {
     /// The one-line answer to this request when its peer is refused.
     fn refusal(&self, why: String) -> LocalReply {
         match self {
-            Self::Pair => LocalReply::PairDone {
-                ok: false,
-                message: why,
-            },
+            Self::Pair => LocalReply::pair_done(false, Text::plain(why)),
             _ => failed(why),
         }
     }
@@ -1310,15 +1324,11 @@ async fn pair(
 ) -> anyhow::Result<()> {
     let (Some(_), Some(keys)) = (&services.local, &services.keys) else {
         let message = if services.keys.is_none() {
-            "this Mac has no host keys; run denrei init and restart the daemon"
+            Text::no_host_keys()
         } else {
-            "the local path is not running; check [transport] in the config and the daemon log"
+            Text::local_path_down()
         };
-        let reply = LocalReply::PairDone {
-            ok: false,
-            message: message.into(),
-        };
-        write_json(wr, &reply).await?;
+        write_json(wr, &LocalReply::pair_done(false, message)).await?;
         return Ok(());
     };
     let (ticket, mut events) = services.pairing.open();
@@ -1376,7 +1386,7 @@ async fn pair_wait(
                     reply = Some(answer);
                 }
                 Some(PairEvent::Done { ok, message }) => {
-                    write_json(wr, &LocalReply::PairDone { ok, message }).await?;
+                    write_json(wr, &LocalReply::pair_done(ok, message)).await?;
                     return Ok(());
                 }
                 None => return Ok(()),
@@ -1403,11 +1413,11 @@ async fn pair_wait(
                 // expiry (a candidate before it no longer needs an answer).
                 while let Ok(ev) = events.try_recv() {
                     if let PairEvent::Done { ok, message } = ev {
-                        write_json(wr, &LocalReply::PairDone { ok, message }).await?;
+                        write_json(wr, &LocalReply::pair_done(ok, message)).await?;
                         return Ok(());
                     }
                 }
-                write_json(wr, &LocalReply::PairDone { ok: false, message: "the pairing ticket expired".into() }).await?;
+                write_json(wr, &LocalReply::pair_done(false, Text::ticket_expired())).await?;
                 return Ok(());
             }
         }
@@ -1832,8 +1842,10 @@ async fn offlock_command(
                     return denrei_proto::CommandResult::err(
                         id,
                         "not_allowed",
-                        "launch commands come from paired devices (local clients need \
+                        Text::plain(
+                            "launch commands come from paired devices (local clients need \
                          [launch] dev_local_clients = true)",
+                        ),
                     );
                 }
                 (e.codex_models(), e.claude_models())
@@ -1931,10 +1943,12 @@ async fn offlock_command(
                     }
                     r
                 }
-                Ok(_) => denrei_proto::CommandResult::err(id, "not_found", "unknown attachment"),
+                Ok(_) => {
+                    denrei_proto::CommandResult::err(id, "not_found", Text::unknown_attachment())
+                }
                 Err(e) => {
                     tracing::warn!(error = %e, "reading an attachment failed");
-                    denrei_proto::CommandResult::err(id, "not_found", "unknown attachment")
+                    denrei_proto::CommandResult::err(id, "not_found", Text::unknown_attachment())
                 }
             }
         }
@@ -1951,7 +1965,7 @@ async fn offlock_command(
                         return denrei_proto::CommandResult::err(
                             id,
                             "not_found",
-                            "not a directory an agent was used in",
+                            Text::plain("not a directory an agent was used in"),
                         );
                     }
                 },
@@ -1967,7 +1981,7 @@ async fn offlock_command(
             });
             r
         }
-        _ => denrei_proto::CommandResult::err(id, "bad_request", "not run here"),
+        _ => denrei_proto::CommandResult::err(id, "bad_request", Text::plain("not run here")),
     }
 }
 
@@ -2107,7 +2121,7 @@ fn prepare(
     async move {
         if let Some(task) = task {
             return Prepared::Result(task.await.unwrap_or_else(|_| {
-                let text = "the denrei daemon couldn't finish the command";
+                let text = Text::command_unfinished();
                 CommandResult::err(&cmd.command_id, "storage", text)
             }));
         }
@@ -2151,11 +2165,19 @@ fn answer(
     e.set_command_clock(Some((received, clock_offset)));
     let result = if cmd.id.as_deref().is_some_and(too_long) {
         // Too long to echo back in a result that must fit one record.
-        CommandResult::err("", "bad_request", "command ids are at most 64 characters")
+        CommandResult::err(
+            "",
+            "bad_request",
+            Text::plain("command ids are at most 64 characters"),
+        )
     } else if too_long(&cmd.command_id) {
         CommandResult {
             id: cmd.id.clone(),
-            ..CommandResult::err("", "bad_request", "command ids are at most 64 characters")
+            ..CommandResult::err(
+                "",
+                "bad_request",
+                Text::plain("command ids are at most 64 characters"),
+            )
         }
     } else if let (denrei_proto::CommandOp::AppState { foreground }, Some(_)) =
         (&cmd.op, &client.paired_id)
@@ -2175,8 +2197,10 @@ fn answer(
             ..CommandResult::err(
                 &cmd.command_id,
                 "not_allowed",
-                "launch commands come from paired devices (local clients need \
+                Text::plain(
+                    "launch commands come from paired devices (local clients need \
                  [launch] dev_local_clients = true)",
+                ),
             )
         }
     } else {
@@ -2377,17 +2401,17 @@ pub async fn serve_client<I: ClientIo>(
                         }
                     }
                     Ok(ClientMessage::Hello(_)) => {
-                        CommandResult::err("", "bad_request", "hello was already sent")
+                        CommandResult::err("", "bad_request", Text::plain("hello was already sent"))
                     }
                     Ok(ClientMessage::UnpairedAck { .. }) => {
-                        CommandResult::err("", "bad_request", "nothing to acknowledge")
+                        CommandResult::err("", "bad_request", Text::plain("nothing to acknowledge"))
                     }
                     Ok(ClientMessage::Unpaired {}) => match client.paired_id.clone() {
                         Some(id) => return unpaired(&engine, &mut client, &mut io, &id).await,
-                        None => CommandResult::err("", "bad_request", "only a paired device can unpair"),
+                        None => CommandResult::err("", "bad_request", Text::plain("only a paired device can unpair")),
                     },
                     Err(e) => {
-                        CommandResult::err("", "bad_request", format!("cannot parse message: {e}"))
+                        CommandResult::err("", "bad_request", Text::plain(format!("cannot parse message: {e}")))
                     }
                 };
                 // What the command did (a launch's first `launch.updated`) goes out
@@ -2721,6 +2745,11 @@ mod tests {
             r["message"],
             "pairing is done from the denrei for Mac menu bar app in signed builds"
         );
+        // Let through, a pairing without host keys ends at once, saying why by code.
+        let r = ask(&fx, PeerCheck::Off, json!({"type": "pair"})).await;
+        assert_eq!(r["type"], "pair_done");
+        assert_eq!(r["message"], Text::no_host_keys().english());
+        assert_eq!(r["detail"], json!({"code": "no_host_keys"}));
         for req in [
             json!({"type": "app", "cmd": "status"}),
             json!({"type": "app", "cmd": "push_token", "args": {}}),

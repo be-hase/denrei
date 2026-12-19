@@ -83,8 +83,9 @@ struct DaemonIntegrationTests {
         #expect(words.count == 6)
         session.confirm(true)
         let third = try await events.next()
-        if case .done(let ok, _)? = third {
+        if case .done(let ok, _, let detail)? = third {
             #expect(ok)
+            #expect(detail == ["code": "paired", "name": "test phone"])
         } else {
             Issue.record("no outcome: \(String(describing: third))")
         }

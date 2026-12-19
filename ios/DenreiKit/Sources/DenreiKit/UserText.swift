@@ -35,7 +35,7 @@ extension ConnectionError: LocalizedError {
         case .channel(.tooLarge): String(localized: "Too large to send.", bundle: .module)
         case .channel: String(localized: "The secure connection to the Mac failed.", bundle: .module)
         case .unexpected(let what): String(localized: "Something went wrong: \(Self.reason(what))", bundle: .module)
-        case .pairingRefused(let why): String(localized: "Not paired: \(Self.reason(why))", bundle: .module)
+        case .pairingRefused(let why): String(localized: "Not paired: \(why.localized ?? Self.reason(why.english))", bundle: .module)
         case .pairingCancelled: String(localized: "Cancelled on the Mac.", bundle: .module)
         case .unpaired: String(localized: "This Mac removed this device.", bundle: .module)
         case .closed: String(localized: "The connection was closed.", bundle: .module)
@@ -80,9 +80,8 @@ extension ConnectionError: LocalizedError {
         case "no pairing is waiting; run denrei pair":
             String(localized: "no pairing is waiting", bundle: .module)
         case "another device is pairing": String(localized: "another device is pairing", bundle: .module)
-        case "not confirmed at the Mac": String(localized: "not confirmed at the Mac", bundle: .module)
         case Reason.expired: String(localized: "the pairing timed out", bundle: .module)
-        default: MacText.localized(why) ?? why
+        default: why
         }
     }
 
@@ -161,7 +160,7 @@ extension AttachmentTransfer.Failure: LocalizedError {
     public var errorDescription: String? {
         switch self {
         case let .refused(code, message):
-            String(localized: "The Mac refused the image: \(message.map(MacText.userText) ?? code)", bundle: .module)
+            String(localized: "The Mac refused the image: \(message?.userText ?? code)", bundle: .module)
         case .badAnswer: String(localized: "The Mac's answer couldn't be read.", bundle: .module)
         case .checksum: String(localized: "The image didn't arrive intact.", bundle: .module)
         }
@@ -286,449 +285,398 @@ enum AlertText {
         case (.connection, .sessionConnected?) where (alert.label ?? "").isEmpty:
             return pick("Remote control is on", String(localized: "Remote control is on", bundle: .module))
         case (.connection, .sessionDisconnected(_, let reason)?):
-            return pick(reason, DisconnectReason.userText(reason))
+            return reason.localized.flatMap { pick(reason.english, $0) }
         case let (.problem, .promptState(_, _, reason?, _)?):
-            return MacText.localized(reason).flatMap { pick(reason, $0) }
+            return reason.localized.flatMap { pick(reason.english, $0) }
         case (.problem, .promptState?):
             return pick("Check the session at the Mac", String(localized: "Check the session at the Mac", bundle: .module))
-        case let (.problem, .notice(_, code, text, _)?):
-            let shown = MacText.notice(code: code, text: text)
-            return shown == text ? nil : pick(text, shown)
+        case let (.problem, .notice(_, _, text, _)?):
+            return text.localized.flatMap { pick(text.english, $0) }
         default: return nil
         }
     }
 }
 
-/// Why a session's remote control went off (`session.disconnected`'s `reason`).
-public enum DisconnectReason {
-    /// In the app's language, when it is one this version knows.
-    public static func userText(_ reason: String) -> String {
-        known(reason) ?? reason
+/// What denrei on the Mac writes for the user: its English (`message`, `reason`, `text`), and
+/// what that says by code, with its values (`detail`, docs/spec/05-protocol.md#text-codes).
+/// A code this version knows is shown in the app's language; any other text as it came, like
+/// what an agent or a tool wrote.
+public struct MacText: Hashable, Sendable {
+    public var english: String
+    public var detail: JSONValue?
+
+    public init(_ english: String, detail: JSONValue? = nil) {
+        self.english = english
+        self.detail = detail
     }
 
-    static func known(_ reason: String) -> String? {
-        switch reason {
-        case "turned off at the PC": return String(localized: "turned off at the Mac", bundle: .module)
-        case "turned off from a device": return String(localized: "turned off from a device", bundle: .module)
-        case "turned off with denrei off": return String(localized: "turned off with denrei off", bundle: .module)
-        case "the launch couldn't be confirmed": return String(localized: "the launch couldn't be confirmed", bundle: .module)
-        case "the session ended": return String(localized: "the session ended", bundle: .module)
-        case "unsafe permission mode": return String(localized: "unsafe permission mode", bundle: .module)
-        case "not the session the launch started":
-            return String(localized: "not the session the launch started", bundle: .module)
-        case "the restart with new settings failed":
-            return String(localized: "the restart with new settings failed", bundle: .module)
-        default: break
-        }
-        // The device's name, as the Mac has it.
-        if let device = MacText.inside(reason, "the launch was ended from ", "") {
-            return String(localized: "the launch was ended from \(device)", bundle: .module)
-        }
-        if let device = MacText.inside(reason, "ended from ", "") {
-            return String(localized: "ended from \(device)", bundle: .module)
-        }
-        return nil
-    }
-}
+    /// In the app's language when this version knows its code, otherwise its English.
+    public var userText: String { localized ?? english }
 
-/// What denrei on the Mac writes for the user in English where no code says it: a result's
-/// `message`, a reason (`prompt.state`, `launch.updated`), a notice's `text`. What this
-/// version knows is shown in the app's language, from the exact English; anything else as it
-/// came, like what an agent or a tool wrote.
-public enum MacText {
-    /// `text` in the app's language when this version knows it, otherwise as it came.
-    public static func userText(_ text: String) -> String {
-        localized(text) ?? text
+    /// In the app's language, if this version knows its code.
+    public var localized: String? { detail.flatMap(Self.resource).map { String(localized: $0) } }
+
+    /// The code, if it has one.
+    public var code: String? {
+        guard case .object(let d)? = detail, case .string(let code)? = d["code"] else { return nil }
+        return code
     }
 
-    /// `text` in the app's language, if this version knows it.
-    public static func localized(_ text: String) -> String? {
-        if let known = fixed(text) ?? DisconnectReason.known(text) { return known }
-        if let reason = inside(text, "rc was turned off (", ")") {
-            return String(localized: "rc was turned off (\(DisconnectReason.userText(reason)))", bundle: .module)
-        }
-        if let n = inside(text, "queued; will be delivered when the current turn ends (", " in queue)").flatMap({ Int($0) }) {
-            return String(localized: "queued; will be delivered when the current turn ends (\(n) in queue)", bundle: .module)
-        }
-        if let n = inside(text, "", " instructions are already waiting").flatMap({ Int($0) }) {
-            return String(localized: "\(n) instructions are already waiting", bundle: .module)
-        }
-        if let n = inside(text, "", " instructions are already waiting; resuming the Codex session to deliver them")
-            .flatMap({ Int($0) }) {
-            return String(localized: "\(n) instructions are already waiting; resuming the Codex session to deliver them", bundle: .module)
-        }
-        if let n = inside(text, "", " launched sessions are already running; end one first").flatMap({ Int($0) }) {
-            return String(localized: "\(n) launched sessions are already running; end one first", bundle: .module)
-        }
-        if let agent = inside(text, "the ", " command wasn't found"), ["claude", "codex"].contains(agent) {
-            return String(localized: "the \(agent) command wasn't found", bundle: .module)
-        }
-        if let why = inside(text, "the session ", "").flatMap(sessionMode) {
-            return String(localized: "the session \(why)", bundle: .module, comment: "Why a launch failed")
-        }
-        if let name = inside(text, "a device named \"", "\" is already paired").flatMap(unquoted) {
-            return String(localized: "a device named \"\(name)\" is already paired", bundle: .module)
-        }
-        if let why = inside(text, "claude stop: ", "") {
-            return String(localized: "claude stop: \(userText(why))", bundle: .module)
-        }
-        if let why = inside(text, "Codex's local app-server didn't start: ", "") {
-            let why = why == "it failed" ? String(localized: "it failed", bundle: .module) : why
-            return String(localized: "Codex's local app-server didn't start: \(why)", bundle: .module)
-        }
-        return nil
-    }
+    static let kit = LocalizedStringResource.BundleDescription.atURL(Bundle.module.bundleURL)
 
-    /// A notice's text, by its code: in the app's language when this version knows it. The
-    /// text of an `agent.*` notice is the agent's own, shown as it came.
-    public static func notice(code: String, text: String) -> String {
+    /// The catalog's string for a detail, with its values; `nil` for a code this version
+    /// doesn't know, or one without the values it takes.
+    static func resource(_ detail: JSONValue) -> LocalizedStringResource? {
+        guard case .object(let d) = detail, case .string(let code)? = d["code"] else { return nil }
+        if let fixed = fixed(code) { return fixed }
+        func string(_ key: String) -> String? {
+            if case .string(let s)? = d[key] { s } else { nil }
+        }
+        func count(_ key: String) -> Int? {
+            if case .integer(let n)? = d[key] { Int(exactly: n) } else { nil }
+        }
+        // A reason inside: the Mac's English when it has no code, else by its own code.
+        func reason(_ key: String = "reason") -> String? {
+            switch d[key] {
+            case .string(let s)?: s
+            case let inner?: resource(inner).map { String(localized: $0) }
+            case nil: nil
+            }
+        }
+        let kit = kit
         switch code {
-        case "turn.stopped" where text == "Stopped.":
-            return String(localized: "Stopped.", bundle: .module)
-        case "event.withheld" where text == "An event was withheld because masking changed its structure.":
-            return String(localized: "An event was withheld because masking changed its structure.", bundle: .module)
-        case "session.unsafe_mode":
-            guard let what = inside(text, "The session ", ", so rc was turned off.").flatMap(sessionMode) else { break }
-            return String(localized: "The session \(what), so rc was turned off.", bundle: .module)
-        case "approval.at_pc":
-            guard let rest = inside(text, "Approval needed at the PC (", "") else { break }
-            for (english, why) in [
-                ("too many requests waiting on devices", String(localized: "too many requests waiting on devices", bundle: .module)),
-                ("too large to show on a device", String(localized: "too large to show on a device", bundle: .module)),
-            ] where rest.hasPrefix(english + "): ") {
-                let summary = String(rest.dropFirst(english.count + 3))
-                return String(localized: "Approval needed at the Mac (\(why)): \(summary)", bundle: .module)
+        case "queued_behind":
+            guard let n = count("position") else { return nil }
+            return LocalizedStringResource("queued; will be delivered when the current turn ends (\(n) in queue)", bundle: kit)
+        case "queue_full":
+            guard let n = count("waiting") else { return nil }
+            return LocalizedStringResource("\(n) instructions are already waiting", bundle: kit)
+        case "queue_full_waking":
+            guard let n = count("waiting") else { return nil }
+            return LocalizedStringResource(
+                "\(n) instructions are already waiting; resuming the Codex session to deliver them", bundle: kit)
+        case "launches_full":
+            guard let n = count("running") else { return nil }
+            return LocalizedStringResource("\(n) launched sessions are already running; end one first", bundle: kit)
+        case "command_not_found":
+            guard let agent = string("agent"), ["claude", "codex"].contains(agent) else { return nil }
+            return LocalizedStringResource("the \(agent) command wasn't found", bundle: kit)
+        case "session_unsafe":
+            guard let mode = string("mode").flatMap(unsafeMode) else { return nil }
+            return LocalizedStringResource("the session \(mode)", bundle: kit, comment: "Why a launch failed")
+        case "ended_from":
+            guard let device = string("device") else { return nil }
+            return LocalizedStringResource("ended from \(device)", bundle: kit)
+        case "launch_ended_from":
+            guard let device = string("device") else { return nil }
+            return LocalizedStringResource("the launch was ended from \(device)", bundle: kit)
+        case "rc_turned_off":
+            guard let why = reason() else { return nil }
+            return LocalizedStringResource("rc was turned off (\(why))", bundle: kit)
+        case "claude_stop_failed":
+            guard let why = reason() else { return nil }
+            return LocalizedStringResource("claude stop: \(why)", bundle: kit)
+        case "app_server_failed":
+            guard let why = reason() else { return nil }
+            return LocalizedStringResource("Codex's local app-server didn't start: \(why)", bundle: kit)
+        case "name_taken":
+            guard let name = string("name") else { return nil }
+            return LocalizedStringResource("a device named \"\(name)\" is already paired", bundle: kit)
+        case "unsafe_mode_off":
+            guard let mode = string("mode").flatMap(unsafeMode) else { return nil }
+            return LocalizedStringResource("The session \(mode), so rc was turned off.", bundle: kit)
+        case "approval_at_pc":
+            let why: String? = switch string("why") {
+            case "too_many_waiting": String(localized: "too many requests waiting on devices", bundle: .module)
+            case "too_large": String(localized: "too large to show on a device", bundle: .module)
+            default: nil
             }
-        case "launch.stopped":
-            guard let what = inside(text, "denrei stopped ", " this launch started.").flatMap(started) else { break }
-            return String(localized: "denrei stopped \(what) this launch started.", bundle: .module)
-        case "launch.stop_failed":
-            let tail = "). End tries again; it can also be ended at the PC."
-            guard let rest = inside(text, "denrei couldn't stop ", tail) else { break }
-            for english in ["the Claude session", "the codex exec"] where rest.hasPrefix(english + " this launch started (") {
-                let reason = String(rest.dropFirst(english.count + " this launch started (".count))
-                guard let what = started(english) else { break }
-                return String(
-                    localized: "denrei couldn't stop \(what) this launch started (\(userText(reason))). End tries again; it can also be ended at the Mac.",
-                    bundle: .module)
-            }
-        case "launch.settings_changed":
-            switch text {
-            case "Claude Code restarted with the new settings.":
-                return String(localized: "Claude Code restarted with the new settings.", bundle: .module)
-            case "The new settings apply from Codex's next turn.":
-                return String(localized: "The new settings apply from Codex's next turn.", bundle: .module)
-            default: break
-            }
-        case "launch.settings_failed":
-            if let why = inside(text, "Claude Code couldn't restart with the new settings (", "). It keeps running with its previous settings.") {
-                return String(
-                    localized: "Claude Code couldn't restart with the new settings (\(userText(why))). It keeps running with its previous settings.",
-                    bundle: .module)
-            }
-            let stoppedTail = "The session was stopped and rc is off; continue it at the Mac with "
-            if let rest = inside(text, "Claude Code couldn't restart with the new settings (", "."),
-               let cut = rest.range(of: "). " + stoppedTail, options: .backwards) {
-                let why = String(rest[..<cut.lowerBound])
-                let hint = String(rest[cut.upperBound...])
-                return String(
-                    localized: "Claude Code couldn't restart with the new settings (\(userText(why))). The session was stopped and rc is off; continue it at the Mac with \(hint).",
-                    bundle: .module)
-            }
-            if let why = inside(text, "Codex couldn't switch to the new settings (", "). It runs with the settings it had.") {
-                return String(
-                    localized: "Codex couldn't switch to the new settings (\(userText(why))). It runs with the settings it had.",
-                    bundle: .module)
-            }
-        case "launch.wake_failed":
-            let tail = "). Queued instructions stay queued; the next one tries again."
-            guard let why = inside(text, "Codex didn't resume this session (", tail) else { break }
-            return String(
-                localized: "Codex didn't resume this session (\(userText(why))). Queued instructions stay queued; the next one tries again.",
-                bundle: .module)
-        default:
-            break
+            guard let why, let summary = string("summary") else { return nil }
+            return LocalizedStringResource("Approval needed at the Mac (\(why)): \(summary)", bundle: kit)
+        case "launch_stopped":
+            guard let what = string("agent").flatMap(started) else { return nil }
+            return LocalizedStringResource("denrei stopped \(what) this launch started.", bundle: kit)
+        case "launch_stop_failed":
+            guard let what = string("agent").flatMap(started), let why = reason() else { return nil }
+            return LocalizedStringResource(
+                "denrei couldn't stop \(what) this launch started (\(why)). End tries again; it can also be ended at the Mac.",
+                bundle: kit)
+        case "claude_settings_kept":
+            guard let why = reason() else { return nil }
+            return LocalizedStringResource(
+                "Claude Code couldn't restart with the new settings (\(why)). It keeps running with its previous settings.",
+                bundle: kit)
+        case "claude_settings_stopped":
+            guard let why = reason(), let hint = string("hint") else { return nil }
+            return LocalizedStringResource(
+                "Claude Code couldn't restart with the new settings (\(why)). The session was stopped and rc is off; continue it at the Mac with \(hint).",
+                bundle: kit)
+        case "codex_settings_kept":
+            guard let why = reason() else { return nil }
+            return LocalizedStringResource(
+                "Codex couldn't switch to the new settings (\(why)). It runs with the settings it had.", bundle: kit)
+        case "wake_failed":
+            guard let why = reason() else { return nil }
+            return LocalizedStringResource(
+                "Codex didn't resume this session (\(why)). Queued instructions stay queued; the next one tries again.",
+                bundle: kit)
+        case "diff_too_large":
+            guard let path = string("path"), let added = count("added"), let removed = count("removed") else { return nil }
+            return LocalizedStringResource("\(path): +\(added) -\(removed) (diff too large to show)", bundle: kit)
+        case "diff_unread":
+            guard let path = string("path") else { return nil }
+            return LocalizedStringResource("\(path): changes a file (diff too large to show)", bundle: kit)
+        case "diff_unavailable":
+            guard let path = string("path") else { return nil }
+            return LocalizedStringResource("\(path): (diff not available)", bundle: kit)
+        default: return nil
         }
-        return text
     }
 
-    /// The text between `prefix` and `suffix`, if `text` is made of them and something between.
-    static func inside(_ text: String, _ prefix: String, _ suffix: String) -> String? {
-        guard text.hasPrefix(prefix), text.hasSuffix(suffix), text.count > prefix.count + suffix.count else { return nil }
-        return String(text.dropFirst(prefix.count).dropLast(suffix.count))
+    /// A diff as the Mac sends it, or what stands for one it can't show, in the app's
+    /// language, when its `diff_detail` says what that is.
+    public static func diff(_ diff: String, detail: JSONValue?) -> String {
+        MacText(diff, detail: detail).userText
     }
 
-    /// A name as the Mac quotes it (Rust's `{:?}`, without its quotes): its escapes undone.
-    /// `nil` for one this doesn't read, which is then shown as it came.
-    static func unquoted(_ quoted: String) -> String? {
-        var out = ""
-        var chars = quoted.makeIterator()
-        while let c = chars.next() {
-            guard c == "\\" else {
-                out.append(c)
-                continue
-            }
-            switch chars.next() {
-            case "\\": out.append("\\")
-            case "\"": out.append("\"")
-            case "'": out.append("'")
-            case "n": out.append("\n")
-            case "t": out.append("\t")
-            case "r": out.append("\r")
-            case "0": out.append("\0")
-            case "u":
-                guard chars.next() == "{" else { return nil }
-                var hex = ""
-                while let h = chars.next(), h != "}" { hex.append(h) }
-                guard let v = UInt32(hex, radix: 16), let scalar = Unicode.Scalar(v) else { return nil }
-                out.unicodeScalars.append(scalar)
-            default: return nil
-            }
-        }
-        return out
-    }
-
-    /// A diff as the Mac sends it, with what stands for one it can't show (too large, or not
-    /// available) in the app's language. Such a line is the file's path and the Mac's words,
-    /// so it never starts like a line of a diff.
-    public static func diff(_ diff: String) -> String {
-        guard diff.contains(tooLarge) || diff.contains(unavailable) else { return diff }
-        return diff.components(separatedBy: "\n").map { line in
-            guard let first = line.first, !" +-@\\".contains(first) else { return line }
-            return diffSummary(line) ?? line
-        }.joined(separator: "\n")
-    }
-
-    private static let tooLarge = "(diff too large to show)"
-    private static let unavailable = "(diff not available)"
-
-    private static func diffSummary(_ line: String) -> String? {
-        if let path = inside(line, "", ": changes a file " + tooLarge) {
-            return String(localized: "\(path): changes a file (diff too large to show)", bundle: .module)
-        }
-        if let path = inside(line, "", ": " + unavailable) {
-            return String(localized: "\(path): (diff not available)", bundle: .module)
-        }
-        // "{path}: +{added} -{removed} (diff too large to show)"
-        guard let rest = inside(line, "", " " + tooLarge), let colon = rest.range(of: ": +", options: .backwards) else { return nil }
-        let counts = rest[colon.upperBound...].split(separator: " ")
-        guard counts.count == 2, let added = Int(counts[0]), counts[1].hasPrefix("-"), let removed = Int(counts[1].dropFirst())
-        else { return nil }
-        let path = String(rest[..<colon.lowerBound])
-        return String(localized: "\(path): +\(added) -\(removed) (diff too large to show)", bundle: .module)
-    }
-
-    /// What a launch started, in `launch.*` notices.
-    private static func started(_ what: String) -> String? {
-        switch what {
-        case "the Claude session": String(localized: "the Claude session", bundle: .module)
-        case "the codex exec": String(localized: "the codex exec", bundle: .module)
+    /// What a launch started (`agent`), in `launch.*` notices.
+    private static func started(_ agent: String) -> String? {
+        switch agent {
+        case "claude": String(localized: "the Claude session", bundle: .module)
+        case "codex": String(localized: "the codex exec", bundle: .module)
         default: nil
         }
     }
 
-    /// Why a session isn't safe to control from a device: what follows "The session".
-    private static func sessionMode(_ what: String) -> String? {
-        switch what {
-        case "switched to bypassPermissions": String(localized: "switched to bypassPermissions", bundle: .module)
-        case "switched to never asking for approval":
-            String(localized: "switched to never asking for approval", bundle: .module)
-        case "can no longer be verified to run in a sandbox":
-            String(localized: "can no longer be verified to run in a sandbox", bundle: .module)
-        case "runs without a sandbox (danger-full-access)":
-            String(localized: "runs without a sandbox (danger-full-access)", bundle: .module)
-        case "runs with its permission profile disabled":
-            String(localized: "runs with its permission profile disabled", bundle: .module)
-        case "has unrestricted file-system access": String(localized: "has unrestricted file-system access", bundle: .module)
-        case "can write anywhere on the disk": String(localized: "can write anywhere on the disk", bundle: .module)
-        case "has a writable file-system rule denrei can't classify":
-            String(localized: "has a writable file-system rule denrei can't classify", bundle: .module)
+    /// Why a session isn't safe to control from a device (`mode`): what follows "The session".
+    private static func unsafeMode(_ mode: String) -> String? {
+        switch mode {
+        case "switched_to_bypass": String(localized: "switched to bypassPermissions", bundle: .module)
+        case "switched_to_never_ask": String(localized: "switched to never asking for approval", bundle: .module)
+        case "unverifiable": String(localized: "can no longer be verified to run in a sandbox", bundle: .module)
+        case "danger_full_access": String(localized: "runs without a sandbox (danger-full-access)", bundle: .module)
+        case "profile_disabled": String(localized: "runs with its permission profile disabled", bundle: .module)
+        case "unrestricted_files": String(localized: "has unrestricted file-system access", bundle: .module)
+        case "writes_anywhere": String(localized: "can write anywhere on the disk", bundle: .module)
+        case "unclassified_rule": String(localized: "has a writable file-system rule denrei can't classify", bundle: .module)
         default: nil
         }
     }
 
-    // The Mac's words as it writes them; the English shown is the same.
-    private static func fixed(_ text: String) -> String? {
-        switch text {
+    /// The codes that take no values.
+    private static func fixed(_ code: String) -> LocalizedStringResource? {
+        switch code {
         // Results that went through.
-        case "nothing is running": String(localized: "nothing is running", bundle: .module)
-        case "already stopping": String(localized: "already stopping", bundle: .module)
-        case "an approval is waiting at the PC; the turn stops after it is answered":
-            String(localized: "an approval is waiting at the PC; the turn stops after it is answered", bundle: .module)
-        case "stopping": String(localized: "stopping", bundle: .module)
-        case "rc off": String(localized: "rc off", bundle: .module)
-        case "no session-wide rule is available for this request; allowed once":
-            String(localized: "no session-wide rule is available for this request; allowed once", bundle: .module)
-        case "cancelled": String(localized: "cancelled", bundle: .module)
-        case "ended": String(localized: "ended", bundle: .module)
-        case "already ended": String(localized: "already ended", bundle: .module)
-        case "starting": String(localized: "starting", bundle: .module)
-        case "discarded": String(localized: "discarded", bundle: .module)
-        case "delivering": String(localized: "delivering", bundle: .module)
-        case "queued; resuming the Codex session to deliver it":
-            String(localized: "queued; resuming the Codex session to deliver it", bundle: .module)
-        case "queued, but the agent is not waiting for remote instructions; it will be delivered when its next turn ends":
-            String(localized: "queued, but the agent is not waiting for remote instructions; it will be delivered when its next turn ends", bundle: .module)
+        case "nothing_running": LocalizedStringResource("nothing is running", bundle: kit)
+        case "already_stopping": LocalizedStringResource("already stopping", bundle: kit)
+        case "stop_after_approval":
+            LocalizedStringResource("an approval is waiting at the PC; the turn stops after it is answered", bundle: kit)
+        case "stopping": LocalizedStringResource("stopping", bundle: kit)
+        case "rc_off": LocalizedStringResource("rc off", bundle: kit)
+        case "allowed_once":
+            LocalizedStringResource("no session-wide rule is available for this request; allowed once", bundle: kit)
+        case "cancelled": LocalizedStringResource("cancelled", bundle: kit)
+        case "ended": LocalizedStringResource("ended", bundle: kit)
+        case "already_ended": LocalizedStringResource("already ended", bundle: kit)
+        case "starting": LocalizedStringResource("starting", bundle: kit)
+        case "discarded": LocalizedStringResource("discarded", bundle: kit)
+        case "delivering": LocalizedStringResource("delivering", bundle: kit)
+        case "queued_waking":
+            LocalizedStringResource("queued; resuming the Codex session to deliver it", bundle: kit)
+        case "queued_not_waiting":
+            LocalizedStringResource("queued, but the agent is not waiting for remote instructions; it will be delivered when its next turn ends", bundle: kit)
         // What changing a launched session's settings does.
-        case "restarting": String(localized: "restarting", bundle: .module, comment: "A launched session's new settings")
-        case "applies from the next turn": String(localized: "applies from the next turn", bundle: .module)
-        case "unchanged": String(localized: "unchanged", bundle: .module, comment: "A launched session's settings")
-        case "queued; it will be delivered once the session has restarted":
-            String(localized: "queued; it will be delivered once the session has restarted", bundle: .module)
+        case "restarting": LocalizedStringResource("restarting", bundle: kit, comment: "A launched session's new settings")
+        case "next_turn": LocalizedStringResource("applies from the next turn", bundle: kit)
+        case "unchanged": LocalizedStringResource("unchanged", bundle: kit, comment: "A launched session's settings")
+        case "queued_restarting":
+            LocalizedStringResource("queued; it will be delivered once the session has restarted", bundle: kit)
         // Why a restart with new settings failed.
-        case "claude --bg started a copy of the session instead of resuming it":
-            String(localized: "claude --bg started a copy of the session instead of resuming it", bundle: .module)
-        case "claude --bg didn't name the session it resumed":
-            String(localized: "claude --bg didn't name the session it resumed", bundle: .module)
-        case "the session didn't come back within 2 minutes":
-            String(localized: "the session didn't come back within 2 minutes", bundle: .module)
-        case "the session's directory changed": String(localized: "the session's directory changed", bundle: .module)
+        case "bg_copied":
+            LocalizedStringResource("claude --bg started a copy of the session instead of resuming it", bundle: kit)
+        case "bg_resume_unnamed":
+            LocalizedStringResource("claude --bg didn't name the session it resumed", bundle: kit)
+        case "restart_timeout":
+            LocalizedStringResource("the session didn't come back within 2 minutes", bundle: kit)
+        case "session_moved": LocalizedStringResource("the session's directory changed", bundle: kit)
         // Settings refused.
-        case "not a model name denrei accepts": String(localized: "not a model name denrei accepts", bundle: .module)
-        case "not an effort level this agent takes": String(localized: "not an effort level this agent takes", bundle: .module)
-        case "not a permission mode denrei offers": String(localized: "not a permission mode denrei offers", bundle: .module)
-        case "Codex sessions have no permission mode here":
-            String(localized: "Codex sessions have no permission mode here", bundle: .module)
-        case "denrei doesn't run sessions that bypass permission prompts":
-            String(localized: "denrei doesn't run sessions that bypass permission prompts", bundle: .module)
-        case "Codex can't take a running session back to its default model or effort; choose one":
-            String(localized: "Codex can't take a running session back to its default model or effort; choose one", bundle: .module)
-        case "a turn is running; change the settings when it is idle":
-            String(localized: "a turn is running; change the settings when it is idle", bundle: .module)
-        case "an instruction is being delivered; try again in a moment":
-            String(localized: "an instruction is being delivered; try again in a moment", bundle: .module)
-        case "the session is already changing its settings":
-            String(localized: "the session is already changing its settings", bundle: .module)
-        case "Codex is resuming this session; try again in a moment":
-            String(localized: "Codex is resuming this session; try again in a moment", bundle: .module)
-        case "the session is being stopped": String(localized: "the session is being stopped", bundle: .module)
-        case "only sessions launched from a device have settings to change":
-            String(localized: "only sessions launched from a device have settings to change", bundle: .module)
+        case "bad_model": LocalizedStringResource("not a model name denrei accepts", bundle: kit)
+        case "bad_effort": LocalizedStringResource("not an effort level this agent takes", bundle: kit)
+        case "bad_mode": LocalizedStringResource("not a permission mode denrei offers", bundle: kit)
+        case "codex_no_mode":
+            LocalizedStringResource("Codex sessions have no permission mode here", bundle: kit)
+        case "unsafe_mode_refused":
+            LocalizedStringResource("denrei doesn't run sessions that bypass permission prompts", bundle: kit)
+        case "codex_no_default":
+            LocalizedStringResource("Codex can't take a running session back to its default model or effort; choose one", bundle: kit)
+        case "busy_turn":
+            LocalizedStringResource("a turn is running; change the settings when it is idle", bundle: kit)
+        case "busy_delivery":
+            LocalizedStringResource("an instruction is being delivered; try again in a moment", bundle: kit)
+        case "busy_restart":
+            LocalizedStringResource("the session is already changing its settings", bundle: kit)
+        case "busy_wake":
+            LocalizedStringResource("Codex is resuming this session; try again in a moment", bundle: kit)
+        case "busy_stop": LocalizedStringResource("the session is being stopped", bundle: kit)
+        case "settings_not_launched":
+            LocalizedStringResource("only sessions launched from a device have settings to change", bundle: kit)
         // Why a launch or a resumption failed.
-        case "the exec from before the restart couldn't be ended":
-            String(localized: "the exec from before the restart couldn't be ended", bundle: .module)
-        case "claude --bg failed": String(localized: "claude --bg failed", bundle: .module)
-        case "codex queue failed": String(localized: "codex queue failed", bundle: .module)
+        case "old_exec_running":
+            LocalizedStringResource("the exec from before the restart couldn't be ended", bundle: kit)
+        case "bg_failed": LocalizedStringResource("claude --bg failed", bundle: kit)
+        case "queue_failed": LocalizedStringResource("codex queue failed", bundle: kit)
         // Refusals.
-        case "unknown session": String(localized: "unknown session", bundle: .module)
-        case "unknown launch": String(localized: "unknown launch", bundle: .module)
-        case "this session is not connected (rc is off)":
-            String(localized: "this session is not connected (rc is off)", bundle: .module)
-        case "checking session state, try again in a moment":
-            String(localized: "checking session state, try again in a moment", bundle: .module)
-        case "resuming the Codex session; try again in a moment":
-            String(localized: "resuming the Codex session; try again in a moment", bundle: .module)
-        case "this command was sent too long ago": String(localized: "this command was sent too long ago", bundle: .module)
-        case "the session was reconnected after this command was sent":
-            String(localized: "the session was reconnected after this command was sent", bundle: .module)
-        case "the session was reconnected after the message you answered":
-            String(localized: "the session was reconnected after the message you answered", bundle: .module)
-        case "a newer turn started at the PC after the message you answered":
-            String(localized: "a newer turn started at the PC after the message you answered", bundle: .module)
-        case "the turn was stopped from this device after this was sent":
-            String(localized: "the turn was stopped from this device after this was sent", bundle: .module)
-        case "the instruction is empty": String(localized: "the instruction is empty", bundle: .module)
-        case "a newer approval request exists": String(localized: "a newer approval request exists", bundle: .module)
-        case "this request is no longer open": String(localized: "this request is no longer open", bundle: .module)
-        case "this request can now only be answered at the PC":
-            String(localized: "this request can now only be answered at the PC", bundle: .module)
-        case "the wait for this request ended; answer it at the PC":
-            String(localized: "the wait for this request ended; answer it at the PC", bundle: .module)
-        case "the session now runs without a sandbox, so rc was turned off; answer it at the PC":
-            String(localized: "the session now runs without a sandbox, so rc was turned off; answer it at the PC", bundle: .module)
-        case "the request is no longer waiting; answer it at the PC":
-            String(localized: "the request is no longer waiting; answer it at the PC", bundle: .module)
-        case "this request isn't the one you answered; look at it again":
-            String(localized: "this request isn't the one you answered; look at it again", bundle: .module)
-        case "the file changed since this request was shown; answer it at the PC":
-            String(localized: "the file changed since this request was shown; answer it at the PC", bundle: .module)
-        case "the turn this stop was meant for has ended":
-            String(localized: "the turn this stop was meant for has ended", bundle: .module)
-        case "only sessions launched from a device can be ended":
-            String(localized: "only sessions launched from a device can be ended", bundle: .module)
-        case "not a cursor this command returned": String(localized: "not a cursor this command returned", bundle: .module)
-        case "not a directory this agent was used in": String(localized: "not a directory this agent was used in", bundle: .module)
-        case "a worktree needs a Git directory": String(localized: "a worktree needs a Git directory", bundle: .module)
-        case "reading the agent's history took too long":
-            String(localized: "reading the agent's history took too long", bundle: .module)
-        case "too many images are waiting to be sent from this device":
-            String(localized: "too many images are waiting to be sent from this device", bundle: .module)
-        case "the Mac keeps too many images; send more once older ones are gone":
-            String(localized: "the Mac keeps too many images; send more once older ones are gone", bundle: .module)
-        case "this session keeps too many images; start a new one to send more":
-            String(localized: "this session keeps too many images; start a new one to send more", bundle: .module)
-        case "this device has too many Live Activities on this Mac":
-            String(localized: "this device has too many Live Activities on this Mac", bundle: .module)
-        case "at most 6 images go with an instruction": String(localized: "at most 6 images go with an instruction", bundle: .module)
-        case "an image is named twice": String(localized: "an image is named twice", bundle: .module)
-        case "the image was sent already": String(localized: "the image was sent already", bundle: .module)
-        case "an image isn't an upload of this device that it can send here":
-            String(localized: "an image isn't an upload of this device that it can send here", bundle: .module)
-        case "an image is at most 10 MiB": String(localized: "an image is at most 10 MiB", bundle: .module)
-        case "only JPEG and PNG images are taken": String(localized: "only JPEG and PNG images are taken", bundle: .module)
-        case "unknown attachment": String(localized: "unknown attachment", bundle: .module)
-        case "the upload took too long; try again": String(localized: "the upload took too long; try again", bundle: .module)
-        case "the upload is being written; try again": String(localized: "the upload is being written; try again", bundle: .module)
-        case "the Mac is busy with other images; try again":
-            String(localized: "the Mac is busy with other images; try again", bundle: .module)
-        case "the denrei daemon can't write its database":
-            String(localized: "the denrei daemon can't write its database", bundle: .module)
-        case "the denrei daemon can't read its database":
-            String(localized: "the denrei daemon can't read its database", bundle: .module)
-        case "the denrei daemon is stopping": String(localized: "the denrei daemon is stopping", bundle: .module)
-        case "the denrei daemon couldn't finish the command":
-            String(localized: "the denrei daemon couldn't finish the command", bundle: .module)
-        case "the denrei daemon can't store attachments":
-            String(localized: "the denrei daemon can't store attachments", bundle: .module)
-        case "the denrei daemon couldn't write the upload":
-            String(localized: "the denrei daemon couldn't write the upload", bundle: .module)
-        case "the denrei daemon couldn't read the upload":
-            String(localized: "the denrei daemon couldn't read the upload", bundle: .module)
-        case "the result is too large to send": String(localized: "the result is too large to send", bundle: .module)
-        case "this Live Activity's reference isn't known (any more)":
-            String(localized: "this Live Activity's reference isn't known (any more)", bundle: .module)
-        case "this Live Activity has ended": String(localized: "this Live Activity has ended", bundle: .module)
+        case "unknown_session": LocalizedStringResource("unknown session", bundle: kit)
+        case "unknown_launch": LocalizedStringResource("unknown launch", bundle: kit)
+        case "session_rc_off":
+            LocalizedStringResource("this session is not connected (rc is off)", bundle: kit)
+        case "unsynced":
+            LocalizedStringResource("checking session state, try again in a moment", bundle: kit)
+        case "waking":
+            LocalizedStringResource("resuming the Codex session; try again in a moment", bundle: kit)
+        case "stale": LocalizedStringResource("this command was sent too long ago", bundle: kit)
+        case "reconnected_since_sent":
+            LocalizedStringResource("the session was reconnected after this command was sent", bundle: kit)
+        case "reconnected_since_answered":
+            LocalizedStringResource("the session was reconnected after the message you answered", bundle: kit)
+        case "newer_turn":
+            LocalizedStringResource("a newer turn started at the PC after the message you answered", bundle: kit)
+        case "stopped_since_sent":
+            LocalizedStringResource("the turn was stopped from this device after this was sent", bundle: kit)
+        case "empty_instruction": LocalizedStringResource("the instruction is empty", bundle: kit)
+        case "newer_approval": LocalizedStringResource("a newer approval request exists", bundle: kit)
+        case "request_closed": LocalizedStringResource("this request is no longer open", bundle: kit)
+        case "answer_at_pc":
+            LocalizedStringResource("this request can now only be answered at the PC", bundle: kit)
+        case "wait_ended":
+            LocalizedStringResource("the wait for this request ended; answer it at the PC", bundle: kit)
+        case "unsandboxed_now":
+            LocalizedStringResource("the session now runs without a sandbox, so rc was turned off; answer it at the PC", bundle: kit)
+        case "request_gone":
+            LocalizedStringResource("the request is no longer waiting; answer it at the PC", bundle: kit)
+        case "not_the_request":
+            LocalizedStringResource("this request isn't the one you answered; look at it again", bundle: kit)
+        case "file_changed":
+            LocalizedStringResource("the file changed since this request was shown; answer it at the PC", bundle: kit)
+        case "old_turn":
+            LocalizedStringResource("the turn this stop was meant for has ended", bundle: kit)
+        case "end_not_launched":
+            LocalizedStringResource("only sessions launched from a device can be ended", bundle: kit)
+        case "bad_cursor": LocalizedStringResource("not a cursor this command returned", bundle: kit)
+        case "not_a_candidate": LocalizedStringResource("not a directory this agent was used in", bundle: kit)
+        case "worktree_needs_git": LocalizedStringResource("a worktree needs a Git directory", bundle: kit)
+        case "history_slow":
+            LocalizedStringResource("reading the agent's history took too long", bundle: kit)
+        case "device_uploads_full":
+            LocalizedStringResource("too many images are waiting to be sent from this device", bundle: kit)
+        case "host_images_full":
+            LocalizedStringResource("the Mac keeps too many images; send more once older ones are gone", bundle: kit)
+        case "session_images_full":
+            LocalizedStringResource("this session keeps too many images; start a new one to send more", bundle: kit)
+        case "activities_full":
+            LocalizedStringResource("this device has too many Live Activities on this Mac", bundle: kit)
+        case "too_many_images": LocalizedStringResource("at most 6 images go with an instruction", bundle: kit)
+        case "image_twice": LocalizedStringResource("an image is named twice", bundle: kit)
+        case "image_used": LocalizedStringResource("the image was sent already", bundle: kit)
+        case "image_not_usable":
+            LocalizedStringResource("an image isn't an upload of this device that it can send here", bundle: kit)
+        case "image_too_large": LocalizedStringResource("an image is at most 10 MiB", bundle: kit)
+        case "image_type": LocalizedStringResource("only JPEG and PNG images are taken", bundle: kit)
+        case "unknown_attachment": LocalizedStringResource("unknown attachment", bundle: kit)
+        case "upload_slow": LocalizedStringResource("the upload took too long; try again", bundle: kit)
+        case "upload_writing": LocalizedStringResource("the upload is being written; try again", bundle: kit)
+        case "images_busy":
+            LocalizedStringResource("the Mac is busy with other images; try again", bundle: kit)
+        case "db_unwritable":
+            LocalizedStringResource("the denrei daemon can't write its database", bundle: kit)
+        case "db_unreadable":
+            LocalizedStringResource("the denrei daemon can't read its database", bundle: kit)
+        case "daemon_stopping": LocalizedStringResource("the denrei daemon is stopping", bundle: kit)
+        case "command_unfinished":
+            LocalizedStringResource("the denrei daemon couldn't finish the command", bundle: kit)
+        case "attachments_unwritable":
+            LocalizedStringResource("the denrei daemon can't store attachments", bundle: kit)
+        case "upload_unwritten":
+            LocalizedStringResource("the denrei daemon couldn't write the upload", bundle: kit)
+        case "upload_unread":
+            LocalizedStringResource("the denrei daemon couldn't read the upload", bundle: kit)
+        case "result_too_large": LocalizedStringResource("the result is too large to send", bundle: kit)
+        case "activity_unknown":
+            LocalizedStringResource("this Live Activity's reference isn't known (any more)", bundle: kit)
+        case "activity_ended": LocalizedStringResource("this Live Activity has ended", bundle: kit)
         // Why an instruction wasn't delivered.
-        case "the session was reconnected": String(localized: "the session was reconnected", bundle: .module)
-        case "the turn was stopped": String(localized: "the turn was stopped", bundle: .module)
-        case "the denrei daemon restarted": String(localized: "the denrei daemon restarted", bundle: .module)
-        case "Codex ended the turn without going on with it (another hook may have stopped it); send it again if needed":
-            String(localized: "Codex ended the turn without going on with it (another hook may have stopped it); send it again if needed", bundle: .module)
-        case "the device that sent it was revoked": String(localized: "the device that sent it was revoked", bundle: .module)
-        case "this instruction may not have arrived; resend it if needed":
-            String(localized: "this instruction may not have arrived; resend it if needed", bundle: .module)
+        case "reconnected": LocalizedStringResource("the session was reconnected", bundle: kit)
+        case "turn_stopped": LocalizedStringResource("the turn was stopped", bundle: kit)
+        case "daemon_restarted": LocalizedStringResource("the denrei daemon restarted", bundle: kit)
+        case "not_continued":
+            LocalizedStringResource("Codex ended the turn without going on with it (another hook may have stopped it); send it again if needed", bundle: kit)
+        case "sender_revoked": LocalizedStringResource("the device that sent it was revoked", bundle: kit)
+        case "may_not_have_arrived":
+            LocalizedStringResource("this instruction may not have arrived; resend it if needed", bundle: kit)
         // Why a launch failed, or ended.
-        case "bound to a session it didn't start": String(localized: "bound to a session it didn't start", bundle: .module)
-        case "not confirmed in time": String(localized: "not confirmed in time", bundle: .module)
-        case "the session bypasses permission prompts (bypassPermissions)":
-            String(localized: "the session bypasses permission prompts (bypassPermissions)", bundle: .module)
-        case "the session never asks for approval": String(localized: "the session never asks for approval", bundle: .module)
-        case "the session's sandbox can't be verified": String(localized: "the session's sandbox can't be verified", bundle: .module)
-        case "the directory changed before the agent started":
-            String(localized: "the directory changed before the agent started", bundle: .module)
-        case "claude --bg didn't name the session it started":
-            String(localized: "claude --bg didn't name the session it started", bundle: .module)
-        case "codex exec ended": String(localized: "codex exec ended", bundle: .module)
-        case "codex exec ended before the launch was confirmed":
-            String(localized: "codex exec ended before the launch was confirmed", bundle: .module)
-        case "its session was closed": String(localized: "its session was closed", bundle: .module)
+        case "bound_elsewhere": LocalizedStringResource("bound to a session it didn't start", bundle: kit)
+        case "not_confirmed": LocalizedStringResource("not confirmed in time", bundle: kit)
+        case "launch_bypasses":
+            LocalizedStringResource("the session bypasses permission prompts (bypassPermissions)", bundle: kit)
+        case "launch_never_asks": LocalizedStringResource("the session never asks for approval", bundle: kit)
+        case "launch_sandbox_unverified": LocalizedStringResource("the session's sandbox can't be verified", bundle: kit)
+        case "directory_moved":
+            LocalizedStringResource("the directory changed before the agent started", bundle: kit)
+        case "bg_start_unnamed":
+            LocalizedStringResource("claude --bg didn't name the session it started", bundle: kit)
+        case "exec_ended": LocalizedStringResource("codex exec ended", bundle: kit)
+        case "exec_ended_early":
+            LocalizedStringResource("codex exec ended before the launch was confirmed", bundle: kit)
+        case "session_closed": LocalizedStringResource("its session was closed", bundle: kit)
         // Why a launch's stop failed, or Codex didn't resume a session.
-        case "its process id isn't valid": String(localized: "its process id isn't valid", bundle: .module)
-        case "its codex exec now runs another program": String(localized: "its codex exec now runs another program", bundle: .module)
-        case "its codex exec couldn't be recognized": String(localized: "its codex exec couldn't be recognized", bundle: .module)
-        case "processes couldn't be listed": String(localized: "processes couldn't be listed", bundle: .module)
-        case "what its codex exec started still runs without it":
-            String(localized: "what its codex exec started still runs without it", bundle: .module)
-        case "its codex exec didn't end": String(localized: "its codex exec didn't end", bundle: .module)
-        case "its turn didn't run": String(localized: "its turn didn't run", bundle: .module)
-        case "it didn't start a turn within 2 minutes": String(localized: "it didn't start a turn within 2 minutes", bundle: .module)
+        case "bad_pid": LocalizedStringResource("its process id isn't valid", bundle: kit)
+        case "exec_replaced": LocalizedStringResource("its codex exec now runs another program", bundle: kit)
+        case "exec_unrecognized": LocalizedStringResource("its codex exec couldn't be recognized", bundle: kit)
+        case "no_process_list": LocalizedStringResource("processes couldn't be listed", bundle: kit)
+        case "exec_orphans":
+            LocalizedStringResource("what its codex exec started still runs without it", bundle: kit)
+        case "exec_still_running": LocalizedStringResource("its codex exec didn't end", bundle: kit)
+        case "turn_not_run": LocalizedStringResource("its turn didn't run", bundle: kit)
+        case "wake_timeout": LocalizedStringResource("it didn't start a turn within 2 minutes", bundle: kit)
+        case "wake_withdrawn": LocalizedStringResource("the wake was withdrawn", bundle: kit)
+        case "thread_not_uuid": LocalizedStringResource("the thread id isn't a UUID", bundle: kit)
+        case "restart_withdrawn": LocalizedStringResource("the restart was withdrawn", bundle: kit)
+        case "session_not_uuid": LocalizedStringResource("the session id isn't a UUID", bundle: kit)
         // Pairing.
-        case "denrei pair is no longer waiting": String(localized: "denrei pair is no longer waiting", bundle: .module)
-        case "denrei pair was stopped": String(localized: "denrei pair was stopped", bundle: .module)
-        case "another pairing started meanwhile": String(localized: "another pairing started meanwhile", bundle: .module)
-        case "the device was revoked meanwhile": String(localized: "the device was revoked meanwhile", bundle: .module)
-        case "a device name has 1 to 64 characters and no control characters":
-            String(localized: "a device name has 1 to 64 characters and no control characters", bundle: .module)
+        case "pair_gone": LocalizedStringResource("denrei pair is no longer waiting", bundle: kit)
+        case "pair_stopped": LocalizedStringResource("denrei pair was stopped", bundle: kit)
+        case "pair_replaced": LocalizedStringResource("another pairing started meanwhile", bundle: kit)
+        case "revoked_meanwhile": LocalizedStringResource("the device was revoked meanwhile", bundle: kit)
+        case "bad_device_name":
+            LocalizedStringResource("a device name has 1 to 64 characters and no control characters", bundle: kit)
+        // Why an instruction wasn't delivered (cont.).
+        case "attachment_gone": LocalizedStringResource("an image of it is no longer kept", bundle: kit)
+        case "upload_mismatch": LocalizedStringResource("the upload doesn't match its sha256; send it again", bundle: kit)
+        case "not_an_image":
+            LocalizedStringResource(
+                "not a JPEG or PNG image of the declared type, at most 8192 pixels a side and 256 MiB decoded", bundle: kit)
+        // Why rc went off.
+        case "turned_off_at_pc": LocalizedStringResource("turned off at the Mac", bundle: kit)
+        case "turned_off_from_device": LocalizedStringResource("turned off from a device", bundle: kit)
+        case "turned_off_daemon_off": LocalizedStringResource("turned off with denrei off", bundle: kit)
+        case "launch_unconfirmed": LocalizedStringResource("the launch couldn't be confirmed", bundle: kit)
+        case "session_ended": LocalizedStringResource("the session ended", bundle: kit)
+        case "unsafe_mode": LocalizedStringResource("unsafe permission mode", bundle: kit)
+        case "not_launch_session": LocalizedStringResource("not the session the launch started", bundle: kit)
+        case "restart_failed": LocalizedStringResource("the restart with new settings failed", bundle: kit)
+        case "it_failed": LocalizedStringResource("it failed", bundle: kit)
+        // Pairing (cont.).
+        case "not_confirmed_at_mac": LocalizedStringResource("not confirmed at the Mac", bundle: kit)
+        case "cancelled_on_device": LocalizedStringResource("cancelled on the device", bundle: kit)
+        case "pairing_timed_out": LocalizedStringResource("the pairing timed out", bundle: kit)
+        case "bad_confirmation":
+            LocalizedStringResource("the device sent something other than its confirmation", bundle: kit)
+        // Notices.
+        case "stopped": LocalizedStringResource("Stopped.", bundle: kit)
+        case "event_withheld":
+            LocalizedStringResource("An event was withheld because masking changed its structure.", bundle: kit)
+        case "claude_settings_changed": LocalizedStringResource("Claude Code restarted with the new settings.", bundle: kit)
+        case "codex_settings_changed": LocalizedStringResource("The new settings apply from Codex's next turn.", bundle: kit)
         default: nil
         }
     }

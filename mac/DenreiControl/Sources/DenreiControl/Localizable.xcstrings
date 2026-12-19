@@ -217,6 +217,16 @@
         }
       }
     },
+    "The device was revoked meanwhile." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "その間にデバイスが登録解除されました。"
+          }
+        }
+      }
+    },
     "The device's connection ended." : {
       "localizations" : {
         "ja" : {

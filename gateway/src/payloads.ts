@@ -31,6 +31,9 @@ export const TEXT_MAC_CONNECTING = "A device is connecting";
 export const TEXT_MAC_ANSWERED = "Your Mac answered";
 /** Alert push; the Notification Service Extension replaces it with the verified content. */
 export const TEXT_NEW_ACTIVITY = "New activity";
+// The iOS texts go as `loc-key`, in place of a `body`, so that iOS shows them in the app's
+// language. Each text is its own key in the app's catalog; iOS shows a key the catalog lacks as
+// it is, the English.
 
 /** The topic a binding of `app` carries. */
 export function bindingTopic(app: App, topics: Topics): string {
@@ -97,7 +100,11 @@ export function planPush(app: App, req: PushRequest, topics: Topics): ApnsPlan {
         topic,
         payload: {
           // content-available so that the app receives it whether or not it may show notifications.
-          aps: { alert: { title: TITLE, body: TEXT_MAC_ANSWERED }, "content-available": 1, "mutable-content": 1 },
+          aps: {
+            alert: { title: TITLE, "loc-key": TEXT_MAC_ANSWERED },
+            "content-available": 1,
+            "mutable-content": 1,
+          },
           denrei: denrei(req.from, req.payload),
         },
       };
@@ -108,7 +115,7 @@ export function planPush(app: App, req: PushRequest, topics: Topics): ApnsPlan {
         topic,
         payload: {
           aps: {
-            alert: { title: TITLE, body: TEXT_NEW_ACTIVITY },
+            alert: { title: TITLE, "loc-key": TEXT_NEW_ACTIVITY },
             "mutable-content": 1,
             "thread-id": req.alert.thread,
             "interruption-level": req.alert.level,

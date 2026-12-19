@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use anyhow::{Context, bail};
+use denrei_proto::Text;
 use denrei_proto::handshake::{
     Channel, Ephemeral, HostCheck, HostHandshake, HostResume, MSG_R1, Mode, WINDOW, abort,
     verify_pairing_proof,
@@ -326,8 +327,8 @@ impl PeerTask {
                     .pairing(channel, rx, device_id, &ticket, keys, &claim.events)
                     .await;
                 claim.outcome = Some(match &result {
-                    Ok(name) => (true, format!("paired {name}")),
-                    Err(e) => (false, format!("{e:#}")),
+                    Ok(name) => (true, Text::paired(name)),
+                    Err(e) => (false, error_text(e)),
                 });
                 result.map(|_| ())
             }
@@ -600,7 +601,7 @@ impl PeerTask {
                             }
                         })
                 } else {
-                    Err(anyhow::anyhow!("the device was revoked meanwhile"))
+                    Err(anyhow::anyhow!(Text::revoked_meanwhile()))
                 }
             };
             match made {
@@ -608,6 +609,7 @@ impl PeerTask {
                 Err(err) => result = Err(err),
             }
         }
+        let failure = result.as_ref().err().map(error_text);
         let response = PairResponse {
             t: "paired".into(),
             ok: result.is_ok(),
@@ -617,7 +619,8 @@ impl PeerTask {
                 .err()
                 .and_then(|e| e.downcast_ref::<PairRefusal>())
                 .map(|r| r.code.to_owned()),
-            message: result.as_ref().err().map(|e| format!("{e:#}")),
+            message: failure.as_ref().map(|t| t.english().to_owned()),
+            detail: failure.as_ref().and_then(|t| t.detail().cloned()),
         };
         let enrolled = match result {
             Ok(en) => en,
@@ -662,7 +665,7 @@ impl PeerTask {
         let first = timeout(PAIR_REQUEST_TIMEOUT, io.recv())
             .await
             .context("no pair request")??
-            .context("the device left")?;
+            .ok_or_else(|| anyhow::Error::new(Text::device_left()))?;
         let req: PairRequest = serde_json::from_str(&first).context("bad pair request")?;
         anyhow::ensure!(req.t == "pair", "expected a pair request");
         let name = check_device_name(&req.name)?;
@@ -704,7 +707,7 @@ impl PeerTask {
                 reply,
             })
             .await
-            .map_err(|_| anyhow::anyhow!("denrei pair is no longer waiting"))?;
+            .map_err(|_| anyhow::anyhow!(Text::pair_gone()))?;
         wait_for_both(io, &mut decision, events, deadline).await?;
         let mut rec = DeviceRec {
             id: encode_id(&device_id),
@@ -723,14 +726,14 @@ impl PeerTask {
         if *decision.borrow() != Some(true) || decision.has_changed().is_err() {
             return Err(PairRefusal {
                 code: CODE_CANCELLED,
-                message: "not confirmed at the Mac",
+                message: Text::not_confirmed_at_mac(),
             }
             .into());
         }
         if Instant::now() >= deadline {
             return Err(PairRefusal {
                 code: CODE_EXPIRED,
-                message: "the pairing timed out",
+                message: Text::pairing_timed_out(),
             }
             .into());
         }
@@ -775,16 +778,30 @@ impl Drop for Enrolled {
     }
 }
 
+/// What a pairing error says: its whole English, with the detail of the text it is, when it
+/// is one of denrei's and nothing was added to it.
+fn error_text(e: &anyhow::Error) -> Text {
+    let english = format!("{e:#}");
+    let text = e
+        .downcast_ref::<PairRefusal>()
+        .map(|r| &r.message)
+        .or_else(|| e.downcast_ref::<Text>());
+    match text {
+        Some(t) if t.english() == english => t.clone(),
+        _ => Text::plain(english),
+    }
+}
+
 /// A pairing that failed for a reason the device is told by its `code`.
 #[derive(Debug)]
 struct PairRefusal {
     code: &'static str,
-    message: &'static str,
+    message: Text,
 }
 
 impl std::fmt::Display for PairRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.message)
+        f.write_str(self.message.english())
     }
 }
 
@@ -802,11 +819,11 @@ async fn wait_for_both(
 ) -> anyhow::Result<()> {
     let cancelled = || PairRefusal {
         code: CODE_CANCELLED,
-        message: "not confirmed at the Mac",
+        message: Text::not_confirmed_at_mac(),
     };
     let expired = || PairRefusal {
         code: CODE_EXPIRED,
-        message: "the pairing timed out",
+        message: Text::pairing_timed_out(),
     };
     let mut device = false;
     loop {
@@ -821,17 +838,15 @@ async fn wait_for_both(
                 }
                 if let Ok(msg) = timeout(Duration::ZERO, io.recv()).await {
                     let Some(text) = msg? else {
-                        bail!("the device left")
+                        bail!(Text::device_left())
                     };
                     return Err(match serde_json::from_str::<PairConfirm>(&text) {
                         Ok(c) if c.t == "pair.confirm" && !c.ok => PairRefusal {
                             code: CODE_CANCELLED,
-                            message: "cancelled on the device",
+                            message: Text::cancelled_on_device(),
                         }
                         .into(),
-                        _ => {
-                            anyhow::anyhow!("the device sent something other than its confirmation")
-                        }
+                        _ => anyhow::Error::new(Text::bad_confirmation()),
                     });
                 }
                 return Ok(());
@@ -847,13 +862,13 @@ async fn wait_for_both(
             }
             () = events.closed() => return Err(cancelled().into()),
             msg = io.recv() => {
-                let Some(text) = msg? else { bail!("the device left") };
+                let Some(text) = msg? else { bail!(Text::device_left()) };
                 match serde_json::from_str::<PairConfirm>(&text) {
                     Ok(c) if c.t == "pair.confirm" && c.ok => device = true,
                     Ok(c) if c.t == "pair.confirm" => {
-                        return Err(PairRefusal { code: CODE_CANCELLED, message: "cancelled on the device" }.into());
+                        return Err(PairRefusal { code: CODE_CANCELLED, message: Text::cancelled_on_device() }.into());
                     }
-                    _ => bail!("the device sent something other than its confirmation"),
+                    _ => bail!(Text::bad_confirmation()),
                 }
             }
             () = tokio::time::sleep_until(deadline) => return Err(expired().into()),
@@ -867,7 +882,7 @@ struct Claim {
     pairing: Pairing,
     ticket: [u8; 32],
     events: mpsc::Sender<PairEvent>,
-    outcome: Option<(bool, String)>,
+    outcome: Option<(bool, Text)>,
 }
 
 impl Drop for Claim {
@@ -875,7 +890,7 @@ impl Drop for Claim {
         let (ok, message) = self
             .outcome
             .take()
-            .unwrap_or_else(|| (false, "the device's connection ended".into()));
+            .unwrap_or_else(|| (false, Text::device_gone()));
         // `denrei pair` reads its events promptly; a full queue means it is gone.
         let _ = self.events.try_send(PairEvent::Done { ok, message });
         self.pairing.close(&self.ticket);
@@ -1021,7 +1036,7 @@ impl ChannelIo {
         self.drain()?;
         while !self.channel().fits(bytes.len()) {
             if let Step::Over = self.step().await? {
-                bail!("the device left");
+                bail!(Text::device_left());
             }
         }
         let (seq, record) = {
@@ -1045,7 +1060,7 @@ impl ChannelIo {
                 return Ok(());
             }
             if let Step::Over = self.step().await? {
-                bail!("the device left");
+                bail!(Text::device_left());
             }
         }
     }
@@ -1476,11 +1491,7 @@ impl ClientIo for ChannelIo {
 fn too_large(r: &denrei_proto::CommandResult) -> denrei_proto::CommandResult {
     denrei_proto::CommandResult {
         id: r.id.clone(),
-        command_id: r.command_id.clone(),
-        ok: false,
-        code: Some("too_large".into()),
-        message: Some("the result is too large to send".into()),
-        data: None,
+        ..denrei_proto::CommandResult::err(&r.command_id, "too_large", Text::result_too_large())
     }
 }
 
@@ -2411,7 +2422,7 @@ pub(crate) mod tests {
         }
 
         /// The `paired` answer and how `denrei pair` heard it ended.
-        async fn outcome(&mut self) -> (Option<Value>, bool, String) {
+        async fn outcome(&mut self) -> (Option<Value>, bool, Text) {
             let answer = self.phone.try_message().await;
             let Some(PairEvent::Done { ok, message }) =
                 timeout(WAIT, self.events.recv()).await.unwrap()
@@ -2451,11 +2462,12 @@ pub(crate) mod tests {
             } else {
                 p.mac.send(Some(true)).unwrap();
             }
-            let (answer, ok, _) = p.outcome().await;
+            let (answer, ok, message) = p.outcome().await;
             let answer = answer.unwrap();
             assert_eq!(answer["t"], "paired");
             assert_eq!(answer["ok"], true, "{answer}");
             assert!(ok);
+            assert_eq!(message, Text::paired(&format!("phone {mac_first}")));
             assert!(p.added(&fx));
             // The device's addresses come only after `paired`, on a channel or by push.
             let now = crate::util::now_secs();
@@ -2479,7 +2491,7 @@ pub(crate) mod tests {
         assert_eq!(answer["ok"], false);
         assert_eq!(answer["code"], "cancelled");
         assert!(!ok);
-        assert_eq!(message, "not confirmed at the Mac");
+        assert_eq!(message, Text::not_confirmed_at_mac());
         assert!(!p.added(&fx));
 
         // The Mac confirms, then takes it back before the device answers.
@@ -2499,7 +2511,7 @@ pub(crate) mod tests {
         let (answer, ok, message) = p.outcome().await;
         assert_eq!(answer.unwrap()["code"], "cancelled");
         assert!(!ok);
-        assert_eq!(message, "cancelled on the device");
+        assert_eq!(message, Text::cancelled_on_device());
         assert!(!p.added(&fx));
 
         // `denrei pair` goes away (the Mac's window closed).
@@ -2524,7 +2536,7 @@ pub(crate) mod tests {
             panic!("not done")
         };
         assert!(!ok);
-        assert_eq!(message, "the device left");
+        assert_eq!(message, Text::device_left());
         assert!(lock(&fx.engine).active_device(&id).is_none());
         // Anything but a confirmation ends it too.
         let mut p = Pairer::start(&ctx, "new phone").await;
@@ -2550,7 +2562,7 @@ pub(crate) mod tests {
         let (answer, ok, message) = p.outcome().await;
         assert_eq!(answer.unwrap()["code"], "expired");
         assert!(!ok);
-        assert_eq!(message, "the pairing timed out");
+        assert_eq!(message, Text::pairing_timed_out());
         assert!(!p.added(&fx));
     }
     // ------------------------------------------------------------ unpairing on a channel
@@ -2682,5 +2694,28 @@ pub(crate) mod tests {
         conn.send(m1).await;
         let answer = conn.frame().await.unwrap();
         assert_eq!(answer[0], denrei_proto::handshake::MSG_ABORT);
+    }
+
+    /// A pairing error keeps its code only while its English is all it says.
+    #[test]
+    fn a_pairing_error_keeps_its_code_unless_context_was_added() {
+        let taken = anyhow::Error::new(Text::name_taken("pad"));
+        assert_eq!(error_text(&taken), Text::name_taken("pad"));
+        assert_eq!(
+            error_text(&taken).detail(),
+            Some(&json!({"code": "name_taken", "name": "pad"}))
+        );
+        let refused = anyhow::Error::new(PairRefusal {
+            code: "pair_cancelled",
+            message: Text::cancelled_on_device(),
+        });
+        assert_eq!(error_text(&refused), Text::cancelled_on_device());
+        let wrapped = anyhow::Error::new(Text::bad_device_name()).context("pairing");
+        let text = error_text(&wrapped);
+        assert_eq!(text.detail(), None);
+        assert_eq!(
+            text.english(),
+            format!("pairing: {}", Text::bad_device_name())
+        );
     }
 }

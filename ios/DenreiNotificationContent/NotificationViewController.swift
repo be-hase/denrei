@@ -130,7 +130,7 @@ struct ApprovalDetail: View {
                             .foregroundStyle(Color.warningText)
                     }
                     if let diff = approval.diff {
-                        DiffText(diff: diff)
+                        DiffText(diff: diff, detail: approval.diffDetail)
                     }
                     // The whole input, always: the command or diff may not be all of it.
                     Text("Input").font(.caption.bold()).foregroundStyle(.secondary)
@@ -165,11 +165,13 @@ struct ApprovalDetail: View {
 /// A unified diff, its added and removed lines tinted.
 struct DiffText: View {
     var diff: String
+    /// What a diff that stands for one not shown says, by code.
+    var detail: JSONValue?
 
     var body: some View {
         // Every line: Allow is next to it. A push holds at most a few thousand.
         LazyVStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(MacText.diff(diff).components(separatedBy: "\n").enumerated()), id: \.offset) { _, line in
+            ForEach(Array(MacText.diff(diff, detail: detail).components(separatedBy: "\n").enumerated()), id: \.offset) { _, line in
                 Text(line)
                     .font(.caption.monospaced())
                     .frame(maxWidth: .infinity, alignment: .leading)

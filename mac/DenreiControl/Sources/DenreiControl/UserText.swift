@@ -78,28 +78,49 @@ enum SystemText {
     }
 }
 
-/// What the daemon says in English: its errors, and how a pairing ended. What this version
-/// knows word for word is given in the app's language; anything else as it came.
+/// What the daemon says: how a pairing ended, by its code (docs/spec/05-protocol.md#text-codes),
+/// and its errors, in English. What this version knows is given in the app's language;
+/// anything else as it came.
 public enum DaemonText {
-    public static func shown(_ message: String) -> String {
-        switch message {
-        // A pairing's end.
-        case "this Mac has no host keys; run denrei init and restart the daemon":
+    /// A text with what it says by code: in the app's language when the code is known.
+    public static func shown(_ message: String, detail: JSONValue?) -> String {
+        let name = detail?["name"]?.stringValue
+        switch detail?["code"]?.stringValue {
+        case "paired":
+            guard let name else { break }
+            return String(localized: "Paired with \(name)", bundle: .module)
+        case "ticket_expired": return String(localized: "The pairing code expired.", bundle: .module)
+        case "new_pairing", "pair_replaced": return String(localized: "Another pairing started.", bundle: .module)
+        case "device_gone", "device_left": return String(localized: "The device's connection ended.", bundle: .module)
+        case "not_confirmed_at_mac": return String(localized: "Not confirmed at this Mac.", bundle: .module)
+        case "cancelled_on_device": return String(localized: "Cancelled on the device.", bundle: .module)
+        case "pairing_timed_out": return String(localized: "The pairing timed out.", bundle: .module)
+        case "revoked_meanwhile": return String(localized: "The device was revoked meanwhile.", bundle: .module)
+        case "bad_confirmation":
+            return String(localized: "The device sent something other than its confirmation.", bundle: .module)
+        case "bad_device_name":
+            return String(localized: "A device's name has 1 to 64 characters, and no control characters.", bundle: .module)
+        case "daemon_stopping": return String(localized: "The denrei daemon is stopping.", bundle: .module)
+        case "name_taken":
+            guard let name else { break }
+            // Quoted, as the daemon's English has it.
+            let quoted = "\"\(name)\""
+            return String(localized: "A device named \(quoted) is already paired.", bundle: .module)
+        case "no_host_keys":
             return String(localized: "This Mac has no host keys. Run denrei init, then restart the daemon.", bundle: .module)
-        case "the local path is not running; check [transport] in the config and the daemon log":
+        case "local_path_down":
             return String(
                 localized: "The daemon's local network service isn't running. Check [transport] in its config, and its log.", bundle: .module)
-        case "the pairing ticket expired": return String(localized: "The pairing code expired.", bundle: .module)
-        case "another pairing started": return String(localized: "Another pairing started.", bundle: .module)
-        case "another pairing started meanwhile": return String(localized: "Another pairing started.", bundle: .module)
-        case "the device's connection ended", "the device left":
-            return String(localized: "The device's connection ended.", bundle: .module)
-        case "not confirmed at the Mac": return String(localized: "Not confirmed at this Mac.", bundle: .module)
-        case "cancelled on the device": return String(localized: "Cancelled on the device.", bundle: .module)
-        case "the pairing timed out": return String(localized: "The pairing timed out.", bundle: .module)
-        case "the device sent something other than its confirmation":
-            return String(localized: "The device sent something other than its confirmation.", bundle: .module)
-        // The devices.
+        default: break
+        }
+        return shown(message)
+    }
+
+    /// The daemon's English where no code says it (an error a command or the daemon's start
+    /// gave): what this version knows word for word, else as it came.
+    public static func shown(_ message: String) -> String {
+        switch message {
+        // The devices (`devices.rename`, `devices.revoke`).
         case "a device name has 1 to 64 characters and no control characters":
             return String(localized: "A device's name has 1 to 64 characters, and no control characters.", bundle: .module)
         case "the denrei daemon is stopping", "the daemon is stopping":
@@ -122,12 +143,8 @@ public enum DaemonText {
         case DaemonStatus.unknownReason: return String(localized: "unknown reason", bundle: .module)
         default: break
         }
-        // Before "paired …": a device's name may start with that.
         if let name = message.dropping(suffix: " is being paired right now; try again in a moment") {
             return String(localized: "\(name) is being paired right now. Try again in a moment.", bundle: .module)
-        }
-        if let name = message.dropping(prefix: "paired ") {
-            return String(localized: "Paired with \(name)", bundle: .module)
         }
         if let lock = message.dropping(prefix: "another denrei daemon is already running (lock ")?.dropping(suffix: ")") {
             return String(localized: "another denrei daemon is already running (lock \(lock))", bundle: .module)

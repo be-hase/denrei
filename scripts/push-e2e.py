@@ -201,7 +201,7 @@ class FakeGateway:
             if not 1 <= len(alert["thread"].encode()) <= 64 or alert["level"] not in ("passive", "active", "time-sensitive") \
                     or alert["priority"] not in (5, 10):
                 raise Refused(400, "request.alert: malformed")
-            payload = {"aps": {"alert": {"title": "denrei", "body": "New activity"}, "mutable-content": 1,
+            payload = {"aps": {"alert": {"title": "denrei", "loc-key": "New activity"}, "mutable-content": 1,
                                "thread-id": alert["thread"], "interruption-level": alert["level"]}, "denrei": denrei}
         elif r["kind"] == "sealed" and isinstance(r["urgent"], bool):
             aps = {"content-available": 1}
@@ -584,7 +584,7 @@ def main(work):
         assert request["alert"]["level"] == "time-sensitive" and request["alert"]["priority"] == 10, request
         assert request["expires"] <= time.time() + 480 + 5, request
         aps = alert_payload["aps"]
-        assert aps["alert"] == {"title": "denrei", "body": "New activity"} and "category" not in aps, aps
+        assert aps["alert"] == {"title": "denrei", "loc-key": "New activity"} and "category" not in aps, aps
         alert = device.receive(alert_payload)
         assert alert is not None, "the alert doesn't open on the device"
         event = alert["event"]

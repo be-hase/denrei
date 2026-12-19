@@ -66,10 +66,13 @@ export interface LiveActivityPayload {
   attributesType?: string;
   attributes?: Record<string, unknown>;
   /** Required for `start`, optional for `update`. */
-  alert?: { title: string; body: string };
+  alert?: { title: AlertText; body: AlertText };
   /** `start` only: whether iOS should hand the app an update token for the started activity. */
   inputPushToken?: boolean;
 }
+
+/** A Live Activity alert's title or body: a text, or a key the app's catalog localizes. */
+export type AlertText = string | { "loc-key": string; "loc-args"?: string[] };
 
 interface RequestCommon {
   address_sig: string;
@@ -248,6 +251,43 @@ function readAlertOptions(v: unknown): AlertOptions {
   return { thread, level, priority: readPriority(o.priority, `${w}.priority`) };
 }
 
+/** A text, or `{"loc-key", "loc-args"}` (ActivityKit's form for localized alerts). */
+function readAlertText(o: Obj, key: string, what: string): AlertText {
+  const v = o[key];
+  if (typeof v === "string") return v;
+  const w = `${what}.${key}`;
+  if (!isObj(v)) throw malformed(`${w}: not a string or an object`);
+  for (const k of Object.keys(v)) {
+    if (k !== "loc-key" && k !== "loc-args") throw malformed(`${w}.${k}: unknown`);
+  }
+  const locKey = str(v, "loc-key", w);
+  if (locKey.length === 0 || utf8(locKey).length > 128) throw malformed(`${w}.loc-key: 1 to 128 bytes`);
+  const wanted = locArgCount(locKey);
+  if (wanted === undefined) throw malformed(`${w}.loc-key: a format other than %@ and %n$@`);
+  const args = v["loc-args"] === undefined ? [] : v["loc-args"];
+  if (!Array.isArray(args) || args.length > 8 || !args.every((a) => typeof a === "string")) {
+    throw malformed(`${w}.loc-args: not at most 8 strings`);
+  }
+  if (args.length !== wanted) throw malformed(`${w}.loc-args: not one for each argument of loc-key`);
+  return args.length === 0 ? { "loc-key": locKey } : { "loc-key": locKey, "loc-args": args as string[] };
+}
+
+/** How many arguments a `loc-key` takes: its `%@`, or its `%n$@` (n from 1 to 8, each from 1
+ * up used; the two not mixed). `undefined` for any other format, which iOS would read past the
+ * arguments. */
+function locArgCount(key: string): number | undefined {
+  let plain = 0;
+  const used = new Set<number>();
+  for (const m of key.matchAll(/%(%|@|([1-8])\$@)?/g)) {
+    if (m[1] === undefined) return undefined;
+    if (m[1] === "@") plain += 1;
+    else if (m[2] !== undefined) used.add(Number(m[2]));
+  }
+  if (plain > 0 && used.size > 0) return undefined;
+  if (used.size > 0 && Math.max(...used) !== used.size) return undefined;
+  return plain + used.size;
+}
+
 function readLiveActivity(v: unknown): LiveActivityPayload {
   const w = "request.payload";
   const o = obj(v, w);
@@ -275,7 +315,7 @@ function readLiveActivity(v: unknown): LiveActivityPayload {
       ? undefined
       : (() => {
           const a = obj(o.alert, `${w}.alert`);
-          return { title: str(a, "title", `${w}.alert`), body: str(a, "body", `${w}.alert`) };
+          return { title: readAlertText(a, "title", `${w}.alert`), body: readAlertText(a, "body", `${w}.alert`) };
         })();
   const isStart = event === "start";
   const onlyFor = (key: string, allowed: boolean) => {

@@ -59,7 +59,7 @@ public enum AttachmentTransfer {
     public enum Failure: Error, Equatable, CustomStringConvertible {
         /// The daemon refused a step: `code` is its reason (`limit`, `checksum`, `bad_image`,
         /// `not_found`, …).
-        case refused(code: String, message: String?)
+        case refused(code: String, message: MacText?)
         /// An answer that doesn't read as the protocol says.
         case badAnswer(String)
         /// The downloaded bytes don't match the SHA-256 the daemon gave.
@@ -67,7 +67,7 @@ public enum AttachmentTransfer {
 
         public var description: String {
             switch self {
-            case let .refused(code, message): message ?? code
+            case let .refused(code, message): message?.english ?? code
             case .badAnswer(let what): "the Mac's answer didn't read as expected (\(what))"
             case .checksum: "the image didn't arrive intact"
             }

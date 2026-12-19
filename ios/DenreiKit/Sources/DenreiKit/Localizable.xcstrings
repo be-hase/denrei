@@ -1127,6 +1127,16 @@
         }
       }
     },
+    "an image of it is no longer kept" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "その画像はもう保存されていません"
+          }
+        }
+      }
+    },
     "an instruction is being delivered; try again in a moment" : {
       "localizations" : {
         "ja" : {
@@ -1223,6 +1233,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "キャンセルしました"
+          }
+        }
+      }
+    },
+    "cancelled on the device" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デバイスでキャンセルされました"
           }
         }
       }
@@ -1559,6 +1579,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "このリクエストにはセッション全体のルールを使えないため、今回のみ許可しました"
+          }
+        }
+      }
+    },
+    "not a JPEG or PNG image of the declared type, at most 8192 pixels a side and 256 MiB decoded" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "宣言された種類のJPEGまたはPNG画像ではありません（1辺8192ピクセル、展開後256MiBまで）"
           }
         }
       }
@@ -2034,6 +2064,16 @@
         }
       }
     },
+    "the device sent something other than its confirmation" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デバイスから確認以外のものが送られてきました"
+          }
+        }
+      }
+    },
     "the device that sent it was revoked" : {
       "localizations" : {
         "ja" : {
@@ -2184,6 +2224,16 @@
         }
       }
     },
+    "the restart was withdrawn" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "再起動は取り消されました"
+          }
+        }
+      }
+    },
     "the restart with new settings failed" : {
       "localizations" : {
         "ja" : {
@@ -2241,6 +2291,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "セッションの終了"
+          }
+        }
+      }
+    },
+    "the session id isn't a UUID" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "セッションIDがUUIDではありません"
           }
         }
       }
@@ -2335,6 +2395,16 @@
         }
       }
     },
+    "the thread id isn't a UUID" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "スレッドIDがUUIDではありません"
+          }
+        }
+      }
+    },
     "the turn this stop was meant for has ended" : {
       "localizations" : {
         "ja" : {
@@ -2365,6 +2435,16 @@
         }
       }
     },
+    "the upload doesn't match its sha256; send it again" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "アップロードした内容がSHA-256と一致しません。もう一度送信してください"
+          }
+        }
+      }
+    },
     "the upload is being written; try again" : {
       "localizations" : {
         "ja" : {
@@ -2391,6 +2471,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "このリクエストの待機は終了しました。Macで応答してください"
+          }
+        }
+      }
+    },
+    "the wake was withdrawn" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "再開は取り消されました"
           }
         }
       }

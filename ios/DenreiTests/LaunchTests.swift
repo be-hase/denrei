@@ -79,7 +79,7 @@ struct LaunchTests {
         #expect(await eventually { host.hostNotices.count == 1 })
         #expect(host.launches["old"] == nil)
         #expect(host.launches["k6"]?.state == .ended && host.launches["k6"]?.session == "claude:x")
-        #expect(host.launches["gone"]?.state == .failed && host.launches["gone"]?.reason == "not confirmed in time")
+        #expect(host.launches["gone"]?.state == .failed && host.launches["gone"]?.reason?.english == "not confirmed in time")
         #expect(host.unansweredLaunch == nil && host.settledLaunch?.launch == "ku" && host.unseenFailures == ["ku"])
         #expect(host.launches["k1"]?.state == .bound && host.launches["k1"]?.session == "claude:n")
         #expect(host.launches["k1"]?.attachHint == "claude attach n")
@@ -236,7 +236,7 @@ struct LaunchTests {
         SettledLaunch.store(settled, SettledLaunch.key(host: "h1"), in: defaults)
         #expect(SettledLaunch.stored(SettledLaunch.key(host: "h1"), in: defaults)?.request?.prompt == "go")
         let failed = Launch(id: "k1", agent: .claude, path: "/w/r", worktree: true, state: .failed, device: "phone",
-                            reason: "Workspace not trusted.")
+                            reason: MacText("Workspace not trusted."))
         [UnseenFailure].store([UnseenFailure(failed)], UnseenFailure.key(host: "h1"), in: defaults)
         #expect([UnseenFailure].stored(UnseenFailure.key(host: "h1"), in: defaults)?.first?.launch == failed)
         #expect(request.same(as: LaunchRequest(
@@ -257,31 +257,38 @@ struct LaunchTests {
         #expect(LaunchRefusal.text(HostConnection.CommandFailed(code: "bad_request", message: nil), for: .candidates)
             != LaunchRefusal.text(HostConnection.CommandFailed(code: "bad_request", message: nil), for: .start))
         let limit = LaunchRefusal.text(HostConnection.CommandFailed(
-            code: "limit", message: "3 launched sessions are already running; end one first"), for: .start)
+            code: "limit", message: MacText("3 launched sessions are already running; end one first", detail: .object([
+                "code": .string("launches_full"), "running": .integer(3),
+            ]))), for: .start)
         #expect(limit.contains("3 launched sessions"))
         // An unknown code: the Mac's own words.
-        #expect(LaunchRefusal.text(HostConnection.CommandFailed(code: "odd", message: "odd thing"), for: .start) == "The Mac refused: odd thing")
+        #expect(LaunchRefusal.text(HostConnection.CommandFailed(code: "odd", message: MacText("odd thing")), for: .start) == "The Mac refused: odd thing")
         #expect(LaunchRefusal.advice(
             agent: .claude,
-            reason: "Workspace not trusted. Run `claude` in /w/r once and accept the trust prompt, then retry.") != nil)
-        #expect(LaunchRefusal.advice(agent: .claude, reason: "not confirmed in time") == nil)
-        #expect(LaunchRefusal.advice(agent: .codex, reason: "hooks are not trusted") == nil)
+            reason: MacText("Workspace not trusted. Run `claude` in /w/r once and accept the trust prompt, then retry.")) != nil)
+        #expect(LaunchRefusal.advice(agent: .claude, reason: MacText("not confirmed in time")) == nil)
+        #expect(LaunchRefusal.advice(agent: .codex, reason: MacText("hooks are not trusted")) == nil)
         #expect(LaunchRefusal.advice(agent: .claude, reason: nil) == nil)
     }
 
     /// What the code says isn't said twice; anything the Mac adds is kept as it wrote it.
     @Test func refusalsKeepWhatTheMacAdds() {
-        func text(_ code: String?, _ message: String?) -> String {
-            HostConnection.CommandFailed(code: code, message: message).userText
+        /// `said`: the code of the Mac's text.
+        func text(_ code: String?, _ message: String?, _ said: String? = nil) -> String {
+            let detail = said.map { JSONValue.object(["code": .string($0)]) }
+            return HostConnection.CommandFailed(code: code, message: message.map { MacText($0, detail: detail) }).userText
         }
-        #expect(text("no_session", "unknown session") == "The Mac doesn't know this session any more.")
-        #expect(text("closed", "this request is no longer open") == "This request is no longer open.")
-        #expect(text("not_latest", "a newer approval request exists")
+        #expect(text("no_session", "unknown session", "unknown_session") == "The Mac doesn't know this session any more.")
+        #expect(text("closed", "this request is no longer open", "request_closed") == "This request is no longer open.")
+        #expect(text("not_latest", "a newer approval request exists", "newer_approval")
             == "A newer approval request has taken this one's place.")
         // Said beside another code, it adds something.
-        #expect(text("closed", "unknown session") == "This request is no longer open.\n(unknown session)")
-        #expect(text("handed_back", "the session now runs without a sandbox")
-            == "This request went back to the Mac. Answer it at the Mac.\n(the session now runs without a sandbox)")
+        #expect(text("closed", "unknown session", "unknown_session") == "This request is no longer open.\n(unknown session)")
+        #expect(text("handed_back", "the session now runs without a sandbox, so rc was turned off; answer it at the PC", "unsandboxed_now")
+            == "This request went back to the Mac. Answer it at the Mac.\n(the session now runs without a sandbox, so rc was turned off; answer it at the PC)")
+        // Without a code, the Mac's words are kept even when the code says as much.
+        #expect(text("closed", "this request is no longer open")
+            == "This request is no longer open.\n(this request is no longer open)")
         #expect(text("bad_response", nil) == "The Mac didn't say which launch it started.")
         #expect(text("odd", "odd thing") == "The Mac refused: odd thing")
         #expect(text("odd", nil) == "The Mac refused (odd).")
@@ -360,7 +367,7 @@ struct LaunchTests {
         #expect(host.sessions["claude:t"]?.hasSettings == false, "only a launched session has settings")
 
         let message = try await host.change(settings: LaunchSettings(model: "sonnet", effort: "high", mode: "plan"), of: "claude:r")
-        #expect(message == "restarting")
+        #expect(message?.english == "restarting")
         let changed = try #require(daemon.commands(on: 0, op: "launch.settings").last)
         #expect(changed["s"] == .string("claude:r") && changed["model"] == .string("sonnet"))
         #expect(changed["effort"] == .string("high") && changed["mode"] == .string("plan"))
@@ -596,15 +603,17 @@ struct LaunchTests {
     }
 
     @Test func settingsRefusalsReadClearly() {
-        func text(_ code: String, _ message: String?) -> String {
-            LaunchRefusal.text(HostConnection.CommandFailed(code: code, message: message), for: .settings)
+        func text(_ code: String, _ message: String?, _ said: String? = nil) -> String {
+            let detail = said.map { JSONValue.object(["code": .string($0)]) }
+            return LaunchRefusal.text(
+                HostConnection.CommandFailed(code: code, message: message.map { MacText($0, detail: detail) }), for: .settings)
         }
-        #expect(text("busy", "a turn is running; change the settings when it is idle")
+        #expect(text("busy", "a turn is running; change the settings when it is idle", "busy_turn")
             == "The settings can't be changed right now.\n(a turn is running; change the settings when it is idle)")
-        #expect(text("not_launched", "only sessions launched from a device have settings to change")
+        #expect(text("not_launched", "only sessions launched from a device have settings to change", "settings_not_launched")
             == "Only sessions started from a device have settings to change here.")
         #expect(text("bad_setting", nil) == "The Mac didn't take these settings.")
-        #expect(text("no_session", "unknown session") == "The Mac doesn't know that session or launch any more.")
+        #expect(text("no_session", "unknown session", "unknown_session") == "The Mac doesn't know that session or launch any more.")
         #expect(LaunchRefusal.Kind(.launchSettings(session: "s", settings: LaunchSettings())) == .settings)
     }
 }

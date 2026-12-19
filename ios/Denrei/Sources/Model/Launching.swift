@@ -87,6 +87,8 @@ nonisolated struct UnseenFailure: Codable, Equatable, Sendable {
     var worktree: Bool
     var device: String
     var reason: String?
+    /// What `reason` says, by code.
+    var detail: JSONValue?
     /// When it was seen failed here, to keep the latest (`HostConnection.keptUnseen`).
     var at: Date?
     /// Shown failed only because nothing said otherwise: the Mac's word replaces it.
@@ -98,14 +100,15 @@ nonisolated struct UnseenFailure: Codable, Equatable, Sendable {
         path = launch.path
         worktree = launch.worktree
         device = launch.device
-        reason = launch.reason
+        reason = launch.reason?.english
+        detail = launch.reason?.detail
         self.at = at
         self.inferred = inferred ? true : nil
     }
 
     var launch: Launch {
         Launch(id: id, agent: Agent(rawValue: agent), path: path, worktree: worktree, state: .failed, device: device,
-               reason: reason)
+               reason: reason.map { MacText($0, detail: detail) })
     }
 
     static func key(host: String) -> String { "unseenLaunchFailures." + host }
@@ -184,7 +187,7 @@ extension HostConnection {
     /// Changes all the settings of the launched `session` (one left out is the agent's
     /// default); what the Mac says happens next ("restarting", say).
     @discardableResult
-    func change(settings: LaunchSettings, of session: String) async throws -> String? {
+    func change(settings: LaunchSettings, of session: String) async throws -> MacText? {
         try await send(.launchSettings(session: session, settings: settings)).message
     }
 
@@ -336,8 +339,11 @@ enum LaunchRefusal {
 
     /// What to do about a failed launch, beside its reason: Claude Code refuses to start in a
     /// directory whose workspace trust wasn't accepted, and the reason says how to accept it.
-    static func advice(agent: Agent, reason: String?) -> String? {
-        guard agent == .claude, let reason, reason.localizedCaseInsensitiveContains("workspace not trusted") else { return nil }
+    static func advice(agent: Agent, reason: MacText?) -> String? {
+        // Claude Code's own words, which have no code.
+        guard agent == .claude, let reason, reason.english.localizedCaseInsensitiveContains("workspace not trusted") else {
+            return nil
+        }
         return String(localized: "On the Mac, open Claude Code in this folder once and accept the trust prompt. Then launch again from here.")
     }
 }
