@@ -6,5 +6,39 @@
     <description>Updates of denrei for Mac</description>
     <language>en</language>
     <sparkle:bundleIdentifier>io.github.be-hase.denrei.mac</sparkle:bundleIdentifier>
+    <item>
+      <title>denrei for Mac 0.1.0</title>
+      <pubDate>Sat, 19 Dec 2026 15:38:10 GMT</pubDate>
+      <sparkle:version>1</sparkle:version>
+      <sparkle:shortVersionString>0.1.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <sparkle:fullReleaseNotesLink>https://github.com/be-hase/denrei/releases/tag/v0.1.0</sparkle:fullReleaseNotesLink>
+      <description sparkle:format="markdown"><![CDATA[
+The first release of denrei for Mac.
+
+denrei lets you control the Claude Code and Codex sessions on your Mac from your own iPhone, directly between your own devices: approve tool calls, send instructions and files, start new sessions, and follow their progress. See https://denrei.hsbrysk.dev/.
+
+## Install
+
+```sh
+brew install --cask be-hase/tap/denrei
+```
+
+Or download `denrei-for-Mac-0.1.0-1.zip` below, unzip it, and move **denrei for Mac** to Applications. The app is signed with Developer ID and notarized by Apple.
+
+Then install the plugins for Claude Code and Codex, and pair your iPhone: see [Setup](https://github.com/be-hase/denrei/blob/main/docs/spec/09-setup-and-operations.md).
+
+## Requirements
+
+- macOS 26 or later, on Apple silicon or Intel.
+- Claude Code and/or Codex.
+- The denrei iPhone app (iOS 26 or later), coming soon on the App Store.
+
+## Updates
+
+denrei for Mac checks for updates once a day and can be updated from its menu (**Check for Updates…**). Updates are signed, and checked against both their EdDSA signature and the app's Developer ID signature before they are installed.
+]]></description>
+      <enclosure url="https://github.com/be-hase/denrei/releases/download/v0.1.0/denrei-for-Mac-0.1.0-1.zip" length="16680155" type="application/octet-stream" sparkle:edSignature="0nd6z7TPtjYhCm1hl6z34GcShW/RZilJBQ/wVEKbpaszdQpffs5X0u5YmZOunEJ8I16/p56pSkUo6IfFrEZaDQ=="/>
+    </item>
   </channel>
 </rss>

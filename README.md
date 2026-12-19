@@ -4,13 +4,11 @@ Remote control for Claude Code and Codex from your iPhone. Your iPhone talks to 
 
 Website: [denrei.hsbrysk.dev](https://denrei.hsbrysk.dev/) ([privacy policy](https://denrei.hsbrysk.dev/privacy/), [support](https://denrei.hsbrysk.dev/support/))
 
-> **Status: pre-release. There are no official builds yet.**
+> **Status: early release.**
 >
-> - **Built:** everything described here: the daemon, the plugins for Claude Code and Codex, the iOS app, denrei for Mac and the push gateway (milestones M1 to M11).
-> - **Tested:** their end-to-end tests run on one machine. Development builds of the apps, signed with a real Apple Developer team, run on a real iPhone and Mac, which pair and connect over the internet through a deployed sandbox gateway with real APNs.
-> - **In progress:** hardening and release (M12). The production gateway, the App Store and notarized builds, and wider testing on real devices and networks are still to do ([roadmap](docs/spec/10-roadmap.md)).
->
-> To use denrei today, build it yourself.
+> - **Released:** denrei for Mac 0.1.0, signed with Developer ID and notarized: `brew install --cask be-hase/tap/denrei`, or the zip from [GitHub Releases](https://github.com/be-hase/denrei/releases). It updates itself. The production push gateway is deployed.
+> - **Coming:** the iPhone app on the App Store. Until then, build the iOS app yourself ([setup](docs/spec/09-setup-and-operations.md#building-it-yourself)).
+> - **Tested:** the end-to-end tests run on one machine, and the apps run on a real iPhone and Mac, over the local network and over the internet through a deployed gateway with real APNs. Wider testing on more devices and networks is still to do ([roadmap](docs/spec/10-roadmap.md)).
 
 ## What it does
 
