@@ -529,7 +529,7 @@ DEVELOPMENT_TEAM=<team ID> DENREI_EXPORT_OPTIONS=<path>/ExportOptions.plist DENR
 | Variable | Meaning |
 | --- | --- |
 | `DEVELOPMENT_TEAM` | Required. Your team ID |
-| `DENREI_EXPORT_OPTIONS` | Required. An export options plist: `method` `app-store-connect`, and optionally `teamID` (which must match). The script exports with a copy whose `destination` is `export` and whose `manageAppVersionAndBuildNumber` is `false`, so it never uploads, and the build number is the one given |
+| `DENREI_EXPORT_OPTIONS` | Required. An export options plist: `method` `app-store-connect`, or `release-testing` for an ad hoc build that installs on the team's registered devices (`xcrun devicectl device install app --device <id> Denrei.ipa`) with production APNs, and optionally `teamID` (which must match). The script exports with a copy whose `destination` is `export` and whose `manageAppVersionAndBuildNumber` is `false`, so it never uploads, and the build number is the one given |
 | `DENREI_BUILD_NUMBER` | The build number of the app and of every extension, which App Store Connect wants higher for each upload of a version. Without it, the project's `CURRENT_PROJECT_VERSION` |
 | `DENREI_ASC_KEY_PATH`, `DENREI_ASC_KEY_ID`, `DENREI_ASC_ISSUER_ID` | An App Store Connect API key, for signing without an account signed in to Xcode |
 

@@ -6,9 +6,11 @@
 #   ios/scripts/archive.sh --verify <Denrei.xcarchive or Denrei.ipa>
 #
 # DEVELOPMENT_TEAM is your Apple Developer team ID. DENREI_EXPORT_OPTIONS is an export options
-# plist with the method `app-store-connect`. The script exports an .ipa and checks it; that
-# .ipa, as checked, is what you upload (Transporter, or `xcrun altool --upload-app`), so it
-# never uploads itself, whatever the plist's `destination`. Optional:
+# plist with the method `app-store-connect`, or `release-testing` (ad hoc: for the devices
+# registered to the team, installed with `xcrun devicectl device install app`). The script exports
+# an .ipa and checks it; that .ipa, as checked, is what you upload (Transporter, or
+# `xcrun altool --upload-app`) or install, so it never uploads itself, whatever the plist's
+# `destination`. Optional:
 #   DENREI_BUILD_NUMBER  the build number (CFBundleVersion) of the app and every extension;
 #                        App Store Connect wants a higher one for each upload of a version
 #   DENREI_ASC_KEY_PATH, DENREI_ASC_KEY_ID, DENREI_ASC_ISSUER_ID
@@ -101,7 +103,7 @@ verify_app() {
   # Every Mach-O file in the app, extensions and frameworks included.
   local found=0
   while IFS= read -r -d '' code; do
-    LC_ALL=C file -b "$code" | grep -q '^Mach-O' || continue
+    LC_ALL=C file -b "$code" | grep '^Mach-O' >/dev/null || continue
     found=$((found + 1))
     [[ -s "$code" && -r "$code" ]] || fail "$code can't be read"
     # denrei-rtc is linked into every executable: none may have the end-to-end switch.
@@ -120,7 +122,7 @@ verify_app() {
   local info="$app/Info.plist" key
   [[ "$(plist "$info" ITSAppUsesNonExemptEncryption)" == true ]] || fail "Denrei.app: ITSAppUsesNonExemptEncryption isn't true"
   [[ "$(plist "$info" DenreiPushEnvironment)" == production ]] || fail "Denrei.app: DenreiPushEnvironment isn't production"
-  plist "$info" NSBonjourServices | grep -q '_denrei\._tcp' || fail "Denrei.app: NSBonjourServices lacks _denrei._tcp"
+  plist "$info" NSBonjourServices | grep '_denrei\._tcp' >/dev/null || fail "Denrei.app: NSBonjourServices lacks _denrei._tcp"
   for key in NSCameraUsageDescription NSMicrophoneUsageDescription NSSpeechRecognitionUsageDescription \
     NSLocalNetworkUsageDescription NSFaceIDUsageDescription; do
     [[ -n "$(plist "$info" "$key")" ]] || fail "Denrei.app: no $key"
@@ -130,7 +132,7 @@ verify_app() {
     codesign --verify --deep --strict "$app" || fail "Denrei.app: the signature doesn't verify"
     for b in "${bundles[@]}"; do
       name=$(basename "$b")
-      codesign -d --verbose=2 "$b" 2>&1 | grep -qE '^Authority=(Apple Distribution|iPhone Distribution):' ||
+      codesign -d --verbose=2 "$b" 2>&1 | grep -E '^Authority=(Apple Distribution|iPhone Distribution):' >/dev/null ||
         fail "$name: not signed by an Apple distribution identity"
       codesign -d --entitlements - --xml "$b" >"$work/entitlements.plist" 2>/dev/null ||
         fail "$name: can't read its entitlements"
@@ -177,13 +179,13 @@ team=${DEVELOPMENT_TEAM:-}
 [[ "$team" != "$placeholder_team" ]] || fail "DEVELOPMENT_TEAM is the example team $placeholder_team: use your own"
 [[ "$team" =~ ^[A-Z0-9]{10}$ ]] || fail "DEVELOPMENT_TEAM ($team) isn't a team ID (ten letters and digits)"
 options=${DENREI_EXPORT_OPTIONS:-}
-[[ -n "$options" ]] || fail "set DENREI_EXPORT_OPTIONS to an export options plist (method app-store-connect)"
+[[ -n "$options" ]] || fail "set DENREI_EXPORT_OPTIONS to an export options plist (method app-store-connect or release-testing)"
 [[ -f "$options" ]] || fail "no export options plist at $options"
 options=$(absolute "$options")
 plutil -lint -s "$options" || fail "$options doesn't parse"
 method=$(plist "$options" method || true)
-[[ "$method" == app-store-connect || "$method" == app-store ]] ||
-  fail "$options: method is '${method:-none}', not app-store-connect"
+[[ "$method" == app-store-connect || "$method" == app-store || "$method" == release-testing || "$method" == ad-hoc ]] ||
+  fail "$options: method is '${method:-none}', not app-store-connect or release-testing"
 options_team=$(plist "$options" teamID || true)
 [[ -z "$options_team" || "$options_team" == "$team" ]] || fail "$options: teamID $options_team, not $team"
 # Taken now: the plist may be in the output directory, which is cleared below. Exported here,
