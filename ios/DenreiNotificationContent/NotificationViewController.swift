@@ -169,7 +169,7 @@ struct DiffText: View {
     var body: some View {
         // Every line: Allow is next to it. A push holds at most a few thousand.
         LazyVStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(diff.components(separatedBy: "\n").enumerated()), id: \.offset) { _, line in
+            ForEach(Array(MacText.diff(diff).components(separatedBy: "\n").enumerated()), id: \.offset) { _, line in
                 Text(line)
                     .font(.caption.monospaced())
                     .frame(maxWidth: .infinity, alignment: .leading)

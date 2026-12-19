@@ -1,3 +1,4 @@
+import DenreiKit
 import SwiftUI
 
 /// One line of a unified diff, with its line numbers on each side.
@@ -63,7 +64,7 @@ struct DiffView: View {
     @ScaledMetric(relativeTo: .caption) private var signWidth: CGFloat = 10
 
     init(_ diff: String) {
-        lines = UnifiedDiff.parse(diff)
+        lines = UnifiedDiff.parse(MacText.diff(diff))
     }
 
     var body: some View {

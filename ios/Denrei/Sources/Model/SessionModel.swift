@@ -293,9 +293,9 @@ final class SessionModel: Identifiable {
             if let text = Self.describe(state, reason: reason, position: position) {
                 append(TimelineItem(id: id, at: at, kind: .notice(text: text, level: state == .rejected ? .warn : .info)))
             }
-        case let .notice(level, _, text, _):
+        case let .notice(level, code, text, _):
             // A failed stop of its launch is kept by HostConnection (`stopFailures`).
-            append(TimelineItem(id: id, at: at, kind: .notice(text: text, level: level)))
+            append(TimelineItem(id: id, at: at, kind: .notice(text: MacText.notice(code: code, text: text), level: level)))
         case .unknown, .launchUpdated:
             // Host-wide: HostConnection keeps launches.
             break
@@ -335,11 +335,11 @@ final class SessionModel: Identifiable {
         case .delivered:
             nil  // the message itself appears
         case .discarded:
-            reason.map { String(localized: "Discarded: \($0)") } ?? String(localized: "Discarded")
+            reason.map { String(localized: "Discarded: \(MacText.userText($0))") } ?? String(localized: "Discarded")
         case .rejected where reason == "attachment_gone":
             String(localized: "Not sent: an image was no longer kept on the Mac, so nothing reached the agent.")
         case .rejected:
-            reason.map { String(localized: "Not sent: \($0)") } ?? String(localized: "Not sent")
+            reason.map { String(localized: "Not sent: \(MacText.userText($0))") } ?? String(localized: "Not sent")
         default:
             String(localized: "May not have arrived")
         }

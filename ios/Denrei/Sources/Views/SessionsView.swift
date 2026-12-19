@@ -19,6 +19,7 @@ struct SessionsView: View {
     @State private var launchedList = false
     @State private var ending: SessionModel?
     @State private var endingLaunch: Launch?
+    @State private var disconnecting: SessionModel?
     /// For what `OutboxSection` offers, which changes with time.
     @State private var now = Date.now
 
@@ -88,7 +89,7 @@ struct SessionsView: View {
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
-                                .swipeActions { actions(for: s) }
+                                .swipeActions(allowsFullSwipe: false) { actions(for: s) }
                             }
                         }
                     } header: {
@@ -151,6 +152,7 @@ struct SessionsView: View {
             launchedList = false
             ending = nil
             endingLaunch = nil
+            disconnecting = nil
             renaming = nil
         }
         .alert("Rename", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
@@ -170,9 +172,20 @@ struct SessionsView: View {
         }
     }
 
-    /// The confirmations of End.
+    /// The confirmations of End and Disconnect.
     private func withDialogs(_ content: some View) -> some View {
         content
+        // A device can't turn remote control on again: only the session on the Mac can.
+        .confirmationDialog(
+            "Disconnect this session?",
+            isPresented: Binding(get: { disconnecting != nil }, set: { if !$0 { disconnecting = nil } }),
+            titleVisibility: .visible, presenting: disconnecting
+        ) { s in
+            Button("Disconnect") { run(.sessionRcOff(session: s.id)) }
+            Button("Cancel", role: .cancel) {}
+        } message: { s in
+            Text(Self.reconnectHint(s.summary.agent))
+        }
         .confirmationDialog(
             "End this session?",
             isPresented: Binding(get: { ending != nil }, set: { if !$0 { ending = nil } }),
@@ -206,20 +219,32 @@ struct SessionsView: View {
         }
     }
 
+    /// The swipe buttons, from the edge: Disconnect, Rename, End. Their order never changes, so a
+    /// button that doesn't apply leaves the others where they were, and none runs on a full
+    /// swipe. Stop is in the session's own screen.
     @ViewBuilder
     private func actions(for s: SessionModel) -> some View {
-        if s.summary.rc, s.summary.turn == .running || s.summary.turn == .awaitingApproval {
-            Button("Stop") { run(.turnStop(session: s.id)) }.tint(.red)
-        }
         if s.summary.rc {
-            Button("Disconnect") { run(.sessionRcOff(session: s.id)) }.tint(.orange)
-        }
-        if s.endable(in: host) {
-            Button("End", role: .destructive) { ending = s }
+            Button("Disconnect") { disconnecting = s }.tint(.orange)
         }
         Button("Rename") {
             newLabel = s.title
             renaming = s
+        }
+        if s.endable(in: host) {
+            Button("End", role: .destructive) { ending = s }
+        }
+    }
+
+    /// How a disconnected session is connected again: at the Mac, with the agent's command.
+    static func reconnectHint(_ agent: Agent) -> String {
+        switch agent {
+        case .claude:
+            String(localized: "You can't reconnect from this device. To connect again, run /denrei:on in the session on the Mac.")
+        case .codex:
+            String(localized: "You can't reconnect from this device. To connect again, run $denrei:on in the session on the Mac.")
+        default:
+            String(localized: "You can't reconnect from this device. To connect again, run /denrei:on (Claude Code) or $denrei:on (Codex) in the session on the Mac.")
         }
     }
 
@@ -228,7 +253,7 @@ struct SessionsView: View {
             do {
                 // A stop with nothing to stop, or one already under way, says so.
                 let result = try await host.send(op)
-                if let message = result.message { info = message }
+                if let message = result.message { info = MacText.userText(message) }
                 then()
             } catch {
                 self.error = LaunchRefusal.Kind(op).map { LaunchRefusal.text(error, for: $0) } ?? error.userText
@@ -277,7 +302,7 @@ private struct StartingSection: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .swipeActions {
+                    .swipeActions(allowsFullSwipe: false) {
                         if launch.state == .failed {
                             Button("Dismiss") { host.sawFailure(launch.id) }
                         } else {

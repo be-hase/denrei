@@ -61,12 +61,78 @@
         }
       }
     },
+    "%@: (diff not available)" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@：（差分を取得できません）"
+          }
+        }
+      }
+    },
+    "%@: +%lld -%lld (diff too large to show)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@: +%2$lld -%3$lld (diff too large to show)"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@：+%2$lld -%3$lld（差分が大きすぎて表示できません）"
+          }
+        }
+      }
+    },
     "%@: a message may not have arrived" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@：メッセージが届いていない可能性があります"
+          }
+        }
+      }
+    },
+    "%@: changes a file (diff too large to show)" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@：ファイルを変更します（差分が大きすぎて表示できません）"
+          }
+        }
+      }
+    },
+    "%lld instructions are already waiting" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "すでに%lld件の指示が待機しています"
+          }
+        }
+      }
+    },
+    "%lld instructions are already waiting; resuming the Codex session to deliver them" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "すでに%lld件の指示が待機しています。届けるためにCodexのセッションを再開しています"
+          }
+        }
+      }
+    },
+    "%lld launched sessions are already running; end one first" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "起動したセッションがすでに%lld件実行中です。先に1件終了してください"
           }
         }
       }
@@ -151,6 +217,16 @@
         }
       }
     },
+    "An event was withheld because masking changed its structure." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "マスキングで構造が変わったため、イベントを1件表示しませんでした。"
+          }
+        }
+      }
+    },
     "Answer it at the Mac" : {
       "localizations" : {
         "ja" : {
@@ -171,6 +247,22 @@
         }
       }
     },
+    "Approval needed at the Mac (%@): %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Approval needed at the Mac (%1$@): %2$@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macで承認が必要です（%1$@）：%2$@"
+          }
+        }
+      }
+    },
     "Ask: %@" : {
       "localizations" : {
         "ja" : {
@@ -187,6 +279,36 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Macでセッションを確認してください"
+          }
+        }
+      }
+    },
+    "Codex didn't resume this session (%@). Queued instructions stay queued; the next one tries again." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Codexがこのセッションを再開しませんでした（%@）。キューの指示はそのまま待機し、次の指示でもう一度試します。"
+          }
+        }
+      }
+    },
+    "Codex ended the turn without going on with it (another hook may have stopped it); send it again if needed" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Codexが続行せずにターンを終了しました（ほかのフックが止めた可能性があります）。必要ならもう一度送信してください"
+          }
+        }
+      }
+    },
+    "Codex's local app-server didn't start: %@" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Codexのローカルapp-serverが起動しませんでした：%@"
           }
         }
       }
@@ -433,6 +555,16 @@
         }
       }
     },
+    "Stopped." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "停止しました。"
+          }
+        }
+      }
+    },
     "The Mac closed the connection." : {
       "localizations" : {
         "ja" : {
@@ -649,6 +781,16 @@
         }
       }
     },
+    "The session %@, so rc was turned off." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "セッションが%@ため、リモートコントロールをオフにしました。"
+          }
+        }
+      }
+    },
     "This image can't be read." : {
       "localizations" : {
         "ja" : {
@@ -739,12 +881,62 @@
         }
       }
     },
+    "a device name has 1 to 64 characters and no control characters" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デバイス名は1〜64文字で、制御文字は使えません"
+          }
+        }
+      }
+    },
+    "a device named \"%@\" is already paired" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「%@」という名前のデバイスはすでにペアリングされています"
+          }
+        }
+      }
+    },
+    "a newer approval request exists" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "より新しい承認リクエストがあります"
+          }
+        }
+      }
+    },
+    "a newer turn started at the PC after the message you answered" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "応答したメッセージの後に、Macで新しいターンが始まりました"
+          }
+        }
+      }
+    },
     "a session" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "セッション"
+          }
+        }
+      }
+    },
+    "a worktree needs a Git directory" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ワークツリーにはGitのディレクトリが必要です"
           }
         }
       }
@@ -759,12 +951,82 @@
         }
       }
     },
+    "already ended" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "すでに終了しています"
+          }
+        }
+      }
+    },
+    "already stopping" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "すでに停止処理中です"
+          }
+        }
+      }
+    },
+    "an approval is waiting at the PC; the turn stops after it is answered" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macで承認リクエストが待機しています。応答されるとターンが停止します"
+          }
+        }
+      }
+    },
+    "an image is at most 10 MiB" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "画像は10MiBまでです"
+          }
+        }
+      }
+    },
+    "an image is named twice" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "同じ画像が2回指定されています"
+          }
+        }
+      }
+    },
+    "an image isn't an upload of this device that it can send here" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このデバイスがここに送信できるアップロードではない画像があります"
+          }
+        }
+      }
+    },
     "another device is pairing" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "ほかのデバイスがペアリング中です"
+          }
+        }
+      }
+    },
+    "another pairing started meanwhile" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "その間に別のペアリングが始まりました"
           }
         }
       }
@@ -779,6 +1041,116 @@
         }
       }
     },
+    "at most 6 images go with an instruction" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1つの指示に添付できる画像は6枚までです"
+          }
+        }
+      }
+    },
+    "bound to a session it didn't start" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "起動していないセッションに結び付けられました"
+          }
+        }
+      }
+    },
+    "can no longer be verified to run in a sandbox" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "サンドボックスで実行されていることを確認できなくなった"
+          }
+        }
+      }
+    },
+    "can write anywhere on the disk" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ディスク上のどこにでも書き込める"
+          }
+        }
+      }
+    },
+    "cancelled" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "キャンセルしました"
+          }
+        }
+      }
+    },
+    "checking session state, try again in a moment" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "セッションの状態を確認しています。しばらくしてからもう一度お試しください"
+          }
+        }
+      }
+    },
+    "claude --bg didn't name the session it started" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "claude --bgが起動したセッションを示しませんでした"
+          }
+        }
+      }
+    },
+    "claude --bg failed" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "claude --bgが失敗しました"
+          }
+        }
+      }
+    },
+    "codex exec ended" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "codex execが終了しました"
+          }
+        }
+      }
+    },
+    "codex exec ended before the launch was confirmed" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "起動を確認する前にcodex execが終了しました"
+          }
+        }
+      }
+    },
+    "codex queue failed" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "codex queueが失敗しました"
+          }
+        }
+      }
+    },
     "connect to the Mac on the local network once first" : {
       "localizations" : {
         "ja" : {
@@ -789,12 +1161,198 @@
         }
       }
     },
+    "delivering" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "配信中"
+          }
+        }
+      }
+    },
+    "denrei couldn't stop %@ this launch started (%@). End tries again; it can also be ended at the Mac." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denrei couldn't stop %1$@ this launch started (%2$@). End tries again; it can also be ended at the Mac."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この起動が開始した%1$@をdenreiが停止できませんでした（%2$@）。「終了」でもう一度試します。Macで終了することもできます。"
+          }
+        }
+      }
+    },
+    "denrei pair is no longer waiting" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denrei pairはもう待機していません"
+          }
+        }
+      }
+    },
+    "denrei pair was stopped" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denrei pairが停止されました"
+          }
+        }
+      }
+    },
+    "denrei stopped %@ this launch started." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この起動が開始した%@をdenreiが停止しました。"
+          }
+        }
+      }
+    },
     "deny" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "拒否"
+          }
+        }
+      }
+    },
+    "discarded" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "破棄しました"
+          }
+        }
+      }
+    },
+    "ended" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "終了しました"
+          }
+        }
+      }
+    },
+    "ended from %@" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@から終了"
+          }
+        }
+      }
+    },
+    "has a writable file-system rule denrei can't classify" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denreiが分類できない、書き込み可能なファイルシステムのルールがある"
+          }
+        }
+      }
+    },
+    "has unrestricted file-system access" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ファイルシステムに無制限にアクセスできる"
+          }
+        }
+      }
+    },
+    "it didn't start a turn within 2 minutes" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "2分以内にターンを開始しませんでした"
+          }
+        }
+      }
+    },
+    "it failed" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "失敗しました"
+          }
+        }
+      }
+    },
+    "its codex exec couldn't be recognized" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "codex execを識別できませんでした"
+          }
+        }
+      }
+    },
+    "its codex exec didn't end" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "codex execが終了しませんでした"
+          }
+        }
+      }
+    },
+    "its codex exec now runs another program" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "codex execがほかのプログラムを実行しています"
+          }
+        }
+      }
+    },
+    "its process id isn't valid" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "プロセスIDが無効です"
+          }
+        }
+      }
+    },
+    "its session was closed" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "セッションが閉じられました"
+          }
+        }
+      }
+    },
+    "its turn didn't run" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ターンが実行されませんでした"
           }
         }
       }
@@ -819,12 +1377,72 @@
         }
       }
     },
+    "no session-wide rule is available for this request; allowed once" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このリクエストにはセッション全体のルールを使えないため、今回のみ許可しました"
+          }
+        }
+      }
+    },
+    "not a cursor this command returned" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このコマンドが返したカーソルではありません"
+          }
+        }
+      }
+    },
+    "not a directory this agent was used in" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このエージェントが使われたディレクトリではありません"
+          }
+        }
+      }
+    },
     "not confirmed at the Mac" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Macで確認されませんでした"
+          }
+        }
+      }
+    },
+    "not confirmed in time" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "時間内に確認できませんでした"
+          }
+        }
+      }
+    },
+    "not the session the launch started" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "起動が開始したセッションではありません"
+          }
+        }
+      }
+    },
+    "nothing is running" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "実行中のものはありません"
           }
         }
       }
@@ -839,12 +1457,192 @@
         }
       }
     },
+    "only JPEG and PNG images are taken" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "受け付ける画像はJPEGとPNGだけです"
+          }
+        }
+      }
+    },
+    "only sessions launched from a device can be ended" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "終了できるのはデバイスから起動したセッションだけです"
+          }
+        }
+      }
+    },
     "pairing was interrupted; start pairing again on the Mac and scan the new code" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "ペアリングが中断されました。Macでもう一度ペアリングを始め、新しいコードを読み取ってください"
+          }
+        }
+      }
+    },
+    "processes couldn't be listed" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "プロセスの一覧を取得できませんでした"
+          }
+        }
+      }
+    },
+    "queued, but the agent is not waiting for remote instructions; it will be delivered when its next turn ends" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "キューに追加しましたが、エージェントはリモートからの指示を待っていません。次のターンが終わると届きます"
+          }
+        }
+      }
+    },
+    "queued; resuming the Codex session to deliver it" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "キューに追加しました。届けるためにCodexのセッションを再開しています"
+          }
+        }
+      }
+    },
+    "queued; will be delivered when the current turn ends (%lld in queue)" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "キューに追加しました。現在のターンが終わると届きます（キューの%lld番目）"
+          }
+        }
+      }
+    },
+    "rc off" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リモートコントロールはオフです"
+          }
+        }
+      }
+    },
+    "rc was turned off (%@)" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リモートコントロールがオフになりました（%@）"
+          }
+        }
+      }
+    },
+    "reading the agent's history took too long" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "エージェントの履歴の読み込みに時間がかかりすぎました"
+          }
+        }
+      }
+    },
+    "resuming the Codex session; try again in a moment" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Codexのセッションを再開しています。しばらくしてからもう一度お試しください"
+          }
+        }
+      }
+    },
+    "runs with its permission profile disabled" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "権限プロファイルが無効な状態で実行される"
+          }
+        }
+      }
+    },
+    "runs without a sandbox (danger-full-access)" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "サンドボックスなしで実行される（danger-full-access）"
+          }
+        }
+      }
+    },
+    "starting" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "起動中"
+          }
+        }
+      }
+    },
+    "stopping" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "停止処理中"
+          }
+        }
+      }
+    },
+    "switched to bypassPermissions" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "bypassPermissionsに切り替わった"
+          }
+        }
+      }
+    },
+    "switched to never asking for approval" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "承認を求めない設定に切り替わった"
+          }
+        }
+      }
+    },
+    "the %@ command wasn't found" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@コマンドが見つかりませんでした"
+          }
+        }
+      }
+    },
+    "the Claude session" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claudeのセッション"
           }
         }
       }
@@ -859,6 +1657,26 @@
         }
       }
     },
+    "the Mac is busy with other images; try again" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macはほかの画像を処理中です。もう一度お試しください"
+          }
+        }
+      }
+    },
+    "the Mac keeps too many images; send more once older ones are gone" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macに保存されている画像が多すぎます。古い画像がなくなってから送信してください"
+          }
+        }
+      }
+    },
     "the Mac said no" : {
       "localizations" : {
         "ja" : {
@@ -869,12 +1687,222 @@
         }
       }
     },
+    "the codex exec" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "codex exec"
+          }
+        }
+      }
+    },
+    "the connection ended in the middle of a message" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "メッセージの途中で接続が切れました"
+          }
+        }
+      }
+    },
+    "the connection is too slow to keep up" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "接続が遅すぎて追いつけません"
+          }
+        }
+      }
+    },
+    "the denrei daemon can't read its database" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denreiのデーモンがデータベースを読み込めません"
+          }
+        }
+      }
+    },
+    "the denrei daemon can't store attachments" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denreiのデーモンが添付画像を保存できません"
+          }
+        }
+      }
+    },
+    "the denrei daemon can't write its database" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denreiのデーモンがデータベースに書き込めません"
+          }
+        }
+      }
+    },
+    "the denrei daemon couldn't finish the command" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denreiのデーモンがコマンドを完了できませんでした"
+          }
+        }
+      }
+    },
+    "the denrei daemon couldn't read the upload" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denreiのデーモンがアップロードを読み込めませんでした"
+          }
+        }
+      }
+    },
+    "the denrei daemon couldn't write the upload" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denreiのデーモンがアップロードを書き込めませんでした"
+          }
+        }
+      }
+    },
+    "the denrei daemon is stopping" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denreiのデーモンは停止処理中です"
+          }
+        }
+      }
+    },
+    "the denrei daemon restarted" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denreiのデーモンが再起動しました"
+          }
+        }
+      }
+    },
+    "the device that sent it was revoked" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "送信したデバイスが登録解除されました"
+          }
+        }
+      }
+    },
+    "the device was revoked meanwhile" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "その間にデバイスが登録解除されました"
+          }
+        }
+      }
+    },
+    "the directory changed before the agent started" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "エージェントの起動前にディレクトリが変わりました"
+          }
+        }
+      }
+    },
+    "the exec from before the restart couldn't be ended" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "再起動前のexecを終了できませんでした"
+          }
+        }
+      }
+    },
+    "the file changed since this request was shown; answer it at the PC" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このリクエストの表示後にファイルが変わりました。Macで応答してください"
+          }
+        }
+      }
+    },
+    "the image was sent already" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この画像はすでに送信されています"
+          }
+        }
+      }
+    },
+    "the instruction is empty" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "指示が空です"
+          }
+        }
+      }
+    },
+    "the internet path can't start" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "インターネット経由の接続を開始できません"
+          }
+        }
+      }
+    },
+    "the internet path was lost" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "インターネット経由の接続が切れました"
+          }
+        }
+      }
+    },
     "the launch couldn't be confirmed" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "起動を確認できませんでした"
+          }
+        }
+      }
+    },
+    "the launch was ended from %@" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@から起動を終了"
           }
         }
       }
@@ -899,12 +1927,193 @@
         }
       }
     },
+    "the request is no longer waiting; answer it at the PC" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このリクエストはもう待機していません。Macで応答してください"
+          }
+        }
+      }
+    },
+    "the result is too large to send" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "結果が大きすぎて送信できません"
+          }
+        }
+      }
+    },
+    "the session %@" : {
+      "comment" : "Why a launch failed",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "セッションが%@"
+          }
+        }
+      }
+    },
+    "the session bypasses permission prompts (bypassPermissions)" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "セッションが権限の確認を省略します（bypassPermissions）"
+          }
+        }
+      }
+    },
     "the session ended" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "セッションの終了"
+          }
+        }
+      }
+    },
+    "the session never asks for approval" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "セッションが承認を求めません"
+          }
+        }
+      }
+    },
+    "the session now runs without a sandbox, so rc was turned off; answer it at the PC" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "セッションがサンドボックスなしで実行されるようになったため、リモートコントロールをオフにしました。Macで応答してください"
+          }
+        }
+      }
+    },
+    "the session was reconnected" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "セッションが再接続されました"
+          }
+        }
+      }
+    },
+    "the session was reconnected after the message you answered" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "応答したメッセージの後に、セッションが再接続されました"
+          }
+        }
+      }
+    },
+    "the session was reconnected after this command was sent" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このコマンドの送信後に、セッションが再接続されました"
+          }
+        }
+      }
+    },
+    "the session's sandbox can't be verified" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "セッションのサンドボックスを確認できません"
+          }
+        }
+      }
+    },
+    "the turn this stop was meant for has ended" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "停止しようとしたターンはすでに終了しています"
+          }
+        }
+      }
+    },
+    "the turn was stopped" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ターンが停止されました"
+          }
+        }
+      }
+    },
+    "the turn was stopped from this device after this was sent" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "これを送信した後に、このデバイスからターンが停止されました"
+          }
+        }
+      }
+    },
+    "the upload is being written; try again" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "アップロードを書き込み中です。もう一度お試しください"
+          }
+        }
+      }
+    },
+    "the upload took too long; try again" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "アップロードに時間がかかりすぎました。もう一度お試しください"
+          }
+        }
+      }
+    },
+    "the wait for this request ended; answer it at the PC" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このリクエストの待機は終了しました。Macで応答してください"
+          }
+        }
+      }
+    },
+    "this Live Activity has ended" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このライブアクティビティは終了しています"
+          }
+        }
+      }
+    },
+    "this Live Activity's reference isn't known (any more)" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このライブアクティビティの参照は不明です"
           }
         }
       }
@@ -919,12 +2128,32 @@
         }
       }
     },
+    "this command was sent too long ago" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このコマンドは送信されてから時間が経ちすぎています"
+          }
+        }
+      }
+    },
     "this device couldn't store the Mac's details" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Macの情報をこのデバイスに保存できませんでした"
+          }
+        }
+      }
+    },
+    "this device has too many Live Activities on this Mac" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このデバイスには、このMacのライブアクティビティが多すぎます"
           }
         }
       }
@@ -959,12 +2188,112 @@
         }
       }
     },
+    "this instruction may not have arrived; resend it if needed" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この指示は届いていない可能性があります。必要ならもう一度送信してください"
+          }
+        }
+      }
+    },
     "this pairing code was already sent to the Mac; start pairing again on the Mac and scan the new code" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "このペアリング用コードはすでにMacに送信されています。Macでもう一度ペアリングを始め、新しいコードを読み取ってください"
+          }
+        }
+      }
+    },
+    "this request can now only be answered at the PC" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このリクエストには、もうMacでしか応答できません"
+          }
+        }
+      }
+    },
+    "this request is no longer open" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このリクエストはもう受け付けていません"
+          }
+        }
+      }
+    },
+    "this request isn't the one you answered; look at it again" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "応答したリクエストとは異なります。もう一度確認してください"
+          }
+        }
+      }
+    },
+    "this session is not connected (rc is off)" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このセッションは接続されていません（リモートコントロールがオフです）"
+          }
+        }
+      }
+    },
+    "this session keeps too many images; start a new one to send more" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このセッションの画像が多すぎます。さらに送るには新しいセッションを始めてください"
+          }
+        }
+      }
+    },
+    "too large to show on a device" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "大きすぎてデバイスに表示できません"
+          }
+        }
+      }
+    },
+    "too many images are waiting to be sent from this device" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このデバイスから送信待ちの画像が多すぎます"
+          }
+        }
+      }
+    },
+    "too many internet attempts at once" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "インターネット経由の接続の試行が同時に多すぎます"
+          }
+        }
+      }
+    },
+    "too many requests waiting on devices" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デバイスで待機中のリクエストが多すぎます"
           }
         }
       }
@@ -999,12 +2328,52 @@
         }
       }
     },
+    "unknown attachment" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不明な添付画像"
+          }
+        }
+      }
+    },
+    "unknown launch" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不明な起動"
+          }
+        }
+      }
+    },
+    "unknown session" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不明なセッション"
+          }
+        }
+      }
+    },
     "unsafe permission mode" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "安全でない権限モード"
+          }
+        }
+      }
+    },
+    "what its codex exec started still runs without it" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "codex execが開始したものが、codex execの終了後も実行されています"
           }
         }
       }

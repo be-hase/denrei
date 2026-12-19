@@ -268,6 +268,8 @@ public struct AlertPresentation: Sendable, Equatable {
 
     /// The gateway's fixed text (docs/spec/08-notifications.md), which `generic` words.
     public static let gatewayBody = "New activity"
+    /// The gateway's fixed text of the Mac's answer to an internet attempt.
+    public static let gatewaySignalingBody = "Your Mac answered"
 }
 
 public enum AlertPlan {

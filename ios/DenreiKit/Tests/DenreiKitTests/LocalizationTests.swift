@@ -254,6 +254,58 @@ struct UserTextTests {
         #expect(AlertText.shown(cut).body == String("Allowed from \(by)".prefix(AlertContent.maxBody)))
     }
 
+    /// The Mac's English where no code says it: what this version knows is its own text (here,
+    /// English) with the Mac's values in it; anything else as it came.
+    @Test func theMacsWordsAreShownInTheAppsLanguageWhenKnown() throws {
+        #expect(MacText.localized("nothing is running") == "nothing is running")
+        #expect(MacText.localized("something new") == nil)
+        #expect(MacText.userText("something new") == "something new")
+        #expect(MacText.localized("3 instructions are already waiting") == "3 instructions are already waiting")
+        #expect(MacText.localized("some instructions are already waiting") == nil)
+        #expect(MacText.localized("rc was turned off (turned off at the PC)") == "rc was turned off (turned off at the Mac)")
+        #expect(MacText.localized("the session switched to bypassPermissions") == "the session switched to bypassPermissions")
+        #expect(MacText.localized("the session went somewhere") == nil)
+        #expect(MacText.localized("the codex command wasn't found") == "the codex command wasn't found")
+        #expect(MacText.localized("the rm command wasn't found") == nil)
+        #expect(DisconnectReason.userText("ended from my phone") == "ended from my phone")
+        #expect(DisconnectReason.userText("the launch was ended from my phone") == "the launch was ended from my phone")
+        #expect(ConnectionError.pairingRefused("denrei pair was stopped").userText == "Not paired: denrei pair was stopped")
+        // A notice by its code: its values kept, the agent's own words as they came.
+        #expect(MacText.notice(code: "approval.at_pc", text: "Approval needed at the PC (too large to show on a device): Bash: ls")
+            == "Approval needed at the Mac (too large to show on a device): Bash: ls")
+        #expect(MacText.notice(code: "approval.at_pc", text: "Approval needed at the PC (for a new reason): Bash: ls")
+            == "Approval needed at the PC (for a new reason): Bash: ls")
+        #expect(MacText.notice(
+            code: "launch.stop_failed",
+            text: "denrei couldn't stop the codex exec this launch started (claude stop: oops). End tries again; it can also be ended at the PC.")
+            == "denrei couldn't stop the codex exec this launch started (claude stop: oops). End tries again; it can also be ended at the Mac.")
+        #expect(MacText.notice(code: "session.unsafe_mode", text: "The session can write anywhere on the disk, so rc was turned off.")
+            == "The session can write anywhere on the disk, so rc was turned off.")
+        #expect(MacText.notice(code: "agent.idle_prompt", text: "nothing is running") == "nothing is running")
+        // An alert's body, from its event.
+        let unsafe = try alert(
+            #""kind":"problem","title":"Claude · my-app","body":"The session switched to bypassPermissions, so rc was turned off.","event":{"t":"event","s":"claude:1","seq":4,"kind":"notice","level":"warn","code":"session.unsafe_mode","text":"The session switched to bypassPermissions, so rc was turned off."}"#)
+        #expect(AlertText.shown(unsafe).body == "The session switched to bypassPermissions, so rc was turned off.")
+        let lost = try alert(
+            #""kind":"problem","title":"Claude · my-app: a message may not have arrived","body":"this instruction may not have arrived; resend it if needed","event":{"t":"event","s":"claude:1","seq":5,"kind":"prompt.state","command_id":"c","state":"unknown","reason":"this instruction may not have arrived; resend it if needed"}"#)
+        #expect(AlertText.shown(lost) == ("Claude · my-app: a message may not have arrived", "this instruction may not have arrived; resend it if needed"))
+        // A body the Mac made one line still matches its event's words.
+        let allowed = try alert(
+            #""kind":"approval.resolved","title":"Claude · my-app","body":"Allowed from Work iPhone","event":{"t":"event","s":"claude:1","seq":6,"kind":"approval.resolved","n":2,"decision":"allow","by":"Work  iPhone"}"#)
+        #expect(AlertText.shown(allowed).body == "Allowed from Work  iPhone")
+        // A name the Mac quotes, its escapes undone; one this doesn't read as it came.
+        #expect(MacText.localized(#"a device named "my \"pad\" \u{1f4f1}" is already paired"#) == "a device named \"my \"pad\" 📱\" is already paired")
+        #expect(MacText.localized(#"a device named "a\qb" is already paired"#) == nil)
+        #expect(MacText.localized("Codex's local app-server didn't start: it failed")
+            == "Codex's local app-server didn't start: it failed")
+        // What stands for a diff, in the app's language; the lines of a diff as they came.
+        #expect(MacText.diff("/w/a: x: +3 -1 (diff too large to show)") == "/w/a: x: +3 -1 (diff too large to show)")
+        #expect(MacText.diff("/w/a: +x -1 (diff too large to show)") == "/w/a: +x -1 (diff too large to show)")
+        #expect(MacText.diff("+ (diff not available)\n/w/b: (diff not available)") == "+ (diff not available)\n/w/b: (diff not available)")
+        #expect(ConnectionError.network(ConnectionError.Reason.shortRead).userText
+            == "Network error: the connection ended in the middle of a message")
+    }
+
     @Test func anOutboxEntryNamesItsCommand() throws {
         func entry(_ op: Command.Op, _ summary: String, tool: String? = nil) throws -> OutboxEntry {
             try OutboxEntry(command: Command(op), host: "h", session: "s", summary: summary, tool: tool)

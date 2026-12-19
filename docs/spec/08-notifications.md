@@ -185,7 +185,7 @@ An action sends a sealed one-shot command as an urgent `sealed` push to the Mac 
 
 #### Language
 
-The alert's text is in the Mac's English. The Notification Service Extension shows it in the device's language when it is exactly a phrase it knows ("needs approval" and the like, around names and commands), and as it came otherwise. The gateway's generic text, seen when the extension can't run, is in English only.
+The alert's text is in the Mac's English. The Notification Service Extension shows it in the device's language when it is exactly a phrase it knows ("needs approval" and the like, around names and commands), and as it came otherwise. The gateway's generic text is shown in the device's language too, also when the extension runs out of time; only when the extension can't run at all is it seen in English.
 
 ## Live Activities
 

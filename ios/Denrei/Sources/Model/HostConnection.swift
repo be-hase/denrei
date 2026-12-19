@@ -819,7 +819,8 @@ final class HostConnection: Identifiable {
                     let recent = Date.now.unixMilliseconds - e.at < 24 * 3600 * 1000
                     if code != "launch.stopped", recent, !dismissedNotices.contains(e.seq),
                        !hostNotices.contains(where: { $0.id == e.seq }) {
-                        hostNotices.append(HostNotice(id: e.seq, level: level, text: text, launch: launch))
+                        hostNotices.append(HostNotice(
+                            id: e.seq, level: level, text: MacText.notice(code: code, text: text), launch: launch))
                     }
                 default:
                     break
@@ -1346,7 +1347,7 @@ final class HostConnection: Identifiable {
         /// What the user is told: by the code, with the Mac's own words when they add something.
         var errorDescription: String? {
             guard let known else {
-                return message.map { String(localized: "The Mac refused: \($0)") }
+                return message.map { String(localized: "The Mac refused: \(MacText.userText($0))") }
                     ?? code.map { String(localized: "The Mac refused (\($0)).") } ?? String(localized: "The Mac refused.")
             }
             return detail.map { known + "\n(" + $0 + ")" } ?? known
@@ -1356,7 +1357,7 @@ final class HostConnection: Identifiable {
         var detail: String? {
             guard let message, !message.isEmpty else { return nil }
             if let code, Self.stock[code]?.contains(message) == true { return nil }
-            return message
+            return MacText.userText(message)
         }
 
         /// What the Mac writes beside each code that says no more than `known` does.

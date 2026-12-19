@@ -108,7 +108,7 @@ public final class InternetAnswers: Sendable {
             e[key] = Entry(mode: mode, hostKey: host, events: events)
             return true
         }
-        guard added else { throw .network("too many internet attempts at once") }
+        guard added else { throw .network(ConnectionError.Reason.tooManyAttempts) }
         return events
     }
 

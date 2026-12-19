@@ -169,6 +169,24 @@ struct SessionModelTests {
         #expect(model.draft == "and this one" && model.dropped(early.commandID))
     }
 
+    /// The Mac's English is shown in the app's language (here, English) when it is known: a
+    /// notice by its code, a reason as it is written.
+    @Test func theMacsWordsAreShownAsTheAppWordsThem() throws {
+        let model = SessionModel(summary: try summary(lastSeq: 0))
+        func last() -> String? {
+            guard case let .notice(text, _)? = model.items.last?.kind else { return nil }
+            return text
+        }
+        try model.apply(event(1, at: 1, #""kind":"notice","level":"warn","code":"approval.at_pc","text":"Approval needed at the PC (too large to show on a device): Bash: ls""#), live: true)
+        #expect(last() == "Approval needed at the Mac (too large to show on a device): Bash: ls")
+        try model.apply(event(2, at: 2, #""kind":"notice","level":"info","code":"agent.notification","text":"Claude needs your permission""#), live: true)
+        #expect(last() == "Claude needs your permission")
+        try model.apply(event(3, at: 3, #""kind":"prompt.state","command_id":"c","state":"discarded","reason":"rc was turned off (turned off at the PC)""#), live: true)
+        #expect(last() == "Discarded: rc was turned off (turned off at the Mac)")
+        try model.apply(event(4, at: 4, #""kind":"prompt.state","command_id":"c2","state":"discarded","reason":"a reason this app doesn't know""#), live: true)
+        #expect(last() == "Discarded: a reason this app doesn't know")
+    }
+
     @Test func aSessionNamesTheImagesItShows() throws {
         let model = SessionModel(summary: try summary(lastSeq: 0))
         try model.apply(event(1, at: 1, #""kind":"message.user","origin":"device","text":"","attachments":[{"id":"a1","mime":"image/png","bytes":3,"width":2,"height":1}]"#), live: true)

@@ -184,7 +184,7 @@ struct SessionView: View {
                 .approvalDecide(
                     session: session.id, n: approval.n, decision: decision, reason: reason, digest: approval.digest))
             // For example: allowed once, because no session-wide rule could be made.
-            if let message = result.message { session.localNotice(message) }
+            if let message = result.message { session.localNotice(MacText.userText(message)) }
         } catch let failed as HostConnection.CommandFailed where failed.code == "changed" {
             // Usually the Mac hands the request back at once (a file to edit no longer as
             // shown): it is answered there. Otherwise the card shows the request as it is now.
@@ -213,7 +213,7 @@ struct SessionView: View {
             do {
                 // A stop with nothing to stop, or one already under way, says so.
                 let result = try await host.send(op)
-                if let message = result.message { session.localNotice(message) }
+                if let message = result.message { session.localNotice(MacText.userText(message)) }
             } catch {
                 self.error = LaunchRefusal.Kind(op).map { LaunchRefusal.text(error, for: $0) } ?? error.userText
             }

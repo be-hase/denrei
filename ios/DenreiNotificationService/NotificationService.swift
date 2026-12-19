@@ -61,7 +61,7 @@ final class NotificationService: UNNotificationServiceExtension {
         case .generic(let why):
             line = "notification: generic text (\(why))"
             // The gateway's fixed text, in the app's language; nothing else is touched.
-            if content.body == AlertPresentation.gatewayBody { content.body = AlertPresentation.generic.body }
+            if let body = Self.genericBody(content.body) { content.body = body }
             content.categoryIdentifier = ""
         }
         finish(content)
@@ -70,8 +70,24 @@ final class NotificationService: UNNotificationServiceExtension {
 
     override func serviceExtensionTimeWillExpire() {
         guard let original = lock.withLock({ pending?.original }) else { return }
-        finish(original)
+        finish(Self.generic(original))
         SharedPaths.log("notification: generic text (out of time)")
+    }
+
+    /// The content as delivered, with the gateway's fixed text in the app's language.
+    private static func generic(_ original: UNNotificationContent) -> UNNotificationContent {
+        guard let content = original.mutableCopy() as? UNMutableNotificationContent else { return original }
+        if let body = genericBody(content.body) { content.body = body }
+        return content
+    }
+
+    /// One of the gateway's fixed bodies in the app's language; `nil` for any other text.
+    private static func genericBody(_ body: String) -> String? {
+        switch body {
+        case AlertPresentation.gatewayBody: AlertPresentation.generic.body
+        case AlertPresentation.gatewaySignalingBody: String(localized: "Open denrei to connect")
+        default: nil
+        }
     }
 
     private func finish(_ content: UNNotificationContent) {

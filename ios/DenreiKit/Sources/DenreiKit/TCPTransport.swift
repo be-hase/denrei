@@ -162,7 +162,7 @@ public final class TCPTransport: FrameTransport {
                     } else if isComplete {
                         c.resume(returning: .failure(.disconnected))
                     } else {
-                        c.resume(returning: .failure(.network("a short read")))
+                        c.resume(returning: .failure(.network(ConnectionError.Reason.shortRead)))
                     }
                 }
             }
@@ -187,7 +187,7 @@ public final class TCPTransport: FrameTransport {
                 })
             }
             if !fits {
-                let reason = ConnectionError.network("the connection does not take frames fast enough")
+                let reason = ConnectionError.network(ConnectionError.Reason.slowLocal)
                 close(reason)
                 throw inbox.ended ?? reason
             }

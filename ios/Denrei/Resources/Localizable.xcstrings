@@ -1083,6 +1083,16 @@
         }
       }
     },
+    "Disconnect this session?" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このセッションの接続を解除しますか？"
+          }
+        }
+      }
+    },
     "Disconnected" : {
       "localizations" : {
         "ja" : {
@@ -3993,6 +4003,36 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "ワークツリーを使えるのは、Gitリポジトリ内のディレクトリだけです。"
+          }
+        }
+      }
+    },
+    "You can't reconnect from this device. To connect again, run $denrei:on in the session on the Mac." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このデバイスからは再接続できません。再接続するには、Macのセッションで$denrei:onを実行してください。"
+          }
+        }
+      }
+    },
+    "You can't reconnect from this device. To connect again, run /denrei:on (Claude Code) or $denrei:on (Codex) in the session on the Mac." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このデバイスからは再接続できません。再接続するには、Macのセッションで/denrei:on（Claude Code）または$denrei:on（Codex）を実行してください。"
+          }
+        }
+      }
+    },
+    "You can't reconnect from this device. To connect again, run /denrei:on in the session on the Mac." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このデバイスからは再接続できません。再接続するには、Macのセッションで/denrei:onを実行してください。"
           }
         }
       }

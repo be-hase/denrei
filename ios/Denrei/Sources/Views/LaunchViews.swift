@@ -663,7 +663,7 @@ struct LaunchView: View {
             } description: {
                 VStack(spacing: 8) {
                     Text("\(launch.agent.displayName) in \(place)")
-                    if let reason = launch.reason { Text(reason) }
+                    if let reason = launch.reason { Text(MacText.userText(reason)) }
                     if let advice = LaunchRefusal.advice(agent: launch.agent, reason: launch.reason) {
                         Text(advice).font(.footnote)
                     }

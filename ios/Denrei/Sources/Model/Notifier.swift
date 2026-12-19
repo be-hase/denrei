@@ -248,7 +248,7 @@ final class Notifier {
         let text: String
         if result.ok {
             guard let message = result.message else { return }
-            text = String(localized: "\(entry.userText): \(message)", comment: "What was asked of the Mac, then what it said")
+            text = String(localized: "\(entry.userText): \(MacText.userText(message))", comment: "What was asked of the Mac, then what it said")
         } else if result.code == "changed" {
             // Not a failure to send: the Mac got it and didn't apply it. Usually the request
             // went back to the Mac at the same time; otherwise it is open in denrei as it is now.

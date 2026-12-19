@@ -40,7 +40,7 @@ public enum RtcReason: Int32, Sendable, CustomStringConvertible {
         switch self {
         case .local: .closed
         case .peerClosed: .disconnected
-        case .disconnected: .network("the internet path was lost")
+        case .disconnected: .network(ConnectionError.Reason.pathLost)
         default: .network("internet path: \(self)")
         }
     }
@@ -99,7 +99,7 @@ public final class RtcInstance: Sendable {
         guard id != 0 else {
             // No event ever comes for an instance that didn't start.
             context.release()
-            throw .network("the internet path can't start (denrei-rtc refused its configuration)")
+            throw .network(ConnectionError.Reason.rtcConfig)
         }
         self.id = id
         self.router = router
@@ -389,7 +389,7 @@ public final class RtcAttempt: FrameTransport {
             bytes.withUnsafeBufferPointer { denrei_rtc_send(instance.id, core.attempt, $0.baseAddress, $0.count) }
         }
         guard fits else {
-            let reason = ConnectionError.network("the internet path does not take frames fast enough")
+            let reason = ConnectionError.network(ConnectionError.Reason.slowInternet)
             close(reason)
             throw core.frames.ended ?? reason
         }
