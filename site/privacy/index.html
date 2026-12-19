@@ -58,6 +58,7 @@
   <h2 id="collect">What we collect</h2>
   <p>denrei has no user accounts and no sign-in. The apps contain no analytics, advertising, tracking or crash-reporting services, and they don't track you across apps or websites. The content of your sessions is never sent to us in readable form; the only exception is the minimal Live Activity status, which passes through the gateway without being kept (<a href="#live-activities">below</a>).</p>
   <p>The one service we run is the push gateway. It processes the data described <a href="#gateway">below</a> only to deliver pushes and to prevent abuse. It doesn't link that data to a person, keeps no record of the pushes, and keeps only short-lived rate-limit counters.</p>
+  <p>Because those counters are kept for a while after the request that made them, the App Store privacy label of the denrei app lists one data type: <strong>Device ID</strong> (the push token, stored only as a keyed hash, an HMAC), not linked to you, not used for tracking, and used only for the app's functionality, which includes preventing abuse.</p>
 
   <h2 id="devices">Data on your devices</h2>
   <p>The conversation of a session (your instructions, the agents' replies, tool calls, commands, diffs and images) goes directly between your iPhone or iPad and your Mac, over an end-to-end encrypted channel. Notifications carry short excerpts, such as the command an approval asks for, encrypted for your device (<a href="#apple">below</a>).</p>

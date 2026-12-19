@@ -37,6 +37,9 @@ extensions=(DenreiNotificationContent DenreiNotificationService DenreiShare Denr
 
 fail() { echo "error: $*" >&2; exit 1; }
 plist() { /usr/libexec/PlistBuddy -c "Print :$2" "$1" 2>/dev/null; }
+# A value of a given type at a plutil key path (an array's is its count, a dictionary's its keys);
+# nothing if the path is missing or of another type.
+typed() { plutil -extract "$2" raw -expect "$3" -o - "$1" 2>/dev/null || true; }
 # Sets a key of a plist, whether it is there or not.
 plist_set() { /usr/libexec/PlistBuddy -c "Delete :$2" "$1" >/dev/null 2>&1 || true; /usr/libexec/PlistBuddy -c "Add :$2 $3 $4" "$1"; }
 absolute() { (cd "$(dirname "$1")" && printf '%s/%s\n' "$(pwd)" "$(basename "$1")"); }
@@ -83,6 +86,18 @@ verify_app() {
     [[ -f "$b/PrivacyInfo.xcprivacy" ]] || fail "$name has no PrivacyInfo.xcprivacy"
     plutil -lint -s "$b/PrivacyInfo.xcprivacy" || fail "$name: PrivacyInfo.xcprivacy doesn't parse"
     [[ "$(plist "$b/PrivacyInfo.xcprivacy" NSPrivacyTracking)" == false ]] || fail "$name: NSPrivacyTracking isn't false"
+    # No tracking domains, and one collected data type, as in App Store Connect: Device ID, not
+    # linked, not tracking, for App Functionality (docs/spec/09-setup-and-operations.md#privacy).
+    local manifest="$b/PrivacyInfo.xcprivacy" c=NSPrivacyCollectedDataTypes.0
+    [[ "$(typed "$manifest" NSPrivacyTrackingDomains array)" == 0 &&
+      "$(typed "$manifest" NSPrivacyCollectedDataTypes array)" == 1 &&
+      "$(typed "$manifest" "$c" dictionary | sort | tr '\n' ' ')" == "NSPrivacyCollectedDataType NSPrivacyCollectedDataTypeLinked NSPrivacyCollectedDataTypePurposes NSPrivacyCollectedDataTypeTracking " &&
+      "$(typed "$manifest" "$c.NSPrivacyCollectedDataType" string)" == NSPrivacyCollectedDataTypeDeviceID &&
+      "$(typed "$manifest" "$c.NSPrivacyCollectedDataTypeLinked" bool)" == false &&
+      "$(typed "$manifest" "$c.NSPrivacyCollectedDataTypeTracking" bool)" == false &&
+      "$(typed "$manifest" "$c.NSPrivacyCollectedDataTypePurposes" array)" == 1 &&
+      "$(typed "$manifest" "$c.NSPrivacyCollectedDataTypePurposes.0" string)" == NSPrivacyCollectedDataTypePurposeAppFunctionality ]] ||
+      fail "$name: PrivacyInfo.xcprivacy doesn't declare exactly Device ID, not linked, not tracking, for App Functionality, and no tracking domains"
     for pair in NSPrivacyAccessedAPICategoryFileTimestamp:C617.1 NSPrivacyAccessedAPICategoryUserDefaults:CA92.1 \
       NSPrivacyAccessedAPICategoryUserDefaults:1C8F.1; do
       declares "$b/PrivacyInfo.xcprivacy" "${pair%%:*}" "${pair#*:}" ||

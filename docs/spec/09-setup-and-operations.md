@@ -560,7 +560,7 @@ In App Store Connect, the build goes to TestFlight, then to review. The privacy 
 
 Each bundle (the app, the notification service and content extensions, the widgets and the share extension) has a `PrivacyInfo.xcprivacy`:
 
-- No tracking, no tracking domains, and no collected data types.
+- No tracking and no tracking domains. One collected data type, Device ID (`NSPrivacyCollectedDataTypeDeviceID`), not linked to the user, not used for tracking, for App Functionality: the answer below.
 - APIs that need a reason:
   - file timestamps, `C617.1`: the sizes and modification dates of files in the app's container and its App Groups (caches, queues and lock files), read to age and bound them;
   - user defaults, `CA92.1` (the app's own settings) and `1C8F.1` (the App Group suites the app shares with its own extensions).
@@ -568,13 +568,13 @@ Each bundle (the app, the notification service and content extensions, the widge
   Every target links DenreiKit and denrei-rtc, so each one declares the same. In denrei-rtc, `fstat` comes from Rust's standard library: denrei-rtc reads no file's metadata, and the standard library's backtrace printer, which reads the loaded images, runs only on a panic while another panic unwinds, or with `RUST_BACKTRACE` set, which the apps never set.
 - The automatic recognition language follows the keyboard last used in the app (the notification iOS posts when it changes). It doesn't read the list of active keyboards, an API that needs a reason.
 
-The App Privacy answer, and the manifests' `NSPrivacyCollectedDataTypes` that must match it, are the publisher's to decide, from what the gateway they run keeps. The manifests declare no collected data. The facts:
+The App Privacy answer in App Store Connect, and the manifests' `NSPrivacyCollectedDataTypes`, must match each other and what the gateway keeps. The facts:
 
 - Content goes to the user's own Mac, sealed or over an end-to-end encrypted channel. Live Activity updates pass through the gateway in plaintext ([ADR-0008](../adr/0008-minimal-live-activity-content.md)) and aren't kept.
 - The gateway forwards each push at once. Its own state is rate-limit counters: the times of recent binds and renewals, and markers of renewals already counted, under an HMAC of the APNs token or the client's address prefix made with a key only the gateway holds. They are kept for abuse prevention, at most about an hour, then deleted; Cloudflare can still restore a Durable Object's deleted data for up to 30 days.
 - Its log lines have no tokens, keys or addresses, and with Workers Logs and Logpush off nothing keeps them.
 
-A publisher who judges that this keeps nothing beyond serving each request answers **Data Not Collected**. One who counts the counters as collected data declares Device ID (the push token, under its HMAC), not linked to the user and not used for tracking, for App Functionality, in App Store Connect and in all five manifests. With request logs kept, the answer must be reassessed.
+The counters outlive the request that made them, so the official builds count them as collected data: **Device ID** (the push token, under its HMAC), not linked to the user and not used for tracking, for App Functionality (which covers preventing abuse). That is the answer in App Store Connect, and every manifest declares it; `ios/scripts/archive.sh` checks that each one declares exactly this. A publisher whose gateway keeps request logs, or anything else, must reassess the answer and change both.
 
 The usage strings: the camera (scanning the pairing QR code, and photos to send), the microphone and speech recognition (dictation, recognized on the device), Face ID (the app lock and approvals), and the local network, with `NSBonjourServices` `_denrei._tcp`. Photos are picked with the system picker, which runs outside the app and needs no permission, and the app never saves to the photo library, so it has neither photo library usage string.
 
