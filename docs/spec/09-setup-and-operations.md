@@ -591,7 +591,7 @@ It archives the Release configuration with automatic signing (`-allowProvisionin
 
 The `.ipa` it checked is the one to upload, with Transporter or `xcrun altool --upload-app`. `ios/scripts/archive.sh --verify <archive or .ipa>` runs the same checks: on an archive without the signature checks, on an `.ipa` with them. Release builds strip symbols when archiving and keep them in the archive's dSYMs; bitcode no longer exists.
 
-In App Store Connect, the build goes to TestFlight, then to review. The privacy and export compliance answers for the builds are below.
+In App Store Connect, the build goes to TestFlight, then to review. The privacy and export compliance answers for the builds are below; the record's texts, screenshots and review notes are in [ios/AppStore/](../../ios/AppStore/README.md).
 
 ### Privacy
 

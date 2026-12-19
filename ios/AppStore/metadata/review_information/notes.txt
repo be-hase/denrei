@@ -1,0 +1,20 @@
+denrei is a companion app. It controls Claude Code and Codex, coding agents that the user runs on their own Mac, through denrei for Mac, a free menu bar app (notarized, from https://github.com/be-hase/denrei/releases). The app has no accounts, no sign-in and no in-app purchases. There is no relay server: the iPhone connects to the paired Mac directly, and notifications are end-to-end encrypted.
+
+A video of the app in use, from pairing to approving a tool call from a notification: <VIDEO URL>
+
+To try it yourself, you need a Mac with macOS 26 and Claude Code installed and signed in (Codex works the same way, with its own plugin):
+1. Install denrei for Mac (brew install --cask be-hase/tap/denrei, or the zip from the link above) and open it. It appears in the menu bar.
+2. Install the plugin: claude plugin marketplace add be-hase/denrei, then claude plugin install denrei@denrei.
+3. With the iPhone and the Mac on the same Wi-Fi, choose Pair a Device… in the menu bar app. In the iOS app, tap Pair a Mac and scan the QR code. Check that the six words match, and confirm on both.
+4. In a terminal, start claude in any directory and type /denrei:on. The session appears in the app. Send an instruction from the app; when the agent asks to run a tool, the app (and a notification) asks for approval.
+
+Permissions:
+- Camera: scanning the pairing QR code, and taking photos to send to the agent.
+- Microphone and speech recognition: dictating instructions; recognized on the device.
+- Face ID: the optional app lock, and confirming approvals.
+- Local network: finding the paired Mac with Bonjour (_denrei._tcp) and connecting to it directly.
+- Notifications: approvals and replies from the user's own sessions. Never marketing.
+
+Encryption: the app uses standard algorithms only (CryptoKit, and DTLS for a WebRTC data channel), for its own end-to-end encrypted communication with the user's Mac.
+
+denrei is open source: https://github.com/be-hase/denrei. It is an independent project, not affiliated with Anthropic or OpenAI.

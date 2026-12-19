@@ -103,7 +103,7 @@ From a clone, give its path instead (`claude plugin marketplace add ~/src/denrei
 | [daemon/](daemon/) | Rust workspace: the `denrei` binary (daemon, hook client, CLI), the daemon library `denrei-daemon`, the protocol crate `denrei-proto`, and `denrei-rtc`, the internet path that the iOS app links too |
 | [plugins/claude/](plugins/claude/), [plugins/codex/](plugins/codex/) | Claude Code and Codex plugins (hooks, `/denrei:on`, `$denrei:on`), listed by `.claude-plugin/marketplace.json` and `.agents/plugins/marketplace.json` |
 | [mac/](mac/README.md) | denrei for Mac: the menu bar app that bundles and runs the daemon |
-| [ios/](ios/) | iOS app (`Denrei`) with its extensions, and the protocol package [`DenreiKit`](ios/DenreiKit/README.md) |
+| [ios/](ios/) | iOS app (`Denrei`) with its extensions, the protocol package [`DenreiKit`](ios/DenreiKit/README.md), and the [App Store record](ios/AppStore/README.md) |
 | [gateway/](gateway/README.md) | Push gateway (Cloudflare Worker, deployed with the `cf` CLI) |
 | [protocol/](protocol/) | Cross-language test vectors and the fingerprint word list |
 | [scripts/](scripts/) | End-to-end checks, the build of `denrei-rtc` for the iOS app, and the release build check |
