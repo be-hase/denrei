@@ -40,6 +40,9 @@ plist() { /usr/libexec/PlistBuddy -c "Print :$2" "$1" 2>/dev/null; }
 # A value of a given type at a plutil key path (an array's is its count, a dictionary's its keys);
 # nothing if the path is missing or of another type.
 typed() { plutil -extract "$2" raw -expect "$3" -o - "$1" 2>/dev/null || true; }
+# A scalar at a plutil key path as its XML element, such as <false/> or <string>…</string>, its
+# lines joined, so the type and every character count; nothing if the path is missing.
+value() { plutil -extract "$2" xml1 -o - "$1" 2>/dev/null | sed '1,3d;$d' | paste -sd ' ' - || true; }
 # Sets a key of a plist, whether it is there or not.
 plist_set() { /usr/libexec/PlistBuddy -c "Delete :$2" "$1" >/dev/null 2>&1 || true; /usr/libexec/PlistBuddy -c "Add :$2 $3 $4" "$1"; }
 absolute() { (cd "$(dirname "$1")" && printf '%s/%s\n' "$(pwd)" "$(basename "$1")"); }
@@ -85,19 +88,26 @@ verify_app() {
       fail "$name: build $(plist "$b/Info.plist" CFBundleVersion), not the app's $build"
     [[ -f "$b/PrivacyInfo.xcprivacy" ]] || fail "$name has no PrivacyInfo.xcprivacy"
     plutil -lint -s "$b/PrivacyInfo.xcprivacy" || fail "$name: PrivacyInfo.xcprivacy doesn't parse"
-    [[ "$(plist "$b/PrivacyInfo.xcprivacy" NSPrivacyTracking)" == false ]] || fail "$name: NSPrivacyTracking isn't false"
-    # No tracking domains, and one collected data type, as in App Store Connect: Device ID, not
-    # linked, not tracking, for App Functionality (docs/spec/09-setup-and-operations.md#privacy).
-    local manifest="$b/PrivacyInfo.xcprivacy" c=NSPrivacyCollectedDataTypes.0
+    [[ "$(value "$b/PrivacyInfo.xcprivacy" NSPrivacyTracking)" == "<false/>" ]] || fail "$name: NSPrivacyTracking isn't false"
+    # No tracking domains, and the collected data types of App Store Connect: Device ID, then
+    # Other Data Types, each not linked, not tracking, for App Functionality alone
+    # (docs/spec/09-setup-and-operations.md#privacy).
+    local manifest="$b/PrivacyInfo.xcprivacy" i c kind
     [[ "$(typed "$manifest" NSPrivacyTrackingDomains array)" == 0 &&
-      "$(typed "$manifest" NSPrivacyCollectedDataTypes array)" == 1 &&
-      "$(typed "$manifest" "$c" dictionary | sort | tr '\n' ' ')" == "NSPrivacyCollectedDataType NSPrivacyCollectedDataTypeLinked NSPrivacyCollectedDataTypePurposes NSPrivacyCollectedDataTypeTracking " &&
-      "$(typed "$manifest" "$c.NSPrivacyCollectedDataType" string)" == NSPrivacyCollectedDataTypeDeviceID &&
-      "$(typed "$manifest" "$c.NSPrivacyCollectedDataTypeLinked" bool)" == false &&
-      "$(typed "$manifest" "$c.NSPrivacyCollectedDataTypeTracking" bool)" == false &&
-      "$(typed "$manifest" "$c.NSPrivacyCollectedDataTypePurposes" array)" == 1 &&
-      "$(typed "$manifest" "$c.NSPrivacyCollectedDataTypePurposes.0" string)" == NSPrivacyCollectedDataTypePurposeAppFunctionality ]] ||
-      fail "$name: PrivacyInfo.xcprivacy doesn't declare exactly Device ID, not linked, not tracking, for App Functionality, and no tracking domains"
+      "$(typed "$manifest" NSPrivacyCollectedDataTypes array)" == 2 ]] ||
+      fail "$name: PrivacyInfo.xcprivacy must have no tracking domains and two collected data types"
+    i=0
+    for kind in DeviceID OtherDataTypes; do
+      c=NSPrivacyCollectedDataTypes.$i
+      [[ "$(typed "$manifest" "$c" dictionary | sort | tr '\n' ' ')" == "NSPrivacyCollectedDataType NSPrivacyCollectedDataTypeLinked NSPrivacyCollectedDataTypePurposes NSPrivacyCollectedDataTypeTracking " &&
+        "$(value "$manifest" "$c.NSPrivacyCollectedDataType")" == "<string>NSPrivacyCollectedDataType$kind</string>" &&
+        "$(value "$manifest" "$c.NSPrivacyCollectedDataTypeLinked")" == "<false/>" &&
+        "$(value "$manifest" "$c.NSPrivacyCollectedDataTypeTracking")" == "<false/>" &&
+        "$(typed "$manifest" "$c.NSPrivacyCollectedDataTypePurposes" array)" == 1 &&
+        "$(value "$manifest" "$c.NSPrivacyCollectedDataTypePurposes.0")" == "<string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string>" ]] ||
+        fail "$name: PrivacyInfo.xcprivacy's collected data type $i isn't $kind, not linked, not tracking, for App Functionality"
+      i=$((i + 1))
+    done
     for pair in NSPrivacyAccessedAPICategoryFileTimestamp:C617.1 NSPrivacyAccessedAPICategoryUserDefaults:CA92.1 \
       NSPrivacyAccessedAPICategoryUserDefaults:1C8F.1; do
       declares "$b/PrivacyInfo.xcprivacy" "${pair%%:*}" "${pair#*:}" ||

@@ -560,7 +560,7 @@ In App Store Connect, the build goes to TestFlight, then to review. The privacy 
 
 Each bundle (the app, the notification service and content extensions, the widgets and the share extension) has a `PrivacyInfo.xcprivacy`:
 
-- No tracking and no tracking domains. One collected data type, Device ID (`NSPrivacyCollectedDataTypeDeviceID`), not linked to the user, not used for tracking, for App Functionality: the answer below.
+- No tracking and no tracking domains. Two collected data types, Device ID (`NSPrivacyCollectedDataTypeDeviceID`) and Other Data Types (`NSPrivacyCollectedDataTypeOtherDataTypes`), each not linked to the user, not used for tracking, for App Functionality: the answer below.
 - APIs that need a reason:
   - file timestamps, `C617.1`: the sizes and modification dates of files in the app's container and its App Groups (caches, queues and lock files), read to age and bound them;
   - user defaults, `CA92.1` (the app's own settings) and `1C8F.1` (the App Group suites the app shares with its own extensions).
@@ -574,7 +574,7 @@ The App Privacy answer in App Store Connect, and the manifests' `NSPrivacyCollec
 - The gateway forwards each push at once. Its own state is rate-limit counters: the times of recent binds and renewals, and markers of renewals already counted, under an HMAC of the APNs token or the client's address prefix made with a key only the gateway holds. They are kept for abuse prevention, at most about an hour, then deleted; Cloudflare can still restore a Durable Object's deleted data for up to 30 days.
 - Its log lines have no tokens, keys or addresses, and with Workers Logs and Logpush off nothing keeps them.
 
-The counters outlive the request that made them, so the official builds count them as collected data: **Device ID** (the push token, under its HMAC), not linked to the user and not used for tracking, for App Functionality (which covers preventing abuse). That is the answer in App Store Connect, and every manifest declares it; `ios/scripts/archive.sh` checks that each one declares exactly this. A publisher whose gateway keeps request logs, or anything else, must reassess the answer and change both.
+The counters outlive the request that made them, so the official builds count them as collected data, each not linked to the user and not used for tracking, for App Functionality (which covers preventing abuse): **Device ID** for the counters under an HMAC of the push token, and **Other Data Types** for those under an HMAC of the client's IPv4 address or IPv6 /64. That is the answer in App Store Connect, and every manifest declares it; `ios/scripts/archive.sh` checks that each one declares exactly these two. A publisher whose gateway keeps request logs, or anything else, must reassess the answer and change both.
 
 The usage strings: the camera (scanning the pairing QR code, and photos to send), the microphone and speech recognition (dictation, recognized on the device), Face ID (the app lock and approvals), and the local network, with `NSBonjourServices` `_denrei._tcp`. Photos are picked with the system picker, which runs outside the app and needs no permission, and the app never saves to the photo library, so it has neither photo library usage string.
 
