@@ -6,16 +6,16 @@ use super::*;
 use crate::launch::{Action, Locations, launch_prompt, wake_prompt};
 use denrei_proto::{LaunchInfo, LaunchState};
 
-struct Lab {
+pub(super) struct Lab {
     _dir: tempfile::TempDir,
-    root: std::path::PathBuf,
-    repo: String,
-    plain: String,
+    pub(super) root: std::path::PathBuf,
+    pub(super) repo: String,
+    pub(super) plain: String,
 }
 
 impl Lab {
     /// A Claude and a Codex history that name a Git directory and a plain one.
-    fn new() -> Lab {
+    pub(super) fn new() -> Lab {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let repo = root.join("repo");
@@ -48,7 +48,7 @@ impl Lab {
         }
     }
 
-    fn locations(&self) -> Locations {
+    pub(super) fn locations(&self) -> Locations {
         Locations {
             home: self.root.join("home"),
             claude: self.root.join("claude"),
@@ -56,21 +56,27 @@ impl Lab {
         }
     }
 
-    fn engine(&self, cfg: Config) -> Engine {
+    pub(super) fn engine(&self, cfg: Config) -> Engine {
         let mut e = Engine::new(cfg, Store::open_in_memory().unwrap()).unwrap();
         e.set_launch_locations(self.locations());
         e
     }
 
     /// Runs a launch command as the control socket does, reading the history first.
-    fn command(&self, e: &mut Engine, c: &Command) -> CommandResult {
+    pub(super) fn command(&self, e: &mut Engine, c: &Command) -> CommandResult {
         let reads = Engine::launch_reads_wanted(c)
             .map(|(agent, path)| crate::launch::read(agent, path.as_deref(), &self.locations()));
         e.set_launch_reads(reads);
         e.command("phone", c)
     }
 
-    fn start(&self, e: &mut Engine, agent: Agent, path: &str, prompt: &str) -> CommandResult {
+    pub(super) fn start(
+        &self,
+        e: &mut Engine,
+        agent: Agent,
+        path: &str,
+        prompt: &str,
+    ) -> CommandResult {
         self.command(
             e,
             &cmd(CommandOp::LaunchStart {
@@ -79,17 +85,20 @@ impl Lab {
                 worktree: false,
                 prompt: Some(prompt.to_owned()),
                 attachments: vec![],
+                model: None,
+                effort: None,
+                mode: None,
             }),
         )
     }
 }
 
 /// The answer that lets a marked prompt run.
-fn confirmed() -> Option<Value> {
+pub(super) fn confirmed() -> Option<Value> {
     Some(json!({ crate::engine::LAUNCH_CONFIRMED: true }))
 }
 
-fn launch_id(r: &CommandResult) -> String {
+pub(super) fn launch_id(r: &CommandResult) -> String {
     assert!(r.ok, "{r:?}");
     r.data.as_ref().unwrap()["launch"]
         .as_str()
@@ -97,7 +106,7 @@ fn launch_id(r: &CommandResult) -> String {
         .to_owned()
 }
 
-fn launches(evs: &[EventBody]) -> Vec<LaunchInfo> {
+pub(super) fn launches(evs: &[EventBody]) -> Vec<LaunchInfo> {
     evs.iter()
         .filter_map(|b| match b {
             EventBody::LaunchUpdated(l) => Some(l.clone()),
@@ -107,7 +116,7 @@ fn launches(evs: &[EventBody]) -> Vec<LaunchInfo> {
 }
 
 /// An identity of a running `exec`, as the runner reports it.
-fn fake_exec(pid: i64) -> crate::launch::ExecIdentity {
+pub(super) fn fake_exec(pid: i64) -> crate::launch::ExecIdentity {
     crate::launch::ExecIdentity {
         pid,
         start: "1765700000.000001".into(),
@@ -137,7 +146,7 @@ fn as_agent_would(e: &Engine, input: &mut Value, has_cwd: bool) {
 }
 
 /// A Claude hook of the launched session `uuid`.
-fn claude_hook(e: &mut Engine, uuid: &str, event: &str, extra: Value) -> HookReply {
+pub(super) fn claude_hook(e: &mut Engine, uuid: &str, event: &str, extra: Value) -> HookReply {
     let mut input =
         json!({"session_id": uuid, "cwd": "/tmp", "prompt_id": "b1", "permission_mode": "auto"});
     for (k, x) in extra.as_object().unwrap() {
@@ -158,11 +167,11 @@ fn claude_hook(e: &mut Engine, uuid: &str, event: &str, extra: Value) -> HookRep
     })
 }
 
-const UUID: &str = "b3372839-fda9-47d8-b7f2-3e6aa5b5761c";
-const LSID: &str = "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c";
+pub(super) const UUID: &str = "b3372839-fda9-47d8-b7f2-3e6aa5b5761c";
+pub(super) const LSID: &str = "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c";
 
 /// Starts a Claude launch and binds it; returns its id.
-fn bound_claude(lab: &Lab, e: &mut Engine, prompt: &str) -> String {
+pub(super) fn bound_claude(lab: &Lab, e: &mut Engine, prompt: &str) -> String {
     let id = launch_id(&lab.start(e, Agent::Claude, &lab.repo, prompt));
     e.launch_started(&id, Some("b3372839".into()), None);
     assert_eq!(
@@ -235,6 +244,7 @@ fn a_claude_launch_binds_and_gets_its_prompt() {
             cwd: lab.repo.clone(),
             worktree: false,
             sandbox_flag: false,
+            settings: Default::default(),
         }]
     );
     // The prompt waits with the launch: nothing is queued before it is bound.
@@ -390,6 +400,9 @@ fn launch_start_checks() {
             worktree: true,
             prompt: None,
             attachments: vec![],
+            model: None,
+            effort: None,
+            mode: None,
         })
     };
     assert_eq!(
@@ -406,6 +419,9 @@ fn launch_start_checks() {
             worktree: false,
             prompt: None,
             attachments: vec!["a1".into()],
+            model: None,
+            effort: None,
+            mode: None,
         })
     };
     // Without a place for them, then without them.
@@ -576,7 +592,7 @@ fn end_stops_the_session_and_the_agent() {
 }
 
 /// A Codex hook of thread `THREAD`, with the rollout `rollout` (a sandboxed one).
-fn codex_hook(e: &mut Engine, rollout: &str, event: &str, extra: Value) -> HookReply {
+pub(super) fn codex_hook(e: &mut Engine, rollout: &str, event: &str, extra: Value) -> HookReply {
     let mut input = json!({"session_id": THREAD, "turn_id": "01a27876-ce8e-7e90-9f2d-c0beee775766",
         "transcript_path": rollout, "cwd": "/tmp", "hook_event_name": event, "permission_mode": "default"});
     for (k, x) in extra.as_object().unwrap() {
@@ -600,8 +616,8 @@ fn codex_hook(e: &mut Engine, rollout: &str, event: &str, extra: Value) -> HookR
     })
 }
 
-const THREAD: &str = "01a27876-ba84-7133-bdc9-e83b6569ac35";
-const CSID: &str = "codex:01a27876-ba84-7133-bdc9-e83b6569ac35";
+pub(super) const THREAD: &str = "01a27876-ba84-7133-bdc9-e83b6569ac35";
+pub(super) const CSID: &str = "codex:01a27876-ba84-7133-bdc9-e83b6569ac35";
 
 #[test]
 fn a_codex_launch_is_woken_for_its_prompt() {
@@ -695,7 +711,7 @@ fn a_codex_launch_is_woken_for_its_prompt() {
     assert_eq!(out.unwrap()["decision"], "block");
 }
 
-fn lab_send(e: &mut Engine, sid: &str, text: &str) -> CommandResult {
+pub(super) fn lab_send(e: &mut Engine, sid: &str, text: &str) -> CommandResult {
     e.command(
         "phone",
         &cmd(CommandOp::PromptSend {
@@ -909,6 +925,9 @@ fn the_same_command_starts_one_launch() {
         worktree: false,
         prompt: None,
         attachments: vec![],
+        model: None,
+        effort: None,
+        mode: None,
     });
     let first = launch_id(&lab.command(&mut e, &c));
     e.take_launch_actions();
@@ -968,7 +987,7 @@ fn codex_exec_ending_mid_turn_ends_the_turn_and_wakes() {
     assert!(!e.launch_wake_wanted(&id, &wake));
 }
 
-fn turn_of(e: &Engine, sid: &str) -> TurnState {
+pub(super) fn turn_of(e: &Engine, sid: &str) -> TurnState {
     e.sessions[sid].rec.turn
 }
 
@@ -1262,7 +1281,7 @@ fn a_turn_stopping_in_an_exec_from_before_a_restart_ends_with_it() {
 }
 
 /// A bound Codex launch whose exec has ended, its session resident and idle.
-fn resident_codex(lab: &Lab, e: &mut Engine, rollout: &str) -> String {
+pub(super) fn resident_codex(lab: &Lab, e: &mut Engine, rollout: &str) -> String {
     let id = launch_id(&lab.start(e, Agent::Codex, &lab.repo, ""));
     e.launch_started(&id, None, Some(fake_exec(4242)));
     done(codex_hook(
@@ -1382,7 +1401,7 @@ fn an_exec_from_before_a_restart_keeps_its_session() {
 }
 
 /// A copy of the Codex rollout fixture in `lab`.
-fn lab_rollout(lab: &Lab) -> String {
+pub(super) fn lab_rollout(lab: &Lab) -> String {
     let rollout = lab.root.join("rollout.jsonl");
     std::fs::copy(
         concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/codex/rollout.jsonl"),
@@ -1678,6 +1697,9 @@ fn a_launch_binds_only_in_its_directory() {
         worktree: true,
         prompt: None,
         attachments: vec![],
+        model: None,
+        effort: None,
+        mode: None,
     });
     let wid = launch_id(&lab.command(&mut e, &wt));
     let dir = format!("{}/.claude/worktrees/w1", lab.repo);
@@ -1738,6 +1760,9 @@ fn staleness_is_measured_on_the_daemon_clock() {
             worktree: false,
             prompt: None,
             attachments: vec![],
+            model: None,
+            effort: None,
+            mode: None,
         });
         c.sent_at = sent_at;
         c
@@ -2066,6 +2091,9 @@ fn a_launch_s_images_go_with_its_first_instruction() {
             worktree: false,
             prompt: Some("what is this?".into()),
             attachments: vec![aid.clone()],
+            model: None,
+            effort: None,
+            mode: None,
         });
         let reads = Engine::launch_reads_wanted(&c)
             .map(|(agent, path)| crate::launch::read(agent, path.as_deref(), &lab.locations()));
@@ -2168,6 +2196,9 @@ fn device_start(lab: &Lab, e: &mut Engine, d: &crate::push::tests::Device, path:
         worktree: false,
         prompt: Some("go".into()),
         attachments: vec![],
+        model: None,
+        effort: None,
+        mode: None,
     });
     let reads = Engine::launch_reads_wanted(&c)
         .map(|(agent, path)| crate::launch::read(agent, path.as_deref(), &lab.locations()));

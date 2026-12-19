@@ -115,6 +115,8 @@ A launch's prompt is not an instruction until the launch is bound: it is kept wi
 | cancelled | Ended from a device before binding, or before a bound Claude launch was confirmed; or `starting` when its device was revoked |
 | ended | Ended from a device after binding, or its session was purged |
 
+A bound Claude launch is also `restarting` while it restarts with new settings ([02-agent-adapters](02-agent-adapters.md#settings)): from `launch.settings` until its resumed session binds back or the restart fails. Nothing is delivered to its session meanwhile, and the session's `SessionEnd` doesn't close it. A bound Codex launch may have settings still to apply, which its next wake carries.
+
 ## Transitions
 
 | Transition | Model | From | Effect |
@@ -141,6 +143,9 @@ A launch's prompt is not an instruction until the launch is bound: it is kept wi
 | Launch confirmed | `launchConfirm` | daemon | Claude: the short id shows the bound session is the one started. The prompt is queued if rc is still on from the bind's epoch, and discarded otherwise |
 | Launch mismatch | `launchMismatch` | daemon | Claude: the bound session isn't the one started, or `--bg` failed. The session is set rc off and the launch fails |
 | Launch fails | `launchFail` | daemon | Not bound within 2 minutes, the agent's command failed, or an unsafe mode at binding. What was started is stopped |
+| Settings change | not modeled | device | `launch.settings` for a bound launch whose session is connected and idle ([02-agent-adapters](02-agent-adapters.md#settings)). Claude: the launch is `restarting`, the session's process is stopped and resumed with the new settings; instructions accepted meanwhile stay queued. Codex: the settings apply from the next turn, which a settings wake starts; a waiting `Stop` hook is released |
+| Rebind | not modeled | agent | Claude: the resumed session's marked prompt, with the launch's new secret, from the same session, with rc on. The epoch stays; its check turn runs, and the queued instructions are delivered at its `Stop` |
+| Restart fails | not modeled | daemon | Claude: before the stop, the session keeps running and its previous settings. After it (the resume failed, a copy was started, the resumed session was refused, or it wasn't bound back within 2 minutes), the session is set rc off and what was resumed is stopped |
 | End | `handle(End)` | device | Launched sessions only: Stop, then rc off, then the agent's process is stopped. A `starting` launch, or a bound Claude launch not yet confirmed, is cancelled |
 | Device revoked | `revoke` | Mac | Its instructions still queued in any session are discarded (reason: the device was revoked); one being handed to a `Stop` hook isn't delivered. Its `starting` launches are cancelled, and what they started is stopped. A launch of its that is bound but whose first prompt isn't queued yet (a Claude launch not yet confirmed) loses that prompt, which is reported discarded. Sessions it launched that are bound stay as they are, for the PC and other devices. Its sealed results still to be sent are dropped. All of this is stored in the revocation's transaction ([06-security](06-security.md#revocation)) |
 | Session end | `localSessionEnd` | PC | Close the session and set rc off. The turn counts as ended and pending approvals expire |
@@ -179,6 +184,8 @@ The agents keep running during a daemon restart. Hooks that run while the daemon
 - `starting` launches fail ("the denrei daemon restarted"), with no automatic retry. The daemon runs `claude stop` for the Claude ones that have a short id.
 - It runs again the `claude stop` of any launch whose stop hadn't run.
 - A bound Claude launch whose short id never arrived fails, and its session is set rc off.
+- A bound Claude launch that was restarting with new settings is no longer: its session is set rc off and its process stopped ("the denrei daemon restarted"), with the attach hint. It keeps the settings it had.
+- A Codex launch whose settings were still to apply keeps them so: its next wake carries them.
 - A bound launch whose session is gone ends.
 
 **Leftover Codex `exec` processes.** The daemon terminates the `exec` processes of launches whose `exec` hadn't exited, with the process groups they lead (`SIGTERM`, then `SIGKILL` after 10 seconds). Until they are gone, their hooks are handled as an exec's.

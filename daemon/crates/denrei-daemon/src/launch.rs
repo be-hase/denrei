@@ -9,7 +9,7 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use denrei_proto::Agent;
+use denrei_proto::{Agent, LaunchSettings};
 use serde::Serialize;
 use tokio::io::AsyncReadExt;
 use tokio::sync::mpsc;
@@ -31,6 +31,8 @@ const MAX_LINES: usize = 64;
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
 
 const ID_CHARS: &[u8] = b"abcdefghijklmnopqrstuvwxyz234567";
+
+pub mod settings;
 
 /// `n` random characters of lowercase base32, from the OS's random source.
 pub(crate) fn random_chars(n: usize) -> String {
@@ -63,6 +65,17 @@ fn is_id(s: &str) -> bool {
 
 fn is_secret(s: &str) -> bool {
     s.len() == SECRET_LEN && s.bytes().all(|b| ID_CHARS.contains(&b))
+}
+
+/// Whether `id` is a UUID in its usual form (lowercase or not): a session id the agent
+/// gave its hooks, taken as a positional argument (or an option's value) only then, so it
+/// can never read as a flag.
+pub fn is_uuid(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        })
 }
 
 /// Whether secrets `a` and `b` are equal, in a time that depends only on their lengths.
@@ -579,6 +592,8 @@ pub enum Action {
         worktree: bool,
         /// Codex: add `-s workspace-write`.
         sandbox_flag: bool,
+        /// The device's model, effort and mode, checked.
+        settings: LaunchSettings,
     },
     /// Stops what launch `id` started: `claude stop <short id>`, or the `exec` process.
     Stop {
@@ -586,12 +601,26 @@ pub enum Action {
         agent: Agent,
         short_id: Option<String>,
     },
-    /// Codex: wakes the thread of launch `id`.
+    /// Codex: wakes the thread of launch `id`. With `settings`, the wake's turn switches the
+    /// thread to them (`codex exec resume --remote`), as an `exec` of the launch.
     Wake {
         id: String,
         wake: String,
         thread: String,
         cwd: String,
+        settings: Option<LaunchSettings>,
+    },
+    /// Claude Code: restarts the session of launch `id` with new settings: `claude stop`,
+    /// then `claude --bg --resume <session id>` with a marked prompt carrying `secret`.
+    Restart {
+        id: String,
+        /// Names this restart in the reports.
+        token: String,
+        short_id: String,
+        session_uuid: String,
+        cwd: String,
+        secret: Secret,
+        settings: LaunchSettings,
     },
     /// After a restart: terminates `exec` processes these launches left, then carries out
     /// `then` (the wakes that need the threads free).
@@ -652,6 +681,17 @@ pub trait Report: Send + Sync + 'static {
     fn wake_timeout(&self, id: &str, wake: &str) -> Option<Duration>;
     /// What launch `id` started couldn't be stopped (it is still to do).
     fn stop_failed(&self, id: &str, reason: String);
+    /// Whether restart `token` of launch `id` is still the one under way.
+    fn restart_wanted(&self, id: &str, token: &str) -> bool;
+    /// The restart's `claude stop` stopped the session's process.
+    fn restart_stopped(&self, id: &str, token: &str);
+    /// `claude --bg --resume` resumed the session under its own id.
+    fn restart_resumed(&self, id: &str, token: &str);
+    /// The restart failed: `stopped` says whether the session's process was stopped
+    /// before; `resumed` whether what `claude --bg` started under the session's id may run.
+    fn restart_failed(&self, id: &str, token: &str, reason: String, stopped: bool, resumed: bool);
+    /// The restart's 2 minutes are up.
+    fn restart_timeout(&self, id: &str, token: &str);
 }
 
 /// The agents' commands, from the config or found where they are usually installed.
@@ -812,6 +852,7 @@ impl Runner {
                 cwd,
                 worktree,
                 sandbox_flag,
+                settings,
             } => {
                 let report = self.report.clone();
                 let timer = id.clone();
@@ -842,12 +883,23 @@ impl Runner {
                 };
                 match agent {
                     Agent::Claude => {
-                        self.start_claude(&id, &secret.0, &bin, &cwd, worktree)
+                        self.start_claude(&id, &secret.0, &bin, &cwd, worktree, &settings)
                             .await
                     }
                     Agent::Codex => {
-                        self.start_codex(&id, &secret.0, &bin, &cwd, worktree, sandbox_flag)
-                            .await
+                        let mut cmd = tokio::process::Command::new(&bin);
+                        cmd.args(["exec", "--skip-git-repo-check"]);
+                        if worktree {
+                            cmd.arg("--worktree");
+                        }
+                        if sandbox_flag {
+                            cmd.args(["-s", "workspace-write"]);
+                        }
+                        cmd.args(settings::codex_args(&settings))
+                            .arg("-C")
+                            .arg(&cwd)
+                            .arg(launch_prompt(&secret.0));
+                        self.run_exec(&id, &secret.0, cmd, &cwd, None).await
                     }
                 }
             }
@@ -913,7 +965,28 @@ impl Runner {
                 wake,
                 thread,
                 cwd,
-            } => self.wake(id, wake, thread, cwd).await,
+                settings,
+            } => self.wake(id, wake, thread, cwd, settings).await,
+            Action::Restart {
+                id,
+                token,
+                short_id,
+                session_uuid,
+                cwd,
+                secret,
+                settings,
+            } => {
+                self.restart(
+                    &id,
+                    &token,
+                    &short_id,
+                    &session_uuid,
+                    &cwd,
+                    &secret.0,
+                    &settings,
+                )
+                .await
+            }
             Action::KillLeftovers { launches, then } => {
                 let results = kill_leftovers(&launches).await;
                 let mut failed = Vec::new();
@@ -941,11 +1014,19 @@ impl Runner {
                             wake,
                             thread,
                             cwd,
+                            settings,
                         } => {
                             let me = self.clone();
-                            let (id, wake, thread, cwd) =
-                                (id.clone(), wake.clone(), thread.clone(), cwd.clone());
-                            tokio::spawn(async move { me.wake(id, wake, thread, cwd).await });
+                            let (id, wake, thread, cwd, settings) = (
+                                id.clone(),
+                                wake.clone(),
+                                thread.clone(),
+                                cwd.clone(),
+                                settings.clone(),
+                            );
+                            tokio::spawn(
+                                async move { me.wake(id, wake, thread, cwd, settings).await },
+                            );
                         }
                         _ => {}
                     }
@@ -964,7 +1045,14 @@ impl Runner {
         }
     }
 
-    async fn wake(&self, id: String, wake: String, thread: String, cwd: String) {
+    async fn wake(
+        &self,
+        id: String,
+        wake: String,
+        thread: String,
+        cwd: String,
+        settings: Option<LaunchSettings>,
+    ) {
         let report = self.report.clone();
         let (timer, timer_wake) = (id.clone(), wake.clone());
         self.timer(&id, Duration::ZERO, async move {
@@ -977,7 +1065,16 @@ impl Runner {
                 }
             }
         });
+        // A settings wake's `exec` counts as running from when it is asked for: one that
+        // never starts is reported, so it doesn't.
+        let withdrawn = |me: &Self| {
+            if settings.is_some() {
+                me.report
+                    .wake_failed(&id, &wake, "the wake was withdrawn".into());
+            }
+        };
         if !self.report.wake_wanted(&id, &wake) {
+            withdrawn(self);
             return;
         }
         let Some(bin) = self.bins.get(Agent::Codex) else {
@@ -1010,6 +1107,30 @@ impl Runner {
             }
         }
         if !self.report.wake_wanted(&id, &wake) {
+            withdrawn(self);
+            return;
+        }
+        // New settings: the wake's turn runs through `exec resume` on the local app-server,
+        // whose explicit model and effort the thread keeps for its later turns. The `exec`
+        // exits once that turn ends (its `Stop` returns at once, as in the exec phase).
+        if let Some(settings) = settings {
+            if !is_uuid(&thread) {
+                self.report
+                    .wake_failed(&id, &wake, "the thread id isn't a UUID".into());
+                return;
+            }
+            let mut exec = tokio::process::Command::new(&bin);
+            exec.args([
+                "exec",
+                "resume",
+                "--remote",
+                "unix://",
+                "--skip-git-repo-check",
+            ])
+            .args(settings::codex_args(&settings))
+            .arg(&thread)
+            .arg(wake_prompt(&wake));
+            self.run_exec(&id, "", exec, &cwd, Some(&wake)).await;
             return;
         }
         let mut queue = tokio::process::Command::new(&bin);
@@ -1037,13 +1158,153 @@ impl Runner {
         }
     }
 
-    async fn start_claude(&self, id: &str, secret: &str, bin: &Path, cwd: &str, worktree: bool) {
+    /// Restarts a Claude Code session with new settings: stops its process, then resumes it
+    /// under the same id with the new flags and a marked prompt that binds it back.
+    #[allow(clippy::too_many_arguments)]
+    async fn restart(
+        &self,
+        id: &str,
+        token: &str,
+        short: &str,
+        uuid: &str,
+        cwd: &str,
+        secret: &str,
+        settings: &LaunchSettings,
+    ) {
+        let report = self.report.clone();
+        let (timer, timer_token) = (id.to_owned(), token.to_owned());
+        self.timer(id, BIND_TIMEOUT, async move {
+            report.restart_timeout(&timer, &timer_token);
+        });
+        // Withdrawn: told, so the engine knows nothing was resumed.
+        let withdrawn = |me: &Self, stopped: bool| {
+            me.report.restart_failed(
+                id,
+                token,
+                "the restart was withdrawn".into(),
+                stopped,
+                false,
+            )
+        };
+        if !self.report.restart_wanted(id, token) {
+            withdrawn(self, false);
+            return;
+        }
+        if !is_uuid(uuid) {
+            self.report.restart_failed(
+                id,
+                token,
+                "the session id isn't a UUID".into(),
+                false,
+                false,
+            );
+            return;
+        }
+        let Some(bin) = self.bins.get(Agent::Claude) else {
+            self.report.restart_failed(
+                id,
+                token,
+                "the claude command wasn't found".into(),
+                false,
+                false,
+            );
+            return;
+        };
+        // `claude --bg --resume` of a session that still runs starts a copy: it is stopped
+        // first. A stop that fails leaves the session as it was.
+        if let Err(why) = claude_stop(&bin, short).await {
+            self.report.restart_failed(id, token, why, false, false);
+            return;
+        }
+        tracing::info!(launch = %id, "claude stop ran for a restart");
+        self.report.restart_stopped(id, token);
+        if !self.report.restart_wanted(id, token) {
+            withdrawn(self, true);
+            return;
+        }
+        // The directory checked is the one resumed in (its project holds the session).
+        if resolve_dir(cwd).as_deref() != Ok(cwd) {
+            self.report.restart_failed(
+                id,
+                token,
+                "the session's directory changed".into(),
+                true,
+                false,
+            );
+            return;
+        }
+        let mut cmd = tokio::process::Command::new(&bin);
+        cmd.args(["--bg", "--resume", uuid])
+            .args(settings::claude_args(settings))
+            .arg(launch_prompt(secret))
+            .current_dir(cwd);
+        match run_command(cmd).await {
+            Ok((true, out, _)) => match short_id(&out) {
+                Some(s) if s == short => self.report.restart_resumed(id, token),
+                Some(copy) => {
+                    // Another session id: a copy, which is stopped.
+                    tracing::warn!(launch = %id, "claude --bg --resume started a copy");
+                    if let Err(why) = claude_stop(&bin, &copy).await {
+                        tracing::warn!(launch = %id, why, "the copy couldn't be stopped");
+                    }
+                    self.report.restart_failed(
+                        id,
+                        token,
+                        "claude --bg started a copy of the session instead of resuming it".into(),
+                        true,
+                        false,
+                    );
+                }
+                None => self.report.restart_failed(
+                    id,
+                    token,
+                    "claude --bg didn't name the session it resumed".into(),
+                    true,
+                    true,
+                ),
+            },
+            Ok((false, out, err)) => {
+                let why = first_line(&err)
+                    .or_else(|| first_line(&out))
+                    .unwrap_or_else(|| "claude --bg failed".into());
+                let named = short_id(&out);
+                if let Some(copy) = named.as_deref().filter(|c| *c != short)
+                    && let Err(e) = claude_stop(&bin, copy).await
+                {
+                    tracing::warn!(launch = %id, e, "the copy couldn't be stopped");
+                }
+                self.report.restart_failed(
+                    id,
+                    token,
+                    without_secret(why, secret),
+                    true,
+                    named.as_deref() == Some(short),
+                );
+            }
+            Err(e) => {
+                self.report
+                    .restart_failed(id, token, format!("claude --bg: {e}"), true, true)
+            }
+        }
+    }
+
+    async fn start_claude(
+        &self,
+        id: &str,
+        secret: &str,
+        bin: &Path,
+        cwd: &str,
+        worktree: bool,
+        settings: &LaunchSettings,
+    ) {
         let mut cmd = tokio::process::Command::new(bin);
         cmd.arg("--bg");
         if worktree {
             cmd.arg("--worktree");
         }
-        cmd.arg(launch_prompt(secret)).current_dir(cwd);
+        cmd.args(settings::claude_args(settings))
+            .arg(launch_prompt(secret))
+            .current_dir(cwd);
         match run_command(cmd).await {
             Ok((true, out, _)) => match short_id(&out) {
                 Some(short) => self.report.started(id, Some(short), None),
@@ -1067,28 +1328,19 @@ impl Runner {
         }
     }
 
-    async fn start_codex(
+    /// Runs a Codex `exec` of launch `id` to its end: the launch's own (`wake` is `None`:
+    /// its identity is stored for a restart's cleanup), or a wake's that switches the
+    /// thread's settings (it only connects to the local app-server, and isn't stored).
+    async fn run_exec(
         &self,
         id: &str,
         secret: &str,
-        bin: &Path,
+        mut cmd: tokio::process::Command,
         cwd: &str,
-        worktree: bool,
-        sandbox_flag: bool,
+        wake: Option<&str>,
     ) {
-        let mut cmd = tokio::process::Command::new(bin);
-        cmd.args(["exec", "--skip-git-repo-check"]);
-        if worktree {
-            cmd.arg("--worktree");
-        }
-        if sandbox_flag {
-            cmd.args(["-s", "workspace-write"]);
-        }
         // Its own process group, so a stop reaches what it started too.
-        cmd.arg("-C")
-            .arg(cwd)
-            .arg(launch_prompt(secret))
-            .current_dir(cwd)
+        cmd.current_dir(cwd)
             .process_group(0)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -1097,8 +1349,14 @@ impl Runner {
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => {
-                self.report
-                    .start_failed(id, format!("codex exec: {e}"), None);
+                match wake {
+                    Some(w) => self
+                        .report
+                        .wake_failed(id, w, format!("codex exec resume: {e}")),
+                    None => self
+                        .report
+                        .start_failed(id, format!("codex exec: {e}"), None),
+                }
                 return;
             }
         };
@@ -1108,9 +1366,15 @@ impl Runner {
             .unwrap_or_else(|e| e.into_inner())
             .insert(id.to_owned(), stop.clone());
         // What a restart's cleanup checks before it signals anything: stored at once, before
-        // the `exec` can bind, and again if it changes as the `exec` settles.
-        let identity = child.id().and_then(|pid| exec_identity(pid as i32));
-        self.report.started(id, None, identity.clone());
+        // the `exec` can bind, and again if it changes as the `exec` settles. A wake's
+        // `exec` holds no thread of its own: nothing is stored for it.
+        let identity = wake
+            .is_none()
+            .then(|| child.id().and_then(|pid| exec_identity(pid as i32)))
+            .flatten();
+        if wake.is_none() {
+            self.report.started(id, None, identity.clone());
+        }
         // Watched through its first second: each change is stored.
         if let Some(mut seen) = identity {
             for _ in 0..10 {
@@ -1217,6 +1481,27 @@ impl Runner {
         // Gone: nothing is left to stop.
         self.report.stopped(id);
     }
+}
+
+/// `claude stop <short id>`: it exits 0 for a session it stopped or that had stopped; another
+/// exit is tried again a few times. Returns why it didn't succeed.
+async fn claude_stop(bin: &Path, short: &str) -> Result<(), String> {
+    for attempt in 1..=STOP_ATTEMPTS {
+        let mut cmd = tokio::process::Command::new(bin);
+        cmd.args(["stop", short]);
+        match run_command(cmd).await {
+            Ok((true, _, _)) => return Ok(()),
+            Ok((false, out, err)) if attempt == STOP_ATTEMPTS => {
+                let why = last_line(&err)
+                    .or_else(|| last_line(&out))
+                    .unwrap_or_else(|| "it failed".into());
+                return Err(format!("claude stop: {why}"));
+            }
+            Ok((false, _, _)) => tokio::time::sleep(STOP_RETRY).await,
+            Err(e) => return Err(format!("claude stop: {e}")),
+        }
+    }
+    Err("claude stop: it failed".into())
 }
 
 /// A process as the system describes it: its start time, executable and process group.
@@ -1726,5 +2011,320 @@ mod tests {
         assert!(is_secret(&a) && same_secret(&a, &a.clone()));
         assert!(!same_secret(&a, &new_secret()));
         assert!(!same_secret(&a, &a[..31]));
+    }
+
+    /// Records what the runner reports; everything is still wanted.
+    #[derive(Default)]
+    struct Seen(Mutex<Vec<String>>);
+
+    impl Seen {
+        fn push(&self, s: String) {
+            self.0.lock().unwrap().push(s);
+        }
+        fn all(&self) -> Vec<String> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    impl Report for Seen {
+        fn wanted(&self, _: &str) -> bool {
+            true
+        }
+        fn wake_wanted(&self, _: &str, _: &str) -> bool {
+            true
+        }
+        fn started(&self, _: &str, short: Option<String>, exec: Option<ExecIdentity>) {
+            self.push(format!("started {short:?} {}", exec.is_some()));
+        }
+        fn exec_settled(&self, _: &str, _: ExecIdentity) {}
+        fn start_failed(&self, _: &str, reason: String, _: Option<String>) {
+            self.push(format!("start_failed {reason}"));
+        }
+        fn exec_exited(&self, _: &str, reason: Option<String>) {
+            self.push(format!("exec_exited {reason:?}"));
+        }
+        fn stopped(&self, _: &str) {
+            self.push("stopped".into());
+        }
+        fn bind_timeout(&self, _: &str) {}
+        fn wake_failed(&self, _: &str, _: &str, reason: String) {
+            self.push(format!("wake_failed {reason}"));
+        }
+        fn wake_timeout(&self, _: &str, _: &str) -> Option<Duration> {
+            None
+        }
+        fn stop_failed(&self, _: &str, _: String) {}
+        fn restart_wanted(&self, _: &str, _: &str) -> bool {
+            true
+        }
+        fn restart_stopped(&self, _: &str, _: &str) {
+            self.push("restart_stopped".into());
+        }
+        fn restart_resumed(&self, _: &str, _: &str) {
+            self.push("restart_resumed".into());
+        }
+        fn restart_failed(&self, _: &str, _: &str, reason: String, stopped: bool, resumed: bool) {
+            self.push(format!("restart_failed {reason} {stopped} {resumed}"));
+        }
+        fn restart_timeout(&self, _: &str, _: &str) {}
+    }
+
+    /// A fake agent that logs its arguments, one per line and a blank line after each run,
+    /// and answers `--bg` with the short id in `$SHORT_FILE`.
+    fn fake_agent(dir: &Path, name: &str) -> (PathBuf, PathBuf) {
+        let log = dir.join(format!("{name}.log"));
+        let short = dir.join("short");
+        let bin = dir.join(name);
+        std::fs::write(
+            &bin,
+            format!(
+                "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\" >> '{log}'; done\necho >> '{log}'\n\
+                 if [ \"$1\" = --bg ]; then echo \"backgrounded · $(cat '{short}')\"; fi\nexit 0\n",
+                log = log.display(),
+                short = short.display()
+            ),
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (bin, log)
+    }
+
+    fn runs(log: &Path) -> Vec<Vec<String>> {
+        std::fs::read_to_string(log)
+            .unwrap_or_default()
+            .split("\n\n")
+            .filter(|r| !r.is_empty())
+            .map(|r| r.lines().map(str::to_owned).collect())
+            .collect()
+    }
+
+    fn runner(dir: &Path, claude: Option<PathBuf>, codex: Option<PathBuf>) -> (Runner, Arc<Seen>) {
+        let seen = Arc::new(Seen::default());
+        let bins = Bins {
+            claude,
+            codex,
+            home: dir.to_owned(),
+        };
+        (Runner::new(bins, seen.clone()), seen)
+    }
+
+    fn opus_plan() -> LaunchSettings {
+        LaunchSettings {
+            model: Some("opus".into()),
+            effort: Some("high".into()),
+            mode: Some("plan".into()),
+        }
+    }
+
+    #[test]
+    fn only_uuids_go_on_the_command_line_as_ids() {
+        assert!(is_uuid("b3372839-fda9-47d8-b7f2-3e6aa5b5761c"));
+        assert!(is_uuid("01A27876-BA84-7133-BDC9-E83B6569AC35"));
+        for bad in [
+            "",
+            "--model=x",
+            "-b3372839-fda9-47d8-b7f2-3e6aa5b5761",
+            "b3372839-fda9-47d8-b7f2-3e6aa5b5761",
+            "b3372839xfda9-47d8-b7f2-3e6aa5b5761c",
+            "b3372839-fda9-47d8-b7f2-3e6aa5b5761g",
+            "b3372839-fda9-47d8-b7f2-3e6aa5b5761c ",
+        ] {
+            assert!(!is_uuid(bad), "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_restart_of_a_session_id_not_a_uuid_runs_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        let (bin, log) = fake_agent(&dir, "claude");
+        let (r, seen) = runner(&dir, Some(bin), None);
+        r.act(Action::Restart {
+            id: "abcdefgh".into(),
+            token: "tttttttt".into(),
+            short_id: "b3372839".into(),
+            session_uuid: "--dangerously-skip-permissions".into(),
+            cwd: dir.to_str().unwrap().into(),
+            secret: Secret(new_secret()),
+            settings: LaunchSettings::default(),
+        })
+        .await;
+        assert_eq!(
+            seen.all(),
+            ["restart_failed the session id isn't a UUID false false"]
+        );
+        assert!(runs(&log).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_restart_stops_then_resumes_with_the_new_flags() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        let (bin, log) = fake_agent(&dir, "claude");
+        std::fs::write(dir.join("short"), "b3372839").unwrap();
+        let (r, seen) = runner(&dir, Some(bin), None);
+        let secret = new_secret();
+        let uuid = "b3372839-fda9-47d8-b7f2-3e6aa5b5761c";
+        r.act(Action::Restart {
+            id: "abcdefgh".into(),
+            token: "tttttttt".into(),
+            short_id: "b3372839".into(),
+            session_uuid: uuid.into(),
+            cwd: dir.to_str().unwrap().into(),
+            secret: Secret(secret.clone()),
+            settings: opus_plan(),
+        })
+        .await;
+        assert_eq!(seen.all(), ["restart_stopped", "restart_resumed"]);
+        let prompt = launch_prompt(&secret);
+        assert_eq!(
+            runs(&log),
+            [
+                vec!["stop", "b3372839"],
+                vec![
+                    "--bg",
+                    "--resume",
+                    uuid,
+                    "--model",
+                    "opus",
+                    "--effort",
+                    "high",
+                    "--permission-mode",
+                    "plan",
+                    prompt.as_str()
+                ],
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_resume_that_starts_a_copy_fails_and_stops_the_copy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        let (bin, log) = fake_agent(&dir, "claude");
+        std::fs::write(dir.join("short"), "cccc1111").unwrap();
+        let (r, seen) = runner(&dir, Some(bin), None);
+        r.act(Action::Restart {
+            id: "abcdefgh".into(),
+            token: "tttttttt".into(),
+            short_id: "b3372839".into(),
+            session_uuid: "b3372839-fda9-47d8-b7f2-3e6aa5b5761c".into(),
+            cwd: dir.to_str().unwrap().into(),
+            secret: Secret(new_secret()),
+            settings: LaunchSettings::default(),
+        })
+        .await;
+        assert_eq!(
+            seen.all(),
+            [
+                "restart_stopped",
+                "restart_failed claude --bg started a copy of the session instead of resuming it true false"
+            ]
+        );
+        let all = runs(&log);
+        assert_eq!(all.len(), 3);
+        // No flags for the defaults; the copy is stopped by its own short id.
+        assert_eq!(all[1].len(), 4);
+        assert_eq!(all[2], ["stop", "cccc1111"]);
+        // A directory that is gone resumes nothing.
+        let (r, seen) = runner(&dir, Some(dir.join("claude")), None);
+        r.act(Action::Restart {
+            id: "abcdefgh".into(),
+            token: "tttttttt".into(),
+            short_id: "b3372839".into(),
+            session_uuid: "b3372839-fda9-47d8-b7f2-3e6aa5b5761c".into(),
+            cwd: dir.join("gone").to_str().unwrap().into(),
+            secret: Secret(new_secret()),
+            settings: LaunchSettings::default(),
+        })
+        .await;
+        assert_eq!(
+            seen.all(),
+            [
+                "restart_stopped",
+                "restart_failed the session's directory changed true false"
+            ]
+        );
+        assert_eq!(runs(&log).len(), 4);
+    }
+
+    #[tokio::test]
+    async fn codex_gets_its_settings_at_launch_and_in_a_settings_wake() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        let (bin, log) = fake_agent(&dir, "codex");
+        let (r, seen) = runner(&dir, None, Some(bin));
+        let cwd = dir.to_str().unwrap().to_owned();
+        let secret = new_secret();
+        let settings = LaunchSettings {
+            model: Some("gpt-5.2-codex".into()),
+            effort: Some("xhigh".into()),
+            mode: None,
+        };
+        r.act(Action::Start {
+            id: "abcdefgh".into(),
+            secret: Secret(secret.clone()),
+            agent: Agent::Codex,
+            cwd: cwd.clone(),
+            worktree: false,
+            sandbox_flag: true,
+            settings: settings.clone(),
+        })
+        .await;
+        let prompt = launch_prompt(&secret);
+        assert_eq!(
+            runs(&log),
+            [vec![
+                "exec",
+                "--skip-git-repo-check",
+                "-s",
+                "workspace-write",
+                "-m",
+                "gpt-5.2-codex",
+                "-c",
+                "model_reasoning_effort=\"xhigh\"",
+                "-C",
+                cwd.as_str(),
+                prompt.as_str()
+            ]]
+        );
+        assert_eq!(
+            seen.all(),
+            ["started None true", "exec_exited None", "stopped"]
+        );
+        std::fs::remove_file(&log).unwrap();
+        let (r, seen) = runner(&dir, None, Some(dir.join("codex")));
+        let thread = "01a27876-ba84-7133-bdc9-e83b6569ac35";
+        r.wake(
+            "abcdefgh".into(),
+            "wwwwwwww".into(),
+            thread.into(),
+            cwd.clone(),
+            Some(settings),
+        )
+        .await;
+        let wake = wake_prompt("wwwwwwww");
+        assert_eq!(
+            runs(&log),
+            [
+                vec!["app-server", "daemon", "start"],
+                vec![
+                    "exec",
+                    "resume",
+                    "--remote",
+                    "unix://",
+                    "--skip-git-repo-check",
+                    "-m",
+                    "gpt-5.2-codex",
+                    "-c",
+                    "model_reasoning_effort=\"xhigh\"",
+                    thread,
+                    wake.as_str()
+                ]
+            ]
+        );
+        // A wake's exec isn't stored as the launch's.
+        assert_eq!(seen.all(), ["exec_exited None", "stopped"]);
     }
 }

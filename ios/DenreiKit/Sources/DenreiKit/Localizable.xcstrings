@@ -293,6 +293,62 @@
         }
       }
     },
+    "Claude Code couldn't restart with the new settings (%@). It keeps running with its previous settings." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude Codeを新しい設定で再起動できませんでした（%@）。以前の設定のまま実行を続けます。"
+          }
+        }
+      }
+    },
+    "Claude Code couldn't restart with the new settings (%@). The session was stopped and rc is off; continue it at the Mac with %@." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude Code couldn't restart with the new settings (%1$@). The session was stopped and rc is off; continue it at the Mac with %2$@."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude Codeを新しい設定で再起動できませんでした（%1$@）。セッションは停止し、リモートコントロールはオフです。Macで%2$@を実行して続けてください。"
+          }
+        }
+      }
+    },
+    "Claude Code restarted with the new settings." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude Codeが新しい設定で再起動しました。"
+          }
+        }
+      }
+    },
+    "Codex can't take a running session back to its default model or effort; choose one" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Codexでは、実行中のセッションのモデルやエフォートをデフォルトに戻せません。いずれかを選んでください"
+          }
+        }
+      }
+    },
+    "Codex couldn't switch to the new settings (%@). It runs with the settings it had." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Codexを新しい設定に切り替えられませんでした（%@）。それまでの設定のまま実行します。"
+          }
+        }
+      }
+    },
     "Codex didn't resume this session (%@). Queued instructions stay queued; the next one tries again." : {
       "localizations" : {
         "ja" : {
@@ -309,6 +365,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Codexが続行せずにターンを終了しました（ほかのフックが止めた可能性があります）。必要ならもう一度送信してください"
+          }
+        }
+      }
+    },
+    "Codex is resuming this session; try again in a moment" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Codexがこのセッションを再開しています。少し待ってからもう一度お試しください"
+          }
+        }
+      }
+    },
+    "Codex sessions have no permission mode here" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Codexのセッションには、ここで設定できる権限モードはありません"
           }
         }
       }
@@ -705,6 +781,16 @@
         }
       }
     },
+    "The new settings apply from Codex's next turn." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新しい設定は、Codexの次のターンから適用されます。"
+          }
+        }
+      }
+    },
     "The push address is no longer valid." : {
       "localizations" : {
         "ja" : {
@@ -951,6 +1037,16 @@
         }
       }
     },
+    "a turn is running; change the settings when it is idle" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ターンの実行中です。待機中になってから設定を変更してください"
+          }
+        }
+      }
+    },
     "a worktree needs a Git directory" : {
       "localizations" : {
         "ja" : {
@@ -1031,6 +1127,16 @@
         }
       }
     },
+    "an instruction is being delivered; try again in a moment" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "指示を届けているところです。少し待ってからもう一度お試しください"
+          }
+        }
+      }
+    },
     "another device is pairing" : {
       "localizations" : {
         "ja" : {
@@ -1047,6 +1153,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "その間に別のペアリングが始まりました"
+          }
+        }
+      }
+    },
+    "applies from the next turn" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "次のターンから適用"
           }
         }
       }
@@ -1121,6 +1237,16 @@
         }
       }
     },
+    "claude --bg didn't name the session it resumed" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "claude --bgが、再開したセッションを示しませんでした"
+          }
+        }
+      }
+    },
     "claude --bg didn't name the session it started" : {
       "localizations" : {
         "ja" : {
@@ -1137,6 +1263,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "claude --bgが失敗しました"
+          }
+        }
+      }
+    },
+    "claude --bg started a copy of the session instead of resuming it" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "claude --bgが、セッションを再開せずにコピーを起動しました"
+          }
+        }
+      }
+    },
+    "claude stop: %@" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "claude stop: %@"
           }
         }
       }
@@ -1203,6 +1349,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "この起動が開始した%1$@をdenreiが停止できませんでした（%2$@）。「終了」でもう一度試します。Macで終了することもできます。"
+          }
+        }
+      }
+    },
+    "denrei doesn't run sessions that bypass permission prompts" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denreiは、権限の確認を省略するセッションを実行しません"
           }
         }
       }
@@ -1427,6 +1583,36 @@
         }
       }
     },
+    "not a model name denrei accepts" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denreiが受け付けるモデル名ではありません"
+          }
+        }
+      }
+    },
+    "not a permission mode denrei offers" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "denreiが提供する権限モードではありません"
+          }
+        }
+      }
+    },
+    "not an effort level this agent takes" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このエージェントが受け付けるエフォートではありません"
+          }
+        }
+      }
+    },
     "not confirmed at the Mac" : {
       "localizations" : {
         "ja" : {
@@ -1497,6 +1683,16 @@
         }
       }
     },
+    "only sessions launched from a device have settings to change" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "設定を変更できるのは、デバイスから起動したセッションだけです"
+          }
+        }
+      }
+    },
     "pairing was interrupted; start pairing again on the Mac and scan the new code" : {
       "localizations" : {
         "ja" : {
@@ -1523,6 +1719,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "キューに追加しましたが、エージェントはリモートからの指示を待っていません。次のターンが終わると届きます"
+          }
+        }
+      }
+    },
+    "queued; it will be delivered once the session has restarted" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "キューで待機中です。セッションの再起動後に届けられます"
           }
         }
       }
@@ -1573,6 +1779,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "エージェントの履歴の読み込みに時間がかかりすぎました"
+          }
+        }
+      }
+    },
+    "restarting" : {
+      "comment" : "A launched session's new settings",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "再起動中"
           }
         }
       }
@@ -1967,6 +2184,16 @@
         }
       }
     },
+    "the restart with new settings failed" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新しい設定での再起動に失敗しました"
+          }
+        }
+      }
+    },
     "the result is too large to send" : {
       "localizations" : {
         "ja" : {
@@ -1998,12 +2225,42 @@
         }
       }
     },
+    "the session didn't come back within 2 minutes" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "セッションが2分以内に戻りませんでした"
+          }
+        }
+      }
+    },
     "the session ended" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "セッションの終了"
+          }
+        }
+      }
+    },
+    "the session is already changing its settings" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "セッションはすでに設定を変更しているところです"
+          }
+        }
+      }
+    },
+    "the session is being stopped" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "セッションを停止しているところです"
           }
         }
       }
@@ -2054,6 +2311,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "このコマンドの送信後に、セッションが再接続されました"
+          }
+        }
+      }
+    },
+    "the session's directory changed" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "セッションのディレクトリが変わりました"
           }
         }
       }
@@ -2354,6 +2621,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "denrei offでオフ"
+          }
+        }
+      }
+    },
+    "unchanged" : {
+      "comment" : "A launched session's settings",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "変更なし"
           }
         }
       }

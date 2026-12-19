@@ -1957,6 +1957,7 @@ fn a_push_token_stored_with_a_seq_reads_the_same() {
 mod attachments;
 mod codex;
 mod fuzz;
+mod launch_settings;
 mod launching;
 mod live;
 mod overtaken;

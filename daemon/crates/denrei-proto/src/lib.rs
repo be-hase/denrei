@@ -268,6 +268,32 @@ pub struct LaunchRef {
     /// `claude attach <short id>` or `codex resume <thread id>`, once known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attach_hint: Option<String>,
+    /// The session's settings, as chosen at launch or changed since; absent when all are
+    /// the agent's defaults.
+    #[serde(default, skip_serializing_if = "LaunchSettings::is_default")]
+    pub settings: LaunchSettings,
+    /// Claude Code: the session is restarting with new settings (`launch.settings`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub restarting: bool,
+}
+
+/// The settings a launched session runs with. Each one left out is the agent's own
+/// default: no flag is passed for it (docs/spec/02-agent-adapters.md#settings).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LaunchSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// Claude Code's permission mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+}
+
+impl LaunchSettings {
+    pub fn is_default(&self) -> bool {
+        self.model.is_none() && self.effort.is_none() && self.mode.is_none()
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -323,6 +349,9 @@ pub struct LaunchInfo {
     /// The `command_id` of the `launch.start` that asked for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command_id: Option<String>,
+    /// The settings it was started with, or changed to since.
+    #[serde(default, skip_serializing_if = "LaunchSettings::is_default")]
+    pub settings: LaunchSettings,
 }
 
 /// An image the daemon stores: a device's upload or the agent's image
@@ -611,6 +640,26 @@ pub enum CommandOp {
         prompt: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<String>,
+        /// The agent's model, effort and (Claude Code) permission mode; each one left out
+        /// is the agent's default.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<String>,
+    },
+    /// Changes the settings of a session launched from a device, while it is idle: all
+    /// of them, each one left out being the agent's default.
+    #[serde(rename = "launch.settings")]
+    LaunchSettings {
+        s: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<String>,
     },
     /// Starts or resumes an upload.
     #[serde(rename = "attach.begin")]

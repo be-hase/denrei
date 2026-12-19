@@ -77,6 +77,10 @@ A chat timeline, newest at the bottom:
 - **Approval cards**, pinned above the composer while pending: the tool, the full command or diff, and **Allow**, **Allow for this session** (Claude only) and **Deny** (with an optional reason). A countdown shows when the request will go back to the Mac. Optionally, approvals require Face ID (Settings).
 - **Notices**, small grey lines: connected, disconnected, queued, may not have arrived, and so on.
 - The header shows the turn state and a **Stop** button while running, and the directory. Its menu has **Track on Lock Screen** (or **Stop Tracking on Lock Screen**), **End Session** for launched sessions, and for those an "Open on Mac" sheet with the command to copy (`attach_hint`: `claude attach <short id>`, or `codex resume <thread id>` with the advice to End the session first).
+- Launched sessions also have **Settings…** in the menu. Its sheet shows the model, effort and (Claude Code) permission mode the session runs with, from the summary's `launch.settings`, with the same pickers as New session. **Apply** sends `launch.settings` with all of them; it is disabled, with the reason below the pickers, while the Mac isn't connected, rc is off, a turn runs or an approval is open, the session is restarting, or nothing changed.
+  - Claude Code restarts to take new settings. While the summary says `launch.restarting`, the session shows "Restarting with the new settings…" above the composer. Codex takes them from its next turn.
+  - For Codex, a model or effort that is set has no Default to go back to: the Mac refuses one left out, so the sheet offers Default only while it is the default, and says why.
+  - The result's message ("restarting", "applies from the next turn", "unchanged") is shown as a notice, and how it went comes as the `launch.settings_changed` or `launch.settings_failed` notice. A refusal (`bad_setting`, `busy`, `not_launched`, and the session's usual codes) is shown like any other command error.
 
 ### Composer
 
@@ -91,6 +95,15 @@ A chat timeline, newest at the bottom:
 - Pick Claude Code or Codex, then a directory from the recent candidates (searchable, newest first, with a git badge, paged; if the Mac's list changed so that a page's cursor is refused, the list loads again from the start). Optionally turn on Worktree. Write the first prompt with the same composer, images and voice included.
 - Once the Mac accepts the launch, the app opens it. It shows "Starting…" until `launch.updated` says the launch is bound, then the session it names. A failed launch shows its reason, and End cancels one that is still starting. Launches are sent only over a channel.
 - Candidates without a Git badge offer no Worktree.
+- A **Settings** row, collapsed, shows "Default" until something is changed. Opened, it has:
+
+  | Setting | Options |
+  | --- | --- |
+  | AI Model | Default; Fable, Opus, Sonnet or Haiku for Claude Code; Other…, a name to type in, checked as the Mac checks it (1 to 64 letters, digits and `.-_:[]`, not starting with `-`) |
+  | Effort | Default; low, medium, high, extra high or max for Claude Code; minimal, low, medium, high or extra high for Codex |
+  | Permission mode (Claude Code only) | Default, Manual, Accept Edits, Auto, Plan or Don't Ask, each with what it does in a line. `bypassPermissions` is never offered. |
+
+  Each one left at Default is left out of `launch.start`, so the agent's own default applies. What was launched with is remembered per agent on this device, and the next New session for that agent starts from it.
 - A refused launch or End says why in plain words (`not_found`: pick another directory, `limit`: end a launched session first, `stale`: try again). A launch that failed because Claude Code doesn't trust the directory yet says to accept the trust prompt on the Mac and launch again.
 - A launch whose answer didn't come (a timeout, a dropped channel) is kept until answered, also across restarts of the app: Launch sends it again with the same `command_id`, so it starts once, unless the user changes the request. A `launch.updated` naming its `command_id` answers it too, and any launch naming one this device sent is this device's (its failure is shown until seen).
 - A launch this device last saw active, which the next `welcome` no longer lists (as a launch, or as the launch of an open session) and whose end the replay doesn't show, is shown as ended (or failed, if it was still starting), until a later `welcome` or event says otherwise. Without a host cursor (a cold start), `hello` resumes host-wide events from 0, so launches that ended meanwhile show as ended even while their sessions are still listed.

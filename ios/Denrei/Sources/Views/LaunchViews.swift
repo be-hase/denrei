@@ -58,6 +58,8 @@ struct NewSessionView: View {
     /// Worktree as chosen for each agent and directory (or as a request put back had it),
     /// brought back when that directory is picked again for that agent.
     @State private var worktrees: [String: Bool] = [:]
+    /// The settings as set for each agent, by its raw value: from those last launched with.
+    @State private var settings: [String: SettingsDraft] = [:]
 
     private struct ListKey: Equatable {
         var agent: Agent
@@ -96,6 +98,14 @@ struct NewSessionView: View {
                     }
                     .disabled(locked)
                 }
+                Section {
+                    DisclosureGroup {
+                        LaunchSettingsFields(draft: settingsDraft)
+                    } label: {
+                        LabeledContent("Settings", value: settingsDraft.wrappedValue.summary)
+                    }
+                }
+                .disabled(locked)
                 Section("First prompt") {
                     TextField("What should it do?", text: $prompt, axis: .vertical)
                         .lineLimit(3...10)
@@ -116,6 +126,9 @@ struct NewSessionView: View {
                         Text(r.worktree
                              ? "\(r.agent.displayName) in \(r.candidate.name), in a new worktree"
                              : "\(r.agent.displayName) in \(r.candidate.name)")
+                        if !r.settings.isDefault {
+                            Text(SettingsDraft.summary(r.settings, agent: r.agent)).font(.footnote).foregroundStyle(.secondary)
+                        }
                         if !r.prompt.isEmpty {
                             Text(r.prompt).font(.footnote).foregroundStyle(.secondary).lineLimit(3)
                         }
@@ -159,7 +172,8 @@ struct NewSessionView: View {
                     } else {
                         Button("Launch") { launch() }
                             .disabled((selected == nil && (host.unansweredLaunch == nil || editing)) || host.state != .online
-                                      || !images.sendable)
+                                      || !images.sendable
+                                      || (settingsDraft.wrappedValue.settings == nil && (host.unansweredLaunch == nil || editing)))
                     }
                 }
             }
@@ -345,9 +359,12 @@ struct NewSessionView: View {
             attempt = unanswered
             resent = true
         } else {
-            guard let selected, selectedAgent == agent, images.sendable else { return }
+            guard let selected, selectedAgent == agent, images.sendable,
+                  let settings = settingsDraft.wrappedValue.settings
+            else { return }
             let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-            let request = LaunchRequest(agent: agent, candidate: selected, worktree: worktree, prompt: text)
+            let request = LaunchRequest(
+                agent: agent, candidate: selected, worktree: worktree, prompt: text, settings: settings)
             guard HostConnection.fits(request) else {
                 error = LaunchRefusal.text(HostConnection.CommandFailed(code: "too_large", message: nil), for: .start)
                 return
@@ -398,6 +415,8 @@ struct NewSessionView: View {
         // Kept until the Mac answers, also if the sheet closes or the app ends meanwhile.
         let previous = host.unansweredLaunch
         host.unansweredLaunch = attempt
+        // The next New session for this agent starts from these.
+        LaunchSettings.remember(attempt.request.settings, for: attempt.request.agent)
         launching = true
         Task { await send(attempt, resent: resent, previous: previous, editing: wasEditing) }
     }
@@ -513,7 +532,17 @@ struct NewSessionView: View {
 
     /// The form's own state, as the lock keeps it.
     private var form: LaunchForm {
-        LaunchForm(prompt: prompt, images: images, editing: editing, agent: agent, worktrees: worktrees)
+        LaunchForm(prompt: prompt, images: images, editing: editing, agent: agent, worktrees: worktrees, settings: settings)
+    }
+
+    /// The settings for the agent picked.
+    private var settingsDraft: Binding<SettingsDraft> {
+        let agent = agent
+        return Binding {
+            settings[agent.rawValue] ?? SettingsDraft(agent: agent, settings: .remembered(for: agent))
+        } set: {
+            settings[agent.rawValue] = $0
+        }
     }
 
     private func remember() {
@@ -533,6 +562,7 @@ struct NewSessionView: View {
         editing = given.editing
         agent = given.agent
         worktrees = given.worktrees
+        settings = given.settings
     }
 
     /// Listening ends; what was heard so far stays in the prompt, to look at.
@@ -550,6 +580,7 @@ struct NewSessionView: View {
         // Its directory already picked: the toggle shows the request's choice too.
         if let selected, selected.path == r.candidate.path, agent == r.agent { worktree = r.worktree && selected.git }
         agent = attempt.request.agent
+        settings[r.agent.rawValue] = SettingsDraft(agent: r.agent, settings: r.settings)
         if prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { prompt = attempt.request.prompt }
         // Its images, as uploaded: sent unchanged, the request is still the same one.
         images.keep(attempt.request.attachments, from: host.host.id)
@@ -933,6 +964,180 @@ struct LaunchedListView: View {
                 errors.append(String(
                     localized: "\(item.title): \(LaunchRefusal.text(error, for: .end))",
                     comment: "A session's name, then why it couldn't be ended"))
+            }
+        }
+    }
+}
+
+/// The model, effort and (for Claude Code) permission mode pickers: in New session, and in
+/// a launched session's Settings.
+struct LaunchSettingsFields: View {
+    @Binding var draft: SettingsDraft
+
+    var body: some View {
+        Picker("AI Model", selection: $draft.model) {
+            if draft.modelDefaultOffered {
+                Text("Default", comment: "Launch settings").tag(SettingsDraft.Model.standard)
+            }
+            ForEach(draft.models, id: \.self) { model in
+                Text(verbatim: SettingsDraft.modelName(model)).tag(SettingsDraft.Model.named(model))
+            }
+            Text("Other…", comment: "A model name to type in").tag(SettingsDraft.Model.other)
+        }
+        if draft.model == .other {
+            VStack(alignment: .leading, spacing: 4) {
+                TextField("Model name", text: $draft.otherModel)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .font(.body.monospaced())
+                if let problem = draft.modelProblem {
+                    Text(problem).font(.caption).foregroundStyle(Color.badText)
+                }
+            }
+        }
+        Picker("Effort", selection: $draft.effort) {
+            if draft.effortDefaultOffered {
+                Text("Default", comment: "Launch settings").tag(String?.none)
+            }
+            ForEach(draft.efforts, id: \.self) { effort in
+                Text(SettingsDraft.effortName(effort)).tag(String?.some(effort))
+            }
+        }
+        if draft.agent == .claude {
+            NavigationLink {
+                PermissionModeList(modes: draft.modes, selection: $draft.mode)
+            } label: {
+                LabeledContent("Permission Mode") {
+                    Text(draft.mode.map(SettingsDraft.modeName) ?? String(localized: "Default", comment: "Launch settings"))
+                }
+            }
+            if let about = SettingsDraft.modeAbout(draft.mode) {
+                Text(about).font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        if !draft.modelDefaultOffered || !draft.effortDefaultOffered {
+            Text("Codex can't take a running session back to its default model or effort.")
+                .font(.footnote).foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// Claude Code's permission modes, each with what it does.
+private struct PermissionModeList: View {
+    let modes: [String]
+    @Binding var selection: String?
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        List {
+            row(nil)
+            ForEach(modes, id: \.self) { row($0) }
+        }
+        .navigationTitle("Permission Mode")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func row(_ mode: String?) -> some View {
+        Button {
+            selection = mode
+            dismiss()
+        } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(mode.map(SettingsDraft.modeName) ?? String(localized: "Default", comment: "Launch settings"))
+                        .foregroundStyle(.primary)
+                    if let about = SettingsDraft.modeAbout(mode) {
+                        Text(about).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                if selection == mode { Image(systemName: "checkmark").foregroundStyle(.tint) }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selection == mode ? .isSelected : [])
+    }
+}
+
+/// A launched session's settings, to look at and change while it is idle
+/// (docs/spec/07-ios-app.md#session).
+struct LaunchSettingsSheet: View {
+    let host: HostConnection
+    let session: SessionModel
+    @State private var draft: SettingsDraft
+    @State private var sending = false
+    @State private var error: String?
+    @Environment(\.dismiss) private var dismiss
+
+    init(host: HostConnection, session: SessionModel) {
+        self.host = host
+        self.session = session
+        let current = session.summary.launchSettings
+        _draft = State(initialValue: SettingsDraft(agent: session.summary.agent, settings: current, current: current))
+    }
+
+    var body: some View {
+        let blocked = session.settingsBlocked(in: host)
+        NavigationStack {
+            Form {
+                Section {
+                    LaunchSettingsFields(draft: $draft)
+                } footer: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        if let blocked { Text(blocked) }
+                        Text(session.summary.agent == .claude
+                             ? "Claude Code restarts to take new settings; the conversation goes on."
+                             : "New settings apply from Codex's next turn.")
+                    }
+                }
+                .disabled(sending)
+            }
+            .navigationTitle("Settings")
+            .navigationBarTitleDisplayMode(.inline)
+            .interactiveDismissDisabled(sending)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }.disabled(sending)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    if sending {
+                        ProgressView()
+                    } else {
+                        Button("Apply") { apply() }
+                            .disabled(blocked != nil || !draft.changed)
+                    }
+                }
+            }
+            .onChange(of: session.summary.launchSettings) { before, now in
+                // Changed meanwhile (from another device, say): an untouched draft shows the
+                // new settings; an edited one keeps its choices, compared with the new ones.
+                if draft.settings == before {
+                    draft = SettingsDraft(agent: session.summary.agent, settings: now, current: now)
+                } else {
+                    draft.current = now
+                }
+            }
+            .alert("Couldn't change the settings", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+                Button("OK") {}
+            } message: {
+                Text(error ?? "")
+            }
+        }
+    }
+
+    private func apply() {
+        guard let settings = draft.settings, !sending else { return }
+        sending = true
+        Task {
+            defer { sending = false }
+            do {
+                // What happens next ("restarting", say); how it went comes as a notice.
+                let message = try await host.change(settings: settings, of: session.id)
+                if let message { session.localNotice(MacText.userText(message)) }
+                dismiss()
+            } catch {
+                self.error = LaunchRefusal.text(error, for: .settings)
             }
         }
     }

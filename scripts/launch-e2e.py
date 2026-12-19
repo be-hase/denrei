@@ -4,10 +4,14 @@
 Runs a daemon whose `claude` and `codex` commands are fakes written by this script. The fakes
 record how the daemon runs them and play the agents through `denrei hook`, as the plugins do:
 `claude --bg` prints a short id and runs a background session whose first prompt is the one
-it was given; `claude stop` ends it; `codex exec` runs one turn and exits; `codex queue`
-runs a turn of the thread with the message. A device client (`denrei dev-client`) lists the
-candidates from a temporary Claude and Codex history, starts a launch in each agent, sees
-it bound, checks the fake got its first instruction, and ends it.
+it was given (`--resume <id>`: that session again); `claude stop` ends it; `codex exec` runs
+one turn and exits; `codex exec resume --remote` runs one turn of a thread and exits; `codex
+queue` runs a turn of the thread with the message. A device client (`denrei dev-client`) lists
+the candidates from a temporary Claude and Codex history, starts a launch in each agent (the
+Claude one with a model, effort and permission mode), sees it bound, checks the fake got its
+first instruction, changes the settings while it is idle (Claude restarts and binds back;
+Codex takes them with its next wake) and checks an instruction sent meanwhile arrives, and
+ends it.
 
     cargo build --manifest-path daemon/Cargo.toml --features dev-client
     python3 scripts/launch-e2e.py daemon/target/debug/denrei
@@ -34,7 +38,7 @@ ROLLOUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "daemon
 # The fake agents. One script: the mode comes from its name and arguments. It records each
 # run, and the hook outputs it gets, as JSON lines in LOG.
 FAKE = r'''#!PYTHON
-import json, os, shutil, signal, subprocess, sys, uuid
+import json, os, shutil, signal, subprocess, sys, time, uuid
 
 DENREI, LOG, STATE, ROLLOUT = DENREI_, LOG_, STATE_, ROLLOUT_
 AGENT = "codex" if os.path.basename(sys.argv[0]) == "codex" else "claude"
@@ -57,7 +61,7 @@ def detach(args):
 def blocked(out):
     return bool(out) and out.get("decision") == "block"
 
-def claude_session(sid, prompt, cwd):
+def claude_session(sid, prompt, cwd, mode, resumed):
     pid_file = os.path.join(STATE, sid[:8])
     with open(pid_file, "w") as f:
         f.write(str(os.getpid()))
@@ -66,8 +70,10 @@ def claude_session(sid, prompt, cwd):
         os.remove(pid_file)
         sys.exit(0)
     signal.signal(signal.SIGTERM, ended)
-    base = {"session_id": sid, "cwd": cwd, "permission_mode": "default",
+    base = {"session_id": sid, "cwd": cwd, "permission_mode": mode,
             "transcript_path": os.path.join(STATE, sid + ".jsonl")}
+    if resumed == "1":
+        time.sleep(1)  # time for the device to queue an instruction while it restarts
     if blocked(hook("UserPromptSubmit", dict(base, prompt=prompt))):
         return
     said = "ready"
@@ -95,15 +101,17 @@ def codex_turn(thread, turn, prompt, cwd, rollout):
 
 a = sys.argv[1:]
 if a[:1] == ["--session"]:
-    claude_session(a[1], a[2], a[3])
+    claude_session(*a[1:])
 elif a[:1] == ["--turn"]:
     codex_turn(*a[1:])
 elif AGENT == "claude" and a[:1] == ["--bg"]:
     record(argv=a, cwd=os.getcwd())
-    sid = str(uuid.uuid4())
+    resumed = "--resume" in a
+    sid = a[a.index("--resume") + 1] if resumed else str(uuid.uuid4())
+    mode = a[a.index("--permission-mode") + 1] if "--permission-mode" in a else "default"
     print(f"backgrounded · {sid[:8]}")
     sys.stdout.flush()
-    detach(["--session", sid, a[-1], os.getcwd()])
+    detach(["--session", sid, a[-1], os.getcwd(), mode, "1" if resumed else "0"])
 elif AGENT == "claude" and a[:1] == ["stop"]:
     record(argv=a)
     try:
@@ -112,6 +120,18 @@ elif AGENT == "claude" and a[:1] == ["stop"]:
         print(f"no session {a[1]}", file=sys.stderr)
         sys.exit(1)
     os.kill(pid, signal.SIGTERM)
+    for _ in range(100):  # until it has ended, as `claude stop` returns
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            break
+        time.sleep(0.1)
+elif AGENT == "codex" and a[:4] == ["exec", "resume", "--remote", "unix://"]:
+    # One turn of the app-server's thread; the thread's session doesn't end with it.
+    record(argv=a, cwd=os.getcwd())
+    thread = a[-2]
+    t = json.load(open(os.path.join(STATE, thread)))
+    codex_turn(thread, str(uuid.uuid4()), a[-1], t["cwd"], t["rollout"])
 elif AGENT == "codex" and a[:1] == ["exec"]:
     record(argv=a, cwd=os.getcwd())
     cwd = a[a.index("-C") + 1]
@@ -231,29 +251,65 @@ def main(work):
         print("candidates listed, newest first, with Git detection")
 
         # Claude: start, bind, the instruction, End.
-        send("/launch claude 1 write the release notes")
+        send("/launch claude 1 model=opus effort=high mode=plan write the release notes")
         # The launch's first update comes before the result of launch.start.
         line = until(lambda l: "] launch " in l and " starting: " in l, "the launch's first update")
         claude_id = line.split("] launch ", 1)[1].split()[0]
         until(lambda l: l.strip() == f"launch {claude_id} is starting", "the launch.start result", 10)
         line = until(lambda l: f"] launch {claude_id} " in l and " bound:" in l, "the Claude binding")
-        assert "claude attach " in line, line
+        assert "claude attach " in line and "settings: model=opus effort=high mode=plan" in line, line
         run = wait_for(log, lambda r: r.get("argv", [None])[0] == "--bg", "claude --bg")
-        assert run["cwd"] == repo and run["argv"][0] == "--bg" and len(run["argv"]) == 2, run
+        assert run["cwd"] == repo, run
+        assert run["argv"][:-1] == ["--bg", "--model", "opus", "--effort", "high",
+                                    "--permission-mode", "plan"], run
         # The marker carries the launch's secret, not the id devices see.
-        assert is_marker(run["argv"][1], claude_id), run
+        assert is_marker(run["argv"][-1], claude_id), run
         bound = wait_for(log, lambda r: r.get("hook") == "UserPromptSubmit" and r["agent"] == "claude",
                          "the bind prompt")
         assert bound["out"] is None, bound  # it runs
         got = wait_for(log, lambda r: "delivered" in r and r["agent"] == "claude", "the instruction")
         assert got["delivered"] == "[denrei] write the release notes", got
-        print("a Claude launch bound and got its instruction")
+        print("a Claude launch with settings bound and got its instruction")
+
+        # New settings: claude stop, then claude --bg --resume with the new flags; an
+        # instruction sent meanwhile waits and arrives once it has bound back.
+        short = line.rsplit("claude attach ", 1)[1].split(";")[0].strip()
+        session = line.split("→ ", 1)[1].split(";")[0].strip()
+        send(f"/use {session}")
+        send("/settings model=sonnet effort=low mode=acceptEdits")
+        until(lambda l: l.strip() == "ok: restarting", "the launch.settings result", 10)
+        send("check the build")
+        until(lambda l: "queued; it will be delivered once the session has restarted" in l,
+              "the instruction queued during the restart", 10)
+        # The notice and the session's new settings, in either order.
+        want = {"Claude Code restarted with the new settings.",
+                "settings: model=sonnet effort=low mode=acceptEdits"}
+        def seen(l):
+            want.difference_update({w for w in want if l.rstrip().endswith(w)})
+            return not want
+        until(seen, "the restart notice and the new settings")
+        argvs = [r["argv"] for r in records(log) if r.get("agent") == "claude" and "argv" in r]
+        assert argvs[1] == ["stop", short], argvs
+        resume = argvs[2]
+        assert resume[:-1] == ["--bg", "--resume", session.split(":", 1)[1], "--model", "sonnet", "--effort",
+                               "low", "--permission-mode", "acceptEdits"], resume
+        assert is_marker(resume[-1], claude_id) and resume[-1] != run["argv"][-1], resume
+        got = wait_for(log, lambda r: r.get("delivered") == "[denrei] check the build",
+                       "the instruction queued during the restart")
+        assert got["agent"] == "claude", got
+        send("/ls")
+        until(lambda l: short in l and "rc=on" in l, "rc still on", 10)
+        print("new settings restarted the Claude session, which bound back and got the instruction")
         send(f"/end {claude_id}")
         until(lambda l: f"] launch {claude_id} " in l and " ended:" in l, "the end")
-        stop = wait_for(log, lambda r: r.get("argv", [None])[0] == "stop", "claude stop")
-        short = line.rsplit("claude attach ", 1)[1].strip()
+        with deadline(30, "the second claude stop"):
+            while len([r for r in records(log) if r.get("argv", [None])[0] == "stop"]) < 2:
+                time.sleep(0.1)
+        stop = [r for r in records(log) if r.get("argv", [None])[0] == "stop"][-1]
         assert stop["argv"] == ["stop", short], (stop, short)
-        wait_for(log, lambda r: r.get("hook") == "SessionEnd", "the session's end")
+        with deadline(30, "the session's end"):
+            while len([r for r in records(log) if r.get("hook") == "SessionEnd"]) < 2:
+                time.sleep(0.1)
         assert not os.path.exists(os.path.join(work, "fake-state", short))
         print("End stopped it with claude stop")
 
@@ -275,6 +331,23 @@ def main(work):
         print("a Codex launch bound, was woken, and got its instruction")
         send("/ls")
         send(f"/use {session}")
+        # New settings: the next wake is a turn of `codex exec resume --remote` with them,
+        # then `codex queue` delivers the instruction.
+        send("/settings model=gpt-test-2 effort=high")
+        until(lambda l: l.strip() == "ok: applies from the next turn", "the Codex launch.settings result", 10)
+        send("run the tests")
+        resumed = wait_for(log, lambda r: r.get("argv", [None])[:2] == ["exec", "resume"],
+                           "codex exec resume")
+        a = resumed["argv"]
+        assert a[:-2] == ["exec", "resume", "--remote", "unix://", "--skip-git-repo-check",
+                          "-m", "gpt-test-2", "-c", 'model_reasoning_effort="high"'], a
+        assert a[-1].startswith("[denrei-wake "), a
+        got = wait_for(log, lambda r: r.get("delivered") == "[denrei] run the tests",
+                       "the instruction after the settings wake")
+        assert got["agent"] == "codex", got
+        queues = [r for r in records(log) if r.get("argv", [None])[0] == "queue"]
+        assert len(queues) == 2, queues
+        print("new Codex settings went with its next wake, then the instruction")
         send("/end")
         until(lambda l: f"] launch {codex_id} " in l and " ended:" in l, "the Codex end")
         print("End ended the Codex launch")

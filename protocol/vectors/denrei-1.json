@@ -292,6 +292,110 @@
       }
     ]
   },
+  "messages": {
+    "launch_settings": {
+      "command_id": "0193b2c4-0000-7000-8000-000000000001",
+      "effort": "xhigh",
+      "id": "7",
+      "model": "gpt-5.2-codex",
+      "op": "launch.settings",
+      "s": "codex:019b2c4d-0000-7000-8000-000000000002",
+      "sent_at": 1765700000123,
+      "t": "cmd"
+    },
+    "launch_start": {
+      "agent": "claude",
+      "command_id": "0193b2c4-0000-7000-8000-000000000001",
+      "effort": "high",
+      "id": "7",
+      "mode": "plan",
+      "model": "opus",
+      "op": "launch.start",
+      "path": "/Users/u/src/my-repo",
+      "prompt": "write the release notes",
+      "sent_at": 1765700000123,
+      "t": "cmd"
+    },
+    "launch_start_defaults": {
+      "agent": "codex",
+      "command_id": "0193b2c4-0000-7000-8000-000000000001",
+      "id": "7",
+      "op": "launch.start",
+      "path": "/Users/u/src/my-repo",
+      "sent_at": 1765700000123,
+      "t": "cmd",
+      "worktree": true
+    },
+    "launch_updated": {
+      "agent": "claude",
+      "at": 1765700000789,
+      "attach_hint": "claude attach b3372839",
+      "command_id": "0193b2c4-0000-7000-8000-000000000001",
+      "device": "iPhone",
+      "kind": "launch.updated",
+      "launch": "k3v7q2xa",
+      "path": "/Users/u/src/my-repo",
+      "s": "",
+      "seq": 40,
+      "session": "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c",
+      "settings": {
+        "effort": "high",
+        "mode": "plan",
+        "model": "opus"
+      },
+      "state": "bound",
+      "t": "event",
+      "worktree": false
+    },
+    "session_defaults": {
+      "agent": "claude",
+      "at": 1765700000456,
+      "cwd": "/Users/u/src/my-repo",
+      "id": "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c",
+      "kind": "session.updated",
+      "last_seq": 12,
+      "launch": {
+        "attach_hint": "claude attach b3372839",
+        "id": "k3v7q2xa"
+      },
+      "queue": 1,
+      "rc": true,
+      "s": "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c",
+      "seq": 12,
+      "status": "active",
+      "surface": "launched",
+      "synced": true,
+      "t": "event",
+      "turn": "idle"
+    },
+    "session_restarting": {
+      "agent": "claude",
+      "at": 1765700000456,
+      "cwd": "/Users/u/src/my-repo",
+      "id": "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c",
+      "kind": "session.updated",
+      "last_seq": 12,
+      "launch": {
+        "attach_hint": "claude attach b3372839",
+        "id": "k3v7q2xa",
+        "restarting": true,
+        "settings": {
+          "effort": "high",
+          "mode": "plan",
+          "model": "opus"
+        }
+      },
+      "queue": 1,
+      "rc": true,
+      "s": "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c",
+      "seq": 12,
+      "status": "active",
+      "surface": "launched",
+      "synced": true,
+      "t": "event",
+      "turn": "idle"
+    }
+  },
   "push": {
     "address": {
       "body": "eyJ2IjoxLCJiaW5kaW5nIjp7ImJvZHkiOiJleUoySWpveExDSjBiMnRsYmlJNklqVmlNbUl3TTJZMk5HUXhOMk15TmpNNU5tWmxPV0poTmpaaE1qaGhZbVUyTkdJM016UTRObUk0TVdRek1tRXlOVGN4WlRsaVl6Um1ORFl6TkRnd056Y2lMQ0poY0hBaU9pSnRZV01pTENKbGJuWWlPaUp6WVc1a1ltOTRJaXdpZEc5d2FXTWlPaUpsZUdGdGNHeGxMbVJsYm5KbGFTNXRZV01pTENKdmQyNWxjaUk2SWtKT04wUlFiRUZXY3pKbU0wVTBPV1F5YUdkbGVIaHNaV2xLVkVOWk9HaFhObmg1T0hocGNGcFJWVlZQWVhCa2RpMXdMV3RzYmpkYVQyYzRkalEyYm1jeWR5MUpkV0p3ZFZsMFVGRmhTMEpaWVRJMFpVTmZheUlzSW1semMzVmxaQ0k2TVRjMk5UY3dNREF3TUN3aVpYaHdhWEpsY3lJNk1UZ3dNREkyTURBd01IMCIsInNpZyI6Ii0tbFFiZ2oxMENObFFzcjdvamhtc0EtWWtSeWdsM3RDWVJIcU5oT0NNcnFIR2p0dnZucmRhNkQyb09PcDh2RVJGVzh1TmhkZTJwZkVOSjdrRjBKSEJRIn0sInNlbmRlciI6IkJPOEN4RmN6SWlXck1pVi1val9WTW55OEg2UXFyeWJDR1dxdFRoZlItTHo1RVNhNlpxOVpNcWtzNGh0dllaNUJxLUJ2QUFiTHRmYUNfWjJqb0luT043TSIsInB1cnBvc2UiOiJwZWVyIiwiZ2VuIjo3LCJleHBpcmVzIjoxNzY4MjkyMDAwfQ",

@@ -327,4 +327,64 @@ import Testing
         #expect(words.count == 256)
         #expect(fingerprintWords == words)
     }
+
+    // MARK: Messages
+
+    /// The vector `name`, as JSON.
+    private func message(_ name: String) throws -> Data {
+        try JSONEncoder().encode(try #require(v.messages[name], "no message vector \(name)"))
+    }
+
+    /// `op` as this package sends it, as the vectors' commands are (id "7", their command id
+    /// and time), against vector `name`, whatever the order of its keys.
+    private func expectCommand(_ op: Command.Op, _ name: String) throws {
+        let command = Command(
+            op, id: "7", commandID: "0193b2c4-0000-7000-8000-000000000001",
+            sentAt: Date(timeIntervalSince1970: 1_765_700_000.123))
+        let sent = try JSONSerialization.jsonObject(with: JSONEncoder().encode(command)) as? NSDictionary
+        let vector = try JSONSerialization.jsonObject(with: message(name)) as? NSDictionary
+        #expect(sent == vector, "\(name)")
+    }
+
+    @Test func launchCommandsWithSettings() throws {
+        try expectCommand(
+            .launchStart(
+                agent: .claude, path: "/Users/u/src/my-repo", prompt: "write the release notes",
+                settings: LaunchSettings(model: "opus", effort: "high", mode: "plan")),
+            "launch_start")
+        try expectCommand(.launchStart(agent: .codex, path: "/Users/u/src/my-repo", worktree: true), "launch_start_defaults")
+        try expectCommand(
+            .launchSettings(
+                session: "codex:019b2c4d-0000-7000-8000-000000000002",
+                settings: LaunchSettings(model: "gpt-5.2-codex", effort: "xhigh")),
+            "launch_settings")
+    }
+
+    @Test func launchSettingsInEvents() throws {
+        let set = LaunchSettings(model: "opus", effort: "high", mode: "plan")
+        guard case .event(let updated) = try ServerMessage(json: message("launch_updated")),
+              case .launchUpdated(let launch) = updated.body
+        else { Issue.record("launch_updated isn't a launch.updated event"); return }
+        #expect(updated.s == "" && updated.seq == 40 && updated.at == 1_765_700_000_789)
+        #expect(launch.id == "k3v7q2xa" && launch.agent == .claude && launch.path == "/Users/u/src/my-repo")
+        #expect(launch.state == .bound && launch.device == "iPhone" && !launch.worktree)
+        #expect(launch.session == "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c")
+        #expect(launch.attachHint == "claude attach b3372839")
+        #expect(launch.commandID == "0193b2c4-0000-7000-8000-000000000001")
+        #expect(launch.settings == set)
+
+        for (name, restarting) in [("session_defaults", false), ("session_restarting", true)] {
+            guard case .event(let event) = try ServerMessage(json: message(name)),
+                  case .sessionUpdated(let summary) = event.body
+            else { Issue.record("\(name) isn't a session.updated event"); continue }
+            #expect(event.seq == 12 && event.at == 1_765_700_000_456)
+            #expect(summary.id == "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c" && summary.agent == .claude)
+            #expect(summary.surface == .launched && summary.rc && summary.status == .active && summary.turn == .idle)
+            #expect(summary.synced && summary.queue == 1 && summary.lastSeq == 12)
+            #expect(summary.launchID == "k3v7q2xa" && summary.attachHint == "claude attach b3372839")
+            #expect(summary.launchRestarting == restarting, "\(name)")
+            #expect(summary.launchSettings == (restarting ? set : LaunchSettings()), "\(name)")
+            #expect(summary.launchSettings.isDefault == !restarting)
+        }
+    }
 }

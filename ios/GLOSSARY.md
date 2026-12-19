@@ -27,6 +27,10 @@ The iOS app and the Mac app are in English (the source) and Japanese. These are 
 | Dictation | 音声入力 | |
 | Directory | ディレクトリ | Not フォルダ, but in the Mac's file dialogs, which say フォルダ |
 | Model (of a device) | 機種 | |
+| Model (of an agent) | モデル | The picker: AI Model, AIモデル |
+| Effort | エフォート | |
+| Permission mode | 権限モード | Claude Code's modes: Manual 手動, Accept Edits 編集を許可, Auto 自動, Plan プラン, Don't Ask 確認しない |
+| Default (a setting) | デフォルト | |
 | This device | このデバイス | Where an instruction came from: any paired device, not only the one showing it |
 | Daemon | デーモン | |
 | rc on | rc on | As typed; its sentence form is リモートコントロール |

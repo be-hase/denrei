@@ -13,13 +13,19 @@ struct LaunchRequest: Equatable {
     var prompt: String
     /// The images uploaded for the first prompt.
     var attachments: [String]
+    /// The model, effort and permission mode to start with; each left out is the agent's default.
+    var settings: LaunchSettings
 
-    init(agent: Agent, candidate: LaunchCandidate, worktree: Bool, prompt: String, attachments: [String] = []) {
+    init(
+        agent: Agent, candidate: LaunchCandidate, worktree: Bool, prompt: String, attachments: [String] = [],
+        settings: LaunchSettings = LaunchSettings()
+    ) {
         self.agent = agent
         self.candidate = candidate
         self.worktree = worktree && candidate.git
         self.prompt = prompt
         self.attachments = attachments
+        self.settings = settings
     }
 }
 
@@ -115,12 +121,12 @@ extension LaunchRequest {
     /// The same launch: what the Mac is sent is equal.
     func same(as other: LaunchRequest) -> Bool {
         agent == other.agent && candidate.path == other.candidate.path && worktree == other.worktree
-            && prompt == other.prompt && attachments == other.attachments
+            && prompt == other.prompt && attachments == other.attachments && settings == other.settings
     }
 }
 
 extension LaunchRequest: Codable {
-    private enum Keys: String, CodingKey { case agent, path, name, git, worktree, prompt, attachments }
+    private enum Keys: String, CodingKey { case agent, path, name, git, worktree, prompt, attachments, model, effort, mode }
 
     init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
@@ -130,7 +136,11 @@ extension LaunchRequest: Codable {
         self.init(
             agent: Agent(rawValue: try c.decode(String.self, forKey: .agent)), candidate: candidate,
             worktree: try c.decode(Bool.self, forKey: .worktree), prompt: try c.decode(String.self, forKey: .prompt),
-            attachments: try c.decodeIfPresent([String].self, forKey: .attachments) ?? [])
+            attachments: try c.decodeIfPresent([String].self, forKey: .attachments) ?? [],
+            settings: LaunchSettings(
+                model: try c.decodeIfPresent(String.self, forKey: .model),
+                effort: try c.decodeIfPresent(String.self, forKey: .effort),
+                mode: try c.decodeIfPresent(String.self, forKey: .mode)))
     }
 
     func encode(to encoder: any Encoder) throws {
@@ -142,6 +152,9 @@ extension LaunchRequest: Codable {
         try c.encode(worktree, forKey: .worktree)
         try c.encode(prompt, forKey: .prompt)
         if !attachments.isEmpty { try c.encode(attachments, forKey: .attachments) }
+        try c.encodeIfPresent(settings.model, forKey: .model)
+        try c.encodeIfPresent(settings.effort, forKey: .effort)
+        try c.encodeIfPresent(settings.mode, forKey: .mode)
     }
 }
 
@@ -155,7 +168,15 @@ extension HostConnection {
 
     static func command(_ request: LaunchRequest) -> Command.Op {
         .launchStart(agent: request.agent, path: request.candidate.path, worktree: request.worktree,
-                     prompt: request.prompt.isEmpty ? nil : request.prompt, attachments: request.attachments)
+                     prompt: request.prompt.isEmpty ? nil : request.prompt, attachments: request.attachments,
+                     settings: request.settings)
+    }
+
+    /// Changes all the settings of the launched `session` (one left out is the agent's
+    /// default); what the Mac says happens next ("restarting", say).
+    @discardableResult
+    func change(settings: LaunchSettings, of session: String) async throws -> String? {
+        try await send(.launchSettings(session: session, settings: settings)).message
     }
 
     /// Whether `request` fits in one channel message.
@@ -222,6 +243,21 @@ extension SessionModel {
         return true
     }
 
+    /// A launched session still open: it has settings a device may change.
+    var hasSettings: Bool { summary.surface == .launched && summary.status != .closed }
+
+    /// Why its settings can't be changed now, if they can't: only while it is idle.
+    func settingsBlocked(in host: HostConnection) -> String? {
+        if host.state != .online { return String(localized: "Settings can be changed only while connected to the Mac.") }
+        if !summary.rc { return String(localized: "This session isn't under remote control, so its settings can't be changed here.") }
+        if summary.launchRestarting { return String(localized: "The session is restarting with the new settings.") }
+        if approval != nil || summary.turn == .awaitingApproval {
+            return String(localized: "An approval is waiting. Settings can be changed once it is answered and the turn has ended.")
+        }
+        if summary.turn != .idle { return String(localized: "A turn is running. Settings can be changed once it has ended.") }
+        return nil
+    }
+
     /// What its launch started couldn't be stopped, and no stop since was told.
     func stopFailed(in host: HostConnection) -> Bool {
         guard let launch = summary.launchID ?? host.launch(of: id)?.id else { return false }
@@ -245,11 +281,13 @@ enum LaunchRefusal {
         case candidates
         case start
         case end
+        case settings
 
         init?(_ op: DenreiKit.Command.Op) {
             switch op {
             case .launchCandidates: self = .candidates
             case .launchStart: self = .start
+            case .launchSettings: self = .settings
             case .sessionEnd: self = .end
             default: return nil
             }
@@ -258,7 +296,12 @@ enum LaunchRefusal {
 
     static func text(_ error: any Error, for kind: Kind) -> String {
         guard let failed = error as? HostConnection.CommandFailed else { return error.userText }
+        if failed.code == "not_launched", kind == .settings {
+            return String(localized: "Only sessions started from a device have settings to change here.")
+        }
         let base: String? = switch (failed.code, kind) {
+        case ("bad_setting", _): String(localized: "The Mac didn't take these settings.")
+        case ("busy", .settings): String(localized: "The settings can't be changed right now.")
         case ("not_found", .start):
             String(localized: "That directory is no longer one this agent was used in. Pick another from the list.")
         case ("not_found", _): String(localized: "The Mac doesn't know that agent.")
@@ -301,6 +344,8 @@ struct LaunchForm {
     var agent: Agent = .claude
     /// Worktree as chosen for each agent and directory.
     var worktrees: [String: Bool] = [:]
+    /// The settings as set for each agent.
+    var settings: [String: SettingsDraft] = [:]
 
     /// What is kept as the form closes: all of it when the lock closed it (even emptied: an
     /// emptied change of a request is still a change), nothing after Cancel or a launch.
@@ -316,7 +361,169 @@ struct LaunchForm {
         if out.images.isEmpty { out.images = images }
         out.agent = agent
         out.worktrees.merge(worktrees) { _, saved in saved }
+        out.settings.merge(settings) { _, saved in saved }
         if editing { out.editing = true }
         return out
+    }
+}
+
+/// The settings of a launch (docs/spec/07-ios-app.md#new-session) or of a launched
+/// session (#session) as the form has them.
+struct SettingsDraft: Equatable {
+    /// The model picked: the agent's default, one offered, or one typed in.
+    enum Model: Hashable {
+        case standard
+        case named(String)
+        case other
+    }
+
+    var agent: Agent
+    var model: Model
+    /// The model typed in, for `.other`.
+    var otherModel: String
+    /// nil: the agent's default.
+    var effort: String?
+    /// Claude Code's permission mode; nil: its default.
+    var mode: String?
+    /// What a running session has now; nil for a launch.
+    var current: LaunchSettings?
+
+    init(agent: Agent, settings: LaunchSettings = LaunchSettings(), current: LaunchSettings? = nil) {
+        self.agent = agent
+        self.current = current
+        if let model = settings.model {
+            if LaunchSettings.models(agent).contains(model) {
+                self.model = .named(model)
+                otherModel = ""
+            } else {
+                self.model = .other
+                otherModel = model
+            }
+        } else {
+            self.model = .standard
+            otherModel = ""
+        }
+        effort = settings.effort
+        mode = agent == .claude ? settings.mode : nil
+    }
+
+    /// Default for the model is offered: Codex can't take a running session back to its own
+    /// default once one is set.
+    var modelDefaultOffered: Bool { agent != .codex || current?.model == nil }
+    var effortDefaultOffered: Bool { agent != .codex || current?.effort == nil }
+
+    /// The models offered by name: the agent's, and one set that isn't among them.
+    var models: [String] { LaunchSettings.models(agent) }
+
+    /// The effort levels offered, with one set that isn't among them (set at the Mac, say).
+    var efforts: [String] {
+        let offered = LaunchSettings.efforts(agent)
+        guard let effort, !offered.contains(effort) else { return offered }
+        return offered + [effort]
+    }
+
+    /// The permission modes offered (Claude Code only), with one set that isn't among them.
+    var modes: [String] {
+        let offered = LaunchSettings.modes(agent)
+        guard agent == .claude, let mode, !offered.contains(mode) else { return offered }
+        return offered + [mode]
+    }
+
+    /// The model typed in, as sent.
+    private var typedModel: String { otherModel.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    /// What is wrong with the model typed in, when something is.
+    var modelProblem: String? {
+        guard model == .other, !typedModel.isEmpty, !LaunchSettings.validModel(typedModel) else { return nil }
+        return String(localized: "A model name is up to 64 letters, digits and . - _ : [ ], and doesn't start with -.")
+    }
+
+    /// What is sent; nil while the model typed in isn't one (or none is typed yet), or while
+    /// a default Codex can't take is picked.
+    var settings: LaunchSettings? {
+        let name: String?
+        switch model {
+        case .standard: name = nil
+        case .named(let n): name = n
+        case .other:
+            guard LaunchSettings.validModel(typedModel) else { return nil }
+            name = typedModel
+        }
+        if name == nil, !modelDefaultOffered { return nil }
+        if effort == nil, !effortDefaultOffered { return nil }
+        return LaunchSettings(model: name, effort: effort, mode: agent == .claude ? mode : nil)
+    }
+
+    /// Different from what the session has now (always for a launch).
+    var changed: Bool {
+        guard let settings else { return false }
+        return current == nil || settings != current
+    }
+
+    /// One line for the settings: "Default" when all are the agent's.
+    var summary: String { Self.summary(settings ?? current ?? LaunchSettings(), agent: agent) }
+
+    static func summary(_ settings: LaunchSettings, agent: Agent) -> String {
+        guard !settings.isDefault else { return String(localized: "Default", comment: "Launch settings") }
+        var parts: [String] = []
+        if let model = settings.model { parts.append(modelName(model)) }
+        if let effort = settings.effort { parts.append(effortName(effort)) }
+        if agent == .claude, let mode = settings.mode { parts.append(modeName(mode)) }
+        return parts.joined(separator: " · ")
+    }
+
+    /// A model's name as shown: one offered with a capital, one typed in as it is.
+    static func modelName(_ model: String) -> String {
+        ["fable", "opus", "sonnet", "haiku"].contains(model) ? model.capitalized : model
+    }
+
+    static func effortName(_ effort: String) -> String {
+        switch effort {
+        case "none": String(localized: "None", comment: "Effort level")
+        case "minimal": String(localized: "Minimal")
+        case "low": String(localized: "Low", comment: "Effort level")
+        case "medium": String(localized: "Medium", comment: "Effort level")
+        case "high": String(localized: "High", comment: "Effort level")
+        case "xhigh": String(localized: "Extra High", comment: "Effort level")
+        case "max": String(localized: "Max", comment: "Effort level")
+        default: effort
+        }
+    }
+
+    static func modeName(_ mode: String) -> String {
+        switch mode {
+        case "manual": String(localized: "Manual", comment: "Claude Code's manual permission mode")
+        case "acceptEdits": String(localized: "Accept Edits", comment: "Claude Code's acceptEdits permission mode")
+        case "auto": String(localized: "Auto", comment: "Claude Code's auto permission mode")
+        case "plan": String(localized: "Plan", comment: "Claude Code's plan permission mode")
+        case "dontAsk": String(localized: "Don't Ask", comment: "Claude Code's dontAsk permission mode")
+        default: mode
+        }
+    }
+
+    /// What a permission mode does, in a line; nil is the default.
+    static func modeAbout(_ mode: String?) -> String? {
+        switch mode {
+        case nil: String(localized: "As Claude Code is set up on the Mac.")
+        case "manual": String(localized: "Asks before each file edit and command.")
+        case "acceptEdits": String(localized: "Edits files without asking; asks before other commands.")
+        case "auto": String(localized: "Goes ahead with what it judges safe; asks about the rest.")
+        case "plan": String(localized: "Looks around and proposes a plan; changes nothing until it is approved.")
+        case "dontAsk": String(localized: "Never asks: whatever isn't allowed beforehand is refused.")
+        default: nil
+        }
+    }
+}
+
+/// The settings last launched with, for each agent: New session starts from them.
+nonisolated extension LaunchSettings: KeptForHost {
+    static func key(agent: Agent) -> String { "launchSettings." + agent.rawValue }
+
+    static func remembered(for agent: Agent, in defaults: UserDefaults = .standard) -> LaunchSettings {
+        stored(key(agent: agent), in: defaults) ?? LaunchSettings()
+    }
+
+    static func remember(_ settings: LaunchSettings, for agent: Agent, in defaults: UserDefaults = .standard) {
+        store(settings.isDefault ? nil : settings, key(agent: agent), in: defaults)
     }
 }

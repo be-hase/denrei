@@ -309,4 +309,187 @@ struct LaunchTests {
         #expect(back.prompt == "typed since" && back.agent == .codex && back.worktrees["codex|/w/r"] == true)
         #expect(form.given(over: LaunchForm()).prompt == "fix the tests")
     }
+
+    // MARK: Settings
+
+    @Test func settingsGoWithALaunchAndToALaunchedSession() async throws {
+        let hosts = FakeHosts()
+        let welcome = Data(#"""
+            {"t":"welcome","clock":1,"host":{"name":"mac","version":"1"},
+             "sessions":[{"id":"claude:r","agent":"claude","cwd":"/w/r","surface":"launched","rc":true,"status":"active",
+                          "turn":"idle","launch":{"id":"k9","attach_hint":"claude attach r","settings":{"model":"opus"}}},
+                         {"id":"claude:t","agent":"claude","cwd":"/w/r","surface":"terminal","rc":true,"status":"active",
+                          "turn":"idle"}]}
+            """#.utf8)
+        let daemon = try await LoopbackDaemon(
+            hostKey: hosts.hostKey, device: hosts.device.signing.publicKey, welcome: welcome, answering: true,
+            ahead: { message in
+                guard message["op"] == .string("launch.settings") else { return [] }
+                // The restart under way, as the Mac tells it.
+                return [Data(#"{"t":"event","s":"claude:r","seq":1,"at":1,"kind":"session.updated","id":"claude:r","agent":"claude","cwd":"/w/r","surface":"launched","rc":true,"status":"active","turn":"idle","launch":{"id":"k9","restarting":true,"settings":{"model":"sonnet","effort":"high","mode":"plan"}}}"#.utf8)]
+            }
+        ) { message in
+            switch message["op"] {
+            case .string("launch.start"): return ["data": .object(["launch": .string("k7")])]
+            case .string("launch.settings") where message["model"] == .string("bad"):
+                return ["ok": .bool(false), "code": .string("bad_setting"), "message": .string("not a model name denrei accepts")]
+            case .string("launch.settings"): return ["message": .string("restarting")]
+            default: return nil
+            }
+        }
+        connected(hosts, daemon)
+        let host = hosts.connection
+        host.start()
+        defer { host.stop() }
+        #expect(await eventually { host.state == .online && host.sessions["claude:r"] != nil })
+
+        let candidate = LaunchCandidate(name: "r", path: "/w/r", lastUsed: 0, git: false)
+        _ = try await host.launch(LaunchRequest(
+            agent: .claude, candidate: candidate, worktree: false, prompt: "",
+            settings: LaunchSettings(model: "opus", effort: "high", mode: "plan")))
+        let started = try #require(daemon.commands(on: 0, op: "launch.start").first)
+        #expect(started["model"] == .string("opus") && started["effort"] == .string("high") && started["mode"] == .string("plan"))
+        // Defaults: none of them sent.
+        _ = try await host.launch(LaunchRequest(agent: .codex, candidate: candidate, worktree: false, prompt: ""))
+        let plain = try #require(daemon.commands(on: 0, op: "launch.start").last)
+        #expect(plain["model"] == nil && plain["effort"] == nil && plain["mode"] == nil)
+
+        let session = try #require(host.sessions["claude:r"])
+        #expect(session.hasSettings && session.summary.launchSettings == LaunchSettings(model: "opus"))
+        #expect(session.settingsBlocked(in: host) == nil)
+        #expect(host.sessions["claude:t"]?.hasSettings == false, "only a launched session has settings")
+
+        let message = try await host.change(settings: LaunchSettings(model: "sonnet", effort: "high", mode: "plan"), of: "claude:r")
+        #expect(message == "restarting")
+        let changed = try #require(daemon.commands(on: 0, op: "launch.settings").last)
+        #expect(changed["s"] == .string("claude:r") && changed["model"] == .string("sonnet"))
+        #expect(changed["effort"] == .string("high") && changed["mode"] == .string("plan"))
+        // While it restarts, nothing more can change.
+        #expect(await eventually { session.summary.launchRestarting })
+        #expect(session.summary.launchSettings == LaunchSettings(model: "sonnet", effort: "high", mode: "plan"))
+        #expect(session.settingsBlocked(in: host) == String(localized: "The session is restarting with the new settings."))
+
+        do {
+            try await host.change(settings: LaunchSettings(model: "bad"), of: "claude:r")
+            Issue.record("a bad model was taken")
+        } catch {
+            let text = LaunchRefusal.text(error, for: .settings)
+            #expect(text == "The Mac didn't take these settings.\n(not a model name denrei accepts)")
+        }
+        await host.stop()?.value
+        #expect(session.settingsBlocked(in: host) != nil, "not while offline")
+    }
+
+    @Test func settingsCanChangeOnlyWhileIdle() async throws {
+        let hosts = FakeHosts()
+        let welcome = Data(#"{"t":"welcome","clock":1,"sessions":[],"host":{"name":"mac","version":"1"}}"#.utf8)
+        let daemon = try await LoopbackDaemon(
+            hostKey: hosts.hostKey, device: hosts.device.signing.publicKey, welcome: welcome, answering: true)
+        connected(hosts, daemon)
+        let host = hosts.connection
+        host.start()
+        defer { host.stop() }
+        #expect(await eventually { host.state == .online })
+        func session(turn: String, rc: Bool = true, status: String = "active") throws -> SessionModel {
+            let json = #"{"t":"welcome","host":{"name":"mac"},"clock":1,"sessions":[{"id":"claude:a","agent":"claude","cwd":"/w","surface":"launched","rc":\#(rc),"status":"\#(status)","turn":"\#(turn)","launch":{"id":"k1"}}]}"#
+            guard case .welcome(let w) = try ServerMessage(json: Data(json.utf8)), let s = w.sessions.first else {
+                throw DenreiError.malformed("welcome")
+            }
+            return SessionModel(summary: s)
+        }
+        #expect(try session(turn: "idle").settingsBlocked(in: host) == nil)
+        #expect(try session(turn: "running").settingsBlocked(in: host)
+            == String(localized: "A turn is running. Settings can be changed once it has ended."))
+        #expect(try session(turn: "stopping").settingsBlocked(in: host) != nil)
+        #expect(try session(turn: "awaiting_approval").settingsBlocked(in: host)
+            == String(localized: "An approval is waiting. Settings can be changed once it is answered and the turn has ended."))
+        #expect(try session(turn: "idle", rc: false).settingsBlocked(in: host) != nil)
+        #expect(try !session(turn: "idle", status: "closed").hasSettings)
+    }
+
+    @Test func settingsAreCheckedAsTheFormHasThem() {
+        // A launch: the defaults, which say "Default".
+        var draft = SettingsDraft(agent: .claude)
+        #expect(draft.settings == LaunchSettings() && draft.changed && draft.summary == "Default")
+        draft.model = .named("opus")
+        draft.effort = "high"
+        draft.mode = "plan"
+        #expect(draft.settings == LaunchSettings(model: "opus", effort: "high", mode: "plan"))
+        #expect(draft.summary == "Opus · High · Plan")
+        // A model typed in: checked here, as the Mac would.
+        draft.model = .other
+        #expect(draft.settings == nil && draft.modelProblem == nil, "nothing typed yet")
+        draft.otherModel = "-rf"
+        #expect(draft.settings == nil && draft.modelProblem != nil)
+        draft.otherModel = " claude-opus-4-1[1m] "
+        #expect(draft.settings?.model == "claude-opus-4-1[1m]" && draft.modelProblem == nil)
+        // Read back: an offered name picked, any other typed in.
+        #expect(SettingsDraft(agent: .claude, settings: LaunchSettings(model: "haiku")).model == .named("haiku"))
+        let typed = SettingsDraft(agent: .claude, settings: LaunchSettings(model: "claude-x"))
+        #expect(typed.model == .other && typed.otherModel == "claude-x")
+        // bypassPermissions is never offered; one set elsewhere would still show.
+        #expect(!SettingsDraft(agent: .claude).modes.contains("bypassPermissions"))
+        #expect(SettingsDraft(agent: .claude, settings: LaunchSettings(mode: "odd")).modes.last == "odd")
+
+        // Codex: no permission mode, and no way back to a default once set.
+        var codex = SettingsDraft(agent: .codex, settings: LaunchSettings(model: "gpt-5.2-codex", effort: "high"),
+                                  current: LaunchSettings(model: "gpt-5.2-codex", effort: "high"))
+        #expect(!codex.modelDefaultOffered && !codex.effortDefaultOffered)
+        #expect(codex.model == .other && codex.settings == LaunchSettings(model: "gpt-5.2-codex", effort: "high"))
+        #expect(!codex.changed, "unchanged")
+        codex.effort = "xhigh"
+        #expect(codex.changed)
+        codex.effort = nil
+        #expect(codex.settings == nil)
+        codex.mode = "plan"
+        codex.effort = "low"
+        #expect(codex.settings?.mode == nil)
+        // A Codex session still on its defaults may stay there, or set one.
+        let fresh = SettingsDraft(agent: .codex, current: LaunchSettings())
+        #expect(fresh.modelDefaultOffered && fresh.effortDefaultOffered && !fresh.changed)
+        #expect(SettingsDraft(agent: .codex).efforts == ["minimal", "low", "medium", "high", "xhigh"])
+        // At launch, Codex's defaults are always offered.
+        #expect(SettingsDraft(agent: .codex, settings: LaunchSettings(effort: "high")).effortDefaultOffered)
+    }
+
+    @Test func theLastSettingsAreRememberedPerAgent() throws {
+        let defaults = try #require(UserDefaults(suiteName: "denrei-test-\(UUID().uuidString)"))
+        #expect(LaunchSettings.remembered(for: .claude, in: defaults) == LaunchSettings())
+        LaunchSettings.remember(LaunchSettings(model: "opus", mode: "plan"), for: .claude, in: defaults)
+        LaunchSettings.remember(LaunchSettings(effort: "high"), for: .codex, in: defaults)
+        #expect(LaunchSettings.remembered(for: .claude, in: defaults) == LaunchSettings(model: "opus", mode: "plan"))
+        #expect(LaunchSettings.remembered(for: .codex, in: defaults) == LaunchSettings(effort: "high"))
+        LaunchSettings.remember(LaunchSettings(), for: .claude, in: defaults)
+        #expect(LaunchSettings.remembered(for: .claude, in: defaults) == LaunchSettings())
+
+        // An unanswered launch keeps its settings, and is the same one only with them.
+        let candidate = LaunchCandidate(name: "r", path: "/w/r", lastUsed: 0, git: false)
+        let request = LaunchRequest(agent: .claude, candidate: candidate, worktree: false, prompt: "go",
+                                    settings: LaunchSettings(model: "opus", effort: "max", mode: "auto"))
+        UnansweredLaunch.store(UnansweredLaunch(request: request, commandID: "c"), "k", in: defaults)
+        #expect(UnansweredLaunch.stored("k", in: defaults)?.request == request)
+        #expect(!request.same(as: LaunchRequest(agent: .claude, candidate: candidate, worktree: false, prompt: "go")))
+        if case let .launchStart(_, _, _, _, _, settings) = HostConnection.command(request) {
+            #expect(settings == request.settings)
+        } else {
+            Issue.record("not a launch.start")
+        }
+        // Kept by the lock with the rest of the form.
+        var form = LaunchForm()
+        form.settings = ["codex": SettingsDraft(agent: .codex, settings: LaunchSettings(effort: "low"))]
+        #expect(form.given(over: LaunchForm()).settings["codex"]?.effort == "low")
+    }
+
+    @Test func settingsRefusalsReadClearly() {
+        func text(_ code: String, _ message: String?) -> String {
+            LaunchRefusal.text(HostConnection.CommandFailed(code: code, message: message), for: .settings)
+        }
+        #expect(text("busy", "a turn is running; change the settings when it is idle")
+            == "The settings can't be changed right now.\n(a turn is running; change the settings when it is idle)")
+        #expect(text("not_launched", "only sessions launched from a device have settings to change")
+            == "Only sessions started from a device have settings to change here.")
+        #expect(text("bad_setting", nil) == "The Mac didn't take these settings.")
+        #expect(text("no_session", "unknown session") == "The Mac doesn't know that session or launch any more.")
+        #expect(LaunchRefusal.Kind(.launchSettings(session: "s", settings: LaunchSettings())) == .settings)
+    }
 }

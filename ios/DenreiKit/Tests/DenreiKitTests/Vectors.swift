@@ -151,6 +151,8 @@ struct Vectors: Decodable {
     let handshakes: [Handshake]
     let sealed: [Sealed]
     let local: Local
+    /// Messages as the Mac and devices write them, by name.
+    let messages: [String: JSONValue]
 
     static let repoRoot = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent()  // DenreiKitTests

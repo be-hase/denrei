@@ -29,6 +29,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0016_stops.sql"),
     include_str!("../migrations/0017_signal_ids.sql"),
     include_str!("../migrations/0018_unpair_notices.sql"),
+    include_str!("../migrations/0019_launch_settings.sql"),
 ];
 
 /// The last diffs of a session's tools; its terms are those of the index `events_diffs`.
@@ -287,6 +288,15 @@ pub struct LaunchRec {
     pub secret: String,
     /// The attachments of its prompt, by id.
     pub attachments: Vec<String>,
+    /// The model, effort and mode it runs with (as chosen at launch or changed since).
+    pub settings: denrei_proto::LaunchSettings,
+    /// Claude Code: its session is restarting with new settings.
+    pub restarting: bool,
+    /// Codex: the next wake switches the thread to `settings`.
+    pub settings_pending: bool,
+    /// Codex: the settings the thread had before the latest change, put back when the
+    /// switch to `settings` fails.
+    pub prev_settings: denrei_proto::LaunchSettings,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -425,14 +435,19 @@ impl Store {
                     tx.execute(
                         "INSERT INTO launches (id, device_id, device_name, command_id, agent, path, cwd, worktree,
                            prompt, sent_at, state, reason, short_id, session_id, exec_pid, created_at, updated_at,
-                           stop_pending, secret, exec_start, exec_path, attachments)
+                           stop_pending, secret, exec_start, exec_path, attachments, model, effort, mode,
+                           restarting, settings_pending, prev_model, prev_effort, prev_mode)
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-                           ?19, ?20, ?21, ?22)
+                           ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30)
                          ON CONFLICT (id) DO UPDATE SET state = excluded.state, reason = excluded.reason,
                            short_id = excluded.short_id, session_id = excluded.session_id,
                            exec_pid = excluded.exec_pid, updated_at = excluded.updated_at,
                            stop_pending = excluded.stop_pending, prompt = excluded.prompt,
-                           exec_start = excluded.exec_start, exec_path = excluded.exec_path",
+                           exec_start = excluded.exec_start, exec_path = excluded.exec_path,
+                           secret = excluded.secret, model = excluded.model, effort = excluded.effort,
+                           mode = excluded.mode, restarting = excluded.restarting,
+                           settings_pending = excluded.settings_pending, prev_model = excluded.prev_model,
+                           prev_effort = excluded.prev_effort, prev_mode = excluded.prev_mode",
                         params![
                             l.id,
                             l.device_id,
@@ -455,7 +470,15 @@ impl Store {
                             l.secret,
                             l.exec_start,
                             l.exec_path,
-                            serde_json::to_string(&l.attachments).unwrap_or_else(|_| "[]".into())
+                            serde_json::to_string(&l.attachments).unwrap_or_else(|_| "[]".into()),
+                            l.settings.model,
+                            l.settings.effort,
+                            l.settings.mode,
+                            l.restarting,
+                            l.settings_pending,
+                            l.prev_settings.model,
+                            l.prev_settings.effort,
+                            l.prev_settings.mode
                         ],
                     )?;
                 }
@@ -624,7 +647,8 @@ impl Store {
         let mut stmt = self.conn.prepare(
             "SELECT id, device_id, device_name, command_id, agent, path, cwd, worktree, prompt, sent_at,
                     state, reason, short_id, session_id, exec_pid, created_at, updated_at, stop_pending,
-                    secret, exec_start, exec_path, attachments
+                    secret, exec_start, exec_path, attachments, model, effort, mode, restarting,
+                    settings_pending, prev_model, prev_effort, prev_mode
              FROM launches ORDER BY created_at",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -654,6 +678,18 @@ impl Store {
                 exec_start: r.get(19)?,
                 exec_path: r.get(20)?,
                 attachments: serde_json::from_str(&r.get::<_, String>(21)?).unwrap_or_default(),
+                settings: denrei_proto::LaunchSettings {
+                    model: r.get(22)?,
+                    effort: r.get(23)?,
+                    mode: r.get(24)?,
+                },
+                restarting: r.get(25)?,
+                settings_pending: r.get(26)?,
+                prev_settings: denrei_proto::LaunchSettings {
+                    model: r.get(27)?,
+                    effort: r.get(28)?,
+                    mode: r.get(29)?,
+                },
             })
         })?;
         rows.collect()

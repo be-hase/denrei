@@ -9,6 +9,7 @@ struct SessionView: View {
     @Environment(AppLock.self) private var lock
     @State private var openOnMac = false
     @State private var confirmingEnd = false
+    @State private var showingSettings = false
     @State private var voice = VoiceInput()
     @State private var reader = ReplyReader()
     @State private var handsFree = 0
@@ -36,6 +37,16 @@ struct SessionView: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
+                if session.summary.launchRestarting {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                        Text("Restarting with the new settings…")
+                    }
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 6)
+                    .accessibilityElement(children: .combine)
+                }
                 if let approval = session.approval {
                     ApprovalCard(approval: approval, agent: session.summary.agent,
                                  projectDir: session.summary.cwd,
@@ -95,6 +106,12 @@ struct SessionView: View {
                     }
                 }
             }
+            if session.hasSettings {
+                ToolbarItem(placement: .secondaryAction) {
+                    // Open also while it can't change: the sheet shows the settings, and why.
+                    Button("Settings…", systemImage: "slider.horizontal.3") { showingSettings = true }
+                }
+            }
             if session.summary.attachHint != nil {
                 ToolbarItem(placement: .secondaryAction) {
                     Button("Open on Mac", systemImage: "desktopcomputer") { openOnMac = true }
@@ -112,9 +129,13 @@ struct SessionView: View {
                 OpenOnMacSheet(agent: session.summary.agent, hint: hint)
             }
         }
+        .sheet(isPresented: $showingSettings) {
+            LaunchSettingsSheet(host: host, session: session)
+        }
         .onChange(of: lock.locked) { _, locked in
             // Nothing stays above the lock screen.
             if locked {
+                showingSettings = false
                 openOnMac = false
                 confirmingEnd = false
                 quiet()

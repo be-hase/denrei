@@ -5,10 +5,23 @@
 
 use std::sync::{Arc, Mutex};
 
-use denrei_proto::{LaunchInfo, LaunchRef, LaunchState};
+use denrei_proto::{LaunchInfo, LaunchRef, LaunchSettings, LaunchState};
 
 use super::*;
-use crate::launch::{self, Action, Leftover, Marker};
+use crate::launch::{self, Action, Leftover, Marker, settings};
+
+/// Why `launch.settings` was refused for a session that isn't a bound launch's.
+const NOT_LAUNCHED: &str = "only sessions launched from a device have settings to change";
+/// Codex keeps a thread's model and effort: a running session can't go back to its default.
+const CODEX_NO_DEFAULT: &str =
+    "Codex can't take a running session back to its default model or effort; choose one";
+const BUSY_TURN: &str = "a turn is running; change the settings when it is idle";
+const BUSY_DELIVERY: &str = "an instruction is being delivered; try again in a moment";
+const BUSY_RESTART: &str = "the session is already changing its settings";
+const BUSY_WAKE: &str = "Codex is resuming this session; try again in a moment";
+const BUSY_STOP: &str = "the session is being stopped";
+/// rc off after a restart with new settings failed once the session had been stopped.
+pub(super) const RESTART_FAILED: &str = "the restart with new settings failed";
 
 pub(super) struct Launch {
     pub rec: LaunchRec,
@@ -40,6 +53,31 @@ pub(super) struct Launch {
     /// Devices were told a stop failed (or may have been, before a restart): its success
     /// is told too (`launch.stopped`).
     pub failure_shown: bool,
+    /// Claude Code: the restart with new settings under way (in memory; `rec.restarting`
+    /// tells a restart of the daemon that one was).
+    pub restart: Option<Restart>,
+    /// Codex: the wake that switches the thread to `rec.settings`, until its `exec` exits.
+    pub settings_wake: Option<String>,
+    /// Codex: the turn (`turn_gen`) the settings wake started, once its marker came.
+    pub settings_turn: Option<i64>,
+    /// Claude Code: a restart withdrawn (rc off) before its `claude --bg --resume` was
+    /// known to have run: what it resumes is stopped once it reports. `rec.stop_pending`
+    /// keeps that across a restart of the daemon; `withdrawn_stop` says only this set it.
+    pub withdrawn: Option<String>,
+    pub withdrawn_stop: bool,
+    /// Claude Code: bound back after a restart. Until its check turn ends, a `SessionEnd`
+    /// is taken as the stopped process's, which can come late.
+    pub rebound: bool,
+}
+
+/// A Claude Code session restarting with new settings.
+pub(super) struct Restart {
+    /// Names this restart in the runner's reports.
+    pub(super) token: String,
+    /// What it restarts with: the launch's settings once it is bound back.
+    pub(super) settings: LaunchSettings,
+    /// `claude --bg --resume` resumed the session.
+    pub(super) resumed: bool,
 }
 
 /// A wake whose turn the daemon let run.
@@ -86,6 +124,46 @@ fn info(rec: &LaunchRec) -> LaunchInfo {
         reason: rec.reason.clone(),
         attach_hint: attach_hint(rec),
         command_id: Some(rec.command_id.clone()),
+        settings: rec.settings.clone(),
+    }
+}
+
+/// What a launched session's summary says of its launch.
+fn launch_ref(rec: &LaunchRec) -> LaunchRef {
+    LaunchRef {
+        id: rec.id.clone(),
+        attach_hint: attach_hint(rec),
+        settings: rec.settings.clone(),
+        restarting: rec.restarting,
+    }
+}
+
+/// A launch as it is first known: started now, or loaded after a restart.
+fn new_launch(
+    rec: LaunchRec,
+    exec_running: bool,
+    prompt_queued: bool,
+    failure_shown: bool,
+) -> Launch {
+    Launch {
+        rec,
+        exec_running,
+        wake: None,
+        prompt_queued,
+        prompt_dropped: false,
+        bind_epoch: 0,
+        woke: None,
+        leftover: false,
+        end_asked: false,
+        stop_failed: false,
+        failure_shown,
+        git_dir: None,
+        restart: None,
+        settings_wake: None,
+        settings_turn: None,
+        withdrawn: None,
+        withdrawn_stop: false,
+        rebound: false,
     }
 }
 
@@ -178,6 +256,8 @@ impl Engine {
         let Some(l) = self.launches.get_mut(id) else {
             return;
         };
+        // A stop asked for now: it is no longer the withdrawn restart's alone.
+        l.withdrawn_stop = false;
         // One from before a restart: only a cleanup like the restart's can end its `exec`.
         if l.leftover
             && let Some(left) = leftover_of(&l.rec)
@@ -216,6 +296,17 @@ impl Engine {
         }
         let rec = l.rec.clone();
         self.ops.push(StoreOp::Launch(Box::new(rec.clone())));
+        // Its session's summary says what it runs with.
+        if let Some(sid) = rec.session_id.as_deref()
+            && let Some(s) = self.sessions.get_mut(sid)
+            && s.launch.as_ref().is_some_and(|r| r.id == rec.id)
+        {
+            let r = launch_ref(&rec);
+            if s.launch.as_ref() != Some(&r) {
+                s.launch = Some(r);
+                self.dirty.insert(sid.to_owned());
+            }
+        }
         self.emit("", EventBody::LaunchUpdated(info(&rec)));
         // Over: its timers (bind, wakes) end, unless a wake's turn not shown running is
         // still to be settled by its timer.
@@ -273,23 +364,8 @@ impl Engine {
         for rec in self.store.load_launches()? {
             let id = rec.id.clone();
             let rec_stop_pending = rec.stop_pending;
-            self.launches.insert(
-                id,
-                Launch {
-                    rec,
-                    exec_running: false,
-                    wake: None,
-                    prompt_queued: true,
-                    prompt_dropped: false,
-                    bind_epoch: 0,
-                    woke: None,
-                    leftover: false,
-                    end_asked: false,
-                    stop_failed: false,
-                    failure_shown: rec_stop_pending,
-                    git_dir: None,
-                },
-            );
+            self.launches
+                .insert(id, new_launch(rec, false, true, rec_stop_pending));
         }
         let mut leftovers = Vec::new();
         let ids: Vec<String> = self.launches.keys().cloned().collect();
@@ -346,16 +422,25 @@ impl Engine {
                     }
                 }
                 LaunchState::Bound => {
+                    // A restart with new settings can't be finished across this one: what it
+                    // resumed (if anything) is stopped, and the session goes rc off.
+                    let restarted = rec.restarting;
+                    l.rec.restarting = false;
+                    if restarted {
+                        l.rec.stop_pending = rec.short_id.is_some();
+                    }
+                    let r = launch_ref(&l.rec);
                     if let Some(sid) = &rec.session_id
                         && let Some(s) = self.sessions.get_mut(sid)
                     {
-                        s.launch = Some(LaunchRef {
-                            id: rec.id.clone(),
-                            attach_hint: attach_hint(&rec),
-                        });
+                        s.launch = Some(r);
                         // A later rc on at the PC is a new epoch, which a leftover's end
                         // leaves alone.
                         l.bind_epoch = s.rec.rc_epoch;
+                    }
+                    if restarted && let Some(sid) = &rec.session_id {
+                        self.restart_stopped_notice(id, sid, "the denrei daemon restarted");
+                        self.rc_off(sid, Origin::Pc, RESTART_FAILED);
                     }
                 }
                 // Ended, with what it started still to stop: an End of its session tries
@@ -365,10 +450,7 @@ impl Engine {
                         && let Some(s) = self.sessions.get_mut(sid)
                         && s.launch.is_none()
                     {
-                        s.launch = Some(LaunchRef {
-                            id: rec.id.clone(),
-                            attach_hint: attach_hint(&rec),
-                        });
+                        s.launch = Some(launch_ref(&rec));
                     }
                 }
                 _ => {}
@@ -449,10 +531,26 @@ impl Engine {
         else {
             return;
         };
-        // A wake's turn not yet shown running stays under its timeout (`woke`).
-        if let Some(l) = self.launches.get_mut(&id) {
-            l.wake = None;
+        // A wake's turn not yet shown running stays under its timeout (`woke`). A restart
+        // with new settings no longer binds the session back.
+        let Some(l) = self.launches.get_mut(&id) else {
+            return;
+        };
+        l.wake = None;
+        let Some(r) = l.restart.take() else {
+            return;
+        };
+        l.rec.restarting = false;
+        // What the restart resumed (or still may) isn't the device's to drive any more: it
+        // is stopped, now or once the runner reports it.
+        if r.resumed {
+            self.stop_launch(&id);
+        } else {
+            l.withdrawn = Some(r.token);
+            l.withdrawn_stop = !l.rec.stop_pending;
+            l.rec.stop_pending = true;
         }
+        self.launch_changed(&id);
     }
 
     /// A hook of session `sid` shows its turn went on: a wake's turn ran.
@@ -529,16 +627,26 @@ impl Engine {
                 worktree,
                 prompt,
                 attachments,
+                model,
+                effort,
+                mode,
             } => self.launch_start(
                 device,
                 device_id,
                 cmd,
                 reads,
                 (*agent, path, *worktree, prompt.as_deref(), attachments),
+                settings::of(model, effort, mode),
             ),
             CommandOp::SessionEnd { s, launch } => {
                 self.session_end(device, id, s.as_deref(), launch.as_deref())
             }
+            CommandOp::LaunchSettings {
+                s,
+                model,
+                effort,
+                mode,
+            } => self.launch_settings(cmd, s, settings::of(model, effort, mode)),
             _ => err(id, "bad_request", "not a launch command"),
         }
     }
@@ -556,6 +664,7 @@ impl Engine {
             Option<&str>,
             &Vec<String>,
         ),
+        chosen: LaunchSettings,
     ) -> CommandResult {
         let id = cmd.command_id.as_str();
         // The same command again, after its stored result expired: the same answer.
@@ -587,6 +696,9 @@ impl Engine {
         };
         if worktree && !candidate.git {
             return err(id, "bad_request", "a worktree needs a Git directory");
+        }
+        if let Err(why) = settings::check(agent, &chosen, self.cfg.allow_unsafe_modes) {
+            return err(id, "bad_setting", why);
         }
         let owner = Self::owner_of(device, device_id);
         if let Err(r) = self.check_attachments(id, &owner, attachments, None) {
@@ -632,28 +744,21 @@ impl Engine {
             stop_pending: false,
             secret: launch::new_secret(),
             attachments: attachments.to_vec(),
+            // Codex: `exec` runs with them in its own app-server; the first wake gives them
+            // to the thread on the local one too.
+            settings_pending: agent == Agent::Codex && !chosen.is_default(),
+            // What Codex runs with should its first switch fail: `exec` was given them.
+            prev_settings: chosen.clone(),
+            settings: chosen.clone(),
+            restarting: false,
             created_at: now,
             updated_at: now,
         };
-        self.launches.insert(
-            launch_id.clone(),
-            Launch {
-                rec,
-                // Codex: in the exec phase from the start, so a `Stop` that comes before
-                // the runner reports the `exec` returns at once too.
-                exec_running: agent == Agent::Codex,
-                wake: None,
-                prompt_queued: false,
-                prompt_dropped: false,
-                bind_epoch: 0,
-                woke: None,
-                leftover: false,
-                end_asked: false,
-                stop_failed: false,
-                failure_shown: false,
-                git_dir: reads.git_dir.clone(),
-            },
-        );
+        // Codex: in the exec phase from the start, so a `Stop` that comes before the runner
+        // reports the `exec` returns at once too.
+        let mut l = new_launch(rec, agent == Agent::Codex, false, false);
+        l.git_dir = reads.git_dir.clone();
+        self.launches.insert(launch_id.clone(), l);
         self.bind_attachments(attachments, None, Some(&launch_id));
         self.launch_changed(&launch_id);
         let secret = launch::Secret(self.launches[&launch_id].rec.secret.clone());
@@ -664,11 +769,303 @@ impl Engine {
             cwd,
             worktree,
             sandbox_flag: agent == Agent::Codex && !reads.sandbox_set,
+            settings: chosen,
         });
         tracing::info!(launch = %launch_id, agent = agent.as_str(), "launch started");
         let mut r = CommandResult::ok(id, Some("starting".to_owned()));
         r.data = Some(json!({"launch": launch_id}));
         r
+    }
+
+    /// `launch.settings`: the new settings of launched session `sid`, while it is idle
+    /// (docs/spec/02-agent-adapters.md#settings).
+    fn launch_settings(&mut self, cmd: &Command, sid: &str, new: LaunchSettings) -> CommandResult {
+        let id = cmd.command_id.as_str();
+        let Some(s) = self.sessions.get(sid) else {
+            return err(id, "no_session", "unknown session");
+        };
+        let Some(lid) = s.launch.as_ref().map(|l| l.id.clone()) else {
+            return err(id, "not_launched", NOT_LAUNCHED);
+        };
+        let Some(l) = self.launches.get(&lid).filter(|l| {
+            l.rec.state == LaunchState::Bound && l.rec.session_id.as_deref() == Some(sid)
+        }) else {
+            return err(id, "not_launched", NOT_LAUNCHED);
+        };
+        let agent = l.rec.agent;
+        if let Err(why) = settings::check(agent, &new, self.cfg.allow_unsafe_modes) {
+            return err(id, "bad_setting", why);
+        }
+        if agent == Agent::Codex
+            && ((new.model.is_none() && l.rec.settings.model.is_some())
+                || (new.effort.is_none() && l.rec.settings.effort.is_some()))
+        {
+            return err(id, "bad_setting", CODEX_NO_DEFAULT);
+        }
+        if let Err(mut r) = self.check_live(sid, cmd.sent_at) {
+            r.command_id = id.to_owned();
+            return r;
+        }
+        let l = &self.launches[&lid];
+        let s = &self.sessions[sid];
+        if new == l.rec.settings && l.restart.is_none() {
+            return CommandResult::ok(id, Some("unchanged".to_owned()));
+        }
+        let busy = if l.restart.is_some() {
+            Some(BUSY_RESTART)
+        } else if l.rec.stop_pending {
+            Some(BUSY_STOP)
+        } else if s.turn_active()
+            || s.rec.turn == TurnState::Stopping
+            || s.rec.stop_requested
+            || !s.approvals.is_empty()
+            || l.exec_running
+        {
+            Some(BUSY_TURN)
+        } else if s.waiter.as_ref().is_some_and(|w| w.delivering.is_some())
+            || (s.waiter.is_some() && !s.queue.is_empty())
+            || s.sent.is_some()
+        {
+            Some(BUSY_DELIVERY)
+        } else if l.wake.is_some() || l.woke.is_some() || l.settings_wake.is_some() {
+            Some(BUSY_WAKE)
+        } else {
+            None
+        };
+        if let Some(why) = busy {
+            return err(id, "busy", why);
+        }
+        match agent {
+            Agent::Claude => self.restart_claude(id, &lid, sid, new),
+            Agent::Codex => {
+                let l = self.launches.get_mut(&lid).expect("checked");
+                // Settings not applied yet are replaced; a failure goes back to the ones
+                // Codex took last.
+                let old = std::mem::replace(&mut l.rec.settings, new);
+                if !l.rec.settings_pending {
+                    l.rec.prev_settings = old;
+                }
+                l.rec.settings_pending = true;
+                self.launch_changed(&lid);
+                // The next instruction starts a turn, which a wake carrying the settings
+                // runs: a `Stop` hook waiting would continue the current one.
+                self.release_waiter(sid);
+                self.emit(
+                    sid,
+                    EventBody::Notice {
+                        launch: Some(lid.clone()),
+                        level: NoticeLevel::Info,
+                        code: "launch.settings_changed".into(),
+                        text: "The new settings apply from Codex's next turn.".into(),
+                    },
+                );
+                tracing::info!(sid, launch = %lid, "launch settings changed");
+                CommandResult::ok(id, Some("applies from the next turn".to_owned()))
+            }
+        }
+    }
+
+    /// Claude Code: stops the session's process and resumes it with `new`
+    /// (docs/spec/02-agent-adapters.md#settings). Instructions sent meanwhile stay queued.
+    fn restart_claude(
+        &mut self,
+        id: &str,
+        lid: &str,
+        sid: &str,
+        new: LaunchSettings,
+    ) -> CommandResult {
+        let Some(uuid) = sid.strip_prefix("claude:").map(str::to_owned) else {
+            return err(id, "not_launched", NOT_LAUNCHED);
+        };
+        let cwd = self.sessions[sid].rec.cwd.clone();
+        let l = self.launches.get_mut(lid).expect("checked");
+        let Some(short_id) = l.rec.short_id.clone() else {
+            return err(
+                id,
+                "unsynced",
+                "checking session state, try again in a moment",
+            );
+        };
+        let token = launch::new_id();
+        // A new secret: the resumed session's marked prompt binds it back. Until then the
+        // launch keeps the settings it runs with.
+        l.rec.secret = launch::new_secret();
+        l.rec.restarting = true;
+        l.restart = Some(Restart {
+            token: token.clone(),
+            settings: new.clone(),
+            resumed: false,
+        });
+        let secret = launch::Secret(l.rec.secret.clone());
+        self.launch_changed(lid);
+        self.act(Action::Restart {
+            id: lid.to_owned(),
+            token,
+            short_id,
+            session_uuid: uuid,
+            cwd,
+            secret,
+            settings: new,
+        });
+        tracing::info!(sid, launch = %lid, "restarting a launched session with new settings");
+        CommandResult::ok(id, Some("restarting".to_owned()))
+    }
+
+    /// Whether launched session `sid` is restarting with new settings: nothing is delivered
+    /// to it, and its process's end doesn't close it.
+    pub(super) fn restarting(&self, sid: &str) -> bool {
+        self.launch_of(sid).is_some_and(|l| l.restart.is_some())
+    }
+
+    /// Whether a `SessionEnd` of launched session `sid` is the one of its process stopped
+    /// for a restart: while restarting, and until the check turn after it is bound back
+    /// ends (`claude stop` may return before the stopped process's last hook).
+    pub(super) fn end_of_restarted(&self, sid: &str) -> bool {
+        self.launch_of(sid).is_some_and(|l| {
+            l.restart.is_some()
+                || (l.rebound && self.sessions.get(sid).is_some_and(|s| s.rec.check_turn))
+        })
+    }
+
+    /// The notice of a restart that failed once the session's process was stopped.
+    fn restart_stopped_notice(&mut self, lid: &str, sid: &str, why: &str) {
+        let hint = self
+            .launches
+            .get(lid)
+            .and_then(|l| attach_hint(&l.rec))
+            .unwrap_or_else(|| "claude attach".into());
+        self.emit(
+            sid,
+            EventBody::Notice {
+                launch: Some(lid.to_owned()),
+                level: NoticeLevel::Warn,
+                code: "launch.settings_failed".into(),
+                text: format!(
+                    "Claude Code couldn't restart with the new settings ({why}). The session was \
+                     stopped and rc is off; continue it at the Mac with {hint}."
+                ),
+            },
+        );
+    }
+
+    /// Restart `token` of launch `lid` failed (`why`). `stopped`: the session's process had
+    /// been stopped; `resumed`: what `claude --bg` started under its id may run.
+    fn fail_restart(&mut self, lid: &str, token: &str, why: String, stopped: bool, resumed: bool) {
+        let Some(l) = self.launches.get_mut(lid) else {
+            return;
+        };
+        let current = l.restart.as_ref().is_some_and(|r| r.token == token);
+        if !current {
+            if l.withdrawn.as_deref() == Some(token) {
+                l.withdrawn = None;
+                if resumed {
+                    self.stop_launch(lid);
+                } else if std::mem::take(&mut l.withdrawn_stop) {
+                    // Nothing was resumed: nothing is left to stop.
+                    l.rec.stop_pending = false;
+                    self.ops.push(StoreOp::Launch(Box::new(l.rec.clone())));
+                }
+            } else if resumed && l.rec.state != LaunchState::Bound {
+                // Ended meanwhile: what it resumed is stopped too.
+                self.stop_launch(lid);
+            }
+            return;
+        }
+        l.restart = None;
+        l.rec.restarting = false;
+        let sid = l.rec.session_id.clone().unwrap_or_default();
+        tracing::warn!(launch = %lid, why, stopped, "a restart with new settings failed");
+        self.launch_changed(lid);
+        if !stopped {
+            self.emit(
+                &sid,
+                EventBody::Notice {
+                    launch: Some(lid.to_owned()),
+                    level: NoticeLevel::Warn,
+                    code: "launch.settings_failed".into(),
+                    text: format!(
+                        "Claude Code couldn't restart with the new settings ({why}). It keeps \
+                         running with its previous settings."
+                    ),
+                },
+            );
+            // What was queued meanwhile goes to the `Stop` hook still waiting.
+            if let Some(w) = self.sessions.get(&sid).and_then(|s| s.waiter.as_ref()) {
+                let _ = w.tx.send(WaitSignal::Wake);
+            }
+            return;
+        }
+        self.restart_stopped_notice(lid, &sid, &why);
+        self.rc_off(&sid, Origin::Pc, RESTART_FAILED);
+        if resumed {
+            self.stop_launch(lid);
+        }
+    }
+
+    /// The resumed session's marked prompt: binds it back to its launch, with rc on as it
+    /// was and the instructions queued meanwhile delivered after its check turn.
+    fn rebind(&mut self, agent: Agent, sid: &str, input: &Value, lid: &str) -> Option<Value> {
+        let unexpected =
+            || block("denrei: this launch confirmation isn't expected (expired or already used).");
+        let fits = self.launches.get(lid).is_some_and(|l| {
+            l.rec.state == LaunchState::Bound
+                && l.rec.agent == agent
+                && agent == Agent::Claude
+                && l.rec.session_id.as_deref() == Some(sid)
+        }) && self.rc_is_on(sid);
+        if !fits {
+            tracing::info!(sid, launch = %lid, "blocked an unexpected restart prompt");
+            return unexpected();
+        }
+        if !self.in_launch_dir(lid, s_str(input, "cwd")) {
+            tracing::warn!(sid, launch = %lid, "blocked a restart prompt from another directory");
+            return unexpected();
+        }
+        let token = self.launches[lid]
+            .restart
+            .as_ref()
+            .map(|r| r.token.clone())
+            .unwrap_or_default();
+        if self.is_unsafe(input) {
+            let why = "the session bypasses permission prompts (bypassPermissions)";
+            self.fail_restart(lid, &token, why.into(), true, true);
+            return block(format!("denrei: restart refused: {why}."));
+        }
+        let l = self.launches.get_mut(lid).expect("checked");
+        if let Some(r) = l.restart.take() {
+            l.rec.settings = r.settings;
+        }
+        l.rec.restarting = false;
+        l.rebound = true;
+        // A new turn from the device, like the bind turn: not mirrored, no tools.
+        self.release_waiter(sid);
+        self.report_unknown_delivery(sid);
+        self.close_approvals(sid, ApprovalResolution::Expired);
+        let transcript_path = s_str(input, "transcript_path").map(str::to_owned);
+        let s = self.sessions.get_mut(sid).expect("rc on");
+        if transcript_path.is_some() && transcript_path != s.rec.transcript_path {
+            s.rec.transcript_path = transcript_path;
+            s.rec.transcript_offset = transcript::FROM_THE_END;
+        }
+        s.inflight.clear();
+        s.on_turn = true;
+        s.rec.check_turn = true;
+        s.rec.stop_requested = false;
+        s.rec.synced = true;
+        s.rec.turn_prompt_id = prompt_id(input);
+        self.set_turn(sid, TurnState::Running, Some(Origin::Device));
+        self.launch_changed(lid);
+        self.emit(
+            sid,
+            EventBody::Notice {
+                launch: Some(lid.to_owned()),
+                level: NoticeLevel::Info,
+                code: "launch.settings_changed".into(),
+                text: "Claude Code restarted with the new settings.".into(),
+            },
+        );
+        tracing::info!(sid, launch = %lid, "a restarted session was bound back");
+        confirm()
     }
 
     fn session_end(
@@ -854,6 +1251,9 @@ impl Engine {
                     tracing::info!(sid, "blocked a launch prompt of no launch");
                     return unexpected();
                 };
+                if self.launches.get(&id).is_some_and(|l| l.restart.is_some()) {
+                    return self.rebind(agent, sid, input, &id);
+                }
                 // Claude: once `claude --bg` named its session, only that one.
                 let fits = self.launches.get(&id).is_some_and(|l| {
                     l.rec.state == LaunchState::Starting
@@ -890,6 +1290,13 @@ impl Engine {
                 let turn_gen = self.sessions.get(sid).map_or(0, |s| s.rec.turn_gen);
                 if let Some(l) = self.launches.get_mut(&launch_id) {
                     l.wake = None;
+                    // A wake carrying the settings: its turn runs with them, and so do the
+                    // thread's later ones.
+                    if l.settings_wake.as_deref() == Some(wake.as_str()) {
+                        l.rec.settings_pending = false;
+                        l.rec.prev_settings = l.rec.settings.clone();
+                        self.ops.push(StoreOp::Launch(Box::new(l.rec.clone())));
+                    }
                 }
                 // A new turn from the device, like the bind turn: not mirrored, no tools.
                 self.release_waiter(sid);
@@ -907,6 +1314,9 @@ impl Engine {
                 // (the hook client may not have got this answer, and blocked the prompt).
                 let turn_gen = self.sessions.get(sid).map_or(turn_gen, |s| s.rec.turn_gen);
                 if let Some(l) = self.launches.get_mut(&launch_id) {
+                    if l.settings_wake.as_deref() == Some(wake.as_str()) {
+                        l.settings_turn = Some(turn_gen);
+                    }
                     l.woke = Some(Woke {
                         wake,
                         at: now_ms(),
@@ -962,10 +1372,7 @@ impl Engine {
         s.rec.check_turn = true;
         // Claude: until `claude --bg` names this session, devices can't send to it.
         s.provisional = agent == Agent::Claude && rec.short_id.is_none();
-        s.launch = Some(LaunchRef {
-            id: id.to_owned(),
-            attach_hint: attach_hint(&rec),
-        });
+        s.launch = Some(launch_ref(&rec));
         self.dirty.insert(sid.to_owned());
         self.launches.get_mut(id).expect("checked").bind_epoch = epoch;
         self.launch_changed(id);
@@ -1173,14 +1580,82 @@ impl Engine {
         };
         let wake = launch::new_id();
         l.wake = Some(wake.clone());
-        tracing::info!(sid, "waking the Codex session");
+        // New settings: the wake runs as an `exec` of the launch (its `Stop` returns at
+        // once, and the `exec` exits), and the next one delivers what is queued.
+        // Not while an `exec` from before a restart may still be there: that one is the
+        // launch's `exec` until the cleanup is done (and the restart left nothing queued).
+        let settings = (l.rec.settings_pending && !l.leftover).then(|| l.rec.settings.clone());
+        if settings.is_some() {
+            l.settings_wake = Some(wake.clone());
+            l.exec_running = true;
+        }
+        tracing::info!(
+            sid,
+            settings = settings.is_some(),
+            "waking the Codex session"
+        );
         self.act(Action::Wake {
             id: launch_id,
             wake,
             thread,
             cwd,
+            settings,
         });
         true
+    }
+
+    /// The `exec` of settings wake `wake` of launch `id` is over, or never started. `failed`:
+    /// why its turn didn't run, if it was still to; the thread then keeps the settings it
+    /// had, and what is queued is delivered by a plain wake. Returns whether `wake` was the
+    /// launch's settings wake.
+    fn settings_wake_over(&mut self, id: &str, wake: &str, failed: Option<String>) -> bool {
+        let Some(l) = self.launches.get_mut(id) else {
+            return false;
+        };
+        if l.settings_wake.as_deref() != Some(wake) {
+            return false;
+        }
+        l.settings_wake = None;
+        l.settings_turn = None;
+        l.exec_running = false;
+        let current = l.wake.as_deref() == Some(wake);
+        if current {
+            l.wake = None;
+        }
+        let sid = l.rec.session_id.clone().unwrap_or_default();
+        if let Some(why) = failed.filter(|_| current) {
+            self.settings_wake_failed(id, &sid, &why);
+        }
+        // Withdrawn before its `exec` started: nothing is left to stop.
+        if self.launches.get(id).is_some_and(|l| l.rec.stop_pending) {
+            self.launch_stopped(id);
+        }
+        self.maybe_wake(&sid, false);
+        true
+    }
+
+    /// Codex didn't switch to the settings (`why`): the launch shows the ones it had, and
+    /// later wakes don't try again.
+    fn settings_wake_failed(&mut self, id: &str, sid: &str, why: &str) {
+        let Some(l) = self.launches.get_mut(id) else {
+            return;
+        };
+        l.rec.settings = l.rec.prev_settings.clone();
+        l.rec.settings_pending = false;
+        tracing::warn!(sid, why, "Codex didn't switch to the new settings");
+        self.launch_changed(id);
+        self.emit(
+            sid,
+            EventBody::Notice {
+                launch: Some(id.to_owned()),
+                level: NoticeLevel::Warn,
+                code: "launch.settings_failed".into(),
+                text: format!(
+                    "Codex couldn't switch to the new settings ({why}). It runs with the \
+                     settings it had."
+                ),
+            },
+        );
     }
 
     fn wake_withdrawn(&mut self, id: &str, wake: &str, why: &str) {
@@ -1319,6 +1794,24 @@ impl Engine {
         let Some(l) = self.launches.get_mut(id) else {
             return;
         };
+        // A settings wake's `exec`: once it exits, its turn (if any) is over and what is
+        // queued gets a plain wake.
+        if let Some(wake) = l.settings_wake.clone() {
+            let why = reason.unwrap_or_else(|| "codex exec ended".into());
+            let why = self.redactor.text(&why);
+            // Only the turn it started is over (none, if its marker never came).
+            if let (Some(sid), Some(turn)) = (l.rec.session_id.clone(), l.settings_turn)
+                && self
+                    .sessions
+                    .get(&sid)
+                    .is_some_and(|s| s.rec.turn_gen == turn)
+            {
+                self.exec_turn_over(id, &sid);
+            }
+            self.settings_wake_over(id, &wake, Some(why));
+            self.commit();
+            return;
+        }
         l.exec_running = false;
         l.rec.exec_pid = None;
         l.rec.exec_start = None;
@@ -1516,7 +2009,9 @@ impl Engine {
 
     pub fn launch_wake_failed(&mut self, id: &str, wake: &str, reason: String) {
         let reason = self.redactor.text(&reason);
-        self.wake_withdrawn(id, wake, &reason);
+        if !self.settings_wake_over(id, wake, Some(reason.clone())) {
+            self.wake_withdrawn(id, wake, &reason);
+        }
         self.commit();
     }
 
@@ -1546,6 +2041,7 @@ impl Engine {
                     s.rec.check_turn = true;
                 }
                 tracing::warn!(sid, "a wake's turn didn't run");
+                self.stop_settings_exec(id, wake);
                 self.emit(
                     &sid,
                     EventBody::Notice {
@@ -1561,9 +2057,102 @@ impl Engine {
             self.commit();
             return None;
         }
+        // A settings wake whose turn didn't start: the thread keeps its settings, and its
+        // `exec` is stopped (its exit then sends a plain wake).
+        if l.settings_wake.as_deref() == Some(wake) && l.wake.as_deref() == Some(wake) {
+            l.wake = None;
+            let sid = l.rec.session_id.clone().unwrap_or_default();
+            self.settings_wake_failed(id, &sid, "it didn't start a turn within 2 minutes");
+            self.act(Action::Stop {
+                id: id.to_owned(),
+                agent: Agent::Codex,
+                short_id: None,
+            });
+            self.commit();
+            return None;
+        }
+        // A settings wake whose turn ran, but whose `exec` didn't exit after it.
+        self.stop_settings_exec(id, wake);
         self.wake_withdrawn(id, wake, "it didn't start a turn within 2 minutes");
         self.commit();
         None
+    }
+
+    /// The `exec` of settings wake `wake` of launch `id` is still there when it should be
+    /// gone: it is stopped, and its exit then sends a plain wake for what is queued.
+    fn stop_settings_exec(&mut self, id: &str, wake: &str) {
+        if self
+            .launches
+            .get(id)
+            .is_some_and(|l| l.settings_wake.as_deref() == Some(wake))
+        {
+            tracing::warn!(launch = %id, "a settings wake's exec didn't exit; stopping it");
+            self.act(Action::Stop {
+                id: id.to_owned(),
+                agent: Agent::Codex,
+                short_id: None,
+            });
+        }
+    }
+
+    // ------------------------------------------------------------ restarts
+
+    /// Whether restart `token` of launch `id` is still under way.
+    pub fn launch_restart_wanted(&self, id: &str, token: &str) -> bool {
+        self.launches.get(id).is_some_and(|l| {
+            l.rec.state == LaunchState::Bound
+                && l.restart.as_ref().is_some_and(|r| r.token == token)
+        })
+    }
+
+    pub fn launch_restart_stopped(&mut self, id: &str, token: &str) {
+        if self.launch_restart_wanted(id, token) {
+            tracing::info!(launch = %id, "the session's process stopped for its restart");
+        }
+    }
+
+    /// `claude --bg --resume` resumed the session: its marked prompt binds it back (it may
+    /// have already). A launch ended meanwhile stops it.
+    pub fn launch_restart_resumed(&mut self, id: &str, token: &str) {
+        if self.launch_restart_wanted(id, token) {
+            if let Some(r) = self.launches.get_mut(id).and_then(|l| l.restart.as_mut()) {
+                r.resumed = true;
+            }
+        } else if let Some(l) = self.launches.get_mut(id) {
+            if l.withdrawn.as_deref() == Some(token) {
+                l.withdrawn = None;
+                self.stop_launch(id);
+            } else if l.rec.state != LaunchState::Bound {
+                self.stop_launch(id);
+            }
+        }
+        self.commit();
+    }
+
+    pub fn launch_restart_failed(
+        &mut self,
+        id: &str,
+        token: &str,
+        reason: String,
+        stopped: bool,
+        resumed: bool,
+    ) {
+        let reason = self.redactor.text(&reason);
+        self.fail_restart(id, token, reason, stopped, resumed);
+        self.commit();
+    }
+
+    pub fn launch_restart_timeout(&mut self, id: &str, token: &str) {
+        if self.launch_restart_wanted(id, token) {
+            self.fail_restart(
+                id,
+                token,
+                "the session didn't come back within 2 minutes".into(),
+                true,
+                true,
+            );
+        }
+        self.commit();
     }
 }
 
@@ -1618,5 +2207,21 @@ impl launch::Report for Reporter {
     }
     fn stop_failed(&self, id: &str, reason: String) {
         self.with(|e| e.launch_stop_failed(id, reason));
+    }
+    fn restart_wanted(&self, id: &str, token: &str) -> bool {
+        let e = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        !e.stopped && e.launch_restart_wanted(id, token)
+    }
+    fn restart_stopped(&self, id: &str, token: &str) {
+        self.with(|e| e.launch_restart_stopped(id, token));
+    }
+    fn restart_resumed(&self, id: &str, token: &str) {
+        self.with(|e| e.launch_restart_resumed(id, token));
+    }
+    fn restart_failed(&self, id: &str, token: &str, reason: String, stopped: bool, resumed: bool) {
+        self.with(|e| e.launch_restart_failed(id, token, reason, stopped, resumed));
+    }
+    fn restart_timeout(&self, id: &str, token: &str) {
+        self.with(|e| e.launch_restart_timeout(id, token));
     }
 }

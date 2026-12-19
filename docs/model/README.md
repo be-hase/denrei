@@ -68,6 +68,7 @@ Left out:
 - worktrees, attachments and cleanup outcomes;
 - parallel approvals held behind the open one and the limit of 32 requests waiting on devices;
 - launches without a prompt;
+- a launched session's settings (`launch.settings`): Claude Code's restart and Codex's settings wake;
 - local (non-device) clients;
 - ids bound to their owner (the model has one owner).
 

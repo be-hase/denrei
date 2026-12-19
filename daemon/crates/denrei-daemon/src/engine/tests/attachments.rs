@@ -327,6 +327,9 @@ fn only_a_device_s_own_unused_uploads_are_sent() {
         worktree: false,
         prompt: None,
         attachments: vec![a],
+        model: None,
+        effort: None,
+        mode: None,
     });
     e.set_launch_reads(None);
     let r = e.device_command("phone", "dev1", &launch);

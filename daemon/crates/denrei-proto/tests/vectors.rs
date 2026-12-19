@@ -970,6 +970,111 @@ fn push_vectors() -> Value {
     })
 }
 
+/// Application messages whose fields both sides must read and write alike: each one as the
+/// daemon writes it, from its types.
+fn message_vectors() -> Value {
+    use denrei_proto::{
+        Agent, ClientMessage, Command, CommandOp, Event, EventBody, LaunchInfo, LaunchRef,
+        LaunchSettings, LaunchState, ServerMessage, SessionStatus, SessionSummary, Surface,
+        TurnState,
+    };
+    let cmd = |op: CommandOp| {
+        serde_json::to_value(ClientMessage::Cmd(Command {
+            id: Some("7".into()),
+            command_id: "0193b2c4-0000-7000-8000-000000000001".into(),
+            sent_at: 1_765_700_000_123,
+            op,
+        }))
+        .unwrap()
+    };
+    let chosen = LaunchSettings {
+        model: Some("opus".into()),
+        effort: Some("high".into()),
+        mode: Some("plan".into()),
+    };
+    let session = |launch: LaunchRef| {
+        serde_json::to_value(ServerMessage::Event(Event {
+            s: "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c".into(),
+            seq: 12,
+            at: 1_765_700_000_456,
+            body: EventBody::SessionUpdated(SessionSummary {
+                id: "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c".into(),
+                agent: Agent::Claude,
+                cwd: "/Users/u/src/my-repo".into(),
+                label: None,
+                surface: Surface::Launched,
+                rc: true,
+                status: SessionStatus::Active,
+                turn: TurnState::Idle,
+                synced: true,
+                queue: 1,
+                last_seq: 12,
+                launch: Some(launch),
+            }),
+        }))
+        .unwrap()
+    };
+    json!({
+        "launch_start": cmd(CommandOp::LaunchStart {
+            agent: Agent::Claude,
+            path: "/Users/u/src/my-repo".into(),
+            worktree: false,
+            prompt: Some("write the release notes".into()),
+            attachments: vec![],
+            model: chosen.model.clone(),
+            effort: chosen.effort.clone(),
+            mode: chosen.mode.clone(),
+        }),
+        "launch_start_defaults": cmd(CommandOp::LaunchStart {
+            agent: Agent::Codex,
+            path: "/Users/u/src/my-repo".into(),
+            worktree: true,
+            prompt: None,
+            attachments: vec![],
+            model: None,
+            effort: None,
+            mode: None,
+        }),
+        "launch_settings": cmd(CommandOp::LaunchSettings {
+            s: "codex:019b2c4d-0000-7000-8000-000000000002".into(),
+            model: Some("gpt-5.2-codex".into()),
+            effort: Some("xhigh".into()),
+            mode: None,
+        }),
+        "session_restarting": session(LaunchRef {
+            id: "k3v7q2xa".into(),
+            attach_hint: Some("claude attach b3372839".into()),
+            settings: chosen.clone(),
+            restarting: true,
+        }),
+        "session_defaults": session(LaunchRef {
+            id: "k3v7q2xa".into(),
+            attach_hint: Some("claude attach b3372839".into()),
+            settings: LaunchSettings::default(),
+            restarting: false,
+        }),
+        "launch_updated": serde_json::to_value(ServerMessage::Event(Event {
+            s: String::new(),
+            seq: 40,
+            at: 1_765_700_000_789,
+            body: EventBody::LaunchUpdated(LaunchInfo {
+                launch: "k3v7q2xa".into(),
+                agent: Agent::Claude,
+                path: "/Users/u/src/my-repo".into(),
+                worktree: false,
+                state: LaunchState::Bound,
+                device: "iPhone".into(),
+                session: Some("claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c".into()),
+                reason: None,
+                attach_hint: Some("claude attach b3372839".into()),
+                command_id: Some("0193b2c4-0000-7000-8000-000000000001".into()),
+                settings: chosen,
+            }),
+        }))
+        .unwrap(),
+    })
+}
+
 fn build() -> Value {
     json!({
         "about": "denrei/1 test vectors. Keys: secret = SHA-256(\"denrei-test-vector/\" || label). ECDSA signatures here are deterministic (RFC 6979), but implementations may sign with random k: check them with verify, not by comparison. HPKE encapsulation is randomized: open the sealed vectors, don't recreate them.",
@@ -979,6 +1084,7 @@ fn build() -> Value {
         "local": local_vectors(),
         "push": push_vectors(),
         "rtc": rtc_vectors(),
+        "messages": message_vectors(),
     })
 }
 
@@ -1026,5 +1132,25 @@ fn checked_in_sealed_vectors_open() {
         )
         .unwrap();
         assert_eq!(out, unhex("payload"));
+    }
+}
+
+#[test]
+fn message_vectors_read_back() {
+    // What is on disk reads into the daemon's types and writes out the same.
+    let text = std::fs::read_to_string(PATH).expect("protocol/vectors/denrei-1.json");
+    let v: Value = serde_json::from_str(&text).unwrap();
+    for (name, m) in v["messages"].as_object().unwrap() {
+        let back = if m["t"] == "cmd" {
+            serde_json::to_value(
+                serde_json::from_value::<denrei_proto::ClientMessage>(m.clone()).unwrap(),
+            )
+        } else {
+            serde_json::to_value(
+                serde_json::from_value::<denrei_proto::ServerMessage>(m.clone()).unwrap(),
+            )
+        }
+        .unwrap();
+        assert_eq!(&back, m, "{name}");
     }
 }

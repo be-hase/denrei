@@ -1912,6 +1912,7 @@ fn is_launch_command(op: &denrei_proto::CommandOp) -> bool {
         op,
         denrei_proto::CommandOp::LaunchCandidates { .. }
             | denrei_proto::CommandOp::LaunchStart { .. }
+            | denrei_proto::CommandOp::LaunchSettings { .. }
             | denrei_proto::CommandOp::SessionEnd { .. }
     )
 }

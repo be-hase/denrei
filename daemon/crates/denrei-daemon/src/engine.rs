@@ -1651,8 +1651,11 @@ impl Engine {
                 HookReply::Done(None)
             }
             // A launch's `exec` ends its session when it exits: the thread stays, and the
-            // exit (reported by the runner) hands it over to wakes.
-            "SessionEnd" if self.exec_phase(&sid) => HookReply::Done(None),
+            // exit (reported by the runner) hands it over to wakes. A Claude Code session
+            // restarting with new settings ends as its process is stopped, and goes on.
+            "SessionEnd" if self.exec_phase(&sid) || self.end_of_restarted(&sid) => {
+                HookReply::Done(None)
+            }
             "SessionEnd" => {
                 self.on_session_end(&sid);
                 HookReply::Done(None)
@@ -3110,6 +3113,10 @@ impl Engine {
     }
 
     fn take_for_delivery(&mut self, sid: &str) -> Option<Delivery> {
+        // Its process is about to be stopped, or the resumed one isn't bound back yet.
+        if self.restarting(sid) {
+            return None;
+        }
         let queued = self.sessions.get(sid).is_some_and(|s| !s.queue.is_empty());
         if queued && self.drop_unsafe_codex(sid) {
             return None;
@@ -3865,6 +3872,7 @@ impl Engine {
         match &cmd.op {
             CommandOp::LaunchCandidates { .. }
             | CommandOp::LaunchStart { .. }
+            | CommandOp::LaunchSettings { .. }
             | CommandOp::SessionEnd { .. } => self.launch_command(device, device_id, cmd),
             CommandOp::AttachBegin {
                 mime,
@@ -4012,7 +4020,9 @@ impl Engine {
                     } else {
                         self.maybe_wake(sid, false)
                     };
-                let message = if waiting {
+                let message = if self.restarting(sid) {
+                    "queued; it will be delivered once the session has restarted".to_owned()
+                } else if waiting {
                     "delivering".to_owned()
                 } else if woken {
                     "queued; resuming the Codex session to deliver it".to_owned()

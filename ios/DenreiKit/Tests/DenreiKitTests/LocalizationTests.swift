@@ -306,6 +306,42 @@ struct UserTextTests {
             == "Network error: the connection ended in the middle of a message")
     }
 
+    /// What the Mac says about a launched session's settings: each known, its values kept.
+    @Test func launchSettingsWordsAreKnown() {
+        for text in [
+            "restarting", "applies from the next turn", "unchanged",
+            "queued; it will be delivered once the session has restarted",
+            "not a model name denrei accepts", "not an effort level this agent takes", "not a permission mode denrei offers",
+            "Codex sessions have no permission mode here", "denrei doesn't run sessions that bypass permission prompts",
+            "Codex can't take a running session back to its default model or effort; choose one",
+            "a turn is running; change the settings when it is idle",
+            "an instruction is being delivered; try again in a moment", "the session is already changing its settings",
+            "Codex is resuming this session; try again in a moment", "the session is being stopped",
+            "only sessions launched from a device have settings to change", "the restart with new settings failed",
+            "claude --bg started a copy of the session instead of resuming it",
+            "claude --bg didn't name the session it resumed", "the session didn't come back within 2 minutes",
+            "the session's directory changed",
+        ] {
+            #expect(MacText.localized(text) == text, "\(text)")
+        }
+        #expect(DisconnectReason.known("the restart with new settings failed") != nil)
+        #expect(MacText.localized("rc was turned off (the restart with new settings failed)")
+            == "rc was turned off (the restart with new settings failed)")
+        #expect(MacText.localized("claude stop: the claude command wasn't found") == "claude stop: the claude command wasn't found")
+        #expect(MacText.localized("claude stop: exit status 1") == "claude stop: exit status 1")
+        for text in ["Claude Code restarted with the new settings.", "The new settings apply from Codex's next turn."] {
+            #expect(MacText.notice(code: "launch.settings_changed", text: text) == text)
+        }
+        let kept = "Claude Code couldn't restart with the new settings (the session didn't come back within 2 minutes). It keeps running with its previous settings."
+        let stopped = "Claude Code couldn't restart with the new settings (claude --bg failed). The session was stopped and rc is off; continue it at the Mac with claude attach b3372839."
+        let codex = "Codex couldn't switch to the new settings (thread/resume failed: boom). It runs with the settings it had."
+        for text in [kept, stopped, codex] {
+            #expect(MacText.notice(code: "launch.settings_failed", text: text) == text)
+        }
+        // Matched by its words: a text this version doesn't know is shown as it came.
+        #expect(MacText.notice(code: "launch.settings_failed", text: "Something else (x).") == "Something else (x).")
+    }
+
     @Test func anOutboxEntryNamesItsCommand() throws {
         func entry(_ op: Command.Op, _ summary: String, tool: String? = nil) throws -> OutboxEntry {
             try OutboxEntry(command: Command(op), host: "h", session: "s", summary: summary, tool: tool)

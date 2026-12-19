@@ -320,6 +320,16 @@
         }
       }
     },
+    "A model name is up to 64 letters, digits and . - _ : [ ], and doesn't start with -." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "モデル名は、英字、数字と. - _ : [ ]の64文字以内で、-で始まらないものです。"
+          }
+        }
+      }
+    },
     "A newer approval request has taken this one's place." : {
       "localizations" : {
         "ja" : {
@@ -366,6 +376,37 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "共有した指示を送信できませんでした：%@"
+          }
+        }
+      }
+    },
+    "A turn is running. Settings can be changed once it has ended." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ターンの実行中です。ターンが終わると、設定を変更できます。"
+          }
+        }
+      }
+    },
+    "AI Model" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AIモデル"
+          }
+        }
+      }
+    },
+    "Accept Edits" : {
+      "comment" : "Claude Code's acceptEdits permission mode",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "編集を許可"
           }
         }
       }
@@ -530,6 +571,16 @@
         }
       }
     },
+    "An approval is waiting. Settings can be changed once it is answered and the turn has ended." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "承認を待っています。承認に答えてターンが終わると、設定を変更できます。"
+          }
+        }
+      }
+    },
     "An image couldn't be sent." : {
       "localizations" : {
         "ja" : {
@@ -566,6 +617,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Macで応答しました"
+          }
+        }
+      }
+    },
+    "Apply" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "適用"
           }
         }
       }
@@ -616,12 +677,43 @@
         }
       }
     },
+    "As Claude Code is set up on the Mac." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "MacでのClaude Codeの設定のとおりです。"
+          }
+        }
+      }
+    },
     "Asking the Mac over the internet…" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "インターネット経由でMacに問い合わせています…"
+          }
+        }
+      }
+    },
+    "Asks before each file edit and command." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ファイルの編集やコマンドの前に、毎回確認します。"
+          }
+        }
+      }
+    },
+    "Auto" : {
+      "comment" : "Claude Code's auto permission mode",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自動"
           }
         }
       }
@@ -726,6 +818,16 @@
         }
       }
     },
+    "Claude Code restarts to take new settings; the conversation goes on." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新しい設定を反映するため、Claude Codeが再起動します。会話はそのまま続きます。"
+          }
+        }
+      }
+    },
     "Close" : {
       "localizations" : {
         "ja" : {
@@ -790,6 +892,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Codexはこのセッションを2か所で同時に実行できません。先にここで終了してから、Macのターミナルで次を実行してください："
+          }
+        }
+      }
+    },
+    "Codex can't take a running session back to its default model or effort." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Codexでは、実行中のセッションのモデルやエフォートをデフォルトに戻せません。"
           }
         }
       }
@@ -924,6 +1036,16 @@
         }
       }
     },
+    "Couldn't change the settings" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "設定を変更できませんでした"
+          }
+        }
+      }
+    },
     "Couldn't do that" : {
       "localizations" : {
         "ja" : {
@@ -980,6 +1102,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "デバッグログ"
+          }
+        }
+      }
+    },
+    "Default" : {
+      "comment" : "Launch settings",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デフォルト"
           }
         }
       }
@@ -1164,6 +1297,17 @@
         }
       }
     },
+    "Don't Ask" : {
+      "comment" : "Claude Code's dontAsk permission mode",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "確認しない"
+          }
+        }
+      }
+    },
     "Done" : {
       "localizations" : {
         "ja" : {
@@ -1200,6 +1344,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "これより前の履歴は残っていません。"
+          }
+        }
+      }
+    },
+    "Edits files without asking; asks before other commands." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ファイルは確認なしで編集し、ほかのコマンドの前には確認します。"
+          }
+        }
+      }
+    },
+    "Effort" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "エフォート"
           }
         }
       }
@@ -1298,6 +1462,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "英語"
+          }
+        }
+      }
+    },
+    "Extra High" : {
+      "comment" : "Effort level",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "非常に高い"
           }
         }
       }
@@ -1472,6 +1647,16 @@
         }
       }
     },
+    "Goes ahead with what it judges safe; asks about the rest." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "安全と判断したものは確認なしで進め、それ以外は確認します。"
+          }
+        }
+      }
+    },
     "Goes back to the Mac at %@" : {
       "localizations" : {
         "ja" : {
@@ -1528,6 +1713,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "詳細を隠します"
+          }
+        }
+      }
+    },
+    "High" : {
+      "comment" : "Effort level",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "高い"
           }
         }
       }
@@ -1974,12 +2170,55 @@
         }
       }
     },
+    "Looks around and proposes a plan; changes nothing until it is approved." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "調べてから計画を提案します。計画が承認されるまで、何も変更しません。"
+          }
+        }
+      }
+    },
+    "Low" : {
+      "comment" : "Effort level",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "低い"
+          }
+        }
+      }
+    },
     "Mac" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Mac"
+          }
+        }
+      }
+    },
+    "Manual" : {
+      "comment" : "Claude Code's manual permission mode",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "手動"
+          }
+        }
+      }
+    },
+    "Max" : {
+      "comment" : "Effort level",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "最大"
           }
         }
       }
@@ -2004,12 +2243,34 @@
         }
       }
     },
+    "Medium" : {
+      "comment" : "Effort level",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "中程度"
+          }
+        }
+      }
+    },
     "Minimal" : {
+      "comment" : "Effort level",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "最小限"
+          }
+        }
+      }
+    },
+    "Model name" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "モデル名"
           }
         }
       }
@@ -2044,12 +2305,32 @@
         }
       }
     },
+    "Never asks: whatever isn't allowed beforehand is refused." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "確認しません。あらかじめ許可されていないものは拒否されます。"
+          }
+        }
+      }
+    },
     "New Session" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "新規セッション"
+          }
+        }
+      }
+    },
+    "New settings apply from Codex's next turn." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新しい設定は、Codexの次のターンから適用されます。"
           }
         }
       }
@@ -2090,6 +2371,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "セッションなし"
+          }
+        }
+      }
+    },
+    "None" : {
+      "comment" : "Effort level",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "なし"
           }
         }
       }
@@ -2500,6 +2792,16 @@
         }
       }
     },
+    "Only sessions started from a device have settings to change here." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ここで設定を変更できるのは、デバイスから起動したセッションだけです。"
+          }
+        }
+      }
+    },
     "Open Settings" : {
       "localizations" : {
         "ja" : {
@@ -2526,6 +2828,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "またはリンクをペースト"
+          }
+        }
+      }
+    },
+    "Other…" : {
+      "comment" : "A model name to type in",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "その他…"
           }
         }
       }
@@ -2590,12 +2903,33 @@
         }
       }
     },
+    "Permission Mode" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "権限モード"
+          }
+        }
+      }
+    },
     "Photos" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "写真"
+          }
+        }
+      }
+    },
+    "Plan" : {
+      "comment" : "Claude Code's plan permission mode",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "プラン"
           }
         }
       }
@@ -2746,6 +3080,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "名前を変更"
+          }
+        }
+      }
+    },
+    "Restarting with the new settings…" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新しい設定で再起動しています…"
           }
         }
       }
@@ -2926,6 +3270,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "設定"
+          }
+        }
+      }
+    },
+    "Settings can be changed only while connected to the Mac." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "設定を変更できるのは、Macに接続しているあいだだけです。"
+          }
+        }
+      }
+    },
+    "Settings…" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "設定…"
           }
         }
       }
@@ -3288,6 +3652,16 @@
         }
       }
     },
+    "The Mac didn't take these settings." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Macがこの設定を受け付けませんでした。"
+          }
+        }
+      }
+    },
     "The Mac doesn't allow that from this device." : {
       "localizations" : {
         "ja" : {
@@ -3588,12 +3962,32 @@
         }
       }
     },
+    "The session is restarting with the new settings." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "セッションは新しい設定で再起動しています。"
+          }
+        }
+      }
+    },
     "The session opens once the Mac has sent its current state; answer it there." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Macから現在の状態が届くと、セッションが開きます。そこで応答してください。"
+          }
+        }
+      }
+    },
+    "The settings can't be changed right now." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "今は設定を変更できません。"
           }
         }
       }
@@ -3744,6 +4138,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "このセッションは、もうリモートコントロール中ではありません。"
+          }
+        }
+      }
+    },
+    "This session isn't under remote control, so its settings can't be changed here." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このセッションはリモートコントロールされていないため、ここでは設定を変更できません。"
           }
         }
       }

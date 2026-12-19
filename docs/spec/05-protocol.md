@@ -291,7 +291,7 @@ Every event has `t: "event"`, `s` (the session id, or `""` for host-wide events)
 
 | kind | Fields |
 | --- | --- |
-| `session.updated` | `id`, `agent` (claude, codex), `cwd`, `label?`, `surface` (terminal, desktop, launched), `rc` (bool), `status` (active, closed), `turn` (idle, running, awaiting_approval, stopping), `synced` (bool), `queue` (instructions waiting for delivery), `last_seq` (the session's highest event `seq`), `launch?` (launched sessions: `id`, the launch id, and `attach_hint?`, the command that continues the session at the PC: `claude attach <short id>` or `codex resume <thread id>`, once known) |
+| `session.updated` | `id`, `agent` (claude, codex), `cwd`, `label?`, `surface` (terminal, desktop, launched), `rc` (bool), `status` (active, closed), `turn` (idle, running, awaiting_approval, stopping), `synced` (bool), `queue` (instructions waiting for delivery), `last_seq` (the session's highest event `seq`), `launch?` (launched sessions: `id`, the launch id; `attach_hint?`, the command that continues the session at the PC: `claude attach <short id>` or `codex resume <thread id>`, once known; `settings?`, as in `launch.updated`; `restarting?`, true while a Claude Code session restarts with new settings) |
 | `session.connected` | `by` (pc or device), `last_prompt?`, `last_reply?` |
 | `session.disconnected` | `by` (pc or device), `reason` |
 | `message.user` | `origin` (pc or device), `device?`, `text`, `attachments?` (images sent with a device's instruction: a list of [attachment objects](#attachment-object)) |
@@ -303,7 +303,7 @@ Every event has `t: "event"`, `s` (the session id, or `""` for host-wide events)
 | `turn.updated` | `state` (as `turn` above), `gen`, `origin` (pc or device) |
 | `prompt.state` | `command_id`, `state`, `reason?`, `position?`. See [prompt.state](#promptstate) |
 | `notice` | `level` (info, warn, error), `code`, `text`, `launch?` (the launch id, in `launch.*` notices) |
-| `launch.updated` | Host-wide (`s` is `""`). `launch` (the id), `agent`, `path`, `worktree` (bool), `state`, `device` (the name of the device that asked for it, stored with the launch: the same in every `launch.updated` of it, replays included), `command_id` (of the `launch.start` that asked for it), `session?` (once bound: the session id), `reason?` (failed or cancelled), `attach_hint?` ([Launching](#launching)) |
+| `launch.updated` | Host-wide (`s` is `""`). `launch` (the id), `agent`, `path`, `worktree` (bool), `state`, `device` (the name of the device that asked for it, stored with the launch: the same in every `launch.updated` of it, replays included), `command_id` (of the `launch.start` that asked for it), `session?` (once bound: the session id), `reason?` (failed or cancelled), `attach_hint?`, `settings?` (`model?`, `effort?`, `mode?`: what the launch runs with; absent when all are the agent's defaults) ([Launching](#launching)) |
 | `event.omitted` | `original` (the kind of the event). Stands in for an event too large for one record, so the sequence has no gap ([Messages too large for a record](#messages-too-large-for-a-record)) |
 
 Text fields are already masked by the daemon ([06-security](06-security.md#masking)).
@@ -392,7 +392,8 @@ A command asks the daemon to act or to answer. Each one gets exactly one [result
 | `session.end` | `s` or `launch` | Ends a launched session or a launch ([Launching](#launching)). Refused for other sessions (`not_launched`) |
 | `session.rename` | `s`, `label` | Sets the session's label, trimmed and cut to 64 characters; an empty label clears it |
 | `launch.candidates` | `agent`, `query?`, `cursor?` | Recent directories ([Launching](#launching)) |
-| `launch.start` | `agent`, `path`, `worktree?`, `prompt?`, `attachments?` | `path` must be one of the candidates. Returns `data.launch` ([Launching](#launching)) |
+| `launch.start` | `agent`, `path`, `worktree?`, `prompt?`, `attachments?`, `model?`, `effort?`, `mode?` | `path` must be one of the candidates. Returns `data.launch` ([Launching](#launching)) |
+| `launch.settings` | `s`, `model?`, `effort?`, `mode?` | Changes a launched session's settings while it is idle; what is left out goes back to the default ([Launching](#launching)) |
 | `attach.begin` | `mime`, `bytes`, `sha256` | Starts or resumes an upload. Returns `data.attachment_id` and `data.received` ([Attachments](#attachments)) |
 | `attach.chunk` | `attachment_id`, `offset`, `data` (base64 of 1 to 131,072 bytes) | Returns `data.received` |
 | `attach.end` | `attachment_id` | The daemon verifies `sha256` and the image. Returns `data.attachment` (an [attachment object](#attachment-object)) |
@@ -463,7 +464,7 @@ Result codes:
 | `empty`, `queue_full` | An instruction with no text and no images; a session whose queue is full (`queueLimit`) |
 | `not_latest`, `closed`, `handed_back`, `changed` | A decision that can't be applied ([approval.decide](#approvaldecide)) |
 | `old_turn` | A `turn.stop` with a `gen` that is no longer the current turn |
-| `not_launched`, `not_found`, `unavailable`, `limit` | Launch commands ([Launching](#launching)) |
+| `not_launched`, `not_found`, `unavailable`, `limit`, `bad_setting`, `busy` | Launch commands ([Launching](#launching)) |
 | `limit`, `bad_offset`, `incomplete`, `checksum`, `bad_image`, `busy`, `bad_attachment`, `not_found` | Attachments ([Attachments](#attachments)) |
 | `bad_ref`, `ended`, `limit` | Live Activities ([Live Activities](#live-activities)) |
 
@@ -488,9 +489,10 @@ Devices start agent sessions on the host with these commands. How launches work 
 
 1. `agent` and `path`: `path` must be a candidate of that agent, where it leads (`not_found` otherwise);
 2. `worktree`: only for a `git` candidate (`bad_request` otherwise);
-3. `attachments` ([Attachments](#attachments));
-4. staleness (`stale`);
-5. the limit, `maxLaunched` (`limit`).
+3. `model`, `effort` and `mode` ([Settings](#settings-of-a-launched-session); `bad_setting` otherwise);
+4. `attachments` ([Attachments](#attachments));
+5. staleness (`stale`);
+6. the limit, `maxLaunched` (`limit`).
 
 Then it records the launch as `starting`, starts the agent and answers `{"ok": true, "data": {"launch": "k3v7q2xa"}}`. A launch id is 8 characters of lowercase base32 (`a`–`z`, `2`–`7`).
 
@@ -515,6 +517,30 @@ A launch's `state`:
 - If stopping what a launch started failed earlier, the stop is tried again, with a `launch.stop_failed` notice if it fails again. Once a stop that devices were told failed (or that was still to do at a restart) succeeds, a `launch.stopped` notice says so.
 - A session or launch that wasn't launched, or isn't known, is refused (`not_launched`, `no_session`).
 - A launch bound before it was confirmed as the session it started is cancelled instead: Claude Code before `claude --bg` answered, also when rc was turned on at the PC since. The session only leaves the launch and goes rc off, and its turn isn't stopped.
+
+#### Settings of a launched session
+
+`model`, `effort` and `mode` in `launch.start` and `launch.settings` choose the session's model, effort and (Claude Code only) permission mode. Each one left out is the agent's own default. The values denrei takes, and how each agent gets them, are in [02-agent-adapters](02-agent-adapters.md#settings):
+
+- Claude Code effort: `low`, `medium`, `high`, `xhigh`, `max`.
+- Claude Code mode: `manual`, `acceptEdits`, `auto`, `plan`, `dontAsk`.
+- Codex effort: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`.
+- Model: 1 to 64 ASCII letters, digits and `.-_:[]`, not starting with `-`.
+
+A value outside these, an empty one, or a `mode` for Codex is refused (`bad_setting`, with `message` saying which). So is `bypassPermissions`, unless the daemon's config allows unsafe modes ([06-security](06-security.md#unsafe-modes)).
+
+**Changing them.** `launch.settings` names the session (`s`) and gives the full new set:
+
+- A session not launched from a device, or whose launch isn't bound to it any more, is refused (`not_launched`).
+- The session must be rc on and synced, and the command fresh, as for an instruction (`rc_off`, `unsynced`, `stale`).
+- It must be idle: no turn, approval or stop under way, no instruction being delivered, no wake in flight, no restart under way and no stop of its process still to do. Otherwise it is refused (`busy`, with `message` saying what it waits for).
+- A Codex session that has a model or effort can't go back to the default for it (`bad_setting`).
+- The same settings again answer ok with `message` "unchanged".
+
+The answer doesn't wait for the change:
+
+- **Claude Code** answers ok with "restarting". The session's `launch` shows `restarting: true` until its process, restarted with the new settings, is bound back, and its `settings` then change. Meanwhile `prompt.send` is accepted and queued, with `message` "queued; it will be delivered once the session has restarted". Devices then get a `launch.settings_changed` notice, or a `launch.settings_failed` one: the session kept running with its previous settings, or it was stopped and set rc off, and the notice says how to continue it at the Mac.
+- **Codex** answers ok with "applies from the next turn". `settings` change at once, with a `launch.settings_changed` notice. If Codex can't switch at its next turn, a `launch.settings_failed` notice says so and `settings` go back to what Codex runs with.
 
 Launch commands are a paired device's. From a local client they are refused (`not_allowed`) unless the daemon's config allows it for development (`[launch] dev_local_clients`, [02](02-agent-adapters.md#limits)).
 
@@ -644,7 +670,7 @@ From a device whose latest enrollment was revoked, a sealed message made for tha
 | `liveactivity.token` | Nothing more (with or without `ref`). The daemon also acknowledges the address with a quiet push |
 | `liveactivity.end` | Nothing more |
 
-One of these commands that is malformed or lacks a required field is `bad_request`. Any other command is refused (`not_allowed`): launch commands (`launch.candidates`, `launch.start`, `session.end`), `attach.*` and `vocab.get` are channel only.
+One of these commands that is malformed or lacks a required field is `bad_request`. Any other command is refused (`not_allowed`): launch commands (`launch.candidates`, `launch.start`, `launch.settings`, `session.end`), `attach.*` and `vocab.get` are channel only.
 
 **Freshness.** A sealed command whose `sent_at` is more than 10 minutes before the daemon receives it, or more than 1 minute after, is refused with `stale`. This is on the daemon's own clock: there is no channel to give an offset.
 
@@ -770,6 +796,7 @@ A message that fails any check is dropped without reserving anything.
 | `sealed` | Sealed messages (HPKE base mode, P-256), as ciphertexts to open |
 | `push` | The canonical byte strings that are signed (bindings, child bindings, bind challenges and their confirmation, renewals, push addresses, push requests), the pairing push key derived from `T`, and the `pair.offer` proof |
 | `local` | The local discovery tags, local frames, and frame headers a receiver refuses |
+| `messages` | Application messages to decode, and to encode to the same JSON: `launch.start` with settings and without, `launch.settings`, a `session.updated` of a restarting launched session and one with default settings, and a `launch.updated` with settings |
 | `rtc` | The compact `ice` encoding with candidate strings and their parsed fields (for round trips), candidate classes, malformed candidates and `ice` objects, and data channel fragments with message sequences a receiver refuses |
 
 ECDSA signatures in the file happen to be deterministic (RFC 6979), but implementations may sign with a random nonce: check signatures by verifying them, not by comparing bytes. HPKE encapsulation is randomized, so sealed vectors are opened, not recreated. `DENREI_UPDATE_VECTORS=1 cargo test -p denrei-proto --test vectors` rewrites the file after a deliberate change.

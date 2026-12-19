@@ -70,10 +70,13 @@ public struct Launch: Decodable, Sendable, Equatable, Identifiable {
     public var attachHint: String?
     /// The `command_id` of the `launch.start` that asked for it.
     public var commandID: String?
+    /// What it was started with, or changed to since.
+    public var settings: LaunchSettings
 
     public init(
         id: String, agent: Agent, path: String, worktree: Bool = false, state: LaunchState, device: String = "",
-        session: String? = nil, reason: String? = nil, attachHint: String? = nil, commandID: String? = nil
+        session: String? = nil, reason: String? = nil, attachHint: String? = nil, commandID: String? = nil,
+        settings: LaunchSettings = LaunchSettings()
     ) {
         self.id = id
         self.agent = agent
@@ -85,6 +88,7 @@ public struct Launch: Decodable, Sendable, Equatable, Identifiable {
         self.reason = reason
         self.attachHint = attachHint
         self.commandID = commandID
+        self.settings = settings
     }
 
     public init(from decoder: any Decoder) throws {
@@ -99,6 +103,7 @@ public struct Launch: Decodable, Sendable, Equatable, Identifiable {
         reason = c.opt("reason")
         attachHint = c.opt("attach_hint")
         commandID = c.opt("command_id")
+        settings = LaunchSettings(json: c.opt("settings"))
     }
 
     /// Starting, or bound: it can still be ended.
@@ -452,7 +457,12 @@ public struct Command: Encodable, Sendable {
         /// `data` reads as `LaunchCandidates`.
         case launchCandidates(agent: Agent, query: String? = nil, cursor: String? = nil)
         /// Starts `agent` in `path` (a candidate). The result's `data.launch` names it.
-        case launchStart(agent: Agent, path: String, worktree: Bool = false, prompt: String? = nil, attachments: [String] = [])
+        case launchStart(
+            agent: Agent, path: String, worktree: Bool = false, prompt: String? = nil, attachments: [String] = [],
+            settings: LaunchSettings = LaunchSettings())
+        /// The settings of a launched session, all of them (one left out is the agent's
+        /// default), while it is idle. The result's `message` says what happens next.
+        case launchSettings(session: String, settings: LaunchSettings)
         /// Ends a launched session, or a launch (one still starting is cancelled).
         case sessionEnd(EndTarget)
         /// Starts or resumes an upload (docs/spec/05-protocol.md#attachments): the result's
@@ -486,7 +496,7 @@ public struct Command: Encodable, Sendable {
         /// and downloads, and an instruction with images.
         public var channelOnly: Bool {
             switch self {
-            case .launchCandidates, .launchStart, .sessionEnd, .attachBegin, .attachChunk, .attachEnd, .attachDiscard,
+            case .launchCandidates, .launchStart, .launchSettings, .sessionEnd, .attachBegin, .attachChunk, .attachEnd, .attachDiscard,
                  .attachGet, .vocabGet:
                 true
             case .promptSend(_, _, let attachments, _, _): !attachments.isEmpty
@@ -498,7 +508,7 @@ public struct Command: Encodable, Sendable {
     /// The ops of the commands that go only over a channel (`Op.channelOnly`; a
     /// `prompt.send` too when it has attachments, `Command.channelOnly(_:)`).
     public static let channelOnlyOps: Set<String> = [
-        "launch.candidates", "launch.start", "session.end", "attach.begin", "attach.chunk", "attach.end",
+        "launch.candidates", "launch.start", "launch.settings", "session.end", "attach.begin", "attach.chunk", "attach.end",
         "attach.discard", "attach.get", "vocab.get",
     ]
 
@@ -576,13 +586,22 @@ public struct Command: Encodable, Sendable {
             try c.put(agent, "agent")
             try c.put(query, "query")
             try c.put(cursor, "cursor")
-        case .launchStart(let agent, let path, let worktree, let prompt, let attachments):
+        case .launchStart(let agent, let path, let worktree, let prompt, let attachments, let settings):
             try c.put("launch.start", "op")
             try c.put(agent, "agent")
             try c.put(path, "path")
             if worktree { try c.put(true, "worktree") }
             try c.put(prompt, "prompt")
             if !attachments.isEmpty { try c.put(attachments, "attachments") }
+            try c.put(settings.model, "model")
+            try c.put(settings.effort, "effort")
+            try c.put(settings.mode, "mode")
+        case .launchSettings(let s, let settings):
+            try c.put("launch.settings", "op")
+            try c.put(s, "s")
+            try c.put(settings.model, "model")
+            try c.put(settings.effort, "effort")
+            try c.put(settings.mode, "mode")
         case .attachBegin(let mime, let bytes, let sha256):
             try c.put("attach.begin", "op")
             try c.put(mime, "mime")
@@ -778,6 +797,10 @@ public struct SessionSummary: Decodable, Sendable, Identifiable {
     public var attachHint: String?
     /// For launched sessions: the launch id.
     public var launchID: String?
+    /// For launched sessions: the settings it runs with.
+    public var launchSettings = LaunchSettings()
+    /// For launched sessions: Claude Code is restarting with new settings.
+    public var launchRestarting = false
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: JSONKey.self)
@@ -795,6 +818,8 @@ public struct SessionSummary: Decodable, Sendable, Identifiable {
         let launch: [String: JSONValue]? = c.opt("launch")
         if case .string(let hint) = launch?["attach_hint"] { attachHint = hint }
         if case .string(let id) = launch?["id"] { launchID = id }
+        launchSettings = LaunchSettings(json: launch?["settings"])
+        if case .bool(true) = launch?["restarting"] { launchRestarting = true }
     }
 }
 

@@ -59,8 +59,10 @@ commands:
   /rename <label>     set the session's label
   /candidates <claude|codex> [query]
                       list directories a session can be launched in
-  /launch <claude|codex> <n|path> [-w] [prompt]
+  /launch <claude|codex> <n|path> [-w] [model=..] [effort=..] [mode=..] [prompt]
                       launch a session there (n from /candidates; -w: in a worktree)
+  /settings [model=..] [effort=..] [mode=..]
+                      change the selected launched session's settings (left out: default)
   /launches           list launches
   /end [launch id]    end the selected launched session, or a launch
   /attach <file>      upload a JPEG or PNG; it goes with the next instruction or launch
@@ -197,6 +199,21 @@ impl State {
         };
         match &ev.body {
             EventBody::SessionUpdated(s) => {
+                let shown = |l: Option<&denrei_proto::LaunchRef>| {
+                    l.map(|l| (settings_text(&l.settings), l.restarting))
+                };
+                let before = self
+                    .sessions
+                    .get(&s.id)
+                    .and_then(|o| shown(o.launch.as_ref()));
+                if let Some((text, restarting)) = shown(s.launch.as_ref())
+                    && before.as_ref() != Some(&(text.clone(), restarting))
+                {
+                    p(format!(
+                        "settings: {text}{}",
+                        if restarting { " (restarting)" } else { "" }
+                    ));
+                }
                 self.sessions.insert(s.id.clone(), s.clone());
                 self.auto_select();
             }
@@ -361,7 +378,43 @@ fn launch_line(l: &denrei_proto::LaunchInfo) -> String {
     if let Some(h) = &l.attach_hint {
         text.push_str(&format!("; at the PC: {h}"));
     }
+    if !l.settings.is_default() {
+        text.push_str(&format!("; settings: {}", settings_text(&l.settings)));
+    }
     text
+}
+
+/// `model=.. effort=.. mode=..`, or `default`.
+fn settings_text(s: &denrei_proto::LaunchSettings) -> String {
+    let parts: Vec<String> = [
+        ("model", &s.model),
+        ("effort", &s.effort),
+        ("mode", &s.mode),
+    ]
+    .iter()
+    .filter_map(|(k, v)| v.as_ref().map(|v| format!("{k}={v}")))
+    .collect();
+    if parts.is_empty() {
+        "default".into()
+    } else {
+        parts.join(" ")
+    }
+}
+
+/// The `model=`, `effort=` and `mode=` words at the start of `text`, and the rest.
+fn take_settings(mut text: &str) -> (denrei_proto::LaunchSettings, &str) {
+    let mut s = denrei_proto::LaunchSettings::default();
+    loop {
+        let (word, rest) = text.split_once(' ').unwrap_or((text, ""));
+        let slot = match word.split_once('=') {
+            Some(("model", v)) => (&mut s.model, v),
+            Some(("effort", v)) => (&mut s.effort, v),
+            Some(("mode", v)) => (&mut s.mode, v),
+            _ => return (s, text),
+        };
+        *slot.0 = Some(slot.1.to_owned());
+        text = rest.trim_start();
+    }
 }
 
 fn first_lines(s: &str, n: usize) -> String {
@@ -937,13 +990,32 @@ fn parse_input(st: &mut State, input: &str) -> Option<Op> {
             if worktree {
                 prompt = prompt[2..].trim();
             }
+            let (settings, prompt) = take_settings(prompt);
             Some(Op::Cmd(CommandOp::LaunchStart {
                 agent,
                 path,
                 worktree,
                 prompt: (!prompt.is_empty()).then(|| prompt.to_owned()),
                 attachments: std::mem::take(&mut st.staged),
+                model: settings.model,
+                effort: settings.effort,
+                mode: settings.mode,
             }))
+        }
+        "/settings" => {
+            let (settings, rest) = take_settings(rest);
+            if !rest.is_empty() {
+                println!("usage: /settings [model=..] [effort=..] [mode=..]");
+                return None;
+            }
+            need_session(st).map(|s| {
+                Op::Cmd(CommandOp::LaunchSettings {
+                    s,
+                    model: settings.model,
+                    effort: settings.effort,
+                    mode: settings.mode,
+                })
+            })
         }
         "/launches" => {
             if st.launches.is_empty() {

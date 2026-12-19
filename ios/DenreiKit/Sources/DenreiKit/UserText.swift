@@ -316,6 +316,8 @@ public enum DisconnectReason {
         case "unsafe permission mode": return String(localized: "unsafe permission mode", bundle: .module)
         case "not the session the launch started":
             return String(localized: "not the session the launch started", bundle: .module)
+        case "the restart with new settings failed":
+            return String(localized: "the restart with new settings failed", bundle: .module)
         default: break
         }
         // The device's name, as the Mac has it.
@@ -367,6 +369,9 @@ public enum MacText {
         if let name = inside(text, "a device named \"", "\" is already paired").flatMap(unquoted) {
             return String(localized: "a device named \"\(name)\" is already paired", bundle: .module)
         }
+        if let why = inside(text, "claude stop: ", "") {
+            return String(localized: "claude stop: \(userText(why))", bundle: .module)
+        }
         if let why = inside(text, "Codex's local app-server didn't start: ", "") {
             let why = why == "it failed" ? String(localized: "it failed", bundle: .module) : why
             return String(localized: "Codex's local app-server didn't start: \(why)", bundle: .module)
@@ -405,6 +410,34 @@ public enum MacText {
                 guard let what = started(english) else { break }
                 return String(
                     localized: "denrei couldn't stop \(what) this launch started (\(userText(reason))). End tries again; it can also be ended at the Mac.",
+                    bundle: .module)
+            }
+        case "launch.settings_changed":
+            switch text {
+            case "Claude Code restarted with the new settings.":
+                return String(localized: "Claude Code restarted with the new settings.", bundle: .module)
+            case "The new settings apply from Codex's next turn.":
+                return String(localized: "The new settings apply from Codex's next turn.", bundle: .module)
+            default: break
+            }
+        case "launch.settings_failed":
+            if let why = inside(text, "Claude Code couldn't restart with the new settings (", "). It keeps running with its previous settings.") {
+                return String(
+                    localized: "Claude Code couldn't restart with the new settings (\(userText(why))). It keeps running with its previous settings.",
+                    bundle: .module)
+            }
+            let stoppedTail = "The session was stopped and rc is off; continue it at the Mac with "
+            if let rest = inside(text, "Claude Code couldn't restart with the new settings (", "."),
+               let cut = rest.range(of: "). " + stoppedTail, options: .backwards) {
+                let why = String(rest[..<cut.lowerBound])
+                let hint = String(rest[cut.upperBound...])
+                return String(
+                    localized: "Claude Code couldn't restart with the new settings (\(userText(why))). The session was stopped and rc is off; continue it at the Mac with \(hint).",
+                    bundle: .module)
+            }
+            if let why = inside(text, "Codex couldn't switch to the new settings (", "). It runs with the settings it had.") {
+                return String(
+                    localized: "Codex couldn't switch to the new settings (\(userText(why))). It runs with the settings it had.",
                     bundle: .module)
             }
         case "launch.wake_failed":
@@ -536,6 +569,41 @@ public enum MacText {
             String(localized: "queued; resuming the Codex session to deliver it", bundle: .module)
         case "queued, but the agent is not waiting for remote instructions; it will be delivered when its next turn ends":
             String(localized: "queued, but the agent is not waiting for remote instructions; it will be delivered when its next turn ends", bundle: .module)
+        // What changing a launched session's settings does.
+        case "restarting": String(localized: "restarting", bundle: .module, comment: "A launched session's new settings")
+        case "applies from the next turn": String(localized: "applies from the next turn", bundle: .module)
+        case "unchanged": String(localized: "unchanged", bundle: .module, comment: "A launched session's settings")
+        case "queued; it will be delivered once the session has restarted":
+            String(localized: "queued; it will be delivered once the session has restarted", bundle: .module)
+        // Why a restart with new settings failed.
+        case "claude --bg started a copy of the session instead of resuming it":
+            String(localized: "claude --bg started a copy of the session instead of resuming it", bundle: .module)
+        case "claude --bg didn't name the session it resumed":
+            String(localized: "claude --bg didn't name the session it resumed", bundle: .module)
+        case "the session didn't come back within 2 minutes":
+            String(localized: "the session didn't come back within 2 minutes", bundle: .module)
+        case "the session's directory changed": String(localized: "the session's directory changed", bundle: .module)
+        // Settings refused.
+        case "not a model name denrei accepts": String(localized: "not a model name denrei accepts", bundle: .module)
+        case "not an effort level this agent takes": String(localized: "not an effort level this agent takes", bundle: .module)
+        case "not a permission mode denrei offers": String(localized: "not a permission mode denrei offers", bundle: .module)
+        case "Codex sessions have no permission mode here":
+            String(localized: "Codex sessions have no permission mode here", bundle: .module)
+        case "denrei doesn't run sessions that bypass permission prompts":
+            String(localized: "denrei doesn't run sessions that bypass permission prompts", bundle: .module)
+        case "Codex can't take a running session back to its default model or effort; choose one":
+            String(localized: "Codex can't take a running session back to its default model or effort; choose one", bundle: .module)
+        case "a turn is running; change the settings when it is idle":
+            String(localized: "a turn is running; change the settings when it is idle", bundle: .module)
+        case "an instruction is being delivered; try again in a moment":
+            String(localized: "an instruction is being delivered; try again in a moment", bundle: .module)
+        case "the session is already changing its settings":
+            String(localized: "the session is already changing its settings", bundle: .module)
+        case "Codex is resuming this session; try again in a moment":
+            String(localized: "Codex is resuming this session; try again in a moment", bundle: .module)
+        case "the session is being stopped": String(localized: "the session is being stopped", bundle: .module)
+        case "only sessions launched from a device have settings to change":
+            String(localized: "only sessions launched from a device have settings to change", bundle: .module)
         // Why a launch or a resumption failed.
         case "the exec from before the restart couldn't be ended":
             String(localized: "the exec from before the restart couldn't be ended", bundle: .module)

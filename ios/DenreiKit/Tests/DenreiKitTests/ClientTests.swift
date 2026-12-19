@@ -302,6 +302,21 @@ import Testing
         #expect(LaunchCandidates(data: .object(["candidates": .array([])])) == LaunchCandidates(data: nil))
     }
 
+    @Test func launchSettingsAreReadAndChecked() throws {
+        #expect(LaunchSettings(json: nil).isDefault)
+        #expect(LaunchSettings(json: .object(["model": .string("opus"), "effort": .number(3), "mode": .string("plan")]))
+            == LaunchSettings(model: "opus", mode: "plan"))
+        for good in ["opus", "gpt-5.2-codex", "claude-opus-4-1[1m]", "a:b_c", String(repeating: "a", count: 64)] {
+            #expect(LaunchSettings.validModel(good), "\(good)")
+        }
+        for bad in ["", "-opus", "op us", "opus;", "モデル", String(repeating: "a", count: 65)] {
+            #expect(!LaunchSettings.validModel(bad), "\(bad)")
+        }
+        #expect(!LaunchSettings.modes(.claude).contains("bypassPermissions") && LaunchSettings.modes(.codex).isEmpty)
+        #expect(LaunchSettings.efforts(.codex) == ["minimal", "low", "medium", "high", "xhigh"])
+        #expect(LaunchSettings.models(.claude) == ["fable", "opus", "sonnet", "haiku"] && LaunchSettings.models(.codex).isEmpty)
+    }
+
     @Test func launchCommands() throws {
         let at = Date(timeIntervalSince1970: 5)
         #expect(try json(Command(.launchCandidates(agent: .codex), id: "1", commandID: "c", sentAt: at)) as NSDictionary == [
@@ -318,6 +333,12 @@ import Testing
         #expect(end["op"] as? String == "session.end" && end["launch"] as? String == "k3" && end["s"] == nil)
         #expect(try json(Command(.sessionEnd(.session("claude:n"))))["s"] as? String == "claude:n")
         #expect(Command.Op.launchStart(agent: .claude, path: "/").channelOnly)
+        #expect(Command.Op.launchSettings(session: "claude:n", settings: LaunchSettings()).channelOnly)
+        #expect(Command.channelOnlyOps.contains("launch.settings"))
+        // All defaults: nothing but the session.
+        let defaults = try json(Command(.launchSettings(session: "claude:n", settings: LaunchSettings())))
+        #expect(defaults["op"] as? String == "launch.settings" && defaults["s"] as? String == "claude:n")
+        #expect(defaults["model"] == nil && defaults["effort"] == nil && defaults["mode"] == nil)
         #expect(Command.Op.launchCandidates(agent: .claude).channelOnly && Command.Op.sessionEnd(.launch("k")).channelOnly)
         #expect(!Command.Op.turnStop(session: "s").channelOnly)
         // Never in the outbox, so never in a sealed push.

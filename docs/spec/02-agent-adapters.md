@@ -201,7 +201,7 @@ A launch that is not bound within 2 minutes fails ("not confirmed in time"), and
 
 ### Claude Code
 
-- Started with `claude --bg [--worktree] "[denrei <launch secret>] denrei launch check. Do not use tools; reply only 'ready'."`, in the chosen directory, with stdin closed. `--worktree` is accepted only for a Git directory: in any other, `claude --bg --worktree` still prints an id and the session fails before its first hook.
+- Started with `claude --bg [--worktree] [<settings>] "[denrei <launch secret>] denrei launch check. Do not use tools; reply only 'ready'."`, in the chosen directory, with stdin closed. `--worktree` is accepted only for a Git directory: in any other, `claude --bg --worktree` still prints an id and the session fails before its first hook.
 - `--bg` prints `backgrounded · <short id>` on stdout and exits 0. The short id is the first 8 characters of the session id. The daemon keeps it for `claude stop` and `claude attach`, and it names the session the launch started: once it is known, only that session can bind the launch.
   - **Bound before the short id.** A first prompt that arrives before `--bg` has answered binds the launch, but its prompt is queued only when the short id shows the session is the one started, and only in the rc epoch it was bound in. Until then devices' commands for the session are refused as for an unsynced one.
   - **Another session.** If the short id names another session, that session is set rc off, the launch fails ("bound to a session it didn't start") and what `--bg` started is stopped.
@@ -217,7 +217,7 @@ A launch that is not bound within 2 minutes fails ("not confirmed in time"), and
 
 ### Codex
 
-- Started with `codex exec --skip-git-repo-check [--worktree] [-s workspace-write] -C <dir> "[denrei <launch secret>] denrei launch check. Do not use tools; reply only 'ready'."`, in the chosen directory, with stdin closed. The sandbox flag is added only when `$CODEX_HOME/config.toml` doesn't set `sandbox_mode`, so the session doesn't end up read-only. `--worktree` is accepted only for a Git directory; the session then runs in a worktree under `$CODEX_HOME/worktrees/`.
+- Started with `codex exec --skip-git-repo-check [--worktree] [-s workspace-write] [<settings>] -C <dir> "[denrei <launch secret>] denrei launch check. Do not use tools; reply only 'ready'."`, in the chosen directory, with stdin closed. The sandbox flag is added only when `$CODEX_HOME/config.toml` doesn't set `sandbox_mode`, so the session doesn't end up read-only. `--worktree` is accepted only for a Git directory; the session then runs in a worktree under `$CODEX_HOME/worktrees/`.
 - `exec` runs its own app-server, and the hooks of its turn are its children, with the daemon's environment. The bind turn's `Stop` hook returns at once with no output, so that `exec` exits (`phase = exec` from `launch.start` until then). `exec` fires `SessionEnd` as it exits; in the exec phase that doesn't close the session, since the thread stays. If `exec` exits during a turn, before its `Stop`, that turn is over. If `exec` exits before the launch is bound, the launch fails with the last line of its error output (for example "Not logged in").
 - After `exec` exits the thread is idle and not held by any process (`phase = resident`). Instructions for a launched Codex session whose `Stop` hook isn't waiting are delivered by **waking** it:
   1. The daemon makes sure Codex's local app-server daemon runs (`codex app-server daemon start`, which does nothing when it already runs).
@@ -233,12 +233,70 @@ A launch that is not bound within 2 minutes fails ("not confirmed in time"), and
 - **End**: the daemon stops the current turn, sets rc off (which releases a waiting `Stop` hook), and terminates `exec` if it still runs: `exec` runs in its own process group, which gets `SIGTERM`, then `SIGKILL` after 10 seconds. Right after it starts, the daemon stores what identifies it: its pid, its start time and its executable (stored again if it replaces itself within its first second, as a wrapper script does). The thread stays in Codex's history; the session stays rc off until it closes as idle ([03-session-lifecycle](03-session-lifecycle.md)).
 - **Open on Mac**: `codex resume <thread id>`. End the session first: while rc is on, its `Stop` hook may be waiting on the local app-server.
 
+### Settings
+
+A device can choose a launched session's model, effort and, for Claude Code, permission mode: in `launch.start`, and later with `launch.settings` while the session is idle ([05-protocol](05-protocol.md#launching)). A setting left out is the agent's own default (its configuration). Sessions not launched from a device have none (`not_launched`).
+
+The values end up on the agent's command line. Each is checked against a fixed list, or a model name against a narrow set of characters. Each is passed as its own argument right after its flag, never through a shell. A value that fails the check refuses the command (`bad_setting`):
+
+| Setting | Claude Code | Codex |
+| --- | --- | --- |
+| Model | `--model <model>` | `-m <model>` |
+| Effort | `--effort <level>`: `low`, `medium`, `high`, `xhigh`, `max` | `-c model_reasoning_effort="<level>"`: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra` |
+| Permission mode | `--permission-mode <mode>`: `manual`, `acceptEdits`, `auto`, `plan`, `dontAsk` | None (refused) |
+
+- **Model names.** A model name is 1 to 64 ASCII letters, digits and `.-_:[]`, and doesn't start with `-`. The agent itself decides whether it knows the model: an unknown one fails the launch, or the change, with the agent's error.
+- **Effort levels.** A level the model doesn't support is up to the agent.
+- **bypassPermissions.** `bypassPermissions` is refused unless `allow_unsafe_modes` is set ([06-security](06-security.md#unsafe-modes)). Even then the app doesn't offer it. A session that arrives in it is refused at binding as for any launch.
+- **Shown to devices.** The settings are stored with the launch, and shown in its `launch.updated` events and the session's `launch` reference.
+
+**Changing them.** `launch.settings` gives the full new set (what it leaves out goes back to the default). It is taken only for a bound launch whose session is connected and idle:
+
+- no turn, approval or stop under way;
+- no instruction being delivered;
+- no wake or restart in flight.
+
+Otherwise it is refused (`busy`). The same settings again change nothing (`unchanged`).
+
+**Claude Code: a restart.** A running Claude Code session can't change these, so the daemon restarts its process:
+
+1. The launch gets a new secret and shows `restarting`. Until it is bound back, nothing is delivered to the session. Instructions sent meanwhile are queued ("queued; it will be delivered once the session has restarted"), and the session's `SessionEnd` doesn't close it.
+2. The daemon runs `claude stop <short id>`, as for End.
+3. It then runs `claude --bg --resume <session id> <settings> "[denrei <new secret>] denrei launch check. Do not use tools; reply only 'ready'."` in the session's directory, which is resolved again first. `--resume` continues the same session id while that session isn't running, which is why it is stopped first: one still running would be copied under a new id. If `--bg` names another short id, that copy is stopped and the restart fails.
+4. The resumed session's marked prompt binds it back: the same session, launch and rc epoch. The prompt must come from the session's own id, in the launch's directory, with rc still on and not in an unsafe mode. Its turn is a check turn like the bind turn (not mirrored, no tools). The launch then shows the new settings, devices get a `launch.settings_changed` notice, and the instructions queued meanwhile are delivered at that turn's `Stop`. Until that `Stop`, a `SessionEnd` is taken as the stopped process's, which may come after `claude stop` returned, and doesn't close the session.
+
+The session id goes on the command line only in the form of a UUID; any other fails the restart before anything is stopped.
+
+A restart can fail:
+
+- **Before the stop.** If `claude stop` fails (after the same retries as for End), the session keeps running with its previous settings. Devices get a `launch.settings_failed` notice, and what was queued goes to its waiting `Stop` hook.
+- **After the stop.** If `--bg` fails, the directory changed, a copy was started, the resumed session is refused, or it isn't bound back within 2 minutes, the session is set rc off. Devices get a `launch.settings_failed` notice with the `claude attach <short id>` hint, and whatever was resumed is stopped. The conversation stays, and `claude attach <short id>` opens it again at the Mac, as after End.
+- **Restart of the daemon.** If the daemon restarts during a restart, the session is set rc off and stopped ("the denrei daemon restarted").
+
+End, rc off and the session's end withdraw a restart. What it resumed is stopped: at once if `--bg --resume` had answered, or else once it does. The stop to do is stored, so a restart of the daemon runs it too. Permission rules the user allowed for the session at the PC ("allow for this session") may not survive the restart.
+
+**Codex: from the next turn.** Codex keeps a thread's model and effort on the thread, so nothing is restarted:
+
+1. The launch shows the new settings at once, and devices get a `launch.settings_changed` notice.
+2. A `Stop` hook waiting for the device is released, so the next instruction starts a new turn.
+3. That turn is started by a **settings wake** rather than `codex queue`, which takes no model or effort. After `codex app-server daemon start`, the daemon runs `codex exec resume --remote unix:// --skip-git-repo-check <settings> <thread id> "[denrei-wake <wake id>] denrei resume check. Do not use tools; reply only 'ready'."` from the session's directory. Its explicit model and effort update the thread on the local app-server, for this turn and later ones.
+4. Its turn is a check turn whose `Stop` returns at once, so `exec` exits (as in the exec phase). The queued instructions are then delivered by an ordinary wake.
+
+If the settings wake fails (`exec` exits before its turn starts, or the wake times out or is withdrawn), the launch goes back to the settings Codex had (stored with the launch). Devices get a `launch.settings_failed` notice, and an ordinary wake delivers what is queued.
+
+- **Its `exec`.** The `exec` ending settles only the turn its marker started, not one started at the Mac meanwhile. An `exec` still there 2 minutes after the wake is stopped, and its end sends the ordinary wake.
+- **Thread ids.** The thread id goes on the command line only in the form of a UUID; any other fails the settings wake.
+- **After a restart of the daemon.** While an `exec` from before the restart may still be there, the re-sync wake is an ordinary one; the settings stay to apply, and the next wake carries them.
+
+- **Back to the default.** `--remote` keeps a setting that is left out, so a Codex session can't go back to its default model or effort once one was set (`bad_setting`); choosing a value works.
+- **Launched with settings.** A Codex launch started with settings gives them to `codex exec`. Its first wake is a settings wake too, so the thread on the local app-server takes them.
+
 ### Limits
 
 - A `launch.start` is refused (`limit`) when `maxLaunched` (default 5, 1 to 50) launches already count: those `starting`, and those bound whose session is active with rc on. rc on at the PC isn't limited, so a launched session turned on again there can make more count. The app lists launched sessions and can end several at once.
 - A `launch.start` whose `sent_at` (corrected by the channel's clock offset) is more than `staleThreshold` (default 10 min) before the channel received it is refused (`stale`), as are other device commands. The time of receipt is taken before the agent's history is read.
-- Launch commands (`launch.candidates`, `launch.start`, `session.end`) come from paired devices. A local client (not a paired device) gets `not_allowed`, unless the config sets `[launch] dev_local_clients = true`, for development only.
-- The runner runs at most 8 of the agents' short commands at once (`claude --bg`, `claude stop`, `codex queue`, `codex app-server daemon start`); others wait for a place. Each command, the wait for its place included, has 60 seconds. Reading a process's command line for cleanup doesn't wait for one. It keeps the first 64 KiB of a command's output and the last 64 KiB of its error output. A launch's timers end when it is over.
+- Launch commands (`launch.candidates`, `launch.start`, `launch.settings`, `session.end`) come from paired devices. A local client (not a paired device) gets `not_allowed`, unless the config sets `[launch] dev_local_clients = true`, for development only.
+- The runner runs at most 8 of the agents' short commands at once (`claude --bg`, `claude stop`, `codex queue`, `codex app-server daemon start`; a restart's `claude stop` and `claude --bg --resume` each take one); others wait for a place. Each command, the wait for its place included, has 60 seconds. Reading a process's command line for cleanup doesn't wait for one. It keeps the first 64 KiB of a command's output and the last 64 KiB of its error output. A launch's timers end when it is over.
 - `attachments` in `launch.start` go with its prompt, the session's first instruction ([Attachments](#attachments)). A missing or empty `prompt` without attachments launches a session that waits for its first instruction.
 
 ## Mirroring
