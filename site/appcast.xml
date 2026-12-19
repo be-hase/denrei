@@ -24,7 +24,7 @@ denrei lets you control the Claude Code and Codex sessions on your Mac from your
 brew install --cask be-hase/tap/denrei
 ```
 
-Or download `denrei-for-Mac-0.1.0-1.zip` below, unzip it, and move **denrei for Mac** to Applications. The app is signed with Developer ID and notarized by Apple.
+Or download `denrei-mac-0.1.0.zip` below, unzip it, and move **denrei for Mac** to Applications. The app is signed with Developer ID and notarized by Apple.
 
 Then install the plugins for Claude Code and Codex, and pair your iPhone: see [Setup](https://github.com/be-hase/denrei/blob/main/docs/spec/09-setup-and-operations.md).
 
@@ -38,7 +38,7 @@ Then install the plugins for Claude Code and Codex, and pair your iPhone: see [S
 
 denrei for Mac checks for updates once a day and can be updated from its menu (**Check for Updates…**). Updates are signed, and checked against both their EdDSA signature and the app's Developer ID signature before they are installed.
 ]]></description>
-      <enclosure url="https://github.com/be-hase/denrei/releases/download/v0.1.0/denrei-for-Mac-0.1.0-1.zip" length="16680155" type="application/octet-stream" sparkle:edSignature="0nd6z7TPtjYhCm1hl6z34GcShW/RZilJBQ/wVEKbpaszdQpffs5X0u5YmZOunEJ8I16/p56pSkUo6IfFrEZaDQ=="/>
+      <enclosure url="https://github.com/be-hase/denrei/releases/download/v0.1.0/denrei-mac-0.1.0.zip" length="16680155" type="application/octet-stream" sparkle:edSignature="0nd6z7TPtjYhCm1hl6z34GcShW/RZilJBQ/wVEKbpaszdQpffs5X0u5YmZOunEJ8I16/p56pSkUo6IfFrEZaDQ=="/>
     </item>
   </channel>
 </rss>
